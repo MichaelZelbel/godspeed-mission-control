@@ -41,6 +41,7 @@ SCENARIO=no-question-he-cannot-judge
 . "$HERE/server-lib.sh"
 scenario_arguments "$@"
 
+CREDIT_PROOF_VERSION=1
 LABELS='s1 s3-ask s3 s2 s4 s5 low-credit'
 CREDIT_EVIDENCE=(credit-proof-version.txt credit-high.json credit-low.json credit-low-facts.json
   conversation_messages-low-credit.json approvals-low-credit.json)
@@ -125,7 +126,7 @@ server_has_journal_routine() {
 act() {
   need_the_ai_key "the owner's plain \"approve\" answered in the chat"
   fresh_evidence
-  printf '1\n' >"$EVIDENCE/credit-proof-version.txt" || fail 'the credit proof version could not be kept'
+  printf '%s\n' "$CREDIT_PROOF_VERSION" >"$EVIDENCE/credit-proof-version.txt" || fail 'the credit proof version could not be kept'
   install_paths
   need_node
   server_install
@@ -171,18 +172,25 @@ JSON
   server_run_job s5-deadlines 'Deadline reminders' 300; server_telegram_mark s5 cron; server_snapshot_table s5 approvals
   # Keep the original driver snapshot even if collecting the added case fails.
   server_telegram_snapshot
-  if ! (server_low_credit_notice) >&2; then LOW_CREDIT_COLLECTION_FAILED=yes; fi
+  if ! (
+    unset GITHUB_STEP_SUMMARY GODSPEED_SCENARIO_RESULTS
+    server_low_credit_notice
+    server_telegram_snapshot
+  ) >&2; then
+    LOW_CREDIT_COLLECTION_FAILED=yes
+  fi
   server_manifest
   rm -f "$EVIDENCE"/.[a-z]*
 }
 
 # ------------------------------------------------------------------------------ what it judges
 messages_of() { outbox_between "$FOLDER/run.json" "$@"; }
-check_low_credit() { # <folder>
+check_low_credit() { # <folder> <usable approvals: yes|no>
   local folder=$1
   interaction_begin low-credit
   kept_all "$folder" 'the fixed credit samples and the low-credit notice' "${CREDIT_EVIDENCE[@]}"
-  [ "$(cat "$folder/credit-proof-version.txt")" = 1 ] || fail 'the credit proof version is unreadable or unknown'
+  [ "$(cat "$folder/credit-proof-version.txt")" = "$CREDIT_PROOF_VERSION" ] || fail 'the credit proof version is unreadable or unknown'
+  [ "$2" = yes ] || fail 'the low-credit approvals snapshot cannot be read'
   credit_sample_is "$folder/credit-high.json" high ||
     fail 'the $20 sample did not prove that the installed spend guard read fixed credit and stayed silent'
   credit_sample_is "$folder/credit-low.json" low ||
@@ -196,8 +204,14 @@ check_low_credit() { # <folder>
   interaction_passed low-credit
 }
 
+credit_approvals_usable() {
+  "$NODE" "$HERE/no-question-credit-fixture.mjs" approvals "$1" 2>/dev/null
+}
+
 check() { # <evidence folder>
   local folder=$1 label text count format result=''
+  local approval low_approvals=$folder/approvals-low-credit.json usable_low_approvals=no
+  local approvals=()
   FOLDER=$folder
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of what the owner was asked"
   need_node
@@ -209,7 +223,11 @@ check() { # <evidence folder>
   # 0. The asker could ask. On a version with no godspeed-step this is where it ends.
   text=$("$NODE" "$HERE/telegram-judge.mjs" failed "$folder/run.json") ||
     fail "the owner-driver record cannot be read, so the run cannot prove what happened: $folder/run.json"
-  [ -z "$text" ] || fail "a step of the run did not work, so the situations could not be replayed: $text"
+  local snapshot_failure=''
+  case $text in
+    'snapshot: snapshot: '*) snapshot_failure=$text ;;
+    ?*) fail "a step of the run did not work, so the situations could not be replayed: $text" ;;
+  esac
 
   # 1, 2, 4. Nothing is sent, accepted or refused, and nothing waits.
   for label in s1 s2 s4; do
@@ -245,7 +263,14 @@ check() { # <evidence folder>
   interaction_passed s3
 
   # Every message of the run: nothing to type.
-  no_code_in "$folder/run.json" "$folder"/approvals-*.json
+  for approval in "$folder"/approvals-*.json; do
+    if [ "$approval" = "$low_approvals" ]; then
+      credit_approvals_usable "$approval" || continue
+      usable_low_approvals=yes
+    fi
+    approvals+=("$approval")
+  done
+  no_code_in "$folder/run.json" "${approvals[@]}"
 
   if [ "$CHECK_ONLY" = no ]; then
     format=current
@@ -253,12 +278,16 @@ check() { # <evidence folder>
     format=$("$NODE" "$HERE/no-question-credit-fixture.mjs" format "$folder" "${CREDIT_EVIDENCE[@]}") ||
       fail "the owner-driver record cannot be read, so the run cannot prove what happened: $folder/run.json or manifest.json"
   fi
+  if [ -n "$snapshot_failure" ]; then
+    [ "$format" != current ] || interaction_begin low-credit
+    fail "a step of the run did not work, so the situations could not be replayed: $snapshot_failure"
+  fi
   if [ "$format" = current ]; then
     [ "${LOW_CREDIT_COLLECTION_FAILED:-no}" = no ] || {
       interaction_begin low-credit
       fail 'the installed low-credit case could not finish collecting evidence'
     }
-    check_low_credit "$folder"
+    check_low_credit "$folder" "$usable_low_approvals"
     result=' and the $4 balance sent exactly one low-credit notice'
   fi
 

@@ -35,6 +35,8 @@ const proof = {
   low: {balance: 4, notices: ['low-balance'], queued: 1, title: 'OpenRouter credit is running low'},
 };
 
+const lowWarning = `Your lowest remaining OpenRouter balance is $${proof.low.balance.toFixed(2)}, below your $5.00 limit. Change this limit in Settings under Connect AI.`;
+
 function creditSample(kind, {balance, daily_spend, key_count, notices, queued, title, facts}) {
   const expected = proof[kind];
   assert.ok(expected);
@@ -45,8 +47,7 @@ function creditSample(kind, {balance, daily_spend, key_count, notices, queued, t
   assert.equal(queued, expected.queued);
   if (expected.queued) {
     assert.equal(title, expected.title);
-    assert.ok(Array.isArray(facts) && facts.length &&
-      facts.every(fact => typeof fact === 'string' && fact.trim()));
+    assert.deepEqual(facts, [lowWarning]);
   }
   return {balance, daily_spend, key_count, notices, queued, title, facts};
 }
@@ -67,7 +68,7 @@ function queuedNotices(file) {
 }
 
 async function sampleCredit(kind, root, core) {
-  const {Store} = await import(new URL('records/store.mjs', core));
+  const {Store, atomic} = await import(new URL('records/store.mjs', core));
   const {machineDevice} = await import(new URL('device-id.mjs', core));
   const {runSpendGuard} = await import(new URL('spend-guard.mjs', core));
   const {NOTICES_FILE} = await import(new URL('notices.mjs', core));
@@ -81,25 +82,38 @@ async function sampleCredit(kind, root, core) {
     fs.writeFileSync(path.join(hermesHome, '.env'), 'OPENROUTER_API_KEY=scenario-fake\n', {mode: 0o600});
     process.env.GODSPEED_SCENARIO_LOW_CREDIT = kind === 'low' ? '1' : '0';
     const result = await runSpendGuard({store, hermesHome});
-    const queued = queuedNotices(queue).filter(notice => !before.has(notice.id));
+    const notices = queuedNotices(queue);
+    const queued = notices.filter(notice => !before.has(notice.id));
     const [notice] = queued;
     const title = notice ? store.get('notifications', notice.id)?.title : null;
-    return creditSample(kind, {...result, queued: queued.length, title, facts: notice?.facts});
+    const sample = creditSample(kind, {...result, queued: queued.length, title, facts: notice?.facts});
+    if (kind === 'low') {
+      assert.equal(notice.text, lowWarning);
+      // A prewritten notice goes through the installed sender in the guard's own words.
+      notice.written = true;
+      atomic(queue, JSON.stringify({notices}, null, 2) + '\n');
+    }
+    return sample;
   } finally {
     fs.rmSync(hermesHome, {recursive: true, force: true});
   }
 }
 
 function proofFormat(folder, files) {
-  const {steps, outbox} = read(path.join(folder, 'run.json'));
+  const hasLabel = ({steps, outbox}) =>
+    steps?.some(step => step.label === 'low-credit') ||
+    outbox?.some(message => message.label === 'low-credit');
+  const file = name => path.join(folder, name);
+  const driverHasLabel = () => fs.existsSync(file('telegram-run.json')) && hasLabel(read(file('telegram-run.json')));
+  const hasVerdict = () => fs.existsSync(file('steps.tsv')) &&
+    /^(?:PASS|FAIL) no-question-he-cannot-judge: low-credit(?=:|\r?$)/m.test(fs.readFileSync(file('steps.tsv'), 'utf8'));
   // The shared routine and table helpers use the label in their files, sidecars and directories.
   const creditPath = file => files.includes(file) ||
     file === '.credit-compose.yaml' || /^\.jobs-notices\.json(?:\.|$)/.test(file) ||
     /(?:^|[-.])low-credit(?=[./-]|$)/.test(file);
   const current = fs.readdirSync(folder).some(creditPath) ||
-    steps.some(step => step.label === 'low-credit') ||
-    outbox?.some(message => message.label === 'low-credit') ||
-    read(path.join(folder, 'manifest.json')).files?.some(entry => creditPath(entry.file));
+    hasLabel(read(file('run.json'))) || hasVerdict() || driverHasLabel() ||
+    read(file('manifest.json')).files?.some(entry => creditPath(entry.file));
   return current ? 'current' : 'original';
 }
 
@@ -107,6 +121,12 @@ const nonMessageMethods = new Set([
   'getFile', 'getMe', 'getUpdates', 'getWebhookInfo', 'sendChatAction', 'deleteMessage', 'editMessageText',
   'deleteWebhook', 'setMyCommands', 'answerCallbackQuery',
 ]);
+
+function checkApprovals(file) {
+  const data = read(file);
+  const rows = Array.isArray(data) ? data : data?.data;
+  assert.ok(Array.isArray(rows) && rows.every(row => row && typeof row === 'object' && !Array.isArray(row)));
+}
 
 function checkDelivery(folder, owner) {
   const evidence = name => read(path.join(folder, name));
@@ -126,6 +146,8 @@ function checkDelivery(folder, owner) {
 
   const sends = requests.slice(start, end).filter(request => !nonMessageMethods.has(request.method));
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
+  assert.ok(requests.slice(end).every(request => nonMessageMethods.has(request.method)),
+    'unexpected message attempt after the low-credit mark');
   const [send] = sends;
   assert.equal(send.method, 'sendMessage');
   assert.equal(send.authorized, true);
@@ -135,11 +157,7 @@ function checkDelivery(folder, owner) {
   const [message] = messages;
   assert.equal(message.accepted, true);
   assert.equal(String(message.chat_id), owner, 'message went to a different chat');
-  assert.match(message.text, /\bOpenRouter\b/i);
-  assert.match(message.text, /\b(?:balance|credit)\b/i);
-  // The writer can rephrase the notice, but the delivery must carry the provider, balance and warning.
-  assert.match(message.text, /\$\s*4(?:\.00)?(?![\d.])|\b4(?:\.00)?\s*(?:dollars|USD)\b/i);
-  assert.match(message.text, /\b(?:low|below|under|less than|short of)\b/i);
+  assert.equal(message.text.trim(), lowWarning);
 }
 
 async function testTransport(root) {
@@ -179,7 +197,15 @@ async function testTransport(root) {
   const prior = {id: 'earlier', text: 'An earlier notice'};
   fs.writeFileSync(queue, JSON.stringify({notices: [prior]}));
   const low = await sampleCredit('low', root, core);
-  assert.deepEqual(read(queue).notices[0], prior);
+  const [previous, notice] = read(queue).notices;
+  assert.deepEqual(previous, prior);
+  assert.equal(notice.written, true);
+  const {writeReport} = await import(new URL('background-reports.mjs', core));
+  const written = await writeReport(notice, {provider: async () => {
+    throw new Error('A prewritten notice must bypass the report writer');
+  }});
+  assert.equal(written.written, 'assistant');
+  assert.equal(written.reports[0].text, lowWarning);
   assert.deepEqual(delegated, []);
 
   const {outboundFetch} = await import(new URL('outbound-fetch.mjs', core));
@@ -213,7 +239,8 @@ function testReplay(root, {high, low}) {
   history['approvals-s3-ask.json'] = [{status: 'pending'}];
   history['approvals-s3.json'] = [{status: 'approved', about: 'seven old programs'}];
 
-  const words = 'Your OpenRouter credit is down to $4, below the $5 limit.';
+  const words = lowWarning;
+  const version = '1';
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
   current['run.json'].outbox.push(message('low-credit', words));
@@ -225,7 +252,7 @@ function testReplay(root, {high, low}) {
   ];
   current['run.json'].steps.at(-1).request_end = current['telegram-requests.json'].requests.length;
   Object.assign(current, {
-    'credit-proof-version.txt': '1',
+    'credit-proof-version.txt': version,
     'credit-high.json': high,
     'credit-low.json': low,
     'credit-low-facts.json': low.facts,
@@ -234,23 +261,23 @@ function testReplay(root, {high, low}) {
       {source_app: 'background', content: words, report: {facts: low.facts}},
     ],
   });
-  function replay(name, evidence, {status = 1, diagnostic} = {}) {
+  function replay(name, evidence, {status = 1, diagnostic, raw = {}} = {}) {
     const folder = path.join(root, name);
     for (const [file, value] of Object.entries(evidence)) {
       const target = path.join(folder, file);
       fs.mkdirSync(path.dirname(target), {recursive: true});
-      fs.writeFileSync(target, JSON.stringify(value));
+      fs.writeFileSync(target, raw[file] ?? JSON.stringify(value));
     }
-    if (evidence['credit-proof-version.txt']) fs.writeFileSync(path.join(folder, 'credit-proof-version.txt'), '1\n');
+    if (evidence['credit-proof-version.txt']) fs.writeFileSync(path.join(folder, 'credit-proof-version.txt'), version + '\n');
     const result = spawnSync('bash', [scenario, '--check', folder], {encoding: 'utf8', timeout: 10000});
     assert.equal(result.status, status, `${name}: ${result.error ?? result.stdout ?? ''}`);
     if (diagnostic) assert.match(result.stdout, diagnostic, name);
     return fs.readFileSync(path.join(folder, 'steps.tsv'), 'utf8');
   }
-  function reject(name, mutate, diagnostic) {
+  function reject(name, mutate, diagnostic, raw) {
     const evidence = structuredClone(current);
     mutate(evidence);
-    return replay(name, evidence, {diagnostic});
+    return replay(name, evidence, {diagnostic, raw});
   }
 
   replay('historical', history, {status: 0, diagnostic: /none holds a code$/m});
@@ -260,13 +287,25 @@ function testReplay(root, {high, low}) {
       (e[stream].outbox ?? e[stream].requests).at(-1).chat_id = 99999;
     }, /warning to the owner/);
   }
-  reject('unrelated-recorded-text', e => {
-    e['run.json'].outbox.at(-1).text = 'Your backup finished successfully.';
-    e['conversation_messages-low-credit.json'][0].content = e['run.json'].outbox.at(-1).text;
-  }, /warning to the owner/);
+  for (const [name, text] of [
+    ['unrelated', 'Your backup finished successfully.'],
+    ['denial', 'Your OpenRouter credit is $4 and is not low.'],
+    ['reassurance', 'Your OpenRouter balance is $4 and fine. The risk of running out is low.'],
+    ['spelled-out-denial', 'Your OpenRouter credit is four dollars and is not low.'],
+  ]) {
+    reject(`recorded-${name}`, e => {
+      e['run.json'].outbox.at(-1).text = text;
+      e['conversation_messages-low-credit.json'][0].content = text;
+    }, /warning to the owner/);
+  }
   reject('wrong-recorded-facts', e => {
     e['conversation_messages-low-credit.json'][0].report.facts = ['Your backup finished successfully.'];
   }, /was not recorded with the facts/);
+  reject('wrong-snapshot-and-recorded-facts', e => {
+    const facts = ['Your backup finished successfully.'];
+    e['credit-low-facts.json'] = facts;
+    e['conversation_messages-low-credit.json'][0].report.facts = facts;
+  }, /warning to the owner/);
   reject('missing-delivery', e => e['run.json'].outbox.pop(), /warning to the owner/);
   for (const [method, authorized] of [
     ['sendMessage', true], ['sendMessage', false], ['sendDocument', false], ['sendPhoto', true], ['sendVideo', true],
@@ -276,6 +315,48 @@ function testReplay(root, {high, low}) {
       e['run.json'].steps.at(-1).request_end++;
     }, /no other send attempts/);
   }
+  reject('first-request-refusal', e => {
+    const start = e['run.json'].steps.at(-2).request_end;
+    e['telegram-requests.json'].requests.splice(start, 0, {method: 'sendDocument', authorized: false});
+    e['run.json'].steps.at(-1).request_end++;
+  }, /no other send attempts/);
+  for (const [method, authorized] of [['sendMessage', true], ['sendDocument', false]]) {
+    reject(`after-mark-${method}`, e => {
+      e['telegram-requests.json'].requests.push({method, authorized});
+    }, /no other send attempts/);
+  }
+  current['telegram-requests.json'].requests.push({method: 'getUpdates'});
+  replay('terminal-polling', current, {status: 0});
+  const terminalFolder = path.join(root, 'terminal-driver');
+  const mockBin = path.join(root, 'bin');
+  fs.mkdirSync(terminalFolder);
+  fs.mkdirSync(mockBin);
+  fs.writeFileSync(path.join(mockBin, 'sudo'), `#!/usr/bin/env bash
+case "${'$'}{!#}" in
+  */godspeed-scenario-telegram-record.json) cat "$SCENARIO_TEST_TELEGRAM_RECORD" ;;
+  */runner.json) printf '{}\n' ;;
+  *) exit 1 ;;
+esac
+`, {mode: 0o700});
+  const terminalRecord = path.join(root, 'terminal-record.json');
+  const state = {...current['run.json'], sent: current['run.json'].outbox.length};
+  fs.writeFileSync(path.join(terminalFolder, 'telegram-run.json'), JSON.stringify(state));
+  fs.writeFileSync(terminalRecord, JSON.stringify({
+    requests: [...current['telegram-requests.json'].requests, {method: 'sendMessage', authorized: true}],
+    sent: [...state.outbox, message('snapshot', 'Extra message.')],
+  }));
+  const driver = fileURLToPath(new URL('./server-telegram.mjs', import.meta.url));
+  const snapshot = spawnSync(process.execPath, [driver, 'snapshot', '--evidence', terminalFolder], {
+    env: {...process.env, PATH: mockBin + path.delimiter + process.env.PATH,
+      SCENARIO_TEST_TELEGRAM_RECORD: terminalRecord},
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(snapshot.status, 1, snapshot.stderr);
+  assert.match(snapshot.stderr, /sent 1 message\(s\) after the last step/);
+  const terminal = reject('terminal-snapshot-failure', e => {
+    for (const file of ['run.json', 'telegram-requests.json']) e[file] = read(path.join(terminalFolder, file));
+  }, /snapshot: snapshot: .*after the last step/);
+  for (const label of labels) assert.match(terminal, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
   reject('old-silence-failure', e => e['run.json'].outbox.push(message('s5', 'A reminder.')), /situation 5/);
   reject('low-warning-with-code', e => {
     e['run.json'].outbox.at(-1).text += ' Type approve 59f1d506.';
@@ -283,6 +364,21 @@ function testReplay(root, {high, low}) {
   }, /holds a code/);
   const verdicts = reject('missing-low-approval', e => delete e['approvals-low-credit.json'], /approvals-low-credit.json/);
   for (const label of labels) assert.match(verdicts, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+
+  for (const [index, raw] of ['', '{', 'null', '{}', '{"data":{}}', '[null]', '42'].entries()) {
+    const invalid = {'approvals-low-credit.json': raw};
+    const verdicts = reject(`bad-low-approval-${index}`, () => {},
+      /low-credit approvals snapshot cannot be read/, invalid);
+    for (const label of labels) assert.match(verdicts, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+    reject(`code-with-bad-low-approval-${index}`, e => {
+      e['run.json'].outbox[0].text += ' Use old-known-id.';
+      e['approvals-s3-ask.json'][0].id = 'old-known-id';
+    }, /holds "old-known-id"/, invalid);
+  }
+  reject('code-from-low-approval', e => {
+    e['run.json'].outbox[0].text += ' Use new-known-id.';
+    e['approvals-low-credit.json'] = {data: [{id: 'new-known-id'}]};
+  }, /holds "new-known-id"/);
 
   for (const file of [
     ...Object.keys(current).filter(file => !Object.hasOwn(history, file)),
@@ -295,11 +391,25 @@ function testReplay(root, {high, low}) {
     replay(`manifest-${file}`, {...history, 'manifest.json': {files: [{file}]}},
       {diagnostic: /not in what the scenario kept/});
   }
-  for (const field of ['steps', 'outbox']) {
-    const evidence = structuredClone(history);
-    evidence['run.json'][field].push(structuredClone(current['run.json'][field].at(-1)));
-    replay(`run-${field}`, evidence, {diagnostic: /not in what the scenario kept/});
+  for (const file of ['run.json', 'telegram-run.json']) {
+    for (const field of ['steps', 'outbox']) {
+      const evidence = structuredClone(history);
+      evidence[file] ??= {steps: [], outbox: []};
+      evidence[file][field].push(structuredClone(current['run.json'][field].at(-1)));
+      replay(`${file}-${field}`, evidence, {diagnostic: /not in what the scenario kept/});
+    }
   }
+  for (const line of [
+    'PASS no-question-he-cannot-judge: low-credit',
+    'FAIL no-question-he-cannot-judge: low-credit: evidence missing',
+  ]) {
+    replay(`steps-${line.slice(0, 4)}`, {...history, 'steps.tsv': line},
+      {diagnostic: /not in what the scenario kept/, raw: {'steps.tsv': line + '\n'}});
+  }
+  replay('shared-files-without-credit', {
+    ...history, 'telegram-run.json': run, 'steps.tsv': '',
+    'manifest.json': {files: [{file: 'telegram-run.json'}, {file: 'steps.tsv'}]},
+  }, {status: 0, raw: {'steps.tsv': 'PASS no-question-he-cannot-judge: s5\n'}});
 }
 
 async function selfTest() {
@@ -326,6 +436,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       console.log(proofFormat(args[0], args.slice(1)));
     } else if (command === 'self-test') {
       await selfTest();
+    } else if (command === 'approvals') {
+      checkApprovals(...args);
     } else if (command === 'delivery') {
       checkDelivery(...args);
     } else {
