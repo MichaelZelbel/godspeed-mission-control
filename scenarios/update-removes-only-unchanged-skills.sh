@@ -110,6 +110,12 @@ EOF
     printf 'apt setup could not find its sudo wrapper\n' >&2
     return 1
   fi
+  # Bash cannot trap a signal that was ignored when it started.
+  if ! kill -USR1 "$HISTORICAL_VIDEO_SETUP_PID" || [ "$result_lost" != yes ]; then
+    printf 'apt setup cannot receive its sudo wrapper failure signal\n' >&2
+    return 1
+  fi
+  result_lost=no
   ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
     mc_video_on "$1" setup --godspeed "$1" --yes --skip-proof || setup_status=$?
   if [ "$result_lost" = yes ]; then
