@@ -73,29 +73,50 @@ valued() { # <file> <name>
 }
 
 set_up_historical_video_addon() ( # <root>
-  local shim setup_status=0
-  shim=$(mktemp -d) || return
+  local shim setup_status=0 result_lost=no temp_root=${TMPDIR:-/tmp}
+  case "$temp_root" in *:*) temp_root=/tmp ;; esac
+  shim=$(mktemp -d "$temp_root/godspeed-video-sudo.XXXXXXXX") || return
   trap 'rm -rf "$shim"' EXIT
+  # If the status file cannot be written, the setup child may still exit zero.
+  trap 'result_lost=yes' USR1
+  export HISTORICAL_VIDEO_SETUP_PID=$BASHPID
   # The shipped setup decides whether to install tools. Refresh only when it asks apt to install.
   cat >"$shim/sudo" <<'EOF' || return
 #!/bin/sh
 PATH=${PATH#*:}
-if [ "${1:-}" = apt-get ] && [ "${2:-}" = install ]; then
-  sudo apt-get update --error-on=any || {
-    status=$?
-    printf '%s\n' "$status" >"${0%/*}/refresh-status"
-    printf 'apt index refresh failed (exit %s)\n' "$status" >&2
-    exit "$status"
-  }
+if [ "${1:-}" != apt-get ] || [ "${2:-}" != install ]; then
+  exec sudo "$@"
 fi
-exec sudo "$@"
+
+phase='index refresh'
+status=0
+sudo apt-get update --error-on=any || status=$?
+if [ "$status" = 0 ]; then
+  phase=install
+  sudo "$@" || status=$?
+fi
+if [ "$status" != 0 ]; then
+  printf 'apt %s failed (exit %s)\n' "$phase" "$status" >&2
+  if ! printf '%s\n' "$status" >"${0%/*}/apt-status"; then
+    printf 'apt setup result could not be recorded\n' >&2
+    kill -USR1 "$HISTORICAL_VIDEO_SETUP_PID"
+  fi
+fi
+exit "$status"
 EOF
   chmod +x "$shim/sudo" || return
-  PATH="$shim:$PATH" ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
+  export PATH="$shim:$PATH"
+  if [ "$(type -P sudo)" != "$shim/sudo" ]; then
+    printf 'apt setup could not find its sudo wrapper\n' >&2
+    return 1
+  fi
+  ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
     mc_video_on "$1" setup --godspeed "$1" --yes --skip-proof || setup_status=$?
-  # The shipped setup can still return zero when only unzip was missing.
-  if [ -f "$shim/refresh-status" ]; then
-    read -r setup_status <"$shim/refresh-status"
+  if [ "$result_lost" = yes ]; then
+    return 1
+  fi
+  if [ -f "$shim/apt-status" ]; then
+    read -r setup_status <"$shim/apt-status" || return 1
   fi
   return "$setup_status"
 )
@@ -202,7 +223,7 @@ check() { # <evidence folder>
   # 3. The install with the video add-on keeps them all.
   setup_code=$(tr -d ' \n\r' <"$folder/two-setup-code.txt")
   [ "$setup_code" = 0 ] ||
-    fail "the video setup prerequisite on the second computer ended $setup_code, so there was no install with the add-on to update: $(grep -E '^(E:|apt index refresh failed|not yet|error|look)' "$folder/two-setup.log" | tr '\n' ' ' | cut -c1-200)"
+    fail "the video setup prerequisite on the second computer ended $setup_code, so there was no install with the add-on to update: $(grep -E '^(E:|apt (index refresh failed|install failed|setup )|not yet|error|look)' "$folder/two-setup.log" | tr '\n' ' ' | cut -c1-200)"
   stayed=$(skills_missing "$folder/two-after-addon.txt" "$folder/video-skills.txt")
   [ -z "$stayed" ] ||
     fail "the video add-on's setup left the second computer without $(how_many "$stayed") of the video skills before the update even ran: $stayed"

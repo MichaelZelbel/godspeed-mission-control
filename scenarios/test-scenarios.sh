@@ -2804,18 +2804,23 @@ fi
 mkdir -p "$UR/tools"
 cat >"$UR/tools/node" <<'EOF'
 #!/bin/bash
-root=$4
+root=${4:-}
 expected="$root/.godspeed/integrated-runtime/versions/$PUBLIC_COMMIT/third-party/addons/mc-video/bin/mc-video.mjs"
-if [ "${ONNXRUNTIME_NODE_INSTALL_CUDA:-}" != skip ] ||
+if [ "$#" != 6 ] || [ "${ONNXRUNTIME_NODE_INSTALL_CUDA:-}" != skip ] ||
    [ "${GODSPEED_VIDEO_HOME:-}" != "$root/.godspeed/mc-video" ] ||
-   [ "$1" != "$expected" ] || [ "${*:2}" != "setup --godspeed $root --yes --skip-proof" ]; then
+   [ "$1" != "$expected" ] || [ "$2" != setup ] || [ "$3" != --godspeed ] ||
+   [ "$root" != "$EXPECTED_VIDEO_ROOT" ] || [ "$5" != --yes ] || [ "$6" != --skip-proof ]; then
   echo 'error: wrong historical setup arguments or environment'
   exit 99
 fi
 echo 'historical add-on setup'
 read -ra install <<<"$HISTORICAL_INSTALL"
 if [ "${#install[@]}" != 0 ]; then
-  "${install[@]}"
+  install_code=0
+  APT_SHIM_UNDER_TEST=$(command -v sudo)
+  export APT_SHIM_UNDER_TEST
+  "${install[@]}" || install_code=$?
+  printf 'historical child received install exit %s\n' "$install_code"
 fi
 if [ "$ADDON_STATUS" != 0 ]; then
   echo 'not yet: historical add-on setup failed'
@@ -2826,8 +2831,14 @@ cat >"$UR/tools/sudo" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*"
 if [ "$*" = 'apt-get update --error-on=any' ] && [ "$REFRESH_STATUS" != 0 ]; then
+  if [ "$BLOCK_APT_RESULT" = yes ]; then mkdir "${APT_SHIM_UNDER_TEST%/*}/apt-status"; fi
   echo 'E: Failed to fetch package indexes'
   exit "$REFRESH_STATUS"
+fi
+if [ "$1" = apt-get ] && [ "$2" = install ] && [ "$INSTALL_STATUS" != 0 ]; then
+  if [ "$BLOCK_APT_RESULT" = yes ]; then mkdir "${APT_SHIM_UNDER_TEST%/*}/apt-status"; fi
+  echo 'E: Failed to install packages'
+  exit "$INSTALL_STATUS"
 fi
 EOF
 cat >"$UR/tools/brew" <<'EOF'
@@ -2838,10 +2849,14 @@ chmod +x "$UR/tools/"{node,sudo,brew}
 
 historical_video_setup_case() {
   local label=$1 install=$2 refresh_status=$3 addon_status=$4 expected_status=$5 expected_commands=$6 diagnostic=${7:-}
-  local folder="$UR/acting" commands
+  local install_status=${8:-0} block_result=${9:-no} expected_child_status=${10:-0}
+  local folder="$UR/acting with spaces" commands
   if ! (
     source "$UR_SCRIPT"
     export HISTORICAL_INSTALL="$install" REFRESH_STATUS="$refresh_status" ADDON_STATUS="$addon_status" PUBLIC_COMMIT
+    export INSTALL_STATUS="$install_status" BLOCK_APT_RESULT="$block_result"
+    export TMPDIR="$UR/tmp:with colon" EXPECTED_VIDEO_ROOT="$folder/computer-b"
+    mkdir -p "$TMPDIR"
     GODSPEED_SCENARIO_ROOT="$folder/computer-a"
     GODSPEED_SCENARIO_WORK="$folder"
     EVIDENCE="$folder/evidence"
@@ -2880,6 +2895,7 @@ historical_video_setup_case() {
 
   commands=$(grep -E '^(apt-get |dnf |brew )' "$folder/evidence/two-setup.log")
   if [ "$(cat "$folder/evidence/two-setup-code.txt")" != "$expected_status" ] ||
+     { [ -n "$install" ] && ! grep -qxF "historical child received install exit $expected_child_status" "$folder/evidence/two-setup.log"; } ||
      [ "$commands" != "$expected_commands" ]; then
     bad "$label (recorded setup status and log: $(cat "$folder/evidence/"two-setup{-code.txt,.log}))"
   elif [ "$expected_status" = 0 ]; then
@@ -2896,8 +2912,17 @@ for packages in ffmpeg unzip 'ffmpeg unzip'; do
   historical_video_setup_case "historical video setup refreshes apt before installing $packages" \
     "sudo apt-get install -y $packages" 0 0 0 "$refresh"$'\n'"apt-get install -y $packages"
   historical_video_setup_case "the judge rejects a failed refresh before installing $packages even if setup exits zero" \
-    "sudo apt-get install -y $packages" 100 0 100 "$refresh" 'E: Failed to fetch package indexes apt index refresh failed (exit 100)'
+    "sudo apt-get install -y $packages" 100 0 100 "$refresh" 'E: Failed to fetch package indexes apt index refresh failed (exit 100)' 0 no 100
+  historical_video_setup_case "the judge rejects a failed apt install of $packages even if setup exits zero" \
+    "sudo apt-get install -y $packages" 0 0 101 "$refresh"$'\n'"apt-get install -y $packages" \
+    'E: Failed to install packages apt install failed (exit 101)' 101 no 101
 done
+historical_video_setup_case 'the judge rejects a failed refresh whose result could not be published' \
+  'sudo apt-get install -y unzip' 100 0 1 "$refresh" \
+  'E: Failed to fetch package indexes apt index refresh failed (exit 100) apt setup result could not be recorded' 0 yes 100
+historical_video_setup_case 'the judge rejects a failed install whose result could not be published' \
+  'sudo apt-get install -y unzip' 0 0 1 "$refresh"$'\n''apt-get install -y unzip' \
+  'E: Failed to install packages apt install failed (exit 101) apt setup result could not be recorded' 101 yes 101
 historical_video_setup_case 'the judge rejects a failed historical add-on after a successful refresh' \
   'sudo apt-get install -y ffmpeg' 0 7 7 "$refresh"$'\n''apt-get install -y ffmpeg' 'not yet: historical add-on setup failed'
 historical_video_setup_case 'historical video setup passes dnf through without a refresh' \
