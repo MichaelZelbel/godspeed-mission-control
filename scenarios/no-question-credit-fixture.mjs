@@ -367,8 +367,9 @@ esac
 
   for (const [index, raw] of ['', '{', 'null', '{}', '{"data":{}}', '[null]', '42'].entries()) {
     const invalid = {'approvals-low-credit.json': raw};
-    const verdicts = reject(`bad-low-approval-${index}`, () => {},
-      /low-credit approvals snapshot cannot be read/, invalid);
+    const diagnostic = raw === '' ? /approvals-low-credit.json is not in what the scenario kept/ :
+      /low-credit approvals snapshot cannot be read/;
+    const verdicts = reject(`bad-low-approval-${index}`, () => {}, diagnostic, invalid);
     for (const label of labels) assert.match(verdicts, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
     reject(`code-with-bad-low-approval-${index}`, e => {
       e['run.json'].outbox[0].text += ' Use old-known-id.';
