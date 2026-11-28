@@ -14,6 +14,15 @@ export const addonPagePath = (id: string, page: string) => `/dashboard/addons/${
 // Settings tells the menu when an add-on was added or removed.
 export const ADDONS_CHANGED = "godspeed:addons-changed";
 
+export function announceAddonChange() {
+  window.dispatchEvent(new Event(ADDONS_CHANGED));
+  try {
+    // The storage event reaches other tabs on the same notebook address.
+    localStorage.setItem(ADDONS_CHANGED, "changed");
+    localStorage.removeItem(ADDONS_CHANGED);
+  } catch { /* Same-tab refresh still works when storage is disabled. */ }
+}
+
 export function menusOf(addons: any[]): AddonMenu[] {
   return addons.filter((a) => a?.pages?.pages?.length).map((a) => ({ id: a.id, name: a.name, title: a.pages.title || a.name, icon: a.pages.icon || "", revision: a.pagesRevision, pages: a.pages.pages }));
 }
@@ -36,6 +45,10 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
     };
     void load();
     window.addEventListener(ADDONS_CHANGED, load);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === ADDONS_CHANGED && event.newValue === "changed") void load();
+    };
+    window.addEventListener("storage", onStorage);
     const interval = keepFresh ? window.setInterval(load, ADDON_REFRESH_MS) : undefined;
     if (keepFresh) window.addEventListener("focus", load);
     return () => {
@@ -43,6 +56,7 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
       window.clearInterval(interval);
       window.removeEventListener("focus", load);
       window.removeEventListener(ADDONS_CHANGED, load);
+      window.removeEventListener("storage", onStorage);
     };
   }, [keepFresh]);
   return menus;

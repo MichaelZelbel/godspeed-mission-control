@@ -35,6 +35,15 @@ describe("An add-on's menu entry", () => {
     await waitFor(() => expect(screen.queryByRole("link", { name: "Dating" })).toBeNull(), WAIT);
     expect(screen.queryByRole("link", { name: "Dates" })).toBeNull();
   });
+  it("refreshes when another tab changes the installed add-ons", async () => {
+    const title = "A long add-on title ".repeat(10) + "with an ending";
+    const addons = [{ id: "wingman", pages: { title, pages: [{ id: "profile", title: "Profile" }] } }];
+    await renderSidebar(addons);
+    expect(await screen.findByRole("link", { name: title }, WAIT)).toHaveAttribute("title", title);
+    addons.length = 0;
+    fireEvent(window, new StorageEvent("storage", { key: "godspeed:addons-changed", newValue: "changed" }));
+    await waitFor(() => expect(screen.queryByRole("link", { name: title })).toBeNull(), WAIT);
+  });
   it("adds nothing for an add-on without pages", async () => {
     await renderSidebar([{ id: "video", name: "the video add-on" }, { id: "wingman", name: "the Wingman", pagesError: "No pages." }]);
     await waitFor(() => expect(screen.getByRole("link", { name: "Notes" })).toBeInTheDocument(), WAIT);

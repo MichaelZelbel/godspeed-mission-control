@@ -9,6 +9,7 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 // supplies HTML or script, and the notebook decides which note a field is written to.
 export const PART_KINDS=['steps','text','list','choice','note','people','action'];
 const idPattern=/^[a-z0-9-]{1,60}$/,jobPattern=/^[A-Za-z0-9._-]{1,80}$/;
+const validId=value=>typeof value==='string'&&idPattern.test(value);
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
@@ -16,10 +17,11 @@ const list=value=>Array.isArray(value)?value:[];
 function part(raw,seen){
   const kind=typeof raw?.kind==='string'?raw.kind:'';
   if(!PART_KINDS.includes(kind))return {kind:kind||'unknown'};
-  const out={kind,id:idPattern.test(raw.id||'')&&!seen.has(raw.id)?raw.id:'',title:line(raw.title,120)};
-  if(out.id)seen.add(out.id);
+  if(!validId(raw.id)||seen.has(raw.id))return {kind:'unknown'};
+  const out={kind,id:raw.id,title:line(raw.title,120)};
+  seen.add(out.id);
   if(kind==='text'||kind==='list'){
-    if(!out.id||typeof raw.bind?.note!=='string'||typeof raw.bind?.section!=='string'||!line(raw.bind.section,120))return {kind:'unknown'};
+    if(typeof raw.bind?.note!=='string'||typeof raw.bind?.section!=='string'||!line(raw.bind.section,120))return {kind:'unknown'};
     out.bind={note:raw.bind.note,section:line(raw.bind.section,120)};out.hint=line(raw.hint);out.label=line(raw.label,120)||out.title;out.guide=line(raw.guide,1000);
   }
   if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo'}));
@@ -34,12 +36,12 @@ export function validatePages(raw){
   if(raw?.format!==1||!Array.isArray(raw.pages))throw new Error(PAGES_FAILED);
   const ids=new Set(),pages=[];
   for(const p of raw.pages){
-    if(!idPattern.test(p?.id||'')||ids.has(p.id))continue;
+    if(!validId(p?.id)||ids.has(p.id))continue;
     ids.add(p.id);const seen=new Set();
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
   }
   if(!pages.length)throw new Error(PAGES_FAILED);
-  return {menu:{title:line(raw.menu?.title,120)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
+  return {menu:{title:line(raw.menu?.title,Infinity)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
 }
 
 export class AddonNotebook{

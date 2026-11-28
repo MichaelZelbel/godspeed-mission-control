@@ -688,6 +688,10 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(what==='field'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));
           if(!part)return missing();
+          if((Object.hasOwn(input,'note')&&input.note!==part.bind.note)||
+             (Object.hasOwn(input,'bind')&&input.bind?.note!==part.bind.note)){
+            return send(res,400,{error:'That field belongs to a different note.'});
+          }
           const list=part.kind==='list',asText=v=>list?(Array.isArray(v)?listText(v):null):v;
           const value=asText(input.value),base=list&&typeof input.base==='string'?input.base:asText(input.base);
           if(value===null||base===null)return send(res,400,{error:'Send the list as a list.'});

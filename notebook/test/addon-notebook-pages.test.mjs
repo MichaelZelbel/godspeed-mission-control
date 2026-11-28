@@ -78,6 +78,41 @@ test('reserved notebook notes cannot be linked or written to',async()=>{
   }finally{await w.close();}
 });
 
+test('a CRLF section loads and saves in place, and a mismatched target writes nothing',async()=>{
+  const w=await world();
+  try{
+    const original=NOTE.replace(/\n/g,'\r\n');
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const file=w.service.store.fileOf.get('notes/'+note.id);
+    const before=fs.readFileSync(file,'utf8');
+    const read=async()=>(await w.get('/api/addons/teston/pages/profile')).body.parts[0].value;
+    const input={page:'profile',part:'about',value:'First.\nSecond.',base:'Old words.'};
+    assert.equal(await read(),input.base);
+    for(const extra of [{note:'Other.md'},{bind:{note:'Other.md'}}]){
+      assert.equal((await w.post('/api/addons/teston/field',{...input,...extra})).status,400);
+      assert.equal(fs.readFileSync(file,'utf8'),before);
+      assert.equal(fs.existsSync(path.join(w.root,'changed.txt')),false);
+    }
+    assert.equal((await w.post('/api/addons/teston/field',input)).status,200);
+    assert.equal(await read(),input.value);
+    assert.equal(w.service.store.get('notes',note.id).content,original.replace('Old words.','First.\r\nSecond.'));
+    assert.ok(w.service.store.list('record_history').length);
+  }finally{await w.close();}
+});
+
+test('menu titles stay complete and malformed known parts fall back to unsupported content',async()=>{
+  const declaration=model({note:'Dating Profile.md',section:'About'});
+  declaration.menu.title='A long add-on title '.repeat(10)+'with an ending';
+  declaration.pages[0].parts.push(...['', 'bad id', 123, 'about'].map(id=>({kind:'steps',id,steps:[{title:'Invalid step'}]})));
+  const w=await world(declaration);
+  try{
+    const menus=(await w.get('/api/addons')).body.addons;
+    assert.equal(menus.find(a=>a.id==='teston').pages.title,declaration.menu.title);
+    const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.deepEqual(page.parts.slice(-4),Array.from({length:4},()=>({kind:'unknown'})));
+  }finally{await w.close();}
+});
+
 test('pages read fresh state and the menu refreshes after a saved field, action or finished job',async()=>{
   const w=await world();
   const menu=async()=> (await w.get('/api/addons')).body.addons.find(a=>a.id==='teston').pages.title;

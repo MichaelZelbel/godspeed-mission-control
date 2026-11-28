@@ -17,7 +17,7 @@ function scanSections(lines){
   const found=[];
   let fence=null;
   for(let i=0;i<lines.length;i++){
-    const line=lines[i],marker=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const line=lines[i].replace(/\r$/,''),marker=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if(fence){
       if(marker&&marker[1][0]===fence[0]&&marker[1].length>=fence.length&&!marker[2].trim())fence=null;
       continue;
@@ -42,13 +42,19 @@ function sectionRange(lines,title,includeNested){
 
 export function readSection(content,title,includeNested=true){
   const lines=String(content??'').split('\n'),range=sectionRange(lines,title,includeNested);
-  return range.body===undefined?'':lines.slice(range.body,range.end).join('\n').trim();
+  return range.body===undefined?'':lines.slice(range.body,range.end).join('\n').replace(/\r\n/g,'\n').trim();
 }
 
 export function writeSection(content,title,text,includeNested=true){
-  const lines=String(content??'').split('\n'),range=sectionRange(lines,title,includeNested),body=text.trim()?['',...text.trim().split('\n'),'']:[''];
-  if(range.body===undefined)return (content?content+(content.endsWith('\n')?'\n':'\n\n'):'')+['## '+title,...body].join('\n');
-  return [...lines.slice(0,range.body),...body,...lines.slice(range.end)].join('\n');
+  const lines=String(content??'').split('\n'),range=sectionRange(lines,title,includeNested);
+  const headingEnd=range.body===undefined?lines.find(line=>line.endsWith('\r')):lines[range.body-1];
+  const eol=headingEnd?.endsWith('\r')?'\r\n':'\n';
+  const body=text.trim()?['',...text.trim().split(/\r?\n/),'']:[''];
+  if(range.body===undefined)return (content?content+(content.endsWith('\n')?eol:eol+eol):'')+['## '+title,...body].join(eol);
+  // Keep lines outside the replacement byte-for-byte, including mixed line endings.
+  const after=lines.slice(range.end);
+  const replacement=body.join(eol)+(after.length?eol:'');
+  return lines.slice(0,range.body).join('\n')+'\n'+replacement+after.join('\n');
 }
 
 // A list is its bullets: "- one" per line. The page edits items; the note keeps them as bullets.
@@ -87,15 +93,17 @@ export async function writeField(store,bind,{value,base,includeNested=true}){
 }
 
 function writeUnder(store,bind,value,base,note,includeNested){
+  value=value.replace(/\r\n/g,'\n').trim();
+  base=base.replace(/\r\n/g,'\n').trim();
   const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,includeNested);
-  const draft=scanSections(value.trim().split('\n'));
+  const draft=scanSections(value.split('\n'));
   if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
   if(draft.headings.some(h=>!includeNested||h.level<=range.level))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
   const current=readSection(note.content,bind.section,includeNested);
-  if(current!==base.trim()&&current!==value.trim()){
+  if(current!==base&&current!==value){
     try{store.conflict('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
     return {state:'conflict',current};
   }
-  if(current!==value.trim())store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note._hash);
-  return {state:'saved',value:value.trim()};
+  if(current!==value)store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note._hash);
+  return {state:'saved',value};
 }
