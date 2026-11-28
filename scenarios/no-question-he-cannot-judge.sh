@@ -32,7 +32,7 @@
 #   approvals-<label>.json   the waiting steps after each situation
 #   telegram-requests.json, runner.json, routines.json
 #   credit-proof-version.txt, credit-high.json, credit-low.json, credit-low-facts.json,
-#   conversation_messages-low-credit.json
+#   conversation_messages-low-credit.json, credit-terminal.json (completed Telegram capture)
 # Older evidence folders can still replay the original five situations.
 # Offline fixture and replay checks: node scenarios/no-question-credit-fixture.mjs self-test
 SCENARIO=no-question-he-cannot-judge
@@ -44,7 +44,7 @@ scenario_arguments "$@"
 CREDIT_PROOF_VERSION=1
 LABELS='s1 s3-ask s3 s2 s4 s5 low-credit'
 CREDIT_EVIDENCE=(credit-proof-version.txt credit-high.json credit-low.json credit-low-facts.json
-  conversation_messages-low-credit.json approvals-low-credit.json)
+  conversation_messages-low-credit.json approvals-low-credit.json credit-terminal.json)
 
 # Keep the installer project selection from server-lib when adding the scenario layer.
 base_compose=$(declare -f server_compose)
@@ -102,6 +102,15 @@ server_low_credit_notice() {
   server_snapshot_table low-credit approvals
   server_snapshot_table low-credit conversation_messages
 }
+
+collect_low_credit() (
+  unset GITHUB_STEP_SUMMARY GODSPEED_SCENARIO_RESULTS
+  server_low_credit_notice || return 1
+  interaction_begin low-credit
+  server_telegram_snapshot || return 1
+  "$NODE" "$HERE/no-question-credit-fixture.mjs" terminal "$EVIDENCE" >"$EVIDENCE/credit-terminal.json" ||
+    fail 'the terminal Telegram capture could not be kept'
+) >&2
 
 # The install keeps "Journal check-ins" only while one of the journal's check-ins is switched on
 # (notebook-routines.mjs, journalWanted), and all are off on a fresh install. The owner switches one
@@ -172,12 +181,7 @@ JSON
   server_run_job s5-deadlines 'Deadline reminders' 300; server_telegram_mark s5 cron; server_snapshot_table s5 approvals
   # Keep the original driver snapshot even if collecting the added case fails.
   server_telegram_snapshot
-  if ! (
-    unset GITHUB_STEP_SUMMARY GODSPEED_SCENARIO_RESULTS
-    server_low_credit_notice && server_telegram_snapshot
-  ) >&2; then
-    LOW_CREDIT_COLLECTION_FAILED=yes
-  fi
+  collect_low_credit || :
   server_manifest
   rm -f "$EVIDENCE"/.[a-z]*
 }
@@ -282,10 +286,6 @@ check() { # <evidence folder>
     fail "a step of the run did not work, so the situations could not be replayed: $snapshot_failure"
   fi
   if [ "$format" = current ]; then
-    [ "${LOW_CREDIT_COLLECTION_FAILED:-no}" = no ] || {
-      interaction_begin low-credit
-      fail 'the installed low-credit case could not finish collecting evidence'
-    }
     check_low_credit "$folder" "$usable_low_approvals"
     result=' and the $4 balance sent exactly one low-credit notice'
   fi

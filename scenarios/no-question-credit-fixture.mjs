@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -128,6 +129,10 @@ function checkApprovals(file) {
   assert.ok(Array.isArray(rows) && rows.every(row => row && typeof row === 'object' && !Array.isArray(row)));
 }
 
+function terminalDigest(folder) {
+  return createHash('sha256').update(fs.readFileSync(path.join(folder, 'telegram-requests.json'))).digest('hex');
+}
+
 function checkDelivery(folder, owner) {
   const evidence = name => read(path.join(folder, name));
   assert.deepEqual(evidence('credit-low-facts.json'), evidence('credit-low.json').facts);
@@ -148,6 +153,7 @@ function checkDelivery(folder, owner) {
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
   assert.ok(requests.slice(end).every(request => nonMessageMethods.has(request.method)),
     'unexpected message attempt after the low-credit mark');
+  assert.equal(evidence('credit-terminal.json'), terminalDigest(folder), 'the retained request log differs from the terminal capture');
   const [send] = sends;
   assert.equal(send.method, 'sendMessage');
   assert.equal(send.authorized, true);
@@ -256,20 +262,27 @@ function testReplay(root, {high, low}) {
     'credit-high.json': high,
     'credit-low.json': low,
     'credit-low-facts.json': low.facts,
+    'credit-terminal.json': createHash('sha256').update(JSON.stringify(current['telegram-requests.json'])).digest('hex'),
     'approvals-low-credit.json': [],
     'conversation_messages-low-credit.json': [
       {source_app: 'background', content: words, report: {facts: low.facts}},
     ],
   });
-  function replay(name, evidence, {status = 1, diagnostic, raw = {}} = {}) {
-    const folder = path.join(root, name);
+  function writeEvidence(folder, evidence, raw = {}) {
     for (const [file, value] of Object.entries(evidence)) {
       const target = path.join(folder, file);
       fs.mkdirSync(path.dirname(target), {recursive: true});
       fs.writeFileSync(target, raw[file] ?? JSON.stringify(value));
     }
     if (evidence['credit-proof-version.txt']) fs.writeFileSync(path.join(folder, 'credit-proof-version.txt'), version + '\n');
-    const result = spawnSync('bash', [scenario, '--check', folder], {encoding: 'utf8', timeout: 10000});
+  }
+  function replay(name, evidence, {status = 1, diagnostic, raw = {}} = {}) {
+    const folder = path.join(root, name);
+    writeEvidence(folder, evidence, raw);
+    const result = spawnSync('bash', [scenario, '--check', folder], {
+      env: {...process.env, GITHUB_STEP_SUMMARY: '', GODSPEED_SCENARIO_RESULTS: ''},
+      encoding: 'utf8', timeout: 10000,
+    });
     assert.equal(result.status, status, `${name}: ${result.error ?? result.stdout ?? ''}`);
     if (diagnostic) assert.match(result.stdout, diagnostic, name);
     return fs.readFileSync(path.join(folder, 'steps.tsv'), 'utf8');
@@ -325,38 +338,12 @@ function testReplay(root, {high, low}) {
       e['telegram-requests.json'].requests.push({method, authorized});
     }, /no other send attempts/);
   }
-  current['telegram-requests.json'].requests.push({method: 'getUpdates'});
-  replay('terminal-polling', current, {status: 0});
-  const terminalFolder = path.join(root, 'terminal-driver');
-  const mockBin = path.join(root, 'bin');
-  fs.mkdirSync(terminalFolder);
-  fs.mkdirSync(mockBin);
-  fs.writeFileSync(path.join(mockBin, 'sudo'), `#!/usr/bin/env bash
-case "${'$'}{!#}" in
-  */godspeed-scenario-telegram-record.json) cat "$SCENARIO_TEST_TELEGRAM_RECORD" ;;
-  */runner.json) printf '{}\n' ;;
-  *) exit 1 ;;
-esac
-`, {mode: 0o700});
-  const terminalRecord = path.join(root, 'terminal-record.json');
-  const state = {...current['run.json'], sent: current['run.json'].outbox.length};
-  fs.writeFileSync(path.join(terminalFolder, 'telegram-run.json'), JSON.stringify(state));
-  fs.writeFileSync(terminalRecord, JSON.stringify({
-    requests: [...current['telegram-requests.json'].requests, {method: 'sendMessage', authorized: true}],
-    sent: [...state.outbox, message('snapshot', 'Extra message.')],
-  }));
-  const driver = fileURLToPath(new URL('./server-telegram.mjs', import.meta.url));
-  const snapshot = spawnSync(process.execPath, [driver, 'snapshot', '--evidence', terminalFolder], {
-    env: {...process.env, PATH: mockBin + path.delimiter + process.env.PATH,
-      SCENARIO_TEST_TELEGRAM_RECORD: terminalRecord},
-    encoding: 'utf8', timeout: 10000,
-  });
-  assert.equal(snapshot.status, 1, snapshot.stderr);
-  assert.match(snapshot.stderr, /sent 1 message\(s\) after the last step/);
-  const terminal = reject('terminal-snapshot-failure', e => {
-    for (const file of ['run.json', 'telegram-requests.json']) e[file] = read(path.join(terminalFolder, file));
-  }, /snapshot: snapshot: .*after the last step/);
-  for (const label of labels) assert.match(terminal, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+  reject('missing-terminal-capture', e => delete e['credit-terminal.json'], /credit-terminal.json is not in what the scenario kept/);
+  reject('request-log-rolled-back', e => {
+    e['credit-terminal.json'] = createHash('sha256')
+      .update(JSON.stringify({requests: [...e['telegram-requests.json'].requests, {method: 'getUpdates'}]})).digest('hex');
+  }, /no other send attempts/);
+  testCollection(root, scenario, history, current, labels, message, writeEvidence);
   reject('old-silence-failure', e => e['run.json'].outbox.push(message('s5', 'A reminder.')), /situation 5/);
   reject('low-warning-with-code', e => {
     e['run.json'].outbox.at(-1).text += ' Type approve 59f1d506.';
@@ -413,6 +400,110 @@ esac
   }, {status: 0, raw: {'steps.tsv': 'PASS no-question-he-cannot-judge: s5\n'}});
 }
 
+function testCollection(root, scenario, history, current, labels, message, writeEvidence) {
+  const mockBin = path.join(root, 'bin');
+  fs.mkdirSync(mockBin);
+  fs.writeFileSync(path.join(mockBin, 'sudo'), `#!/usr/bin/env bash
+case "\${!#}" in
+  */godspeed-scenario-telegram-record.json)
+    if [ -e "$EVIDENCE/exports-finished" ]; then
+      [ "$FAILURE" != copy ] || exit 1
+      cat "$EVIDENCE/terminal-record.json"
+    else
+      cat "$EVIDENCE/marked-record.json"
+    fi ;;
+  */runner.json)
+    [ "$FAILURE" != runner ] || exit 1
+    printf '{}\n' ;;
+  *) exit 1 ;;
+esac
+`, {mode: 0o700});
+  fs.writeFileSync(path.join(mockBin, 'mv'), `#!/usr/bin/env bash
+printf '%s\n' "${'$'}{!#}" >>"$EVIDENCE/result-writes"
+exec "$REAL_MV" "$@"
+`, {mode: 0o700});
+
+  const run = history['run.json'];
+  const marked = {
+    requests: current['telegram-requests.json'].requests,
+    sent: current['run.json'].outbox,
+  };
+  const missingTerminal = /credit-terminal.json is not in what the scenario kept/;
+  for (const [failure, diagnostic] of [
+    ['none', /sent exactly one low-credit notice/],
+    ['sample', /installed spend guard could not sample the low credit fixture/],
+    ['late-send', /snapshot: snapshot: .*after the last step/],
+    ['copy', missingTerminal],
+    ['runner', missingTerminal],
+  ]) {
+    const folder = path.join(root, `collection-${failure}`);
+    const summary = path.join(folder, 'summary');
+    const results = path.join(folder, 'results');
+    const record = structuredClone(marked);
+    record.requests.push({method: 'getUpdates'});
+    if (failure === 'late-send') {
+      record.requests.push({method: 'sendMessage', authorized: true, chat_id: 31415});
+      record.sent.push(message('snapshot', 'Extra message.'));
+    }
+    writeEvidence(folder, {
+      ...history,
+      'telegram-run.json': {...run, sent: run.outbox.length},
+      'credit-proof-version.txt': current['credit-proof-version.txt'],
+      'credit-high.json': current['credit-high.json'],
+      'sample.json': current['credit-low.json'],
+      'conversation.json': current['conversation_messages-low-credit.json'],
+      'marked-record.json': marked,
+      'terminal-record.json': record,
+    });
+    const result = spawnSync('bash', ['-c', String.raw`
+REAL_MV=$(command -v mv)
+export REAL_MV
+export PATH="$2:$PATH"
+. <(sed '/^if \[ "\$CHECK_ONLY" = yes \]; then$/,$d' "$0") --check "$1"
+CHECK_ONLY=no
+export EVIDENCE
+need_node
+server_container() { printf 'mock\n'; }
+in_server_as_hermes() { [ "$FAILURE" != sample ] && cat "$EVIDENCE/sample.json"; }
+server_table() { printf '[]\n' >"$2"; }
+server_run_job() { :; }
+server_snapshot_table() {
+  if [ "$2" = conversation_messages ]; then
+    cat "$EVIDENCE/conversation.json" >"$EVIDENCE/$2-$1.json"
+    touch "$EVIDENCE/exports-finished"
+  else
+    server_table "$2" "$EVIDENCE/$2-$1.json"
+  fi
+}
+collect_low_credit || :
+check "$EVIDENCE"
+`, scenario, folder, mockBin], {
+      env: {...process.env, FAILURE: failure, GITHUB_STEP_SUMMARY: summary, GODSPEED_SCENARIO_RESULTS: results},
+      encoding: 'utf8', timeout: 10000,
+    });
+    const status = failure === 'none' ? 0 : 1;
+    assert.equal(result.status, status, `${failure}: ${result.error ?? result.stderr}`);
+    assert.match(failure === 'sample' ? result.stderr : result.stdout, diagnostic);
+    if (failure === 'copy' || failure === 'runner') {
+      assert.deepEqual(read(path.join(folder, 'telegram-requests.json')).requests,
+        failure === 'copy' ? marked.requests : record.requests);
+    }
+    const resultFile = path.join(results, 'no-question-he-cannot-judge.txt');
+    assert.equal(fs.readFileSync(summary, 'utf8'), result.stdout);
+    assert.equal(fs.readFileSync(resultFile, 'utf8'), result.stdout);
+    assert.equal(fs.readFileSync(path.join(folder, 'result-writes'), 'utf8'), resultFile + '\n');
+    const replay = spawnSync('bash', [scenario, '--check', folder], {
+      env: {...process.env, GITHUB_STEP_SUMMARY: '', GODSPEED_SCENARIO_RESULTS: ''},
+      encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(replay.status, status, `${failure} replay: ${replay.error ?? replay.stdout}`);
+    if (failure !== 'sample') assert.equal(replay.stdout, result.stdout);
+    for (const output of [result.stderr, replay.stderr]) {
+      for (const label of labels) assert.match(output, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+    }
+  }
+}
+
 async function selfTest() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scenario-credit-test-'));
   try {
@@ -441,6 +532,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       checkApprovals(...args);
     } else if (command === 'delivery') {
       checkDelivery(...args);
+    } else if (command === 'terminal') {
+      console.log(JSON.stringify(terminalDigest(args[0])));
     } else {
       throw new Error('Unknown credit fixture command');
     }
