@@ -46,6 +46,20 @@ test('an already enabled list gains the reply plugin',t=>{
  assert.ok(configList(readConfigValue(fs.readFileSync(path.join(home,'config.yaml'),'utf8'),['plugins','enabled'])).includes('godspeed-reply'));
 });
 
+test('duplicate plugin selections left by an assistant update become one list',t=>{
+ const {root,home}=setup(t);
+ fs.writeFileSync(path.join(home,'config.yaml'),'plugins:\n  clone_timeout_seconds: 300\n  enabled: []\n  enabled:\n    - "my-own"\n    - "godspeed-coach"\n  disabled: []\nmodel:\n  provider: auto\n');
+ const first=wire(root,home);assert.equal(first.status,0,first.stderr);
+ const text=fs.readFileSync(path.join(home,'config.yaml'),'utf8'),block=text.match(/^plugins:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*/m)?.[0]||'';
+ assert.equal((block.match(/^  enabled:/gm)||[]).length,1,block);
+ assert.match(block,/^  disabled: \[\]$/m);
+ const enabled=configList(readConfigValue(text,['plugins','enabled']));
+ assert.ok(enabled.includes('my-own'),'the user plugin stays enabled');
+ assert.ok(enabled.includes('godspeed-reply'),'Godspeed plugins are enabled');
+ const again=wire(root,home);assert.equal(again.status,0,again.stderr);
+ assert.equal(fs.readFileSync(path.join(home,'config.yaml'),'utf8'),text,'a later wiring remains unchanged');
+});
+
 const banner='# Model Configuration';
 const disabled='  disabled: ["godspeed-headache", "my-disabled"]';
 const nextSection='model:\n  provider: auto\n  enabled: true\n';
@@ -132,6 +146,34 @@ test('wiring accepts document markers, anchors, escaped continuations and altern
   assert.ok(doc.toJS().plugins.enabled.includes('godspeed-reply'));
   if(section.includes('disabled:'))assert.deepEqual(doc.toJS().plugins.disabled,['godspeed-headache']);
   if(section.includes('# detached'))assert.ok(text.includes('# detached'));
+ }
+});
+
+test('repair and wiring preserve the original values of aliases to rewritten plugin lists',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
+ for(const selection of [
+  'plugins:\n  enabled: &first [owner-one]\n  enabled: &second\n    - owner-two\n  disabled: [godspeed-headache]\n',
+  'plugins: {enabled: &first [owner-one], enabled: &second [owner-two], disabled: [godspeed-headache]}\n',
+  'plugins: {enabled: &first [owner-one], disabled: [godspeed-headache]}\n',
+ ]){
+  const duplicate=selection.includes('&second');
+  const original=selection+'previous_plugins: *first\nother_previous_plugins: *first\n'+
+   (duplicate?'second_selection: *second\n':'');
+  for(const run of [()=>spawnSync(process.execPath,[repair,home],{encoding:'utf8'}),()=>wire(root,home)]){
+   fs.writeFileSync(file,original);
+   const result=run();
+   assert.equal(result.status,0,result.stderr);
+   const doc=parseDocument(fs.readFileSync(file,'utf8'));
+   assert.deepEqual(doc.errors,[]);
+   const config=doc.toJS();
+   const owners=duplicate?['owner-one','owner-two']:['owner-one'];
+   assert.deepEqual(config.plugins.enabled.slice(0,owners.length),owners);
+   assert.deepEqual(config.plugins.disabled,['godspeed-headache']);
+   assert.deepEqual(config.previous_plugins,['owner-one']);
+   assert.strictEqual(config.previous_plugins,config.other_previous_plugins);
+   if(duplicate)assert.deepEqual(config.second_selection,['owner-two']);
+  }
  }
 });
 

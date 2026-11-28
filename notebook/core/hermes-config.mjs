@@ -142,6 +142,8 @@ function pluginDocument(text) {
    if(map===plugins&&value==='<<')throw invalid();
    keys.add(value);
   }
+ },Alias(_,alias){
+  if(!alias.resolve(doc))throw invalid();
  }});
  return {doc,section,plugins};
 }
@@ -158,10 +160,30 @@ function flowSeparator(map) {
  return !map.items.length?'':trailingComma?' ':', ';
 }
 
+const inlineYaml=value=>JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+
+// Replacing an enabled list must not change settings that reference its original value.
+// Move each referenced anchor to its first surviving alias, where later aliases can still find it.
+function preserveSelectionAnchors(text,doc,enabled) {
+ const replaced=new Set();
+ for(const {value} of enabled)visit(value,{Node(_,node){replaced.add(node);}});
+ const edits=[];
+ const moved=new Set();
+ visit(doc,{Alias(_,alias,ancestors){
+  if(replaced.has(alias)||ancestors.some(node=>replaced.has(node)))return;
+  const source=alias.resolve(doc);
+  if(!replaced.has(source)||moved.has(source))return;
+  moved.add(source);
+  edits.push([alias.range[0],alias.range[1],'&'+source.anchor+' '+inlineYaml(source.toJS(doc))]);
+ }});
+ for(const [start,end,replacement] of edits.reverse())text=text.slice(0,start)+replacement+text.slice(end);
+ return text;
+}
+
 export function editPluginSelection(text, additionsForDisabled) {
- const {doc,section,plugins}=pluginDocument(text);
- const pairs=isMap(plugins)?plugins.items:[];
- const enabled=pairs.filter(({key})=>key?.value==='enabled');
+ let {doc,section,plugins}=pluginDocument(text);
+ let pairs=isMap(plugins)?plugins.items:[];
+ let enabled=pairs.filter(({key})=>key?.value==='enabled');
  const decode=(node,key)=>{
   try{return pluginNames(node?.toJS(doc),key);}
   catch(error){
@@ -177,7 +199,14 @@ export function editPluginSelection(text, additionsForDisabled) {
  if(!additionsForDisabled&&enabled.length<2)return {text,names};
  if(enabled.length===1&&JSON.stringify(decode(enabled[0].value,'enabled'))===JSON.stringify(names))return {text,names};
 
- const list=('['+names.map(name=>JSON.stringify(name)).join(', ')+']').replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+ const withAnchors=preserveSelectionAnchors(text,doc,enabled);
+ if(withAnchors!==text){
+  text=withAnchors;
+  ({doc,section,plugins}=pluginDocument(text));
+  pairs=plugins.items;
+  enabled=pairs.filter(({key})=>key?.value==='enabled');
+ }
+ const list='['+names.map(inlineYaml).join(', ')+']';
  const eol=text.includes('\r\n')?'\r\n':'\n';
  const splice=(start,end,value)=>text=text.slice(0,start)+value+text.slice(end);
  const append=(end,value)=>splice(end,end,(end&&!text.slice(0,end).endsWith('\n')?eol:'')+value+eol);
@@ -206,7 +235,9 @@ export function editPluginSelection(text, additionsForDisabled) {
    const formatted=flow.toString({lineWidth:0,verifyAliasOrder:false}).trim().replaceAll('\n',eol+'  ');
    splice(plugins.range[0],plugins.range[1],formatted);
   }else if(enabled.length){
-   const [start,end]=enabled[0].value.range;
+   const {value,srcToken}=enabled[0];
+   const anchor=srcToken.sep.find(token=>token.type==='anchor');
+   const start=anchor?.offset??value.range[0],end=value.range[1];
    splice(start,end,(start===end?' ':'')+list);
   }else if(plugins?.flow&&(pairs.length||doc.contents.flow)){
    const end=plugins.range[1]-1;
