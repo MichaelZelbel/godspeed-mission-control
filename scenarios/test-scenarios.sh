@@ -2801,6 +2801,54 @@ else
   bad "update-removes-only-unchanged-skills does not install both computers from WITH_THE_VIDEO_SKILLS=candidate/2.0.0-beta.12 alone ($UR_INSTALLS installs from it)"
 fi
 
+historical_video_setup_case() {
+  local label=$1 kernel=$2 package_manager=$3 refresh_status=$4 setup_status=$5 expected_status=$6 expected_log=$7
+  local output status
+  output=$(
+    exec 2>&1
+    source "$UR_SCRIPT"
+    PATH="$TMP/no-host-tools"
+    NODE=node_stub
+    uname() { printf '%s\n' "$kernel"; }
+    if [ "$package_manager" = apt ]; then
+      apt-get() { return 99; }
+    fi
+    sudo() {
+      printf '%s\n' "$*" >&2
+      return "$refresh_status"
+    }
+    product_script() { printf '%s/%s\n' "$1" "$2"; }
+    node_stub() {
+      printf 'CUDA=%s home=%s %s\n' "${ONNXRUNTIME_NODE_INSTALL_CUDA:-}" "$GODSPEED_VIDEO_HOME" "$*"
+      return "$setup_status"
+    }
+    ONNXRUNTIME_NODE_INSTALL_CUDA=caller
+    returned=0
+    set_up_historical_video_addon /computer-b || returned=$?
+    printf 'Caller CUDA=%s\n' "$ONNXRUNTIME_NODE_INSTALL_CUDA"
+    exit "$returned"
+  )
+  status=$?
+  if [ "$status" = "$expected_status" ] && [ "$output" = "$expected_log"$'\nCaller CUDA=caller' ]; then
+    ok "$label"
+  else
+    bad "$label (exit $status: $output)"
+  fi
+}
+
+refresh='apt-get update --error-on=any'
+setup='CUDA=skip home=/computer-b/.godspeed/mc-video /computer-b/third-party/addons/mc-video/bin/mc-video.mjs setup --godspeed /computer-b --yes --skip-proof'
+historical_video_setup_case 'historical video setup refreshes apt before CPU-only setup' \
+  Linux apt 0 0 0 "$refresh"$'\n'"$setup"
+historical_video_setup_case 'historical video setup stops at a failed apt refresh' \
+  Linux apt 100 0 100 "$refresh"
+historical_video_setup_case 'historical video setup returns the add-on failure' \
+  Linux apt 0 7 7 "$refresh"$'\n'"$setup"
+historical_video_setup_case 'historical video setup on Linux without apt skips the refresh' \
+  Linux dnf 0 0 0 "$setup"
+historical_video_setup_case 'historical video setup on macOS skips the refresh' \
+  Darwin apt 0 0 0 "$setup"
+
 # ======================================== 14. briefing-breaks-a-rule (2.0.0-beta.14, 4)
 # What the scenario saw on a machine where a line the morning brief must carry broke the owner's voice
 # rules: the brief was saved and delivered without it, and a repair item reported it.

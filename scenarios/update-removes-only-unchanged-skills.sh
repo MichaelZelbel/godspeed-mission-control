@@ -31,13 +31,12 @@
 #   two-version-before.txt / two-version-after.txt   the second computer, the one with the add-on
 #   two-before.txt                    its skills folder on the last version with the video skills
 #   one-start.log / two-start.log     the install of that version on each computer
-#   two-setup.log / two-setup-code.txt  the video add-on's own setup on it
+#   two-setup.log / two-setup-code.txt  the dependency preparation and the video add-on's own setup
 #   two-after-addon.txt / two-after.txt  its skills folder after that setup, and after the update
 #   two-trace.log                     what the update did on it
 SCENARIO=update-removes-only-unchanged-skills
 # shellcheck source=scenarios/scenario-lib.sh
-. "$(dirname "$0")/scenario-lib.sh"
-scenario_arguments "$@"
+. "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
 
 # THE LAST VERSION THAT HANDED OUT THE VIDEO SKILLS, by its own tag. This scenario used to install
 # whatever the install line on the website gave, which was 2.0.0-beta.12 while 2.0.0-beta.13 was
@@ -73,10 +72,18 @@ valued() { # <file> <name>
   sed -n "s/^$2=//p" "$1" | head -n 1
 }
 
+set_up_historical_video_addon() { # <root>
+  # The shipped setup uses apt's existing indexes and its renderer defaults to a CUDA download.
+  if [ "$(uname -s)" = Linux ] && command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update --error-on=any || return
+  fi
+  ONNXRUNTIME_NODE_INSTALL_CUDA=skip mc_video_on "$1" setup --godspeed "$1" --yes --skip-proof
+}
+
 act() {
   fresh_evidence
   install_paths
-  local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}} b skill
+  local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}} b skill setup_code=0
   b=$work/computer-b
   rm -rf "$b"
   printf '%s\n' "$VIDEO_SKILLS" >"$EVIDENCE/video-skills.txt"
@@ -113,8 +120,8 @@ act() {
   read_version "$b"
   printf '%s\n' "$VERSION" >"$EVIDENCE/two-version-before.txt"
   skills_of "$b" "$EVIDENCE/two-before.txt"
-  mc_video_on "$b" setup --godspeed "$b" --yes --skip-proof >"$EVIDENCE/two-setup.log" 2>&1
-  printf '%s\n' "$?" >"$EVIDENCE/two-setup-code.txt"
+  set_up_historical_video_addon "$b" >"$EVIDENCE/two-setup.log" 2>&1 || setup_code=$?
+  printf '%s\n' "$setup_code" >"$EVIDENCE/two-setup-code.txt"
   sed 's/^/  | /' "$EVIDENCE/two-setup.log" >&2
   skills_of "$b" "$EVIDENCE/two-after-addon.txt"
 
@@ -185,10 +192,12 @@ check() { # <evidence folder>
   pass "from $(tr -d ' \n\r' <"$folder/one-version-before.txt") to $(tr -d ' \n\r' <"$folder/one-version-after.txt"), the stage's own commit: the $EDITED the reader had changed is still there with their own line and its own bytes, every one of the other $(($(grep -c . "$folder/video-skills.txt") - 1)) unchanged video skills is gone, and the install with the video add-on set up on it kept all $(grep -c . "$folder/video-skills.txt")"
 }
 
-if [ "$CHECK_ONLY" = yes ]; then
-  install_paths
-  check "$EVIDENCE"
-else
-  act
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  scenario_arguments "$@"
+  if [ "$CHECK_ONLY" = yes ]; then
+    install_paths
+  else
+    act
+  fi
   check "$EVIDENCE"
 fi
