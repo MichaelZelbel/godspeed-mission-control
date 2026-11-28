@@ -225,14 +225,16 @@ function checkDelivery(folder, owner) {
   // Any edit or deletion changes what someone sees, whatever chat it targets. A menu request
   // is housekeeping only when it repeats the menu last registered for its scope before the interval.
   const menus = new Map();
+  // Only requests Telegram would accept count, and a deleted menu is no longer registered.
   for (const request of requests.slice(0, start)) {
-    if (request.method === 'setMyCommands' && digestPattern.test(request.menu_scope_digest ?? '')) {
-      menus.set(request.menu_scope_digest, request.commands_digest);
-    }
+    if (request.authorized !== true || !digestPattern.test(request.menu_scope_digest ?? '')) continue;
+    if (request.method === 'setMyCommands') menus.set(request.menu_scope_digest, request.commands_digest);
+    if (request.method === 'deleteMyCommands') menus.delete(request.menu_scope_digest);
   }
   const harmless = request => nonMessageMethods.has(request.method) ||
     (request.method === 'answerCallbackQuery' && request.callback_silent === true) ||
-    (request.method === 'setMyCommands' && digestPattern.test(request.commands_digest ?? '') &&
+    (request.method === 'setMyCommands' && request.authorized === true &&
+      digestPattern.test(request.commands_digest ?? '') &&
       menus.get(request.menu_scope_digest) === request.commands_digest);
   const sends = requests.slice(start, end).filter(request => !harmless(request));
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
@@ -365,12 +367,19 @@ with fixture.serve(fixture.Fake(token, {}, sys.argv[2])) as server:
     query = urllib.parse.urlencode({"commands": json.dumps(menu)})
     with urllib.request.urlopen(menus + "?" + query, timeout=2) as response:
         assert json.load(response)["result"] is True
+    request = urllib.request.Request(menus.replace("setMyCommands", "deleteMyCommands"), b"{}",
+                                     {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=2) as response:
+        assert json.load(response)["result"] is True
 `, fixture, record], {encoding: 'utf8', timeout: 10000});
   assert.equal(result.status, 0, result.error ?? result.stderr);
   const requests = read(record).requests.map(({t, ...request}) => request);
   const callbacks = requests.slice(0, 5);
   assert.deepEqual(callbacks, [true, false, false, true, false].map(callback_silent =>
     ({method: 'answerCallbackQuery', authorized: true, callback_silent})));
+  const deletion = requests.pop();
+  assert.equal(deletion.method, 'deleteMyCommands');
+  assert.equal(deletion.commands_digest, undefined);
   const menus = requests.slice(5);
   assert.equal(menus.length, 5);
   for (const request of menus) {
@@ -385,7 +394,8 @@ with fixture.serve(fixture.Fake(token, {}, sys.argv[2])) as server:
   assert.notEqual(menus[3].menu_scope_digest, menus[0].menu_scope_digest);
   assert.equal(menus[2].menu_scope_digest, menus[0].menu_scope_digest);
   assert.equal(fromQuery, menu);
-  return [...callbacks, menus[0], menus[2], menus[3]];
+  assert.equal(deletion.menu_scope_digest, menus[0].menu_scope_digest);
+  return [...callbacks, menus[0], menus[2], menus[3], deletion];
 }
 
 function testReplay(root, {high, low}) {
@@ -408,7 +418,7 @@ function testReplay(root, {high, low}) {
   const version = '2';
   const confirmationId = 101;
   const warningId = 102;
-  const [ack, notification, alert, emptyAck, redirect, menu, changedMenu, scopedMenu] = recordCallbacks(root);
+  const [ack, notification, alert, emptyAck, redirect, menu, changedMenu, scopedMenu, menuDeletion] = recordCallbacks(root);
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
   current['run.json'].outbox.push(message('low-credit', words));
@@ -561,6 +571,27 @@ function testReplay(root, {high, low}) {
   reject('menu-without-earlier-menu', e => {
     e['telegram-requests.json'].requests[0] = {method: 'getMe'};
   }, /no other send attempts/);
+  for (const [kind, earlier] of Object.entries({
+    'deleted-before-interval': menuDeletion,
+    'unauthorized-before-interval': {...changedMenu, authorized: false},
+  })) {
+    reject(`menu-${kind}`, e => {
+      const requests = e['telegram-requests.json'].requests;
+      if (kind.startsWith('unauthorized')) {
+        // The menu shown stays the changed one; an unauthorized repeat of the old one must not count.
+        requests[0] = changedMenu;
+        requests.splice(2, 0, {...menu, authorized: false});
+      } else {
+        requests.splice(2, 0, earlier);
+      }
+      for (const step of e['run.json'].steps) step.request_end++;
+    }, /no other send attempts/);
+  }
+  reject('menu-unauthorized-in-interval', e => {
+    const requests = e['telegram-requests.json'].requests;
+    requests.splice(requests.indexOf(ack), 0, {...menu, authorized: false});
+    e['run.json'].steps.at(-1).request_end++;
+  }, /no other send attempts/);
   reject('menu-restored-after-change', e => {
     e['telegram-requests.json'].requests.splice(2, 0, changedMenu);
     for (const step of e['run.json'].steps) step.request_end++;
@@ -666,6 +697,8 @@ exec "$REAL_NODE" "$@"
     ['callback-before-mark', /no other send attempts/],
     ['callback-after-mark', /no other send attempts/],
     ['menu-before-mark', /no other send attempts/],
+    ['menu-after-mark', /no other send attempts/],
+    ['other-chat-before-mark', /no other send attempts/],
     ['other-chat-after-mark', /no other send attempts/],
     ['sample', /installed spend guard could not sample the low credit fixture/],
     ['late-send', /snapshot: snapshot: .*after the last step/],
@@ -679,8 +712,12 @@ exec "$REAL_NODE" "$@"
     const markRecord = structuredClone(marked);
     if (failure === 'callback-before-mark') markRecord.requests.push(alert);
     if (failure === 'menu-before-mark') markRecord.requests.push(changedMenu);
+    if (failure === 'other-chat-before-mark') {
+      markRecord.requests.push({method: 'editMessageText', authorized: true, chat_id: 12345, message_id: 7});
+    }
     const record = structuredClone(markRecord);
     record.requests.push({method: 'getUpdates'}, failure === 'callback-after-mark' ? alert : ack);
+    if (failure === 'menu-after-mark') record.requests.push(changedMenu);
     if (failure === 'other-chat-after-mark') {
       record.requests.push({method: 'deleteMessage', authorized: true, chat_id: '-1001234', message_id: 7});
     }
