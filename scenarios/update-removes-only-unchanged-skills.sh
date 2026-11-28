@@ -4,7 +4,7 @@
 #
 # What it proves (godspeed-dev, releases/godspeed-2.0.0-beta.13-charm-video-notebook/plan.md,
 # scenario 3 and item 2): from the last version with the video skills, where every new install still
-# gets the twenty-five video skills, an install where the reader changed one of them by hand keeps that one
+# gets the video skills, an install where the reader changed one of them by hand keeps that one
 # and loses the unchanged others when it is updated to the stage; and an install where the video
 # add-on is set up keeps them all.
 #
@@ -21,7 +21,7 @@
 #   bash scenarios/update-removes-only-unchanged-skills.sh --check <folder>
 #
 # What it keeps for its checking part:
-#   video-skills.txt                  the twenty-five names, the release plan's own list
+#   video-skills.txt                  the shared list of video skills the scenario judges
 #   stage.json                        the stage's own file, to say what the update should have made
 #   one-version-before.txt / one-version-after.txt   the first computer before the update and after
 #   one-before.txt / one-after.txt    its skills folder before the update and after
@@ -31,17 +31,16 @@
 #   two-version-before.txt / two-version-after.txt   the second computer, the one with the add-on
 #   two-before.txt                    its skills folder on the last version with the video skills
 #   one-start.log / two-start.log     the install of that version on each computer
-#   two-setup.log / two-setup-code.txt  the video add-on's own setup on it
+#   two-setup.log / two-setup-code.txt  the dependency preparation and the video add-on's own setup
 #   two-after-addon.txt / two-after.txt  its skills folder after that setup, and after the update
 #   two-trace.log                     what the update did on it
 SCENARIO=update-removes-only-unchanged-skills
 # shellcheck source=scenarios/scenario-lib.sh
-. "$(dirname "$0")/scenario-lib.sh"
-scenario_arguments "$@"
+. "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
 
 # THE LAST VERSION THAT HANDED OUT THE VIDEO SKILLS, by its own tag. This scenario used to install
 # whatever the install line on the website gave, which was 2.0.0-beta.12 while 2.0.0-beta.13 was
-# being built, and every new install still got the twenty-five video skills. From 2.0.0-beta.13 on
+# being built, and every new install still got the video skills. From 2.0.0-beta.13 on
 # a new install gets none, so from that line there is nothing to remove (it failed so on
 # candidate/2.0.0-beta.14). It installs the last version with them instead, for every candidate after this one, the way
 # reminders-move-keeps-everything installs BEFORE_THE_MOVE.
@@ -73,10 +72,57 @@ valued() { # <file> <name>
   sed -n "s/^$2=//p" "$1" | head -n 1
 }
 
+set_up_historical_video_addon() ( # <root> <setup log>
+  local shim setup_status=0 log_status=0 temp_root=${TMPDIR:-/tmp}
+  exec >"$2" 2>&1 || return
+  case "$temp_root" in *:*) temp_root=/tmp ;; esac
+  shim=$(mktemp -d "$temp_root/godspeed-video-sudo.XXXXXXXX") || return
+  trap 'rm -rf "$shim"' EXIT
+  # The shipped setup decides whether to install tools. Refresh only when it asks apt to install.
+  cat >"$shim/sudo" <<'EOF' || return
+#!/bin/sh
+PATH=${PATH#*:}
+if [ "${1:-}" != apt-get ] || [ "${2:-}" != install ]; then
+  exec sudo "$@"
+fi
+
+phase='index refresh'
+status=0
+sudo apt-get update --error-on=any || status=$?
+if [ "$status" = 0 ]; then
+  phase=install
+  sudo "$@" || status=$?
+fi
+if [ "$status" != 0 ]; then
+  printf 'apt %s failed (exit %s)\n' "$phase" "$status" >&2
+  if ! printf '%s\n' "$status" >"${0%/*}/apt-status"; then
+    printf 'apt setup result could not be recorded\n' >&2
+  fi
+fi
+exit "$status"
+EOF
+  chmod +x "$shim/sudo" || return
+  export PATH="$shim:$PATH"
+  if [ "$(type -P sudo)" != "$shim/sudo" ]; then
+    printf 'apt setup could not find its sudo wrapper\n' >&2
+    return 1
+  fi
+  ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
+    mc_video_on "$1" setup --godspeed "$1" --yes --skip-proof || setup_status=$?
+  # The pinned child inherits stderr for the package command. Its log still
+  # records a failed status write even if the child itself returns success.
+  grep -Fx 'apt setup result could not be recorded' "$2" >/dev/null || log_status=$?
+  [ "$log_status" = 1 ] || return 1
+  if [ -f "$shim/apt-status" ]; then
+    read -r setup_status <"$shim/apt-status" || return 1
+  fi
+  return "$setup_status"
+)
+
 act() {
   fresh_evidence
   install_paths
-  local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}} b skill
+  local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}} b skill setup_code=0
   b=$work/computer-b
   rm -rf "$b"
   printf '%s\n' "$VIDEO_SKILLS" >"$EVIDENCE/video-skills.txt"
@@ -113,8 +159,8 @@ act() {
   read_version "$b"
   printf '%s\n' "$VERSION" >"$EVIDENCE/two-version-before.txt"
   skills_of "$b" "$EVIDENCE/two-before.txt"
-  mc_video_on "$b" setup --godspeed "$b" --yes --skip-proof >"$EVIDENCE/two-setup.log" 2>&1
-  printf '%s\n' "$?" >"$EVIDENCE/two-setup-code.txt"
+  set_up_historical_video_addon "$b" "$EVIDENCE/two-setup.log" || setup_code=$?
+  printf '%s\n' "$setup_code" >"$EVIDENCE/two-setup-code.txt"
   sed 's/^/  | /' "$EVIDENCE/two-setup.log" >&2
   skills_of "$b" "$EVIDENCE/two-after-addon.txt"
 
@@ -141,7 +187,7 @@ the_stage_was_installed() { # <folder> <which computer> <version file> <trace>
 }
 
 check() { # <evidence folder>
-  local folder=$1 before present left stayed
+  local folder=$1 before present left stayed setup_code
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of an update"
   need_node
   kept_all "$folder" 'the two computers before the update and after it' \
@@ -173,8 +219,9 @@ check() { # <evidence folder>
     fail "$(how_many "$left") unchanged video skills are still in the reader's skills folder after the update: $left"
 
   # 3. The install with the video add-on keeps them all.
-  [ "$(tr -d ' \n\r' <"$folder/two-setup-code.txt")" = 0 ] ||
-    fail "the video add-on's own setup on the second computer ended $(tr -d ' \n\r' <"$folder/two-setup-code.txt"), so there was no install with the add-on to update: $(grep -E '^(not yet|error|look)' "$folder/two-setup.log" | tr '\n' ' ' | cut -c1-200)"
+  setup_code=$(tr -d ' \n\r' <"$folder/two-setup-code.txt")
+  [ "$setup_code" = 0 ] ||
+    fail "the video setup prerequisite on the second computer ended $setup_code, so there was no install with the add-on to update: $(grep -E '^(E:|apt (index refresh failed|install failed|setup )|not yet|error|look)' "$folder/two-setup.log" | tr '\n' ' ' | cut -c1-200)"
   stayed=$(skills_missing "$folder/two-after-addon.txt" "$folder/video-skills.txt")
   [ -z "$stayed" ] ||
     fail "the video add-on's setup left the second computer without $(how_many "$stayed") of the video skills before the update even ran: $stayed"
@@ -185,10 +232,12 @@ check() { # <evidence folder>
   pass "from $(tr -d ' \n\r' <"$folder/one-version-before.txt") to $(tr -d ' \n\r' <"$folder/one-version-after.txt"), the stage's own commit: the $EDITED the reader had changed is still there with their own line and its own bytes, every one of the other $(($(grep -c . "$folder/video-skills.txt") - 1)) unchanged video skills is gone, and the install with the video add-on set up on it kept all $(grep -c . "$folder/video-skills.txt")"
 }
 
-if [ "$CHECK_ONLY" = yes ]; then
-  install_paths
-  check "$EVIDENCE"
-else
-  act
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  scenario_arguments "$@"
+  if [ "$CHECK_ONLY" = yes ]; then
+    install_paths
+  else
+    act
+  fi
   check "$EVIDENCE"
 fi
