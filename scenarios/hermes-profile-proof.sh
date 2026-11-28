@@ -24,17 +24,14 @@ JS
 
 verify_hermes_profile() {
   local snapshots="$EVIDENCE/hermes-profile" source python
-  python=$("$NODE" --input-type=module - "$HERE" "$STATE/assistant.json" <<'JS'
-import fs from 'node:fs';
-import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-const [here,file]=process.argv.slice(2);
-const {hermesPythons}=await import(pathToFileURL(path.join(here,'../notebook/core/runtime.mjs')));
-const {pythons}=hermesPythons(JSON.parse(fs.readFileSync(file,'utf8')));
-if(pythons[0])console.log(pythons[0]);
-JS
-  ) || fail "could not find the installed Hermes Python"
-  [ -n "$python" ] || fail "the installed Hermes has no Python for the strict profile reader"
+  # The installed launcher can use a separate dependency runtime. Give the
+  # pinned reader its own YAML dependency so interpreter discovery cannot pick
+  # a Python that starts Hermes but cannot load the profile parser.
+  python3 -m venv "$snapshots/reader-venv" ||
+    fail "could not create the Hermes reader environment"
+  python="$snapshots/reader-venv/bin/python"
+  "$python" -m pip --disable-pip-version-check install --no-cache-dir 'ruamel.yaml==0.18.16' >&2 ||
+    fail "could not install the strict reader's YAML dependency"
   source="$snapshots/reader"
   git -c advice.detachedHead=false clone -q --depth 1 --branch v0.23.5 https://github.com/NousResearch/hermes-agent.git "$source" >&2 ||
     fail "could not obtain the Hermes v0.23.5 strict reader"
