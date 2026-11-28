@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomic} from './records/store.mjs';
-import {parse} from './records/yaml.mjs';
+import {Document,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
 
 // Hermes' own clock reads HERMES_TIMEZONE, then `timezone` in its config.yaml, then the machine's
 // zone (hermes_time.py). The notebook passes the installation's zone whenever it runs a Hermes
@@ -127,63 +127,115 @@ function pluginNames(value, key) {
  return value;
 }
 
+function pluginDocument(text) {
+ const invalid=()=>Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
+ const doc=parseDocument(text,{uniqueKeys:false,keepSourceTokens:true});
+ if(doc.errors.length||doc.contents&&!isMap(doc.contents)&&doc.contents.value!==null)throw invalid();
+ const section=doc.contents?.items?.find(({key})=>key?.value==='plugins');
+ const plugins=section?.value;
+ if(plugins&&!isMap(plugins)&&!(isScalar(plugins)&&plugins.value===null))throw invalid();
+ visit(doc,{Map(_,map){
+  const keys=new Set();
+  for(const {key} of map.items){
+   const value=isScalar(key)?key.value:key;
+   if(keys.has(value)&&!(map===plugins&&value==='enabled'))throw invalid();
+   if(map===plugins&&value==='<<')throw invalid();
+   keys.add(value);
+  }
+ }});
+ return {doc,section,plugins};
+}
+
+function yamlComments(token,start,end) {
+ if(!token||typeof token!=='object')return [];
+ if(token.type==='comment')return token.offset>=start&&token.offset<end?[token.source]:[];
+ return Object.values(token).flatMap(value=>yamlComments(value,start,end));
+}
+
+function flowSeparator(map) {
+ const last=map.srcToken.items.at(-1);
+ const trailingComma=!last?.key&&last?.start.some(token=>token.type==='comma');
+ return !map.items.length?'':trailingComma?' ':', ';
+}
+
 export function editPluginSelection(text, additionsForDisabled) {
- let section,memberIndent,blockRoot=false;
- const enabled=[];
- let config;
- try {
-  config=parse(text,{onEntry(entry){
-   const [sectionKey,key]=entry.path;
-   if(entry.path.length===1)blockRoot=true;
-   if(sectionKey!=='plugins')return false;
-   if(entry.path.length===1)section=entry;
-   if(entry.path.length!==2)return false;
-   memberIndent=entry.indent;
-   if(key!=='enabled')return false;
-   enabled.push(entry);
-   return true;
-  }});
- } catch {
-  throw Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
- }
- const plugins=config.plugins;
- if(plugins!=null&&(typeof plugins!=='object'||Array.isArray(plugins)))throw Error('Hermes plugins must be a YAML mapping.');
- const disabled=pluginNames(plugins?.disabled,'disabled');
+ const {doc,section,plugins}=pluginDocument(text);
+ const pairs=isMap(plugins)?plugins.items:[];
+ const enabled=pairs.filter(({key})=>key?.value==='enabled');
+ const decode=(node,key)=>{
+  try{return pluginNames(node?.toJS(doc),key);}
+  catch(error){
+   if(error instanceof ReferenceError)throw Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
+   throw error;
+  }
+ };
+ const disabled=decode(pairs.find(({key})=>key?.value==='disabled')?.value,'disabled');
  const names=[...new Set([
-  ...enabled.flatMap(entry=>pluginNames(entry.value,'enabled')),
+  ...enabled.flatMap(({value})=>decode(value,'enabled')),
   ...(additionsForDisabled?.(disabled)??[]),
  ])];
  if(!additionsForDisabled&&enabled.length<2)return {text,names};
- const unsupported=()=>Error('Could not safely edit the Hermes plugin selection. Use block mappings in config.yaml and retry.');
- if(!blockRoot&&/^\s*\{/m.test(text) ||
-    section&&memberIndent===undefined&&Object.keys(plugins??{}).length)throw unsupported();
- const list=('['+names.map(name=>JSON.stringify(name)).join(', ')+']').replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
- const source=text.split('\n');
- const lineEnding=source.find(line=>line.endsWith('\r'))?'\r':'';
- const enabledLine=' '.repeat(memberIndent??2)+'enabled: '+list;
- if(!enabled.length){
-  if(!section)return {text:text.replace(/\n?$/,'\n').replace(/^\n$/,'')+'plugins:'+lineEnding+'\n'+enabledLine+lineEnding+'\n',names};
-  if(memberIndent===undefined){
-   const comment=section.comments.get(section.start);
-   const tail=source[section.start].slice(section.colon+1).trim();
-   if(tail&&!/^(?:(?:\{[ \t]*\}|null|~)(?:[ \t]+#.*)?|#.*)$/i.test(tail))throw unsupported();
-   source[section.start]=source[section.start].slice(0,section.colon+1)+(comment?' '+comment:'')+lineEnding;
-  }
-  source.splice(section.start+1,0,enabledLine+lineEnding);
-  return {text:source.join('\n'),names};
- }
+ if(enabled.length===1&&JSON.stringify(decode(enabled[0].value,'enabled'))===JSON.stringify(names))return {text,names};
 
- for(const entry of enabled.toReversed()){
-  const replacement=[];
-  for(let line=entry.start;line<entry.end;line++){
-   const original=source[line],comment=entry.comments.get(line);
-   if(line===enabled[0].start)replacement.push(enabledLine+(comment?' '+comment:'')+(original.endsWith('\r')?'\r':''));
-   else if(!original.trim()||original.trimStart().startsWith('#')&&comment)replacement.push(original);
-   else if(comment)replacement.push(original.match(/^ */)[0]+comment+(original.endsWith('\r')?'\r':''));
+ const list=('['+names.map(name=>JSON.stringify(name)).join(', ')+']').replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+ const eol=text.includes('\r\n')?'\r\n':'\n';
+ const splice=(start,end,value)=>text=text.slice(0,start)+value+text.slice(end);
+ const append=(end,value)=>splice(end,end,(end&&!text.slice(0,end).endsWith('\n')?eol:'')+value+eol);
+
+ if(!section){
+  if(doc.contents?.flow){
+   const end=doc.contents.range[1]-1;
+   splice(end,end,flowSeparator(doc.contents)+'plugins: {enabled: '+list+'}');
+  }else{
+   const block='plugins:'+eol+'  enabled: '+list;
+   if(isScalar(doc.contents)&&doc.contents.source){
+    const [start,end]=doc.contents.range;
+    splice(start,end,block);
+   }else append(doc.contents?.range[2]??doc.range[1],block);
   }
-  source.splice(entry.start,entry.end-entry.start,...replacement);
+ }else if(!isMap(plugins)||plugins.flow){
+  if(enabled.length>1){
+   const first=enabled[0];
+   const replacement=doc.createNode(names,{flow:true});
+   replacement.flow=true;
+   replacement.comment=first.value?.comment;
+   plugins.items=pairs.filter(pair=>pair===first||!enabled.includes(pair));
+   first.value=replacement;
+   const flow=new Document();
+   flow.contents=plugins;
+   const formatted=flow.toString({lineWidth:0,verifyAliasOrder:false}).trim().replaceAll('\n',eol+'  ');
+   splice(plugins.range[0],plugins.range[1],formatted);
+  }else if(enabled.length){
+   const [start,end]=enabled[0].value.range;
+   splice(start,end,(start===end?' ':'')+list);
+  }else if(plugins?.flow&&(pairs.length||doc.contents.flow)){
+   const end=plugins.range[1]-1;
+   splice(end,end,flowSeparator(plugins)+'enabled: '+list);
+  }else{
+   const colon=section.srcToken.sep.find(token=>token.type==='map-value-ind').offset+1;
+   const end=plugins?.range[2]??colon;
+   const comments=yamlComments(section.srcToken,colon,end);
+   if(doc.contents.flow){
+    splice(colon,end,' {enabled: '+list+'}');
+    return {text,names};
+   }
+   splice(colon,end,(comments.length?' '+comments.join(eol+'  '):'')+eol+'  enabled: '+list+(text[end]==='\n'||text.slice(end,end+2)==='\r\n'?'':eol));
+  }
+ }else if(!enabled.length){
+  append(plugins.range[2],' '.repeat(plugins.srcToken.indent)+'enabled: '+list);
+ }else{
+  for(const entry of enabled.toReversed()){
+   const start=text.lastIndexOf('\n',entry.key.range[0]-1)+1;
+   const end=entry.value.range[2];
+   const indent=' '.repeat(entry.key.srcToken.indent);
+   const comments=yamlComments(entry.srcToken,start,end);
+   const lines=comments.map(comment=>indent+comment);
+   if(entry===enabled[0])lines.unshift(indent+text.slice(...entry.key.range.slice(0,2))+': '+list);
+   splice(start,end,lines.length?lines.join(eol)+eol:'');
+  }
  }
- return {text:source.join('\n'),names};
+ pluginDocument(text);
+ return {text,names};
 }
 
 // WHAT THE ASSISTANT OF A MISSION CONTROL MADE FROM THE STARTER NEEDS FROM HERMES, written on every

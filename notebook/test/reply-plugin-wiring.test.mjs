@@ -2,6 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';
 import {installStarter} from '../core/starter-workspace.mjs';
 import {parse} from '../core/records/yaml.mjs';
+import {atomic} from '../core/records/store.mjs';
+import {parseDocument} from '../vendor/yaml/index.mjs';
 import {readConfigValue,configList} from '../core/hermes-config.mjs';
 
 // Issue #140: Godspeed's one outgoing step (the godspeed-reply plugin) is installed and enabled by the
@@ -102,6 +104,77 @@ for(const [keyQuote,otherQuote] of [["'",'"'],['"',"'"]]){
   }
  });
 }
+
+test('wiring accepts document markers, anchors, escaped continuations and alternate plugin mappings',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
+ for(const [section,expected] of [
+  ['plugins:\n  enabled: ["my-\\\n    own"]\n',['my-own']],
+  ['plugins: {enabled: [my-own], disabled: [godspeed-headache]}\n',['my-own']],
+  ['plugins:\n  {} # detached\n',[]],
+  ['plugins:\n  null # detached\n',[]],
+  ['plugins:\n  ~\n',[]],
+ ]){
+  const neighbors='model: &chosen {provider: owner-choice}\nowner_model: *chosen\n';
+  const original='---\n'+neighbors+section+'...\n';
+  fs.writeFileSync(file,original);
+  const healthy=spawnSync(process.execPath,[repair,home],{encoding:'utf8'});
+  assert.equal(healthy.status,0,healthy.stderr);
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+  const result=wire(root,home);
+  assert.equal(result.status,0,result.stderr);
+  const text=fs.readFileSync(file,'utf8');
+  assert.ok(text.includes(neighbors));
+  assert.ok(text.endsWith('...\n'));
+  const doc=parseDocument(text);
+  assert.deepEqual(doc.errors,[]);
+  assert.deepEqual(doc.toJS().plugins.enabled.slice(0,expected.length),expected);
+  assert.ok(doc.toJS().plugins.enabled.includes('godspeed-reply'));
+  if(section.includes('disabled:'))assert.deepEqual(doc.toJS().plugins.disabled,['godspeed-headache']);
+  if(section.includes('# detached'))assert.ok(text.includes('# detached'));
+ }
+});
+
+test('the private publisher stages bytes privately and checks again after a Windows sharing error',t=>{
+ const dir=temporary(t,'hermes-publication'),file=path.join(dir,'config.yaml');
+ const original=Buffer.from('old'),newer=Buffer.from('owner save');
+ fs.writeFileSync(file,original);
+ const platform=process.platform,umask=process.umask(0o022);
+ const sync=fs.fsyncSync,rename=fs.renameSync;
+ let inspected=false,attempts=0;
+ try{
+  fs.fsyncSync=fd=>{
+   if(platform!=='win32'){
+    assert.equal(fs.fstatSync(fd).mode&0o777,0o600);
+    assert.equal(fs.fstatSync(fd).size,'private staged data'.length);
+    inspected=true;
+   }
+   return sync(fd);
+  };
+  atomic(file,'private staged data',{mode:0o600,expected:original,sync:false});
+  if(platform!=='win32'){
+   assert.ok(inspected);
+   assert.equal(fs.statSync(file).mode&0o777,0o600);
+  }
+  fs.fsyncSync=sync;
+  fs.writeFileSync(file,original);
+  Object.defineProperty(process,'platform',{value:'win32'});
+  fs.renameSync=()=>{
+   attempts++;
+   if(attempts!==1)assert.fail('renamed over the newer config');
+   fs.writeFileSync(file,newer);
+   throw Object.assign(Error('sharing violation'),{code:'EBUSY'});
+  };
+  assert.throws(()=>atomic(file,'old proposed change',{mode:0o600,expected:original}),/changed while preparing/);
+  assert.equal(attempts,1);
+  assert.deepEqual(fs.readFileSync(file),newer);
+ }finally{
+  fs.fsyncSync=sync;
+  fs.renameSync=rename;
+  Object.defineProperty(process,'platform',{value:platform});
+  process.umask(umask);
+ }
+});
 
 test('unsupported plugin selections stay intact',t=>{
  const {root,home}=setup(t),file=path.join(home,'config.yaml');

@@ -183,9 +183,12 @@ let text=original!==null?new TextDecoder('utf-8',{fatal:true}).decode(original):
 // that one is, because Hermes reads a relative value against its own home. On every wiring, not
 // only when this file is made: an install that already had a config.yaml would never get it
 // otherwise, and an update runs this.
-text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
 const selection=editPluginSelection(text,enabledGodspeedPlugins);
 text=selection.text;
+// Keep the optional end marker after the wiring settings appended below.
+const endMarker=text.match(/^\.\.\.[ \t]*(?:#[^\r\n]*)?(?:\r?\n[ \t]*(?:#[^\r\n]*)?)*$/m);
+if(endMarker)text=text.slice(0,endMarker.index);
+text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
 const notebookTool=()=>{
   let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
     const keyFile=path.join(store.state,'assistant-mcp.json');let key;
@@ -273,7 +276,9 @@ else{
  const marker=path.join(home,'plugins','godspeed-context','backup-command.txt');
  if(runner)atomic(marker,'/'+BACKUP_COMMAND+'\n');else fs.rmSync(marker,{force:true});
 }
-atomic(file,text,{mode:0o600,expected:original});
+if(endMarker)text=text.replace(/\n?$/,'\n')+endMarker[0];
+if(editPluginSelection(text).text!==text)throw Error('Wiring produced duplicate Hermes plugin selections.');
+if(original===null||!original.equals(Buffer.from(text)))atomic(file,text,{mode:0o600,expected:original});
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,
