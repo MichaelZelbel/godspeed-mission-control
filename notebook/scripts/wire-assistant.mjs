@@ -176,7 +176,6 @@ atomic(path.join(home,'plugins','godspeed-chat-guard','mission-control.txt'),roo
 let original=null;
 try{original=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
 let text=original!==null?new TextDecoder('utf-8',{fatal:true}).decode(original):`terminal:\n  cwd: ${JSON.stringify(root)}\nskills:\n  external_dirs: [${JSON.stringify(path.join(root,'skills'))}]\nmemory:\n  memory_enabled: false\n`;
-const crlf=text.includes('\r\n')&&!/(?<!\r)\n/.test(text);
 // WHERE A SKILL THE OWNER ASKS FOR IN A CHAT IS MADE. external_dirs above only lets Hermes read the
 // mission control's skills; it creates a new one in its own home unless skills.create_dir names
 // another folder, so "Save this as a skill called check-my-email" wrote it where nothing of the
@@ -274,7 +273,7 @@ else{
  const marker=path.join(home,'plugins','godspeed-context','backup-command.txt');
  if(runner)atomic(marker,'/'+BACKUP_COMMAND+'\n');else fs.rmSync(marker,{force:true});
 }
-atomic(file,crlf?text.replace(/(?<!\r)\n/g,'\r\n'):text,{mode:0o600,expected:original});
+atomic(file,text,{mode:0o600,expected:original});
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,
