@@ -2801,53 +2801,109 @@ else
   bad "update-removes-only-unchanged-skills does not install both computers from WITH_THE_VIDEO_SKILLS=candidate/2.0.0-beta.12 alone ($UR_INSTALLS installs from it)"
 fi
 
+mkdir -p "$UR/tools"
+cat >"$UR/tools/node" <<'EOF'
+#!/bin/bash
+root=$4
+expected="$root/.godspeed/integrated-runtime/versions/$PUBLIC_COMMIT/third-party/addons/mc-video/bin/mc-video.mjs"
+if [ "${ONNXRUNTIME_NODE_INSTALL_CUDA:-}" != skip ] ||
+   [ "${GODSPEED_VIDEO_HOME:-}" != "$root/.godspeed/mc-video" ] ||
+   [ "$1" != "$expected" ] || [ "${*:2}" != "setup --godspeed $root --yes --skip-proof" ]; then
+  echo 'error: wrong historical setup arguments or environment'
+  exit 99
+fi
+echo 'historical add-on setup'
+read -ra install <<<"$HISTORICAL_INSTALL"
+if [ "${#install[@]}" != 0 ]; then
+  "${install[@]}"
+fi
+if [ "$ADDON_STATUS" != 0 ]; then
+  echo 'not yet: historical add-on setup failed'
+fi
+exit "$ADDON_STATUS"
+EOF
+cat >"$UR/tools/sudo" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*"
+if [ "$*" = 'apt-get update --error-on=any' ] && [ "$REFRESH_STATUS" != 0 ]; then
+  echo 'E: Failed to fetch package indexes'
+  exit "$REFRESH_STATUS"
+fi
+EOF
+cat >"$UR/tools/brew" <<'EOF'
+#!/bin/bash
+printf 'brew %s\n' "$*"
+EOF
+chmod +x "$UR/tools/"{node,sudo,brew}
+
 historical_video_setup_case() {
-  local label=$1 kernel=$2 package_manager=$3 refresh_status=$4 setup_status=$5 expected_status=$6 expected_log=$7
-  local output status
-  output=$(
-    exec 2>&1
+  local label=$1 install=$2 refresh_status=$3 addon_status=$4 expected_status=$5 expected_commands=$6 diagnostic=${7:-}
+  local folder="$UR/acting" commands
+  if ! (
     source "$UR_SCRIPT"
-    PATH="$TMP/no-host-tools"
-    NODE=node_stub
-    uname() { printf '%s\n' "$kernel"; }
-    if [ "$package_manager" = apt ]; then
-      apt-get() { return 99; }
-    fi
-    sudo() {
-      printf '%s\n' "$*" >&2
-      return "$refresh_status"
-    }
-    product_script() { printf '%s/%s\n' "$1" "$2"; }
-    node_stub() {
-      printf 'CUDA=%s home=%s %s\n' "${ONNXRUNTIME_NODE_INSTALL_CUDA:-}" "$GODSPEED_VIDEO_HOME" "$*"
-      return "$setup_status"
-    }
+    export HISTORICAL_INSTALL="$install" REFRESH_STATUS="$refresh_status" ADDON_STATUS="$addon_status" PUBLIC_COMMIT
+    GODSPEED_SCENARIO_ROOT="$folder/computer-a"
+    GODSPEED_SCENARIO_WORK="$folder"
+    EVIDENCE="$folder/evidence"
+    STAGE_REF=fixture
+    unset GODSPEED_VIDEO_HOME ONNXRUNTIME_NODE_INSTALL_CUDA
     ONNXRUNTIME_NODE_INSTALL_CUDA=caller
-    returned=0
-    set_up_historical_video_addon /computer-b || returned=$?
-    printf 'Caller CUDA=%s\n' "$ONNXRUNTIME_NODE_INSTALL_CUDA"
-    exit "$returned"
-  )
-  status=$?
-  if [ "$status" = "$expected_status" ] && [ "$output" = "$expected_log"$'\nCaller CUDA=caller' ]; then
-    ok "$label"
+    # Keep the real act, command launch, version reading and evidence writing in the test.
+    need_node() { NODE="$UR/tools/node"; }
+    curl() { cp "$UR/good/stage.json" "$4"; }
+    install_the_line_of_into() {
+      local skill
+      mkdir -p "$(runtime_of "$2")"
+      printf '%s\n' "$PUBLIC_COMMIT" >"$(runtime_of "$2")/version"
+      for skill in $VIDEO_SKILLS; do
+        mkdir -p "$2/skills/$skill"
+        printf '%s\n' "$skill" >"$2/skills/$skill/SKILL.md"
+      done
+    }
+    install_the_stage_line_into() {
+      local skill
+      printf '%s\n' "$PRODUCT_COMMIT" >"$(runtime_of "$1")/version"
+      update_trace "$3"
+      if [ "$1" = "$ROOT" ]; then
+        for skill in $VIDEO_SKILLS; do
+          [ "$skill" = "$EDITED" ] || rm -rf "$1/skills/$skill"
+        done
+      fi
+    }
+    PATH="$UR/tools:$PATH"
+    act
+    [ "$ONNXRUNTIME_NODE_INSTALL_CUDA" = caller ]
+  ) >"$UR/act.log" 2>&1; then
+    bad "$label (act failed: $(cat "$UR/act.log"))"
+    return
+  fi
+
+  commands=$(grep -E '^(apt-get |dnf |brew )' "$folder/evidence/two-setup.log")
+  if [ "$(cat "$folder/evidence/two-setup-code.txt")" != "$expected_status" ] ||
+     [ "$commands" != "$expected_commands" ]; then
+    bad "$label (recorded setup status and log: $(cat "$folder/evidence/"two-setup{-code.txt,.log}))"
+  elif [ "$expected_status" = 0 ]; then
+    passes "$label" update-removes-only-unchanged-skills "$folder/evidence" 'kept all 23'
   else
-    bad "$label (exit $status: $output)"
+    refuses "$label" update-removes-only-unchanged-skills "$folder/evidence" \
+      "video setup prerequisite on the second computer ended $expected_status, so there was no install with the add-on to update: $diagnostic"
   fi
 }
 
 refresh='apt-get update --error-on=any'
-setup='CUDA=skip home=/computer-b/.godspeed/mc-video /computer-b/third-party/addons/mc-video/bin/mc-video.mjs setup --godspeed /computer-b --yes --skip-proof'
-historical_video_setup_case 'historical video setup refreshes apt before CPU-only setup' \
-  Linux apt 0 0 0 "$refresh"$'\n'"$setup"
-historical_video_setup_case 'historical video setup stops at a failed apt refresh' \
-  Linux apt 100 0 100 "$refresh"
-historical_video_setup_case 'historical video setup returns the add-on failure' \
-  Linux apt 0 7 7 "$refresh"$'\n'"$setup"
-historical_video_setup_case 'historical video setup on Linux without apt skips the refresh' \
-  Linux dnf 0 0 0 "$setup"
-historical_video_setup_case 'historical video setup on macOS skips the refresh' \
-  Darwin apt 0 0 0 "$setup"
+historical_video_setup_case 'historical video setup with ready tools needs no apt refresh' '' 100 0 0 ''
+for packages in ffmpeg unzip 'ffmpeg unzip'; do
+  historical_video_setup_case "historical video setup refreshes apt before installing $packages" \
+    "sudo apt-get install -y $packages" 0 0 0 "$refresh"$'\n'"apt-get install -y $packages"
+  historical_video_setup_case "the judge rejects a failed refresh before installing $packages even if setup exits zero" \
+    "sudo apt-get install -y $packages" 100 0 100 "$refresh" 'E: Failed to fetch package indexes apt index refresh failed (exit 100)'
+done
+historical_video_setup_case 'the judge rejects a failed historical add-on after a successful refresh' \
+  'sudo apt-get install -y ffmpeg' 0 7 7 "$refresh"$'\n''apt-get install -y ffmpeg' 'not yet: historical add-on setup failed'
+historical_video_setup_case 'historical video setup passes dnf through without a refresh' \
+  'sudo dnf install -y ffmpeg' 100 0 0 'dnf install -y ffmpeg'
+historical_video_setup_case 'historical video setup runs Homebrew without a refresh' \
+  'brew install ffmpeg' 100 0 0 'brew install ffmpeg'
 
 # ======================================== 14. briefing-breaks-a-rule (2.0.0-beta.14, 4)
 # What the scenario saw on a machine where a line the morning brief must carry broke the owner's voice
