@@ -257,12 +257,13 @@ function testReplay(root, {high, low}) {
     {method: 'sendMessage', authorized: true, chat_id: '31415'},
   ];
   current['run.json'].steps.at(-1).request_end = current['telegram-requests.json'].requests.length;
+  const requestDigest = record => createHash('sha256').update(JSON.stringify(record)).digest('hex');
   Object.assign(current, {
     'credit-proof-version.txt': version,
     'credit-high.json': high,
     'credit-low.json': low,
     'credit-low-facts.json': low.facts,
-    'credit-terminal.json': createHash('sha256').update(JSON.stringify(current['telegram-requests.json'])).digest('hex'),
+    'credit-terminal.json': requestDigest(current['telegram-requests.json']),
     'approvals-low-credit.json': [],
     'conversation_messages-low-credit.json': [
       {source_app: 'background', content: words, report: {facts: low.facts}},
@@ -290,6 +291,9 @@ function testReplay(root, {high, low}) {
   function reject(name, mutate, diagnostic, raw) {
     const evidence = structuredClone(current);
     mutate(evidence);
+    if (evidence['credit-terminal.json'] === current['credit-terminal.json']) {
+      evidence['credit-terminal.json'] = requestDigest(evidence['telegram-requests.json']);
+    }
     return replay(name, evidence, {diagnostic, raw});
   }
 
@@ -340,8 +344,7 @@ function testReplay(root, {high, low}) {
   }
   reject('missing-terminal-capture', e => delete e['credit-terminal.json'], /credit-terminal.json is not in what the scenario kept/);
   reject('request-log-rolled-back', e => {
-    e['credit-terminal.json'] = createHash('sha256')
-      .update(JSON.stringify({requests: [...e['telegram-requests.json'].requests, {method: 'getUpdates'}]})).digest('hex');
+    e['credit-terminal.json'] = requestDigest({requests: [...e['telegram-requests.json'].requests, {method: 'getUpdates'}]});
   }, /no other send attempts/);
   testCollection(root, scenario, history, current, labels, message, writeEvidence);
   reject('old-silence-failure', e => e['run.json'].outbox.push(message('s5', 'A reminder.')), /situation 5/);
