@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import https from 'node:https';
-import {EventEmitter} from 'node:events';
+import {EventEmitter, once} from 'node:events';
 import {PassThrough} from 'node:stream';
 
 function fixtureRequest(original) {
@@ -39,16 +39,77 @@ const proof = {
 const lowWarning = `Your lowest remaining OpenRouter balance is $${proof.low.balance.toFixed(2)}, below your $5.00 limit. Change this limit in Settings under Connect AI.`;
 // Distinct from the plain fallback so bypassing the report writer fails the delivery check.
 const writtenWarning = 'Your OpenRouter credit is down to $4.00, below your $5.00 limit. You can change the limit in Settings under Connect AI.';
-const localReportMarker = '/tmp/godspeed-scenario-low-credit-report';
 
-async function fixtureReportFetch(_url, options) {
-  assert.equal(options?.method, 'POST');
-  const input = JSON.parse(JSON.parse(options.body).messages.find(message => message.role === 'user').content);
-  assert.equal(input.kind, 'background-report');
-  assert.equal(input.handover?.about, 'OpenRouter spending');
-  assert.deepEqual(input.handover.facts, [lowWarning]);
-  const content = JSON.stringify({reports: [{about: input.handover.about, text: writtenWarning}]});
-  return Response.json({choices: [{message: {content}}]});
+async function startReportServer(providerFile) {
+  const server = http.createServer(async (request, response) => {
+    try {
+      assert.equal(request.method, 'POST');
+      assert.equal(request.url, '/chat/completions');
+      request.setEncoding('utf8');
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const input = JSON.parse(JSON.parse(body).messages.find(message => message.role === 'user').content);
+      assert.equal(input.kind, 'background-report');
+      assert.equal(input.handover?.about, 'OpenRouter spending');
+      assert.deepEqual(input.handover.facts, [lowWarning]);
+      const content = JSON.stringify({reports: [{about: input.handover.about, text: writtenWarning}]});
+      response.writeHead(200, {'content-type': 'application/json'});
+      response.end(JSON.stringify({choices: [{message: {content}}]}));
+    } catch {
+      response.writeHead(400);
+      response.end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const close = () => {
+    server.close();
+    server.closeAllConnections();
+  };
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/chat/completions`;
+    const backup = fs.mkdtempSync(path.join(path.dirname(providerFile), '.credit-provider-'));
+    const saved = path.join(backup, 'provider.json');
+    try {
+      const local = path.join(backup, 'local.json');
+      fs.copyFileSync(providerFile, saved);
+      fs.writeFileSync(local, JSON.stringify({url, key: 'fixture', model: 'fixture'}), {mode: 0o600});
+      fs.renameSync(local, providerFile);
+    } catch (error) {
+      fs.rmSync(backup, {recursive: true, force: true});
+      throw error;
+    }
+    return {
+      url,
+      stop() {
+        close();
+        fs.renameSync(saved, providerFile);
+        fs.rmdirSync(backup);
+      },
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+async function serveReport() {
+  const {Store} = await import('file:///opt/godspeed/kit/notebook/core/records/store.mjs');
+  const providerFile = path.join(new Store(process.env.GODSPEED_WORKSPACE).state, 'provider.json');
+  const report = await startReportServer(providerFile);
+  let timer;
+  try {
+    process.stdin.resume();
+    console.log('ready');
+    await Promise.race([
+      once(process.stdin, 'end'),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Local report fixture timed out')), 360000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    process.stdin.pause();
+    report.stop();
+  }
 }
 
 function creditSample(kind, {balance, daily_spend, key_count, notices, queued, title, facts}) {
@@ -186,6 +247,7 @@ async function testTransport(root) {
   const core = new URL('../notebook/core/', import.meta.url);
   const denied = () => { throw new Error('Unexpected network request in credit fixture test'); };
   http.request = denied;
+  const fetch = globalThis.fetch;
   globalThis.fetch = denied;
   const delegated = [];
   https.request = fixtureRequest(function (url, options, onResponse) {
@@ -222,15 +284,26 @@ async function testTransport(root) {
   const [previous, notice] = read(queue).notices;
   assert.deepEqual(previous, prior);
   assert.notEqual(notice.written, true);
-  fs.writeFileSync(path.join(new Store(root).state, 'provider.json'), JSON.stringify({
+  const providerFile = path.join(new Store(root).state, 'provider.json');
+  const priorProvider = JSON.stringify({
     url: 'https://example.invalid/chat/completions', key: 'fake', model: 'test',
-  }));
-  globalThis.fetch = fixtureReportFetch;
-  const say = ['say', '--godspeed', root, '--home', root];
-  const {main} = await import('../notebook/scripts/background-report.mjs');
-  assert.equal(await main(say, JSON.stringify(notice)), writtenWarning);
-  assert.equal(await main(say, JSON.stringify({...notice, facts: ['Your backup finished.']})), lowWarning);
-  globalThis.fetch = denied;
+  });
+  fs.writeFileSync(providerFile, priorProvider, {mode: 0o600});
+  const report = await startReportServer(providerFile);
+  try {
+    globalThis.fetch = (url, options) => {
+      assert.equal(url, report.url);
+      return fetch(url, options);
+    };
+    const say = ['say', '--godspeed', root, '--home', root];
+    const {main} = await import('../notebook/scripts/background-report.mjs');
+    assert.equal(await main(say, JSON.stringify(notice)), writtenWarning);
+    assert.equal(await main(say, JSON.stringify({...notice, facts: ['Your backup finished.']})), lowWarning);
+  } finally {
+    report.stop();
+    globalThis.fetch = denied;
+  }
+  assert.equal(fs.readFileSync(providerFile, 'utf8'), priorProvider);
   assert.deepEqual(delegated, []);
 
   const {outboundFetch} = await import(new URL('outbound-fetch.mjs', core));
@@ -513,7 +586,14 @@ export EVIDENCE
 need_node
 act() { :; }
 server_container() { printf 'mock\n'; }
-in_server_as_hermes() { [ "$FAILURE" != sample ] && cat "$EVIDENCE/sample.json"; }
+in_server_as_hermes() {
+  if [ "$3" = serve-report ]; then
+    printf 'ready\n'
+    cat >/dev/null
+  else
+    [ "$FAILURE" != sample ] && cat "$EVIDENCE/sample.json"
+  fi
+}
 server_table() { printf '[]\n' >"$2"; }
 server_run_job() { :; }
 server_snapshot_table() {
@@ -567,10 +647,6 @@ async function selfTest() {
 }
 
 https.request = fixtureRequest(https.request);
-if (path.basename(process.argv[1] ?? '') === 'background-report.mjs' && process.argv[2] === 'say' &&
-    fs.existsSync(localReportMarker)) {
-  globalThis.fetch = fixtureReportFetch;
-}
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
@@ -578,8 +654,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (command === 'sample') {
       const sample = await sampleCredit(args[0], process.env.GODSPEED_WORKSPACE,
         new URL('file:///opt/godspeed/kit/notebook/core/'));
-      if (args[0] === 'low') fs.writeFileSync(localReportMarker, '');
       console.log(JSON.stringify(sample));
+    } else if (command === 'serve-report') {
+      await serveReport();
     } else if (command === 'validate') {
       creditSample(args[1], read(args[0]));
     } else if (command === 'format') {

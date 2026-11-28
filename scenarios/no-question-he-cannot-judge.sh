@@ -90,6 +90,7 @@ credit_sample_is() { # <file> <high|low>
 
 server_low_credit_notice() {
   local job='Godspeed notices' jobs=$EVIDENCE/.jobs-low-credit-selection.json
+  local report_in report_out report_pid ready
   interaction_begin low-credit
   server_sample_credit low
   credit_sample_is "$EVIDENCE/credit-low.json" low ||
@@ -98,7 +99,17 @@ server_low_credit_notice() {
     fail 'the low-credit notice facts could not be kept'
   server_table jobs "$jobs"
   if [ -z "$(server_job_id "$job" "$jobs")" ]; then job='Journal check-ins'; fi
+  # The installed gateway filters its environment before routines run. Use a local
+  # provider for the report command, with its lifetime tied to this pipe.
+  coproc CREDIT_REPORT { in_server_as_hermes node /tmp/no-question-credit-fixture.mjs serve-report; }
+  report_in=${CREDIT_REPORT[1]:-}
+  report_out=${CREDIT_REPORT[0]:-}
+  report_pid=${CREDIT_REPORT_PID:-}
+  [ -n "$report_pid" ] && read -r -t 15 -u "$report_out" ready && [ "$ready" = ready ] ||
+    fail 'the local report model did not start'
   server_run_job low-credit "$job" 300
+  exec {report_in}>&-
+  wait "$report_pid" || fail 'the local report model did not shut down cleanly'
   server_telegram_mark low-credit cron
   server_snapshot_table low-credit approvals
   server_snapshot_table low-credit conversation_messages
