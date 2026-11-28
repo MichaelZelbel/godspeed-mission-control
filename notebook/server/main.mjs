@@ -20,7 +20,9 @@ import { FileSync } from '../core/sync/git.mjs';
 import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
 import { SyncRunner } from '../core/sync/runner.mjs';
 import {GitHubSignIn,connectRecordSync} from '../core/sync/github-sign-in.mjs';
-import {Addons} from '../core/addons-install.mjs';
+import {Addons,readAdded,watchAdded} from '../core/addons-install.mjs';
+import {AddonNotebook} from '../core/addon-notebook.mjs';
+import {readField,readListField,writeField,noteOf,listItems} from '../core/addon-fields.mjs';
 import {AddonPages} from '../core/addon-pages.mjs';
 import { restore } from '../core/archives.mjs';
 import {RecoveryRunner} from '../core/recovery-runner.mjs';
@@ -164,6 +166,40 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   connectMeaning(embeddingConfig(store.state));
   const githubSignIn=new GitHubSignIn();
   const addons=new Addons({root,signIn:githubSignIn});
+  const addonNotebook=new AddonNotebook({addons});
+  const addonStreams=new Map();
+  let addonWatcher;
+  const closeAddonStreams=()=>{
+    addonWatcher?.close();
+    addonWatcher=undefined;
+    for(const res of addonStreams.keys())res.end();
+    addonStreams.clear();
+  };
+  const publishAddonChange=(streams=addonStreams)=>{
+    let ids;
+    try{ids=Object.keys(readAdded(root));}catch{return;}
+    const message=`data: ${JSON.stringify(ids)}\n\n`;
+    for(const [res,authorized] of streams){
+      if(authorized())res.write(message);else res.end();
+    }
+  };
+  const streamAddons=(res,authorized)=>{
+    if(!addonWatcher){
+      addonWatcher=watchAdded(root,()=>publishAddonChange());
+      addonWatcher.on('error',closeAddonStreams);
+    }
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'});
+    addonStreams.set(res,authorized);
+    const heartbeat=setInterval(()=>{
+      if(authorized())res.write(': keepalive\n\n');else res.end();
+    },15000);
+    res.once('close',()=>{
+      clearInterval(heartbeat);
+      addonStreams.delete(res);
+      if(!addonStreams.size)closeAddonStreams();
+    });
+    publishAddonChange([[res,authorized]]);
+  };
   // Late-bound: the doors this reads are made below.
   const pages=new AddonPages({root,ownPorts:()=>[server,webServer,localServer].map(door=>door?.address()?.port).filter(Boolean)});
   const syncNotConnected={state:'not_connected',error:'Sync is not connected, so nothing was synced. Your files are safe on this computer.',detail:'To connect it, open Settings, then Sync and schedule ownership, and press Connect record sync.'};
@@ -665,7 +701,52 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const input=JSON.parse(await body(req));return send(res,200,await connectRecordSync({url:input.url,configure:url=>syncRunner.configure(url),signIn:githubSignIn}));
       }
       // Settings > Add-ons: the shipped list, and the one way to add one (core/addons-install.mjs). A sign-in it starts is followed at /api/sync/sign-in.
-      if(route==='/api/addons'&&req.method==='GET'){const links=pages.list();return send(res,200,{addons:addons.list().map(a=>links[a.id]?{...a,page:links[a.id]}:a)});}
+      if(route==='/api/addons'&&req.method==='GET'){const links=pages.list();return send(res,200,{addons:await Promise.all(addons.list().map(async a=>({...a,...(links[a.id]?{page:links[a.id]}:{}),...(a.installed?await addonNotebook.summary(a.id):{})})))});}
+      // An add-on's pages in the notebook (core/addon-notebook.mjs): the page with its fields' current values, a field write, an action and a job. Each names an installed add-on and a part its own `pages` answered.
+      if(route==='/api/addons/events'&&req.method==='GET')return streamAddons(res,()=>authorized(req,route));
+      const addonRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/(pages|field|action|job)(?:\/([A-Za-z0-9._-]{1,80}))?$/.exec(route);
+      if(addonRoute){
+        const [,addonId,what,rest]=addonRoute,missing=()=>send(res,404,{error:'That page is not there.'});
+        const bindingOf=({note,section})=>hash([note,section]);
+        if(what==='pages'&&req.method==='GET'&&rest){
+          const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
+          const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
+          const parts=page.parts.map(p=>{
+            if(p.kind==='text')return {...p,binding:bindingOf(p.bind),value:field(readField,p.bind)};
+            if(p.kind==='list'){const base=field(readListField,p.bind);return {...p,binding:bindingOf(p.bind),base,items:listItems(base)};}
+            if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>!c.is_trashed&&!c.merged_into&&p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
+            if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
+            return p;
+          }).map(({bind,...p})=>p);
+          return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts});
+        }
+        if(what==='field'&&req.method==='POST'&&!rest){
+          const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));
+          if(!part)return missing();
+          if((Object.hasOwn(input,'note')&&input.note!==part.bind.note)||
+             (Object.hasOwn(input,'bind')&&input.bind?.note!==part.bind.note)){
+            return send(res,400,{error:'That field belongs to a different note.'});
+          }
+          if(typeof input.binding!=='string'){
+            return send(res,400,{error:'This field has no original note and section.'});
+          }
+          if(input.binding!==bindingOf(part.bind)){
+            return send(res,409,{state:'binding-changed',error:'The add-on changed where this field is saved. Your draft is still here.'});
+          }
+          const list=part.kind==='list';
+          const result=await writeField(store,part.bind,{value:input.value,base:input.base,list,indices:input.indices});
+          const shape=text=>list?listItems(text):text;
+          if(result.state==='conflict')return send(res,409,{state:'conflict',current:shape(result.current),...(list?{base:result.current}:{}),error:'This changed while you were typing. Both versions are kept.'});
+          return send(res,200,{state:'saved',value:shape(result.value),...(list?{base:result.value}:{}),...await addonNotebook.changed(addonId,part.id)});
+        }
+        if(what==='action'&&req.method==='POST'&&!rest){
+          const input=JSON.parse(await body(req,65536)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='action'||p.kind==='choice'));
+          if(!part?.action)return missing();
+          if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===input.input?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
+          return send(res,200,await addonNotebook.action(addonId,part.action,input.input));
+        }
+        if(what==='job'&&req.method==='GET'&&rest){const answer=await addonNotebook.job(addonId,rest);return answer?send(res,200,answer):missing();}
+      }
       if(route==='/api/addons/remove'&&req.method==='POST'){const input=JSON.parse(await body(req));return send(res,200,await addons.remove(input.addon,{data:input.data}));}
       if(route==='/api/addons/add'&&req.method==='POST'){const input=JSON.parse(await body(req));return send(res,200,await addons.add(input.addon,{confirmed:input.confirmed===true}));}
       if(route==='/api/sync/sign-in'&&req.method==='GET')return send(res,200,{signIn:githubSignIn.status()});
@@ -1126,7 +1207,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     }
   },1000);reconcile.unref?.();
   let localServer = null;
-  const close = async () => { await pages.close(); await stopTimelineRepair(); index.meaning?.close(); index.expansionWorker?.close(); if (localServer) await new Promise(resolve => localServer.close(resolve)); if (webServer) await new Promise(resolve => webServer.close(resolve)); clearInterval(meaningTimer);clearInterval(processingTimer);clearInterval(backupTimer);clearInterval(automaticTimer);clearInterval(factTimer);clearInterval(journalMomentsTimer);clearInterval(pruneTimer);stopIndexing();store.unwatch();githubSignIn.close();planSignIn?.cancel();clearTimeout(soulDebounce);await syncRunner.close();await menerioImport.close();clearInterval(reconcile);rootWatcher?.close();for(const watcher of watchers.values())watcher.close();watchers.clear();for(const timer of rewatches.values())clearTimeout(timer);rewatches.clear();clearTimeout(debounce);clearTimeout(indexDebounce);clearInterval(telegramTimer);clearInterval(interval);clearInterval(jobs);clearInterval(syncTimer);clearInterval(mediaTimer); await new Promise(resolve => server.close(resolve)); await index.close(); };
+  const close = async () => { closeAddonStreams(); await pages.close(); await stopTimelineRepair(); index.meaning?.close(); index.expansionWorker?.close(); if (localServer) await new Promise(resolve => localServer.close(resolve)); if (webServer) await new Promise(resolve => webServer.close(resolve)); clearInterval(meaningTimer);clearInterval(processingTimer);clearInterval(backupTimer);clearInterval(automaticTimer);clearInterval(factTimer);clearInterval(journalMomentsTimer);clearInterval(pruneTimer);stopIndexing();store.unwatch();githubSignIn.close();planSignIn?.cancel();clearTimeout(soulDebounce);await syncRunner.close();await menerioImport.close();clearInterval(reconcile);rootWatcher?.close();for(const watcher of watchers.values())watcher.close();watchers.clear();for(const timer of rewatches.values())clearTimeout(timer);rewatches.clear();clearTimeout(debounce);clearTimeout(indexDebounce);clearInterval(telegramTimer);clearInterval(interval);clearInterval(jobs);clearInterval(syncTimer);clearInterval(mediaTimer); await new Promise(resolve => server.close(resolve)); await index.close(); };
   // A container's main door listens on its network interface and always needs sign-in.
   // Add-ons and tools in that same container may use this opt-in, loopback-only door,
   // with the exact Host/Origin guards and API contract of a native local installation.
