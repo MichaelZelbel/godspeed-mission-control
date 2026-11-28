@@ -72,14 +72,12 @@ valued() { # <file> <name>
   sed -n "s/^$2=//p" "$1" | head -n 1
 }
 
-set_up_historical_video_addon() ( # <root>
-  local shim setup_status=0 result_lost=no temp_root=${TMPDIR:-/tmp}
+set_up_historical_video_addon() ( # <root> <setup log>
+  local shim setup_status=0 log_status=0 temp_root=${TMPDIR:-/tmp}
+  exec >"$2" 2>&1 || return
   case "$temp_root" in *:*) temp_root=/tmp ;; esac
   shim=$(mktemp -d "$temp_root/godspeed-video-sudo.XXXXXXXX") || return
   trap 'rm -rf "$shim"' EXIT
-  # If the status file cannot be written, the setup child may still exit zero.
-  trap 'result_lost=yes' USR1
-  export HISTORICAL_VIDEO_SETUP_PID=$BASHPID
   # The shipped setup decides whether to install tools. Refresh only when it asks apt to install.
   cat >"$shim/sudo" <<'EOF' || return
 #!/bin/sh
@@ -99,7 +97,6 @@ if [ "$status" != 0 ]; then
   printf 'apt %s failed (exit %s)\n' "$phase" "$status" >&2
   if ! printf '%s\n' "$status" >"${0%/*}/apt-status"; then
     printf 'apt setup result could not be recorded\n' >&2
-    kill -USR1 "$HISTORICAL_VIDEO_SETUP_PID"
   fi
 fi
 exit "$status"
@@ -110,17 +107,12 @@ EOF
     printf 'apt setup could not find its sudo wrapper\n' >&2
     return 1
   fi
-  # Bash cannot trap a signal that was ignored when it started.
-  if ! kill -USR1 "$HISTORICAL_VIDEO_SETUP_PID" || [ "$result_lost" != yes ]; then
-    printf 'apt setup cannot receive its sudo wrapper failure signal\n' >&2
-    return 1
-  fi
-  result_lost=no
   ONNXRUNTIME_NODE_INSTALL_CUDA=skip \
     mc_video_on "$1" setup --godspeed "$1" --yes --skip-proof || setup_status=$?
-  if [ "$result_lost" = yes ]; then
-    return 1
-  fi
+  # The pinned child inherits stderr for the package command. Its log still
+  # records a failed status write even if the child itself returns success.
+  grep -Fx 'apt setup result could not be recorded' "$2" >/dev/null || log_status=$?
+  [ "$log_status" = 1 ] || return 1
   if [ -f "$shim/apt-status" ]; then
     read -r setup_status <"$shim/apt-status" || return 1
   fi
@@ -167,7 +159,7 @@ act() {
   read_version "$b"
   printf '%s\n' "$VERSION" >"$EVIDENCE/two-version-before.txt"
   skills_of "$b" "$EVIDENCE/two-before.txt"
-  set_up_historical_video_addon "$b" >"$EVIDENCE/two-setup.log" 2>&1 || setup_code=$?
+  set_up_historical_video_addon "$b" "$EVIDENCE/two-setup.log" || setup_code=$?
   printf '%s\n' "$setup_code" >"$EVIDENCE/two-setup-code.txt"
   sed 's/^/  | /' "$EVIDENCE/two-setup.log" >&2
   skills_of "$b" "$EVIDENCE/two-after-addon.txt"

@@ -2804,7 +2804,8 @@ fi
 mkdir -p "$UR/tools"
 cat >"$UR/tools/node" <<'EOF'
 #!/bin/bash
-echo 'historical add-on setup'
+touch "$HISTORICAL_CHILD_STARTED"
+echo "historical add-on setup"
 root=${4:-}
 expected="$root/.godspeed/integrated-runtime/versions/$PUBLIC_COMMIT/third-party/addons/mc-video/bin/mc-video.mjs"
 if [ "$#" != 6 ] || [ "${ONNXRUNTIME_NODE_INSTALL_CUDA:-}" != skip ] ||
@@ -2857,6 +2858,8 @@ historical_video_setup_case() {
     export HISTORICAL_INSTALL="$install" REFRESH_STATUS="$refresh_status" ADDON_STATUS="$addon_status" PUBLIC_COMMIT
     export INSTALL_STATUS="$install_status" BLOCK_APT_RESULT="$block_result"
     export TMPDIR="$UR/tmp:with colon" EXPECTED_VIDEO_ROOT="$folder/computer-b"
+    export HISTORICAL_CHILD_STARTED="$UR/child-started"
+    rm -f "$HISTORICAL_CHILD_STARTED"
     mkdir -p "$TMPDIR"
     GODSPEED_SCENARIO_ROOT="$folder/computer-a"
     GODSPEED_SCENARIO_WORK="$folder"
@@ -2891,8 +2894,8 @@ historical_video_setup_case() {
       ignore-usr1)
         set_up_historical_video_addon() (
           trap '' USR1
-          exec bash -c 'source "$1"; NODE=$2; set_up_historical_video_addon "$3"' \
-            bash "$UR_SCRIPT" "$NODE" "$1"
+          exec bash -c 'source "$1"; NODE=$2; set_up_historical_video_addon "$3" "$4"' \
+            bash "$UR_SCRIPT" "$NODE" "$1" "$2"
         )
         ;;
       wrapper-unavailable)
@@ -2908,8 +2911,9 @@ historical_video_setup_case() {
 
   commands=$(grep -E '^(apt-get |dnf |brew )' "$folder/evidence/two-setup.log")
   if [ "$(cat "$folder/evidence/two-setup-code.txt")" != "$expected_status" ] ||
-     { [ -n "$launch_fault" ] && grep -qxF 'historical add-on setup' "$folder/evidence/two-setup.log"; } ||
-     { [ -z "$launch_fault" ] && [ -n "$install" ] && ! grep -qxF "historical child received install exit $expected_child_status" "$folder/evidence/two-setup.log"; } ||
+     { [ "$launch_fault" = wrapper-unavailable ] && [ -e "$UR/child-started" ]; } ||
+     { [ "$launch_fault" != wrapper-unavailable ] && [ ! -e "$UR/child-started" ]; } ||
+     { [ "$launch_fault" != wrapper-unavailable ] && [ -n "$install" ] && ! grep -qxF "historical child received install exit $expected_child_status" "$folder/evidence/two-setup.log"; } ||
      [ "$commands" != "$expected_commands" ]; then
     bad "$label (recorded setup status and log: $(cat "$folder/evidence/"two-setup{-code.txt,.log}))"
   elif [ "$expected_status" = 0 ]; then
@@ -2939,10 +2943,16 @@ historical_video_setup_case 'the judge rejects a failed refresh whose result cou
 historical_video_setup_case 'the judge rejects a failed install whose result could not be published' \
   'sudo apt-get install -y unzip' 0 0 1 "$refresh"$'\n''apt-get install -y unzip' \
   'E: Failed to install packages apt install failed (exit 101) apt setup result could not be recorded' 101 yes 101
-historical_video_setup_case 'historical setup refuses the blocked refresh result with USR1 ignored' \
-  'sudo apt-get install -y unzip' 100 0 1 '' 'apt setup cannot receive its sudo wrapper failure signal' 0 yes 0 ignore-usr1
-historical_video_setup_case 'historical setup refuses the blocked install result with USR1 ignored' \
-  'sudo apt-get install -y unzip' 0 0 1 '' 'apt setup cannot receive its sudo wrapper failure signal' 101 yes 0 ignore-usr1
+historical_video_setup_case 'historical setup reaches the ready child with USR1 ignored' \
+  '' 100 0 0 '' '' 0 no 0 ignore-usr1
+historical_video_setup_case 'historical setup refreshes and installs with USR1 ignored' \
+  'sudo apt-get install -y ffmpeg unzip' 0 0 0 "$refresh"$'\n''apt-get install -y ffmpeg unzip' '' 0 no 0 ignore-usr1
+historical_video_setup_case 'replay rejects the blocked refresh result with USR1 ignored' \
+  'sudo apt-get install -y unzip' 100 0 1 "$refresh" \
+  'E: Failed to fetch package indexes apt index refresh failed (exit 100) apt setup result could not be recorded' 0 yes 100 ignore-usr1
+historical_video_setup_case 'replay rejects the blocked install result with USR1 ignored' \
+  'sudo apt-get install -y unzip' 0 0 1 "$refresh"$'\n''apt-get install -y unzip' \
+  'E: Failed to install packages apt install failed (exit 101) apt setup result could not be recorded' 101 yes 101 ignore-usr1
 historical_video_setup_case 'the judge rejects a failed historical add-on after a successful refresh' \
   'sudo apt-get install -y ffmpeg' 0 7 7 "$refresh"$'\n''apt-get install -y ffmpeg' 'not yet: historical add-on setup failed'
 historical_video_setup_case 'historical video setup passes dnf through without a refresh' \
