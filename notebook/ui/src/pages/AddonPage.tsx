@@ -3,6 +3,7 @@ import { Link, Navigate, useParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type Api, type Part } from "@/components/addons/AddonParts";
+import { type PageDrafts, useAddonDrafts } from "@/components/addons/AddonDrafts";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
 // An add-on's page in the notebook (/dashboard/addons/<id>/<page>; core/addon-notebook.mjs, #1182).
@@ -25,6 +26,14 @@ export default function AddonPage() {
 
 function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const catalog = useAddonCatalog(true);
+  const addonDrafts = useAddonDrafts(id);
+  const [drafts] = useState(() => {
+    const existing = addonDrafts.get(pageId);
+    if (existing) return existing;
+    const pageDrafts: PageDrafts = new Map();
+    addonDrafts.set(pageId, pageDrafts);
+    return pageDrafts;
+  });
   const [page, setPage] = useState<Page | null>(null);
   const [boundParts, setBoundParts] = useState<Map<string, Part>>(() => new Map());
   const [error, setError] = useState("");
@@ -40,6 +49,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
 
   useEffect(() => {
     if (removed) {
+      for (const pageDrafts of addonDrafts.values()) pageDrafts.clear();
       setPage(null);
       setBoundParts(new Map());
       setError("");
@@ -74,7 +84,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       window.clearTimeout(poll);
       window.removeEventListener("focus", reload);
     };
-  }, [id, pageId, version, removed, revision]);
+  }, [id, pageId, version, removed, revision, addonDrafts]);
 
   const api: Api = useMemo(() => ({
     save: async (part, value, base, binding, indices) => {
@@ -115,7 +125,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) ? null
-            : <AddonPart key={key} part={part} api={api} hidden={omitted.has(key)} />)}
+            : <AddonPart key={key} part={part} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} />)}
         </>)}
     </div>
   );

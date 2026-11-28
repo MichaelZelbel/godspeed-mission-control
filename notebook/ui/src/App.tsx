@@ -13,6 +13,7 @@ import { AuthScreen, AuthShell } from '@/components/auth/AuthScreen';
 
 import {DashboardLayout} from '@/components/layout/DashboardLayout';
 // Note text the notebook has not confirmed yet, sent again from the moment the page opens (#29).
+import {AddonDraftsProvider} from '@/components/addons/AddonDrafts';
 import {KeepUnsavedNotes} from '@/hooks/useUnsavedNotes';
 const Notes=lazy(()=>import('./pages/Notes')),People=lazy(()=>import('./pages/People')),World=lazy(()=>import('./pages/World'));
 const Profile=lazy(()=>import('./pages/Profile')),Collections=lazy(()=>import('./pages/Collections')),CollectionDetail=lazy(()=>import('./pages/CollectionDetail'));
@@ -56,7 +57,7 @@ function Layout(){
   // never lands on the server's sign-in, invite or setup screens, even if a read comes back oddly.
   if(!user&&local)return <AuthShell><h2>Reconnecting to your notebook</h2><p className="auth-intro" role="status">Your notebook is on this computer and needs no sign-in.</p><button className="auth-primary" onClick={refreshSession}>Try again</button></AuthShell>;
   if(!user)return <AuthScreen/>;
-  return <><KeepUnsavedNotes/><DashboardLayout/></>;
+  return <><KeepUnsavedNotes/><AddonDraftsProvider key={user.id}><DashboardLayout/></AddonDraftsProvider></>;
 }
 // A setup link only means something on a server install. A local notebook's server always answers
 // signed in, so its stale setup link goes back to the dashboard; a read that fails cannot say

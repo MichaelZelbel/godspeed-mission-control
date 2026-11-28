@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
+import type { DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
@@ -26,82 +27,93 @@ export type Api = {
 // it is not overwritten: the newer text is shown beside what the person typed, and they choose.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, binding?: string, section?: string, sameValue = same) {
-  const [value, setValue] = useState<T>(initial);
-  const [conflict, setConflict] = useState<{ current: T; base?: string } | null>(null);
-  const [resolving, setResolving] = useState(false);
-  const [error, setError] = useState("");
-  const [warning, setWarning] = useState("");
-  const base = useRef({ value: initial, section, binding }), latest = useRef(initial);
-  const blocked = useRef(false), busy = useRef(false), again = useRef(false);
+type DraftLocation = { drafts?: PageDrafts; draftKey?: string };
+
+function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same) {
+  const { drafts, draftKey } = location;
+  const [entry] = useState<DraftEntry<T>>(() => (draftKey && drafts?.get(draftKey)) || {
+    snapshot: { value: initial, base: { value: initial, section, binding }, conflict: null, error: "", warning: "", resolving: false },
+    blocked: false, busy: false, again: false, listeners: new Set(),
+  });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const subscribe = useCallback((listener: () => void) => {
+    entry.listeners.add(listener);
+    return () => { entry.listeners.delete(listener); };
+  }, [entry]);
+  const getSnapshot = useCallback(() => entry.snapshot, [entry]);
+  const state = useSyncExternalStore(subscribe, getSnapshot);
+  const publish = useCallback((change: Partial<FieldDraft<T>>) => {
+    entry.snapshot = { ...entry.snapshot, ...change };
+    entry.listeners.forEach((listener) => listener());
+  }, [entry]);
 
   useEffect(() => {
-    if (busy.current || blocked.current || !same(latest.current, base.current.value)) return;
+    const { value, base } = entry.snapshot;
+    if (entry.busy || entry.blocked || !same(value, base.value)) return;
     // A fresh server response with the same value can reuse the existing editor state.
-    const next = sameValue(latest.current, initial) ? latest.current : initial;
-    base.current = { value: next, section, binding };
-    latest.current = next;
-    setValue(next);
-  }, [initial, section, binding, sameValue]);
+    const next = sameValue(value, initial) ? value : initial;
+    publish({ value: next, base: { value: next, section, binding } });
+  }, [initial, section, binding, sameValue, entry, publish]);
 
   const flush = useCallback(async (keepingDraft = false) => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    if (blocked.current) return;
-    if (busy.current) { again.current = true; return; }
-    if (same(latest.current, base.current.value)) return;
-    busy.current = true;
-    const sent = latest.current;
-    const baseline = base.current;
+    const { value: sent, base: baseline } = entry.snapshot;
+    if (entry.blocked) return;
+    if (entry.busy) { entry.again = true; return; }
+    if (same(sent, baseline.value)) return;
+    entry.busy = true;
     try {
       const result = await save(sent, baseline.section ?? baseline.value, baseline.value, baseline.binding);
       if (result.state === "conflict") {
-        blocked.current = true;
-        setConflict(result);
+        entry.blocked = true;
+        publish({ conflict: result });
       } else {
-        setConflict(null);
-        base.current = { ...baseline, value: result.value, section: result.base };
-        if (same(latest.current, sent)) {
-          latest.current = result.value;
-          setValue(result.value);
-        }
-        setError("");
-        setWarning(result.warning ?? "");
+        const value = same(entry.snapshot.value, sent) ? result.value : entry.snapshot.value;
+        publish({
+          value, base: { ...baseline, value: result.value, section: result.base },
+          conflict: null, error: "", warning: result.warning ?? "",
+        });
       }
     } catch (e: any) {
-      if (keepingDraft) blocked.current = true;
-      setError(e.message || "This could not be saved.");
+      if (keepingDraft) entry.blocked = true;
+      publish({ error: e.message || "This could not be saved." });
     } finally {
-      busy.current = false;
-      if (keepingDraft) setResolving(false);
-      if (again.current) { again.current = false; void flush(); }
+      entry.busy = false;
+      if (keepingDraft) publish({ resolving: false });
+      if (draftKey && drafts?.get(draftKey) === entry && !entry.snapshot.conflict &&
+          same(entry.snapshot.value, entry.snapshot.base.value)) drafts.delete(draftKey);
+      if (entry.again) { entry.again = false; void flush(); }
     }
-  }, [save]);
+  }, [save, entry, publish, drafts, draftKey]);
   const change = (next: T) => {
-    latest.current = next;
-    setValue(next);
-    setError("");
-    if (blocked.current) return;
+    if (draftKey && drafts) {
+      if (entry.busy || entry.blocked || !same(next, entry.snapshot.base.value)) drafts.set(draftKey, entry);
+      else drafts.delete(draftKey);
+    }
+    publish({ value: next, error: "" });
+    if (entry.blocked) return;
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), NOTE_AUTOSAVE_MS);
   };
   useEffect(() => () => { if (timer.current) void flush(); }, [flush]);
   const resolve = (keep: boolean) => {
-    if (!conflict || busy.current) return;
-    base.current = { ...base.current, value: conflict.current, section: conflict.base };
-    blocked.current = false;
-    if (keep && !same(latest.current, conflict.current)) {
-      setResolving(true);
+    const { conflict, base, value } = entry.snapshot;
+    if (!conflict || entry.busy) return;
+    const nextBase = { ...base, value: conflict.current, section: conflict.base };
+    entry.blocked = false;
+    if (keep && !same(value, conflict.current)) {
+      publish({ base: nextBase, resolving: true });
       void flush(true);
-    }
-    else {
-      setConflict(null);
-      latest.current = conflict.current;
-      setValue(conflict.current);
+    } else {
+      publish({ base: nextBase, conflict: null, value: conflict.current });
+      if (draftKey) drafts?.delete(draftKey);
     }
   };
-  return { value, change, conflict: conflict?.current ?? null, resolving, error, warning, keepMine: () => resolve(true), useNewer: () => resolve(false), flush };
+  return {
+    ...state, conflict: state.conflict?.current ?? null,
+    change, flush, keepMine: () => resolve(true), useNewer: () => resolve(false),
+  };
 }
 
 function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; resolving: boolean; keepMine: () => void; useNewer: () => void }) {
@@ -116,9 +128,9 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
   );
 }
 
-function TextPart({ part, api }: { part: Part; api: Api }) {
+function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
   const inputId = useId();
-  const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), part.binding);
+  const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
   return (
     <div className="space-y-2">
       <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "Text"}</Label>
@@ -138,7 +150,7 @@ const listItem = (text: string): ListItem => ({ id: ++nextItemId, text });
 const sameListText = (a: ListItem[], b: ListItem[]) =>
   a.length === b.length && a.every((item, index) => item.text === b[index].text);
 
-function ListPart({ part, api }: { part: Part; api: Api }) {
+function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
   const items: string[] = part.items ?? emptyItems;
   const initial = useMemo(() => items.map(listItem), [items]);
   const save = useCallback(async (draft: ListItem[], base: ListItem[] | string, previous: ListItem[], binding?: string): Promise<SaveResult<ListItem[]>> => {
@@ -153,7 +165,7 @@ function ListPart({ part, api }: { part: Part; api: Api }) {
     return { ...result, value: result.value.map((text: string, index: number) => ({ ...kept[index], text })) };
   }, [api, part.id]);
   const inputId = useId();
-  const f = useField(initial, save, part.binding, part.base, sameListText);
+  const f = useField(initial, save, location, part.binding, part.base, sameListText);
   const [fresh, setFresh] = useState("");
   const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, listItem(item)]); setFresh(""); };
   return (
@@ -280,10 +292,10 @@ function PeoplePart({ part }: { part: Part }) {
     : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
 }
 
-function Body({ part, api }: { part: Part; api: Api }) {
+function Body({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
   switch (part.kind) {
-    case "text": return <TextPart part={part} api={api} />;
-    case "list": return <ListPart part={part} api={api} />;
+    case "text": return <TextPart part={part} api={api} {...location} />;
+    case "list": return <ListPart part={part} api={api} {...location} />;
     case "action": return <ActionPart part={part} api={api} />;
     case "choice": return <ChoicePart part={part} api={api} />;
     case "steps": return <StepsPart part={part} />;
@@ -293,12 +305,12 @@ function Body({ part, api }: { part: Part; api: Api }) {
   }
 }
 
-export function AddonPart({ part, api, hidden }: { part: Part; api: Api; hidden?: boolean }) {
+export function AddonPart({ part, api, hidden, ...location }: { part: Part; api: Api; hidden?: boolean } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
     <Card hidden={hidden} className="break-words">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} /></CardContent>
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} {...location} /></CardContent>
     </Card>
   );
 }

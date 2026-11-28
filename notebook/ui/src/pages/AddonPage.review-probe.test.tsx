@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
+import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
 import { WAIT } from "@/test/wait-limits";
 
 const binding = "original-about-binding";
@@ -23,7 +24,19 @@ function stub(handler: (call: Call) => { status?: number; data: unknown }) {
   });
   return calls;
 }
-const show = () => render(<MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}><Routes><Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} /></Routes></MemoryRouter>);
+const addonPath = "/dashboard/addons/wingman/profile";
+const show = () => render(
+  <MemoryRouter initialEntries={[addonPath]}>
+    <Link to="/dashboard/notes">Open Notes</Link>
+    <Link to={addonPath}>Open Profile</Link>
+    <AddonDraftsProvider>
+      <Routes>
+        <Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} />
+        <Route path="/dashboard/notes" element={<h1>Notes</h1>} />
+      </Routes>
+    </AddonDraftsProvider>
+  </MemoryRouter>,
+);
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 it("preserves a draft through a transient page declaration failure", async () => {
@@ -66,7 +79,10 @@ it("preserves a draft through a transient page declaration failure", async () =>
   expect(calls.filter((c) => c.url.endsWith("/field")).map((call) => call.body)).toEqual([save, save]);
 });
 
-it("restores a rejected draft after a successful refresh omits its field", async () => {
+it.each([
+  { name: "while on the page", navigate: false },
+  { name: "after a same-tab trip to Notes", navigate: true },
+])("restores a rejected draft when a refresh omits its field $name", async ({ navigate }) => {
   let status = 200;
   let current = page;
   const calls = stub((c) => {
@@ -88,10 +104,17 @@ it("restores a rejected draft after a successful refresh omits its field", async
   expect(await screen.findByRole("heading", { name: current.title }, WAIT)).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "About you" })).toBeNull();
 
+  if (navigate) {
+    fireEvent.click(screen.getByRole("link", { name: "Open Notes" }));
+    expect(await screen.findByRole("heading", { name: "Notes" }, WAIT)).toBeVisible();
+  }
+
   current = { ...page, title: "Recovered", parts: [{ ...page.parts[0], binding: "different-binding" }] };
   fireEvent.focus(window);
+  if (navigate) fireEvent.click(screen.getByRole("link", { name: "Open Profile" }));
   const restored = await screen.findByRole("textbox", { name: "About you" }, WAIT);
   expect(restored).toHaveValue("My pending draft");
+  expect(screen.getByText("This could not be saved. Your draft is still here.")).toBeVisible();
   fireEvent.blur(restored);
   expect(await screen.findByText("Binding changed.", undefined, WAIT)).toBeVisible();
   const save = { page: "profile", part: "about", value: "My pending draft", base: "Old words.", binding };
