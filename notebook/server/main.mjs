@@ -21,7 +21,8 @@ import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
 import { SyncRunner } from '../core/sync/runner.mjs';
 import {GitHubSignIn,connectRecordSync} from '../core/sync/github-sign-in.mjs';
 import {Addons,readAdded,watchAdded} from '../core/addons-install.mjs';
-import {AddonNotebook} from '../core/addon-notebook.mjs';
+import {publicFiles,openListedFile,fileHeaders,handOffUpload} from './addon-files.mjs';
+import {AddonNotebook,validJobId} from '../core/addon-notebook.mjs';
 import {readField,readListField,writeField,noteOf,listItems} from '../core/addon-fields.mjs';
 import {AddonPages} from '../core/addon-pages.mjs';
 import { restore } from '../core/archives.mjs';
@@ -364,9 +365,10 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // A file is opened before the reply starts, so a missing one is a 404, and a
   // read that fails halfway ends that one reply. Until 6 October 2026 either
   // stopped the whole server (an 'error' nobody listened for).
-  async function sendFile(res, req, file, headers, missing) {
-    let handle; try { handle = await fs.promises.open(file, 'r'); } catch { return missing ? missing() : send(res, 404, { error: 'This file is missing.' }); }
+  async function sendFile(res, req, file, headers, missing, authorize) {
+    let handle; try { handle = typeof file==='string'?await fs.promises.open(file, 'r'):file; } catch { return missing ? missing() : send(res, 404, { error: 'This file is missing.' }); }
     let size; try { size = (await handle.stat()).size; } catch (error) { await handle.close().catch(() => {}); throw error; }
+    if(authorize&&!authorize()){await handle.close();return missing();}
     // A browser may ask for part of a file (`Range: bytes=a-b`, `bytes=a-` or
     // `bytes=-n`): audio and video players scrub by fetching the piece they
     // need, and Safari asks for a byte range before it plays anything, so a
@@ -408,6 +410,30 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     let size = 0; const chunks = [];
     for await (const chunk of req) { size += chunk.length; if (size > limit) throw new Error('Request is too large'); chunks.push(chunk); }
     return Buffer.concat(chunks);
+  }
+  async function multipartFile(req,tooLarge){
+    let bytes;
+    try{bytes=await body(req,MEDIA_UPLOAD_MAX_BYTES+MEDIA_UPLOAD_REQUEST_EXTRA_BYTES);}
+    catch(error){if(error.message==='Request is too large')throw Object.assign(new Error(tooLarge),{status:413});throw error;}
+    let form;
+    try{
+      if(!/^multipart\/form-data(?:;|$)/i.test(req.headers['content-type']||''))throw new Error();
+      form=await new Request('http://localhost/',{method:'POST',headers:{'content-type':req.headers['content-type']},body:bytes}).formData();
+    }catch{throw Object.assign(new Error('That upload could not be read.'),{status:400});}
+    const [file,...extra]=form.getAll('file');
+    if(!(file instanceof Blob)||extra.length)throw Object.assign(new Error('Choose one file to upload.'),{status:400});
+    if(file.size>MEDIA_UPLOAD_MAX_BYTES)throw Object.assign(new Error(tooLarge),{status:413});
+    return {form,file};
+  }
+
+  async function scopedJob(res,addonId,pageId,partId,jobId,stop,missing){
+    if(!validJobId(jobId))return missing();
+    const page=await addonNotebook.page(addonId,pageId,{strict:true});
+    if(!page?.jobs?.some(entry=>entry.part===partId&&entry.job===jobId))return missing();
+    const answer=await addonNotebook.job(addonId,jobId,{managed:true,stop});
+    if(!addonNotebook.installed(addonId))return missing();
+    if(!answer||answer.job&&answer.job!==jobId)return send(res,503,{error:'The add-on could not report this job yet.'});
+    return send(res,200,answer);
   }
   uiRoot = path.resolve(uiRoot || fileURLToPath(new URL('../ui/dist', import.meta.url)));
   // The Host and Origin rules every door applies to a visit, the upgrade into an add-on's page included.
@@ -704,6 +730,33 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if(route==='/api/addons'&&req.method==='GET'){const links=pages.list();return send(res,200,{addons:await Promise.all(addons.list().map(async a=>({...a,...(links[a.id]?{page:links[a.id]}:{}),...(a.installed?await addonNotebook.summary(a.id):{})})))});}
       // An add-on's pages in the notebook (core/addon-notebook.mjs): the page with its fields' current values, a field write, an action and a job. Each names an installed add-on and a part its own `pages` answered.
       if(route==='/api/addons/events'&&req.method==='GET')return streamAddons(res,()=>authorized(req,route));
+      const filesRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/pages\/([a-z0-9-]{1,60})\/files\/([a-z0-9-]{1,60})\/(archive|item\/([a-z0-9-]{1,60})|upload\/([a-z0-9-]{1,60}))$/.exec(route);
+      if(filesRoute){
+        const [,addonId,pageId,partId,selection,fileId,kind]=filesRoute;
+        const missing=()=>send(res,404,{error:'That file or upload is no longer listed.'});
+        if(req.method==='POST'&&kind){
+          const {file}=await multipartFile(req,`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB.`);
+          const page=await addonNotebook.page(addonId,pageId);
+          const upload=page?.parts.find(p=>p.kind==='files'&&p.id===partId)?.uploads.find(u=>u.kind===kind);
+          if(!upload)return missing();
+          if(res.destroyed)return;
+          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file));
+        }
+        if(req.method==='GET'&&!kind){
+          const page=await addonNotebook.page(addonId,pageId);
+          const part=page?.parts.find(p=>p.kind==='files'&&p.id===partId);
+          const file=fileId?part?.files.find(f=>f.id===fileId):part?.downloadAll;
+          const handle=file&&await openListedFile(file.path);
+          if(!handle)return missing();
+          return sendFile(res,req,handle,fileHeaders(file,selection==='archive'||url.searchParams.get('download')==='1'),
+            missing,()=>authorized(req,route)&&addonNotebook.installed(addonId));
+        }
+      }
+      const stopRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/job\/([A-Za-z0-9._-]{1,80})\/stop$/.exec(route);
+      if(stopRoute&&req.method==='POST'){
+        const {page,part}=JSON.parse(await body(req,65536));
+        return await scopedJob(res,stopRoute[1],page,part,stopRoute[2],true,()=>send(res,404,{error:'That job is no longer listed.'}));
+      }
       const addonRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/(pages|field|action|job)(?:\/([A-Za-z0-9._-]{1,80}))?$/.exec(route);
       if(addonRoute){
         const [,addonId,what,rest]=addonRoute,missing=()=>send(res,404,{error:'That page is not there.'});
@@ -712,13 +765,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
           const parts=page.parts.map(p=>{
+            if(p.kind==='files')return publicFiles(p,`${route}/files/${p.id}`);
             if(p.kind==='text')return {...p,binding:bindingOf(p.bind),value:field(readField,p.bind)};
             if(p.kind==='list'){const base=field(readListField,p.bind);return {...p,binding:bindingOf(p.bind),base,items:listItems(base)};}
             if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>!c.is_trashed&&!c.merged_into&&p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
-          return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts});
+          return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,...(page.jobs?{jobs:page.jobs}:{})});
         }
         if(what==='field'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));
@@ -740,12 +794,36 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           return send(res,200,{state:'saved',value:shape(result.value),...(list?{base:result.value}:{}),...await addonNotebook.changed(addonId,part.id)});
         }
         if(what==='action'&&req.method==='POST'&&!rest){
-          const input=JSON.parse(await body(req,65536)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='action'||p.kind==='choice'));
+          const input=JSON.parse(await body(req,65536)),page=await addonNotebook.page(addonId,input.page),part=page?.parts.find(p=>p.id===input.part);
+          if(part?.kind==='files'){
+            const action=part.files.find(f=>f.id===input.file)?.actions.find(a=>a.id===input.fileAction);
+            if(!action)return missing();
+            if(action.confirm&&input.confirmed!==true)return send(res,400,{error:'Confirm this action first.'});
+            return send(res,200,await addonNotebook.action(addonId,action.action,{file:input.file}));
+          }
           if(!part?.action)return missing();
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===input.input?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
-          return send(res,200,await addonNotebook.action(addonId,part.action,input.input));
+          if(!part.jobBacked)return send(res,200,await addonNotebook.action(addonId,part.action,input.input));
+          if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
+          const current=page.jobs.find(entry=>entry.part===part.id)?.job??null;
+          if(input.previous!==current){
+            if(!current)return send(res,409,{error:'Reload this page before starting the job.'});
+            return send(res,200,{state:'working',job:current,message:''});
+          }
+          const answer=await addonNotebook.action(addonId,part.action,{
+            ...input.input,notebookJob:{page:page.id,part:part.id,previous:current},
+          },{managed:true});
+          if(answer)return send(res,200,answer);
+          const fresh=await addonNotebook.page(addonId,page.id,{strict:true});
+          const recorded=fresh?.jobs?.find(entry=>entry.part===part.id)?.job;
+          if(recorded)return send(res,200,{state:'working',job:recorded,message:''});
+          return send(res,503,{error:'The add-on could not confirm that the job started.'});
         }
-        if(what==='job'&&req.method==='GET'&&rest){const answer=await addonNotebook.job(addonId,rest);return answer?send(res,200,answer):missing();}
+        if(what==='job'&&req.method==='GET'&&rest){
+          if(url.searchParams.has('page')||url.searchParams.has('part'))return await scopedJob(res,addonId,url.searchParams.get('page'),url.searchParams.get('part'),rest,false,missing);
+          const answer=await addonNotebook.job(addonId,rest);
+          return answer?send(res,200,answer):missing();
+        }
       }
       if(route==='/api/addons/remove'&&req.method==='POST'){const input=JSON.parse(await body(req));return send(res,200,await addons.remove(input.addon,{data:input.data}));}
       if(route==='/api/addons/add'&&req.method==='POST'){const input=JSON.parse(await body(req));return send(res,200,await addons.add(input.addon,{confirmed:input.confirmed===true}));}
@@ -894,10 +972,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if (route === '/api/media/upload' && req.method === 'POST') {
         // The note editor holds files to the same limit (shared/media-limits.mjs).
         const tooLarge=`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB. Keep the file outside the notebook and add a link to it instead.`;
-        let bytes;try{bytes=await body(req, MEDIA_UPLOAD_MAX_BYTES + MEDIA_UPLOAD_REQUEST_EXTRA_BYTES);}catch(error){if(error.message==='Request is too large')return send(res,413,{error:tooLarge});throw error;}
-        const form = await new Request('http://localhost/', { method: 'POST', headers: { 'content-type': req.headers['content-type'] }, body: bytes }).formData();
-        const file = form.get('file'); if (!(file instanceof Blob)) throw new Error('Missing media file');
-        if(file.size>MEDIA_UPLOAD_MAX_BYTES)return send(res,413,{error:tooLarge});
+        const {form,file}=await multipartFile(req,tooLarge);
         const original = String(form.get('path') || file.name || 'media'), data = Buffer.from(await file.arrayBuffer()), digest = hash(data);
         // A PDF's text read in the browser. Note attachments can be long
         // (a contract, a manual); a chat attachment is held to 60,000 characters

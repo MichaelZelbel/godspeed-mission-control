@@ -7,12 +7,39 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 // file checks that answer. Page loads read it fresh and menu requests share a short-lived answer. `action` and `job` run the same program as `pages`; `changed`
 // runs after a bound field was written. Only plain data reaches the screen: the add-on never
 // supplies HTML or script, and the notebook decides which note a field is written to.
-export const PART_KINDS=['steps','text','list','choice','note','people','action'];
+export const PART_KINDS=['steps','text','list','choice','note','people','action','files'];
 const idPattern=/^[a-z0-9-]{1,60}$/,jobPattern=/^[A-Za-z0-9._-]{1,80}$/;
 const validId=value=>typeof value==='string'&&idPattern.test(value);
+export const validJobId=value=>typeof value==='string'&&value!=='.'&&value!=='..'&&jobPattern.test(value);
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
+
+function uniqueEntries(value,key){
+  const entries=list(value);
+  const counts=new Map();
+  for(const entry of entries)counts.set(entry?.[key],(counts.get(entry?.[key])||0)+1);
+  return entries.filter(entry=>validId(entry?.[key])&&counts.get(entry[key])===1);
+}
+
+const localPath=value=>typeof value==='string'&&path.isAbsolute(value)&&!value.includes('\0');
+function filesPart(raw){
+  return {
+    files:uniqueEntries(raw.files,'id').filter(file=>localPath(file.path)).map(file=>({
+      id:file.id,title:line(file.title,120)||file.id,state:line(file.state),path:file.path,mediaType:line(file.mediaType,80),
+      actions:uniqueEntries(file.actions,'id').filter(item=>validId(item.action)).map(item=>({
+        id:item.id,title:line(item.title,120)||item.id,action:item.action,
+        confirm:item.confirm===true||item.id==='drop'||item.action==='drop',
+      })),
+    })),
+    uploads:uniqueEntries(raw.uploads,'kind').filter(item=>validId(item.action)).map(item=>({
+      kind:item.kind,title:line(item.title,120)||item.kind,action:item.action,
+    })),
+    ...(localPath(raw.downloadAll?.path)&&line(raw.downloadAll.title,120)?{
+      downloadAll:{path:raw.downloadAll.path,title:line(raw.downloadAll.title,120)},
+    }:{}),
+  };
+}
 
 function part(raw,seen){
   const kind=typeof raw?.kind==='string'?raw.kind:'';
@@ -29,6 +56,8 @@ function part(raw,seen){
   if(kind==='note')out.note=typeof raw.note==='string'?raw.note:'';
   if(kind==='people')out.filter={property:line(raw.filter?.property,80),value:line(raw.filter?.value,200)};
   if(kind==='action'){out.action=idPattern.test(raw.action||'')?raw.action:'';out.label=line(raw.label,80)||out.title;out.inputs=list(raw.inputs).slice(0,8).map(i=>({id:line(i?.id,80),label:line(i?.label,120)})).filter(i=>i.id);}
+  if(kind==='action'&&out.action&&raw.jobBacked===true)out.jobBacked=true;
+  if(kind==='files')Object.assign(out,filesPart(raw));
   return out;
 }
 
@@ -38,7 +67,11 @@ export function validatePages(raw){
   for(const p of raw.pages){
     if(!validId(p?.id)||ids.has(p.id))continue;
     ids.add(p.id);const seen=new Set();
-    pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
+    const parts=list(p.parts).slice(0,60).map(x=>part(x,seen));
+    const managed=new Set(parts.filter(item=>item.jobBacked).map(item=>item.id));
+    const jobs=uniqueEntries(p.jobs,'part').filter(entry=>managed.has(entry.part)&&validJobId(entry.job))
+      .map(({part,job})=>({part,job}));
+    pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts,...(managed.size?{jobs}:{})});
   }
   if(!pages.length)throw new Error(PAGES_FAILED);
   return {menu:{title:line(raw.menu?.title,Infinity)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
@@ -82,9 +115,11 @@ export class AddonNotebook{
     if(this.cache.get(id)!==cached)return this.summary(id);
     return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
-  async page(id,pageId){
+  async page(id,pageId,{strict=false}={}){
     const m=await this.model(this.installed(id));
-    return this.installed(id)?m?.pages?.find(p=>p.id===pageId)||null:null;
+    if(!this.installed(id))return null;
+    if(strict&&m?.error)throw Object.assign(new Error(m.error),{status:503});
+    return m?.pages?.find(p=>p.id===pageId)||null;
   }
   async changed(id,partId){
     const found=this.installed(id);
@@ -94,25 +129,35 @@ export class AddonNotebook{
     return r.code===0?{changed:true}:{changed:false,message:'Saved. The add-on could not be told about it yet.'};
   }
   // `action <id>` with the person's inputs on stdin; the reply is {state,message,refresh}.
-  async action(id,actionId,input){
+  async action(id,actionId,input,{managed=false}={}){
     const found=this.installed(id);
     if(!found?.entry.pages||!idPattern.test(actionId||''))return null;
     const r=await this.run(found,[found.entry.pages[0],'action',actionId],{input:JSON.stringify(input??{}),timeoutMs:120000});
     this.cache.delete(id);
-    return reply(r);
+    return reply(r,{managed});
   }
-  async job(id,jobId){
+  async job(id,jobId,{managed=false,stop=false}={}){
     const found=this.installed(id);
     if(!found?.entry.pages||!jobPattern.test(jobId||''))return null;
-    const answer=reply(await this.run(found,[found.entry.pages[0],'job',jobId],{timeoutMs:20000}));
-    if(answer.state!=='working')this.cache.delete(id);
+    const answer=reply(await this.run(found,[found.entry.pages[0],'job',jobId,...(stop?['--stop']:[])],{timeoutMs:20000}),{managed,observation:managed});
+    if(answer&&answer.state!=='working')this.cache.delete(id);
     return answer;
   }
 }
 
-function reply(r){
-  const failed={state:'failed',message:'The add-on did not answer.',refresh:false};
-  if(r.code!==0)return failed;
-  try{const v=JSON.parse(r.stdout);if(!['done','ask','failed','working'].includes(v?.state))return failed;return {state:v.state,message:(typeof v?.message==='string'?v.message.trim():'')||(v?.state==='failed'?failed.message:''),refresh:v?.refresh===true,...(jobPattern.test(v?.job||'')?{job:v.job}:{}),...(typeof v?.progress==='number'?{progress:v.progress}:{})};}
-  catch{return failed;}
+const failed={state:'failed',message:'The add-on did not answer.',refresh:false};
+function reply(r,{managed=false,observation=false}={}){
+  const invalid=managed?null:failed;
+  if(r.code!==0)return invalid;
+  try{
+    const v=JSON.parse(r.stdout);
+    const job=(managed?validJobId(v?.job):jobPattern.test(v?.job||''))?v.job:undefined;
+    const state=managed&&!observation&&v?.state===undefined&&job?'working':v?.state;
+    if(!['done','failed','working','ask'].includes(state))return invalid;
+    if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
+    return {
+      state,message:(typeof v.message==='string'?v.message.trim():'')||(state==='failed'?failed.message:''),
+      refresh:v.refresh===true,...(job?{job}:{}),...(typeof v.progress==='number'?{progress:v.progress}:{}),
+    };
+  }catch{return invalid;}
 }
