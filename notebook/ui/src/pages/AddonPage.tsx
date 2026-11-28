@@ -59,9 +59,9 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   }, [id, pageId, version, unavailable, revision]);
 
   const api: Api = useMemo(() => ({
-    save: async (part, value, base, indices) => {
-      const r = await send(`${toApi(id)}/field`, { page: pageId, part, value, base, indices });
-      if (r.status === 409) return { state: "conflict", current: r.data.current, base: r.data.base };
+    save: async (part, value, base, binding, indices) => {
+      const r = await send(`${toApi(id)}/field`, { page: pageId, part, value, base, binding, indices });
+      if (r.status === 409 && r.data.state === "conflict") return { state: "conflict", current: r.data.current, base: r.data.base };
       if (!r.ok) throw new Error(r.data.error || "This could not be saved.");
       refresh();
       return { state: "saved", value: r.data.value, base: r.data.base, warning: r.data.changed === false ? r.data.message : undefined };

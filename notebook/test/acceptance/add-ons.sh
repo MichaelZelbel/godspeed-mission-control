@@ -115,8 +115,10 @@ if [ "$id" = teston ]; then
   api -X POST -d '{"table":"notes","operation":"insert","values":{"title":"Teston","content":"# Teston\n\n## About\n\n"},"single":true}' "$address/api/query" >/dev/null || fail "could not make the note the page keeps its text in"
   api "$address/api/addons" | node -e 'let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{const a=(JSON.parse(t).addons||[]).find(x=>x.id==="teston");process.exit(a&&a.pages&&a.pages.title==="Teston"&&a.pages.pages[0].id==="main"?0:1)})' \
     || fail "a signed-in GET /api/addons does not carry the add-on's menu entry"
-  api "$address/api/addons/teston/pages/main" | grep -q '"kind":"text"' || fail "the page endpoint did not answer for the signed-in owner"
-  api -X POST -d '{"page":"main","part":"about","value":"typed in the page","base":""}' "$address/api/addons/teston/field" | grep -q '"state":"saved"' || fail "a typed value was not saved"
+  page="$(api "$address/api/addons/teston/pages/main")" || fail "the page endpoint did not answer for the signed-in owner"
+  echo "$page" | grep -q '"kind":"text"' || fail "the page endpoint did not answer for the signed-in owner"
+  input="$(node -e 'const part=JSON.parse(process.argv[1]).parts.find(p=>p.id==="about");console.log(JSON.stringify({page:"main",part:part.id,value:"typed in the page",base:part.value,binding:part.binding}))' "$page")" || fail "the page did not return a bound field"
+  api -X POST -d "$input" "$address/api/addons/teston/field" | grep -q '"state":"saved"' || fail "a typed value was not saved"
   grep -rq "typed in the page" "$GODSPEED_WORKSPACE/notebook" || fail "the typed value is not in the note file"
   grep -q -- '--field about' "$GODSPEED_WORKSPACE/.godspeed/teston-changed" || fail "the add-on was not told the field changed"
   api -X POST -d '{"page":"main","part":"go","input":{}}' "$address/api/addons/teston/action" | grep -q '"state":"done"' || fail "the action did not answer"

@@ -4,13 +4,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
+import type { Part } from "@/components/addons/AddonParts";
 import { WAIT } from "@/test/wait-limits";
 
 // #1182: each part kind drawn with the notebook's own components; a field that changed meanwhile keeps the typing.
+const binding = "original-about-binding";
 const page = {
   id: "profile", title: "Profile", intro: "Set up your profile.", parts: [
-    { kind: "text", id: "about", title: "About", label: "About you", guide: "Use your own words.", value: "Old words." },
-    { kind: "list", id: "likes", title: "Likes", items: ["tea", "jam"] },
+    { kind: "text", id: "about", title: "About", label: "About you", guide: "Use your own words.", value: "Old words.", binding },
+    { kind: "list", id: "likes", title: "Likes", items: ["tea", "jam"], binding: "original-likes-binding" },
     { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current" }] },
     { kind: "people", id: "p", title: "Dates", people: [{ id: "c1", name: "Alex" }] },
     { kind: "note", id: "n", title: "Open the note", noteId: "n1" },
@@ -88,6 +90,30 @@ describe("An add-on's page", () => {
     expect(await screen.findByRole("heading", { name: "Updated" }, WAIT)).toBeVisible();
   });
 
+  it("keeps a pending draft tied to its original binding after a page refresh", async () => {
+    const message = "The add-on changed where this field is saved. Your draft is still here.";
+    let current: Omit<typeof page, "parts"> & { parts: Part[] } = page;
+    const calls = stub((c) => c.url.endsWith("/field")
+      ? { status: 409, data: { state: "binding-changed", error: message } }
+      : { data: current });
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "My draft." } });
+    current = {
+      ...page, title: "Refreshed profile",
+      parts: page.parts.map((part) => part.id === "about" ? { ...part, binding: "updated-about-binding" } : part),
+    };
+    fireEvent.focus(window);
+    await screen.findByRole("heading", { name: current.title }, WAIT);
+    fireEvent.blur(box);
+    expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent(message);
+    expect(box).toHaveValue("My draft.");
+    expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({
+      binding, base: "Old words.", value: "My draft.",
+    });
+    expect(screen.queryByRole("button", { name: "Keep mine" })).toBeNull();
+  });
+
   it("replaces an open page when a refresh confirms the add-on was removed", async () => {
     let addons = [{ id: "wingman", pages: { title: "Dating", pages: [{ id: "profile", title: "Profile" }] } }];
     stub((c) => ({ data: c.url === "/api/addons" ? { addons } : page }));
@@ -125,7 +151,7 @@ describe("An add-on's page", () => {
     expect(box).toHaveValue("Mine.");
     const saves = calls.filter((c) => c.url.endsWith("/field"));
     expect(saves).toHaveLength(2);
-    expect(saves[1].body).toMatchObject({ value: "Mine.", base: "Someone else." });
+    expect(saves[1].body).toMatchObject({ value: "Mine.", base: "Someone else.", binding });
   });
 
   it("does not retry a list conflict on blur and uses the exact newer section when keeping the edit", async () => {

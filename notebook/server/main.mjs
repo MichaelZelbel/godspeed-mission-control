@@ -707,12 +707,13 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       const addonRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/(pages|field|action|job)(?:\/([A-Za-z0-9._-]{1,80}))?$/.exec(route);
       if(addonRoute){
         const [,addonId,what,rest]=addonRoute,missing=()=>send(res,404,{error:'That page is not there.'});
+        const bindingOf=({note,section})=>hash([note,section]);
         if(what==='pages'&&req.method==='GET'&&rest){
           const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
           const parts=page.parts.map(p=>{
-            if(p.kind==='text')return {...p,value:field(readField,p.bind)};
-            if(p.kind==='list'){const base=field(readListField,p.bind);return {...p,base,items:listItems(base)};}
+            if(p.kind==='text')return {...p,binding:bindingOf(p.bind),value:field(readField,p.bind)};
+            if(p.kind==='list'){const base=field(readListField,p.bind);return {...p,binding:bindingOf(p.bind),base,items:listItems(base)};}
             if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>!c.is_trashed&&!c.merged_into&&p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
@@ -725,6 +726,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if((Object.hasOwn(input,'note')&&input.note!==part.bind.note)||
              (Object.hasOwn(input,'bind')&&input.bind?.note!==part.bind.note)){
             return send(res,400,{error:'That field belongs to a different note.'});
+          }
+          if(typeof input.binding!=='string'){
+            return send(res,400,{error:'This field has no original note and section.'});
+          }
+          if(input.binding!==bindingOf(part.bind)){
+            return send(res,409,{state:'binding-changed',error:'The add-on changed where this field is saved. Your draft is still here.'});
           }
           const list=part.kind==='list';
           const result=await writeField(store,part.bind,{value:input.value,base:input.base,list,indices:input.indices});

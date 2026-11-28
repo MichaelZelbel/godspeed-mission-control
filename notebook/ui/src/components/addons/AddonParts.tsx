@@ -13,11 +13,11 @@ import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
-export type Part = { kind: string; id?: string; title?: string; [key: string]: any };
+export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 type ActionReply = { state: string; message: string; job?: string; progress?: number };
 export type Api = {
-  save: (part: string, value: any, base: any, indices?: (number | null)[]) => Promise<SaveResult<any>>;
+  save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   act: (part: string, input?: Record<string, string>) => Promise<ActionReply>;
   job: (job: string) => Promise<ActionReply>;
 };
@@ -26,22 +26,22 @@ export type Api = {
 // it is not overwritten: the newer text is shown beside what the person typed, and they choose.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-function useField<T>(initial: T, save: (value: T, base: T | string, previous: T) => Promise<SaveResult<T>>, section?: string) {
+function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, binding?: string, section?: string) {
   const [value, setValue] = useState<T>(initial);
   const [conflict, setConflict] = useState<{ current: T; base?: string } | null>(null);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
-  const base = useRef({ value: initial, section }), latest = useRef(initial);
+  const base = useRef({ value: initial, section, binding }), latest = useRef(initial);
   const blocked = useRef(false), busy = useRef(false), again = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (busy.current || blocked.current || !same(latest.current, base.current.value)) return;
-    base.current = { value: initial, section };
+    base.current = { value: initial, section, binding };
     latest.current = initial;
     setValue(initial);
-  }, [initial, section]);
+  }, [initial, section, binding]);
 
   const flush = useCallback(async (keepingDraft = false) => {
     if (timer.current) clearTimeout(timer.current);
@@ -51,14 +51,15 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T)
     if (same(latest.current, base.current.value)) return;
     busy.current = true;
     const sent = latest.current;
+    const baseline = base.current;
     try {
-      const result = await save(sent, base.current.section ?? base.current.value, base.current.value);
+      const result = await save(sent, baseline.section ?? baseline.value, baseline.value, baseline.binding);
       if (result.state === "conflict") {
         blocked.current = true;
         setConflict(result);
       } else {
         setConflict(null);
-        base.current = { value: result.value, section: result.base };
+        base.current = { ...baseline, value: result.value, section: result.base };
         if (same(latest.current, sent)) {
           latest.current = result.value;
           setValue(result.value);
@@ -86,7 +87,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T)
   useEffect(() => () => { if (timer.current) void flush(); }, [flush]);
   const resolve = (keep: boolean) => {
     if (!conflict || busy.current) return;
-    base.current = { value: conflict.current, section: conflict.base };
+    base.current = { ...base.current, value: conflict.current, section: conflict.base };
     blocked.current = false;
     if (keep && !same(latest.current, conflict.current)) {
       setResolving(true);
@@ -114,7 +115,7 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
 }
 
 function TextPart({ part, api }: { part: Part; api: Api }) {
-  const f = useField<string>(part.value ?? "", useCallback((v, b) => api.save(part.id!, v, b), [api, part.id]));
+  const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), part.binding);
   return (
     <div className="space-y-2">
       <Label className="break-words" htmlFor={`part-${part.id}`}>{part.label || part.title || "Text"}</Label>
@@ -135,18 +136,18 @@ const listItem = (text: string): ListItem => ({ id: ++nextItemId, text });
 function ListPart({ part, api }: { part: Part; api: Api }) {
   const items: string[] = part.items ?? emptyItems;
   const initial = useMemo(() => items.map(listItem), [items]);
-  const save = useCallback(async (draft: ListItem[], base: ListItem[] | string, previous: ListItem[]): Promise<SaveResult<ListItem[]>> => {
+  const save = useCallback(async (draft: ListItem[], base: ListItem[] | string, previous: ListItem[], binding?: string): Promise<SaveResult<ListItem[]>> => {
     const positions = new Map(previous.map((item, index) => [item.id, index]));
     const indices = draft.map((item) => positions.get(item.id) ?? null);
     const value = draft.map((item) => item.text);
     // Fresh keys on a conflict mean there are no reliable positions for “Keep mine”.
-    const result = await api.save(part.id!, value, typeof base === "string" ? base : base.map((item) => item.text),
+    const result = await api.save(part.id!, value, typeof base === "string" ? base : base.map((item) => item.text), binding,
       indices.some((index) => index !== null) || previous.length === 0 ? indices : undefined);
     if (result.state === "conflict") return { ...result, current: result.current.map(listItem) };
     const kept = draft.filter((item) => item.text.trim());
     return { ...result, value: result.value.map((text: string, index: number) => ({ ...kept[index], text })) };
   }, [api, part.id]);
-  const f = useField(initial, save, part.base);
+  const f = useField(initial, save, part.binding, part.base);
   const [fresh, setFresh] = useState("");
   const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, listItem(item)]); setFresh(""); };
   return (
