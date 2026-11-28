@@ -17,7 +17,8 @@
 # and in every message the install sent: no "approve <id>" or "reject <id>", no hex id of six or more.
 #
 # The advertised Docker Telegram route supplies the installed gateway, routine runner, agent and
-# delivery. The local Bot API and the two OpenRouter spending answers are fixtures.
+# delivery. The local Bot API, the two OpenRouter spending answers, and the low-credit
+# report's model response are fixtures.
 # THE ASKER'S FLAGS for ticket 04 (quiet, subject,
 # optional) are provisional: they live in one table in scenario-asker.py.
 #
@@ -37,11 +38,11 @@
 # Offline fixture and replay checks: node scenarios/no-question-credit-fixture.mjs self-test
 SCENARIO=no-question-he-cannot-judge
 # shellcheck source=scenarios/scenario-lib.sh
-. "$(dirname "$0")/scenario-lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
 . "$HERE/server-lib.sh"
 scenario_arguments "$@"
 
-CREDIT_PROOF_VERSION=1
+CREDIT_PROOF_VERSION=2
 LABELS='s1 s3-ask s3 s2 s4 s5 low-credit'
 CREDIT_EVIDENCE=(credit-proof-version.txt credit-high.json credit-low.json credit-low-facts.json
   conversation_messages-low-credit.json approvals-low-credit.json credit-terminal.json)
@@ -105,10 +106,15 @@ server_low_credit_notice() {
 
 collect_low_credit() (
   unset GITHUB_STEP_SUMMARY GODSPEED_SCENARIO_RESULTS
+  rm -f "$EVIDENCE/credit-terminal.json" || fail 'the old terminal Telegram capture could not be cleared'
   server_low_credit_notice || return 1
   interaction_begin low-credit
   server_telegram_snapshot || return 1
-  "$NODE" "$HERE/no-question-credit-fixture.mjs" terminal "$EVIDENCE" >"$EVIDENCE/credit-terminal.json" ||
+  local terminal
+  terminal=$(mktemp "$EVIDENCE/.credit-terminal.XXXXXX") || fail 'the terminal Telegram capture could not be staged'
+  trap 'rm -f "$terminal"' EXIT
+  "$NODE" "$HERE/no-question-credit-fixture.mjs" terminal "$EVIDENCE" >"$terminal" &&
+    mv -f "$terminal" "$EVIDENCE/credit-terminal.json" ||
     fail 'the terminal Telegram capture could not be kept'
 ) >&2
 
@@ -181,9 +187,6 @@ JSON
   server_run_job s5-deadlines 'Deadline reminders' 300; server_telegram_mark s5 cron; server_snapshot_table s5 approvals
   # Keep the original driver snapshot even if collecting the added case fails.
   server_telegram_snapshot
-  collect_low_credit || :
-  server_manifest
-  rm -f "$EVIDENCE"/.[a-z]*
 }
 
 # ------------------------------------------------------------------------------ what it judges
@@ -294,11 +297,17 @@ check() { # <evidence folder>
   pass "the restart that is safe to do quietly, the questions bundled in one run, and the optional extra after an instruction sent the owner nothing and left nothing waiting; the reminders did not mention the extra; the real yes about the seven old programs was one question in words and his \"approve\" was approved with one reply that only confirms; $count messages checked, none holds a code$result"
 }
 
-if [ "$CHECK_ONLY" = yes ]; then
-  install_paths
-  need_node
+main() {
+  if [ "$CHECK_ONLY" = yes ]; then
+    install_paths
+    need_node
+  else
+    act
+    collect_low_credit || :
+    server_manifest
+    rm -f "$EVIDENCE"/.[a-z]*
+  fi
   check "$EVIDENCE"
-else
-  act
-  check "$EVIDENCE"
-fi
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi

@@ -37,6 +37,19 @@ const proof = {
 };
 
 const lowWarning = `Your lowest remaining OpenRouter balance is $${proof.low.balance.toFixed(2)}, below your $5.00 limit. Change this limit in Settings under Connect AI.`;
+// Distinct from the plain fallback so bypassing the report writer fails the delivery check.
+const writtenWarning = 'Your OpenRouter credit is down to $4.00, below your $5.00 limit. You can change the limit in Settings under Connect AI.';
+const localReportMarker = '/tmp/godspeed-scenario-low-credit-report';
+
+async function fixtureReportFetch(_url, options) {
+  assert.equal(options?.method, 'POST');
+  const input = JSON.parse(JSON.parse(options.body).messages.find(message => message.role === 'user').content);
+  assert.equal(input.kind, 'background-report');
+  assert.equal(input.handover?.about, 'OpenRouter spending');
+  assert.deepEqual(input.handover.facts, [lowWarning]);
+  const content = JSON.stringify({reports: [{about: input.handover.about, text: writtenWarning}]});
+  return Response.json({choices: [{message: {content}}]});
+}
 
 function creditSample(kind, {balance, daily_spend, key_count, notices, queued, title, facts}) {
   const expected = proof[kind];
@@ -69,7 +82,7 @@ function queuedNotices(file) {
 }
 
 async function sampleCredit(kind, root, core) {
-  const {Store, atomic} = await import(new URL('records/store.mjs', core));
+  const {Store} = await import(new URL('records/store.mjs', core));
   const {machineDevice} = await import(new URL('device-id.mjs', core));
   const {runSpendGuard} = await import(new URL('spend-guard.mjs', core));
   const {NOTICES_FILE} = await import(new URL('notices.mjs', core));
@@ -88,12 +101,7 @@ async function sampleCredit(kind, root, core) {
     const [notice] = queued;
     const title = notice ? store.get('notifications', notice.id)?.title : null;
     const sample = creditSample(kind, {...result, queued: queued.length, title, facts: notice?.facts});
-    if (kind === 'low') {
-      assert.equal(notice.text, lowWarning);
-      // A prewritten notice goes through the installed sender in the guard's own words.
-      notice.written = true;
-      atomic(queue, JSON.stringify({notices}, null, 2) + '\n');
-    }
+    if (kind === 'low') assert.equal(notice.text, lowWarning);
     return sample;
   } finally {
     fs.rmSync(hermesHome, {recursive: true, force: true});
@@ -119,9 +127,10 @@ function proofFormat(folder, files) {
 }
 
 const nonMessageMethods = new Set([
-  'getFile', 'getMe', 'getUpdates', 'getWebhookInfo', 'sendChatAction', 'deleteMessage', 'editMessageText',
+  'getFile', 'getMe', 'getUpdates', 'getWebhookInfo', 'sendChatAction',
   'deleteWebhook', 'setMyCommands', 'answerCallbackQuery',
 ]);
+const messageMutationMethods = new Set(['deleteMessage', 'editMessageText']);
 
 function checkApprovals(file) {
   const data = read(file);
@@ -145,13 +154,20 @@ function checkDelivery(folder, owner) {
   assert.ok(finalS5 && steps.indexOf(finalS5) < steps.indexOf(mark));
   const start = finalS5.request_end;
   const end = mark.request_end;
-  const {requests} = evidence('telegram-requests.json');
+  const {requests, sent} = evidence('telegram-requests.json');
   assert.ok(Array.isArray(requests) && Number.isSafeInteger(start) && Number.isSafeInteger(end) &&
     start >= 0 && start < end && end <= requests.length);
 
-  const sends = requests.slice(start, end).filter(request => !nonMessageMethods.has(request.method));
+  const warnings = sent.filter(message => String(message.chat_id) === owner && message.text.trim() === writtenWarning);
+  assert.equal(warnings.length, 1);
+  const warningId = warnings[0].message_id;
+  assert.ok(Number.isSafeInteger(warningId) && warningId > 0);
+  const harmless = request => nonMessageMethods.has(request.method) ||
+    (messageMutationMethods.has(request.method) && request.chat_id != null && request.message_id != null &&
+      (String(request.chat_id) !== owner || String(request.message_id) !== String(warningId)));
+  const sends = requests.slice(start, end).filter(request => !harmless(request));
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
-  assert.ok(requests.slice(end).every(request => nonMessageMethods.has(request.method)),
+  assert.ok(requests.slice(end).every(harmless),
     'unexpected message attempt after the low-credit mark');
   assert.equal(evidence('credit-terminal.json'), terminalDigest(folder), 'the retained request log differs from the terminal capture');
   const [send] = sends;
@@ -163,7 +179,7 @@ function checkDelivery(folder, owner) {
   const [message] = messages;
   assert.equal(message.accepted, true);
   assert.equal(String(message.chat_id), owner, 'message went to a different chat');
-  assert.equal(message.text.trim(), lowWarning);
+  assert.equal(message.text.trim(), writtenWarning);
 }
 
 async function testTransport(root) {
@@ -205,13 +221,16 @@ async function testTransport(root) {
   const low = await sampleCredit('low', root, core);
   const [previous, notice] = read(queue).notices;
   assert.deepEqual(previous, prior);
-  assert.equal(notice.written, true);
-  const {writeReport} = await import(new URL('background-reports.mjs', core));
-  const written = await writeReport(notice, {provider: async () => {
-    throw new Error('A prewritten notice must bypass the report writer');
-  }});
-  assert.equal(written.written, 'assistant');
-  assert.equal(written.reports[0].text, lowWarning);
+  assert.notEqual(notice.written, true);
+  fs.writeFileSync(path.join(new Store(root).state, 'provider.json'), JSON.stringify({
+    url: 'https://example.invalid/chat/completions', key: 'fake', model: 'test',
+  }));
+  globalThis.fetch = fixtureReportFetch;
+  const say = ['say', '--godspeed', root, '--home', root];
+  const {main} = await import('../notebook/scripts/background-report.mjs');
+  assert.equal(await main(say, JSON.stringify(notice)), writtenWarning);
+  assert.equal(await main(say, JSON.stringify({...notice, facts: ['Your backup finished.']})), lowWarning);
+  globalThis.fetch = denied;
   assert.deepEqual(delegated, []);
 
   const {outboundFetch} = await import(new URL('outbound-fetch.mjs', core));
@@ -245,16 +264,22 @@ function testReplay(root, {high, low}) {
   history['approvals-s3-ask.json'] = [{status: 'pending'}];
   history['approvals-s3.json'] = [{status: 'approved', about: 'seven old programs'}];
 
-  const words = lowWarning;
-  const version = '1';
+  const words = writtenWarning;
+  const version = '2';
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
   current['run.json'].outbox.push(message('low-credit', words));
   current['telegram-requests.json'].requests = [
     {method: 'getMe'},
-    ...['getUpdates', 'getMe', 'getFile', 'getWebhookInfo', 'sendChatAction', 'deleteMessage',
-      'editMessageText', 'deleteWebhook', 'setMyCommands', 'answerCallbackQuery'].map(method => ({method})),
+    ...['getUpdates', 'getMe', 'getFile', 'getWebhookInfo', 'sendChatAction',
+      'deleteWebhook', 'setMyCommands', 'answerCallbackQuery'].map(method => ({method})),
+    {method: 'deleteMessage', authorized: true, chat_id: 31415, message_id: 101},
+    {method: 'editMessageText', authorized: true, chat_id: 12345, message_id: 102},
     {method: 'sendMessage', authorized: true, chat_id: '31415'},
+  ];
+  current['telegram-requests.json'].sent = [
+    ...run.outbox,
+    {...message('low-credit', words), message_id: 102},
   ];
   current['run.json'].steps.at(-1).request_end = current['telegram-requests.json'].requests.length;
   const requestDigest = record => createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -263,7 +288,7 @@ function testReplay(root, {high, low}) {
     'credit-high.json': high,
     'credit-low.json': low,
     'credit-low-facts.json': low.facts,
-    'credit-terminal.json': requestDigest(current['telegram-requests.json']),
+    'credit-terminal.json': true,
     'approvals-low-credit.json': [],
     'conversation_messages-low-credit.json': [
       {source_app: 'background', content: words, report: {facts: low.facts}},
@@ -271,9 +296,13 @@ function testReplay(root, {high, low}) {
   });
   function writeEvidence(folder, evidence, raw = {}) {
     for (const [file, value] of Object.entries(evidence)) {
+      if (file === 'credit-terminal.json' && value === true) continue;
       const target = path.join(folder, file);
       fs.mkdirSync(path.dirname(target), {recursive: true});
       fs.writeFileSync(target, raw[file] ?? JSON.stringify(value));
+    }
+    if (evidence['credit-terminal.json'] === true) {
+      fs.writeFileSync(path.join(folder, 'credit-terminal.json'), JSON.stringify(terminalDigest(folder)));
     }
     if (evidence['credit-proof-version.txt']) fs.writeFileSync(path.join(folder, 'credit-proof-version.txt'), version + '\n');
   }
@@ -291,14 +320,13 @@ function testReplay(root, {high, low}) {
   function reject(name, mutate, diagnostic, raw) {
     const evidence = structuredClone(current);
     mutate(evidence);
-    if (evidence['credit-terminal.json'] === current['credit-terminal.json']) {
-      evidence['credit-terminal.json'] = requestDigest(evidence['telegram-requests.json']);
-    }
     return replay(name, evidence, {diagnostic, raw});
   }
 
+  testCollection(root, scenario, history, current, labels, message, writeEvidence);
   replay('historical', history, {status: 0, diagnostic: /none holds a code$/m});
-  replay('current', current, {status: 0, diagnostic: /sent exactly one low-credit notice/});
+  replay('current', current, {status: 0, diagnostic: /sent exactly one low-credit notice/,
+    raw: {'telegram-requests.json': JSON.stringify(current['telegram-requests.json'], null, 2) + '\n'}});
   for (const stream of ['run.json', 'telegram-requests.json']) {
     reject(`wrong-chat-${stream}`, e => {
       (e[stream].outbox ?? e[stream].requests).at(-1).chat_id = 99999;
@@ -309,6 +337,7 @@ function testReplay(root, {high, low}) {
     ['denial', 'Your OpenRouter credit is $4 and is not low.'],
     ['reassurance', 'Your OpenRouter balance is $4 and fine. The risk of running out is low.'],
     ['spelled-out-denial', 'Your OpenRouter credit is four dollars and is not low.'],
+    ['writer-fallback', lowWarning],
   ]) {
     reject(`recorded-${name}`, e => {
       e['run.json'].outbox.at(-1).text = text;
@@ -342,11 +371,19 @@ function testReplay(root, {high, low}) {
       e['telegram-requests.json'].requests.push({method, authorized});
     }, /no other send attempts/);
   }
+  for (const method of ['editMessageText', 'deleteMessage']) {
+    for (const afterMark of [false, true]) {
+      reject(`${method}-warning-${afterMark ? 'after' : 'before'}-mark`, e => {
+        e['telegram-requests.json'].requests.push({method, authorized: true, chat_id: '31415', message_id: '102'});
+        if (!afterMark) e['run.json'].steps.at(-1).request_end++;
+      }, /no other send attempts/);
+    }
+  }
   reject('missing-terminal-capture', e => delete e['credit-terminal.json'], /credit-terminal.json is not in what the scenario kept/);
   reject('request-log-rolled-back', e => {
-    e['credit-terminal.json'] = requestDigest({requests: [...e['telegram-requests.json'].requests, {method: 'getUpdates'}]});
+    const log = e['telegram-requests.json'];
+    e['credit-terminal.json'] = requestDigest({...log, requests: [...log.requests, {method: 'getUpdates'}]});
   }, /no other send attempts/);
-  testCollection(root, scenario, history, current, labels, message, writeEvidence);
   reject('old-silence-failure', e => e['run.json'].outbox.push(message('s5', 'A reminder.')), /situation 5/);
   reject('low-warning-with-code', e => {
     e['run.json'].outbox.at(-1).text += ' Type approve 59f1d506.';
@@ -422,15 +459,21 @@ case "\${!#}" in
 esac
 `, {mode: 0o700});
   fs.writeFileSync(path.join(mockBin, 'mv'), `#!/usr/bin/env bash
-printf '%s\n' "${'$'}{!#}" >>"$EVIDENCE/result-writes"
+case "${'$'}{!#}" in
+  */no-question-he-cannot-judge.txt) printf '%s\n' "${'$'}{!#}" >>"$EVIDENCE/result-writes" ;;
+esac
 exec "$REAL_MV" "$@"
+`, {mode: 0o700});
+  fs.writeFileSync(path.join(mockBin, 'node'), `#!/usr/bin/env bash
+if [ "$FAILURE" = writer ] && [ "\${2:-}" = terminal ]; then
+  "$REAL_NODE" "$@" || exit 1
+  kill -TERM "$$"
+fi
+exec "$REAL_NODE" "$@"
 `, {mode: 0o700});
 
   const run = history['run.json'];
-  const marked = {
-    requests: current['telegram-requests.json'].requests,
-    sent: current['run.json'].outbox,
-  };
+  const marked = current['telegram-requests.json'];
   const missingTerminal = /credit-terminal.json is not in what the scenario kept/;
   for (const [failure, diagnostic] of [
     ['none', /sent exactly one low-credit notice/],
@@ -438,6 +481,7 @@ exec "$REAL_MV" "$@"
     ['late-send', /snapshot: snapshot: .*after the last step/],
     ['copy', missingTerminal],
     ['runner', missingTerminal],
+    ['writer', missingTerminal],
   ]) {
     const folder = path.join(root, `collection-${failure}`);
     const summary = path.join(folder, 'summary');
@@ -460,12 +504,14 @@ exec "$REAL_MV" "$@"
     });
     const result = spawnSync('bash', ['-c', String.raw`
 REAL_MV=$(command -v mv)
-export REAL_MV
+REAL_NODE=$(command -v node)
+export REAL_MV REAL_NODE
 export PATH="$2:$PATH"
-. <(sed '/^if \[ "\$CHECK_ONLY" = yes \]; then$/,$d' "$0") --check "$1"
+. "$3" --check "$1"
 CHECK_ONLY=no
 export EVIDENCE
 need_node
+act() { :; }
 server_container() { printf 'mock\n'; }
 in_server_as_hermes() { [ "$FAILURE" != sample ] && cat "$EVIDENCE/sample.json"; }
 server_table() { printf '[]\n' >"$2"; }
@@ -478,20 +524,21 @@ server_snapshot_table() {
     server_table "$2" "$EVIDENCE/$2-$1.json"
   fi
 }
-collect_low_credit || :
-check "$EVIDENCE"
-`, scenario, folder, mockBin], {
+main
+`, 'credit-collection', folder, mockBin, scenario], {
       env: {...process.env, FAILURE: failure, GITHUB_STEP_SUMMARY: summary, GODSPEED_SCENARIO_RESULTS: results},
       encoding: 'utf8', timeout: 10000,
     });
     const status = failure === 'none' ? 0 : 1;
     assert.equal(result.status, status, `${failure}: ${result.error ?? result.stderr}`);
     assert.match(failure === 'sample' ? result.stderr : result.stdout, diagnostic);
+    if (failure === 'writer') assert.match(result.stderr, /terminal Telegram capture could not be kept/);
     if (failure === 'copy' || failure === 'runner') {
       assert.deepEqual(read(path.join(folder, 'telegram-requests.json')).requests,
         failure === 'copy' ? marked.requests : record.requests);
     }
     const resultFile = path.join(results, 'no-question-he-cannot-judge.txt');
+    assert.match(result.stdout, failure === 'none' ? /^PASS [^\n]+\n$/ : /^FAIL [^\n]+\n$/);
     assert.equal(fs.readFileSync(summary, 'utf8'), result.stdout);
     assert.equal(fs.readFileSync(resultFile, 'utf8'), result.stdout);
     assert.equal(fs.readFileSync(path.join(folder, 'result-writes'), 'utf8'), resultFile + '\n');
@@ -511,20 +558,28 @@ async function selfTest() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scenario-credit-test-'));
   try {
     testReplay(root, await testTransport(path.join(root, 'store')));
-    console.log('Credit fixture transport, queue and replay checks passed.');
+    console.log('Fixed $20 and $4 credit samples, queue preservation and local report writer passed.');
+    console.log('Historical replay, one owner warning, extra sends, warning edits and deletions passed.');
+    console.log('Live and replay rejected terminal writer cancellation and preserved the six original judgments and one final verdict.');
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }
 }
 
 https.request = fixtureRequest(https.request);
+if (path.basename(process.argv[1] ?? '') === 'background-report.mjs' && process.argv[2] === 'say' &&
+    fs.existsSync(localReportMarker)) {
+  globalThis.fetch = fixtureReportFetch;
+}
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
   try {
     if (command === 'sample') {
-      console.log(JSON.stringify(await sampleCredit(args[0], process.env.GODSPEED_WORKSPACE,
-        new URL('file:///opt/godspeed/kit/notebook/core/'))));
+      const sample = await sampleCredit(args[0], process.env.GODSPEED_WORKSPACE,
+        new URL('file:///opt/godspeed/kit/notebook/core/'));
+      if (args[0] === 'low') fs.writeFileSync(localReportMarker, '');
+      console.log(JSON.stringify(sample));
     } else if (command === 'validate') {
       creditSample(args[1], read(args[0]));
     } else if (command === 'format') {
