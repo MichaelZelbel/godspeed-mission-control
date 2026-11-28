@@ -14,7 +14,7 @@ import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; [key: string]: any };
-export type SaveResult<T> = { state: "saved"; value: T } | { state: "conflict"; current: T };
+export type SaveResult<T> = { state: "saved"; value: T; warning?: string } | { state: "conflict"; current: T };
 export type Api = {
   save: (part: string, value: any, base: any) => Promise<SaveResult<any>>;
   act: (part: string, input?: Record<string, string>) => Promise<{ state: string; message: string; refresh?: boolean }>;
@@ -27,6 +27,7 @@ function useField<T extends string | string[]>(initial: T, save: (value: T, base
   const [value, setValue] = useState<T>(initial);
   const [conflict, setConflict] = useState<T | null>(null);
   const [error, setError] = useState("");
+  const [warning, setWarning] = useState("");
   const base = useRef<T>(initial), latest = useRef<T>(initial), timer = useRef<ReturnType<typeof setTimeout> | null>(null), busy = useRef(false), again = useRef(false);
   const same = (a: T, b: T) => JSON.stringify(a) === JSON.stringify(b);
   const flush = useCallback(async () => {
@@ -39,7 +40,7 @@ function useField<T extends string | string[]>(initial: T, save: (value: T, base
     try {
       const result = await save(sent, base.current);
       if (result.state === "conflict") setConflict(result.current);
-      else { base.current = result.value; setError(""); }
+      else { base.current = result.value; setError(""); setWarning(result.warning ?? ""); }
     } catch (e: any) { setError(e.message || "This could not be saved."); }
     busy.current = false;
     if (again.current) { again.current = false; void flush(); }
@@ -51,7 +52,7 @@ function useField<T extends string | string[]>(initial: T, save: (value: T, base
   useEffect(() => () => { if (timer.current) { clearTimeout(timer.current); void flush(); } }, [flush]);
   const keepMine = () => { base.current = conflict as T; setConflict(null); void flush(); };
   const useNewer = () => { base.current = conflict as T; latest.current = conflict as T; setValue(conflict as T); setConflict(null); };
-  return { value, change, conflict, error, keepMine, useNewer, flush };
+  return { value, change, conflict, error, warning, keepMine, useNewer, flush };
 }
 
 function Conflict({ newer, keepMine, useNewer }: { newer: string; keepMine: () => void; useNewer: () => void }) {
@@ -70,8 +71,10 @@ function TextPart({ part, api }: { part: Part; api: Api }) {
   const f = useField<string>(part.value ?? "", useCallback((v, b) => api.save(part.id!, v, b), [api, part.id]));
   return (
     <div className="space-y-2">
-      <Label htmlFor={`part-${part.id}`}>{part.title}</Label>
-      <Textarea id={`part-${part.id}`} value={f.value} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => f.change(e.target.value)} onBlur={() => void f.flush()} />
+      <Label htmlFor={`part-${part.id}`}>{part.label || part.title}</Label>
+      <Textarea id={`part-${part.id}`} value={f.value} aria-describedby={part.guide ? `guide-${part.id}` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => f.change(e.target.value)} onBlur={() => void f.flush()} />
+      {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
+      {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict} keepMine={f.keepMine} useNewer={f.useNewer} />}
     </div>
@@ -84,19 +87,21 @@ function ListPart({ part, api }: { part: Part; api: Api }) {
   const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, item]); setFresh(""); };
   return (
     <div className="space-y-2">
-      <Label htmlFor={`part-${part.id}`}>{part.title}</Label>
+      <Label htmlFor={`part-${part.id}`}>{part.label || part.title}</Label>
       <ul className="space-y-2">
         {f.value.map((item, i) => (
           <li key={i} className="flex items-center gap-2">
-            <Input aria-label={`${part.title} ${i + 1}`} value={item} onChange={(e) => f.change(f.value.map((x, j) => (j === i ? e.target.value : x)))} onBlur={() => void f.flush()} />
+            <Input aria-label={`${part.label || part.title} ${i + 1}`} value={item} onChange={(e) => f.change(f.value.map((x, j) => (j === i ? e.target.value : x)))} onBlur={() => void f.flush()} />
             <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item}`} onClick={() => { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }}><X className="h-4 w-4" /></Button>
           </li>
         ))}
       </ul>
       <div className="flex gap-2">
-        <Input id={`part-${part.id}`} value={fresh} placeholder={part.hint || "Add one"} onChange={(e) => setFresh(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+        <Input id={`part-${part.id}`} value={fresh} aria-describedby={part.guide ? `guide-${part.id}` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => setFresh(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
         <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
       </div>
+      {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
+      {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict.join("\n")} keepMine={f.keepMine} useNewer={f.useNewer} />}
     </div>
@@ -139,7 +144,7 @@ function ChoicePart({ part, api }: { part: Part; api: Api }) {
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
-      <RadioGroup aria-label={part.title} disabled={r.running} onValueChange={(choice) => void r.run(() => api.act(part.id!, { choice }))}>
+      <RadioGroup key={part.value} defaultValue={part.value} aria-label={part.title} disabled={r.running} onValueChange={(choice) => void r.run(() => api.act(part.id!, { choice }))}>
         {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
       </RadioGroup>
       {r.said && <p role="status" className="text-sm text-muted-foreground">{r.said}</p>}

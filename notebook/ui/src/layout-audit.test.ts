@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,6 +59,7 @@ type RouteCheck = {
 };
 
 const MISSING = "missing";
+const ADDON_PAGE = "/dashboard/addons/wingman/layout";
 const ROUTES: RouteCheck[] = [
   { pattern: "/setup", urls: () => ["/setup"] },
   { pattern: "/shared/:token", urls: (s) => (s ? [`/shared/${s.sharedToken}`] : [`/shared/${MISSING}`]) },
@@ -94,7 +95,7 @@ const ROUTES: RouteCheck[] = [
   { pattern: "/collections/:slug", urls: (s) => [`/collections/${s ? s.collectionSlug : MISSING}`] },
   { pattern: "/trackers/habits/:id", urls: (s) => (s ? [`/trackers/habits/${s.habit}`, `/trackers/habits/${s.habitUnbroken}`] : [`/trackers/habits/${MISSING}`]) },
   { pattern: "/dashboard/graph", urls: () => ["/dashboard/graph"] },
-  { pattern: "/dashboard/addons/:id/:page?", urls: () => [`/dashboard/addons/${MISSING}`] },
+  { pattern: "/dashboard/addons/:id/:page?", urls: (s) => [`/dashboard/addons/${MISSING}`, ...(s ? [ADDON_PAGE] : [])] },
   { pattern: "/:name/*", urls: () => ["/timeline"], redirectsTo: "/dashboard/timeline" },
   { pattern: "*", urls: () => ["/no-such-page"] },
 ];
@@ -202,6 +203,20 @@ async function seed(notebook: RealNotebook): Promise<Seeded> {
   if (!habit.file) throw new Error("the seeded habit did not get a coach file");
   const unbrokenHabit = await addHabit(notebook.root, { area: "health", title: UNBROKEN, doneMeans: "walked", days: "daily" }, "2026-11-01");
   if (!unbrokenHabit.file) throw new Error("the seeded unbroken habit did not get a coach file");
+  // Give the installed Wingman record a local pages command fixture. The audit
+  // exercises the real page endpoint and components without fetching an add-on.
+  const addons = join(notebook.root, ".godspeed", "addons");
+  const bin = join(addons, "wingman", "bin");
+  mkdirSync(bin, { recursive: true });
+  const addon = {
+    format: 1, menu: { title: "Layout add-on", icon: "heart" },
+    pages: [{ id: "layout", title: "Layout add-on page", intro: SPACED, parts: [
+      { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
+      { kind: "choice", id: "city", title: "Pick a city", action: "pick", value: "lisbon", choices: [{ id: "lisbon", title: "Lisbon" }, { id: "porto", title: "Porto" }] },
+    ] }],
+  };
+  writeFileSync(join(bin, "godspeed-wingman.mjs"), `console.log(${JSON.stringify(JSON.stringify(addon))});\n`);
+  writeFileSync(join(addons, "added.json"), JSON.stringify({ wingman: { commit: "layout-fixture", checked_at: "2026-11-28T00:00:00Z" } }));
   return { note: note.id, person: person.id, group: group.id, groupSlug: group.slug, world: world.id, collection: collection.id, collectionSlug: collection.slug, collectionItem: collectionItem.id, habit: habitId(habit), habitUnbroken: habitId(unbrokenHabit), sharedToken };
 }
 
@@ -580,6 +595,7 @@ describe("every page at a phone's and a desktop's width", () => {
           [`/trackers/habits/${seeded.habit}`, SPACED],
           [`/trackers/habits/${seeded.habitUnbroken}`, UNBROKEN],
           [`/shared/${seeded.sharedToken}`, UNBROKEN],
+          [ADDON_PAGE, "Layout add-on page", "Travel plans", "Pick a city"],
           ["/collections", COLLECTION_SPACED],
           ["/dashboard/media", `${UNBROKEN}.png`],
         ]) {

@@ -8,14 +8,14 @@ import { WAIT } from "@/test/wait-limits";
 
 // #1182: each part kind drawn with the notebook's own components; a field that changed meanwhile keeps the typing.
 const page = {
-  id: "profile", title: "Profile", parts: [
-    { kind: "text", id: "about", title: "About", value: "Old words." },
+  id: "profile", title: "Profile", intro: "Set up your profile.", parts: [
+    { kind: "text", id: "about", title: "About", label: "About you", guide: "Use your own words.", value: "Old words." },
     { kind: "list", id: "likes", title: "Likes", items: ["tea", "jam"] },
     { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current" }] },
     { kind: "people", id: "p", title: "Dates", people: [{ id: "c1", name: "Alex" }] },
     { kind: "note", id: "n", title: "Open the note", noteId: "n1" },
     { kind: "action", id: "go", title: "Go", label: "Go now", inputs: [] },
-    { kind: "choice", id: "c", title: "Pick", text: "Which?", choices: [{ id: "a", title: "Apple" }] },
+    { kind: "choice", id: "c", title: "Pick", text: "Which?", value: "a", choices: [{ id: "a", title: "Apple" }] },
     { kind: "blink", html: "<b>x</b>" },
   ],
 };
@@ -38,13 +38,15 @@ describe("An add-on's page", () => {
     stub((c) => ({ data: c.url.includes("/pages/") ? page : {} }));
     show();
     expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeInTheDocument();
-    expect(screen.getByLabelText("About")).toHaveValue("Old words.");
+    expect(screen.getByLabelText("About you")).toHaveValue("Old words.");
     expect(screen.getByLabelText("Likes 2")).toHaveValue("jam");
     expect(screen.getByText("Two")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Alex" })).toHaveAttribute("href", "/dashboard/people/c1");
     expect(screen.getByRole("link", { name: "Open the note" })).toHaveAttribute("href", "/dashboard/notes/n1");
     expect(screen.getByRole("button", { name: "Go now" })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: "Apple" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Apple" })).toBeChecked();
+    expect(screen.getByText("Set up your profile.")).toBeVisible();
+    expect(screen.getByLabelText("About you")).toHaveAccessibleDescription("Use your own words.");
     expect(screen.getByText(/not available in this version/)).toBeInTheDocument();
     expect(document.querySelector("b")).toBeNull();
   });
@@ -52,7 +54,7 @@ describe("An add-on's page", () => {
   it("saves typing after a pause with the text it started from, and list items can be added and removed", async () => {
     const calls = stub((c) => (c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
     show();
-    fireEvent.change(await screen.findByLabelText("About", undefined, WAIT), { target: { value: "New words." } });
+    fireEvent.change(await screen.findByLabelText("About you", undefined, WAIT), { target: { value: "New words." } });
     await waitFor(() => expect(calls.find((c) => c.url.endsWith("/field"))?.body).toMatchObject({ part: "about", value: "New words.", base: "Old words." }), WAIT);
     fireEvent.change(screen.getByPlaceholderText("Add one"), { target: { value: "wine" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
@@ -60,10 +62,37 @@ describe("An add-on's page", () => {
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).some((c) => JSON.stringify(c.body.value) === JSON.stringify(["jam", "wine"]))).toBe(true), WAIT);
   });
 
+  it("shows the hook warning and uses the saved text as the next base", async () => {
+    const calls = stub((c) => (c.url.endsWith("/field") ? {
+      data: { value: c.body.value, changed: false, message: "Saved. The add-on could not be told about it yet." },
+    } : { data: page }));
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "New words." } });
+    fireEvent.blur(box);
+    expect(await screen.findByRole("status", undefined, WAIT)).toHaveTextContent("Saved. The add-on could not be told about it yet.");
+    expect(box).toHaveValue("New words.");
+    fireEvent.change(box, { target: { value: "More words." } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body.base).toBe("New words."), WAIT);
+  });
+
+  it("replaces an open page when a refresh confirms the add-on was removed", async () => {
+    let addons = [{ id: "wingman", pages: { title: "Dating", pages: [{ id: "profile", title: "Profile" }] } }];
+    stub((c) => ({ data: c.url === "/api/addons" ? { addons } : page }));
+    show();
+    expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeVisible();
+    addons = [];
+    fireEvent.focus(window);
+    expect(await screen.findByText("This add-on is no longer available.", undefined, WAIT)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Back to the notebook" })).toHaveAttribute("href", "/dashboard");
+    expect(screen.queryByLabelText("About you")).toBeNull();
+  });
+
   it("keeps the person's typing beside the newer text when the section changed meanwhile", async () => {
     const calls = stub((c) => (c.url.endsWith("/field") && c.body.base === "Old words." ? { status: 409, data: { state: "conflict", current: "Someone else." } } : c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
     show();
-    const box = await screen.findByLabelText("About", undefined, WAIT);
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
     fireEvent.change(box, { target: { value: "Mine." } });
     fireEvent.blur(box);
     expect(await screen.findByText("Someone else.", undefined, WAIT)).toBeInTheDocument();

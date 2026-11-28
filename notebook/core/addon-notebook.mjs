@@ -3,7 +3,7 @@ import path from 'node:path';
 import {folderOf,readAdded,runStep} from './addons-install.mjs';
 
 // AN ADD-ON'S PAGES IN THE NOTEBOOK (#1182). An installed add-on whose catalog entry has a `pages`
-// command answers it with JSON: {format:1, menu:{title,icon}, pages:[{id,title,parts:[...]}]}. This
+// command answers it with JSON: {format:1, menu:{title,icon}, pages:[{id,title,intro,parts:[...]}]}. This
 // file checks that answer and keeps it per add-on (until the add-on is added again), so the menu
 // costs no program run per page load. `action` and `job` run the same program as `pages`; `changed`
 // runs after a bound field was written. Only plain data reaches the screen: the add-on never
@@ -21,10 +21,10 @@ function part(raw,seen){
   if(out.id)seen.add(out.id);
   if(kind==='text'||kind==='list'){
     if(!out.id||typeof raw.bind?.note!=='string'||typeof raw.bind?.section!=='string'||!line(raw.bind.section,120))return {kind:'unknown'};
-    out.bind={note:raw.bind.note,section:line(raw.bind.section,120)};out.hint=line(raw.hint);
+    out.bind={note:raw.bind.note,section:line(raw.bind.section,120)};out.hint=line(raw.hint);out.label=line(raw.label,120)||out.title;out.guide=line(raw.guide,1000);
   }
   if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo'}));
-  if(kind==='choice'){out.text=line(raw.text,1000);out.choices=list(raw.choices).slice(0,12).map(c=>({id:line(c?.id,80),title:line(c?.title,120)})).filter(c=>c.id);out.action=idPattern.test(raw.action||'')?raw.action:'';}
+  if(kind==='choice'){out.text=line(raw.text,1000);out.choices=list(raw.choices).slice(0,12).map(c=>({id:line(c?.id,80),title:line(c?.title,120)})).filter(c=>c.id);out.value=line(raw.value,80);out.action=idPattern.test(raw.action||'')?raw.action:'';}
   if(kind==='note')out.note=typeof raw.note==='string'?raw.note:'';
   if(kind==='people')out.filter={property:line(raw.filter?.property,80),value:line(raw.filter?.value,200)};
   if(kind==='action'){out.action=idPattern.test(raw.action||'')?raw.action:'';out.label=line(raw.label,80)||out.title;out.inputs=list(raw.inputs).slice(0,8).map(i=>({id:line(i?.id,80),label:line(i?.label,120)})).filter(i=>i.id);}
@@ -37,7 +37,7 @@ export function validatePages(raw){
   for(const p of raw.pages){
     if(!idPattern.test(p?.id||'')||ids.has(p.id))continue;
     ids.add(p.id);const seen=new Set();
-    pages.push({id:p.id,title:line(p.title,120)||p.id,parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
+    pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
   }
   if(!pages.length)throw new Error(PAGES_FAILED);
   return {menu:{title:line(raw.menu?.title,60)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};

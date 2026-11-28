@@ -683,7 +683,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
-          return send(res,200,{id:page.id,title:page.title,parts});
+          return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts});
         }
         if(what==='field'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));

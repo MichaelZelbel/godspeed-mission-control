@@ -6,12 +6,12 @@ import {readSection,writeSection} from '../core/addon-fields.mjs';
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
 if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
-else if(verb==='changed')fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');
+else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
 else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfway',progress:0.5}));`;
-const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'profile',title:'Profile',parts:[
-  {kind:'text',id:'about',title:'About',bind},{kind:'list',id:'likes',title:'Likes',bind:{...bind,section:'Likes'}},
-  {kind:'people',id:'dates',title:'Dates',filter:{property:'relationship',value:'date'}},{kind:'action',id:'go',title:'Go',action:'refresh',label:'Go'},{kind:'blink',id:'x'}]}]});
+const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'profile',title:'Profile',intro:'Set up your profile.',parts:[
+  {kind:'text',id:'about',title:'About',label:'About you',guide:'Use your own words.',bind},{kind:'list',id:'likes',title:'Likes',bind:{...bind,section:'Likes'}},
+  {kind:'people',id:'dates',title:'Dates',filter:{property:'relationship',value:'date'}},{kind:'action',id:'go',title:'Go',action:'refresh',label:'Go'},{kind:'blink',id:'x'},{kind:'choice',id:'pick',value:'tea',choices:[{id:'tea',title:'Tea'}],action:'pick'}]}]});
 async function world(modelValue){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-addon-pages-')),copy=path.join(root,'.godspeed','addons','teston'),catalog=path.join(root,'catalog.json');
   fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(path.join(copy,'teston.mjs'),program);
@@ -40,6 +40,9 @@ test('an add-on that answers pages gets a menu entry, a page with its values, wr
     const listed=(await w.get('/api/addons')).body.addons.find(a=>a.id==='teston');
     assert.deepEqual(listed.pages,{title:'Dating',icon:'heart',pages:[{id:'profile',title:'Profile'}]});
     const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.equal(page.intro,'Set up your profile.');
+    assert.equal(page.parts[0].label,'About you');assert.equal(page.parts[0].guide,'Use your own words.');
+    assert.equal(page.parts[5].value,'tea');
     assert.equal(page.parts[0].value,'Old words.');assert.deepEqual(page.parts[1].items,['tea']);assert.equal(page.parts[0].bind,undefined);
     assert.deepEqual(page.parts[4],{kind:'blink'});
     const saved=await w.post('/api/addons/teston/field',{page:'profile',part:'about',value:'New words.',base:'Old words.'});
@@ -48,6 +51,10 @@ test('an add-on that answers pages gets a menu entry, a page with its values, wr
     assert.equal(after.content,NOTE.replace('Old words.','New words.'));assert.equal(after.revision,note.revision+1);
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
     assert.ok(w.service.store.list('record_history').length>0);
+    fs.writeFileSync(path.join(w.root,'fail-changed'),'');
+    const warning=await w.post('/api/addons/teston/field',{page:'profile',part:'about',value:'Still saved.',base:'New words.'});
+    assert.equal(warning.status,200);assert.equal(warning.body.changed,false);assert.match(warning.body.message,/Saved/);
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','Still saved.'));
     const list=await w.post('/api/addons/teston/field',{page:'profile',part:'likes',value:['tea','jam'],base:['tea']});
     assert.deepEqual(list.body.value,['tea','jam']);assert.match(w.service.store.get('notes',note.id).content,/- tea\n- jam\n/);
     const action=await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{a:1}});

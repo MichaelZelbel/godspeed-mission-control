@@ -81,7 +81,7 @@ export function DashboardSidebar() {
   const isPremium = role === "premium" || role === "premium_gift" || role === "admin";
   const { completeness } = useProfileSummary();
   const pendingCount = useReviewQueueCount();
-  const addonMenus = useAddonMenus();
+  const addonMenus = useAddonMenus(true) ?? [];
 
   // The list ends at an entry's edge, never in the middle of one, and says when more is below (#747).
   const listRef = useRef<HTMLDivElement>(null);

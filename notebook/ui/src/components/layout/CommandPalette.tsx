@@ -115,7 +115,7 @@ export function CommandPalette() {
     setTimeout(fn, 0);
   };
 
-  const addonItems = useAddonMenus().flatMap((m) => m.pages.map((p) => ({ title: m.pages.length > 1 ? `${m.title}: ${p.title}` : m.title, url: addonPagePath(m.id, p.id), icon: addonIcon(m.icon) })));
+  const addonItems = (useAddonMenus(open) ?? []).flatMap((m) => m.pages.map((p) => ({ title: m.pages.length > 1 ? `${m.title}: ${p.title}` : m.title, url: addonPagePath(m.id, p.id), icon: addonIcon(m.icon) })));
 
   const noteItems = useMemo(() => (notes ?? []).slice(0, 50), [notes]);
 

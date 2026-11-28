@@ -18,21 +18,32 @@ export function menusOf(addons: any[]): AddonMenu[] {
   return addons.filter((a) => a?.pages?.pages?.length).map((a) => ({ id: a.id, name: a.name, title: a.pages.title || a.name, icon: a.pages.icon || "", pages: a.pages.pages }));
 }
 
-export function useAddonMenus(): AddonMenu[] {
-  const [menus, setMenus] = useState<AddonMenu[]>([]);
+const ADDON_REFRESH_MS = 15_000;
+
+export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
+  const [menus, setMenus] = useState<AddonMenu[] | null>(null);
   useEffect(() => {
     let live = true;
+    let request = 0;
     const load = async () => {
+      const current = ++request;
       try {
         const r = await fetch("/api/addons");
         if (!r.ok) return;
         const data = await r.json();
-        if (live) setMenus(menusOf(data.addons || []));
-      } catch { /* the menu simply has no add-ons */ }
+        if (live && current === request && Array.isArray(data.addons)) setMenus(menusOf(data.addons));
+      } catch { /* Keep the last known menu when the notebook cannot be reached. */ }
     };
     void load();
     window.addEventListener(ADDONS_CHANGED, load);
-    return () => { live = false; window.removeEventListener(ADDONS_CHANGED, load); };
-  }, []);
+    const interval = keepFresh ? window.setInterval(load, ADDON_REFRESH_MS) : undefined;
+    if (keepFresh) window.addEventListener("focus", load);
+    return () => {
+      live = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", load);
+      window.removeEventListener(ADDONS_CHANGED, load);
+    };
+  }, [keepFresh]);
   return menus;
 }
