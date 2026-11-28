@@ -181,3 +181,20 @@ it("answers a managed question using its original inputs and predecessor", async
   });
   expect(screen.getByText("Photo chosen.")).toBeVisible();
 });
+
+it("shows a replacement job's result after a previous immediate reply", async () => {
+  vi.useFakeTimers();
+  let listed: string | undefined;
+  stub(({ url }) => {
+    if (url === api + "/action") return { data: { state: "done", message: "Immediate reply." } };
+    if (url === job + scope) return { data: { state: "done", message: "New job result." } };
+  }, () => listed);
+  await show();
+  await click("Suggest");
+  expect(screen.getByText("Immediate reply.")).toBeVisible();
+  listed = "attempt-1";
+  fireEvent.focus(window);
+  await tick();
+  expect(screen.getByText("New job result.")).toBeVisible();
+  expect(screen.queryByText("Immediate reply.")).toBeNull();
+});

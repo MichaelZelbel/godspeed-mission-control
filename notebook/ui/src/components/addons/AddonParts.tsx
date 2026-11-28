@@ -251,9 +251,9 @@ const working: ActionReply = { state: "working", message: "Working…" };
 const reconnecting: ActionReply = { state: "working", message: "Reconnecting to the add-on…" };
 
 function useManagedRun(api: Api, part: string, listedJob?: string) {
-  const [start, setStart] = useState<{ previous?: string; job: string }>();
+  const [start, setStart] = useState<{ previous?: string; job: string; reply: ActionReply }>();
   const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null }>();
-  const [answer, setAnswer] = useState<ActionReply | null>(null);
+  const [immediate, setImmediate] = useState<{ job?: string; answer: ActionReply }>();
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState<string>();
   const busy = useRef(false);
@@ -261,7 +261,7 @@ function useManagedRun(api: Api, part: string, listedJob?: string) {
   const question = useRef<{ previous: string | null; inputs: Record<string, string> }>();
   const job = start && start.previous === listedJob ? start.job : listedJob;
   const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
-  const jobAnswer = observedAnswer === undefined && job ? working : observedAnswer;
+  const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
   const active = jobAnswer?.state === "working";
   const current = useRef(job);
   useEffect(() => { current.current = job; }, [job]);
@@ -298,18 +298,18 @@ function useManagedRun(api: Api, part: string, listedJob?: string) {
     if (!request) return;
     busy.current = true;
     setSending(true);
-    setAnswer(null);
+    setImmediate(undefined);
     try {
       const next = await api.act(part, response === undefined ? request.inputs : { ...request.inputs, answer: response }, request.previous);
       question.current = next.state === "ask" ? request : undefined;
-      if (next.state === "working" && next.job) setStart({ previous: listedJob, job: next.job });
+      if (next.state === "working" && next.job) setStart({ previous: listedJob, job: next.job, reply: next });
       else {
-        setAnswer(next);
+        setImmediate({ job, answer: next });
         actionToast(next);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "That did not work.";
-      setAnswer({ state: "failed", message });
+      setImmediate({ job, answer: { state: "failed", message } });
       toast.error(message);
     } finally {
       busy.current = false;
@@ -329,9 +329,9 @@ function useManagedRun(api: Api, part: string, listedJob?: string) {
     }
   };
   return {
-    answer: (active ? jobAnswer : answer ?? jobAnswer) ?? null,
+    answer: (!active && immediate && immediate.job === job ? immediate.answer : jobAnswer) ?? null,
     running: sending || active || (job !== undefined && observedAnswer === null),
-    canStop: active && stopping !== job,
+    canStop: active && stopping === undefined,
     active, run, stop,
   };
 }
