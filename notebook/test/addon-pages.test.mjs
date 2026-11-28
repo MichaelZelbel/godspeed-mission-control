@@ -75,6 +75,14 @@ test('a page answers only for a signed-in visit, with the prefix removed and the
   assert.equal(await upgrade(local,{Host:'127.0.0.1:'+local,Origin:'https://evil.example'}),'','a cross-site upgrade on the local door is refused');
   assert.match(await upgrade(local,{Host:'127.0.0.1:'+local,Origin:'http://127.0.0.1:'+local}),/^HTTP\/1\.1 101/);
   assert.deepEqual(errors.filter(line=>/add-on page/.test(line)),[]);
+
+  // The CLI can remove the add-on's files without notifying the notebook.
+  clearInterval(service.pages.timer);
+  fs.rmSync(path.join(root,'.godspeed','addons','test'),{recursive:true});
+  assert.equal((await request(web,'/addons/test/',{host,headers:{Cookie:session}})).status,404);
+  assert.equal(await upgrade(web,{Host:host,Cookie:session,Origin:'https://'+host}),'');
+  assert.equal((await request(web,'/addons/test/',{host})).status,303);
+  assert.deepEqual(service.pages.list(),{});
 });
 
 test('a page file with a bad id or the notebook\'s own port is refused with one line, and a failing command changes nothing else',async t=>{

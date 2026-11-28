@@ -14,10 +14,11 @@ export class AddonPages{
   Object.assign(this,{root:path.resolve(root),ownPorts,scan,restartGap,log});this.pages=new Map();this.refused=new Map();this.timer=null;this.closed=false;
  }
  start(){this.update();this.timer=setInterval(()=>this.update(),this.scan);this.timer.unref?.();}
+ pageFile(id){return path.join(this.root,'.godspeed','addons',id,'page.json');}
  // Settings lists the page of every add-on whose file is valid, running or between restarts.
- list(){return Object.fromEntries([...this.pages].map(([id,p])=>[id,{title:p.spec.title,path:'/addons/'+id+'/'}]));}
+ list(){return Object.fromEntries([...this.pages].filter(([id])=>fs.existsSync(this.pageFile(id))).map(([id,p])=>[id,{title:p.spec.title,path:'/addons/'+id+'/'}]));}
  read(id,taken){
-  let text;try{text=fs.readFileSync(path.join(this.root,'.godspeed','addons',id,'page.json'),'utf8');}catch{return null;}
+  let text;try{text=fs.readFileSync(this.pageFile(id),'utf8');}catch{return null;}
   const refuse=reason=>{if(this.refused.get(id)!==text){this.refused.set(id,text);this.log('Godspeed Mission Control: add-on page '+id+' refused: '+reason);}return null;};
   if(!/^[a-z0-9-]+$/.test(id))return refuse('the id may only use a-z, 0-9 and -');
   let spec;try{spec=JSON.parse(text);}catch{return refuse('page.json is not valid JSON');}
@@ -60,7 +61,8 @@ export class AddonPages{
  // Both take only a visit the caller found signed in.
  target(req,res){
   const url=new URL(req.url,'http://localhost'),match=/^\/addons\/([^/]+)(\/.*)?$/.exec(url.pathname),page=match&&this.pages.get(match[1]);
-  if(!page){if(res)error(res,404,'No add-on page here.');return null;}
+  // A separate CLI process can remove the page file between scans.
+  if(!page||!fs.existsSync(this.pageFile(match[1]))){if(res)error(res,404,'No add-on page here.');return null;}
   return {id:match[1],page,rest:(match[2]||'/')+url.search,bare:!match[2],search:url.search};
  }
  headers(req,id,port){
