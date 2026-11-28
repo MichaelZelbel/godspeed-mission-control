@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
+import { WAIT } from "@/test/wait-limits";
 
 // #1182: each part kind drawn with the notebook's own components; a field that changed meanwhile keeps the typing.
 const page = {
@@ -36,7 +37,7 @@ describe("An add-on's page", () => {
   it("draws every part kind, and an unknown kind as one plain line", async () => {
     stub((c) => ({ data: c.url.includes("/pages/") ? page : {} }));
     show();
-    expect(await screen.findByRole("heading", { name: "Profile" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeInTheDocument();
     expect(screen.getByLabelText("About")).toHaveValue("Old words.");
     expect(screen.getByLabelText("Likes 2")).toHaveValue("jam");
     expect(screen.getByText("Two")).toBeInTheDocument();
@@ -51,23 +52,23 @@ describe("An add-on's page", () => {
   it("saves typing after a pause with the text it started from, and list items can be added and removed", async () => {
     const calls = stub((c) => (c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
     show();
-    fireEvent.change(await screen.findByLabelText("About"), { target: { value: "New words." } });
-    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/field"))?.body).toMatchObject({ part: "about", value: "New words.", base: "Old words." }), { timeout: 3000 });
+    fireEvent.change(await screen.findByLabelText("About", undefined, WAIT), { target: { value: "New words." } });
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/field"))?.body).toMatchObject({ part: "about", value: "New words.", base: "Old words." }), WAIT);
     fireEvent.change(screen.getByPlaceholderText("Add one"), { target: { value: "wine" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove tea" }));
-    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).some((c) => JSON.stringify(c.body.value) === JSON.stringify(["jam", "wine"]))).toBe(true), { timeout: 3000 });
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).some((c) => JSON.stringify(c.body.value) === JSON.stringify(["jam", "wine"]))).toBe(true), WAIT);
   });
 
   it("keeps the person's typing beside the newer text when the section changed meanwhile", async () => {
     const calls = stub((c) => (c.url.endsWith("/field") && c.body.base === "Old words." ? { status: 409, data: { state: "conflict", current: "Someone else." } } : c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
     show();
-    const box = await screen.findByLabelText("About");
+    const box = await screen.findByLabelText("About", undefined, WAIT);
     fireEvent.change(box, { target: { value: "Mine." } });
     fireEvent.blur(box);
-    expect(await screen.findByText("Someone else.")).toBeInTheDocument();
+    expect(await screen.findByText("Someone else.", undefined, WAIT)).toBeInTheDocument();
     expect(box).toHaveValue("Mine.");
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({ value: "Mine.", base: "Someone else." }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({ value: "Mine.", base: "Someone else." }), WAIT);
   });
 });

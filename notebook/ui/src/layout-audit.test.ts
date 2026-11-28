@@ -94,6 +94,7 @@ const ROUTES: RouteCheck[] = [
   { pattern: "/collections/:slug", urls: (s) => [`/collections/${s ? s.collectionSlug : MISSING}`] },
   { pattern: "/trackers/habits/:id", urls: (s) => (s ? [`/trackers/habits/${s.habit}`, `/trackers/habits/${s.habitUnbroken}`] : [`/trackers/habits/${MISSING}`]) },
   { pattern: "/dashboard/graph", urls: () => ["/dashboard/graph"] },
+  { pattern: "/dashboard/addons/:id/:page?", urls: () => [`/dashboard/addons/${MISSING}`] },
   { pattern: "/:name/*", urls: () => ["/timeline"], redirectsTo: "/dashboard/timeline" },
   { pattern: "*", urls: () => ["/no-such-page"] },
 ];
