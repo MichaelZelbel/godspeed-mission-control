@@ -6,7 +6,7 @@ import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
-import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,configList,mergePluginSelection,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
+import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
 import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
@@ -173,7 +173,10 @@ fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-tidy'),path.
 // and is saved under the mission control.
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-guard'),path.join(home,'plugins','godspeed-chat-guard'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
 atomic(path.join(home,'plugins','godspeed-chat-guard','mission-control.txt'),root+'\n');
-let text=fs.existsSync(file)?fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''):`terminal:\n  cwd: ${JSON.stringify(root)}\nskills:\n  external_dirs: [${JSON.stringify(path.join(root,'skills'))}]\nmemory:\n  memory_enabled: false\n`;
+let original=null;
+try{original=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
+let text=original!==null?new TextDecoder('utf-8',{fatal:true}).decode(original):`terminal:\n  cwd: ${JSON.stringify(root)}\nskills:\n  external_dirs: [${JSON.stringify(path.join(root,'skills'))}]\nmemory:\n  memory_enabled: false\n`;
+const crlf=text.includes('\r\n')&&!/(?<!\r)\n/.test(text);
 // WHERE A SKILL THE OWNER ASKS FOR IN A CHAT IS MADE. external_dirs above only lets Hermes read the
 // mission control's skills; it creates a new one in its own home unless skills.create_dir names
 // another folder, so "Save this as a skill called check-my-email" wrote it where nothing of the
@@ -182,8 +185,8 @@ let text=fs.existsSync(file)?fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''):
 // only when this file is made: an install that already had a config.yaml would never get it
 // otherwise, and an update runs this.
 text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
-const disabledPlugins=configList(readConfigValue(text,['plugins','disabled']));
-text=mergePluginSelection(text,enabledGodspeedPlugins(disabledPlugins));
+const selection=editPluginSelection(text,enabledGodspeedPlugins);
+text=selection.text;
 const notebookTool=()=>{
   let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
     const keyFile=path.join(store.state,'assistant-mcp.json');let key;
@@ -271,7 +274,7 @@ else{
  const marker=path.join(home,'plugins','godspeed-context','backup-command.txt');
  if(runner)atomic(marker,'/'+BACKUP_COMMAND+'\n');else fs.rmSync(marker,{force:true});
 }
-atomic(file,text);fs.chmodSync(file,0o600);
+atomic(file,crlf?text.replace(/(?<!\r)\n/g,'\r\n'):text,{mode:0o600,expected:original});
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,
@@ -284,7 +287,7 @@ try{
   try{for(const entry of fs.readdirSync(dir,{withFileTypes:true}))if(entry.isFile()&&entry.name.endsWith('.py'))files.push(path.join(dir,entry.name));}catch{return false;}
   return files.some(f=>/register_hook\(\s*["']transform_llm_output["']/.test(fs.readFileSync(f,'utf8')));
  };
- const others=configList(readConfigValue(text,['plugins','enabled'])||'[]').map(n=>n.replace(/^["']|["']$/g,'')).filter(n=>n&&!composing.includes(n)&&registers(n));
+ const others=selection.names.filter(n=>n&&!composing.includes(n)&&registers(n));
  if(others.length)console.error('Other plugins register their own transform_llm_output, so only one of them can change a reply and Godspeed\'s language check (godspeed-reply) can be cancelled: '+others.join(', ')+'. Each should add a step to godspeed-reply instead (godspeed_reply_steps_v1).');
 }catch(error){console.error('The enabled plugins were not checked for a second reply transformer: '+error.message);}
 // A voice note in the owner's Telegram chat is answered with a voice note and the text, by default and

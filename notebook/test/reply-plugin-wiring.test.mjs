@@ -1,13 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';
 import {installStarter} from '../core/starter-workspace.mjs';
+import {parse} from '../core/records/yaml.mjs';
 import {readConfigValue,configList} from '../core/hermes-config.mjs';
 
 // Issue #140: Godspeed's one outgoing step (the godspeed-reply plugin) is installed and enabled by the
 // assistant wiring, and a second plugin that registers its own transform_llm_output is named in one line.
 const wireScript=fileURLToPath(new URL('../scripts/wire-assistant.mjs',import.meta.url));
 const temporary=(t,name)=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-'+name+'-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;};
-const wire=(root,home)=>spawnSync(process.execPath,[wireScript,home],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',GODSPEED_ORIGINAL_RUNTIME:'on'},windowsHide:true});
+const wire=(root,home,nodeArgs=[])=>spawnSync(process.execPath,[...nodeArgs,wireScript,home],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',GODSPEED_ORIGINAL_RUNTIME:'on'},windowsHide:true});
 const lines=result=>result.stderr.split('\n').filter(l=>/transform_llm_output/.test(l));
 const setup=t=>{const base=temporary(t,'wire-reply'),root=path.join(base,'workspace'),home=path.join(base,'assistant');installStarter(root);fs.mkdirSync(home,{recursive:true});return {root,home};};
 
@@ -69,6 +70,93 @@ for(const [label,selection,ownerNames] of [
   assert.equal(fs.readFileSync(file,'utf8'),text);
  });
 }
+
+for(const [keyQuote,otherQuote] of [["'",'"'],['"',"'"]]){
+ test('wiring and recovery decode '+keyQuote+' quoted plugin keys and whole YAML lists',t=>{
+  const {root,home}=setup(t),file=path.join(home,'config.yaml');
+  const disabled='    disabled:\n    - godspeed-headache # opted out\n';
+  const neighbor='model:\n  provider: owner-choice\n';
+  const fixture=String.raw`${keyQuote}plugins${keyQuote}:
+    ${otherQuote}enabled${otherQuote}: ["own\u002Dname", # first
+      'comma,name', "hash # name"]
+# separator
+    ${keyQuote}enabled${keyQuote}:
+    - "own-name"
+    - 'owner''s plugin'
+`+disabled+neighbor;
+  const names=['own-name','comma,name','hash # name',"owner's plugin"];
+  for(const repair of [true,false]){
+   fs.writeFileSync(file,fixture);
+   const result=repair?spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url)),home],{encoding:'utf8'}):wire(root,home);
+   assert.equal(result.status,0,result.stderr);
+   const text=fs.readFileSync(file,'utf8'),doc=parse(text);
+   assert.deepEqual(doc.plugins.enabled.slice(0,names.length),names);
+   assert.equal(doc.plugins.enabled.includes('godspeed-headache'),false);
+   assert.deepEqual(doc.plugins.disabled,['godspeed-headache']);
+   assert.ok(text.includes(disabled));
+   assert.ok(text.includes(neighbor));
+   assert.ok(text.includes('# first'));
+   assert.ok(text.includes('# separator'));
+   if(repair)assert.deepEqual(doc.plugins.enabled,names);
+   else assert.ok(doc.plugins.enabled.includes('godspeed-reply'));
+  }
+ });
+}
+
+test('unsupported plugin selections stay intact',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
+ for(const original of [
+  'plugins:\n  enabled: [safe]\n  enabled: [{unexpected: value}]\n',
+  'plugins:\n  enabled: [safe]\n  enabled: [*unresolved]\n',
+  'plugins:\n  <<: {enabled: [inherited]}\n',
+  'plugins:\n  enabled: [safe]\n  enabled: [next]\n  disabled: [false]\n',
+  'plugins:\n  enabled: [safe]\n  enabled: [next]\nmodel:\n  provider: first\n  provider: second\n',
+ ]){
+  fs.writeFileSync(file,original);
+  for(const result of [spawnSync(process.execPath,[repair,home],{encoding:'utf8'}),wire(root,home)]){
+   assert.equal(result.status,1,result.stderr);
+   assert.match(result.stderr,/Could not safely read|must be a YAML list/);
+   assert.equal(fs.readFileSync(file,'utf8'),original);
+  }
+ }
+});
+
+test('wiring keeps a newer config save and does not recreate a removed config',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml'),hook=path.join(home,'save.mjs');
+ const old='plugins:\n  enabled: [owner-old]\n';
+ const latest='plugins:\n  enabled: [owner-new]\n';
+ for(const [before,after] of [[old,latest],[null,latest],[old,null]]){
+  if(before===null)fs.rmSync(file,{force:true});
+  else fs.writeFileSync(file,before);
+  fs.writeFileSync(hook,`
+   import fs from 'node:fs';
+   const file=${JSON.stringify(file)}, current=${JSON.stringify(after)};
+   const open=fs.openSync,sync=fs.fsyncSync;
+   let staged;
+   fs.openSync=(name,...options)=>{
+    const fd=open(name,...options);
+    if(typeof name==='string'&&name.startsWith(file+'.')&&name.endsWith('.tmp'))staged=fd;
+    return fd;
+   };
+   fs.fsyncSync=fd=>{
+    sync(fd);
+    if(fd!==staged)return;
+    fs.fsyncSync=sync;
+    if(current===null)fs.unlinkSync(file);
+    else{
+     fs.writeFileSync(file+'.owner',current);
+     fs.renameSync(file+'.owner',file);
+    }
+   };
+  `);
+  const result=wire(root,home,['--import',hook]);
+  assert.equal(result.status,1,result.stderr);
+  assert.match(result.stderr,/changed while preparing its replacement/);
+  if(after===null)assert.equal(fs.existsSync(file),false);
+  else assert.equal(fs.readFileSync(file,'utf8'),after);
+ }
+});
 
 test('one line names a second enabled plugin that registers transform_llm_output, and only that one',t=>{
  const {root,home}=setup(t);

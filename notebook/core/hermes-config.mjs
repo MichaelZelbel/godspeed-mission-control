@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomic} from './records/store.mjs';
+import {parse} from './records/yaml.mjs';
 
 // Hermes' own clock reads HERMES_TIMEZONE, then `timezone` in its config.yaml, then the machine's
 // zone (hermes_time.py). The notebook passes the installation's zone whenever it runs a Hermes
@@ -120,38 +121,69 @@ export function configList(value){
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
 }
 
-// Without wiring's additions, leave a healthy selection byte-for-byte as it was.
-export function mergePluginSelection(text,additions){
- const lines=linesOf(text);
- const section=lines.findIndex(({line})=>/^\uFEFF?plugins:(?:[ \t]+#.*)?\s*$/.test(line));
- const keys=[];
- if(section!==-1){
-  const end=childrenEnd(lines,section,0);
-  for(let i=section+1;i<end;i++)if(/^  enabled:(?:\s|$)/.test(lines[i].line))keys.push(i);
- }
- if(!additions&&keys.length<2)return text;
- const format=names=>'['+[...new Set(names)].map(name=>JSON.stringify(name)).join(', ')+']';
- if(!keys.length)return setConfigValue(text,['plugins','enabled'],format(additions));
+function pluginNames(value, key) {
+ if(value==null)return [];
+ if(!Array.isArray(value)||value.some(name=>typeof name!=='string'))throw Error('Hermes plugins.'+key+' must be a YAML list of names.');
+ return value;
+}
 
- const enabled=[],edits=new Map();
- const take=(index,prefix)=>{
-  const {line}=lines[index],ending=line.endsWith('\r')?'\r':'';
-  const [,value,comment='']=line.slice(prefix.length,line.length-ending.length).match(/^(.*?)([ \t]+#.*)?$/);
-  enabled.push(...configList(value.trim()));
-  edits.set(index,comment?prefix.match(/^ */)[0]+comment.trimStart()+ending:null);
-  return comment+ending;
- };
- let firstSuffix='';
- for(const key of keys){
-  const suffix=take(key,'  enabled:');
-  if(key===keys[0])firstSuffix=suffix;
-  for(let i=key+1,end=childrenEnd(lines,key,2);i<end;i++){
-   const item=lines[i].line.match(/^ {2,}-(?=\s|$)/);
-   if(item)take(i,item[0]);
-  }
+export function editPluginSelection(text, additionsForDisabled) {
+ let section,memberIndent,blockRoot=false;
+ const enabled=[];
+ let config;
+ try {
+  config=parse(text,{onEntry(entry){
+   const [sectionKey,key]=entry.path;
+   if(entry.path.length===1)blockRoot=true;
+   if(sectionKey!=='plugins')return false;
+   if(entry.path.length===1)section=entry;
+   if(entry.path.length!==2)return false;
+   memberIndent=entry.indent;
+   if(key!=='enabled')return false;
+   enabled.push(entry);
+   return true;
+  }});
+ } catch {
+  throw Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
  }
- edits.set(keys[0],'  enabled: '+format([...enabled,...(additions??[])])+firstSuffix);
- return lines.flatMap(({line},index)=>edits.has(index)?edits.get(index)??[]:line).join('\n');
+ const plugins=config.plugins;
+ if(plugins!=null&&(typeof plugins!=='object'||Array.isArray(plugins)))throw Error('Hermes plugins must be a YAML mapping.');
+ const disabled=pluginNames(plugins?.disabled,'disabled');
+ const names=[...new Set([
+  ...enabled.flatMap(entry=>pluginNames(entry.value,'enabled')),
+  ...(additionsForDisabled?.(disabled)??[]),
+ ])];
+ if(!additionsForDisabled&&enabled.length<2)return {text,names};
+ const unsupported=()=>Error('Could not safely edit the Hermes plugin selection. Use block mappings in config.yaml and retry.');
+ if(!blockRoot&&/^\s*\{/m.test(text) ||
+    section&&memberIndent===undefined&&Object.keys(plugins??{}).length)throw unsupported();
+ const list=('['+names.map(name=>JSON.stringify(name)).join(', ')+']').replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+ const source=text.split('\n');
+ const lineEnding=source.find(line=>line.endsWith('\r'))?'\r':'';
+ const enabledLine=' '.repeat(memberIndent??2)+'enabled: '+list;
+ if(!enabled.length){
+  if(!section)return {text:text.replace(/\n?$/,'\n').replace(/^\n$/,'')+'plugins:'+lineEnding+'\n'+enabledLine+lineEnding+'\n',names};
+  if(memberIndent===undefined){
+   const comment=section.comments.get(section.start);
+   const tail=source[section.start].slice(section.colon+1).trim();
+   if(tail&&!/^(?:(?:\{[ \t]*\}|null|~)(?:[ \t]+#.*)?|#.*)$/i.test(tail))throw unsupported();
+   source[section.start]=source[section.start].slice(0,section.colon+1)+(comment?' '+comment:'')+lineEnding;
+  }
+  source.splice(section.start+1,0,enabledLine+lineEnding);
+  return {text:source.join('\n'),names};
+ }
+
+ for(const entry of enabled.toReversed()){
+  const replacement=[];
+  for(let line=entry.start;line<entry.end;line++){
+   const original=source[line],comment=entry.comments.get(line);
+   if(line===enabled[0].start)replacement.push(enabledLine+(comment?' '+comment:'')+(original.endsWith('\r')?'\r':''));
+   else if(!original.trim()||original.trimStart().startsWith('#')&&comment)replacement.push(original);
+   else if(comment)replacement.push(original.match(/^ */)[0]+comment+(original.endsWith('\r')?'\r':''));
+  }
+  source.splice(entry.start,entry.end-entry.start,...replacement);
+ }
+ return {text:source.join('\n'),names};
 }
 
 // WHAT THE ASSISTANT OF A MISSION CONTROL MADE FROM THE STARTER NEEDS FROM HERMES, written on every

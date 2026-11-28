@@ -101,12 +101,15 @@ function resolvePlain(text) {
 }
 const ESCAPES = { '0': '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b', ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029' };
 
-export function parse(text) {
+// An entry visitor can inspect block mapping source spans and accept a specific duplicate.
+export function parse(text, { onEntry } = {}) {
   const lines = String(text).replace(/^\ufeff/, '').split(/\r?\n/);
   let row = 0;
+  const comments = onEntry && new Map();
+  const noteComment = (line, comment) => { if (comment) comments?.set(line, comment); };
   const indentOf = line => { const m = line.match(/^ */)[0].length; if (line[m] === '\t' && line.slice(m).trim()) fail('Tabs cannot indent YAML', row); return m; };
   const blank = line => { const t = line.trim(); return t === '' || t.startsWith('#'); };
-  const skip = () => { while (row < lines.length && blank(lines[row])) row++; };
+  const skip = () => { while (row < lines.length && blank(lines[row])) { noteComment(row, lines[row].trimStart()); row++; } };
   if (lines.some(line => /^(?:---|\.\.\.)(?:\s|$)/.test(line))) fail('Only one YAML document is allowed');
 
   // A key at the start of `rest`: the key and the text after its colon, or null.
@@ -137,10 +140,16 @@ export function parse(text) {
       const c = raw[i];
       if (c !== '\\') { out += c; continue; }
       const e = raw[++i];
-      if (e in ESCAPES) out += ESCAPES[e];
-      else if (e === 'x') { out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16)); i += 2; }
-      else if (e === 'u') { out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 5), 16)); i += 4; }
-      else if (e === 'U') { out += String.fromCodePoint(parseInt(raw.slice(i + 1, i + 9), 16)); i += 8; }
+      if (Object.hasOwn(ESCAPES, e)) out += ESCAPES[e];
+      else if (e === 'x' || e === 'u' || e === 'U') {
+        const width = e === 'x' ? 2 : e === 'u' ? 4 : 8;
+        const hex = raw.slice(i + 1, i + 1 + width);
+        const code = Number.parseInt(hex, 16);
+        if (onEntry && (hex.length !== width || !/^[0-9a-f]+$/i.test(hex) || code > 0x10ffff ||
+            (code >= 0xd800 && code <= 0xdfff))) fail('Invalid Unicode escape', row);
+        out += e === 'U' ? String.fromCodePoint(code) : String.fromCharCode(code);
+        i += width;
+      }
       else fail('Unknown escape \\' + e, row);
     }
     return out;
@@ -175,7 +184,7 @@ export function parse(text) {
       if (end >= 0) {
         const tail = source.slice(end + 1).trim();
         if (tail && !tail.startsWith('#')) fail('Text after a quoted value', row);
-        parts.push(source.slice(0, end)); break;
+        noteComment(row, tail); parts.push(source.slice(0, end)); break;
       }
       parts.push(source);
       if (++row >= lines.length) fail('Unterminated quoted value', startRow);
@@ -205,24 +214,28 @@ export function parse(text) {
       for (let i = end + 1; i < source.length; i++) {
         const c = source[i];
         if (quote) { if (quote === '"' && c === '\\') i++; else if (c === quote) { if (quote === "'" && source[i + 1] === "'") i++; else quote = null; } continue; }
-        if (c === '"' || c === "'") quote = c;
+        if ((c === '"' || c === "'") && (!onEntry || /[\s,:[{]/.test(source[i - 1] || ' '))) quote = c;
         else if (c === '[' || c === '{') depth++;
         else if (c === ']' || c === '}') { if (--depth === 0) { end = i; break; } }
-        else if (c === '#' && /\s/.test(source[i - 1] || ' ')) { source = source.slice(0, i); break; }
+        else if (c === '#' && /\s/.test(source[i - 1] || ' ')) { noteComment(row, source.slice(i)); source = source.slice(0, i); break; }
       }
       if (depth === 0 && end >= 0) break;
+      if (onEntry && quote) fail('Multiline quoted values in flow collections are not supported', row);
+      if (onEntry) source = source.trimEnd();
       end = source.length - 1;
       if (++row >= lines.length) fail('Unterminated flow collection', startRow);
       source += ' ' + lines[row].trim();
     }
     const tail = source.slice(end + 1).trim();
     if (tail && !tail.startsWith('#')) fail('Text after a flow collection', row);
+    noteComment(row, tail);
     row++;
     let i = 0;
     const space = () => { while (i < source.length && /\s/.test(source[i])) i++; };
     function value() {
       space();
       const c = source[i];
+      if (onEntry && /^[&*!]/.test(c)) fail('Anchors, aliases and tags are not supported', startRow);
       if (c === '[') {
         i++; const list = [];
         for (;;) { space(); if (source[i] === ']') { i++; return list; } list.push(value()); space(); if (source[i] === ',') i++; else if (source[i] !== ']') fail('Expected , or ] in a flow list', startRow); }
@@ -232,6 +245,7 @@ export function parse(text) {
         for (;;) {
           space(); if (source[i] === '}') { i++; return map; }
           const key = String(value()); space();
+          if (onEntry && key === '<<') fail('YAML merge keys are not supported', startRow);
           let v = null;
           if (source[i] === ':') { i++; space(); v = source[i] === ',' || source[i] === '}' ? null : value(); }
           if (Object.hasOwn(map, key)) fail('Duplicate key ' + key, startRow);
@@ -289,7 +303,11 @@ export function parse(text) {
   }
   // A plain scalar starting with `first` that may continue on deeper rows.
   function readPlain(first, parent) {
-    const parts = [first.replace(/\s+#.*$/, '').trim()];
+    const plain = source => source.replace(/\s+(#.*)$/, (_, comment) => {
+      noteComment(row, comment);
+      return '';
+    }).trim();
+    const parts = [plain(first)];
     row++;
     while (row < lines.length) {
       const line = lines[row];
@@ -297,20 +315,20 @@ export function parse(text) {
       if (line.trim().startsWith('#') || indentOf(line) <= parent) break;
       const rest = line.trim();
       if (keyAt(rest) || /^-(?:\s|$)/.test(rest)) break;
-      parts.push(rest.replace(/\s+#.*$/, '')); row++;
+      parts.push(plain(rest)); row++;
     }
     while (parts.length > 1 && parts[parts.length - 1] === '') parts.pop();
     return resolvePlain(fold(parts));
   }
   // The value that follows "key:" or "- " on the current row at column `col`,
   // where the owning node sits at indent `parent`.
-  function inlineValue(rest, col, parent, mapValue = false) {
+  function inlineValue(rest, col, parent, mapValue = false, keys) {
     const textValue = rest.trim();
     if (textValue === '' || textValue.startsWith('#')) {
-      row++; skip();
+      noteComment(row, textValue); row++; skip();
       if (row >= lines.length) return null;
       const next = indentOf(lines[row]);
-      if (next > parent) return node(next);
+      if (next > parent) return node(next, keys);
       // "key:\n- item" is a sequence at the key's own indentation.
       if (mapValue && next === parent && /^-(?:\s|$)/.test(lines[row].slice(next))) return sequence(next);
       return null;
@@ -322,7 +340,7 @@ export function parse(text) {
     if (textValue[0] === '|' || textValue[0] === '>') return readBlock(textValue, parent);
     return readPlain(textValue, parent);
   }
-  function mapping(indent) {
+  function mapping(indent, keys) {
     const map = {};
     for (;;) {
       skip();
@@ -332,8 +350,17 @@ export function parse(text) {
       if (own > indent) fail('Unexpected indentation', row);
       const entry = keyAt(line.slice(own));
       if (!entry) return map;
-      if (Object.hasOwn(map, entry.key)) fail('Duplicate key ' + entry.key, row);
-      setKey(map, entry.key, inlineValue(entry.value, line.length - entry.value.length, indent, true));
+      if (onEntry && entry.key === '<<' && line.slice(own).startsWith('<<')) fail('YAML merge keys are not supported', row);
+      const start = row;
+      const path = keys?.concat(entry.key);
+      const duplicate = Object.hasOwn(map, entry.key);
+      if (duplicate && !onEntry) fail('Duplicate key ' + entry.key, row);
+      const value = inlineValue(entry.value, line.length - entry.value.length, indent, true, path);
+      if (onEntry && path) {
+        const accepted = onEntry({ path, value, start, end: row, indent, colon: line.lastIndexOf(':', line.length - entry.value.length - 1), comments });
+        if (duplicate && !accepted) fail('Duplicate key ' + entry.key, start);
+      } else if (duplicate) fail('Duplicate key ' + entry.key, start);
+      setKey(map, entry.key, value);
     }
   }
   function sequence(indent) {
@@ -351,17 +378,17 @@ export function parse(text) {
       list.push(inlineValue(rest, own + 1, indent));
     }
   }
-  function node(indent) {
+  function node(indent, keys) {
     skip();
     const content = lines[row].slice(indent);
     if (/^-(?:\s|$)/.test(content)) return sequence(indent);
-    if (keyAt(content)) return mapping(indent);
+    if (keyAt(content)) return mapping(indent, keys);
     return inlineValue(content, indent, indent - 1);
   }
   skip();
   if (row >= lines.length) return {};
   if (indentOf(lines[row]) !== 0) fail('Frontmatter must start at the first column', row);
-  const result = node(0);
+  const result = node(0, []);
   skip();
   if (row < lines.length) fail('Unexpected content', row);
   if (!isMap(result)) fail('Frontmatter must be a mapping');

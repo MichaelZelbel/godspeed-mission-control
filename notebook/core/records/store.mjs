@@ -59,14 +59,24 @@ export function syncFolder(dir){
   let fd;try{fd=fs.openSync(dir,'r');fs.fsyncSync(fd);}catch{}finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}
 }
 // `sync: false` leaves the folder to the caller, who syncs each folder once
-// after many writes (a transaction) instead of once per file.
-export function atomic(file, text, { sync = true } = {}) {
+// after many writes (a transaction) instead of once per file. `expected` checks for
+// changes after staging, within each rename attempt. The check and rename are separate syscalls.
+export function atomic(file, text, { sync = true, mode = 0o666, expected } = {}) {
   const dir = path.dirname(file); fs.mkdirSync(dir, { recursive: true });
   const tmp = file + '.' + randomUUID() + '.tmp';
-  const fd = fs.openSync(tmp, 'wx');
+  const fd = fs.openSync(tmp, 'wx', mode);
   try {
     try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    retrying(()=>fs.renameSync(tmp,file));
+    retrying(()=>{
+      if(expected!==undefined){
+        let current=null;
+        try{current=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
+        if(current===null||expected===null ? current!==expected : !current.equals(expected)){
+          throw Error('The file changed while preparing its replacement. Retry the operation: '+file);
+        }
+      }
+      fs.renameSync(tmp,file);
+    });
   } catch (error) {
     // A temporary file left in notebook/ would be committed by sync as if it
     // were the owner's (until 6 October 2026 a failed write left it there).
