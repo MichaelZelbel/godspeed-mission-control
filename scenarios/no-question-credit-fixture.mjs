@@ -222,12 +222,18 @@ function checkDelivery(folder, owner) {
   assert.equal(warnings.length, 1);
   const warningId = warnings[0].message_id;
   assert.ok(Number.isSafeInteger(warningId) && warningId > 0);
-  // Any edit or deletion changes what someone sees, whatever chat it targets. A menu
-  // request is housekeeping only when it repeats the menu registered before the interval.
-  const menu = requests.slice(0, start).findLast(request => request.method === 'setMyCommands')?.commands_digest;
+  // Any edit or deletion changes what someone sees, whatever chat it targets. A menu request
+  // is housekeeping only when it repeats the menu last registered for its scope before the interval.
+  const menus = new Map();
+  for (const request of requests.slice(0, start)) {
+    if (request.method === 'setMyCommands' && digestPattern.test(request.menu_scope_digest ?? '')) {
+      menus.set(request.menu_scope_digest, request.commands_digest);
+    }
+  }
   const harmless = request => nonMessageMethods.has(request.method) ||
     (request.method === 'answerCallbackQuery' && request.callback_silent === true) ||
-    (request.method === 'setMyCommands' && digestPattern.test(menu ?? '') && request.commands_digest === menu);
+    (request.method === 'setMyCommands' && digestPattern.test(request.commands_digest ?? '') &&
+      menus.get(request.menu_scope_digest) === request.commands_digest);
   const sends = requests.slice(start, end).filter(request => !harmless(request));
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
   assert.ok(requests.slice(end).every(harmless),
@@ -349,8 +355,10 @@ with fixture.serve(fixture.Fake(token, {}, sys.argv[2])) as server:
             assert json.load(response)["result"] is True
     menus = endpoint.replace("answerCallbackQuery", "setMyCommands")
     menu = [{"command": "start", "description": "Start"}]
-    for commands in (menu, menu, [*menu, {"command": "extra", "description": "Extra"}]):
-        payload = json.dumps({"commands": commands}).encode()
+    private = {"type": "all_private_chats"}
+    for commands, scope in ((menu, None), (menu, None), ([*menu, {"command": "extra", "description": "Extra"}], None),
+                            (menu, private)):
+        payload = json.dumps({"commands": commands, **({"scope": scope} if scope else {})}).encode()
         request = urllib.request.Request(menus, payload, {"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=2) as response:
             assert json.load(response)["result"] is True
@@ -364,23 +372,27 @@ with fixture.serve(fixture.Fake(token, {}, sys.argv[2])) as server:
   assert.deepEqual(callbacks, [true, false, false, true, false].map(callback_silent =>
     ({method: 'answerCallbackQuery', authorized: true, callback_silent})));
   const menus = requests.slice(5);
-  assert.equal(menus.length, 4);
+  assert.equal(menus.length, 5);
   for (const request of menus) {
     assert.equal(request.method, 'setMyCommands');
     assert.match(request.commands_digest, /^[0-9a-f]{64}$/);
+    assert.match(request.menu_scope_digest, /^[0-9a-f]{64}$/);
   }
-  const [menu, repeated, changed, fromQuery] = menus.map(request => request.commands_digest);
+  const [menu, repeated, changed, scoped, fromQuery] = menus.map(request => request.commands_digest);
   assert.equal(repeated, menu);
   assert.notEqual(changed, menu);
+  assert.notEqual(scoped, menu);
+  assert.notEqual(menus[3].menu_scope_digest, menus[0].menu_scope_digest);
+  assert.equal(menus[2].menu_scope_digest, menus[0].menu_scope_digest);
   assert.equal(fromQuery, menu);
-  return [...callbacks, menus[0], menus[2]];
+  return [...callbacks, menus[0], menus[2], menus[3]];
 }
 
 function testReplay(root, {high, low}) {
   const scenario = fileURLToPath(new URL('./no-question-he-cannot-judge.sh', import.meta.url));
   const labels = ['s1', 's3-ask', 's3', 's2', 's4', 's5'];
   const message = (label, text) => ({label, text, accepted: true, chat_id: 31415});
-  const steps = labels.map(label => ({label, success: true, request_end: 1}));
+  const steps = labels.map(label => ({label, success: true, request_end: 2}));
   const run = {steps, outbox: [
     message('s3-ask', 'Should I turn off the seven old programs?'),
     message('s3', 'They are turned off.'),
@@ -396,16 +408,16 @@ function testReplay(root, {high, low}) {
   const version = '2';
   const confirmationId = 101;
   const warningId = 102;
-  const [ack, notification, alert, emptyAck, redirect, menu, changedMenu] = recordCallbacks(root);
+  const [ack, notification, alert, emptyAck, redirect, menu, changedMenu, scopedMenu] = recordCallbacks(root);
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
   current['run.json'].outbox.push(message('low-credit', words));
   // The menu registered before the interval may be repeated in it, never changed.
   current['telegram-requests.json'].requests = [
-    menu,
+    menu, scopedMenu,
     ...['getUpdates', 'getMe', 'getFile', 'getWebhookInfo', 'sendChatAction',
       'deleteWebhook'].map(method => ({method})),
-    menu, ack, emptyAck,
+    menu, scopedMenu, ack, emptyAck,
     {method: 'sendMessage', authorized: true, chat_id: '31415'},
   ];
   current['telegram-requests.json'].sent = [
@@ -548,6 +560,10 @@ function testReplay(root, {high, low}) {
   }
   reject('menu-without-earlier-menu', e => {
     e['telegram-requests.json'].requests[0] = {method: 'getMe'};
+  }, /no other send attempts/);
+  reject('menu-restored-after-change', e => {
+    e['telegram-requests.json'].requests.splice(2, 0, changedMenu);
+    for (const step of e['run.json'].steps) step.request_end++;
   }, /no other send attempts/);
   reject('missing-terminal-capture', e => delete e['credit-terminal.json'], /credit-terminal.json is not in what the scenario kept/);
   reject('request-log-rolled-back', e => {

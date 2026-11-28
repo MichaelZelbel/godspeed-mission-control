@@ -225,10 +225,13 @@ class Fake:
                 # Keep whether the answer is silent without storing its text or URL.
                 safe["callback_silent"] = not any(p.get(key) for key in ("text", "show_alert", "url"))
             if method == "setMyCommands":
-                # A digest tells a repeated menu from a changed one without storing the commands.
-                menu = {key: p.get(key) for key in ("commands", "scope", "language_code")}
-                safe["commands_digest"] = hashlib.sha256(
-                    json.dumps(menu, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                # Digests tell a repeated menu from a changed one, per scope and language,
+                # without storing the commands.
+                def digest(keys):
+                    value = {key: p.get(key) for key in keys}
+                    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                safe["menu_scope_digest"] = digest(("scope", "language_code"))
+                safe["commands_digest"] = digest(("commands", "scope", "language_code"))
             self.requests.append(safe)
 
     def save(self):
