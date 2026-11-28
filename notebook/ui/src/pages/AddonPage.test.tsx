@@ -115,7 +115,7 @@ describe("An add-on's page", () => {
   });
 
   it("replaces an open page when a refresh confirms the add-on was removed", async () => {
-    let addons = [{ id: "wingman", pages: { title: "Dating", pages: [{ id: "profile", title: "Profile" }] } }];
+    let addons = [{ id: "wingman", installed: true, pages: { title: "Dating", pages: [{ id: "profile", title: "Profile" }] } }];
     stub((c) => ({ data: c.url === "/api/addons" ? { addons } : page }));
     show();
     expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeVisible();

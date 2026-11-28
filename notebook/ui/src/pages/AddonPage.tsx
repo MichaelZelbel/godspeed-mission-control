@@ -3,7 +3,7 @@ import { Link, Navigate, useParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type Api, type Part } from "@/components/addons/AddonParts";
-import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonMenus } from "@/lib/addon-pages";
+import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
 // An add-on's page in the notebook (/dashboard/addons/<id>/<page>; core/addon-notebook.mjs, #1182).
 // The add-on says what is on it as data; the notebook draws it with its own components.
@@ -22,13 +22,13 @@ export default function AddonPage() {
 }
 
 function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
-  const menus = useAddonMenus(true);
+  const catalog = useAddonCatalog(true);
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
-  const menu = menus?.find((m) => m.id === id);
+  const menu = catalog?.menus?.find((m) => m.id === id);
   const first = menu?.pages[0]?.id;
-  const unavailable = menus !== null && !menu;
+  const removed = catalog !== null && !catalog.installed.includes(id);
   const revision = menu?.revision;
   const refresh = useCallback(() => {
     window.dispatchEvent(new Event(ADDONS_CHANGED));
@@ -36,17 +36,23 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   }, []);
 
   useEffect(() => {
-    if (!pageId || unavailable) return;
+    if (removed) {
+      setPage(null);
+      setError("");
+      return;
+    }
+    if (!pageId) return;
     let live = true;
     let poll: number | undefined;
     const reload = () => setVersion((v) => v + 1);
     window.addEventListener("focus", reload);
-    setError("");
     void send(`${toApi(id)}/pages/${pageId}`).then((r) => {
       if (!live) return;
-      if (r.ok) setPage(r.data);
-      else {
-        if (r.status === 404) setPage(null);
+      if (r.ok) {
+        setPage(r.data);
+        setError("");
+      } else {
+        // The last declaration keeps bound editors and their pending saves mounted.
         setError(r.data.error || "That page is not there.");
       }
     }).catch(() => { if (live) setError("That page could not be loaded."); })
@@ -56,12 +62,13 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       window.clearTimeout(poll);
       window.removeEventListener("focus", reload);
     };
-  }, [id, pageId, version, unavailable, revision]);
+  }, [id, pageId, version, removed, revision]);
 
   const api: Api = useMemo(() => ({
     save: async (part, value, base, binding, indices) => {
       const r = await send(`${toApi(id)}/field`, { page: pageId, part, value, base, binding, indices });
       if (r.status === 409 && r.data.state === "conflict") return { state: "conflict", current: r.data.current, base: r.data.base };
+      if (r.status === 404) throw new Error("This could not be saved. Your draft is still here.");
       if (!r.ok) throw new Error(r.data.error || "This could not be saved.");
       refresh();
       return { state: "saved", value: r.data.value, base: r.data.base, warning: r.data.changed === false ? r.data.message : undefined };
@@ -75,7 +82,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     job: async (job) => { const r = await send(`${toApi(id)}/job/${encodeURIComponent(job)}`); if (!r.ok) throw new Error(r.data.error || "That did not work."); if (r.data.state !== "working") refresh(); return r.data; },
   }), [id, pageId, refresh]);
 
-  if (unavailable) return (
+  if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
       <p role="status">This add-on is no longer available.</p>
       <Link className="underline" to="/dashboard">Back to the notebook</Link>
@@ -89,9 +96,10 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       {!page ? !error && <Skeleton className="h-40 w-full" />
         : (<>
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
-          {page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
-          {page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
-          {page.parts.map((part, i) => <AddonPart key={`${page.id}-${part.id || i}-${part.kind}`} part={part} api={api} />)}
+          {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
+          {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
+          {page.parts.map((part, i) => error && part.kind !== "text" && part.kind !== "list" ? null
+            : <AddonPart key={`${page.id}-${part.id || i}-${part.kind}`} part={part} api={api} />)}
         </>)}
     </div>
   );

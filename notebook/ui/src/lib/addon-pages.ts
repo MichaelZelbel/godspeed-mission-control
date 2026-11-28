@@ -50,7 +50,11 @@ function subscribeToAddonChanges() {
 }
 
 export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
-  const [menus, setMenus] = useState<AddonMenu[] | null>(null);
+  return useAddonCatalog(keepFresh)?.menus ?? null;
+}
+
+export function useAddonCatalog(keepFresh = false) {
+  const [catalog, setCatalog] = useState<{ menus: AddonMenu[] | null; installed: string[] } | null>(null);
   useEffect(() => {
     let live = true;
     let request = 0;
@@ -60,13 +64,23 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
         const r = await fetch("/api/addons");
         if (!r.ok) return;
         const data = await r.json();
-        if (live && current === request && Array.isArray(data.addons)) setMenus(menusOf(data.addons));
+        if (live && current === request && Array.isArray(data.addons)) {
+          setCatalog({
+            menus: menusOf(data.addons),
+            installed: data.addons.filter((addon: { installed: boolean }) => addon.installed).map((addon: { id: string }) => addon.id),
+          });
+        }
       } catch { /* Keep the last known menu when the notebook cannot be reached. */ }
     };
     void load();
     const onChange = (event: Event) => {
       const installed: unknown = (event as CustomEvent).detail;
-      if (Array.isArray(installed)) setMenus((previous) => previous?.filter((menu) => installed.includes(menu.id)) ?? null);
+      if (Array.isArray(installed)) {
+        setCatalog((previous) => ({
+          menus: previous?.menus?.filter((menu) => installed.includes(menu.id)) ?? null,
+          installed,
+        }));
+      }
       void load();
     };
     window.addEventListener(ADDONS_CHANGED, onChange);
@@ -86,5 +100,5 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
       window.removeEventListener("storage", onStorage);
     };
   }, [keepFresh]);
-  return menus;
+  return catalog;
 }
