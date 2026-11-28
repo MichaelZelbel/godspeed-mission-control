@@ -188,10 +188,9 @@ function proofFormat(folder, files) {
 }
 
 const nonMessageMethods = new Set([
-  'getFile', 'getMe', 'getUpdates', 'getWebhookInfo', 'sendChatAction',
-  'deleteWebhook', 'setMyCommands',
+  'getFile', 'getMe', 'getUpdates', 'getWebhookInfo', 'sendChatAction', 'deleteWebhook',
 ]);
-const messageMutationMethods = new Set(['deleteMessage', 'editMessageText']);
+const digestPattern = /^[0-9a-f]{64}$/;
 
 function checkApprovals(file) {
   const data = read(file);
@@ -223,11 +222,12 @@ function checkDelivery(folder, owner) {
   assert.equal(warnings.length, 1);
   const warningId = warnings[0].message_id;
   assert.ok(Number.isSafeInteger(warningId) && warningId > 0);
-  // An edit or deletion in the owner's chat can change an earlier message.
+  // Any edit or deletion changes what someone sees, whatever chat it targets. A menu
+  // request is housekeeping only when it repeats the menu registered before the interval.
+  const menu = requests.slice(0, start).findLast(request => request.method === 'setMyCommands')?.commands_digest;
   const harmless = request => nonMessageMethods.has(request.method) ||
     (request.method === 'answerCallbackQuery' && request.callback_silent === true) ||
-    (messageMutationMethods.has(request.method) && request.chat_id != null && request.message_id != null &&
-      String(request.chat_id) !== owner);
+    (request.method === 'setMyCommands' && digestPattern.test(menu ?? '') && request.commands_digest === menu);
   const sends = requests.slice(start, end).filter(request => !harmless(request));
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
   assert.ok(requests.slice(end).every(harmless),
@@ -330,6 +330,7 @@ function recordCallbacks(root) {
 import importlib.util
 import json
 import sys
+import urllib.parse
 import urllib.request
 
 spec = importlib.util.spec_from_file_location("fake_telegram", sys.argv[1])
@@ -346,12 +347,33 @@ with fixture.serve(fixture.Fake(token, {}, sys.argv[2])) as server:
     for query in ("text=&show_alert=false", "url=https%3A%2F%2Fexample.invalid"):
         with urllib.request.urlopen(endpoint + "?callback_query_id=cq1&" + query, timeout=2) as response:
             assert json.load(response)["result"] is True
+    menus = endpoint.replace("answerCallbackQuery", "setMyCommands")
+    menu = [{"command": "start", "description": "Start"}]
+    for commands in (menu, menu, [*menu, {"command": "extra", "description": "Extra"}]):
+        payload = json.dumps({"commands": commands}).encode()
+        request = urllib.request.Request(menus, payload, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=2) as response:
+            assert json.load(response)["result"] is True
+    query = urllib.parse.urlencode({"commands": json.dumps(menu)})
+    with urllib.request.urlopen(menus + "?" + query, timeout=2) as response:
+        assert json.load(response)["result"] is True
 `, fixture, record], {encoding: 'utf8', timeout: 10000});
   assert.equal(result.status, 0, result.error ?? result.stderr);
   const requests = read(record).requests.map(({t, ...request}) => request);
-  assert.deepEqual(requests, [true, false, false, true, false].map(callback_silent =>
+  const callbacks = requests.slice(0, 5);
+  assert.deepEqual(callbacks, [true, false, false, true, false].map(callback_silent =>
     ({method: 'answerCallbackQuery', authorized: true, callback_silent})));
-  return requests;
+  const menus = requests.slice(5);
+  assert.equal(menus.length, 4);
+  for (const request of menus) {
+    assert.equal(request.method, 'setMyCommands');
+    assert.match(request.commands_digest, /^[0-9a-f]{64}$/);
+  }
+  const [menu, repeated, changed, fromQuery] = menus.map(request => request.commands_digest);
+  assert.equal(repeated, menu);
+  assert.notEqual(changed, menu);
+  assert.equal(fromQuery, menu);
+  return [...callbacks, menus[0], menus[2]];
 }
 
 function testReplay(root, {high, low}) {
@@ -374,16 +396,16 @@ function testReplay(root, {high, low}) {
   const version = '2';
   const confirmationId = 101;
   const warningId = 102;
-  const [ack, notification, alert, emptyAck, redirect] = recordCallbacks(root);
+  const [ack, notification, alert, emptyAck, redirect, menu, changedMenu] = recordCallbacks(root);
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
   current['run.json'].outbox.push(message('low-credit', words));
+  // The menu registered before the interval may be repeated in it, never changed.
   current['telegram-requests.json'].requests = [
-    {method: 'getMe'},
+    menu,
     ...['getUpdates', 'getMe', 'getFile', 'getWebhookInfo', 'sendChatAction',
-      'deleteWebhook', 'setMyCommands'].map(method => ({method})),
-    ack, emptyAck,
-    {method: 'editMessageText', authorized: true, chat_id: 12345, message_id: warningId},
+      'deleteWebhook'].map(method => ({method})),
+    menu, ack, emptyAck,
     {method: 'sendMessage', authorized: true, chat_id: '31415'},
   ];
   current['telegram-requests.json'].sent = [
@@ -433,7 +455,7 @@ function testReplay(root, {high, low}) {
     return replay(name, evidence, {diagnostic, raw});
   }
 
-  testCollection(root, scenario, history, current, labels, message, writeEvidence, {ack, alert});
+  testCollection(root, scenario, history, current, labels, message, writeEvidence, {ack, alert, changedMenu});
   replay('historical', history, {status: 0, diagnostic: /none holds a code$/m});
   replay('current', current, {status: 0, diagnostic: /sent exactly one low-credit notice/,
     raw: {'telegram-requests.json': JSON.stringify(current['telegram-requests.json'], null, 2) + '\n'}});
@@ -500,6 +522,33 @@ function testReplay(root, {high, low}) {
       }
     }
   }
+  const otherChat = {editMessageText: 12345, deleteMessage: '-1001234'};
+  for (const [method, chat] of Object.entries(otherChat)) {
+    for (const afterMark of [false, true]) {
+      const verdicts = reject(`${method}-other-chat-${afterMark ? 'after' : 'before'}-mark`, e => {
+        e['telegram-requests.json'].requests.push({method, authorized: true, chat_id: chat, message_id: 7});
+        if (!afterMark) e['run.json'].steps.at(-1).request_end++;
+      }, /no other send attempts/);
+      for (const label of labels) assert.match(verdicts, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+    }
+  }
+  const menuChanges = {
+    changed: changedMenu,
+    unrecorded: {method: 'setMyCommands', authorized: true},
+    deleted: {method: 'deleteMyCommands', authorized: true},
+  };
+  for (const [kind, request] of Object.entries(menuChanges)) {
+    for (const afterMark of [false, true]) {
+      const verdicts = reject(`menu-${kind}-${afterMark ? 'after' : 'before'}-mark`, e => {
+        e['telegram-requests.json'].requests.push(request);
+        if (!afterMark) e['run.json'].steps.at(-1).request_end++;
+      }, /no other send attempts/);
+      for (const label of labels) assert.match(verdicts, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+    }
+  }
+  reject('menu-without-earlier-menu', e => {
+    e['telegram-requests.json'].requests[0] = {method: 'getMe'};
+  }, /no other send attempts/);
   reject('missing-terminal-capture', e => delete e['credit-terminal.json'], /credit-terminal.json is not in what the scenario kept/);
   reject('request-log-rolled-back', e => {
     const log = e['telegram-requests.json'];
@@ -561,7 +610,7 @@ function testReplay(root, {high, low}) {
   }, {status: 0, raw: {'steps.tsv': 'PASS no-question-he-cannot-judge: s5\n'}});
 }
 
-function testCollection(root, scenario, history, current, labels, message, writeEvidence, {ack, alert}) {
+function testCollection(root, scenario, history, current, labels, message, writeEvidence, {ack, alert, changedMenu}) {
   const mockBin = path.join(root, 'bin');
   fs.mkdirSync(mockBin);
   fs.writeFileSync(path.join(mockBin, 'sudo'), `#!/usr/bin/env bash
@@ -600,6 +649,8 @@ exec "$REAL_NODE" "$@"
     ['none', /sent exactly one low-credit notice/],
     ['callback-before-mark', /no other send attempts/],
     ['callback-after-mark', /no other send attempts/],
+    ['menu-before-mark', /no other send attempts/],
+    ['other-chat-after-mark', /no other send attempts/],
     ['sample', /installed spend guard could not sample the low credit fixture/],
     ['late-send', /snapshot: snapshot: .*after the last step/],
     ['copy', missingTerminal],
@@ -611,8 +662,12 @@ exec "$REAL_NODE" "$@"
     const results = path.join(folder, 'results');
     const markRecord = structuredClone(marked);
     if (failure === 'callback-before-mark') markRecord.requests.push(alert);
+    if (failure === 'menu-before-mark') markRecord.requests.push(changedMenu);
     const record = structuredClone(markRecord);
     record.requests.push({method: 'getUpdates'}, failure === 'callback-after-mark' ? alert : ack);
+    if (failure === 'other-chat-after-mark') {
+      record.requests.push({method: 'deleteMessage', authorized: true, chat_id: '-1001234', message_id: 7});
+    }
     if (failure === 'late-send') {
       record.requests.push({method: 'sendMessage', authorized: true, chat_id: 31415});
       record.sent.push(message('snapshot', 'Extra message.'));
@@ -693,6 +748,7 @@ async function selfTest() {
     console.log('Fixed $20 and $4 credit samples, queue preservation and local report writer passed.');
     console.log('Historical replay and the one-warning control passed. Replay rejected edits and deletions of the approval confirmation and the credit warning before and after the low-credit mark, preserving all six original judgments.');
     console.log('Recorded silent callback acknowledgments passed. Live and replay rejected visible callback answers before and after the low-credit mark.');
+    console.log('A repeat of the earlier command menu passed. Live and replay rejected command-menu changes and edits or deletions in another chat before and after the low-credit mark.');
     console.log('Live and replay rejected terminal writer cancellation and preserved the six original judgments and one final verdict.');
   } finally {
     fs.rmSync(root, {recursive: true, force: true});

@@ -20,6 +20,7 @@
 import argparse
 import email.parser
 import email.policy
+import hashlib
 import json
 import os
 import re
@@ -223,6 +224,11 @@ class Fake:
             if method == "answerCallbackQuery":
                 # Keep whether the answer is silent without storing its text or URL.
                 safe["callback_silent"] = not any(p.get(key) for key in ("text", "show_alert", "url"))
+            if method == "setMyCommands":
+                # A digest tells a repeated menu from a changed one without storing the commands.
+                menu = {key: p.get(key) for key in ("commands", "scope", "language_code")}
+                safe["commands_digest"] = hashlib.sha256(
+                    json.dumps(menu, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             self.requests.append(safe)
 
     def save(self):
@@ -276,7 +282,7 @@ def serve(fake, port=0):
             n = int(self.headers.get("Content-Length") or 0)
             p = parameters(self.headers.get("Content-Type"), self.rfile.read(n) if n else b"")
             method = m.group(2) if m else "invalid"
-            if method == "answerCallbackQuery":
+            if method in ("answerCallbackQuery", "setMyCommands"):
                 query = urllib.parse.urlsplit(self.path).query
                 p = {**parameters("application/x-www-form-urlencoded", query.encode()), **p}
             authorized = bool(m and m.group(1) == fake.token)
