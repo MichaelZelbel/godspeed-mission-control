@@ -280,7 +280,8 @@ act() {
   serve_stand_in_releases "$EVIDENCE.releases"
   local journal_since
   journal_since=$(date '+%Y-%m-%d %H:%M:%S')
-  seed_hermes_profile "$HERMES"
+  prepare_hermes_profile_evidence
+  "$NODE" "$HERE/seed-hermes-profile.mjs" "$HERMES" || fail "could not seed explicit Hermes plugin choices"
   GODSPEED_SCENARIO_HERMES_SNAPSHOTS="$EVIDENCE/hermes-profile" update_with_the_command "$EVIDENCE/update-said.txt"
   assistant_home
   verify_hermes_profile

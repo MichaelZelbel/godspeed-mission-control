@@ -1,25 +1,6 @@
 # Sourced by the two native journeys that exercise the fresh and upgrade boundaries.
-seed_hermes_profile() {
+prepare_hermes_profile_evidence() {
   mkdir -m 700 "$EVIDENCE/hermes-profile" || fail "could not start the Hermes profile evidence"
-  "$NODE" --input-type=module - "$HERE" "$1" <<'JS' || fail "could not seed explicit Hermes plugin choices"
-import fs from 'node:fs';
-import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-const [here,home]=process.argv.slice(2);
-const {parseDocument}=await import(pathToFileURL(path.join(here,'../notebook/vendor/yaml/index.mjs')));
-const file=path.join(home,'config.yaml');
-fs.mkdirSync(home,{recursive:true});
-const doc=parseDocument(fs.existsSync(file)?fs.readFileSync(file,'utf8'):'{}',{merge:true});
-if(doc.errors.length)throw doc.errors[0];
-const selection=doc.toJS()?.plugins||{};
-doc.setIn(['plugins','enabled'],[...new Set(['proof-owner-first','proof-owner-second',...(selection.enabled||[])])]);
-doc.setIn(['plugins','disabled'],[...new Set(['godspeed-headache','proof-owner-opt-out',...(selection.disabled||[])])]);
-doc.contents.flow=false;
-doc.get('plugins',true).flow=false;
-const tmp=file+'.scenario.tmp';
-fs.writeFileSync(tmp,doc.toString(),{flag:'wx',mode:0o600});
-fs.renameSync(tmp,file);
-JS
 }
 
 verify_hermes_profile() {

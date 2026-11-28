@@ -9,9 +9,11 @@ act() {
  if [ "${GODSPEED_SCENARIO_REUSE_INSTALL:-}" = 1 ]; then
   install_the_stage_line "$EVIDENCE/install-trace.log"; need_node; assistant_home
  else
-  need_node
-  seed_hermes_profile "${HERMES_HOME:-$HOME/.hermes}"
-  GODSPEED_SCENARIO_HERMES_SNAPSHOTS="$EVIDENCE/hermes-profile" install_the_stage_line "$EVIDENCE/install-trace.log"
+  prepare_hermes_profile_evidence
+  # Bootstrap creates Hermes' own defaults first. Seed only the plugin choices
+  # when the native notebook installer initializes the workspace.
+  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import="$HERE/seed-hermes-profile.mjs"" \
+    GODSPEED_SCENARIO_HERMES_SNAPSHOTS="$EVIDENCE/hermes-profile" install_the_stage_line "$EVIDENCE/install-trace.log"
   assistant_home
   verify_hermes_profile
  fi
