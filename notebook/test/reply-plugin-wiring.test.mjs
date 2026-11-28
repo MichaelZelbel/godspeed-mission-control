@@ -28,7 +28,9 @@ test('the reply plugin is installed beside the context plugin, enabled, and know
  assert.ok(fs.existsSync(path.join(home,'plugins','godspeed-buttons','buttons.py')),'the shared buttons are installed beside the plugins');
  assert.ok(!configList(readConfigValue(text,['plugins','enabled'])).includes('godspeed-buttons'),'a library, not an enabled plugin');
  assert.deepEqual(lines(first),[],'the add-ons that hand their reply to the steps are not named');
+ if(process.platform!=='win32')fs.chmodSync(path.join(home,'config.yaml'),0o644);
  const again=wire(root,home);assert.equal(fs.readFileSync(path.join(home,'config.yaml'),'utf8'),text);assert.deepEqual(lines(again),[]);
+ if(process.platform!=='win32')assert.equal(fs.statSync(path.join(home,'config.yaml')).mode&0o777,0o600);
 });
 
 test('a mission control without .mcp.json gets one and its plugins (issue #530)',t=>{
@@ -238,18 +240,17 @@ test('healthy merge keys keep inherited opt-ins and opt-outs through repair and 
  assert.equal(config.model.provider,'owner-provider');
 });
 
-for(const timing of ['before moving the old profile','before linking the new profile']){
+for(const timing of ['before the first comparison','before a rename retry']){
  test('repair and wiring preserve an independent save '+timing,t=>{
   const {root,home}=setup(t),file=path.join(home,'config.yaml'),hook=path.join(home,'save.mjs');
   const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
   const latest='plugins:\n  enabled: [owner-new]\n  disabled: [owner-opt-out]\nmodel:\n  provider: owner-new\n  default: new-model\n';
-  const beforeMove=timing.startsWith('before moving');
+  const retry=timing.endsWith('retry');
   fs.writeFileSync(hook,`
    import fs from 'node:fs';
-   import path from 'node:path';
    import {execFileSync} from 'node:child_process';
-   const file=${JSON.stringify(file)}, latest=${JSON.stringify(latest)}, beforeMove=${beforeMove};
-   const rename=fs.renameSync,link=fs.linkSync;
+   const file=${JSON.stringify(file)}, latest=${JSON.stringify(latest)}, retry=${retry};
+   const rename=fs.renameSync,open=fs.openSync,sync=fs.fsyncSync;
    const save=()=>execFileSync(process.execPath,['-e',\`
     const fs=require('node:fs'),assert=require('node:assert/strict');
     const [file,latest]=process.argv.slice(1);
@@ -257,14 +258,22 @@ for(const timing of ['before moving the old profile','before linking the new pro
     fs.renameSync(file+'.owner',file);
     assert.equal(fs.readFileSync(file,'utf8'),latest);
    \`,file,latest]);
-   fs.renameSync=(from,to)=>{
-    if(beforeMove&&(from===file||to===file))save();
-    return rename(from,to);
-   };
-   fs.linkSync=(from,to)=>{
-    if(!beforeMove&&to===file&&path.basename(from)==='proposed')save();
-    return link(from,to);
-   };
+   if(retry){
+    Object.defineProperty(process,'platform',{value:'win32'});
+    fs.renameSync=(from,to)=>{
+     if(to!==file)return rename(from,to);
+     save();
+     throw Object.assign(Error('sharing violation'),{code:'EBUSY'});
+    };
+   }else{
+    let staged;
+    fs.openSync=(name,...options)=>{
+     const fd=open(name,...options);
+     if(typeof name==='string'&&name.startsWith(file+'.')&&name.endsWith('.tmp'))staged=fd;
+     return fd;
+    };
+    fs.fsyncSync=fd=>{sync(fd);if(fd===staged)save();};
+   }
   `);
   for(const run of [
    ()=>spawnSync(process.execPath,['--import',hook,repair,home],{encoding:'utf8'}),
@@ -275,7 +284,7 @@ for(const timing of ['before moving the old profile','before linking the new pro
    assert.equal(result.status,1,result.stderr);
    assert.match(result.stderr,/changed while preparing its replacement/);
    assert.equal(fs.readFileSync(file,'utf8'),latest);
-   assert.ok(!fs.readdirSync(home).some(name=>name.startsWith('.godspeed-config-')));
+   assert.ok(!fs.readdirSync(home).some(name=>name.startsWith('config.yaml.')));
   }
  });
 }
@@ -307,13 +316,12 @@ test('wiring keeps a newer config save and does not recreate a removed config',t
   else fs.writeFileSync(file,before);
   fs.writeFileSync(hook,`
    import fs from 'node:fs';
-   import path from 'node:path';
    const file=${JSON.stringify(file)}, current=${JSON.stringify(after)};
    const open=fs.openSync,sync=fs.fsyncSync;
    let staged;
    fs.openSync=(name,...options)=>{
     const fd=open(name,...options);
-    if(typeof name==='string'&&name.startsWith(path.join(path.dirname(file),'.godspeed-config-'))&&path.basename(name).startsWith('proposed.')&&name.endsWith('.tmp'))staged=fd;
+    if(typeof name==='string'&&name.startsWith(file+'.')&&name.endsWith('.tmp'))staged=fd;
     return fd;
    };
    fs.fsyncSync=fd=>{

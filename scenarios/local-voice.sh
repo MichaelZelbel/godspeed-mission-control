@@ -2,10 +2,19 @@
 SCENARIO=local-voice
 . "$(dirname "$0")/scenario-lib.sh"
 scenario_arguments "$@"
+. "$HERE/hermes-profile-proof.sh"
 notebook_answers() { curl -fsS "http://127.0.0.1:$NOTEBOOK_PORT/health" >/dev/null 2>&1; }
 act() {
  fresh_evidence; install_paths; mkdir -p "$EVIDENCE/model-cache"; export HF_HOME="$EVIDENCE/model-cache"
- install_the_stage_line "$EVIDENCE/install-trace.log"; need_node; assistant_home
+ if [ "${GODSPEED_SCENARIO_REUSE_INSTALL:-}" = 1 ]; then
+  install_the_stage_line "$EVIDENCE/install-trace.log"; need_node; assistant_home
+ else
+  need_node
+  seed_hermes_profile "${HERMES_HOME:-$HOME/.hermes}"
+  GODSPEED_SCENARIO_HERMES_SNAPSHOTS="$EVIDENCE/hermes-profile" install_the_stage_line "$EVIDENCE/install-trace.log"
+  assistant_home
+  verify_hermes_profile
+ fi
  base64 -d "$HERE/german-voice-note.mp3.b64" >"$EVIDENCE/german.mp3"
  wait_for 120 "the installed notebook to answer" notebook_answers || fail "the installed notebook did not answer"
  local code response=$EVIDENCE/response.json

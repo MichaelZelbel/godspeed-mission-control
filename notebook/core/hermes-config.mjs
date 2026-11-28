@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {atomic,retrying,syncFolder} from './records/store.mjs';
+import {atomic,withFileLockSoon} from './records/store.mjs';
 import {Document,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
 
 // Hermes' own clock reads HERMES_TIMEZONE, then `timezone` in its config.yaml, then the machine's
@@ -121,47 +121,15 @@ export function configList(value){
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
 }
 
-// Move the current file aside before comparing it. The move captures a save made
-// after the preliminary comparison, and linking into a vacant name cannot
-// overwrite a save made after the move.
+// All three read-modify-write paths take the same lock before reading the profile.
+export function withHermesConfigLock(file,fn) {
+ fs.mkdirSync(path.dirname(file),{recursive:true});
+ return withFileLockSoon(file+'.lock',fn);
+}
+
+// The comparison also catches independent edits made during staging or a rename retry.
 export function publishHermesConfig(file,text,original) {
- const dir=path.dirname(file);
- const stage=fs.mkdtempSync(path.join(dir,'.godspeed-config-'));
- const proposed=path.join(stage,'proposed'),previous=path.join(stage,'previous');
- const conflict=()=>Error('The file changed while preparing its replacement. Retry the operation: '+file);
- let displaced=false,matched=false;
- try {
-  atomic(proposed,text,{mode:0o600});
-  if(original!==null){
-   retrying(()=>{
-    if(!fs.existsSync(file)||!fs.readFileSync(file).equals(original))throw conflict();
-    try{fs.renameSync(file,previous);}
-    catch(error){if(error.code==='ENOENT')throw conflict();throw error;}
-   });
-   displaced=true;
-   matched=fs.readFileSync(previous).equals(original);
-   if(!matched)throw conflict();
-  }
-  try{retrying(()=>fs.linkSync(proposed,file));}
-  catch(error){if(error.code==='EEXIST')throw conflict();throw error;}
-  syncFolder(dir);
-  displaced=false;
- }catch(error){
-  if(displaced){
-   try{
-    retrying(()=>fs.linkSync(previous,file));
-    syncFolder(dir);
-    displaced=false;
-   }catch(restore){
-    if(restore.code==='EEXIST'&&matched)displaced=false;
-    else throw Error('The previous Hermes configuration is in '+previous+'. Compare it with '+file+' before retrying.',{cause:error});
-   }
-  }
-  throw error;
- }finally{
-  if(displaced)retrying(()=>fs.unlinkSync(proposed));
-  else retrying(()=>fs.rmSync(stage,{recursive:true,force:true}));
- }
+ atomic(file,text,{mode:0o600,expected:original});
 }
 
 function pluginNames(value, key) {

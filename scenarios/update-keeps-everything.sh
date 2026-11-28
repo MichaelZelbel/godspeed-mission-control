@@ -60,6 +60,7 @@ SCENARIO=update-keeps-everything
 # shellcheck source=scenarios/update-keeps-everything-release.sh
 . "$HERE/update-keeps-everything-release.sh"
 scenario_arguments "$@"
+. "$HERE/hermes-profile-proof.sh"
 
 ROUTINE='Night chat tidy-up'
 CHAT=scenario-chat-1
@@ -279,8 +280,10 @@ act() {
   serve_stand_in_releases "$EVIDENCE.releases"
   local journal_since
   journal_since=$(date '+%Y-%m-%d %H:%M:%S')
-  update_with_the_command "$EVIDENCE/update-said.txt"
+  seed_hermes_profile "$HERMES"
+  GODSPEED_SCENARIO_HERMES_SNAPSHOTS="$EVIDENCE/hermes-profile" update_with_the_command "$EVIDENCE/update-said.txt"
   assistant_home
+  verify_hermes_profile
   wait_for 120 "the notebook to answer after godspeed-update" notebook_answers ||
     fail "the notebook does not answer after godspeed-update brought it to the stage"
   keep_tidy_evidence command

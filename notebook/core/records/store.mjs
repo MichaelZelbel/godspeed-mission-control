@@ -171,6 +171,20 @@ function acquireLock(lock){
   catch(error){try{fs.closeSync(fd);}catch{}try{release(lock,token,ino);}catch{}throw error;}
   fs.closeSync(fd);heldLocks.add(token);return {token,ino};
 }
+// Synchronous callers use the same lock protocol and a bounded acquisition wait.
+export function withFileLockSoon(lock,fn,{timeoutMs=30000}={}){
+  const deadline=Date.now()+timeoutMs;
+  let held;
+  for(;;){
+    try{held=acquireLock(lock);break;}
+    catch(error){
+      if(error.code!=='WRITER_BUSY'||Date.now()>=deadline)throw error;
+      sleep(25+Math.floor(Math.random()*25));
+    }
+  }
+  try{return fn();}
+  finally{heldLocks.delete(held.token);release(lock,held.token,held.ino);}
+}
 async function waitForLock(lock,{signal,timeoutMs=30000}={}){
   const until=timeoutMs===Infinity?Infinity:Date.now()+timeoutMs;
   for(;;){
@@ -324,15 +338,11 @@ export class Store {
   // backup threw its whole copy away when anything held the lock at the
   // snapshot).
   withLockSoon(fn,{timeoutMs=30000}={}){
-    const deadline=Date.now()+timeoutMs;
-    for(;;){
-      let entered=false;
-      try{return this.withLock(()=>{entered=true;return fn();});}
-      catch(error){
-        if(entered||error.code!=='WRITER_BUSY'||Date.now()>=deadline)throw error;
-        sleep(25+Math.floor(Math.random()*25));
-      }
-    }
+    return withFileLockSoon(path.join(this.state,'workspace.lock'),()=>{
+      this.holding=(this.holding||0)+1;
+      try{return fn();}
+      finally{this.holding--;}
+    },{timeoutMs});
   }
   // Where a record's file is now, or where a new one would be written.
   file(record) {

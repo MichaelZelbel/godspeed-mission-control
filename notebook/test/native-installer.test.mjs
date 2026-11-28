@@ -115,11 +115,18 @@ test('repair refuses to replace a config saved while it prepared its write',t=>{
  fs.writeFileSync(file,'plugins:\n  enabled: [first]\n  enabled: [second]\n');
  fs.writeFileSync(hook,`
   import fs from 'node:fs';
-  const sync=fs.fsyncSync;
+  const file=${JSON.stringify(file)},open=fs.openSync,sync=fs.fsyncSync;
+  let staged;
+  fs.openSync=(name,...options)=>{
+   const fd=open(name,...options);
+   if(typeof name==='string'&&name.startsWith(file+'.')&&name.endsWith('.tmp'))staged=fd;
+   return fd;
+  };
   fs.fsyncSync=fd=>{
    sync(fd);
+   if(fd!==staged)return;
    fs.fsyncSync=sync;
-   const file=${JSON.stringify(file)}, next=file+'.owner';
+   const next=file+'.owner';
    fs.writeFileSync(next,${JSON.stringify(latest)});
    fs.renameSync(next,file);
   };
