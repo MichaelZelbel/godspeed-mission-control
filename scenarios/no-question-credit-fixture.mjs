@@ -223,10 +223,11 @@ function checkDelivery(folder, owner) {
   assert.equal(warnings.length, 1);
   const warningId = warnings[0].message_id;
   assert.ok(Number.isSafeInteger(warningId) && warningId > 0);
+  // An edit or deletion in the owner's chat can change an earlier message.
   const harmless = request => nonMessageMethods.has(request.method) ||
     (request.method === 'answerCallbackQuery' && request.callback_silent === true) ||
     (messageMutationMethods.has(request.method) && request.chat_id != null && request.message_id != null &&
-      (String(request.chat_id) !== owner || String(request.message_id) !== String(warningId)));
+      String(request.chat_id) !== owner);
   const sends = requests.slice(start, end).filter(request => !harmless(request));
   assert.equal(sends.length, 1, 'expected exactly one message attempt');
   assert.ok(requests.slice(end).every(harmless),
@@ -371,6 +372,8 @@ function testReplay(root, {high, low}) {
 
   const words = writtenWarning;
   const version = '2';
+  const confirmationId = 101;
+  const warningId = 102;
   const [ack, notification, alert, emptyAck, redirect] = recordCallbacks(root);
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
@@ -380,13 +383,13 @@ function testReplay(root, {high, low}) {
     ...['getUpdates', 'getMe', 'getFile', 'getWebhookInfo', 'sendChatAction',
       'deleteWebhook', 'setMyCommands'].map(method => ({method})),
     ack, emptyAck,
-    {method: 'deleteMessage', authorized: true, chat_id: 31415, message_id: 101},
-    {method: 'editMessageText', authorized: true, chat_id: 12345, message_id: 102},
+    {method: 'editMessageText', authorized: true, chat_id: 12345, message_id: warningId},
     {method: 'sendMessage', authorized: true, chat_id: '31415'},
   ];
   current['telegram-requests.json'].sent = [
-    ...run.outbox,
-    {...message('low-credit', words), message_id: 102},
+    run.outbox[0],
+    {...run.outbox[1], message_id: confirmationId},
+    {...message('low-credit', words), message_id: warningId},
   ];
   current['run.json'].steps.at(-1).request_end = current['telegram-requests.json'].requests.length;
   const requestDigest = record => createHash('sha256').update(JSON.stringify(record)).digest('hex');
@@ -486,12 +489,15 @@ function testReplay(root, {high, low}) {
       e['telegram-requests.json'].requests.push({method, authorized});
     }, /no other send attempts/);
   }
-  for (const method of ['editMessageText', 'deleteMessage']) {
-    for (const afterMark of [false, true]) {
-      reject(`${method}-warning-${afterMark ? 'after' : 'before'}-mark`, e => {
-        e['telegram-requests.json'].requests.push({method, authorized: true, chat_id: '31415', message_id: '102'});
-        if (!afterMark) e['run.json'].steps.at(-1).request_end++;
-      }, /no other send attempts/);
+  for (const [target, id] of Object.entries({confirmation: confirmationId, warning: warningId})) {
+    for (const method of ['editMessageText', 'deleteMessage']) {
+      for (const afterMark of [false, true]) {
+        const verdicts = reject(`${method}-${target}-${afterMark ? 'after' : 'before'}-mark`, e => {
+          e['telegram-requests.json'].requests.push({method, authorized: true, chat_id: '31415', message_id: String(id)});
+          if (!afterMark) e['run.json'].steps.at(-1).request_end++;
+        }, /no other send attempts/);
+        for (const label of labels) assert.match(verdicts, new RegExp(`^PASS no-question-he-cannot-judge: ${label}$`, 'm'));
+      }
     }
   }
   reject('missing-terminal-capture', e => delete e['credit-terminal.json'], /credit-terminal.json is not in what the scenario kept/);
@@ -685,7 +691,7 @@ async function selfTest() {
   try {
     testReplay(root, await testTransport(path.join(root, 'store')));
     console.log('Fixed $20 and $4 credit samples, queue preservation and local report writer passed.');
-    console.log('Historical replay, one owner warning, extra sends, warning edits and deletions passed.');
+    console.log('Historical replay and the one-warning control passed. Replay rejected edits and deletions of the approval confirmation and the credit warning before and after the low-credit mark, preserving all six original judgments.');
     console.log('Recorded silent callback acknowledgments passed. Live and replay rejected visible callback answers before and after the low-credit mark.');
     console.log('Live and replay rejected terminal writer cancellation and preserved the six original judgments and one final verdict.');
   } finally {
