@@ -57,9 +57,75 @@ export function writeSection(content,title,text,includeNested=true){
   return lines.slice(0,range.body).join('\n')+'\n'+replacement+after.join('\n');
 }
 
-// A list is its bullets: "- one" per line. The page edits items; the note keeps them as bullets.
-export const listItems=text=>text.split('\n').map(l=>l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/,'').trim()).filter(Boolean);
-export const listText=items=>items.map(i=>'- '+String(i).replace(/\s+/g,' ').trim()).filter(l=>l!=='- ').join('\n');
+const itemMarker=/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
+const itemText=line=>line.replace(itemMarker,'').trim();
+const cleanItem=item=>String(item).replace(/[\r\n]+/g,' ').trim();
+export const listItems=text=>text.split('\n').map(itemText).filter(Boolean);
+const listText=items=>items.map(cleanItem).filter(Boolean).map(item=>'- '+item).join('\n');
+
+function listSection(lines,range){
+  return range.body===undefined?'':lines.slice(range.body,range.end).join('\n');
+}
+
+// Match unchanged items in order, then patch only the lines between those matches.
+function patchList(base,items,eol,indices){
+  const lines=base.split('\n'),old=[],positions=new Map(),edits=new Map(),insertions=new Map();
+  lines.forEach((line,index)=>{
+    const item=itemText(line);
+    if(!item)return;
+    if(!positions.has(item))positions.set(item,[]);
+    positions.get(item).push(old.length);
+    old.push({line,index});
+  });
+  const replace=(index,item)=>{
+    const {line,index:lineIndex}=old[index];
+    const prefix=itemMarker.exec(line)?.[0]??line.match(/^[ \t]*/)[0];
+    if(item!==itemText(line))edits.set(lineIndex,prefix+item+line.match(/[ \t]*\r?$/)[0]);
+  };
+  const patch=(from,to,first,last)=>{
+    const sameCount=!indices&&to-from===last-first;
+    for(let i=from;i<to;i++){
+      if(sameCount)replace(i,items[first+i-from]);
+      else edits.set(old[i].index,null);
+    }
+    if(!sameCount&&first<last){
+      const at=old[from]?.index??(old.length?old.at(-1).index+1:lines[0]===''?1:0);
+      insertions.set(at,items.slice(first,last).map(item=>'- '+item+eol.slice(0,-1)));
+    }
+  };
+  let from=0,first=0;
+  const cursors=new Map();
+  for(let i=0;i<items.length;i++){
+    let match=indices?.[i];
+    if(!indices){
+      const candidates=positions.get(items[i]);
+      if(!candidates)continue;
+      let cursor=cursors.get(items[i])??0;
+      while(candidates[cursor]<from)cursor++;
+      cursors.set(items[i],cursor);
+      match=candidates[cursor];
+    }
+    if(match===null||match===undefined)continue;
+    if(!Number.isInteger(match)||match<from||match>=old.length)throw plain('Send the list in its original order.',{status:400});
+    patch(from,match,first,i);
+    replace(match,items[i]);
+    from=match+1;first=i+1;
+  }
+  patch(from,old.length,first,items.length);
+  const result=[];
+  for(let i=0;i<=lines.length;i++){
+    const added=insertions.get(i);
+    if(added){
+      if(i===lines.length&&result.length&&!result.at(-1).endsWith('\r')&&eol==='\r\n')result[result.length-1]+='\r';
+      result.push(...added);
+      if(i===lines.length)result[result.length-1]=result.at(-1).replace(/\r$/,'');
+    }
+    if(i<lines.length&&edits.get(i)!==null)result.push(edits.get(i)??lines[i]);
+  }
+  if(!base&&result[0]==='')result.shift();
+  if(result.length&&edits.get(lines.length-1)===null&&!insertions.has(lines.length))result.push('');
+  return result;
+}
 
 const plain=(message,extra={})=>Object.assign(new Error(message),extra);
 
@@ -80,30 +146,60 @@ export function noteOf(store,bindNote){
   return note;
 }
 
-export function readField(store,bind,includeNested=true){return readSection(noteOf(store,bind.note).content,bind.section,includeNested); }
+export function readField(store,bind){return readSection(noteOf(store,bind.note).content,bind.section);}
+export function readListField(store,bind){
+  const lines=String(noteOf(store,bind.note).content??'').split('\n');
+  return listSection(lines,sectionRange(lines,bind.section,false));
+}
 
 // {state:'saved',value} or {state:'conflict',current} (nothing written). `base` is the section the page loaded.
-export async function writeField(store,bind,{value,base,includeNested=true}){
-  if(typeof value!=='string'||typeof base!=='string')throw plain('Send the new text and the text it started from.',{status:400});
+export async function writeField(store,bind,{value,base,list=false,indices}){
+  if(list?(!Array.isArray(value)||!(typeof base==='string'||Array.isArray(base))||value.some(item=>typeof item!=='string')):(typeof value!=='string'||typeof base!=='string'))throw plain('Send the new text and the text it started from.',{status:400});
   return store.withLockAsync(()=>{
     const id=noteOf(store,bind.note).id;
     store.freshen([store.fileOf.get('notes/'+id)]);
-    return writeUnder(store,bind,value,base,noteOf(store,bind.note),includeNested);
+    const note=noteOf(store,bind.note);
+    return list?writeListUnder(store,bind,value,base,note,indices):writeUnder(store,bind,value,base,note);
   });
 }
 
-function writeUnder(store,bind,value,base,note,includeNested){
+function writeUnder(store,bind,value,base,note){
   value=value.replace(/\r\n/g,'\n').trim();
   base=base.replace(/\r\n/g,'\n').trim();
-  const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,includeNested);
+  const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,true);
   const draft=scanSections(value.split('\n'));
   if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
-  if(draft.headings.some(h=>!includeNested||h.level<=range.level))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
-  const current=readSection(note.content,bind.section,includeNested);
+  if(draft.headings.some(h=>h.level<=range.level))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
+  const current=readSection(note.content,bind.section);
   if(current!==base&&current!==value){
-    try{store.conflict('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
+    try{store.conflict('notes',{...note,content:writeSection(note.content,bind.section,value)},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
     return {state:'conflict',current};
   }
-  if(current!==value)store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note._hash);
+  if(current!==value)store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value)},note._hash);
   return {state:'saved',value};
+}
+
+
+function writeListUnder(store,bind,value,base,note,indices){
+  const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,false);
+  const current=listSection(lines,range);
+  const legacy=Array.isArray(base);
+  const matches=legacy?readSection(note.content,bind.section,false)===listText(base):current===base;
+  const eol=(lines[range.body-1]??lines.find(line=>line.endsWith('\r')))?.endsWith('\r')?'\r\n':'\n';
+  if(indices!==undefined&&(!Array.isArray(indices)||indices.length!==value.length))throw plain('Send one position for each list item.',{status:400});
+  const items=value.map(cleanItem);
+  const edited=patchList(matches?current:legacy?listText(base):base,items.filter(Boolean),eol,indices?.filter((_,i)=>items[i]));
+  const draft=scanSections(edited);
+  if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
+  if(draft.headings.length)throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
+  const content=range.body===undefined
+    ? writeSection(note.content,bind.section,edited.join('\n'),false)
+    : [...lines.slice(0,range.body),...edited,...lines.slice(range.end)].join('\n');
+  if(!matches&&current!==edited.join('\n')){
+    try{store.conflict('notes',{...note,content},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
+    return {state:'conflict',current};
+  }
+  if(current!==edited.join('\n'))store.saveUnderLock('notes',{...note,content},note._hash);
+  const saved=content.split('\n');
+  return {state:'saved',value:listSection(saved,sectionRange(saved,bind.section,false))};
 }

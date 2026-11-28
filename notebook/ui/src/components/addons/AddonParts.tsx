@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -17,7 +17,7 @@ export type Part = { kind: string; id?: string; title?: string; [key: string]: a
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 type ActionReply = { state: string; message: string; job?: string; progress?: number };
 export type Api = {
-  save: (part: string, value: any, base: any) => Promise<SaveResult<any>>;
+  save: (part: string, value: any, base: any, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   act: (part: string, input?: Record<string, string>) => Promise<ActionReply>;
   job: (job: string) => Promise<ActionReply>;
 };
@@ -26,7 +26,7 @@ export type Api = {
 // it is not overwritten: the newer text is shown beside what the person typed, and they choose.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-function useField<T extends string | string[]>(initial: T, save: (value: T, base: T | string) => Promise<SaveResult<T>>, section?: string) {
+function useField<T>(initial: T, save: (value: T, base: T | string, previous: T) => Promise<SaveResult<T>>, section?: string) {
   const [value, setValue] = useState<T>(initial);
   const [conflict, setConflict] = useState<{ current: T; base?: string } | null>(null);
   const [error, setError] = useState("");
@@ -51,7 +51,7 @@ function useField<T extends string | string[]>(initial: T, save: (value: T, base
     busy.current = true;
     const sent = latest.current;
     try {
-      const result = await save(sent, base.current.section ?? base.current.value);
+      const result = await save(sent, base.current.section ?? base.current.value, base.current.value);
       if (result.state === "conflict") {
         blocked.current = true;
         setConflict(result);
@@ -121,19 +121,35 @@ function TextPart({ part, api }: { part: Part; api: Api }) {
 }
 
 const emptyItems: string[] = [];
+type ListItem = { id: number; text: string };
+let nextItemId = 0;
+const listItem = (text: string): ListItem => ({ id: ++nextItemId, text });
 
 function ListPart({ part, api }: { part: Part; api: Api }) {
-  const f = useField<string[]>(part.items ?? emptyItems, useCallback((v, b) => api.save(part.id!, v, b), [api, part.id]), part.base);
+  const items: string[] = part.items ?? emptyItems;
+  const initial = useMemo(() => items.map(listItem), [items]);
+  const save = useCallback(async (draft: ListItem[], base: ListItem[] | string, previous: ListItem[]): Promise<SaveResult<ListItem[]>> => {
+    const positions = new Map(previous.map((item, index) => [item.id, index]));
+    const indices = draft.map((item) => positions.get(item.id) ?? null);
+    const value = draft.map((item) => item.text);
+    // Fresh keys on a conflict mean there are no reliable positions for “Keep mine”.
+    const result = await api.save(part.id!, value, typeof base === "string" ? base : base.map((item) => item.text),
+      indices.some((index) => index !== null) || previous.length === 0 ? indices : undefined);
+    if (result.state === "conflict") return { ...result, current: result.current.map(listItem) };
+    const kept = draft.filter((item) => item.text.trim());
+    return { ...result, value: result.value.map((text: string, index: number) => ({ ...kept[index], text })) };
+  }, [api, part.id]);
+  const f = useField(initial, save, part.base);
   const [fresh, setFresh] = useState("");
-  const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, item]); setFresh(""); };
+  const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, listItem(item)]); setFresh(""); };
   return (
     <div className="space-y-2">
       <Label className="break-words" htmlFor={`part-${part.id}`}>{part.label || part.title || "List"}</Label>
       <ul className="space-y-2">
         {f.value.map((item, i) => (
-          <li key={i} className="flex items-center gap-2">
-            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item} onChange={(e) => f.change(f.value.map((x, j) => (j === i ? e.target.value : x)))} onBlur={() => void f.flush()} />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item}`} onClick={() => { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }}><X className="h-4 w-4" /></Button>
+          <li key={item.id} className="flex items-center gap-2">
+            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} onChange={(e) => f.change(f.value.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} onBlur={() => void f.flush()} />
+            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} onClick={() => { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }}><X className="h-4 w-4" /></Button>
           </li>
         ))}
       </ul>
@@ -144,7 +160,7 @@ function ListPart({ part, api }: { part: Part; api: Api }) {
       {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
-      {f.conflict !== null && <Conflict newer={f.conflict.join("\n")} keepMine={f.keepMine} useNewer={f.useNewer} />}
+      {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} keepMine={f.keepMine} useNewer={f.useNewer} />}
     </div>
   );
 }

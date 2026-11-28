@@ -29,6 +29,26 @@ export function menusOf(addons: any[]): AddonMenu[] {
 
 export const ADDON_REFRESH_MS = 15_000;
 
+// Sidebar, palette and open pages share a single connection in each tab.
+let stream: EventSource | undefined;
+let subscribers = 0;
+function subscribeToAddonChanges() {
+  if (typeof EventSource === "undefined") return () => {};
+  if (!stream) {
+    stream = new EventSource("/api/addons/events");
+    stream.onmessage = (event) => {
+      window.dispatchEvent(new CustomEvent(ADDONS_CHANGED, { detail: JSON.parse(event.data) }));
+    };
+  }
+  subscribers++;
+  return () => {
+    if (--subscribers === 0) {
+      stream?.close();
+      stream = undefined;
+    }
+  };
+}
+
 export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
   const [menus, setMenus] = useState<AddonMenu[] | null>(null);
   useEffect(() => {
@@ -44,7 +64,13 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
       } catch { /* Keep the last known menu when the notebook cannot be reached. */ }
     };
     void load();
-    window.addEventListener(ADDONS_CHANGED, load);
+    const onChange = (event: Event) => {
+      const installed: unknown = (event as CustomEvent).detail;
+      if (Array.isArray(installed)) setMenus((previous) => previous?.filter((menu) => installed.includes(menu.id)) ?? null);
+      void load();
+    };
+    window.addEventListener(ADDONS_CHANGED, onChange);
+    const unsubscribe = subscribeToAddonChanges();
     const onStorage = (event: StorageEvent) => {
       if (event.key === ADDONS_CHANGED && event.newValue === "changed") void load();
     };
@@ -55,7 +81,8 @@ export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
       live = false;
       window.clearInterval(interval);
       window.removeEventListener("focus", load);
-      window.removeEventListener(ADDONS_CHANGED, load);
+      window.removeEventListener(ADDONS_CHANGED, onChange);
+      unsubscribe();
       window.removeEventListener("storage", onStorage);
     };
   }, [keepFresh]);

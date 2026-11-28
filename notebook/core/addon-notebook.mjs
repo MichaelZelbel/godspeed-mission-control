@@ -113,6 +113,6 @@ export class AddonNotebook{
 function reply(r){
   const failed={state:'failed',message:'The add-on did not answer.',refresh:false};
   if(r.code!==0)return failed;
-  try{const v=JSON.parse(r.stdout);return {state:['done','ask','failed','working'].includes(v?.state)?v.state:'failed',message:(typeof v?.message==='string'?v.message.trim():'')||(v?.state==='failed'?failed.message:''),refresh:v?.refresh===true,...(jobPattern.test(v?.job||'')?{job:v.job}:{}),...(typeof v?.progress==='number'?{progress:v.progress}:{})};}
+  try{const v=JSON.parse(r.stdout);if(!['done','ask','failed','working'].includes(v?.state))return failed;return {state:v.state,message:(typeof v?.message==='string'?v.message.trim():'')||(v?.state==='failed'?failed.message:''),refresh:v?.refresh===true,...(jobPattern.test(v?.job||'')?{job:v.job}:{}),...(typeof v?.progress==='number'?{progress:v.progress}:{})};}
   catch{return failed;}
 }

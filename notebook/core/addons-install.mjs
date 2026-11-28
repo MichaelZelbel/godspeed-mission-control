@@ -36,6 +36,12 @@ export const CANNOT_REMOVE='This add-on cannot be removed by Godspeed yet.';
 export const NOT_REACHED='That add-on could not be fetched from GitHub. Check the internet connection and ask again.';
 
 export function readAdded(root){try{return JSON.parse(fs.readFileSync(recordFile(root),'utf8'));}catch(error){if(error.code==='ENOENT')return {};throw error;}}
+// Watch the directory because the CLI replaces added.json atomically.
+export function watchAdded(root,onChange){
+  const folder=folderOf(root);
+  fs.mkdirSync(folder,{recursive:true});
+  return fs.watch(folder,(_event,name)=>{if(name==null||name==='added.json')onChange();});
+}
 function writeAdded(root,added){fs.mkdirSync(folderOf(root),{recursive:true});atomic(recordFile(root),JSON.stringify(added,null,1)+'\n');}
 
 // The person's words are resolved by the assistant to a catalog id or a repository; code only

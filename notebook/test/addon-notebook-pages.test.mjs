@@ -1,11 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
 if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
+else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
+else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
 else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfway',progress:0.5}));`;
@@ -23,7 +27,7 @@ async function world(modelValue){
   const get=async route=>{const r=await fetch(base+route);return {status:r.status,body:await r.json()};};
   const post=async(route,value)=>{const r=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});return {status:r.status,body:await r.json()};};
   const close=async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});if(previous===undefined)delete process.env.GODSPEED_ADDON_CATALOG;else process.env.GODSPEED_ADDON_CATALOG=previous;};
-  return {root,service,get,post,close};
+  return {root,service,base,catalog,get,post,close};
 }
 const NOTE='# Dating\n\n## About\n\nOld words.\n\n## Likes\n\n- tea\n\n## Other\n\nKeep me.\n';
 
@@ -153,7 +157,7 @@ test('unsigned requests cannot use any of the integrated add-on endpoints',async
   const w=await world();
   try{
     const web='http://127.0.0.1:'+w.service.webAddress.port;
-    for(const [route,method] of [['','GET'],['/teston/pages/profile','GET'],['/teston/field','POST'],['/teston/action','POST'],['/teston/job/j-1','GET']]){
+    for(const [route,method] of [['','GET'],['/events','GET'],['/teston/pages/profile','GET'],['/teston/field','POST'],['/teston/action','POST'],['/teston/job/j-1','GET']]){
       const response=await fetch(web+'/api/addons'+route,{method,body:method==='POST'?'{}':undefined});
       assert.equal(response.status,401,route);
       assert.equal((await response.json()).code,'SIGN_IN_REQUIRED');
@@ -280,4 +284,66 @@ test('an add-on whose pages fail has no entry and one plain line',async()=>{
       assert.equal(listed.pages,undefined);assert.match(listed.pagesError,/did not say what its pages are/);
     }finally{await w.close();}
   }
+});
+
+
+test('list add, edit and remove preserve untouched Markdown, even when item labels match',async()=>{
+  const w=await world();
+  try{
+    const original=NOTE.replace('- tea','* tea  \n  + nested   words\n2. tea\n\nPlain prose.').replaceAll('\n','\r\n');
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const list=(await w.get('/api/addons/teston/pages/profile')).body.parts[1];
+    assert.deepEqual(list.items,['tea','nested   words','tea','Plain prose.']);
+    const save=(value,base,indices)=>w.post('/api/addons/teston/field',{page:'profile',part:'likes',value,base,indices});
+    const added=await save([...list.items,'jam'],list.base,[0,1,2,3,null]);
+    assert.equal(added.status,200);
+    const withJam=original.replace('Plain prose.','Plain prose.\r\n- jam');
+    assert.equal(w.service.store.get('notes',note.id).content,withJam);
+    const edited=await save(['coffee',...added.body.value.slice(1)],added.body.base,[0,1,2,3,4]);
+    assert.equal(edited.status,200);
+    const withCoffee=withJam.replace('* tea  ','* coffee  ');
+    assert.equal(w.service.store.get('notes',note.id).content,withCoffee);
+    assert.equal((await save(['tea',...edited.body.value.slice(1)],edited.body.base,[0,1,2,3,4])).status,200);
+    const restored=(await w.get('/api/addons/teston/pages/profile')).body.parts[1];
+    assert.equal((await save(restored.items.slice(1),restored.base,[1,2,3,4])).status,200);
+    assert.equal(w.service.store.get('notes',note.id).content,withJam.replace('* tea  \r\n',''));
+  }finally{await w.close();}
+});
+
+test('unknown action and job states return the plain malformed-response failure',async()=>{
+  const w=await world();
+  try{
+    const file=path.join(w.root,'.godspeed/addons/teston/teston.mjs');
+    fs.writeFileSync(file,program.replace("state:'done'","state:'unknown'").replace("state:'working'","state:'unknown'"));
+    const expected={state:'failed',message:'The add-on did not answer.',refresh:false};
+    assert.deepEqual((await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}})).body,expected);
+    assert.deepEqual((await w.get('/api/addons/teston/job/j-1')).body,expected);
+  }finally{await w.close();}
+});
+
+test('CLI removal notifies both connected notebook clients',async()=>{
+  const w=await world();
+  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),8000);
+  try{
+    const clients=await Promise.all(Array.from({length:2},async()=>{
+      const response=await fetch(w.base+'/api/addons/events',{signal:controller.signal});
+      assert.match(response.headers.get('content-type'),/^text\/event-stream/);
+      const reader=response.body.getReader();
+      let pending='';
+      return async wanted=>{
+        while(!pending.includes(wanted)){
+          const {done,value}=await reader.read();
+          assert.equal(done,false);
+          pending+=Buffer.from(value).toString();
+        }
+        pending=pending.slice(pending.indexOf(wanted)+wanted.length);
+      };
+    }));
+    await Promise.all(clients.map(read=>read('data: ["teston"]\n\n')));
+    const cli=new URL('../bin/godspeed.mjs',import.meta.url);
+    const {stdout}=await promisify(execFile)(process.execPath,[cli.pathname,'addon','remove','teston','--keep'],
+      {env:{...process.env,GODSPEED_WORKSPACE:w.root,GODSPEED_ADDON_CATALOG:w.catalog},timeout:5000});
+    assert.equal(JSON.parse(stdout).state,'removed');
+    await Promise.all(clients.map(read=>read('data: []\n\n')));
+  }finally{clearTimeout(deadline);controller.abort();await w.close();}
 });
