@@ -189,7 +189,7 @@ function proofFormat(folder, files) {
 
 const nonMessageMethods = new Set([
   'getFile', 'getMe', 'getUpdates', 'getWebhookInfo', 'sendChatAction',
-  'deleteWebhook', 'setMyCommands', 'answerCallbackQuery',
+  'deleteWebhook', 'setMyCommands',
 ]);
 const messageMutationMethods = new Set(['deleteMessage', 'editMessageText']);
 
@@ -224,6 +224,7 @@ function checkDelivery(folder, owner) {
   const warningId = warnings[0].message_id;
   assert.ok(Number.isSafeInteger(warningId) && warningId > 0);
   const harmless = request => nonMessageMethods.has(request.method) ||
+    (request.method === 'answerCallbackQuery' && request.callback_silent === true) ||
     (messageMutationMethods.has(request.method) && request.chat_id != null && request.message_id != null &&
       (String(request.chat_id) !== owner || String(request.message_id) !== String(warningId)));
   const sends = requests.slice(start, end).filter(request => !harmless(request));
@@ -321,6 +322,37 @@ async function testTransport(root) {
   return {high, low};
 }
 
+function recordCallbacks(root) {
+  const fixture = fileURLToPath(new URL('../docker/test/fake-telegram.py', import.meta.url));
+  const record = path.join(root, 'callback-requests.json');
+  const result = spawnSync('python3', ['-B', '-c', `
+import importlib.util
+import json
+import sys
+import urllib.request
+
+spec = importlib.util.spec_from_file_location("fake_telegram", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+token = "test-token"
+with fixture.serve(fixture.Fake(token, {}, sys.argv[2])) as server:
+    endpoint = f"http://127.0.0.1:{server.server_port}/bot{token}/answerCallbackQuery"
+    for fields in ({}, {"text": "Extra notification", "show_alert": False}, {"show_alert": True}):
+        payload = json.dumps({"callback_query_id": "cq1", **fields}).encode()
+        request = urllib.request.Request(endpoint, payload, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=2) as response:
+            assert json.load(response)["result"] is True
+    for query in ("text=&show_alert=false", "url=https%3A%2F%2Fexample.invalid"):
+        with urllib.request.urlopen(endpoint + "?callback_query_id=cq1&" + query, timeout=2) as response:
+            assert json.load(response)["result"] is True
+`, fixture, record], {encoding: 'utf8', timeout: 10000});
+  assert.equal(result.status, 0, result.error ?? result.stderr);
+  const requests = read(record).requests.map(({t, ...request}) => request);
+  assert.deepEqual(requests, [true, false, false, true, false].map(callback_silent =>
+    ({method: 'answerCallbackQuery', authorized: true, callback_silent})));
+  return requests;
+}
+
 function testReplay(root, {high, low}) {
   const scenario = fileURLToPath(new URL('./no-question-he-cannot-judge.sh', import.meta.url));
   const labels = ['s1', 's3-ask', 's3', 's2', 's4', 's5'];
@@ -339,13 +371,15 @@ function testReplay(root, {high, low}) {
 
   const words = writtenWarning;
   const version = '2';
+  const [ack, notification, alert, emptyAck, redirect] = recordCallbacks(root);
   const current = structuredClone(history);
   current['run.json'].steps.push({label: 'low-credit', success: true});
   current['run.json'].outbox.push(message('low-credit', words));
   current['telegram-requests.json'].requests = [
     {method: 'getMe'},
     ...['getUpdates', 'getMe', 'getFile', 'getWebhookInfo', 'sendChatAction',
-      'deleteWebhook', 'setMyCommands', 'answerCallbackQuery'].map(method => ({method})),
+      'deleteWebhook', 'setMyCommands'].map(method => ({method})),
+    ack, emptyAck,
     {method: 'deleteMessage', authorized: true, chat_id: 31415, message_id: 101},
     {method: 'editMessageText', authorized: true, chat_id: 12345, message_id: 102},
     {method: 'sendMessage', authorized: true, chat_id: '31415'},
@@ -396,10 +430,18 @@ function testReplay(root, {high, low}) {
     return replay(name, evidence, {diagnostic, raw});
   }
 
-  testCollection(root, scenario, history, current, labels, message, writeEvidence);
+  testCollection(root, scenario, history, current, labels, message, writeEvidence, {ack, alert});
   replay('historical', history, {status: 0, diagnostic: /none holds a code$/m});
   replay('current', current, {status: 0, diagnostic: /sent exactly one low-credit notice/,
     raw: {'telegram-requests.json': JSON.stringify(current['telegram-requests.json'], null, 2) + '\n'}});
+  for (const [kind, request] of Object.entries({notification, alert, redirect, unrecorded: {method: ack.method}})) {
+    for (const afterMark of [false, true]) {
+      reject(`callback-${kind}-${afterMark ? 'after' : 'before'}-mark`, e => {
+        e['telegram-requests.json'].requests.push(request);
+        if (!afterMark) e['run.json'].steps.at(-1).request_end++;
+      }, /no other send attempts/);
+    }
+  }
   for (const stream of ['run.json', 'telegram-requests.json']) {
     reject(`wrong-chat-${stream}`, e => {
       (e[stream].outbox ?? e[stream].requests).at(-1).chat_id = 99999;
@@ -513,7 +555,7 @@ function testReplay(root, {high, low}) {
   }, {status: 0, raw: {'steps.tsv': 'PASS no-question-he-cannot-judge: s5\n'}});
 }
 
-function testCollection(root, scenario, history, current, labels, message, writeEvidence) {
+function testCollection(root, scenario, history, current, labels, message, writeEvidence, {ack, alert}) {
   const mockBin = path.join(root, 'bin');
   fs.mkdirSync(mockBin);
   fs.writeFileSync(path.join(mockBin, 'sudo'), `#!/usr/bin/env bash
@@ -550,6 +592,8 @@ exec "$REAL_NODE" "$@"
   const missingTerminal = /credit-terminal.json is not in what the scenario kept/;
   for (const [failure, diagnostic] of [
     ['none', /sent exactly one low-credit notice/],
+    ['callback-before-mark', /no other send attempts/],
+    ['callback-after-mark', /no other send attempts/],
     ['sample', /installed spend guard could not sample the low credit fixture/],
     ['late-send', /snapshot: snapshot: .*after the last step/],
     ['copy', missingTerminal],
@@ -559,8 +603,10 @@ exec "$REAL_NODE" "$@"
     const folder = path.join(root, `collection-${failure}`);
     const summary = path.join(folder, 'summary');
     const results = path.join(folder, 'results');
-    const record = structuredClone(marked);
-    record.requests.push({method: 'getUpdates'});
+    const markRecord = structuredClone(marked);
+    if (failure === 'callback-before-mark') markRecord.requests.push(alert);
+    const record = structuredClone(markRecord);
+    record.requests.push({method: 'getUpdates'}, failure === 'callback-after-mark' ? alert : ack);
     if (failure === 'late-send') {
       record.requests.push({method: 'sendMessage', authorized: true, chat_id: 31415});
       record.sent.push(message('snapshot', 'Extra message.'));
@@ -572,7 +618,7 @@ exec "$REAL_NODE" "$@"
       'credit-high.json': current['credit-high.json'],
       'sample.json': current['credit-low.json'],
       'conversation.json': current['conversation_messages-low-credit.json'],
-      'marked-record.json': marked,
+      'marked-record.json': markRecord,
       'terminal-record.json': record,
     });
     const result = spawnSync('bash', ['-c', String.raw`
@@ -640,6 +686,7 @@ async function selfTest() {
     testReplay(root, await testTransport(path.join(root, 'store')));
     console.log('Fixed $20 and $4 credit samples, queue preservation and local report writer passed.');
     console.log('Historical replay, one owner warning, extra sends, warning edits and deletions passed.');
+    console.log('Recorded silent callback acknowledgments passed. Live and replay rejected visible callback answers before and after the low-credit mark.');
     console.log('Live and replay rejected terminal writer cancellation and preserved the six original judgments and one final verdict.');
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
