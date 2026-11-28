@@ -29,6 +29,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function useField<T>(initial: T, save: (value: T, base: T | string, previous: T) => Promise<SaveResult<T>>, section?: string) {
   const [value, setValue] = useState<T>(initial);
   const [conflict, setConflict] = useState<{ current: T; base?: string } | null>(null);
+  const [resolving, setResolving] = useState(false);
   const [error, setError] = useState("");
   const [warning, setWarning] = useState("");
   const base = useRef({ value: initial, section }), latest = useRef(initial);
@@ -42,7 +43,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T)
     setValue(initial);
   }, [initial, section]);
 
-  const flush = useCallback(async () => {
+  const flush = useCallback(async (keepingDraft = false) => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     if (blocked.current) return;
@@ -56,6 +57,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T)
         blocked.current = true;
         setConflict(result);
       } else {
+        setConflict(null);
         base.current = { value: result.value, section: result.base };
         if (same(latest.current, sent)) {
           latest.current = result.value;
@@ -65,9 +67,11 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T)
         setWarning(result.warning ?? "");
       }
     } catch (e: any) {
+      if (keepingDraft) blocked.current = true;
       setError(e.message || "This could not be saved.");
     } finally {
       busy.current = false;
+      if (keepingDraft) setResolving(false);
       if (again.current) { again.current = false; void flush(); }
     }
   }, [save]);
@@ -81,26 +85,29 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T)
   };
   useEffect(() => () => { if (timer.current) void flush(); }, [flush]);
   const resolve = (keep: boolean) => {
-    if (!conflict) return;
+    if (!conflict || busy.current) return;
     base.current = { value: conflict.current, section: conflict.base };
     blocked.current = false;
-    setConflict(null);
-    if (keep) void flush();
+    if (keep && !same(latest.current, conflict.current)) {
+      setResolving(true);
+      void flush(true);
+    }
     else {
+      setConflict(null);
       latest.current = conflict.current;
       setValue(conflict.current);
     }
   };
-  return { value, change, conflict: conflict?.current ?? null, error, warning, keepMine: () => resolve(true), useNewer: () => resolve(false), flush };
+  return { value, change, conflict: conflict?.current ?? null, resolving, error, warning, keepMine: () => resolve(true), useNewer: () => resolve(false), flush };
 }
 
-function Conflict({ newer, keepMine, useNewer }: { newer: string; keepMine: () => void; useNewer: () => void }) {
+function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; resolving: boolean; keepMine: () => void; useNewer: () => void }) {
   return (
     <Alert role="alert">
       <AlertDescription className="space-y-2">
         <p>This changed while you were typing. Your text is kept below; the newer text is:</p>
         <p className="whitespace-pre-wrap break-words rounded border p-2 text-sm">{newer || "(empty)"}</p>
-        <div className="flex flex-wrap gap-2"><Button size="sm" onClick={keepMine}>Keep mine</Button><Button size="sm" variant="outline" onClick={useNewer}>Use newer</Button></div>
+        <div className="flex flex-wrap gap-2"><Button size="sm" disabled={resolving} onClick={keepMine}>{resolving ? "Saving…" : "Keep mine"}</Button><Button size="sm" variant="outline" disabled={resolving} onClick={useNewer}>Use newer</Button></div>
       </AlertDescription>
     </Alert>
   );
@@ -115,7 +122,7 @@ function TextPart({ part, api }: { part: Part; api: Api }) {
       {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
-      {f.conflict !== null && <Conflict newer={f.conflict} keepMine={f.keepMine} useNewer={f.useNewer} />}
+      {f.conflict !== null && <Conflict newer={f.conflict} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
     </div>
   );
 }
@@ -160,7 +167,7 @@ function ListPart({ part, api }: { part: Part; api: Api }) {
       {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
-      {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} keepMine={f.keepMine} useNewer={f.useNewer} />}
+      {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
     </div>
   );
 }

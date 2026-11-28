@@ -249,7 +249,9 @@ test('a section changed since the page loaded it is not overwritten: nothing is 
     // A change elsewhere in the note is not a conflict.
     w.service.store.save('notes',{id:note.id,content:w.service.store.get('notes',note.id).content.replace('Keep me.','Elsewhere.')});
     const fine=await w.post('/api/addons/teston/field',{page:'profile',part:'about',value:'Mine.',base:'Someone else.'});
-    assert.equal(fine.status,200);assert.match(w.service.store.get('notes',note.id).content,/Elsewhere\.[\s\S]*$/);
+    assert.deepEqual(fine,{status:200,body:{state:'saved',value:'Mine.',changed:true}});
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','Mine.').replace('Keep me.','Elsewhere.'));
+    assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
   }finally{await w.close();}
 });
 

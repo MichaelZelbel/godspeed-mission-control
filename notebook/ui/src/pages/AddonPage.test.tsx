@@ -101,7 +101,14 @@ describe("An add-on's page", () => {
   });
 
   it("keeps the person's typing beside the newer text when the section changed meanwhile", async () => {
-    const calls = stub((c) => (c.url.endsWith("/field") && c.body.base === "Old words." ? { status: 409, data: { state: "conflict", current: "Someone else." } } : c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
+    const warning = "Saved. The add-on could not be told about it yet.";
+    let finishSave!: () => void;
+    const hook = new Promise<void>((resolve) => { finishSave = resolve; });
+    const calls = stub((c) => {
+      if (!c.url.endsWith("/field")) return { data: page };
+      if (c.body.base === "Old words.") return { status: 409, data: { state: "conflict", current: "Someone else." } };
+      return { data: hook.then(() => ({ state: "saved", value: c.body.value, changed: false, message: warning })) };
+    });
     show();
     const box = await screen.findByLabelText("About you", undefined, WAIT);
     fireEvent.change(box, { target: { value: "Mine." } });
@@ -109,7 +116,16 @@ describe("An add-on's page", () => {
     expect(await screen.findByText("Someone else.", undefined, WAIT)).toBeInTheDocument();
     expect(box).toHaveValue("Mine.");
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
-    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({ value: "Mine.", base: "Someone else." }), WAIT);
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Use newer" })).toBeDisabled();
+    expect(screen.getByText("Someone else.")).toBeVisible();
+    finishSave();
+    expect(await screen.findByText(warning, undefined, WAIT)).toBeVisible();
+    expect(screen.queryByText("Someone else.")).toBeNull();
+    expect(box).toHaveValue("Mine.");
+    const saves = calls.filter((c) => c.url.endsWith("/field"));
+    expect(saves).toHaveLength(2);
+    expect(saves[1].body).toMatchObject({ value: "Mine.", base: "Someone else." });
   });
 
   it("does not retry a list conflict on blur and uses the exact newer section when keeping the edit", async () => {
