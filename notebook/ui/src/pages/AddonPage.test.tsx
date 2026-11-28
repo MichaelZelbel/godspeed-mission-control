@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import "@testing-library/jest-dom/vitest";
+import AddonPage from "./AddonPage";
+import type { Part } from "@/components/addons/AddonParts";
+import { WAIT } from "@/test/wait-limits";
+
+// #1182: each part kind drawn with the notebook's own components; a field that changed meanwhile keeps the typing.
+const binding = "original-about-binding";
+const page = {
+  id: "profile", title: "Profile", intro: "Set up your profile.", parts: [
+    { kind: "text", id: "about", title: "About", label: "About you", guide: "Use your own words.", value: "Old words.", binding },
+    { kind: "list", id: "likes", title: "Likes", items: ["tea", "jam"], binding: "original-likes-binding" },
+    { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current" }] },
+    { kind: "people", id: "p", title: "Dates", people: [{ id: "c1", name: "Alex" }] },
+    { kind: "note", id: "n", title: "Open the note", noteId: "n1" },
+    { kind: "action", id: "go", title: "Go", label: "Go now", inputs: [] },
+    { kind: "choice", id: "c", title: "Pick", text: "Which?", value: "a", choices: [{ id: "a", title: "Apple" }] },
+    { kind: "blink", html: "<b>x</b>" },
+  ],
+};
+type Call = { url: string; body?: any };
+function stub(handler: (call: Call) => { status?: number; data: unknown }) {
+  const calls: Call[] = [];
+  vi.stubGlobal("matchMedia", (q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const call = { url, body: init?.body ? JSON.parse(String(init.body)) : undefined }; calls.push(call);
+    const r = handler(call); const status = r.status ?? 200;
+    return { ok: status < 400, status, json: async () => r.data };
+  });
+  return calls;
+}
+const show = () => render(<MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}><Routes><Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} /></Routes></MemoryRouter>);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+describe("An add-on's page", () => {
+  it("draws every part kind, and an unknown kind as one plain line", async () => {
+    stub((c) => ({ data: c.url.includes("/pages/") ? page : {} }));
+    show();
+    expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeInTheDocument();
+    expect(screen.getByLabelText("About you")).toHaveValue("Old words.");
+    expect(screen.getByLabelText("Likes 2")).toHaveValue("jam");
+    expect(screen.getByText("Two")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Alex" })).toHaveAttribute("href", "/dashboard/people/c1");
+    expect(screen.getByRole("link", { name: "Open the note" })).toHaveAttribute("href", "/dashboard/notes/n1");
+    expect(screen.getByRole("button", { name: "Go now" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Apple" })).toBeChecked();
+    expect(screen.getByText("Set up your profile.")).toBeVisible();
+    expect(screen.getByLabelText("About you")).toHaveAccessibleDescription("Use your own words.");
+    expect(screen.getByText(/not available in this version/)).toBeInTheDocument();
+    expect(document.querySelector("b")).toBeNull();
+  });
+
+  it("saves typing after a pause with the text it started from, and list items can be added and removed", async () => {
+    const calls = stub((c) => (c.url.endsWith("/field") ? { data: { state: "saved", value: c.body.value } } : { data: page }));
+    show();
+    fireEvent.change(await screen.findByLabelText("About you", undefined, WAIT), { target: { value: "New words." } });
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/field"))?.body).toMatchObject({ part: "about", value: "New words.", base: "Old words." }), WAIT);
+    fireEvent.change(screen.getByPlaceholderText("Add one"), { target: { value: "wine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove tea" }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).some((c) => JSON.stringify(c.body.value) === JSON.stringify(["jam", "wine"]))).toBe(true), WAIT);
+  });
+
+  it("shows the hook warning and uses the saved text as the next base", async () => {
+    const calls = stub((c) => (c.url.endsWith("/field") ? {
+      data: { value: c.body.value, changed: false, message: "Saved. The add-on could not be told about it yet." },
+    } : { data: page }));
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "New words." } });
+    fireEvent.blur(box);
+    expect(await screen.findByRole("status", undefined, WAIT)).toHaveTextContent("Saved. The add-on could not be told about it yet.");
+    expect(box).toHaveValue("New words.");
+    fireEvent.change(box, { target: { value: "More words." } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body.base).toBe("New words."), WAIT);
+  });
+
+  it("refreshes an open empty page on focus even when the menu revision stays the same", async () => {
+    let title = "Waiting";
+    stub(() => ({ data: { ...page, title, intro: "", parts: [] } }));
+    show();
+    expect(await screen.findByRole("heading", { name: "Waiting" }, WAIT)).toBeVisible();
+    expect(screen.getByText("This add-on has nothing to show on this page yet.")).toBeVisible();
+    title = "Updated";
+    fireEvent.focus(window);
+    expect(await screen.findByRole("heading", { name: "Updated" }, WAIT)).toBeVisible();
+  });
+
+  it("keeps a pending draft tied to its original binding after a page refresh", async () => {
+    const message = "The add-on changed where this field is saved. Your draft is still here.";
+    let current: Omit<typeof page, "parts"> & { parts: Part[] } = page;
+    const calls = stub((c) => c.url.endsWith("/field")
+      ? { status: 409, data: { state: "binding-changed", error: message } }
+      : { data: current });
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "My draft." } });
+    current = {
+      ...page, title: "Refreshed profile",
+      parts: page.parts.map((part) => part.id === "about" ? { ...part, binding: "updated-about-binding" } : part),
+    };
+    fireEvent.focus(window);
+    await screen.findByRole("heading", { name: current.title }, WAIT);
+    fireEvent.blur(box);
+    expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent(message);
+    expect(box).toHaveValue("My draft.");
+    expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({
+      binding, base: "Old words.", value: "My draft.",
+    });
+    expect(screen.queryByRole("button", { name: "Keep mine" })).toBeNull();
+  });
+
+  it("replaces an open page when a refresh confirms the add-on was removed", async () => {
+    let addons = [{ id: "wingman", installed: true, pages: { title: "Dating", pages: [{ id: "profile", title: "Profile" }] } }];
+    stub((c) => ({ data: c.url === "/api/addons" ? { addons } : page }));
+    show();
+    expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeVisible();
+    addons = [];
+    fireEvent.focus(window);
+    expect(await screen.findByText("This add-on is no longer available.", undefined, WAIT)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Back to the notebook" })).toHaveAttribute("href", "/dashboard");
+    expect(screen.queryByLabelText("About you")).toBeNull();
+  });
+
+  it("keeps the person's typing beside the newer text when the section changed meanwhile", async () => {
+    const warning = "Saved. The add-on could not be told about it yet.";
+    let finishSave!: () => void;
+    const hook = new Promise<void>((resolve) => { finishSave = resolve; });
+    const calls = stub((c) => {
+      if (!c.url.endsWith("/field")) return { data: page };
+      if (c.body.base === "Old words.") return { status: 409, data: { state: "conflict", current: "Someone else." } };
+      return { data: hook.then(() => ({ state: "saved", value: c.body.value, changed: false, message: warning })) };
+    });
+    show();
+    const box = await screen.findByLabelText("About you", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "Mine." } });
+    fireEvent.blur(box);
+    expect(await screen.findByText("Someone else.", undefined, WAIT)).toBeInTheDocument();
+    expect(box).toHaveValue("Mine.");
+    fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Use newer" })).toBeDisabled();
+    expect(screen.getByText("Someone else.")).toBeVisible();
+    finishSave();
+    expect(await screen.findByText(warning, undefined, WAIT)).toBeVisible();
+    expect(screen.queryByText("Someone else.")).toBeNull();
+    expect(box).toHaveValue("Mine.");
+    const saves = calls.filter((c) => c.url.endsWith("/field"));
+    expect(saves).toHaveLength(2);
+    expect(saves[1].body).toMatchObject({ value: "Mine.", base: "Someone else.", binding });
+  });
+
+  it("does not retry a list conflict on blur and uses the exact newer section when keeping the edit", async () => {
+    const calls = stub((c) => {
+      if (!c.url.endsWith("/field")) return { data: page };
+      if (c.body.base === "* tea\n* honey") return { data: { value: c.body.value } };
+      return { status: 409, data: { state: "conflict", current: ["tea", "honey"], base: "* tea\n* honey" } };
+    });
+    show();
+    const box = await screen.findByLabelText("Likes 2", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "Mine" } });
+    fireEvent.blur(box);
+    const keep = await screen.findByRole("button", { name: "Keep mine" }, WAIT);
+    fireEvent.blur(box);
+    expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(1);
+    fireEvent.click(keep);
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({
+      value: ["tea", "Mine"], base: "* tea\n* honey",
+    }), WAIT);
+  });
+
+  it("answers an add-on's question in place and reloads the changed page after the answer", async () => {
+    let intro = page.intro;
+    const long = "A long answer. ".repeat(90) + "This is the end.";
+    const calls = stub((c) => {
+      if (!c.url.endsWith("/action")) return { data: { ...page, intro } };
+      if (!c.body.input.answer) return { data: { state: "ask", message: "Which day?" } };
+      intro = "All set.";
+      return { data: { state: "done", message: long } };
+    });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Go now" }, WAIT));
+    const answer = await screen.findByLabelText("Your answer", undefined, WAIT);
+    expect(screen.getByText("Which day?")).toBeVisible();
+    fireEvent.change(answer, { target: { value: "Monday" } });
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(await screen.findByText("All set.", undefined, WAIT)).toBeVisible();
+    expect(screen.getByText("More").closest("details")).toHaveTextContent("This is the end.");
+    expect(calls.filter((c) => c.url.endsWith("/action")).at(-1)?.body.input).toEqual({ answer: "Monday" });
+  });
+});

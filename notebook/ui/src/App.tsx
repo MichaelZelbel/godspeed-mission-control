@@ -13,6 +13,7 @@ import { AuthScreen, AuthShell } from '@/components/auth/AuthScreen';
 
 import {DashboardLayout} from '@/components/layout/DashboardLayout';
 // Note text the notebook has not confirmed yet, sent again from the moment the page opens (#29).
+import {AddonDraftsProvider} from '@/components/addons/AddonDrafts';
 import {KeepUnsavedNotes} from '@/hooks/useUnsavedNotes';
 const Notes=lazy(()=>import('./pages/Notes')),People=lazy(()=>import('./pages/People')),World=lazy(()=>import('./pages/World'));
 const Profile=lazy(()=>import('./pages/Profile')),Collections=lazy(()=>import('./pages/Collections')),CollectionDetail=lazy(()=>import('./pages/CollectionDetail'));
@@ -25,6 +26,7 @@ const Activity=lazy(()=>import('./pages/ActivityPage')),WeeklyReview=lazy(()=>im
 const KnowledgeGraph=lazy(()=>import('./pages/KnowledgeGraph'));
 // Godspeed's brain (lib/brain-page.ts): who it is, its rules, what it knows about you, its skills.
 const Identity=lazy(()=>import('./pages/Identity'));
+const AddonPage=lazy(()=>import('./pages/AddonPage'));
 // Its address until 16 October 2026 ("Identity"), with a section after # kept.
 function ToBrainPage(){const {search,hash}=useLocation();return <Navigate to={BRAIN_PAGE.path+search+hash} replace/>;}
 const Control=lazy(()=>import('./local/Control'));
@@ -55,7 +57,7 @@ function Layout(){
   // never lands on the server's sign-in, invite or setup screens, even if a read comes back oddly.
   if(!user&&local)return <AuthShell><h2>Reconnecting to your notebook</h2><p className="auth-intro" role="status">Your notebook is on this computer and needs no sign-in.</p><button className="auth-primary" onClick={refreshSession}>Try again</button></AuthShell>;
   if(!user)return <AuthScreen/>;
-  return <><KeepUnsavedNotes/><DashboardLayout/></>;
+  return <><KeepUnsavedNotes/><AddonDraftsProvider key={user.id}><DashboardLayout/></AddonDraftsProvider></>;
 }
 // A setup link only means something on a server install. A local notebook's server always answers
 // signed in, so its stale setup link goes back to the dashboard; a read that fails cannot say
@@ -83,6 +85,6 @@ export function AppRoutes(){return <Routes><Route path="/setup" element={<SetupR
   <Route path="/collections" element={<Collections/>}/><Route path="/collections/templates" element={<CollectionTemplates/>}/>
   <Route path="/collections/:slug/schema" element={<CollectionSchema/>}/><Route path="/collections/:slug/:itemId" element={<CollectionDetail/>}/><Route path="/collections/:slug" element={<CollectionDetail/>}/><Route path="/trackers/habits/:id" element={<HabitTracker/>}/>
   <Route path="/dashboard/graph" element={<KnowledgeGraph/>}/>
-  <Route path="/:name/*" element={<ShortAddress/>}/><Route path="*" element={<Unavailable/>}/>
+  <Route path="/dashboard/addons/:id/:page?" element={<AddonPage/>}/><Route path="/:name/*" element={<ShortAddress/>}/><Route path="*" element={<Unavailable/>}/>
 </Route></Routes>;}
 export default function App(){return <ThemeProvider attribute="class" defaultTheme="dark"><TooltipProvider><Toaster/><Sonner/><BrowserRouter><AuthProvider><AppRoutes/></AuthProvider></BrowserRouter></TooltipProvider></ThemeProvider>;}
