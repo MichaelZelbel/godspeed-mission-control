@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -26,7 +26,7 @@ export type Api = {
 // it is not overwritten: the newer text is shown beside what the person typed, and they choose.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, binding?: string, section?: string) {
+function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, binding?: string, section?: string, sameValue = same) {
   const [value, setValue] = useState<T>(initial);
   const [conflict, setConflict] = useState<{ current: T; base?: string } | null>(null);
   const [resolving, setResolving] = useState(false);
@@ -38,10 +38,12 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
 
   useEffect(() => {
     if (busy.current || blocked.current || !same(latest.current, base.current.value)) return;
-    base.current = { value: initial, section, binding };
-    latest.current = initial;
-    setValue(initial);
-  }, [initial, section, binding]);
+    // A fresh server response with the same value can reuse the existing editor state.
+    const next = sameValue(latest.current, initial) ? latest.current : initial;
+    base.current = { value: next, section, binding };
+    latest.current = next;
+    setValue(next);
+  }, [initial, section, binding, sameValue]);
 
   const flush = useCallback(async (keepingDraft = false) => {
     if (timer.current) clearTimeout(timer.current);
@@ -115,12 +117,13 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
 }
 
 function TextPart({ part, api }: { part: Part; api: Api }) {
+  const inputId = useId();
   const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), part.binding);
   return (
     <div className="space-y-2">
-      <Label className="break-words" htmlFor={`part-${part.id}`}>{part.label || part.title || "Text"}</Label>
-      <Textarea id={`part-${part.id}`} value={f.value} aria-describedby={part.guide ? `guide-${part.id}` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => f.change(e.target.value)} onBlur={() => void f.flush()} />
-      {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
+      <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "Text"}</Label>
+      <Textarea id={inputId} value={f.value} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => f.change(e.target.value)} onBlur={() => void f.flush()} />
+      {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -132,6 +135,8 @@ const emptyItems: string[] = [];
 type ListItem = { id: number; text: string };
 let nextItemId = 0;
 const listItem = (text: string): ListItem => ({ id: ++nextItemId, text });
+const sameListText = (a: ListItem[], b: ListItem[]) =>
+  a.length === b.length && a.every((item, index) => item.text === b[index].text);
 
 function ListPart({ part, api }: { part: Part; api: Api }) {
   const items: string[] = part.items ?? emptyItems;
@@ -147,12 +152,13 @@ function ListPart({ part, api }: { part: Part; api: Api }) {
     const kept = draft.filter((item) => item.text.trim());
     return { ...result, value: result.value.map((text: string, index: number) => ({ ...kept[index], text })) };
   }, [api, part.id]);
-  const f = useField(initial, save, part.binding, part.base);
+  const inputId = useId();
+  const f = useField(initial, save, part.binding, part.base, sameListText);
   const [fresh, setFresh] = useState("");
   const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, listItem(item)]); setFresh(""); };
   return (
     <div className="space-y-2">
-      <Label className="break-words" htmlFor={`part-${part.id}`}>{part.label || part.title || "List"}</Label>
+      <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "List"}</Label>
       <ul className="space-y-2">
         {f.value.map((item, i) => (
           <li key={item.id} className="flex items-center gap-2">
@@ -162,10 +168,10 @@ function ListPart({ part, api }: { part: Part; api: Api }) {
         ))}
       </ul>
       <div className="flex gap-2">
-        <Input id={`part-${part.id}`} value={fresh} aria-describedby={part.guide ? `guide-${part.id}` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => setFresh(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => setFresh(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
         <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
       </div>
-      {part.guide && <p id={`guide-${part.id}`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
+      {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -287,10 +293,10 @@ function Body({ part, api }: { part: Part; api: Api }) {
   }
 }
 
-export function AddonPart({ part, api }: { part: Part; api: Api }) {
+export function AddonPart({ part, api, hidden }: { part: Part; api: Api; hidden?: boolean }) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
-    <Card className="break-words">
+    <Card hidden={hidden} className="break-words">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
       <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} /></CardContent>
     </Card>

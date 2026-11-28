@@ -8,6 +8,8 @@ import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from
 // An add-on's page in the notebook (/dashboard/addons/<id>/<page>; core/addon-notebook.mjs, #1182).
 // The add-on says what is on it as data; the notebook draws it with its own components.
 type Page = { id: string; title: string; intro?: string; parts: Part[] };
+const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
+const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
 const toApi = (id: string) => `/api/addons/${id}`;
 
 async function send(route: string, body?: unknown) {
@@ -24,6 +26,7 @@ export default function AddonPage() {
 function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const catalog = useAddonCatalog(true);
   const [page, setPage] = useState<Page | null>(null);
+  const [boundParts, setBoundParts] = useState<Map<string, Part>>(() => new Map());
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const menu = catalog?.menus?.find((m) => m.id === id);
@@ -38,6 +41,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   useEffect(() => {
     if (removed) {
       setPage(null);
+      setBoundParts(new Map());
       setError("");
       return;
     }
@@ -49,7 +53,15 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     void send(`${toApi(id)}/pages/${pageId}`).then((r) => {
       if (!live) return;
       if (r.ok) {
-        setPage(r.data);
+        const next: Page = r.data;
+        setBoundParts((previous) => {
+          const parts = new Map(previous);
+          next.parts.forEach((part, index) => {
+            if (isBound(part)) parts.set(partKey(part, index), part);
+          });
+          return parts;
+        });
+        setPage(next);
         setError("");
       } else {
         // The last declaration keeps bound editors and their pending saves mounted.
@@ -89,6 +101,10 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     </div>
   );
   if (!pageId) return first ? <Navigate to={addonPagePath(id, first)} replace /> : <p className="p-6 text-muted-foreground">Looking for this add-on's pages…</p>;
+  const parts = new Map(page?.parts.map((part, index) => [partKey(part, index), part]));
+  // A declaration may omit a field during recovery. Keep its editor alive until
+  // this page closes so its draft, original binding and save state can return.
+  const omitted = new Map([...boundParts].filter(([key]) => !parts.has(key)));
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
       <SEOHead title={page?.title || "Add-on"} />
@@ -98,8 +114,8 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
-          {page.parts.map((part, i) => error && part.kind !== "text" && part.kind !== "list" ? null
-            : <AddonPart key={`${page.id}-${part.id || i}-${part.kind}`} part={part} api={api} />)}
+          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) ? null
+            : <AddonPart key={key} part={part} api={api} hidden={omitted.has(key)} />)}
         </>)}
     </div>
   );

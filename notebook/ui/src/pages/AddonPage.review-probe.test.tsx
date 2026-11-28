@@ -65,3 +65,52 @@ it("preserves a draft through a transient page declaration failure", async () =>
   const save = { page: "profile", part: "about", value: "An unsaved draft.", base: "Old words.", binding };
   expect(calls.filter((c) => c.url.endsWith("/field")).map((call) => call.body)).toEqual([save, save]);
 });
+
+it("restores a rejected draft after a successful refresh omits its field", async () => {
+  let status = 200;
+  let current = page;
+  const calls = stub((c) => {
+    if (c.url === "/api/addons") return { data: { addons: [{ id: "wingman", installed: true }] } };
+    if (c.url.endsWith("/field")) return { status: status === 404 ? 404 : 409, data: { error: "Binding changed." } };
+    return { status, data: status === 404 ? { error: "Page unavailable." } : current };
+  });
+  show();
+  const box = await screen.findByRole("textbox", { name: "About you" }, WAIT);
+  fireEvent.change(box, { target: { value: "My pending draft" } });
+  status = 404;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Page unavailable.", undefined, WAIT)).toBeVisible();
+  expect(await screen.findByText("This could not be saved. Your draft is still here.", undefined, WAIT)).toBeVisible();
+
+  status = 200;
+  current = { ...page, title: "Partial recovery", parts: [] };
+  fireEvent.focus(window);
+  expect(await screen.findByRole("heading", { name: current.title }, WAIT)).toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "About you" })).toBeNull();
+
+  current = { ...page, title: "Recovered", parts: [{ ...page.parts[0], binding: "different-binding" }] };
+  fireEvent.focus(window);
+  const restored = await screen.findByRole("textbox", { name: "About you" }, WAIT);
+  expect(restored).toHaveValue("My pending draft");
+  fireEvent.blur(restored);
+  expect(await screen.findByText("Binding changed.", undefined, WAIT)).toBeVisible();
+  const save = { page: "profile", part: "about", value: "My pending draft", base: "Old words.", binding };
+  expect(calls.filter((c) => c.url.endsWith("/field")).map((c) => c.body)).toEqual([save, save]);
+});
+
+it("keeps the focused list input when refreshed values are unchanged", async () => {
+  let title = "Profile";
+  stub((c) => c.url === "/api/addons"
+    ? { data: { addons: [{ id: "wingman", installed: true }] } }
+    : { data: { ...page, title, parts: [{ kind: "list", id: "tags", label: "Tags", items: ["First", "Second"] }] } });
+  show();
+  const item = await screen.findByRole("textbox", { name: "Tags 2" }, WAIT);
+  item.focus();
+  expect(item).toHaveFocus();
+
+  title = "Refreshed profile";
+  fireEvent.focus(window);
+  expect(await screen.findByRole("heading", { name: title }, WAIT)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Tags 2" })).toBe(item);
+  expect(item).toHaveFocus();
+});
