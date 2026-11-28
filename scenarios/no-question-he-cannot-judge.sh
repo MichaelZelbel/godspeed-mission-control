@@ -174,8 +174,7 @@ JSON
   server_telegram_snapshot
   if ! (
     unset GITHUB_STEP_SUMMARY GODSPEED_SCENARIO_RESULTS
-    server_low_credit_notice
-    server_telegram_snapshot
+    server_low_credit_notice && server_telegram_snapshot
   ) >&2; then
     LOW_CREDIT_COLLECTION_FAILED=yes
   fi
