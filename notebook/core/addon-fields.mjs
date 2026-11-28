@@ -1,18 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {isReadable,key as layoutKey,systemFolder} from './records/layout.mjs';
 
 // A BOUND FIELD OF AN ADD-ON'S PAGE (#1182). A `text` or `list` part is bound to one section of one
-// note: the lines under a heading, up to the next heading. The
+// note: the lines under a heading, up to the next heading at the same or a higher level. The
 // notebook, never the add-on's request, says which note; it must be a note record under notebook/.
 // A write goes through the records path (writer lock, history, changes log, sync pick-up) and
 // replaces only that section of the note as it is now, so edits elsewhere in the note are kept. A
 // section that changed since the page loaded it is never overwritten: nothing is written, both texts
 // are kept (the newer one in the answer, the person's in the stale-write pile).
-const headingLine=/^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$/;
+const headingLine=/^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/;
 const setextLine=/^ {0,3}(?:=+|-+)\s*$/;
 const headingTitle=text=>text.trim().replace(/[ \t]+#+[ \t]*$/,'').replace(/\s+/g,' ');
 
-function headings(lines){
+function scanSections(lines){
   const found=[];
   let fence=null;
   for(let i=0;i<lines.length;i++){
@@ -23,28 +24,30 @@ function headings(lines){
     }
     if(marker){fence=marker[1];continue;}
     const atx=headingLine.exec(line);
-    if(atx){found.push({start:i,body:i+1,title:headingTitle(atx[1])});continue;}
+    if(atx){found.push({start:i,body:i+1,level:atx[1].length,title:headingTitle(atx[2])});continue;}
     if(/^ {0,3}\S/.test(line)&&setextLine.test(lines[i+1]??'')){
-      found.push({start:i,body:i+2,title:line.trim().replace(/\s+/g,' ')});
+      found.push({start:i,body:i+2,level:lines[i+1].trimStart()[0]==='='?1:2,title:line.trim().replace(/\s+/g,' ')});
       i++;
     }
   }
-  return found;
+  return {headings:found,fence};
 }
 
-function sectionRange(lines,title){
-  const all=headings(lines),at=all.findIndex(h=>h.title===title);
-  return at<0?null:{body:all[at].body,end:all[at+1]?.start??lines.length};
+function sectionRange(lines,title,includeNested){
+  const {headings,fence}=scanSections(lines),at=headings.findIndex(h=>h.title===title);
+  const heading=headings[at];
+  const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
+  return {body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,openFence:!next&&Boolean(fence)};
 }
 
-export function readSection(content,title){
-  const lines=String(content??'').split('\n'),range=sectionRange(lines,title);
-  return range?lines.slice(range.body,range.end).join('\n').trim():'';
+export function readSection(content,title,includeNested=true){
+  const lines=String(content??'').split('\n'),range=sectionRange(lines,title,includeNested);
+  return range.body===undefined?'':lines.slice(range.body,range.end).join('\n').trim();
 }
 
-export function writeSection(content,title,text){
-  const lines=String(content??'').split('\n'),range=sectionRange(lines,title),body=text.trim()?['',...text.trim().split('\n'),'']:[''];
-  if(!range)return (content?content+(content.endsWith('\n')?'\n':'\n\n'):'')+['## '+title,...body].join('\n');
+export function writeSection(content,title,text,includeNested=true){
+  const lines=String(content??'').split('\n'),range=sectionRange(lines,title,includeNested),body=text.trim()?['',...text.trim().split('\n'),'']:[''];
+  if(range.body===undefined)return (content?content+(content.endsWith('\n')?'\n':'\n\n'):'')+['## '+title,...body].join('\n');
   return [...lines.slice(0,range.body),...body,...lines.slice(range.end)].join('\n');
 }
 
@@ -59,35 +62,40 @@ export function noteOf(store,bindNote){
   store.read();
   const relative=String(bindNote);
   if(!relative||relative.includes('\\')||relative.includes('\0')||path.posix.isAbsolute(relative)||relative.split('/').includes('..'))throw plain('That page points outside the notebook.',{status:400});
-  const file=path.join(store.recordsRoot,...path.posix.normalize(relative).split('/'));
+  const normalized=path.posix.normalize(relative);
+  if([systemFolder,'trash'].includes(layoutKey(normalized.split('/')[0])))throw plain('That notebook record is unavailable to add-ons.',{status:404});
+  const file=path.join(store.recordsRoot,...normalized.split('/'));
   let real;try{real=fs.realpathSync(file);if(fs.lstatSync(file).isSymbolicLink())throw 0;}catch{throw plain('The note this page keeps its text in is not there.',{status:404});}
-  if(real!==path.join(fs.realpathSync(store.recordsRoot),path.posix.normalize(relative)))throw plain('That page points outside the notebook.',{status:400});
+  if(real!==path.join(fs.realpathSync(store.recordsRoot),normalized))throw plain('That page points outside the notebook.',{status:400});
   const key=store.keyOfFile.get(file)||store.keyOfFile.get(real);
   if(!key?.startsWith('notes/'))throw plain('The note this page keeps its text in is not there.',{status:404});
   const note=store.get('notes',key.slice('notes/'.length));
-  if(!note||note.is_trashed)throw plain('The note this page keeps its text in is not there.',{status:404});
+  if(!note||!isReadable(note)||note.is_trashed)throw plain('The note this page keeps its text in is not there.',{status:404});
   return note;
 }
 
-export function readField(store,bind){return readSection(noteOf(store,bind.note).content,bind.section);}
+export function readField(store,bind,includeNested=true){return readSection(noteOf(store,bind.note).content,bind.section,includeNested); }
 
 // {state:'saved',value} or {state:'conflict',current} (nothing written). `base` is the section the page loaded.
-export async function writeField(store,bind,{value,base}){
+export async function writeField(store,bind,{value,base,includeNested=true}){
   if(typeof value!=='string'||typeof base!=='string')throw plain('Send the new text and the text it started from.',{status:400});
-  if(headings(value.split('\n')).length)throw plain('A line that starts with # would split this section, so the page could not show it again. Start that line with something else.',{status:400});
   return store.withLockAsync(()=>{
     const id=noteOf(store,bind.note).id;
     store.freshen([store.fileOf.get('notes/'+id)]);
-    return writeUnder(store,bind,value,base,noteOf(store,bind.note));
+    return writeUnder(store,bind,value,base,noteOf(store,bind.note),includeNested);
   });
 }
 
-function writeUnder(store,bind,value,base,note){
-  const current=readSection(note.content,bind.section);
+function writeUnder(store,bind,value,base,note,includeNested){
+  const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,includeNested);
+  const draft=scanSections(value.trim().split('\n'));
+  if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
+  if(draft.headings.some(h=>!includeNested||h.level<=range.level))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
+  const current=readSection(note.content,bind.section,includeNested);
   if(current!==base.trim()&&current!==value.trim()){
-    try{store.conflict('notes',{...note,content:writeSection(note.content,bind.section,value)},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
+    try{store.conflict('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
     return {state:'conflict',current};
   }
-  if(current!==value.trim())store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value)},note._hash);
+  if(current!==value.trim())store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value,includeNested)},note._hash);
   return {state:'saved',value:value.trim()};
 }

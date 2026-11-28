@@ -3,7 +3,7 @@ import { Link, Navigate, useParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type Api, type Part } from "@/components/addons/AddonParts";
-import { ADDONS_CHANGED, addonPagePath, useAddonMenus } from "@/lib/addon-pages";
+import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonMenus } from "@/lib/addon-pages";
 
 // An add-on's page in the notebook (/dashboard/addons/<id>/<page>; core/addon-notebook.mjs, #1182).
 // The add-on says what is on it as data; the notebook draws it with its own components.
@@ -38,13 +38,24 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   useEffect(() => {
     if (!pageId || unavailable) return;
     let live = true;
+    let poll: number | undefined;
+    const reload = () => setVersion((v) => v + 1);
+    window.addEventListener("focus", reload);
     setError("");
     void send(`${toApi(id)}/pages/${pageId}`).then((r) => {
       if (!live) return;
       if (r.ok) setPage(r.data);
-      else setError(r.data.error || "That page is not there.");
-    }).catch(() => { if (live) setError("That page could not be loaded."); });
-    return () => { live = false; };
+      else {
+        if (r.status === 404) setPage(null);
+        setError(r.data.error || "That page is not there.");
+      }
+    }).catch(() => { if (live) setError("That page could not be loaded."); })
+      .finally(() => { if (live) poll = window.setTimeout(reload, ADDON_REFRESH_MS); });
+    return () => {
+      live = false;
+      window.clearTimeout(poll);
+      window.removeEventListener("focus", reload);
+    };
   }, [id, pageId, version, unavailable, revision]);
 
   const api: Api = useMemo(() => ({
@@ -79,6 +90,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
         : (<>
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
+          {page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {page.parts.map((part, i) => <AddonPart key={`${page.id}-${part.id || i}-${part.kind}`} part={part} api={api} />)}
         </>)}
     </div>

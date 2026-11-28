@@ -187,43 +187,6 @@ export function DashboardSidebar() {
           </div>
         ))}
 
-        {addonMenus.length > 0 && (
-          <>
-            <SidebarSeparator />
-            <SidebarGroup>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  {addonMenus.map((menu) => {
-                    const Icon = addonIcon(menu.icon);
-                    const first = addonPagePath(menu.id, menu.pages[0].id);
-                    return (
-                      <SidebarMenuItem key={menu.id}>
-                        <SidebarMenuButton asChild isActive={isActive(`/dashboard/addons/${menu.id}`)} tooltip={menu.title}>
-                          <NavLink to={first}>
-                            <Icon className="h-4 w-4" />
-                            <span>{menu.title}</span>
-                          </NavLink>
-                        </SidebarMenuButton>
-                        {menu.pages.length > 1 && !collapsed && (
-                          <SidebarMenuSub>
-                            {menu.pages.map((page) => (
-                              <SidebarMenuSubItem key={page.id}>
-                                <SidebarMenuSubButton asChild isActive={isActive(addonPagePath(menu.id, page.id))}>
-                                  <NavLink to={addonPagePath(menu.id, page.id)}><span>{page.title}</span></NavLink>
-                                </SidebarMenuSubButton>
-                              </SidebarMenuSubItem>
-                            ))}
-                          </SidebarMenuSub>
-                        )}
-                      </SidebarMenuItem>
-                    );
-                  })}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          </>
-        )}
-
         <SidebarSeparator />
 
         <SidebarGroup>
@@ -261,6 +224,44 @@ export function DashboardSidebar() {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+
+        {addonMenus.length > 0 && (
+          <>
+            <SidebarSeparator />
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {addonMenus.map((menu) => {
+                    const Icon = addonIcon(menu.icon);
+                    const first = addonPagePath(menu.id, menu.pages[0].id);
+                    return (
+                      <SidebarMenuItem key={menu.id}>
+                        <SidebarMenuButton asChild isActive={isActive(`/dashboard/addons/${menu.id}`)} tooltip={menu.title} className="h-auto min-h-8 [&>span:last-child]:whitespace-normal">
+                          <NavLink to={first} title={menu.title}>
+                            <Icon className="h-4 w-4" />
+                            <span className="min-w-0 break-words">{menu.title}</span>
+                          </NavLink>
+                        </SidebarMenuButton>
+                        {menu.pages.length > 1 && !collapsed && (
+                          <SidebarMenuSub>
+                            {menu.pages.map((page) => (
+                              <SidebarMenuSubItem key={page.id}>
+                                <SidebarMenuSubButton asChild isActive={isActive(addonPagePath(menu.id, page.id))}>
+                                  <NavLink to={addonPagePath(menu.id, page.id)}><span>{page.title}</span></NavLink>
+                                </SidebarMenuSubButton>
+                              </SidebarMenuSubItem>
+                            ))}
+                          </SidebarMenuSub>
+                        )}
+                      </SidebarMenuItem>
+                    );
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </>
+        )}
+
       </SidebarContent>
 
       {!collapsed && (

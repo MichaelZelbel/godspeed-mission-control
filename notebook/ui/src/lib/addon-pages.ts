@@ -18,7 +18,7 @@ export function menusOf(addons: any[]): AddonMenu[] {
   return addons.filter((a) => a?.pages?.pages?.length).map((a) => ({ id: a.id, name: a.name, title: a.pages.title || a.name, icon: a.pages.icon || "", revision: a.pagesRevision, pages: a.pages.pages }));
 }
 
-const ADDON_REFRESH_MS = 15_000;
+export const ADDON_REFRESH_MS = 15_000;
 
 export function useAddonMenus(keepFresh = false): AddonMenu[] | null {
   const [menus, setMenus] = useState<AddonMenu[] | null>(null);

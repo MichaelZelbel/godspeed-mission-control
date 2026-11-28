@@ -32,10 +32,50 @@ test('sections are read and replaced without touching the rest of the note',()=>
   assert.equal(writeSection(NOTE,'About','New.'),'# Dating\n\n## About\n\nNew.\n\n## Likes\n\n- tea\n\n## Other\n\nKeep me.\n');
   assert.match(writeSection('Intro','Likes','- a'),/Intro\n\n## Likes\n\n- a\n$/);
   const nested='About\n=====\n\nFirst.\n\n  ### Other   details ###\n\nKeep.\n';
-  assert.equal(readSection(nested,'About'),'First.');
+  assert.equal(readSection(nested,'About'),'First.\n\n  ### Other   details ###\n\nKeep.');
   assert.equal(readSection(nested,'Other details'),'Keep.');
-  assert.equal(writeSection(nested,'About','New.'),nested.replace('First.','New.'));
+  assert.equal(writeSection(nested,'About',readSection(nested,'About').replace('First.','New.')),nested.replace('First.','New.'));
   assert.equal(writeSection(nested,'Other details','Also new.'),nested.replace('Keep.','Also new.'));
+});
+
+test('bound saves preserve nested text, neighboring sections and note history across repeated writes',async()=>{
+  const w=await world();
+  try{
+    const nested='Old words.\n\n### Details\n\nKeep these details.';
+    const original=NOTE.replace('Old words.',nested);
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const save=(value,base)=>w.post('/api/addons/teston/field',{page:'profile',part:'about',value,base});
+    const read=async()=>(await w.get('/api/addons/teston/pages/profile')).body.parts[0].value;
+    assert.equal(await read(),nested);
+    for(const fence of ['`'.repeat(3),'~~~~']){
+      assert.equal((await save(nested+'\n'+fence+'js\nunfinished',nested)).status,400);
+      assert.equal(w.service.store.get('notes',note.id).content,original);
+    }
+    const code='~~~md\n## A literal heading\n~~~';
+    const first=nested.replace('Old words.',code),second=first.replace(code,'Replaced.');
+    assert.equal((await save(first,await read())).status,200);
+    assert.equal(await read(),first);
+    assert.equal((await save(second,await read())).status,200);
+    assert.equal(w.service.store.get('notes',note.id).content,original.replace(nested,second));
+    assert.ok(w.service.store.list('record_history').length>=2);
+  }finally{await w.close();}
+});
+
+test('reserved notebook notes cannot be linked or written to',async()=>{
+  const reserved='./_system/Reserved.md';
+  const declaration=model({note:reserved,section:'About'});
+  declaration.pages[0].parts.push({kind:'note',id:'reserved',note:reserved});
+  const w=await world(declaration);
+  try{
+    const note=w.service.store.save('notes',{title:'Reserved',content:NOTE});
+    const file=path.join(w.service.store.recordsRoot,'_system/Reserved.md');
+    fs.renameSync(w.service.store.fileOf.get('notes/'+note.id),file);
+    const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.equal(page.parts[0].value,'');
+    assert.equal(page.parts.at(-1).noteId,'');
+    assert.equal((await w.post('/api/addons/teston/field',{page:'profile',part:'about',value:'x',base:''})).status,404);
+    assert.match(fs.readFileSync(file,'utf8'),/Old words/);
+  }finally{await w.close();}
 });
 
 test('pages read fresh state and the menu refreshes after a saved field, action or finished job',async()=>{
@@ -59,6 +99,10 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     assert.equal(await menu(),'Done');
     setModel('After action');
     assert.equal((await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}})).body.state,'done');
+    assert.equal(await menu(),'After action');
+    const choose=choice=>w.post('/api/addons/teston/action',{page:'profile',part:'pick',input:{choice}});
+    assert.equal((await choose('coffee')).status,400);
+    assert.match((await choose('tea')).body.message,/Did pick/);
     assert.equal(await menu(),'After action');
     setModel('After job');
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'working');
@@ -85,7 +129,7 @@ test('unsigned requests cannot use any of the integrated add-on endpoints',async
 test('list conflict resolution compares the original Markdown and preserves other sections',async()=>{
   const w=await world();
   try{
-    const original=NOTE.replace('- tea','* tea\n2. jam');
+    const original=NOTE.replace('- tea','* tea\n2. jam\n\n### Details\n\nKeep these too.');
     const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
     const list=(await w.get('/api/addons/teston/pages/profile')).body.parts[1];
     assert.deepEqual(list.items,['tea','jam']);
@@ -110,6 +154,12 @@ test('empty People filters show nobody and notes in Trash cannot be opened',asyn
     const page=(await w.get('/api/addons/teston/pages/profile')).body;
     assert.deepEqual(page.parts[2].people,[]);
     assert.equal(page.parts.at(-1).noteId,'');
+    declaration.pages[0].parts[2].filter.value='date';
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
+    w.service.store.save('contacts',{name:'Visible person',relationship:'date'});
+    w.service.store.save('contacts',{name:'Trashed person',relationship:'date',is_trashed:true});
+    const refreshed=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.deepEqual(refreshed.parts[2].people.map(person=>person.name),['Visible person']);
   }finally{await w.close();}
 });
 

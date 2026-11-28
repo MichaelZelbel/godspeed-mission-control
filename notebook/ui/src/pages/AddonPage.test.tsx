@@ -77,6 +77,17 @@ describe("An add-on's page", () => {
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body.base).toBe("New words."), WAIT);
   });
 
+  it("refreshes an open empty page on focus even when the menu revision stays the same", async () => {
+    let title = "Waiting";
+    stub(() => ({ data: { ...page, title, intro: "", parts: [] } }));
+    show();
+    expect(await screen.findByRole("heading", { name: "Waiting" }, WAIT)).toBeVisible();
+    expect(screen.getByText("This add-on has nothing to show on this page yet.")).toBeVisible();
+    title = "Updated";
+    fireEvent.focus(window);
+    expect(await screen.findByRole("heading", { name: "Updated" }, WAIT)).toBeVisible();
+  });
+
   it("replaces an open page when a refresh confirms the add-on was removed", async () => {
     let addons = [{ id: "wingman", pages: { title: "Dating", pages: [{ id: "profile", title: "Profile" }] } }];
     stub((c) => ({ data: c.url === "/api/addons" ? { addons } : page }));

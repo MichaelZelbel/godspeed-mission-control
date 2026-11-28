@@ -39,7 +39,7 @@ export function validatePages(raw){
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
   }
   if(!pages.length)throw new Error(PAGES_FAILED);
-  return {menu:{title:line(raw.menu?.title,60)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
+  return {menu:{title:line(raw.menu?.title,120)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
 }
 
 export class AddonNotebook{
