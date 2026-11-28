@@ -678,8 +678,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const field=bind=>{try{return readField(store,bind);}catch(error){if(error.status)return '';throw error;}};
           const parts=page.parts.map(p=>{
             if(p.kind==='text')return {...p,value:field(p.bind)};
-            if(p.kind==='list')return {...p,items:listItems(field(p.bind))};
-            if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
+            if(p.kind==='list'){const base=field(p.bind);return {...p,base,items:listItems(base)};}
+            if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
@@ -689,12 +689,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));
           if(!part)return missing();
           const list=part.kind==='list',asText=v=>list?(Array.isArray(v)?listText(v):null):v;
-          const value=asText(input.value),base=asText(input.base);
+          const value=asText(input.value),base=list&&typeof input.base==='string'?input.base:asText(input.base);
           if(value===null||base===null)return send(res,400,{error:'Send the list as a list.'});
           const result=await writeField(store,part.bind,{value,base});
           const shape=text=>list?listItems(text):text;
-          if(result.state==='conflict')return send(res,409,{state:'conflict',current:shape(result.current),error:'This changed while you were typing. Both versions are kept.'});
-          return send(res,200,{state:'saved',value:shape(result.value),...await addonNotebook.changed(addonId,part.id)});
+          if(result.state==='conflict')return send(res,409,{state:'conflict',current:shape(result.current),...(list?{base:result.current}:{}),error:'This changed while you were typing. Both versions are kept.'});
+          return send(res,200,{state:'saved',value:shape(result.value),...(list?{base:result.value}:{}),...await addonNotebook.changed(addonId,part.id)});
         }
         if(what==='action'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,65536)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='action'||p.kind==='choice'));

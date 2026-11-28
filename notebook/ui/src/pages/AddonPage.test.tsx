@@ -100,4 +100,43 @@ describe("An add-on's page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Keep mine" }));
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({ value: "Mine.", base: "Someone else." }), WAIT);
   });
+
+  it("does not retry a list conflict on blur and uses the exact newer section when keeping the edit", async () => {
+    const calls = stub((c) => {
+      if (!c.url.endsWith("/field")) return { data: page };
+      if (c.body.base === "* tea\n* honey") return { data: { value: c.body.value } };
+      return { status: 409, data: { state: "conflict", current: ["tea", "honey"], base: "* tea\n* honey" } };
+    });
+    show();
+    const box = await screen.findByLabelText("Likes 2", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "Mine" } });
+    fireEvent.blur(box);
+    const keep = await screen.findByRole("button", { name: "Keep mine" }, WAIT);
+    fireEvent.blur(box);
+    expect(calls.filter((c) => c.url.endsWith("/field"))).toHaveLength(1);
+    fireEvent.click(keep);
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/field")).at(-1)?.body).toMatchObject({
+      value: ["tea", "Mine"], base: "* tea\n* honey",
+    }), WAIT);
+  });
+
+  it("answers an add-on's question in place and reloads the changed page after the answer", async () => {
+    let intro = page.intro;
+    const long = "A long answer. ".repeat(90) + "This is the end.";
+    const calls = stub((c) => {
+      if (!c.url.endsWith("/action")) return { data: { ...page, intro } };
+      if (!c.body.input.answer) return { data: { state: "ask", message: "Which day?" } };
+      intro = "All set.";
+      return { data: { state: "done", message: long } };
+    });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Go now" }, WAIT));
+    const answer = await screen.findByLabelText("Your answer", undefined, WAIT);
+    expect(screen.getByText("Which day?")).toBeVisible();
+    fireEvent.change(answer, { target: { value: "Monday" } });
+    fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+    expect(await screen.findByText("All set.", undefined, WAIT)).toBeVisible();
+    expect(screen.getByText("More").closest("details")).toHaveTextContent("This is the end.");
+    expect(calls.filter((c) => c.url.endsWith("/action")).at(-1)?.body.input).toEqual({ answer: "Monday" });
+  });
 });

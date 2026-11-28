@@ -4,10 +4,10 @@ import { BookHeart, Briefcase, Camera, Heart, Puzzle, Sparkles, Star, Video, typ
 // An installed add-on's pages in the notebook (core/addon-notebook.mjs, #1182). The server says
 // which add-ons have a menu entry; this is the one place the screen reads that, and the one list of
 // icons an add-on may name (anything else is the puzzle piece).
-export type AddonMenu = { id: string; name: string; title: string; icon: string; pages: { id: string; title: string }[] };
+export type AddonMenu = { id: string; name: string; title: string; icon: string; revision?: string; pages: { id: string; title: string }[] };
 
 const ICONS: Record<string, LucideIcon> = { "book-heart": BookHeart, briefcase: Briefcase, camera: Camera, heart: Heart, sparkles: Sparkles, star: Star, video: Video };
-export const addonIcon = (name: string): LucideIcon => ICONS[name] ?? Puzzle;
+export const addonIcon = (name: string): LucideIcon => Object.hasOwn(ICONS, name) ? ICONS[name] : Puzzle;
 
 export const addonPagePath = (id: string, page: string) => `/dashboard/addons/${id}/${page}`;
 
@@ -15,7 +15,7 @@ export const addonPagePath = (id: string, page: string) => `/dashboard/addons/${
 export const ADDONS_CHANGED = "godspeed:addons-changed";
 
 export function menusOf(addons: any[]): AddonMenu[] {
-  return addons.filter((a) => a?.pages?.pages?.length).map((a) => ({ id: a.id, name: a.name, title: a.pages.title || a.name, icon: a.pages.icon || "", pages: a.pages.pages }));
+  return addons.filter((a) => a?.pages?.pages?.length).map((a) => ({ id: a.id, name: a.name, title: a.pages.title || a.name, icon: a.pages.icon || "", revision: a.pagesRevision, pages: a.pages.pages }));
 }
 
 const ADDON_REFRESH_MS = 15_000;

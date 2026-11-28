@@ -4,8 +4,7 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 
 // AN ADD-ON'S PAGES IN THE NOTEBOOK (#1182). An installed add-on whose catalog entry has a `pages`
 // command answers it with JSON: {format:1, menu:{title,icon}, pages:[{id,title,intro,parts:[...]}]}. This
-// file checks that answer and keeps it per add-on (until the add-on is added again), so the menu
-// costs no program run per page load. `action` and `job` run the same program as `pages`; `changed`
+// file checks that answer. Page loads read it fresh and menu requests share a short-lived answer. `action` and `job` run the same program as `pages`; `changed`
 // runs after a bound field was written. Only plain data reaches the screen: the add-on never
 // supplies HTML or script, and the notebook decides which note a field is written to.
 export const PART_KINDS=['steps','text','list','choice','note','people','action'];
@@ -54,37 +53,42 @@ export class AddonNotebook{
     const {root,env,run}=this.addons;
     return runStep(args,{dir:found.dir,root,env,run:(exe,a,o)=>run(exe,a,{...o,input,timeoutMs:timeoutMs??o.timeoutMs})}).catch(error=>({code:null,stdout:'',stderr:'',error}));
   }
-  // {pages} or {error}, from the add-on's `pages` command, kept until the add-on is added again.
-  async model(id){
-    const found=this.installed(id);
-    if(!found||!found.entry.pages)return null;
-    const key=found.record.commit+'|'+found.record.checked_at;
-    const kept=this.cache.get(id);
-    if(kept?.key===key)return kept.value;
-    let value;
+  async model(found){
+    if(!found?.entry.pages)return null;
     try{
       const r=await this.run(found,found.entry.pages,{timeoutMs:this.timeoutMs});
       if(r.code!==0)throw new Error(PAGES_FAILED);
-      let parsed;try{parsed=JSON.parse(r.stdout);}catch{throw new Error(PAGES_FAILED);}
-      value=validatePages(parsed);
-    }catch{value={error:PAGES_FAILED};}
-    this.cache.set(id,{key,value});
-    return value;
+      return validatePages(JSON.parse(r.stdout));
+    }catch{return {error:PAGES_FAILED};}
   }
-  // What /api/addons adds to an add-on: its menu entry, or one plain line saying why it has none.
+  // Menu polls share a single command while it runs and for a minute after it answers.
   async summary(id){
-    const m=await this.model(id);
-    if(!m)return {};
-    return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))}};
+    const found=this.installed(id);
+    if(!found?.entry.pages){this.cache.delete(id);return {};}
+    const revision=JSON.stringify([found.record.commit,found.record.checked_at]);
+    let cached=this.cache.get(id);
+    if(cached?.revision!==revision||cached.until<=Date.now()){
+      cached={revision,until:Infinity};
+      cached.result=this.model(found).then(model=>{
+        cached.until=Date.now()+60000;
+        return model;
+      });
+      this.cache.set(id,cached);
+    }
+    const m=await cached.result;
+    if(!this.installed(id))return {};
+    if(this.cache.get(id)!==cached)return this.summary(id);
+    return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
   async page(id,pageId){
-    const m=await this.model(id);
-    return m?.pages?.find(p=>p.id===pageId)||null;
+    const m=await this.model(this.installed(id));
+    return this.installed(id)?m?.pages?.find(p=>p.id===pageId)||null:null;
   }
   async changed(id,partId){
     const found=this.installed(id);
-    if(!found?.entry.changed)return {changed:true};
+    if(!found?.entry.changed){this.cache.delete(id);return {changed:true};}
     const r=await this.run(found,[...found.entry.changed,'--field',partId],{timeoutMs:this.timeoutMs});
+    this.cache.delete(id);
     return r.code===0?{changed:true}:{changed:false,message:'Saved. The add-on could not be told about it yet.'};
   }
   // `action <id>` with the person's inputs on stdin; the reply is {state,message,refresh}.
@@ -92,18 +96,21 @@ export class AddonNotebook{
     const found=this.installed(id);
     if(!found?.entry.pages||!idPattern.test(actionId||''))return null;
     const r=await this.run(found,[found.entry.pages[0],'action',actionId],{input:JSON.stringify(input??{}),timeoutMs:120000});
+    this.cache.delete(id);
     return reply(r);
   }
   async job(id,jobId){
     const found=this.installed(id);
     if(!found?.entry.pages||!jobPattern.test(jobId||''))return null;
-    return reply(await this.run(found,[found.entry.pages[0],'job',jobId],{timeoutMs:20000}));
+    const answer=reply(await this.run(found,[found.entry.pages[0],'job',jobId],{timeoutMs:20000}));
+    if(answer.state!=='working')this.cache.delete(id);
+    return answer;
   }
 }
 
 function reply(r){
   const failed={state:'failed',message:'The add-on did not answer.',refresh:false};
   if(r.code!==0)return failed;
-  try{const v=JSON.parse(r.stdout);return {state:['done','ask','failed','working'].includes(v?.state)?v.state:'failed',message:line(v?.message,1000)||(v?.state==='failed'?failed.message:''),refresh:v?.refresh===true,...(jobPattern.test(v?.job||'')?{job:v.job}:{}),...(typeof v?.progress==='number'?{progress:v.progress}:{})};}
+  try{const v=JSON.parse(r.stdout);return {state:['done','ask','failed','working'].includes(v?.state)?v.state:'failed',message:(typeof v?.message==='string'?v.message.trim():'')||(v?.state==='failed'?failed.message:''),refresh:v?.refresh===true,...(jobPattern.test(v?.job||'')?{job:v.job}:{}),...(typeof v?.progress==='number'?{progress:v.progress}:{})};}
   catch{return failed;}
 }
