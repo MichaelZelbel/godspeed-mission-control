@@ -6,7 +6,7 @@ import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
-import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
+import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
 import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
@@ -278,7 +278,7 @@ else{
 }
 if(endMarker)text=text.replace(/\n?$/,'\n')+endMarker[0];
 if(editPluginSelection(text).text!==text)throw Error('Wiring produced duplicate Hermes plugin selections.');
-if(original===null||!original.equals(Buffer.from(text)))atomic(file,text,{mode:0o600,expected:original});
+if(original===null||!original.equals(Buffer.from(text)))publishHermesConfig(file,text,original);
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,

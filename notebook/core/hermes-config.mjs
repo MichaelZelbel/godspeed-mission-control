@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {atomic} from './records/store.mjs';
+import {atomic,retrying,syncFolder} from './records/store.mjs';
 import {Document,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
 
 // Hermes' own clock reads HERMES_TIMEZONE, then `timezone` in its config.yaml, then the machine's
@@ -121,6 +121,49 @@ export function configList(value){
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
 }
 
+// Move the current file aside before comparing it. The move captures a save made
+// after the preliminary comparison, and linking into a vacant name cannot
+// overwrite a save made after the move.
+export function publishHermesConfig(file,text,original) {
+ const dir=path.dirname(file);
+ const stage=fs.mkdtempSync(path.join(dir,'.godspeed-config-'));
+ const proposed=path.join(stage,'proposed'),previous=path.join(stage,'previous');
+ const conflict=()=>Error('The file changed while preparing its replacement. Retry the operation: '+file);
+ let displaced=false,matched=false;
+ try {
+  atomic(proposed,text,{mode:0o600});
+  if(original!==null){
+   retrying(()=>{
+    if(!fs.existsSync(file)||!fs.readFileSync(file).equals(original))throw conflict();
+    try{fs.renameSync(file,previous);}
+    catch(error){if(error.code==='ENOENT')throw conflict();throw error;}
+   });
+   displaced=true;
+   matched=fs.readFileSync(previous).equals(original);
+   if(!matched)throw conflict();
+  }
+  try{retrying(()=>fs.linkSync(proposed,file));}
+  catch(error){if(error.code==='EEXIST')throw conflict();throw error;}
+  syncFolder(dir);
+  displaced=false;
+ }catch(error){
+  if(displaced){
+   try{
+    retrying(()=>fs.linkSync(previous,file));
+    syncFolder(dir);
+    displaced=false;
+   }catch(restore){
+    if(restore.code==='EEXIST'&&matched)displaced=false;
+    else throw Error('The previous Hermes configuration is in '+previous+'. Compare it with '+file+' before retrying.',{cause:error});
+   }
+  }
+  throw error;
+ }finally{
+  if(displaced)retrying(()=>fs.unlinkSync(proposed));
+  else retrying(()=>fs.rmSync(stage,{recursive:true,force:true}));
+ }
+}
+
 function pluginNames(value, key) {
  if(value==null)return [];
  if(!Array.isArray(value)||value.some(name=>typeof name!=='string'))throw Error('Hermes plugins.'+key+' must be a YAML list of names.');
@@ -129,7 +172,7 @@ function pluginNames(value, key) {
 
 function pluginDocument(text) {
  const invalid=()=>Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
- const doc=parseDocument(text,{uniqueKeys:false,keepSourceTokens:true});
+ const doc=parseDocument(text,{uniqueKeys:false,keepSourceTokens:true,merge:true});
  if(doc.errors.length||doc.contents&&!isMap(doc.contents)&&doc.contents.value!==null)throw invalid();
  const section=doc.contents?.items?.find(({key})=>key?.value==='plugins');
  const plugins=section?.value;
@@ -139,7 +182,6 @@ function pluginDocument(text) {
   for(const {key} of map.items){
    const value=isScalar(key)?key.value:key;
    if(keys.has(value)&&!(map===plugins&&value==='enabled'))throw invalid();
-   if(map===plugins&&value==='<<')throw invalid();
    keys.add(value);
   }
  },Alias(_,alias){
@@ -191,13 +233,14 @@ export function editPluginSelection(text, additionsForDisabled) {
    throw error;
   }
  };
- const disabled=decode(pairs.find(({key})=>key?.value==='disabled')?.value,'disabled');
+ const inherited=isMap(plugins)?plugins.toJS(doc):{};
+ const disabled=pluginNames(inherited.disabled,'disabled');
  const names=[...new Set([
-  ...enabled.flatMap(({value})=>decode(value,'enabled')),
+  ...(enabled.length?enabled.flatMap(({value})=>decode(value,'enabled')):pluginNames(inherited.enabled,'enabled')),
   ...(additionsForDisabled?.(disabled)??[]),
  ])];
  if(!additionsForDisabled&&enabled.length<2)return {text,names};
- if(enabled.length===1&&JSON.stringify(decode(enabled[0].value,'enabled'))===JSON.stringify(names))return {text,names};
+ if(enabled.length<2&&Array.isArray(inherited.enabled)&&JSON.stringify(pluginNames(inherited.enabled,'enabled'))===JSON.stringify(names))return {text,names};
 
  const withAnchors=preserveSelectionAnchors(text,doc,enabled);
  if(withAnchors!==text){

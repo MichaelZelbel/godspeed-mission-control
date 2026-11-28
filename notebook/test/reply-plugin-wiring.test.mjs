@@ -218,13 +218,74 @@ test('the private publisher stages bytes privately and checks again after a Wind
  }
 });
 
+test('healthy merge keys keep inherited opt-ins and opt-outs through repair and wiring',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
+ const original='choices: &choices {enabled: [owner-plugin], disabled: [godspeed-headache, owner-opt-out]}\n'+
+  'plugins:\n  <<: *choices\nmodel:\n  provider: owner-provider\n';
+ fs.writeFileSync(file,original);
+ const recovered=spawnSync(process.execPath,[repair,home],{encoding:'utf8'});
+ assert.equal(recovered.status,0,recovered.stderr);
+ assert.equal(fs.readFileSync(file,'utf8'),original);
+ const wired=wire(root,home);
+ assert.equal(wired.status,0,wired.stderr);
+ const config=parseDocument(fs.readFileSync(file,'utf8'),{merge:true}).toJS();
+ assert.equal(config.plugins.enabled[0],'owner-plugin');
+ assert.ok(config.plugins.enabled.includes('godspeed-reply'));
+ assert.ok(!config.plugins.enabled.includes('godspeed-headache'));
+ assert.deepEqual(config.plugins.disabled,['godspeed-headache','owner-opt-out']);
+ assert.deepEqual(config.choices.enabled,['owner-plugin']);
+ assert.equal(config.model.provider,'owner-provider');
+});
+
+for(const timing of ['before moving the old profile','before linking the new profile']){
+ test('repair and wiring preserve an independent save '+timing,t=>{
+  const {root,home}=setup(t),file=path.join(home,'config.yaml'),hook=path.join(home,'save.mjs');
+  const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
+  const latest='plugins:\n  enabled: [owner-new]\n  disabled: [owner-opt-out]\nmodel:\n  provider: owner-new\n  default: new-model\n';
+  const beforeMove=timing.startsWith('before moving');
+  fs.writeFileSync(hook,`
+   import fs from 'node:fs';
+   import path from 'node:path';
+   import {execFileSync} from 'node:child_process';
+   const file=${JSON.stringify(file)}, latest=${JSON.stringify(latest)}, beforeMove=${beforeMove};
+   const rename=fs.renameSync,link=fs.linkSync;
+   const save=()=>execFileSync(process.execPath,['-e',\`
+    const fs=require('node:fs'),assert=require('node:assert/strict');
+    const [file,latest]=process.argv.slice(1);
+    fs.writeFileSync(file+'.owner',latest);
+    fs.renameSync(file+'.owner',file);
+    assert.equal(fs.readFileSync(file,'utf8'),latest);
+   \`,file,latest]);
+   fs.renameSync=(from,to)=>{
+    if(beforeMove&&(from===file||to===file))save();
+    return rename(from,to);
+   };
+   fs.linkSync=(from,to)=>{
+    if(!beforeMove&&to===file&&path.basename(from)==='proposed')save();
+    return link(from,to);
+   };
+  `);
+  for(const run of [
+   ()=>spawnSync(process.execPath,['--import',hook,repair,home],{encoding:'utf8'}),
+   ()=>wire(root,home,['--import',hook]),
+  ]){
+   fs.writeFileSync(file,'plugins:\n  enabled: [first]\n  enabled: [second]\n');
+   const result=run();
+   assert.equal(result.status,1,result.stderr);
+   assert.match(result.stderr,/changed while preparing its replacement/);
+   assert.equal(fs.readFileSync(file,'utf8'),latest);
+   assert.ok(!fs.readdirSync(home).some(name=>name.startsWith('.godspeed-config-')));
+  }
+ });
+}
+
 test('unsupported plugin selections stay intact',t=>{
  const {root,home}=setup(t),file=path.join(home,'config.yaml');
  const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
  for(const original of [
   'plugins:\n  enabled: [safe]\n  enabled: [{unexpected: value}]\n',
   'plugins:\n  enabled: [safe]\n  enabled: [*unresolved]\n',
-  'plugins:\n  <<: {enabled: [inherited]}\n',
   'plugins:\n  enabled: [safe]\n  enabled: [next]\n  disabled: [false]\n',
   'plugins:\n  enabled: [safe]\n  enabled: [next]\nmodel:\n  provider: first\n  provider: second\n',
  ]){
@@ -246,12 +307,13 @@ test('wiring keeps a newer config save and does not recreate a removed config',t
   else fs.writeFileSync(file,before);
   fs.writeFileSync(hook,`
    import fs from 'node:fs';
+   import path from 'node:path';
    const file=${JSON.stringify(file)}, current=${JSON.stringify(after)};
    const open=fs.openSync,sync=fs.fsyncSync;
    let staged;
    fs.openSync=(name,...options)=>{
     const fd=open(name,...options);
-    if(typeof name==='string'&&name.startsWith(file+'.')&&name.endsWith('.tmp'))staged=fd;
+    if(typeof name==='string'&&name.startsWith(path.join(path.dirname(file),'.godspeed-config-'))&&path.basename(name).startsWith('proposed.')&&name.endsWith('.tmp'))staged=fd;
     return fd;
    };
    fs.fsyncSync=fd=>{

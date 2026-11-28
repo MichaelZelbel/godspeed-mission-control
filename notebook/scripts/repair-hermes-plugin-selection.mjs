@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {editPluginSelection} from '../core/hermes-config.mjs';
+import {editPluginSelection,publishHermesConfig} from '../core/hermes-config.mjs';
 import {atomic} from '../core/records/store.mjs';
 
 const [home,backupDir]=process.argv.slice(2);
@@ -17,5 +17,5 @@ if(repaired!==text){
   if(!fs.readFileSync(backup).equals(original))throw Error('The pre-upgrade Hermes configuration copy could not be verified.');
   console.error(`Hermes configuration before repair: ${backup}. Keep this copy private. To recover the earlier configuration, compare it with ${file} and keep any changes made since the upgrade began.`);
  }
- atomic(file,repaired,{mode:0o600,expected:original});
+ publishHermesConfig(file,repaired,original);
 }
