@@ -120,6 +120,40 @@ export function configList(value){
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
 }
 
+// Without wiring's additions, leave a healthy selection byte-for-byte as it was.
+export function mergePluginSelection(text,additions){
+ const lines=linesOf(text);
+ const section=lines.findIndex(({line})=>/^\uFEFF?plugins:(?:[ \t]+#.*)?\s*$/.test(line));
+ const keys=[];
+ if(section!==-1){
+  const end=childrenEnd(lines,section,0);
+  for(let i=section+1;i<end;i++)if(/^  enabled:(?:\s|$)/.test(lines[i].line))keys.push(i);
+ }
+ if(!additions&&keys.length<2)return text;
+ const format=names=>'['+[...new Set(names)].map(name=>JSON.stringify(name)).join(', ')+']';
+ if(!keys.length)return setConfigValue(text,['plugins','enabled'],format(additions));
+
+ const enabled=[],edits=new Map();
+ const take=(index,prefix)=>{
+  const {line}=lines[index],ending=line.endsWith('\r')?'\r':'';
+  const [,value,comment='']=line.slice(prefix.length,line.length-ending.length).match(/^(.*?)([ \t]+#.*)?$/);
+  enabled.push(...configList(value.trim()));
+  edits.set(index,comment?prefix.match(/^ */)[0]+comment.trimStart()+ending:null);
+  return comment+ending;
+ };
+ let firstSuffix='';
+ for(const key of keys){
+  const suffix=take(key,'  enabled:');
+  if(key===keys[0])firstSuffix=suffix;
+  for(let i=key+1,end=childrenEnd(lines,key,2);i<end;i++){
+   const item=lines[i].line.match(/^ {2,}-(?=\s|$)/);
+   if(item)take(i,item[0]);
+  }
+ }
+ edits.set(keys[0],'  enabled: '+format([...enabled,...(additions??[])])+firstSuffix);
+ return lines.flatMap(({line},index)=>edits.has(index)?edits.get(index)??[]:line).join('\n');
+}
+
 // WHAT THE ASSISTANT OF A MISSION CONTROL MADE FROM THE STARTER NEEDS FROM HERMES, written on every
 // wiring. Each one was found by a live run of the book's prompts (9 October 2026), and each would
 // hit any model:

@@ -766,6 +766,8 @@ fi
 if [ ! -f "$root/.godspeed/sync-config.json" ] && git -C "$root" remote get-url origin >/dev/null 2>&1; then
   "$node" "$version/notebook/bin/godspeed.mjs" sync folder || echo 'The notebook was not joined to the repository; it works on this machine alone until it is.' >&2
 fi
+# Hermes reads plugin selections while resolving speech dependencies.
+"$node" "$version/notebook/scripts/repair-hermes-plugin-selection.mjs" "$HERMES_HOME"
 local_stt=available
 install_local_stt "$assistant" || {
   result=$?

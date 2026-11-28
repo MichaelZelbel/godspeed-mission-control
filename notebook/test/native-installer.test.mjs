@@ -34,6 +34,50 @@ test('the native installer provisions local transcription only on Hermes-support
  assert.match(source,/if \[ "\$result" -eq 2 \]; then local_stt=unavailable; else exit "\$result"; fi/,'unsupported machines continue, real provisioning failures stop');
 });
 
+test('the native installer repairs only the active Hermes profile before provisioning voice',options,t=>{
+ const dir=scratch('stt-profile'),home=dir+'/active',other=dir+'/original',config=home+'/config.yaml';
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ fs.mkdirSync(home);fs.mkdirSync(other);
+ const broken='plugins:\n  enabled: ["first"]\n# Model Configuration\n  enabled:\n  - second\n  disabled: ["godspeed-headache"]\nmodel:\n  enabled: true\n';
+ const repaired='plugins:\n  enabled: ["first", "second"]\n# Model Configuration\n  disabled: ["godspeed-headache"]\nmodel:\n  enabled: true\n';
+ fs.writeFileSync(other+'/config.yaml',broken);
+ fs.writeFileSync(dir+'/hermes','#!/bin/sh\nprintf "%s\\n" "$*"\nif [ -f "$HERMES_HOME/config.yaml" ]; then cat "$HERMES_HOME/config.yaml"; fi\nexit "$PM_RESULT"\n',{mode:0o755});
+ const source=fs.readFileSync(installer,'utf8').replaceAll('\r','');
+ const start=source.lastIndexOf('\nfi\n',source.indexOf('\nlocal_stt=available'))+4;
+ const end=source.indexOf('\n# Which Hermes the notebook');
+ assert.ok(start>3&&end>start);
+ const run=(result,arch='x86_64')=>sh(
+  'uname() { if [ "$1" = -s ]; then echo Linux; else echo "$FAKE_ARCH"; fi; }; '+
+  'node_for_install() { case "$1" in */wire-assistant.mjs) printf "wired %s\\n" "$GODSPEED_LOCAL_STT";; *) "$REAL_NODE" "$@";; esac; }; '+
+  source.slice(start,end),
+  {node:'node_for_install',version:slash(fileURLToPath(new URL('../..',import.meta.url))),
+   REAL_NODE:slash(process.execPath),assistant:dir+'/hermes',HERMES_HOME:home,original_home:other,PM_RESULT:String(result),FAKE_ARCH:arch}
+ );
+ fs.writeFileSync(config,broken,{mode:0o644});
+ let result=run(0);
+ assert.equal(result.status,0,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\n'+repaired+'wired available\n');
+ assert.equal(fs.readFileSync(other+'/config.yaml','utf8'),broken);
+ if(process.platform!=='win32')assert.equal(fs.statSync(config).mode&0o777,0o600);
+
+ const valid='plugins:\n# Model Configuration\n  enabled:\n  - first\n';
+ fs.writeFileSync(config,valid);
+ fs.utimesSync(config,0,0);
+ result=run(7);
+ assert.equal(result.status,7,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\n'+valid);
+ assert.equal(fs.statSync(config).mtimeMs,0);
+
+ fs.rmSync(config);
+ result=run(0);
+ assert.equal(result.status,0,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\nwired available\n');
+ assert.equal(fs.existsSync(config),false);
+ result=run(0,'armv7l');
+ assert.equal(result.status,0,result.err);
+ assert.equal(result.out,'wired unavailable\n');
+});
+
 // systemd is Linux's alone, and a Mac's /bin/bash 3.2 quotes the unit's values differently.
 test('the unit names the account, the folder and the commands exactly as systemd reads them',{skip:options.skip||(process.platform==='darwin'&&'systemd units are Linux only')},()=>{
   const env={root:'/srv/my 100% folder',state:'/srv/my 100% folder/.godspeed/integrated-runtime',node:'/opt/god$peed "x"/bin/node',service_user:'anna',service_group:'staff',HOME:'/home/anna',UNIT_PATH:'/opt/node/bin:/usr/bin'};

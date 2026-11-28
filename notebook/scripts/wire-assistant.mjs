@@ -6,7 +6,7 @@ import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
-import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,configList,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
+import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,configList,mergePluginSelection,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
 import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
@@ -14,7 +14,7 @@ import {installModelCommand} from './install-model-command.mjs';
 import {noteHermesMet} from '../core/starting-routines.mjs';
 import {keepOutOfGit} from '../core/first-commit.mjs';
 import {godspeedVoiceSettings,automaticTranscriptionLanguage,noteLocalTranscriptionCapability,renewElevenLabsCommand,chatVoiceDefaults,ownerChats} from '../core/voice-replies.mjs';
-import {GODSPEED_PLUGINS,enabledGodspeedPlugins} from '../core/godspeed-plugins.mjs';
+import {enabledGodspeedPlugins} from '../core/godspeed-plugins.mjs';
 const root=process.env.GODSPEED_WORKSPACE,home=process.argv[2];if(!root||!home)throw new Error("Set GODSPEED_WORKSPACE to your mission control folder and name your assistant's home folder");
 // The notebook is opened only where its records are needed (a starter-made mission control, or a
 // server's key): opening it reads every one of its files, and this runs at every install and every
@@ -182,29 +182,8 @@ let text=fs.existsSync(file)?fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''):
 // only when this file is made: an install that already had a config.yaml would never get it
 // otherwise, and an update runs this.
 text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
-if(!/^plugins:/m.test(text))text+='\nplugins:\n  enabled: ['+GODSPEED_PLUGINS.map(JSON.stringify).join(', ')+']\n';
-else{
- const block=text.match(/^plugins:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*/m)?.[0]||'';
- const names=enabledGodspeedPlugins(configList(readConfigValue(text,['plugins','disabled'])));
- // Hermes' config writer can leave its old flow list beside a new block list. Its next plugin
- // command refuses that file as duplicate YAML. Keep every user plugin and write one list before
- // Hermes is asked to read the file again.
- const lines=block.split('\n'),kept=[],enabled=[];let insert=-1;
- for(let i=0;i<lines.length;){
-  const own=lines[i].match(/^  enabled:\s*(.*?)\s*$/);
-  if(!own){kept.push(lines[i++]);continue;}
-  if(insert<0)insert=kept.length;
-  enabled.push(...configList(own[1]));i++;
-  while(i<lines.length&&/^(?:    |  - )/.test(lines[i])){
-   const item=lines[i].match(/^\s*-\s*(.*?)\s*$/);if(item)enabled.push(...configList(item[1]));
-   i++;
-  }
- }
- const all=[...new Set([...enabled,...names])],line='  enabled: ['+all.map(JSON.stringify).join(', ')+']';
- kept.splice(insert<0?kept.length-1:insert,0,line);
- const updated=kept.join('\n');
- text=text.replace(block,updated);
-}
+const disabledPlugins=configList(readConfigValue(text,['plugins','disabled']));
+text=mergePluginSelection(text,enabledGodspeedPlugins(disabledPlugins));
 const notebookTool=()=>{
   let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
     const keyFile=path.join(store.state,'assistant-mcp.json');let key;
