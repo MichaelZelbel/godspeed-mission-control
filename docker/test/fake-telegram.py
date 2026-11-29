@@ -110,7 +110,8 @@ class Fake:
         self.token = token
         self.cv = threading.Condition()
         self.updates, self.sent, self.edits, self.calls, self.deleted, self.requests = [], [], [], {}, [], []
-        self.actions = []   # sendChatAction: {"t": time, "chat_id": ..., "action": "typing"}
+        self.actions = []   # sendChatAction with both wall and monotonic clocks
+        self.callback_presses = []
         self.files = {}
         self.next_update, self.next_msg = 1, 100
         self.users = scenario.get("users", {})
@@ -157,6 +158,8 @@ class Fake:
                                       "message": {"message_id": msg["message_id"] if msg else 0, "chat": chat,
                                                   "date": int(msg["t"]) if msg else 0, "from": BOT,
                                                   "text": msg["text"] if msg else ""}}}
+            self.callback_presses.append({"chat_id": uid, "message_id": msg["message_id"] if msg else 0,
+                                          "monotonic_ns": time.monotonic_ns()})
         upd["update_id"] = self.next_update
         self.next_update += 1
         self.updates.append(upd)
@@ -180,7 +183,8 @@ class Fake:
                 kb = (p.get("reply_markup") or {}).get("inline_keyboard") or []
                 m = {"chat_id": p.get("chat_id"), "text": shown(p, "text"), "message_id": self.next_msg,
                      "buttons": [{"label": b.get("text"), "callback": b.get("callback_data")}
-                                 for row in kb for b in row], "t": time.time()}
+                                 for row in kb for b in row], "t": time.time(),
+                     "monotonic_ns": time.monotonic_ns()}
                 self.next_msg += 1
                 self.sent.append(m)
                 for r in self.rules:
@@ -202,7 +206,8 @@ class Fake:
             if method == "getWebhookInfo":
                 return {"url": "", "has_custom_certificate": False, "pending_update_count": 0}
             if method == "sendChatAction":
-                self.actions.append({"t": time.time(), "chat_id": p.get("chat_id"), "action": p.get("action")})
+                self.actions.append({"t": time.time(), "monotonic_ns": time.monotonic_ns(),
+                                     "chat_id": p.get("chat_id"), "action": p.get("action")})
             if method == "deleteMessage":
                 self.deleted.append(p.get("message_id"))
             if method == "editMessageText":
