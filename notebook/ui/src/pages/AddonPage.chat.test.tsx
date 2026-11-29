@@ -935,6 +935,52 @@ it.each(["composer", "transcript"])("keeps an editor-derived retry target for th
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Follow-up" });
 });
 
+it.each(["composer", "transcript"])("revises the visible suggestion after an editor-derived retry through the %s", async method => {
+  const replacement = {
+    ...preview, id: "replacement", token: "replacement-token",
+    fields: preview.fields.map(field => ({ ...field, value: "Warmer draft" })),
+  };
+  const followUp = {
+    ...replacement, id: "follow-up", token: "follow-up-token",
+    fields: replacement.fields.map(field => ({ ...field, value: "Warmest draft" })),
+  };
+  invoke.mockResolvedValueOnce({ data: { reply: "Initial suggestion.", proposal: preview }, error: null });
+  if (method === "composer") invoke.mockRejectedValueOnce(new Error("Revision failed."));
+  else invoke.mockResolvedValueOnce({ data: null, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Revision answered.", proposal: replacement }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered.", proposal: followUp }, error: null });
+  const { writes } = showPage();
+  const aboutInput = await screen.findByRole("textbox", { name: "About" }, WAIT);
+  const about = within(document.getElementById("addon-part-about")!);
+  fireEvent.focus(aboutInput);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(composer, { target: { value: "Make a suggestion" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await about.findByRole("button", { name: "Use this text" }, WAIT);
+
+  fireEvent.change(composer, { target: { value: "Make it warmer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findAllByText(method === "composer" ? "Revision failed." : "Send again", undefined, WAIT);
+  fireEvent.focus(screen.getByRole("textbox", { name: "Summary" }));
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await screen.findByText("Revision answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({
+    field: "about", proposal_id: "draft", message: "Make it warmer",
+  });
+  expect(about.getByRole("textbox", { name: "About" })).toHaveValue("Warmer draft");
+  expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
+
+  fireEvent.change(composer, { target: { value: "One more revision" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Follow-up answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({
+    field: "about", proposal_id: "replacement", message: "One more revision",
+  });
+  expect(about.getByRole("textbox", { name: "About" })).toHaveValue("Warmest draft");
+  expect(writes.filter(write => write.operation === "accept")).toEqual([]);
+});
+
 it.each([
   ["composer", "Discuss with Godspeed about Likes", "likes", "Likes"],
   ["transcript", "Discuss with Godspeed about Likes", "likes", "Likes"],

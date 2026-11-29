@@ -67,7 +67,11 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
           const selected = selection.current;
           return () => {
             if (selection.current !== selected) return;
-            setTopic(chat.focus(target.visit ? undefined : target) ?? title);
+            // A retry keeps its captured target for that one request. It must not
+            // take ownership away from a walkthrough that is already asking a
+            // different question, and a guided retry already has the right owner.
+            if (chat.visit || target.visit) return;
+            setTopic(chat.focus(target) ?? title);
           };
         }} />}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">

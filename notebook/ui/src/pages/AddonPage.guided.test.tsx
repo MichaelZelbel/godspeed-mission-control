@@ -207,6 +207,34 @@ it("takes a bare answer into a field preview and navigates through chat without 
   expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });
 
+it("keeps a live walkthrough question after retrying an earlier field discussion", async () => {
+  invoke.mockRejectedValueOnce(new Error("About did not answer."));
+  invoke.mockResolvedValueOnce({ data: { reply: "What do you enjoy?", walkQuestion: "likes-question" }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "About retry answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes answer received." }, error: null });
+  show({ about: "Already written.", steps: true });
+
+  fireEvent.focus(await screen.findByRole("textbox", { name: "About" }, WAIT));
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  await chat("Earlier About question");
+  await screen.findAllByText("About did not answer.", undefined, WAIT);
+
+  fireEvent.click(screen.getByRole("button", { name: "Lead me through" }));
+  await screen.findByText("What do you enjoy?", undefined, WAIT);
+  expect(screen.getByRole("region", { name: "Guided walk" })).toHaveTextContent("Step 2 of 2: Likes");
+
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("About retry answered.", undefined, WAIT);
+  expect(asked()[2]).toMatchObject({ field: "about", message: "Earlier About question", guided: undefined });
+  expect(screen.queryByText("Talking with Godspeed about About.")).toBeNull();
+
+  await chat("Coffee and walks");
+  await screen.findByText("Likes answer received.", undefined, WAIT);
+  expect(asked()[3]).toMatchObject({
+    field: "likes", message: "Coffee and walks", guided: true, walk_question: "likes-question",
+  });
+});
+
 it("ignores a walkthrough response from an earlier visit to the same field", async () => {
   let complete!: (value: unknown) => void;
   invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));

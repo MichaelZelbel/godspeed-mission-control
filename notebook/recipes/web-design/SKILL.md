@@ -184,10 +184,8 @@ Full procedure: [references/verify.md](references/verify.md). Short version:
    It shoots desktop 1440, phone 390 and 360, and reduced motion (full page,
    first viewport, and 1:1 slices), and reports overflow, colliding text,
    console errors, failed requests, font CDNs, visible dashes and filler
-   words, contrast, missing accessible names and alt text, small tap targets, no button
+   words, contrast, missing labels and alt text, small tap targets, no button
    above the fold, pages with no visual material, and link preview problems.
-   Inspect persistent form labels separately. A placeholder can provide an
-   accessible name and still disappear when someone types.
 2. **Look at the screenshots yourself.** The script proves mechanics; it
    cannot see a flat hero, a hidden word or a page that means nothing.
    Essential: every `*-first.png`, every `phone390-slice*.png`, the desktop
