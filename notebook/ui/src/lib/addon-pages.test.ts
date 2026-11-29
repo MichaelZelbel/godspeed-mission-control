@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 async function tabs() {
   const streams: Stream[] = [];
@@ -27,6 +28,8 @@ async function tabs() {
     tail = next;
     return next;
   });
+  const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ addons: [] }) }));
+  vi.stubGlobal("fetch", fetch);
   vi.stubGlobal("navigator", { locks: { request } });
   vi.stubGlobal("BroadcastChannel", Channel);
   vi.stubGlobal("EventSource", Stream);
@@ -34,25 +37,28 @@ async function tabs() {
   const first = await import("./addon-pages");
   vi.resetModules();
   const second = await import("./addon-pages");
-  return { first, second, streams, channels, request };
+  return { first, second, streams, channels, request, fetch };
 }
 
 it("shares ownership across tabs, forwards invalidations, and hands off on pagehide", async () => {
   const { first, second, streams, channels, request } = await tabs();
-  const off = [first.subscribeToAddonChanges(), first.subscribeToAddonChanges(), second.subscribeToAddonChanges()];
+  const sidebar = renderHook(() => first.useAddonCatalog());
+  const palette = renderHook(() => first.useAddonCatalog());
+  const follower = renderHook(() => second.useAddonCatalog());
   const changed = vi.fn();
   window.addEventListener(first.ADDONS_CHANGED, changed);
   try {
-    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    await vi.waitFor(() => expect(follower.result.current).toEqual({ menus: [], installed: [] }));
+    expect(streams).toHaveLength(1);
     expect(request).toHaveBeenCalledTimes(2);
     expect(channels.size).toBe(2);
     expect(streams[0].url).toBe("/api/addons/events");
-    streams[0].onmessage?.({ data: '["example"]' });
+    await act(async () => { streams[0].onmessage?.({ data: '["example"]' }); });
     expect(changed.mock.calls.map(([event]) => event.detail)).toEqual([undefined, ["example"]]);
 
-    off.shift()?.();
+    sidebar.unmount();
     expect(streams[0].close).not.toHaveBeenCalled();
-    off.shift()?.();
+    palette.unmount();
     expect(streams[0].close).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(streams).toHaveLength(2));
     expect(channels.size).toBe(1);
@@ -64,20 +70,21 @@ it("shares ownership across tabs, forwards invalidations, and hands off on pageh
     await vi.waitFor(() => expect(streams).toHaveLength(3));
     expect(channels.size).toBe(1);
   } finally {
-    off.forEach(unsubscribe => unsubscribe());
+    follower.unmount();
     window.removeEventListener(first.ADDONS_CHANGED, changed);
   }
 });
 
 it("leaves persistent connections closed when coordination is unavailable", async () => {
-  const { first, streams, request } = await tabs();
+  const { first, streams, request, fetch } = await tabs();
   vi.stubGlobal("BroadcastChannel", undefined);
-  const off = first.subscribeToAddonChanges();
-  try {
-    await Promise.resolve();
-    expect(streams).toHaveLength(0);
-    expect(request).not.toHaveBeenCalled();
-  } finally {
-    off();
-  }
+  vi.useFakeTimers();
+  renderHook(() => first.useAddonCatalog());
+  await act(async () => {});
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { vi.advanceTimersByTime(first.ADDON_REFRESH_MS); });
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(streams).toHaveLength(0);
+  expect(request).not.toHaveBeenCalled();
 });

@@ -132,7 +132,7 @@ it("takes a bare answer into a field preview and navigates through chat without 
   expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });
 
-it("ignores a walkthrough response that arrives after Skip", async () => {
+it("ignores a walkthrough response from an earlier visit to the same field", async () => {
   let complete!: (value: unknown) => void;
   invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
   show();
@@ -140,8 +140,11 @@ it("ignores a walkthrough response that arrives after Skip", async () => {
   await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Skip" }));
   await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about"), WAIT);
   await act(async () => complete({ data: { reply: "Late", proposal: proposalFor("about", "About") } }));
-  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("");
+  expect(screen.queryByText("Late")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
   expect(screen.queryByText(/Another draft is ready/)).toBeNull();
 });
 
@@ -196,4 +199,27 @@ it("shares Back, Next and Skip with chat and never approves a draft through move
   fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
   await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
   expect(writes).toEqual([{ page: "profile", operation: "accept", token: "preview" }]);
+});
+
+it("blocks button and typed movement while accepting a draft", async () => {
+  show({ about: "Already written.", steps: true, listLikes: true });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "accept") {
+      return new Promise(resolve => { finish = resolve; });
+    }
+    return normalFetch(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  for (const command of ["Next", "Skip", "Back", "Stop"]) {
+    expect(screen.getByRole("button", { name: command, exact: true })).toBeDisabled();
+    await chat(command.toLowerCase());
+  }
+  expect(screen.getByRole("region", { name: "Guided walk" })).toHaveTextContent("Step 2 of 2: Likes");
+  expect(screen.getAllByText("Wait until the draft is saved.")).toHaveLength(4);
+  expect(asked()).toHaveLength(1);
+  await act(async () => finish(new Response(JSON.stringify({ state: "saved", warnings: [] }))));
+  expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
 });

@@ -79,7 +79,7 @@ function joinUpdates() {
 
 const suspendUpdates = () => leaveUpdates?.();
 
-export function subscribeToAddonChanges() {
+function subscribeToAddonChanges() {
   if (++subscribers === 1) {
     window.addEventListener("pagehide", suspendUpdates);
     window.addEventListener("pageshow", joinUpdates);
