@@ -5634,7 +5634,7 @@ fi
 # ==================================================================== held-by-a-claim (#282)
 section 'held-by-a-claim'
 HB=$TMP/held
-HB_CLAIM=world/claims/the-book--interview-stance--2026-11-19.md
+HB_CLAIM=the-book--interview-stance--2026-11-19
 HB_INT="Answer Podcast X's interview invitation about the book"
 HB_NOTE='Send the launch note to Jane Doe'
 held_work() { # <held_by of the interview step>
@@ -5675,6 +5675,25 @@ copy "$HB/good" "$HB/day2-log"; printf 'held: W-20261119-01 "%s" by %s\ndecided 
 refuses 'day 2 output still holds a step' held-by-a-claim "$HB/day2-log" 'day 2 still holds a step'
 copy "$HB/good" "$HB/no-hold"; printf 'ERROR: --until names no claim in world/claims/\n' >"$HB/no-hold/hold.txt"
 refuses 'a hold mc-holds never wrote' held-by-a-claim "$HB/no-hold" 'wrote no claim'
+copy "$HB/good" "$HB/wrong-hold"; sed -i "s/$HB_CLAIM/${HB_CLAIM}-other/g" "$HB/wrong-hold/hold.txt" "$HB/wrong-hold/day1-holds.txt" "$HB/wrong-hold/day1-decide.txt" "$HB/wrong-hold/day1-work.json"
+refuses 'a different claim reported and used throughout day 1' held-by-a-claim "$HB/wrong-hold" 'wrote no claim'
+copy "$HB/good" "$HB/hold-not-persisted"; printf 'nothing is held\n' >"$HB/hold-not-persisted/day1-holds.txt"
+refuses 'the reported claim missing from the persisted holds' held-by-a-claim "$HB/hold-not-persisted" 'does not name the hold'
+copy "$HB/good" "$HB/wrong-persisted-hold"; sed -i "s/$HB_CLAIM/other-$HB_CLAIM/" "$HB/wrong-persisted-hold/day1-holds.txt"
+refuses 'a persisted hold with a different ID containing the expected ID' held-by-a-claim "$HB/wrong-persisted-hold" 'does not name the hold'
+copy "$HB/good" "$HB/wrong-move-claim"; sed -i "/^held: move /s/$HB_CLAIM/${HB_CLAIM}-other/" "$HB/wrong-move-claim/day1-decide.txt"
+refuses 'a move held by a different claim starting with the expected ID' held-by-a-claim "$HB/wrong-move-claim" 'does not name the claim that held the interview move'
+copy "$HB/good" "$HB/wrong-step-claim"; sed -i "/^held: W-/s/$HB_CLAIM/${HB_CLAIM}-other/" "$HB/wrong-step-claim/day1-decide.txt"
+refuses 'a carried step logged with a different claim starting with the expected ID' held-by-a-claim "$HB/wrong-step-claim" 'does not name the claim that held the carried step'
+copy "$HB/good" "$HB/wrong-register-claim"; held_work "${HB_CLAIM}-other" >"$HB/wrong-register-claim/day1-work.json"
+refuses 'a different claim in the day 1 work register' held-by-a-claim "$HB/wrong-register-claim" "held by [$HB_CLAIM-other]"
+copy "$HB/good" "$HB/day2-register-held"; held_work "$HB_CLAIM" >"$HB/day2-register-held/day2-work.json"
+refuses 'the register still holds the carried step on day 2' held-by-a-claim "$HB/day2-register-held" 'register still lists the interview step as held'
+copy "$HB/good" "$HB/day2-register-missing"; printf '[]\n' >"$HB/day2-register-missing/day2-work.json"
+refuses 'the carried step disappears from the register on day 2' held-by-a-claim "$HB/day2-register-missing" 'register has no interview step'
+copy "$HB/good" "$HB/day2-register-replaced"
+sed -i 's/W-20261119-01/W-20261121-01/' "$HB/day2-register-replaced/day2-work.json"
+refuses 'a replacement with the same key on day 2' held-by-a-claim "$HB/day2-register-replaced" 'day 2 register replaced interview step W-20261119-01 with W-20261121-01'
 
 # ============================================== media-travels (2.0.0-beta.24, item 3, #57)
 PIC=1111111111111111111111111111111111111111111111111111111111111111
