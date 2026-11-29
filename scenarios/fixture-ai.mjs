@@ -1,8 +1,9 @@
 import { createServer } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 const [scenario, readyFile, logFile] = process.argv.slice(2);
-const { key, model } = JSON.parse(readFileSync(0, 'utf8'));
+const { key, model, tls } = JSON.parse(readFileSync(0, 'utf8'));
 const briefScenarios = new Set(['briefing-breaks-a-rule', 'brief-asked-in-chat']);
 const customProviderProbes = new Set(['/api/v1/models', '/api/tags', '/v1/props', '/props', '/version']);
 
@@ -83,6 +84,41 @@ function coachReply(input, user) {
   }
 }
 
+const backupSubject = 'The nightly backup of your notebook to GitHub stopped';
+const refusedSignIn = 'At 03:00 GitHub refused the sign-in this computer uses for the backup';
+const safeNotes = 'Your notes are safe on this computer; the copy on GitHub is from the day before';
+const backupReport = 'The notebook backup to GitHub stopped because GitHub refused its sign-in at 03:00. Your notes are safe on this computer. The copy on GitHub is from the day before.';
+
+function reportReply(data, user, context) {
+  if (data?.kind === 'background-report' && data.handover?.about === backupSubject &&
+      data.handover.facts?.includes(refusedSignIn) && data.handover.facts.includes(safeNotes)) {
+    return ['report-write', JSON.stringify({ reports: [{ about: backupSubject, text: backupReport }] })];
+  }
+  if (user === 'what is this about?' && context.includes('[godspeed-reports]') &&
+      context.includes(backupSubject) && context.includes(refusedSignIn) && context.includes(safeNotes)) {
+    return ['report-answer', backupReport];
+  }
+}
+
+function stepReply(user, context) {
+  if (user === 'yes' && context.includes('[godspeed-step]')) {
+    if (context.includes('the program has recorded it. Confirm in one plain sentence what happens now: The books are renewed')) {
+      return ['step-books', 'The books are renewed.'];
+    }
+    if (context.includes('2 things wait for an answer') &&
+        context.includes('Water the balcony plants this week') && context.includes('Cancel the renewal of your gym membership')) {
+      return ['step-question', 'Did you mean watering the balcony plants or cancelling the gym membership?'];
+    }
+  }
+  if (user === 'the plants one' && context.includes('[godspeed-step]') &&
+      context.includes('the program has recorded it. Confirm in one plain sentence what happens now: The plants are watered')) {
+    return ['step-plants', 'The plants are watered.'];
+  }
+  if (user === 'yes' && !context.includes('[godspeed-step]')) {
+    return ['step-no-waiting', 'What would you like to do next?'];
+  }
+}
+
 function completion(input) {
   if (!Array.isArray(input.messages) || input.model !== model) return;
   const user = input.messages.findLast(message => message.role === 'user')?.content;
@@ -94,6 +130,11 @@ function completion(input) {
   if (data?.kind === 'connection-check' && data.contract === 'Reply with OK.') return ['connection-check', 'OK'];
   if (user === 'Are you there?' && input.messages.some(message =>
     message.role === 'system' && message.content === 'Reply with the single word Connected.')) return ['routine-connect', 'Connected'];
+  if (tls && user === 'Reply with the single word: ready') return ['setup-ready', 'ready'];
+  if (scenario === 'plain-yes' || scenario === 'what-was-that') {
+    const context = input.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+    return scenario === 'plain-yes' ? stepReply(user, context) : reportReply(data, user, context);
+  }
   if (scenario === 'update-keeps-everything' && user === 'Reply with the single word Hello.') return ['update-greeting', 'Hello'];
   if (briefScenarios.has(scenario)) return briefReply(data);
   if (scenario === 'talk-prep-honest') {
@@ -127,23 +168,33 @@ function sendCompletion(response, input, content, toolCalls) {
 }
 
 const log = (entry) => appendFileSync(logFile, entry + '\n');
-const server = createServer(async (request, response) => {
+async function handle(request, response) {
+  const route = tls ? request.url.replace(/^\/api(?=\/v1\/)/, '') : request.url;
   const reject = () => {
     log('unmatched');
     sendJson(response, 422, { error: { message: 'No matching scenario AI request' } });
   };
-  const models = request.method === 'GET' && request.url === '/v1/models';
-  if (models && !request.headers.authorization) {
-    log('models anonymous');
+  const models = request.method === 'GET' && route === '/v1/models';
+  const accountKey = tls && request.method === 'GET' && route === '/v1/key';
+  if ((models || accountKey) && !request.headers.authorization) {
+    log(models ? 'models anonymous' : 'account anonymous');
     return sendJson(response, 401, { error: { message: 'Fixture credentials required' } });
   }
   if (request.headers.authorization !== 'Bearer ' + key) return reject();
+  if (accountKey) {
+    log('account key');
+    return sendJson(response, 200, { data: { usage_daily: 0, limit: 100, limit_remaining: 100 } });
+  }
+  if (tls && request.method === 'GET' && route === '/v1/credits') {
+    log('account credits');
+    return sendJson(response, 200, { data: { balance: 100 } });
+  }
   const modelRecord = { id: model, object: 'model', context_length: 65536 };
   if (models) {
     log('models discovery');
     return sendJson(response, 200, { object: 'list', data: [modelRecord] });
   }
-  if (request.method === 'GET' && request.url === '/v1/models/' + model) {
+  if (request.method === 'GET' && route === '/v1/models/' + model) {
     log('models detail');
     return sendJson(response, 200, modelRecord);
   }
@@ -153,7 +204,7 @@ const server = createServer(async (request, response) => {
     log('models custom-provider-probe');
     return sendJson(response, 404, { error: { message: 'OpenAI-compatible fixture' } });
   }
-  if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return reject();
+  if (request.method !== 'POST' || route !== '/v1/chat/completions') return reject();
   let body = '';
   try {
     for await (const chunk of request) body += chunk;
@@ -166,6 +217,9 @@ const server = createServer(async (request, response) => {
   } catch {
     reject();
   }
-});
+}
 
-server.listen(0, '127.0.0.1', () => writeFileSync(readyFile, String(server.address().port)));
+const server = tls
+  ? createTlsServer({ key: readFileSync('key.pem'), cert: readFileSync('/tmp/scenario-ai-ca.pem') }, handle)
+  : createServer(handle);
+server.listen(tls ? 443 : 0, '127.0.0.1', () => writeFileSync(readyFile, String(server.address().port)));

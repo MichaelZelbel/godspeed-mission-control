@@ -4,6 +4,10 @@
 SERVER_DIR=${GODSPEED_SCENARIO_SERVER_DIR:-/opt/godspeed-mission-control}
 INGEST_PORT=${GODSPEED_SCENARIO_INGEST_PORT:-47832}
 SERVER_SPARSE_TABLES=()
+SERVER_FIXTURE_COMPOSE=()
+SERVER_TELEGRAM_COMPOSE=()
+. "${BASH_SOURCE[0]%/*}/fixture-ai.sh"
+. "${BASH_SOURCE[0]%/*}/server-fixture-ai.sh"
 
 # The /server installer owns the Compose project and its generated container names. Resolve the
 # current service container through that exact invocation each time because a scenario may recreate
@@ -50,9 +54,13 @@ server_clock_at() { # <moment, ISO with Z>
   say "The server notebook's own clock is set to $1"
   printf 'services:\n  godspeed:\n    environment:\n      GODSPEED_NOW: "%s"\n' "$1" |
     sudo tee "$SERVER_DIR/compose.override.yaml" >/dev/null || fail "the server's clock could not be moved"
-  server_compose -f "$SERVER_DIR/compose.override.yaml" up -d --force-recreate >&2 ||
+  if [ -n "${SERVER_FIXTURE_CONFIG:-}" ]; then
+    server_fixture_collect || fail 'the Docker AI fixture log could not be kept'
+  fi
+  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" "${SERVER_TELEGRAM_COMPOSE[@]}" -f "$SERVER_DIR/compose.override.yaml" up -d --force-recreate >&2 ||
     fail "the server could not be started again with its clock moved to $1"
   server_healthy 300 || fail "the server is not healthy after its clock was moved to $1"
+  server_fixture_start
 }
 
 server_connects_the_model() {
@@ -145,9 +153,14 @@ server_telegram_setup() { # [without-ai]
   fi
   sudo tee "$SERVER_DIR/compose.scenario-telegram.yaml" <"$EVIDENCE/.scenario-telegram-compose.yaml" >/dev/null ||
     fail 'the server could not direct its installed Telegram client to the local stand-in'
-  server_compose -f "$SERVER_DIR/compose.scenario-telegram.yaml" up -d --force-recreate >&2 ||
+  if [ -n "${SERVER_FIXTURE_CONFIG:-}" ]; then
+    server_fixture_collect || fail 'the Docker AI fixture log could not be kept'
+    SERVER_TELEGRAM_COMPOSE=(-f "$SERVER_DIR/compose.scenario-telegram.yaml")
+  fi
+  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" -f "$SERVER_DIR/compose.scenario-telegram.yaml" up -d --force-recreate >&2 ||
     fail 'the server could not restart with its Telegram API endpoint set to the local stand-in'
   server_healthy 300 || fail 'the Docker server is not healthy after its Telegram endpoint was set'
+  server_fixture_start
   "$NODE" "$HERE/server-telegram.mjs" setup --server "$(server_container)" --evidence "$EVIDENCE" --notebook-port "$INGEST_PORT" \
     --token "$SERVER_TELEGRAM_TOKEN" --owner "$SERVER_TELEGRAM_OWNER" "${setup[@]}" ||
     fail 'the installed Docker Telegram setup did not hand the bot to its gateway'

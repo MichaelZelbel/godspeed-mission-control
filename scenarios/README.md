@@ -160,11 +160,11 @@ Named by the job, never in a file here (for the scenarios above that await their
 | `chat-tidy-at-night`, `deadline-closes-itself` | `GODSPEED_SCENARIO_AI_KEY` | the tidied chat and the next message need a model; Settings' own replacement of a key tests the new key with one; the same two say which. `missed-routine` and `disk-filling` need none |
 | `day-becomes-facts` | `GODSPEED_SCENARIO_AI_KEY` | the installed remembered-facts routine extracts from the invented archive with the scenario AI; the same URL and model variables say which. The workouts and Hermes fixtures need no real account or key. |
 
-### Deterministic AI on disposable native runners
+### Deterministic AI on disposable runners
 
 Set `GODSPEED_SCENARIO_AI_FIXTURE=1` with the usual stage argument for
 `update-keeps-everything`, `briefing-breaks-a-rule`, `brief-asked-in-chat`,
-`talk-prep-honest` or `telegram-language`. Start each on a clean, disposable
+`talk-prep-honest`, `telegram-language`, `plain-yes` or `what-was-that`. Start each on a clean, disposable
 runner with no real model credentials or existing assistant state. Invoke the
 scenario directly.
 
@@ -173,6 +173,10 @@ GODSPEED_SCENARIO_AI_FIXTURE=1 bash scenarios/briefing-breaks-a-rule.sh <stage-r
 ```
 
 The acting part uses a fresh loopback provider and synthetic credentials.
+For the Docker journeys the provider listens inside the installed container
+on loopback TLS. The container trusts a private certificate for the duration
+of the run and is disconnected from external Docker networks before receiving
+synthetic AI credentials.
 `ai.txt` labels the evidence as fixture-only and `fixture-ai.log` contains
 request classes and matched branches. The scenario fails if an expected
 request is missing or a request is rejected by the fixture. Pass the evidence

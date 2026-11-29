@@ -44,11 +44,13 @@ two_asks_file() { # <label> <about 1> <question 1> <yes 1> <no 1> <about 2> <que
 }
 
 act() {
-  need_the_ai_key "the owner's plain \"yes\" read in the chat"
+  fixture_ai_clear_inputs
+  fixture_ai_requested || need_the_ai_key "the owner's plain \"yes\" read in the chat"
   fresh_evidence
   install_paths
   need_node
   server_install
+  server_fixture_prepare
   server_connects_the_model
   phase 'the owner on the installed Docker Telegram gateway, and the fixture asker'
   server_telegram_setup
@@ -82,6 +84,7 @@ act() {
   server_telegram_press d-no inspection No; server_snapshot_table d-no approvals
   server_telegram_say d yes; server_snapshot_table d approvals
   server_telegram_snapshot
+  server_fixture_matches step-books step-question step-plants step-no-waiting
   server_manifest
   rm -f "$EVIDENCE"/.[a-z]*
 }

@@ -1,0 +1,98 @@
+# Sourced by server-lib.sh for the explicit Docker fixture journeys.
+server_fixture_prepare() {
+  fixture_ai_requested || return 0
+  [ "${GODSPEED_SCENARIO_REUSE_SERVER:-}" != 1 ] || fail 'fixture AI requires a fresh disposable Docker server'
+  SERVER_FIXTURE_DIR=$(mktemp -d) || fail 'the Docker AI fixture directory could not be made'
+  local dir=$SERVER_FIXTURE_DIR
+  trap server_fixture_stop EXIT
+  openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=openrouter.ai \
+    -addext subjectAltName=DNS:openrouter.ai -days 1 -keyout "$dir/key.pem" -out "$dir/cert.pem" \
+    >"$dir/certificate.log" 2>&1 || fail 'the Docker AI fixture certificate could not be made'
+  cat >"$dir/compose.yaml" <<EOF_COMPOSE
+services:
+  godspeed:
+    extra_hosts:
+      - "openrouter.ai:127.0.0.1"
+    volumes:
+      - "$dir/cert.pem:/tmp/scenario-ai-ca.pem:ro"
+    environment:
+      NODE_EXTRA_CA_CERTS: /tmp/scenario-ai-ca.pem
+      SSL_CERT_FILE: /tmp/scenario-ai-ca.pem
+      REQUESTS_CA_BUNDLE: /tmp/scenario-ai-ca.pem
+      NO_PROXY: "*"
+      no_proxy: "*"
+EOF_COMPOSE
+  SERVER_FIXTURE_COMPOSE=(-f "$dir/compose.yaml")
+  AI_URL=https://openrouter.ai/api/v1
+  AI_MODEL=anthropic/claude-haiku-5.5
+  GODSPEED_SCENARIO_AI_KEY="sk-or-v1-scenario-$("$NODE" -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+  SERVER_FIXTURE_CONFIG=$("$NODE" -e 'console.log(JSON.stringify({key:process.argv[1],model:process.argv[2],tls:true}))' \
+    "$GODSPEED_SCENARIO_AI_KEY" "$AI_MODEL") || fail 'the Docker AI fixture credentials could not be made'
+  printf '%s\n' 'fixture-only AI' >"$EVIDENCE/ai.txt"
+  : >"$EVIDENCE/fixture-ai.log"
+  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" up -d --force-recreate >&2 ||
+    fail 'the server could not restart with fixture AI trust'
+  server_healthy 300 || fail 'the server is not healthy with fixture AI trust'
+  server_fixture_start
+}
+
+server_fixture_start() {
+  [ -n "${SERVER_FIXTURE_CONFIG:-}" ] || return 0
+  local container networks network dir=$SERVER_FIXTURE_DIR
+  container=$(server_container) && [ -n "$container" ] || fail 'the Docker AI fixture found no server'
+  networks=$(sudo docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$container") ||
+    fail 'the Docker AI fixture could not inspect server networks'
+  for network in $networks; do
+    sudo docker network disconnect "$network" "$container" || fail 'the Docker AI fixture could not isolate the server'
+  done
+  SERVER_FIXTURE_CONTAINER=$container
+  sudo docker exec "$container" mkdir -m 700 /tmp/scenario-ai &&
+    sudo docker cp "$HERE/fixture-ai.mjs" "$container:/tmp/scenario-ai/fixture-ai.mjs" &&
+    sudo docker cp "$dir/key.pem" "$container:/tmp/scenario-ai/key.pem" &&
+    sudo docker exec -i "$container" sh -c '
+      cd /tmp/scenario-ai || exit 1
+      cat >config.json
+      : >matches
+      node fixture-ai.mjs "$1" ready matches <config.json >server.log 2>&1 &
+      echo "$!" >pid
+    ' sh "$SCENARIO" <<<"$SERVER_FIXTURE_CONFIG" || fail 'the Docker AI fixture could not start'
+  wait_for 10 'the isolated server AI fixture to listen over TLS' server_fixture_ready ||
+    fail 'the Docker AI fixture did not start over trusted loopback TLS'
+}
+
+server_fixture_ready() {
+  in_server test -s /tmp/scenario-ai/ready &&
+    in_server curl -fsS --cacert /tmp/scenario-ai-ca.pem --max-time 2 \
+      -H "Authorization: Bearer $GODSPEED_SCENARIO_AI_KEY" "$AI_URL/models" >/dev/null
+}
+
+server_fixture_collect() {
+  [ -n "${SERVER_FIXTURE_CONTAINER:-}" ] || return 0
+  sudo docker exec "$SERVER_FIXTURE_CONTAINER" cat /tmp/scenario-ai/matches >"$SERVER_FIXTURE_DIR/matches.$SERVER_FIXTURE_CONTAINER" &&
+    cat "$SERVER_FIXTURE_DIR"/matches.* >"$EVIDENCE/fixture-ai.log"
+}
+
+server_fixture_stop() {
+  local container=${SERVER_FIXTURE_CONTAINER:-}
+  if [ -n "$container" ]; then
+    server_fixture_collect 2>/dev/null || true
+    sudo docker exec "$container" sh -c '
+      if [ -s /tmp/scenario-ai/pid ]; then
+        kill "$(cat /tmp/scenario-ai/pid)" 2>/dev/null || true
+      fi
+    ' >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "$SERVER_FIXTURE_DIR"
+}
+
+server_fixture_matches() {
+  [ -n "${SERVER_FIXTURE_CONFIG:-}" ] || return 0
+  server_fixture_ready && server_fixture_collect || fail 'the Docker AI fixture stopped before the journey ended'
+  if grep -qx 'unmatched' "$EVIDENCE/fixture-ai.log"; then
+    fail 'the Docker AI fixture rejected an unmatched request (see fixture-ai.log)'
+  fi
+  local entry
+  for entry in settings setup-ready "$@"; do
+    grep -Fxq "completion $entry" "$EVIDENCE/fixture-ai.log" || fail "the Docker AI fixture did not see $entry"
+  done
+}
