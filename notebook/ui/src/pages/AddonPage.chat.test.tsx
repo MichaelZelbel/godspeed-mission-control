@@ -121,7 +121,7 @@ it("edits, undoes and remounts a linked draft before saving the checked group on
   fireEvent.change(about, { target: { value: "My revised draft" } });
   fireEvent.blur(about);
   fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
-  await screen.findByText("Notebook home", WAIT);
+  await screen.findByText("Notebook home", undefined, WAIT);
   expect(writes).toEqual([]);
   fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
   expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("My revised draft");
@@ -130,7 +130,7 @@ it("edits, undoes and remounts a linked draft before saving the checked group on
   expect(writes).toEqual([{ operation: "prepare", page: "profile", id: "draft", values: { about: "My revised draft" } }]);
 
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await screen.findByText("Draft saved.", WAIT);
+  await screen.findByText("Draft saved.", undefined, WAIT);
   expect(writes.at(-1)).toEqual({ operation: "accept", page: "profile", token: "checked" });
   expect(writes).toHaveLength(2);
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("My revised draft");
