@@ -460,9 +460,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         :scope.file===undefined?part?.action:undefined;
       if(command!==acknowledged.command)return missing();
     }
-    const answer=await addonNotebook.job(addonId,jobId,{managed:true,stop});
+    let answer=await addonNotebook.job(addonId,jobId,{managed:true,stop});
     if(!addonNotebook.installed(addonId))return missing();
-    if(!answer||answer.job&&answer.job!==jobId)return send(res,503,{error:'The add-on could not report this job yet.'});
+    if(!answer||answer.job&&answer.job!==jobId){
+      if(current)return send(res,503,{error:'The add-on could not report this job yet.'});
+      answer={state:'failed',message:'The add-on did not answer.',refresh:false};
+    }
     if(!current&&acknowledged.state==='working')acknowledged.state=answer.state;
     return send(res,200,answer);
   }

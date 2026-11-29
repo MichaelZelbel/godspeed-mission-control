@@ -118,7 +118,11 @@ it("uses listed pictures, confirms removal, and retains a failed upload selectio
   }
 });
 
-it.each([{ jobs: [] }, { jobs: [{ part: "other", job: "other-attempt" }] }])("follows and retries an unlisted job with jobs $jobs", async ({ jobs }) => {
+it.each([
+  { jobs: undefined, failure: "The add-on did not answer." },
+  { jobs: [], failure: "Could not suggest photos." },
+  { jobs: [{ part: "other", job: "other-attempt" }], failure: "Could not suggest photos." },
+])("shows '$failure' and retries an unlisted job with jobs $jobs", async ({ jobs, failure }) => {
   vi.useFakeTimers();
   let starts = 0;
   let current = { state: "working", message: "Looking at photos.", progress: 0.25 };
@@ -134,10 +138,10 @@ it.each([{ jobs: [] }, { jobs: [{ part: "other", job: "other-attempt" }] }])("fo
   expect(screen.getByText("Looking at photos.")).toBeVisible();
   expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
   expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
-  expect(screen.queryAllByRole("button", { name: "Stop" })).toHaveLength(jobs.length);
-  current = { state: "failed", message: "Could not suggest photos.", progress: 0.25 };
+  expect(screen.queryAllByRole("button", { name: "Stop" })).toHaveLength(jobs?.length ?? 0);
+  current = { state: "failed", message: failure, progress: 0.25 };
   await tick(2000);
-  expect(screen.getByText("Could not suggest photos.")).toBeVisible();
+  expect(screen.getByText(failure)).toBeVisible();
   expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
   await click("Suggest");
   expect(calls.filter(c => c.url === api + "/action").at(-1)?.body).toMatchObject({ previous: "attempt-1" });

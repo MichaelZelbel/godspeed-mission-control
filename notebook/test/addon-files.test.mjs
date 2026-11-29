@@ -287,6 +287,30 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal(w.read('job.json').count,3);
 });
 
+test('an unanswered unlisted job reports failure and accepts a retry',async t=>{
+  const w=await world(t);
+  w.write('job-listing.json','omitted');
+  const start=async previous=>{
+    const response=await w.request(api+'/action',{body:{page:'photos',part:'suggest',previous}});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const {job}=await start(null);
+  assert.equal(job,'attempt-1');
+  const status=api+'/job/'+job+'?page=photos&part=suggest';
+  assert.equal((await (await w.request(status)).json()).state,'working');
+  assert.equal((await start(null)).job,job);
+  assert.equal(w.read('job.json').count,1);
+
+  w.write('jobs-off.json',true);
+  w.write('job.json',{...w.read('job.json'),state:'failed'});
+  const failed=await w.request(status);
+  assert.equal(failed.status,200);
+  assert.deepEqual(await failed.json(),{state:'failed',message:'The add-on did not answer.',refresh:false});
+  assert.equal((await start(job)).job,'attempt-2');
+  assert.equal(w.read('job.json').count,2);
+});
+
 test('an open client can start again after a restart loses its unlisted acknowledgement',async t=>{
   const w=await world(t);
   w.write('job-listing.json','omitted');
