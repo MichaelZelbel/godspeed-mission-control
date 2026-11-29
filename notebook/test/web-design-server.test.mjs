@@ -19,3 +19,10 @@ test('web preview confines assets to the chosen directory and rejects malformed 
   assert.equal(servePath(root, '/%zz').status, 400);
   assert.equal(servePath(root, '/missing.png').status, 404);
 });
+
+test('the installed web-design scripts match their maintained sources', () => {
+  for (const script of ['check.mjs', 'serve-path.mjs']) {
+    const contents = root => fs.readFileSync(new URL(`../${root}/web-design/scripts/${script}`, import.meta.url));
+    assert.deepEqual(contents('recipes'), contents('reusable-recipes'), script);
+  }
+});

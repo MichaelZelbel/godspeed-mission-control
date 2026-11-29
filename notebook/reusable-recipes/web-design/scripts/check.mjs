@@ -114,6 +114,40 @@ const FILLER = [
 const findings = [];
 const add = (level, vp, msg) => findings.push({ level, viewport: vp, msg });
 
+async function unnamedControls(context, page) {
+  const cdp = await context.newCDPSession(page);
+  try {
+    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+    const groups = [
+      ["unnamed", "a[href], button, [role=button]"],
+      ["unlabeled", "input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea"],
+    ];
+    const findings = { unnamed: [], unlabeled: [] };
+    for (const [group, selector] of groups) {
+      const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+      for (const nodeId of nodeIds) {
+        const { object } = await cdp.send("DOM.resolveNode", { nodeId });
+        const { result } = await cdp.send("Runtime.callFunctionOn", {
+          objectId: object.objectId,
+          functionDeclaration: `function () {
+            const s = getComputedStyle(this), r = this.getBoundingClientRect();
+            if (s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0.05 &&
+                r.width > 0 && r.height > 0) return this.outerHTML.slice(0, 90);
+          }`,
+          returnByValue: true,
+        });
+        if (!result.value) continue;
+        const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false });
+        if (!String(nodes[0]?.name?.value ?? "").trim()) findings[group].push(result.value);
+        if (findings[group].length === 6) break;
+      }
+    }
+    return findings;
+  } finally {
+    await cdp.detach();
+  }
+}
+
 const browser = await chromium.launch({ executablePath: CHROME, headless: true });
 try {
   for (const vp of viewports) {
@@ -180,7 +214,7 @@ try {
     }
 
     const r = await page.evaluate((FILLER) => {
-      const res = { overflow: null, culprits: [], dashes: [], filler: [], imgs: [], unnamed: [], unlabeled: [],
+      const res = { overflow: null, culprits: [], dashes: [], filler: [], imgs: [],
         lowContrast: [], unchecked: 0, transitionAll: [], zoomDisabled: false, title: document.title, h1: [] };
       const vw = document.documentElement.clientWidth;
       if (document.documentElement.scrollWidth > vw + 1) {
@@ -212,22 +246,6 @@ try {
           if (!(s.aspectRatio && s.aspectRatio !== "auto")) missing.push("width/height");
         }
         if (missing.length) res.imgs.push(`${(img.currentSrc || img.src).split("/").pop().slice(0, 60)} (${missing.join(", ")})`);
-      }
-      const joinedText = (nodes) => [...nodes].map(node => node?.textContent).join(" ").trim();
-      const name = (el) => {
-        const references = (el.getAttribute("aria-labelledby") || "").trim().split(/\s+/);
-        return joinedText(references.map(id => document.getElementById(id))) ||
-          el.getAttribute("aria-label")?.trim() || joinedText(el.labels ?? []) ||
-          (el.title || el.innerText || el.querySelector("img[alt]:not([alt=''])")?.alt ||
-            el.querySelector("svg title")?.textContent || "").trim();
-      };
-      for (const el of document.querySelectorAll("a[href], button, [role=button]")) {
-        if (visible(el) && !name(el)) res.unnamed.push(el.outerHTML.slice(0, 90));
-      }
-      for (const el of document.querySelectorAll("input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea")) {
-        if (!visible(el)) continue;
-        const labelled = el.labels?.length || el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.title;
-        if (!labelled) res.unlabeled.push(el.outerHTML.slice(0, 90));
       }
       const vm = document.querySelector("meta[name=viewport]")?.content || "";
       res.zoomDisabled = /user-scalable\s*=\s*(no|0)|maximum-scale\s*=\s*1(\.0*)?(\D|$)/i.test(vm);
@@ -289,25 +307,66 @@ try {
 
       // Text running into other text: the boxes of text lines from different elements overlap,
       // or sit closer than 2px on the same line ("SeptemberBurundi").
+      const geometry = new Map();
+      const boxOf = (node) => {
+        if (geometry.has(node)) return geometry.get(node);
+        const style = getComputedStyle(node);
+        const parent = node.parentElement && boxOf(node.parentElement);
+        const matrix = style.transform === "none" ? new DOMMatrix() : new DOMMatrix(style.transform);
+        const axisAligned = (parent?.axisAligned ?? true) && matrix.is2D &&
+          matrix.a > 0 && matrix.d > 0 && !matrix.b && !matrix.c &&
+          style.rotate === "none" && !style.scale.split(" ").some(value => parseFloat(value) <= 0) &&
+          style.perspective === "none";
+        const transformed = ["transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter"]
+          .some(property => style.getPropertyValue(property) !== "none") ||
+          /(?:^| )(?:layout|paint|strict|content)(?: |$)/.test(style.contain) ||
+          style.contentVisibility === "auto" || style.contentVisibility === "hidden" ||
+          style.willChange.split(",").some(value =>
+            /^(transform|translate|rotate|scale|perspective|filter|backdrop-filter|contain|content-visibility)$/.test(value.trim()));
+        const box = { style, axisAligned, transformed, clip: null };
+        geometry.set(node, box);
+        if (!axisAligned || style.display === "inline" || style.display === "contents" ||
+            (style.overflowX === "visible" && style.overflowY === "visible") ||
+            !node.offsetWidth || !node.offsetHeight) return box;
+        const rect = node.getBoundingClientRect();
+        const sx = rect.width / node.offsetWidth, sy = rect.height / node.offsetHeight;
+        const clipMargin = style.overflowClipMargin.split(" ");
+        const margin = parseFloat(clipMargin.at(-1)) || 0;
+        const edge = clipMargin.find(value => value.endsWith("-box")) ?? "padding-box";
+        const clip = (axis, start, offset, extent, scale, border, padding, endPadding, end) => {
+          const overflow = style[axis];
+          if (overflow === "visible") return [-Infinity, Infinity];
+          if (overflow !== "clip") return [start + offset * scale, start + (offset + extent) * scale];
+          if (edge === "border-box") return [start - margin * scale, end + margin * scale];
+          const inset = parseFloat(style[border]) || 0;
+          const contentStart = edge === "content-box" ? parseFloat(style[padding]) || 0 : 0;
+          const contentEnd = edge === "content-box" ? parseFloat(style[endPadding]) || 0 : 0;
+          return [start + (inset + contentStart - margin) * scale,
+            start + (inset + extent - contentEnd + margin) * scale];
+        };
+        const [left, right] = clip("overflowX", rect.left, node.clientLeft, node.clientWidth, sx,
+          "borderLeftWidth", "paddingLeft", "paddingRight", rect.right);
+        const [top, bottom] = clip("overflowY", rect.top, node.clientTop, node.clientHeight, sy,
+          "borderTopWidth", "paddingTop", "paddingBottom", rect.bottom);
+        box.clip = { left, top, right, bottom };
+        return box;
+      };
       const paintedRect = (el, rect) => {
         let { left, top, right, bottom } = rect;
+        let outOfFlow;
         for (let node = el; node && node !== document.body; node = node.parentElement) {
-          const style = getComputedStyle(node);
-          if (style.display !== "inline" && (style.overflowX !== "visible" || style.overflowY !== "visible")) {
-            const box = node.getBoundingClientRect();
-            const x = box.left + node.clientLeft, y = box.top + node.clientTop;
-            if (style.overflowX !== "visible") {
-              left = Math.max(left, x);
-              right = Math.min(right, x + node.clientWidth);
-            }
-            if (style.overflowY !== "visible") {
-              top = Math.max(top, y);
-              bottom = Math.min(bottom, y + node.clientHeight);
-            }
+          const { style, clip, transformed } = boxOf(node);
+          // Out-of-flow text escapes overflow between itself and its containing block.
+          if (style.display === "contents") continue;
+          if (transformed || (outOfFlow === "absolute" && style.position !== "static")) outOfFlow = undefined;
+          if (!outOfFlow && clip) {
+            left = Math.max(left, clip.left);
+            right = Math.min(right, clip.right);
+            top = Math.max(top, clip.top);
+            bottom = Math.min(bottom, clip.bottom);
             if (right <= left || bottom <= top) return null;
           }
-          // An out-of-flow descendant can escape intervening overflow containers.
-          if (style.position === "absolute" || style.position === "fixed") break;
+          if (!outOfFlow && (style.position === "absolute" || style.position === "fixed")) outOfFlow = style.position;
         }
         return { left, top, right, bottom, width: right - left, height: bottom - top };
       };
@@ -375,8 +434,9 @@ try {
     for (const d of r.dashes.slice(0, 6)) add("FAIL", v, `dash in visible text: "${d}"`);
     if (r.filler.length) add("WARN", v, `filler words: ${r.filler.join(", ")}`);
     for (const i of r.imgs.slice(0, 6)) add("WARN", v, `image missing ${i}`);
-    for (const u of r.unnamed.slice(0, 6)) add("FAIL", v, `control with no accessible name: ${u}`);
-    for (const u of r.unlabeled.slice(0, 6)) add("FAIL", v, `input with no label: ${u}`);
+    const names = await unnamedControls(context, page);
+    for (const u of names.unnamed.slice(0, 6)) add("FAIL", v, `control with no accessible name: ${u}`);
+    for (const u of names.unlabeled.slice(0, 6)) add("FAIL", v, `input with no label: ${u}`);
     for (const c of r.lowContrast.slice(0, 10)) add("FAIL", v, `low contrast ${c}`);
     if (r.lowContrast.length > 10) add("FAIL", v, `... and ${r.lowContrast.length - 10} more low-contrast texts`);
     if (r.unchecked) add("INFO", v, `${r.unchecked} text elements over images or gradients: contrast UNCHECKED, judge on the screenshot`);

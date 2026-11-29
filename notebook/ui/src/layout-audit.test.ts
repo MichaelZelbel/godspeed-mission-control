@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 import { BRAIN_PAGE } from "@/lib/brain-page";
@@ -363,6 +364,73 @@ describe("the routes the check visits", () => {
     expect(ROUTES.map((r) => r.pattern).sort()).toEqual(routerPaths().sort());
   });
 });
+
+it("uses painted text and browser-computed names in the installed web-design check", async () => {
+  const out = mkdtempSync(join(tmpdir(), "web-design-calibration-"));
+  const checker = join(UI_ROOT, "../recipes/web-design/scripts/check.mjs");
+  const html = `<!doctype html><html lang="en"><title>Audit calibration</title>
+    <style>
+      body { font: 16px sans-serif; }
+      section { position: relative; height: 64px; }
+      .clipping { width: 80px; height: 32px; overflow: hidden; }
+      .text { position: absolute; left: 90px; top: 0; white-space: nowrap; }
+      .next { position: absolute; left: 100px; top: 0; }
+    </style>
+    <h1>Audit calibration</h1>
+    <section><div class="clipping" style="width:110px;transform:scaleX(2);transform-origin:left top">
+      <p style="margin:0;padding-left:70px;white-space:nowrap">Scaled text</p></div>
+      <div class="next" style="left:150px">Scaled collision</div></section>
+    <section><div class="clipping" style="overflow:clip;overflow-clip-margin:65px">
+      <p style="margin:0;padding-left:90px;white-space:nowrap">Margin text</p></div>
+      <div class="next">Margin collision</div></section>
+    <section><div class="clipping" style="position:relative"><div class="text">Clipped absolute</div></div>
+      <div class="next">No absolute collision</div></section>
+    <section><div class="clipping"><div class="text">Escaped absolute</div></div>
+      <div class="next">Absolute collision</div></section>
+    <section><div class="clipping" style="transform:translateX(0)">
+      <div class="text" style="position:fixed">Clipped fixed</div></div>
+      <div class="next">No fixed collision</div></section>
+    <section><div class="clipping"><div class="text" style="position:fixed;top:auto">Escaped fixed</div></div>
+      <div class="next">Fixed collision</div></section>
+    <div><img id="save" width="24" height="24" alt="Save progress"
+      src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
+      <button aria-labelledby="save"></button><input aria-labelledby="save">
+      <a href="#" aria-labelledby="save" style="display:inline-block;width:16px;height:16px"></a>
+      <span role="button" aria-labelledby="save" style="display:inline-block;width:16px;height:16px"></span>
+      <label for="native">Native label</label><input id="native"></div>
+    <div><a href="#" aria-labelledby="missing" id="bad-link" style="display:inline-block;width:16px;height:16px"></a>
+      <button aria-labelledby="missing" id="bad-button"></button>
+      <span role="button" aria-labelledby="missing" id="bad-role" style="display:inline-block;width:16px;height:16px"></span>
+      <input aria-labelledby="missing" id="bad-input">
+      <select aria-labelledby="missing" id="bad-select"><option>Choice</option></select>
+      <textarea aria-labelledby="missing" id="bad-textarea"></textarea></div></html>`;
+  const executable = chromium.executablePath();
+  try {
+    await expect(promisify(execFile)(process.execPath, [
+      checker, "--url", "data:text/html," + encodeURIComponent(html), "--only", "desktop", "--out", out,
+    ], {
+      cwd: UI_ROOT,
+      env: { ...process.env, WEBDESIGN_CHROME: process.env.WEBDESIGN_CHROME || (existsSync(executable) ? executable : "") },
+      timeout: 25_000,
+    })).rejects.toMatchObject({ code: 1 });
+    const report = JSON.parse(readFileSync(join(out, "report.json"), "utf8")) as {
+      findings: { level: string; msg: string }[];
+    };
+    const failures = report.findings.filter(({ level }) => level === "FAIL").map(({ msg }) => msg);
+    expect(failures.filter(msg => msg.startsWith("text collision: "))).toEqual([
+      'text collision: "Scaled text" and "Scaled collision" overlap',
+      'text collision: "Margin text" and "Margin collision" overlap',
+      'text collision: "Escaped absolute" and "Absolute collision" overlap',
+      'text collision: "Escaped fixed" and "Fixed collision" overlap',
+    ]);
+    expect(failures.filter(msg => /no accessible name|no label/.test(msg))
+      .map(msg => msg.match(/id="([^"]+)"/)?.[1])).toEqual([
+      "bad-link", "bad-button", "bad-role", "bad-input", "bad-select", "bad-textarea",
+    ]);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}, 30_000);
 
 describe("the audit's rules on pages built for them", { timeout: 20_000 }, () => {
   let browser: Browser;
