@@ -159,9 +159,11 @@ if sys.argv[1:] == ["connect"]:
 runs = os.path.join(d, "finish-runs.json")
 seen = json.load(open(runs)) if os.path.exists(runs) else []
 run = {"input": json.loads(sys.stdin.read() or "{}"), "token": os.environ.get("GODSPEED_TELEGRAM_TOKEN"),
-       "code": os.environ.get("GODSPEED_TELEGRAM_START_CODE"), "started": time.time()}
+       "code": os.environ.get("GODSPEED_TELEGRAM_START_CODE"), "started": time.time(),
+       "start_ns": time.monotonic_ns()}
 # The real one takes about a minute on a small server: six `hermes cron create`, each a start of Hermes.
 time.sleep(float(os.environ.get("FAKE_FINISH_SECONDS") or 0))
+run["end_ns"] = time.monotonic_ns()
 run["ended"] = time.time()
 seen.append(run)
 json.dump(seen, open(runs, "w"))
@@ -648,6 +650,46 @@ def backed_up(workspace):
     subprocess.run(["git", "-C", workspace, "remote", "add", "origin", "https://github.com/anna/notebook.git"], check=True)
 
 
+def check_retry_typing(r):
+    fake, attempts = r["fake"], r["finish"]
+    stop = next((m for m in fake.sent
+                 if m["chat_id"] == 111 and "I could not finish the setup" in m["text"]), None)
+    tap = next((p for p in fake.callback_presses
+                if stop and p["chat_id"] == 111 and p["message_id"] == stop["message_id"]), None)
+    typing = [a["monotonic_ns"] for a in fake.actions if a["chat_id"] == 111 and a["action"] == "typing"]
+    events = [(t, "typing") for t in typing]
+    for n, attempt in enumerate(attempts, 1):
+        events.extend([(attempt["start_ns"], "filing %d starts" % n),
+                       (attempt["end_ns"], "filing %d ends" % n)])
+    if stop:
+        events.append((stop["monotonic_ns"], "stop message"))
+    if tap:
+        events.append((tap["monotonic_ns"], "Try again tapped"))
+    if events:
+        first = min(t for t, _ in events)
+        print("  Bot API and filing order (seconds): " + ", ".join(
+            "%.3f %s" % ((t - first) / 1e9, label) for t, label in sorted(events)))
+
+    ordered = (stop and tap and len(attempts) == 2
+               and attempts[0]["end_ns"] < stop["monotonic_ns"] < tap["monotonic_ns"] < attempts[1]["start_ns"])
+    check("the stopped attempt, stop message, Retry tap and second attempt are observed in order", ordered)
+    if not ordered:
+        return
+    paused = any(stop["monotonic_ns"] <= t < tap["monotonic_ns"] for t in typing)
+    # Retry can start typing before the filing subprocess starts. Typing after filing
+    # ends could instead belong to the handover, which has its own typing indicator.
+    retried = any(tap["monotonic_ns"] <= t <= attempts[1]["end_ns"] for t in typing)
+    check("no typing while it waits for the person to tap Try again", not paused)
+    check("typing resumes while it retries filing the answers", retried)
+
+    # Keep the previous window for diagnosis only, so a scheduling race is visible in the log.
+    legacy_pause = bool(typing_between(r, stop["t"] + 1, attempts[1]["started"] - 0.5))
+    legacy_retry = bool(typing_between(r, attempts[1]["started"] - 1.5, r["ended"]))
+    if (legacy_pause, legacy_retry) != (paused, retried):
+        print("  Old observation window disagrees (pause typing: %s, retry typing: %s)" %
+              (legacy_pause, legacy_retry))
+
+
 def test_one_click_snags():
     r = scenario_run("the one-click server: Start without the link, a key, no time zone from the browser, a stop", {
         "users": USERS,
@@ -670,10 +712,7 @@ def test_one_click_snags():
     check("a stop is said with its reason, and Try again files the answers",
           any_has(to_anna, "I could not finish the setup", "The notebook folder is busy right now")
           and len(fin) == 2 and fin[0]["input"] == fin[1]["input"])
-    stop = next((m["t"] for m in r["fake"].sent if "I could not finish the setup" in m["text"]), None)
-    check("no typing while it waits for the person to tap Try again, and typing again once it works",
-          stop is not None and len(fin) == 2 and typing_between(r, stop + 1, fin[1]["started"] - 0.5) == []
-          and typing_between(r, fin[1]["started"] - 1.5, r["ended"]) != [])
+    check_retry_typing(r)
     check("a restart of the filing does not thank them twice",
           sum(t.startswith("Thanks! I am setting everything up now") for t in to_anna) == 1)
     check("without the server's address, the last message says where it is in words, and still invites them",
