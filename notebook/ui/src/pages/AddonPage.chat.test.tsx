@@ -909,6 +909,7 @@ it.each([
   await screen.findByText("Original discussion resumed.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body.field).toBe(field);
   expect(invoke.mock.lastCall?.[1].body.message).toContain(prompt);
+  expect(screen.getByText(`Talking with Godspeed about ${field ? "About" : "a date"}.`)).toBeVisible();
 });
 
 it.each(["composer", "transcript"])("keeps an editor-derived retry target for the next send through the %s", async method => {
