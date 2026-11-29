@@ -40,7 +40,8 @@ export default function AddonPage() {
 }
 
 function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
-  const location = useLocation();
+  const { key: navigationKey, hash } = useLocation();
+  const anchorNavigation = useRef({ key: navigationKey, scrolled: false });
   const catalog = useAddonCatalog(true);
   const addonDrafts = useAddonDrafts(id);
   const { state: presentation, pages: presentations } = useAddonPresentation(id, pageId ?? "");
@@ -209,25 +210,29 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const [query] = useSearchParams();
   const wantsGuide = query.get("guide") === "1";
   const help = usePageHelp(id, pageId ?? "", removed || missingPage ? null : page, reloadSaved, wantsGuide, !!error);
-  const anchor = useRef<string>();
-  const navigation = JSON.stringify([location.key, location.hash]);
-  useEffect(() => { anchor.current = undefined; }, [navigation]);
   useEffect(() => {
-    if (!page || anchor.current === navigation || !location.hash.startsWith("#addon-part-")) return;
+    if (anchorNavigation.current.key !== navigationKey) {
+      anchorNavigation.current = { key: navigationKey, scrolled: false };
+    }
+    const navigation = anchorNavigation.current;
+    // A refresh can supply a missing anchor, but it cannot reopen a completed scroll.
+    if (navigation.scrolled || !page || !hash.startsWith("#addon-part-")) return;
     let id: string;
     try {
-      id = decodeURIComponent(location.hash.slice(1));
+      id = decodeURIComponent(hash.slice(1));
     } catch {
       return;
     }
     const target = document.getElementById(id);
     if (!target || target.hidden) return;
     const frame = requestAnimationFrame(() => {
-      anchor.current = navigation;
+      if (!target.isConnected || target.hidden) return;
       target.scrollIntoView({ block: "start" });
+      navigation.scrolled = true;
     });
     return () => cancelAnimationFrame(frame);
-  }, [page, navigation, location.hash]);
+  }, [page, navigationKey, hash]);
+  // ?guide=1 on the page address starts the walk once, when the page has shown.
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
