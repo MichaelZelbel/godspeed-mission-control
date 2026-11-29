@@ -19,6 +19,14 @@ describe("ConflictReview", () => {
     fireEvent.click(keep);
     expect(resolve).toHaveBeenCalledWith({ id: "c1", choice: "local", expected_hash: null });
   });
+  it("shows a retained draft for a deleted record without offering to write it", () => {
+    render(<ConflictReview resolve={vi.fn()} conflicts={[{
+      id: "deleted", kind: "stale-write", type: "notes", record_id: "trail",
+      source_missing: true, current: null, local: { content: "Pending draft." }
+    }]} />);
+    expect(screen.getByText("Pending draft.")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
   it("still offers a version that exists", () => {
     render(<ConflictReview resolve={async () => {}} conflicts={[{ id: "c2", kind: "git", path: "notebook/Plan.md", current: "now", current_hash: "h", local: "mine", remote: "theirs" }]} />);
     expect(screen.getAllByRole("button", { name: "Keep this version" })).toHaveLength(2);

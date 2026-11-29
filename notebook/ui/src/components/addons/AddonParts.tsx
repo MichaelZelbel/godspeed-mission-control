@@ -13,6 +13,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import type { DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
 import { MEDIA_UPLOAD_MAX_BYTES, MEDIA_UPLOAD_MAX_MB } from "../../../../shared/media-limits.mjs";
+import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
@@ -35,10 +36,19 @@ export type Api = {
 // it is not overwritten: the newer text is shown beside what the person typed, and they choose.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-type DraftLocation = { drafts?: PageDrafts; draftKey?: string };
+export type AddonEditor = { settle: () => Promise<void>; version: () => number };
+type FieldHelp = {
+  focus: () => void;
+  register: (editor: AddonEditor) => () => void;
+  request?: () => void;
+  busy: boolean;
+  overlay?: { value: AddonFieldValue; editable: boolean; edit: (value: AddonFieldValue) => void };
+};
+type DraftLocation = { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
 
 function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same) {
-  const { drafts, draftKey } = location;
+  const { drafts, draftKey, help } = location;
+  const version = useRef(0);
   const [entry] = useState<DraftEntry<T>>(() => (draftKey && drafts?.get(draftKey)) || {
     snapshot: { value: initial, base: { value: initial, section, binding }, conflict: null, error: "", warning: "", resolving: false },
     blocked: false, busy: false, again: false, listeners: new Set(),
@@ -72,7 +82,9 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
     if (same(sent, baseline.value)) return;
     entry.busy = true;
     try {
-      const result = await save(sent, baseline.section ?? baseline.value, baseline.value, baseline.binding);
+      const write = save(sent, baseline.section ?? baseline.value, baseline.value, baseline.binding);
+      entry.pending = write.then(() => {}, () => {});
+      const result = await write;
       if (result.state === "conflict") {
         entry.blocked = true;
         publish({ conflict: result });
@@ -88,13 +100,28 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
       publish({ error: e.message || "This could not be saved." });
     } finally {
       entry.busy = false;
+      entry.pending = undefined;
       if (keepingDraft) publish({ resolving: false });
       if (draftKey && drafts?.get(draftKey) === entry && !entry.snapshot.conflict &&
           same(entry.snapshot.value, entry.snapshot.base.value)) drafts.delete(draftKey);
       if (entry.again) { entry.again = false; void flush(); }
     }
   }, [save, entry, publish, drafts, draftKey]);
+  const register = help?.register;
+  useEffect(() => register?.({
+    version: () => version.current,
+    settle: async () => {
+      while (entry.pending) await entry.pending;
+      await flush();
+      while (entry.pending) await entry.pending;
+      if (entry.blocked || !same(entry.snapshot.value, entry.snapshot.base.value)) {
+        throw new Error("Finish saving your manual edits before asking Godspeed.");
+      }
+    },
+  }), [entry, flush, register]);
+  const touch = () => { version.current++; };
   const change = (next: T) => {
+    touch();
     if (draftKey && drafts) {
       if (entry.busy || entry.blocked || !same(next, entry.snapshot.base.value)) drafts.set(draftKey, entry);
       else drafts.delete(draftKey);
@@ -108,6 +135,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
   const resolve = (keep: boolean) => {
     const { conflict, base, value } = entry.snapshot;
     if (!conflict || entry.busy) return;
+    touch();
     const nextBase = { ...base, value: conflict.current, section: conflict.base };
     entry.blocked = false;
     if (keep && !same(value, conflict.current)) {
@@ -120,7 +148,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
   };
   return {
     ...state, conflict: state.conflict?.current ?? null,
-    change, flush, keepMine: () => resolve(true), useNewer: () => resolve(false),
+    change, flush, touch, keepMine: () => resolve(true), useNewer: () => resolve(false),
   };
 }
 
@@ -136,13 +164,22 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
   );
 }
 
+function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
+  if (help?.overlay) return <p className="text-sm font-medium">Godspeed’s draft</p>;
+  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Draft ${label}`} disabled={help.busy} onClick={help.request}>Draft</Button>;
+}
+
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
   const inputId = useId();
   const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
+  const { help } = location;
+  const overlay = help?.overlay;
+  const label = part.label || part.title || "Text";
   return (
-    <div className="space-y-2">
-      <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "Text"}</Label>
-      <Textarea id={inputId} value={f.value} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => f.change(e.target.value)} onBlur={() => void f.flush()} />
+    <div className="space-y-2" onFocus={help?.focus}>
+      <Label className="break-words" htmlFor={inputId}>{label}</Label>
+      <DraftControl help={help} label={label} />
+      <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
       {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
@@ -175,22 +212,42 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const inputId = useId();
   const f = useField(initial, save, location, part.binding, part.base, sameListText);
   const [fresh, setFresh] = useState("");
-  const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, listItem(item)]); setFresh(""); };
+  const { help } = location;
+  const overlay = help?.overlay;
+  const aiItems = Array.isArray(overlay?.value) ? overlay.value : undefined;
+  const rows = aiItems?.map((text, index) => ({ id: `draft-${index}`, text })) ?? f.value;
+  const label = part.label || part.title || "List";
+  const add = () => {
+    const item = fresh.trim();
+    if (!item) return;
+    if (aiItems) overlay?.edit([...aiItems, item]);
+    else f.change([...f.value, listItem(item)]);
+    setFresh("");
+  };
   return (
-    <div className="space-y-2">
-      <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "List"}</Label>
+    <div className="space-y-2" onFocus={help?.focus}>
+      <Label className="break-words" htmlFor={inputId}>{label}</Label>
+      <DraftControl help={help} label={label} />
       <ul className="space-y-2">
-        {f.value.map((item, i) => (
+        {rows.map((item, i) => (
           <li key={item.id} className="flex items-center gap-2">
-            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} onChange={(e) => f.change(f.value.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} onBlur={() => void f.flush()} />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} onClick={() => { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }}><X className="h-4 w-4" /></Button>
+            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
+              onChange={(e) => {
+                const text = e.target.value;
+                if (aiItems) overlay?.edit(aiItems.map((x, j) => j === i ? text : x));
+                else f.change(f.value.map((x, j) => j === i ? { ...x, text } : x));
+              }} onBlur={() => { if (!overlay) void f.flush(); }} />
+            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} disabled={overlay && !overlay.editable} onClick={() => {
+              if (aiItems) overlay?.edit(aiItems.filter((_, j) => j !== i));
+              else { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }
+            }}><X className="h-4 w-4" /></Button>
           </li>
         ))}
       </ul>
-      <div className="flex gap-2">
-        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => setFresh(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+      {(!overlay || overlay.editable) && <div className="flex gap-2">
+        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
         <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
-      </div>
+      </div>}
       {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
@@ -241,11 +298,18 @@ function useUpload() {
 const working: ActionReply = { state: "working", message: "Working…" };
 const reconnecting: ActionReply = { state: "working", message: "Reconnecting to the add-on…" };
 
-function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob?: string) {
+const lostJob: ActionReply = { state: "failed", message: "The notebook can no longer follow this job." };
+
+type JobListing = { jobs?: ListedJob[] };
+
+function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing) {
   const scope = useMemo(() => ({ part, file, fileAction }), [part, file, fileAction]);
+  const listedJob = listing.jobs?.find((entry) => entry.part === part && entry.file === file && entry.fileAction === fileAction)?.job;
+  const currentListing = useRef(listing);
+  useEffect(() => { currentListing.current = listing; }, [listing]);
   const settledStop = useRef<string>();
   const [start, setStart] = useState<{ previous?: string; job: string; reply: ActionReply }>();
-  const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null }>();
+  const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null; missingFrom?: JobListing }>();
   const [immediate, setImmediate] = useState<{ job?: string; answer: ActionReply }>();
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState<string>();
@@ -264,6 +328,13 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
   }, [start, listedJob]);
 
   useEffect(() => {
+    if (!observed?.missingFrom || observed.missingFrom === listing || listedJob === observed.job) return;
+    setStart(undefined);
+    if (!listedJob) setImmediate({ answer: lostJob });
+    setObserved((current) => current === observed ? undefined : current);
+  }, [listing, listedJob, observed]);
+
+  useEffect(() => {
     if (!job) return;
     let live = true;
     let timer: number | undefined;
@@ -272,7 +343,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
       try {
         const next = await api.observe(scope, job);
         if (!live || settledStop.current === job) return;
-        setObserved({ job, answer: next });
+        setObserved({ job, answer: next, missingFrom: next === null ? currentListing.current : undefined });
         if (next?.state !== "working") {
           api.refresh();
           return;
@@ -330,8 +401,10 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
       setStopping(undefined);
     }
   };
+  const answer = jobAnswer === null ? lostJob
+    : !active && immediate && immediate.job === job ? immediate.answer : jobAnswer;
   return {
-    answer: (!active && immediate && immediate.job === job ? immediate.answer : jobAnswer) ?? null,
+    answer: answer ?? null,
     running: sending || active || (job !== undefined && observedAnswer === null),
     canStop: showStop && stopping === undefined,
     showStop,
@@ -370,9 +443,9 @@ function ActionFields({ part, inputs, change }: { part: Part; inputs: Record<str
   ));
 }
 
-function ActionPart({ part, api, listedJob }: { part: Part; api: Api; listedJob?: string }) {
+function ActionPart({ part, api, listing }: { part: Part; api: Api; listing: JobListing }) {
   const [inputs, setInputs] = useState<Record<string, string>>({});
-  const r = useManagedRun(api, { part: part.id! }, listedJob);
+  const r = useManagedRun(api, { part: part.id! }, listing);
   return (
     <div className="space-y-2">
       <ActionFields part={part} inputs={inputs} change={setInputs} />
@@ -385,8 +458,8 @@ function ActionPart({ part, api, listedJob }: { part: Part; api: Api; listedJob?
   );
 }
 
-function ChoicePart({ part, api, listedJob }: { part: Part; api: Api; listedJob?: string }) {
-  const r = useManagedRun(api, { part: part.id! }, listedJob);
+function ChoicePart({ part, api, listing }: { part: Part; api: Api; listing: JobListing }) {
+  const r = useManagedRun(api, { part: part.id! }, listing);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
@@ -453,10 +526,10 @@ function UploadFile({ upload, api }: { upload: Upload; api: Api }) {
   );
 }
 
-function FileAction({ file, partId, action, api, listedJob }: {
-  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listedJob?: string;
+function FileAction({ file, partId, action, api, listing }: {
+  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listing: JobListing;
 }) {
-  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listedJob);
+  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listing);
   const label = `${action.title} ${file.title}`;
   return (
     <div className="space-y-2">
@@ -472,7 +545,7 @@ function FileAction({ file, partId, action, api, listedJob }: {
   );
 }
 
-function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string; api: Api; jobs?: ListedJob[] }) {
+function FileCard({ file, partId, api, listing }: { file: FileItem; partId: string; api: Api; listing: JobListing }) {
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">{file.title}</CardTitle></CardHeader>
@@ -481,7 +554,7 @@ function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string;
         {file.state && <p className="text-sm text-muted-foreground">{file.state}</p>}
         <div className="flex flex-wrap items-start gap-2">
           {file.actions.map((action) => <FileAction key={action.id} file={file} partId={partId} action={action} api={api}
-            listedJob={jobs?.find((entry) => entry.file === file.id && entry.fileAction === action.id)?.job} />)}
+            listing={listing} />)}
           <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>
         </div>
       </CardContent>
@@ -489,13 +562,13 @@ function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string;
   );
 }
 
-function FilesPart({ part, api, jobs }: { part: Part; api: Api; jobs?: ListedJob[] }) {
+function FilesPart({ part, api, listing }: { part: Part; api: Api; listing: JobListing }) {
   const files: FileItem[] = part.files;
   const uploads: Upload[] = part.uploads;
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2">
-        {files.map((file) => <FileCard key={file.id} file={file} partId={part.id!} api={api} jobs={jobs} />)}
+        {files.map((file) => <FileCard key={file.id} file={file} partId={part.id!} api={api} listing={listing} />)}
       </div>
       {uploads.map((upload) => <UploadFile key={upload.kind} upload={upload} api={api} />)}
       {part.downloadAll && <Button asChild variant="outline"><a href={part.downloadAll.url}>Download all <span className="sr-only">{part.downloadAll.title}</span></a></Button>}
@@ -503,14 +576,13 @@ function FilesPart({ part, api, jobs }: { part: Part; api: Api; jobs?: ListedJob
   );
 }
 
-function Body({ part, api, jobs, ...location }: { part: Part; api: Api; jobs?: ListedJob[] } & DraftLocation) {
-  const listedJob = jobs?.find((entry) => entry.file === undefined)?.job;
+function Body({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & DraftLocation) {
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return <ActionPart part={part} api={api} listedJob={listedJob} />;
-    case "files": return <FilesPart part={part} api={api} jobs={jobs} />;
-    case "choice": return <ChoicePart part={part} api={api} listedJob={listedJob} />;
+    case "action": return <ActionPart part={part} api={api} listing={listing} />;
+    case "files": return <FilesPart part={part} api={api} listing={listing} />;
+    case "choice": return <ChoicePart part={part} api={api} listing={listing} />;
     case "steps": return <StepsPart part={part} />;
     case "people": return <PeoplePart part={part} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
@@ -518,13 +590,14 @@ function Body({ part, api, jobs, ...location }: { part: Part; api: Api; jobs?: L
   }
 }
 
-// `jobs` is undefined when the add-on's page lists no jobs at all.
-export function AddonPart({ part, api, hidden, jobs, ...location }: { part: Part; api: Api; hidden?: boolean; jobs?: ListedJob[] } & DraftLocation) {
+export function AddonPart({ part, api, hidden, listing, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
     <Card hidden={hidden} className="break-words">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} jobs={jobs} {...location} /></CardContent>
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} {...location} />
+        {part.aiHookInvalid && <p className="text-sm text-muted-foreground">Godspeed’s draft is unavailable because the add-on declared an invalid AI action.</p>}
+      </CardContent>
     </Card>
   );
 }

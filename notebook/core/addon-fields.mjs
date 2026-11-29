@@ -37,7 +37,17 @@ function sectionRange(lines,title,includeNested){
   const {headings,fence}=scanSections(lines),at=headings.findIndex(h=>h.title===title);
   const heading=headings[at];
   const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
-  return {body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,openFence:!next&&Boolean(fence)};
+  const ancestors=[];
+  if(heading){
+    let level=heading.level;
+    for(let i=at-1;i>=0&&level>1;i--){
+      const parent=headings[i];
+      if(parent.level>=level)continue;
+      ancestors.unshift([parent.level,parent.title]);
+      level=parent.level;
+    }
+  }
+  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,openFence:!next&&Boolean(fence)};
 }
 
 export function readSection(content,title,includeNested=true){
@@ -163,43 +173,71 @@ export async function writeField(store,bind,{value,base,list=false,indices}){
   });
 }
 
-function writeUnder(store,bind,value,base,note){
-  value=value.replace(/\r\n/g,'\n').trim();
-  base=base.replace(/\r\n/g,'\n').trim();
-  const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,true);
-  const draft=scanSections(value.split('\n'));
+const cleanText=value=>value.replace(/\r\n/g,'\n').trim();
+
+function validateSection(range,draft,maxLevel){
   if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
-  if(draft.headings.some(h=>h.level<=range.level))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
-  const current=readSection(note.content,bind.section);
-  if(current!==base&&current!==value){
-    try{store.conflict('notes',{...note,content:writeSection(note.content,bind.section,value)},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
-    return {state:'conflict',current};
-  }
-  if(current!==value)store.saveUnderLock('notes',{...note,content:writeSection(note.content,bind.section,value)},note._hash);
-  return {state:'saved',value};
+  if(draft.headings.some(h=>h.level<=maxLevel))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
 }
 
+export function projectField(content,section,list){
+  const lines=String(content??'').split('\n'),range=sectionRange(lines,section,!list);
+  const base=listSection(lines,range);
+  const heading=range.start===undefined?null:lines.slice(range.start,range.body).join('\n');
+  return {lines,range,base,heading,value:list?listItems(base):cleanText(base)};
+}
 
-function writeListUnder(store,bind,value,base,note,indices){
-  const lines=String(note.content??'').split('\n'),range=sectionRange(lines,bind.section,false);
-  const current=listSection(lines,range);
-  const legacy=Array.isArray(base);
-  const matches=legacy?readSection(note.content,bind.section,false)===listText(base):current===base;
+export function normalizeFieldValue(value,list){
+  return list?value.map(cleanItem).filter(Boolean):cleanText(value);
+}
+
+function editText(content,section,field,value){
+  validateSection(field.range,scanSections(value.split('\n')),field.range.level);
+  return field.value===value?content:writeSection(content,section,value);
+}
+
+function editList(content,section,field,value,base,indices){
+  const {range,lines}=field;
   const eol=(lines[range.body-1]??lines.find(line=>line.endsWith('\r')))?.endsWith('\r')?'\r\n':'\n';
   if(indices!==undefined&&(!Array.isArray(indices)||indices.length!==value.length))throw plain('Send one position for each list item.',{status:400});
   const items=value.map(cleanItem);
-  const edited=patchList(matches?current:legacy?listText(base):base,items.filter(Boolean),eol,indices?.filter((_,i)=>items[i]));
-  const draft=scanSections(edited);
-  if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
-  if(draft.headings.length)throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
-  const content=range.body===undefined
-    ? writeSection(note.content,bind.section,edited.join('\n'),false)
+  const edited=patchList(base,items.filter(Boolean),eol,indices?.filter((_,i)=>items[i]));
+  validateSection(range,scanSections(edited),6);
+  const replacement=range.body===undefined
+    ? writeSection(content,section,edited.join('\n'),false)
     : [...lines.slice(0,range.body),...edited,...lines.slice(range.end)].join('\n');
-  if(!matches&&current!==edited.join('\n')){
+  return {replacement,edited:edited.join('\n')};
+}
+
+export function applyField(content,section,list,value){
+  const field=projectField(content,section,list);
+  if(!list)return editText(content,section,field,cleanText(value));
+  const {edited,replacement}=editList(content,section,field,value,field.base);
+  return edited===field.base?content:replacement;
+}
+
+function writeUnder(store,bind,value,base,note){
+  value=cleanText(value);
+  base=cleanText(base);
+  const field=projectField(note.content,bind.section,false);
+  const content=editText(note.content,bind.section,field,value);
+  if(field.value!==base&&field.value!==value){
+    try{store.conflict('notes',{...note,content},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
+    return {state:'conflict',current:field.value};
+  }
+  if(field.value!==value)store.saveUnderLock('notes',{...note,content},note._hash);
+  return {state:'saved',value};
+}
+
+function writeListUnder(store,bind,value,base,note,indices){
+  const field=projectField(note.content,bind.section,true),current=field.base;
+  const legacy=Array.isArray(base);
+  const matches=legacy?cleanText(current)===listText(base):current===base;
+  const {edited,replacement:content}=editList(note.content,bind.section,field,value,matches?current:legacy?listText(base):base,indices);
+  if(!matches&&current!==edited){
     try{store.conflict('notes',{...note,content},note);}catch(error){if(error.code!=='CONFLICT')throw error;}
     return {state:'conflict',current};
   }
-  if(current!==edited.join('\n'))store.saveUnderLock('notes',{...note,content},note._hash);
-  const saved=content.split('\n');
-  return {state:'saved',value:listSection(saved,sectionRange(saved,bind.section,false))};
+  if(current!==edited)store.saveUnderLock('notes',{...note,content},note._hash);
+  return {state:'saved',value:projectField(content,bind.section,true).base};
 }

@@ -9,7 +9,7 @@ const job = 'job';
 export const downloadParam = 'download';
 export const fileRoute = new RegExp(`^${root}/(${id})/${pages}/(${id})/${paths.files}/(${id})/(${paths.archive}|${paths.item}/(${id})|${paths.upload}/(${id}))$`);
 export const stopRoute = new RegExp(`^${root}/(${id})/${job}/(${jobId})/${paths.stop}$`);
-export const addonRoute = new RegExp(`^${root}/(${id})/(${pages}|field|action|${job})(?:/(${jobId}))?$`);
+export const addonRoute = new RegExp(`^${root}/(${id})/(${pages}|field|field-proposal|action|${job})(?:/(${jobId}))?$`);
 export const fileBase = (pageRoute, part) => `${pageRoute}/${paths.files}/${part}`;
 export const itemUrl = (base, file) => `${base}/${paths.item}/${file}`;
 export const uploadUrl = (base, kind) => `${base}/${paths.upload}/${kind}`;

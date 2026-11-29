@@ -11,6 +11,7 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 // supplies HTML or script, and the notebook decides which note a field is written to.
 export const PART_KINDS=['steps','text','list','choice','note','people','action','files'];
 const validId=value=>typeof value==='string'&&idPattern.test(value);
+export const addonRevision=record=>record?JSON.stringify([record.commit,record.checked_at]):null;
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
@@ -50,6 +51,11 @@ function part(raw,seen){
   if(kind==='text'||kind==='list'){
     if(typeof raw.bind?.note!=='string'||typeof raw.bind?.section!=='string'||!line(raw.bind.section,120))return {kind:'unknown'};
     out.bind={note:raw.bind.note,section:line(raw.bind.section,120)};out.hint=line(raw.hint);out.label=line(raw.label,120)||out.title;out.guide=line(raw.guide,1000);
+    for(const key of ['brief','check']){
+      if(raw[key]===undefined)continue;
+      if(validId(raw[key]))out[key]=raw[key];
+      else out.aiHookInvalid=true;
+    }
   }
   if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo'}));
   if(kind==='choice'){out.text=line(raw.text,1000);out.choices=list(raw.choices).slice(0,12).map(c=>({id:line(c?.id,80),title:line(c?.title,120)})).filter(c=>c.id);out.value=line(raw.value,80);out.action=idPattern.test(raw.action||'')?raw.action:'';}
@@ -96,16 +102,18 @@ export class AddonNotebook{
     const {root}=this.addons,record=readAdded(root)[id],entry=this.addons.catalog.find(e=>e.id===id),dir=path.join(folderOf(root),String(id));
     return record&&entry&&fs.existsSync(dir)?{entry,dir,record}:null;
   }
-  run(found,args,{input,timeoutMs}={}){
+  run(found,args,{input,timeoutMs,signal}={}){
+    signal?.throwIfAborted();
     const {root,env,run}=this.addons;
-    return runStep(args,{dir:found.dir,root,env,run:(exe,a,o)=>run(exe,a,{...o,input,timeoutMs:timeoutMs??o.timeoutMs})}).catch(error=>({code:null,stdout:'',stderr:'',error}));
+    return runStep(args,{dir:found.dir,root,env,run:(exe,a,o)=>run(exe,a,{...o,input,signal,timeoutMs:timeoutMs??o.timeoutMs})}).catch(error=>({code:null,stdout:'',stderr:'',error}));
   }
-  async model(id,found){
+  async model(id,found,signal){
     if(!found?.entry.pages)return null;
     const sequence=++this.sequence;
     const revision=this.revision(found);
     try{
-      const r=await this.run(found,found.entry.pages,{timeoutMs:this.timeoutMs});
+      const r=await this.run(found,found.entry.pages,{timeoutMs:this.timeoutMs,signal});
+      signal?.throwIfAborted();
       if(r.code!==0)throw new Error(PAGES_FAILED);
       const model=validatePages(JSON.parse(r.stdout));
       const installed=this.installed(id);
@@ -115,9 +123,9 @@ export class AddonNotebook{
       if(accepted?.revision===revision&&accepted.sequence>sequence)return accepted.model;
       this.listings.set(id,{sequence,revision,model});
       return model;
-    }catch{return {error:PAGES_FAILED};}
+    }catch{signal?.throwIfAborted();return {error:PAGES_FAILED};}
   }
-  revision({record}){return JSON.stringify([record.commit,record.checked_at]);}
+  revision({record}){return addonRevision(record);}
   latestPage(id,pageId){
     const found=this.installed(id),listing=this.listings.get(id);
     if(found&&listing?.revision===this.revision(found))return listing.model.pages.find(p=>p.id===pageId);
@@ -141,8 +149,18 @@ export class AddonNotebook{
     if(this.cache.get(id)!==cached)return this.summary(id);
     return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
-  async page(id,pageId,{strict=false}={}){
-    const m=await this.model(id,this.installed(id));
+  // Every page of every installed add-on, for the notebook chat to find "lead me through <page>".
+  async walkPages(){
+    const out=[];
+    for(const a of this.addons.list()){
+      if(!a.installed)continue;
+      const found=this.installed(a.id),m=found?await this.model(a.id,found):null;
+      for(const page of m?.pages??[])out.push({addon:a.id,page});
+    }
+    return out;
+  }
+  async page(id,pageId,{strict=false,signal}={}){
+    const m=await this.model(id,this.installed(id),signal);
     if(!this.installed(id))return null;
     if(strict&&m?.error)throw Object.assign(new Error(m.error),{status:503});
     return m?.pages?.find(p=>p.id===pageId)||null;
@@ -155,10 +173,11 @@ export class AddonNotebook{
     return r.code===0?{changed:true}:{changed:false,message:'Saved. The add-on could not be told about it yet.'};
   }
   // `action <id>` with the person's inputs on stdin; the reply is {state,message,refresh}.
-  async action(id,actionId,input,{managed=false}={}){
+  async action(id,actionId,input,{managed=false,signal}={}){
     const found=this.installed(id);
     if(!found?.entry.pages||!idPattern.test(actionId||''))return null;
-    const r=await this.run(found,[found.entry.pages[0],'action',actionId],{input:JSON.stringify(input??{}),timeoutMs:120000});
+    const r=await this.run(found,[found.entry.pages[0],'action',actionId],{input:JSON.stringify(input??{}),timeoutMs:120000,signal});
+    signal?.throwIfAborted();
     this.cache.delete(id);
     return reply(r,{managed,start:true});
   }

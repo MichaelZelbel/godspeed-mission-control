@@ -145,6 +145,43 @@ it.each([{ jobs: [] }, { jobs: [{ part: "other", job: "other-attempt" }] }])("fo
   expect(calls.filter(c => c.url === job + scope).length).toBeGreaterThanOrEqual(2);
 });
 
+it.each([false, true])("reconciles a lost job after restart (replacement listed: %s)", async (replacement) => {
+  vi.useFakeTimers();
+  let restarted = false;
+  let refreshed = false;
+  const replacementJob = api + "/job/attempt-2" + scope;
+  const calls = stub(({ url }) => {
+    if (url === page && restarted && !refreshed) return { status: 503, data: { error: "Notebook is restarting." } };
+    if (url === api + "/action") return { data: { state: "working", job: refreshed ? "attempt-2" : "attempt-1", message: "" } };
+    if (url === job + scope) return restarted
+      ? { status: 404, data: { error: "That job is no longer listed." } }
+      : { data: { state: "working", message: "Looking at photos." } };
+    if (url === replacementJob) return { data: { state: "done", message: "Suggestions ready." } };
+  }, () => refreshed && replacement ? "attempt-2" : undefined);
+  await show();
+  await click("Suggest");
+  expect(screen.getByText("Looking at photos.")).toBeVisible();
+
+  restarted = true;
+  await tick(2000);
+  expect(screen.getByText("The notebook can no longer follow this job.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+
+  refreshed = true;
+  window.dispatchEvent(new Event("focus"));
+  await tick();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+  if (replacement) {
+    expect(screen.getByText("Suggestions ready.")).toBeVisible();
+    expect(calls.filter(c => c.url === api + "/action")).toHaveLength(1);
+  } else {
+    expect(screen.getByText("The notebook can no longer follow this job.")).toBeVisible();
+    await click("Suggest");
+    expect(calls.filter(c => c.url === api + "/action").at(-1)?.body).toMatchObject({ previous: null });
+    expect(screen.getByText("Suggestions ready.")).toBeVisible();
+  }
+});
+
 it("recovers progress, retries transient observations, and stops and restarts beside the same button", async () => {
   vi.useFakeTimers();
   let listed = "attempt-1", polls = 0, stopRequests = 0;
