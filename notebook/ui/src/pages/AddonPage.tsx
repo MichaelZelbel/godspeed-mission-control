@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type AddonEditor, type Api, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts, useAddonProposalState } from "@/components/addons/AddonDrafts";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
+import { useAddonWalk } from "@/components/addons/AddonWalk";
 import { Button } from "@/components/ui/button";
 import { askAddon, fieldProposal, type AddonFieldValue, type AddonProposal, type ProposalFailure } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
@@ -118,6 +119,14 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     refresh();
   }, [id, pageId, refresh, showPage]);
   const help = usePageHelp(id, pageId ?? "", !removed && !error ? page : null, reloadSaved);
+  const [search, setSearch] = useSearchParams();
+  const walk = useAddonWalk({
+    parts: !removed && !error ? page?.parts : undefined,
+    asked: search.get("guide") === "1",
+    focus: (field) => help.field(field).focus(),
+    draft: help.draft,
+    stopped: () => { if (search.has("guide")) setSearch((params) => { params.delete("guide"); return params; }, { replace: true }); },
+  });
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
@@ -138,6 +147,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
         : (<>
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
+          {!error && walk.controls}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) ? null
             : <AddonPart key={key} part={part} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
@@ -146,7 +156,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     </div>
   );
   return page
-    ? <AddonChatDock chat={help.chat} title={page.title} visibility={help.visibility}>{content}</AddonChatDock>
+    ? <AddonChatDock chat={{ ...help.chat, command: walk.command, notice: walk.notice }} title={page.title} visibility={help.visibility} openRequest={walk.openRequest}>{content}</AddonChatDock>
     : content;
 }
 
@@ -244,7 +254,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     };
   };
 
-  const requestDraft = async (field: string) => {
+  const requestDraft = async (field: string): Promise<string | undefined> => {
     if (!current.current.eligible.has(field)) return;
     active.current = field;
     setRequesting(true);
@@ -255,6 +265,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       const result = await askAddon({ addon, page: pageId, field, draft: true }, crypto.randomUUID());
       if (result.proposal) context.receive(result.proposal);
       setStatus(result.reply);
+      return result.reply;
     } catch (error) {
       showProblem(error);
     } finally {
@@ -302,6 +313,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
 
   return {
     field, visibility, chat: { addon, page: pageId, prepare },
+    draft: (id: string) => eligible.has(id) ? requestDraft(id) : Promise.resolve(undefined),
     controls: <>
       {status && <p role="status">{status}</p>}
       {problem && <p role="alert">{problem}</p>}

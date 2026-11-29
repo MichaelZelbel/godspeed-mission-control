@@ -9,15 +9,17 @@ type Props = {
   chat: AddonChatContext;
   title: string;
   visibility: string;
+  // Raised by the page's guided walk: opens the chat beside the page (#1184).
+  openRequest?: number;
   children: ReactNode;
 };
 
-export function AddonChatDock({ chat, title, visibility, children }: Props) {
+export function AddonChatDock({ chat, title, visibility, openRequest = 0, children }: Props) {
   const page = JSON.stringify([chat.addon, chat.page, visibility]);
   const [started, setStarted] = useState<string>();
   const [open, setOpen] = useState(false);
   const active = started === page;
-  useEffect(() => { setStarted(undefined); }, [page]);
+  useEffect(() => { setStarted(openRequest ? page : undefined); }, [page, openRequest]);
   const mobile = useIsMobile();
   const toggleEvent = "godspeed:toggle-addon-chat:" + page;
   const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";

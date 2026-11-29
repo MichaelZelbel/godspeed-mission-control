@@ -8,6 +8,8 @@ import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';
 import {readSection} from '../core/addon-fields.mjs';
 import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
+import {Domains} from '../core/domains.mjs';
+import {walkPath} from '../core/addon-walk.mjs';
 
 function fixture(t,{linked=false,checked=false,crossNote=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'addon-chat-'));
@@ -410,4 +412,59 @@ test('redaction handles overlapping hidden values and cuts only after redacting'
   assert.equal(redactHidden('x alpha  bravo y',['alpha','alpha bravo']),'x [hidden field] y');
   const long='z'.repeat(3990)+' secret words here';
   assert.doesNotMatch(redactHidden(long,['secret words here'],4000),/secret|words/);
+});
+
+// The guided walk (#1184) asks for each field's draft in the page's order, through the same field help.
+test('guided walk: each step drafts only its own field and a missing fact asks before any draft',async t=>{
+  const f=fixture(t,{checked:true});
+  const order=f.page.parts.filter(part=>part.kind==='text'||part.kind==='list').map(part=>part.id);
+  assert.deepEqual(order,['about','likes','private']);
+  const seen=[];
+  const step=(field,value,extra=[])=>async({context})=>{
+    seen.push(context.addon_page.parts.map(part=>part.id));
+    return {reply:'Draft',field_changes:[{field,value},...extra]};
+  };
+  // A step's draft that also changes another field is refused whole; nothing is proposed or written.
+  const greedy=await f.answer(step('about','Walked about.',[{field:'likes',value:['walking']}]),{draft:true,field:'about'});
+  assert.equal(greedy.proposal,undefined);
+  const first=await f.answer(step('about','Walked about.'),{draft:true,field:'about'});
+  assert.deepEqual(first.proposal.fields.map(field=>field.id),['about']);
+  const second=await f.answer(step('likes',['walking']),{draft:true,field:'likes'});
+  assert.deepEqual(second.proposal.fields.map(field=>field.id),['likes']);
+  // A hidden field is never drafted, and its value never reaches the model on any step.
+  assert.equal((await f.answer(step('private','Invented.'),{draft:true,field:'private'})).proposal,undefined);
+  assert.ok(seen.every(ids=>!ids.includes('private')));
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal(readSection(f.contents(),'Likes'),'- tea');
+  const question=await f.answer(async()=>({reply:'What is the class called?',field_changes:[]}),{draft:true,field:'about'});
+  assert.deepEqual(question,{reply:'What is the class called?'});
+});
+
+test('guided walk: asked in words, any notebook chat answers with the page link that starts the walk',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'addon-walk-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const store=new Store(root),query=new QueryService(store);
+  let installed=[{id:'godspeed-wingman',menu:'Dating',pages:[
+    {id:'overview',title:'Overview',walk:false},{id:'your-way',title:'Your way',walk:true},{id:'photos',title:'Photos',walk:true},
+  ]}];
+  const addonNotebook={guidedPages:async()=>structuredClone(installed)};
+  const calls=[];
+  const domains=new Domains(query,{provider:async input=>{calls.push(input.kind);return {reply:'The ordinary chat answer'};},addonNotebook});
+  const ask=(message,extra={conversation_id:'notebook:walk'})=>domains.invoke('conversation-chat',{...extra,message},{session:'local'});
+  const yourWay=walkPath('godspeed-wingman','your-way');
+  assert.equal(yourWay,'/dashboard/addons/godspeed-wingman/your-way?guide=1');
+  assert.ok((await ask('help me with my dating profile')).reply.includes('('+yourWay+')'));
+  assert.ok((await ask('Lead me through Photos, please')).reply.includes('('+walkPath('godspeed-wingman','photos')+')'));
+  assert.ok((await ask('Hilf mir bei meinem Dating-Profil')).reply.includes('('+yourWay+')'));
+  const note=store.save('notes',{title:'Current note',content:'Current'});
+  assert.ok((await domains.invoke('note-chat',{note_id:note.id,message:'walk me through your way'},{session:'local'})).reply.includes('('+yourWay+')'));
+  assert.deepEqual(calls,[]);
+  assert.equal(store.list('conversation_messages').filter(m=>m.source_app==='addon-walk').length,4);
+  // Without such a page, or for anything else, it is an ordinary chat turn.
+  assert.equal((await ask('help me with my taxes')).reply,'The ordinary chat answer');
+  assert.equal((await ask('what is on my dating calendar?')).reply,'The ordinary chat answer');
+  assert.equal((await ask('lead me through Overview')).reply,'The ordinary chat answer');
+  installed=[];
+  assert.equal((await ask('help me with my dating profile')).reply,'The ordinary chat answer');
+  assert.equal(calls.filter(kind=>kind==='conversation-chat').length,4);
 });

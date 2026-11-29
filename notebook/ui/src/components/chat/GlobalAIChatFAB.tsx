@@ -83,6 +83,10 @@ export type AddonChatContext = {
     receive: (proposal: AddonProposal) => void;
     onDraftUnavailable?: () => void;
   }>;
+  // The page's guided walk (#1184): a step word the walk answers itself ("next", "skip", "stop"),
+  // and what the walk says at each step, added to this conversation once.
+  command?: (text: string) => string | undefined;
+  notice?: { id: string; text: string };
 };
 // The same conversation opened in its own window (/dashboard/chat?page=identity).
 const PAGE_CHATS:Record<string,PageContext>={identity:{page:'identity',label:BRAIN_PAGE.label}};
@@ -228,6 +232,13 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     setState(loadChatState(user?.id, contextKey));
     setError(null);
   }, [contextKey, user?.id]);
+  const noticeRef=useRef<string>(undefined);
+  const notice=addonChat?.notice;
+  useEffect(()=>{
+    if(!notice||noticeRef.current===notice.id)return;
+    noticeRef.current=notice.id;
+    setState(previous=>({...previous,messages:[...previous.messages,{role:"assistant",content:notice.text}]}));
+  },[notice,setState]);
 
   // Persist on every change
   useEffect(() => {
@@ -355,6 +366,15 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
 
     try {
       if (addonChat) {
+        const walked = addonChat.command?.(userMsg.content);
+        if (walked !== undefined) {
+          setState({
+            ...nextState,
+            messages: [...nextState.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
+              { role: "assistant", content: walked }, ...nextState.messages.slice(at + 1)],
+          });
+          return;
+        }
         const { field, proposal_id, receive, onDraftUnavailable } = await addonChat.prepare();
         if (stoppedRef.current) return;
         const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: userMsg.content }, requestRef.current);
