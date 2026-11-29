@@ -20,6 +20,7 @@ import { addonPagePath } from "@/lib/addon-pages";
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
+export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type JobScope = { part: string; file?: string; fileAction?: string };
 export type ListedJob = JobScope & { job: string };
@@ -187,7 +188,7 @@ function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
   const { help } = location;
   const overlay = help?.overlay;
-  const label = part.label || part.title || "Text";
+  const label = fieldLabel(part);
   return (
     <div className="space-y-2" onFocus={help?.focus}>
       <Label className="break-words" htmlFor={inputId}>{label}</Label>
@@ -228,7 +229,7 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const overlay = help?.overlay;
   const aiItems = Array.isArray(overlay?.value) ? overlay.value : undefined;
   const rows = aiItems?.map((text, index) => ({ id: f.value[index]?.id ?? `draft-${index}`, text })) ?? f.value;
-  const label = part.label || part.title || "List";
+  const label = fieldLabel(part);
   const add = () => {
     const item = fresh.trim();
     if (!item) return;

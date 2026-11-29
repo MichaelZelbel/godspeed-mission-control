@@ -34,7 +34,12 @@ function show({ about = "", url = "/dashboard/addons/guided/profile", steps = fa
     });
     if (route.endsWith("/field") || route.endsWith("/field-proposal")) {
       writes.push(body);
-      if (body.operation === "prepare") return json({ state: "ready", proposal: { ...proposalFor(body.id.replace("draft-", ""), "x", listLikes), id: body.id, token: "checked" } });
+      if (body.operation === "prepare") {
+        const field = body.id.replace("draft-", "");
+        return json({ state: "ready", proposal: { id: body.id, token: "checked", baseline: "original",
+          fields: [{ id: field, label: field, value: body.values[field], explicit: true }],
+        } });
+      }
       return json({ state: "saved", warnings: [] });
     }
     return json({ connected: true, usable: true, models: [] });
@@ -614,4 +619,31 @@ it.each([200, 503])("orders a late confirmed removal against a newer %s detail r
     expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
     expect(screen.queryByRole("alert")).toBeNull();
   }
+});
+
+
+it("sends a different field's discussion without borrowing the running guide step", async () => {
+  const writes = show({ listLikes: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text and next" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await waitFor(() => expect(asked()).toHaveLength(2), WAIT);
+  expect(asked()[1]).toMatchObject({ field: "likes", guided: undefined, proposal_id: undefined });
+  expect(screen.getByRole("region", { name: "Guided walk" })).toHaveTextContent("Step 1 of 2: About");
+  expect(writes).toEqual([]);
+});
+
+it("keeps a current automatic draft error after an overlapping discussion succeeds", async () => {
+  let fail!: (error: Error) => void;
+  invoke.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Let us talk about About." } });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await screen.findByText("Let us talk about About.", undefined, WAIT);
+  await act(async () => fail(new Error("The automatic draft failed.")));
+  expect(screen.getByRole("alert")).toHaveTextContent("The automatic draft failed.");
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.queryByRole("alert")).toBeNull();
 });

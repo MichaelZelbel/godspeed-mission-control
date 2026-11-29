@@ -5,6 +5,7 @@ export type Draft = {
   proposal: AddonProposal;
   values: Record<string, AddonFieldValue>;
   checked: boolean;
+  expired?: boolean;
 };
 
 type Snapshot = {
@@ -20,7 +21,7 @@ const explicitValues = (proposal: AddonProposal) => Object.fromEntries(
 
 export class AddonProposalState {
   private snapshot: Snapshot = {};
-  private checking?: Promise<void>;
+  private checking?: { draft: Draft; promise: Promise<void> };
   private listeners = new Set<() => void>();
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => {
@@ -58,21 +59,42 @@ export class AddonProposalState {
     this.publish({ ...this.snapshot, draft: { ...draft, values: { ...draft.values, [id]: value }, checked: false } });
   }
 
-  checked(sent: Draft, proposal: AddonProposal) {
-    const { draft } = this.snapshot;
-    if (draft?.identity !== sent.identity || draft.proposal !== sent.proposal) return;
-    this.publish({ ...this.snapshot, draft: { ...draft, proposal, checked: draft === sent } });
+  private updateDraft(identity: symbol, update: (draft: Draft) => Draft) {
+    const { draft, waiting } = this.snapshot;
+    if (draft?.identity === identity) {
+      this.publish({ ...this.snapshot, draft: update(draft) });
+    } else if (waiting?.some(item => item.identity === identity)) {
+      this.publish({ ...this.snapshot, waiting: waiting.map(item => item.identity === identity ? update(item) : item) });
+    }
   }
 
-  runCheck(work: () => Promise<void>) {
-    if (this.checking) return this.checking;
-    if (this.snapshot.operation === "saving") return Promise.resolve();
-    this.checking = Promise.resolve().then(work).finally(() => {
+  checked(sent: Draft, proposal: AddonProposal) {
+    this.updateDraft(sent.identity, draft => ({
+      ...draft,
+      proposal,
+      values: draft === sent ? explicitValues(proposal) : draft.values,
+      checked: draft === sent,
+      expired: false,
+    }));
+  }
+
+  expire(sent: Draft) {
+    this.updateDraft(sent.identity, draft => draft.proposal === sent.proposal ? { ...draft, expired: true } : draft);
+  }
+
+  runCheck(draft: Draft, work: () => Promise<void>): Promise<void> {
+    if (this.checking?.draft === draft) return this.checking.promise;
+    if (this.checking) {
+      return this.checking.promise.catch(() => {}).then(() => this.runCheck(draft, work));
+    }
+    if (this.snapshot.operation === "saving" || this.snapshot.draft !== draft) return Promise.resolve();
+    const promise = Promise.resolve().then(work).finally(() => {
       this.checking = undefined;
       this.publish({ ...this.snapshot, operation: undefined, operationOwner: undefined });
     });
-    this.publish({ ...this.snapshot, operation: "checking", operationOwner: this.snapshot.draft?.identity });
-    return this.checking;
+    this.checking = { draft, promise };
+    this.publish({ ...this.snapshot, operation: "checking", operationOwner: draft.identity });
+    return promise;
   }
 
   beginSave() {

@@ -344,7 +344,9 @@ test('checked revisions reach the model and unusable draft references stop the t
   const unreachable=()=>assert.fail('An unusable draft must not reach the provider');
   assert.equal((await f.accept(followup.proposal)).state,'saved');
   assert.equal((await f.answer(unreachable,{message,proposal_id:followup.proposal.id})).draftUnavailable,true);
-  assert.equal((await unavailable(unreachable)).draftUnavailable,true);
+  const reply=await unavailable(unreachable);
+  assert.equal(reply.draftUnavailable,true);
+  assert.match(reply.reply,/Choose Prepare again .* Keep what I have/);
   f.store.save('notes',{id:f.secret.id,ai_visibility:'visible'});
   assert.equal((await unavailable(unreachable)).draftUnavailable,true);
   f.chat.drafts.delete(ready.id);
@@ -716,4 +718,23 @@ test('guided replies distinguish negative facts from resolved refusal and clarif
   },{...scope,message,walk_question:walkQuestion});
   assert.equal(result.proposal?.fields[0].value,message);
   assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('a live walk opt-out blocks guided starts and continuations before the provider',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]}),{...scope,draft:true});
+  assert.ok(walkQuestion);
+  f.page.walk=false;
+  const forbidden=()=>assert.fail('An opted-out walk reached the provider');
+  for(const turn of [
+    {...scope,draft:true},
+    {...scope,message:'Riga'},
+    {...scope,message:'Riga',walk_question:walkQuestion},
+    {field:'about',message:'Riga',walk_question:walkQuestion},
+  ]){
+    assert.deepEqual(await f.answer(forbidden,turn),{reply:'This page does not offer a guided walk.',walkQuestionClosed:true});
+  }
+  const reply=await f.answer(async()=>({reply:'Let us discuss About.'}),{field:'about',message:'Discuss About'});
+  assert.equal(reply.reply,'Let us discuss About.');
 });
