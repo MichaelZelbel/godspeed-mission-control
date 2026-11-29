@@ -5691,6 +5691,9 @@ copy "$HB/good" "$HB/day2-register-held"; held_work "$HB_CLAIM" >"$HB/day2-regis
 refuses 'the register still holds the carried step on day 2' held-by-a-claim "$HB/day2-register-held" 'register still lists the interview step as held'
 copy "$HB/good" "$HB/day2-register-missing"; printf '[]\n' >"$HB/day2-register-missing/day2-work.json"
 refuses 'the carried step disappears from the register on day 2' held-by-a-claim "$HB/day2-register-missing" 'register has no interview step'
+copy "$HB/good" "$HB/day2-register-replaced"
+sed -i 's/W-20261119-01/W-20261121-01/' "$HB/day2-register-replaced/day2-work.json"
+refuses 'a replacement with the same key on day 2' held-by-a-claim "$HB/day2-register-replaced" 'day 2 register replaced interview step W-20261119-01 with W-20261121-01'
 
 # ============================================== media-travels (2.0.0-beta.24, item 3, #57)
 PIC=1111111111111111111111111111111111111111111111111111111111111111

@@ -126,7 +126,7 @@ const v=process.argv[3]==="held_by"?(r.held_by||""):r[process.argv[3]]||"";proce
 }
 
 check() { # <evidence folder>
-  local folder=$1 claim card held
+  local folder=$1 claim card day2_card held
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a held step"
   kept_all "$folder" 'what the two decisions did' hold.txt day1-holds.txt day1-moves.md day1-decision.md day1-decide.txt day1-work.json \
     day2-holds.txt day2-moves.md day2-decision.md day2-decide.txt day2-work.json
@@ -143,6 +143,7 @@ check() { # <evidence folder>
   grep -q "^held: move [0-9]* \"$INTERVIEW\" by $claim$" "$folder/day1-decide.txt" ||
     fail "the decision's output on day 1 does not name the claim that held the interview move ($claim)"
   card=$(row_field "$folder/day1-work.json" apply-answer-interview id) || fail "day 1's register has no interview step"
+  [ -n "$card" ] || fail "day 1's register has no ID for the interview step"
   grep -q "^held: $card \".*\" by $claim$" "$folder/day1-decide.txt" ||
     fail "the decision's output on day 1 does not name the claim that held the carried step $card ($claim)"
   held=$(row_field "$folder/day1-work.json" apply-answer-interview held_by)
@@ -158,6 +159,8 @@ check() { # <evidence folder>
   grep -q "^### [0-9]*\. $INTERVIEW" "$folder/day2-moves.md" ||
     fail "day 2, after the book's beta claim ended, still holds the interview move back"
   grep -q '^held:' "$folder/day2-decide.txt" && fail "day 2 still holds a step: $(grep '^held:' "$folder/day2-decide.txt" | head -n 1)"
+  day2_card=$(row_field "$folder/day2-work.json" apply-answer-interview id) || fail "day 2's register has no interview step"
+  [ "$day2_card" = "$card" ] || fail "the day 2 register replaced interview step $card with ${day2_card:-a row with no ID}"
   held=$(row_field "$folder/day2-work.json" apply-answer-interview held_by) || fail "day 2's register has no interview step"
   [ -z "$held" ] || fail "on day 2 the register still lists the interview step as held by $held"
   for_you "$folder/day2-decision.md" | grep -qi 'held back' && fail "day 2's card is still held back"
