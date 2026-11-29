@@ -70,6 +70,7 @@ function showPage() {
       id: "profile", title: "Profile", parts: [
         { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
         { id: "summary", kind: "text", label: "Summary", binding: "same", aiEligible: true, value },
+        { id: "likes", kind: "list", title: "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -161,4 +162,25 @@ it("sends the focused field from the production dock and holds a late draft for 
   expect(about).toHaveValue("Draft text");
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   expect(about).toHaveValue("Newer local words");
+});
+
+
+it("edits list draft rows in place and restores the original list on Undo", async () => {
+  invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: {
+    id: "list", token: "list-preview", fields: [{ id: "likes", label: "Likes", value: ["apples", "jam"], explicit: true }],
+  } }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Draft Likes" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  const item = screen.getByRole("textbox", { name: "Likes 1" });
+  expect(item).toHaveValue("apples");
+  fireEvent.change(item, { target: { value: "pears" } });
+  fireEvent.blur(item);
+  fireEvent.click(screen.getByRole("button", { name: "Remove jam" }));
+  expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("pears");
+  expect(screen.queryByRole("textbox", { name: "Likes 2" })).toBeNull();
+  expect(screen.getByText("Godspeed’s draft")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("tea");
+  expect(writes).toEqual([]);
 });
