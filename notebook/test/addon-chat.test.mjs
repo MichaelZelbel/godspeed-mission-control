@@ -437,17 +437,25 @@ test('guided walk: each step drafts only its own field and a hidden field is nev
 });
 
 test('"help me with my dating profile" answers with the page link when such a page exists',async()=>{
-  const page={id:'your-way',title:'Your way',parts:[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}]};
+  const page={id:'your-way',title:'Your way',intro:'Your dating profile, one field at a time.',parts:[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}]};
   const steps={id:'start',title:'Start',parts:[{kind:'steps',steps:[]}]};
-  const photos={...page,id:'photos',title:'Photos',intro:'Your dating profile'};
-  const addons={walkPages:async()=>[steps,photos,page].map(page=>({addon:'wingman',page}))};
-  assert.equal(await guideLink({walkPages:async()=>[{addon:'wingman',page:photos}]},'help me with my dating profile'),null);
+  const addons={walkPages:async()=>[{addon:'wingman',page:steps},{addon:'wingman',page}]};
   assert.deepEqual(await guideLink(addons,'help me with my dating profile'),{url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
   assert.deepEqual(await guideLink(addons,'Please lead me through Your way.'),{url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
   assert.equal(await guideLink(addons,'help me with my tax return'),null);
   assert.equal(await guideLink(addons,'what is a dating profile?'),null);
   assert.equal(await guideLink({walkPages:async()=>[]},'help me with my dating profile'),null);
   assert.equal(await guideLink({},'help me with my dating profile'),null);
+});
+
+test('the dating profile shortcut picks Your way even when Photos comes first',async()=>{
+  const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
+  const photos={addon:'wingman',page:{id:'photos',title:'Photos',intro:'Your dating profile',parts}};
+  const yourWay={addon:'wingman',page:{id:'your-way',title:'Your way',parts}};
+  const message='help me with my dating profile';
+  assert.deepEqual(await guideLink({walkPages:async()=>[photos,yourWay]},message),
+    {url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.equal(await guideLink({walkPages:async()=>[photos]},message),null);
 });
 
 test('the walk link does not swallow ordinary requests',async()=>{
@@ -480,4 +488,23 @@ test('a bare answer to a guided question can only draft its field and requires e
   assert.equal(readSection(f.contents(),'About'),'Original.');
   assert.equal((await f.accept(proposal)).state,'saved');
   assert.equal(readSection(f.contents(),'About'),'I live in Riga.');
+});
+
+
+test('a guided draft previews linked fields and accepts them together',async t=>{
+  const f=fixture(t,{linked:true,checked:true});
+  const {proposal}=await f.answer(async()=>({
+    reply:'Draft',field_changes:[{field:'about',value:'New words.'}]
+  }),{guided:true,draft:true,field:'about'});
+  assert.deepEqual(proposal?.fields.map(({id,value,explicit})=>[id,value,explicit]),[
+    ['about','New words.',true],['alias','New words.',false]
+  ]);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),'New words.');
+  const offStep=await f.answer(async()=>({
+    reply:'Draft',edit_intent:{source_quote:'Change Likes.',fields:['likes']},
+    field_changes:[{field:'likes',value:['clay'],source_quote:'Change Likes.'}]
+  }),{guided:true,field:'about',message:'Change Likes.'});
+  assert.equal(offStep.proposal,undefined);
 });

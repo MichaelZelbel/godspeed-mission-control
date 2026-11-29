@@ -100,7 +100,8 @@ function proposedChanges(answer,input,state,active){
   if(!Array.isArray(rows))throw unreadableReply(new Error('Expected field_changes to be a list'));
   const intent=answer.edit_intent;
   if(!input.draft&&intent==null)return new Map();
-  const targets=input.draft||input.question?[input.field]:editTargets(input,state,active);
+  const targets=input.draft||input.question?[input.field]:
+    editTargets(input,state,active).filter(id=>!input.guided||id===input.field);
   if(!input.draft&&(intent.source_quote!==input.message||!Array.isArray(intent.fields)||
      intent.fields.some(id=>!targets.includes(id))))return targets.length?null:new Map();
   const authorized=new Set(input.draft?[input.field]:intent.fields);
@@ -317,7 +318,7 @@ export class AddonChat {
       }));
       verify();
       if(typeof answer?.reply!=='string')throw unreadableReply(new Error('Expected a chat reply'));
-      const changes=proposedChanges(answer,{message,field,draft,question},state,active);
+      const changes=proposedChanges(answer,{message,field,draft,guided,question},state,active);
       if(!changes)return reply({reply:'Which visible field would you like to change?'});
       if(!changes.size){
         if(guided&&(draft||question)&&!reason&&answer.reply.trim().endsWith('?'))return reply(askFact(answer.reply));
@@ -329,9 +330,6 @@ export class AddonChat {
       try{preview=previewFields(state.fields,changes);}catch(error){
         if(!error.status&&error.code!=='INCOMPATIBLE_FIELDS')throw error;
         return reply({reply:error.message});
-      }
-      if(guided&&[...preview.affected.keys()].some(id=>id!==field)){
-        return reply({reply:'This step can draft only its own field. Edit linked fields directly on the page.'});
       }
       for(const id of preview.affected.keys()){
         if(state.privateFields.has(id))return reply({reply:manual});

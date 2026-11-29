@@ -262,7 +262,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       receive: (proposal: AddonProposal) => {
         if (!inStep()) return;
         if (step) {
-          if (proposal.fields.some(item => item.id !== step.field)) return;
+          if (proposal.fields.some(item => item.explicit && item.id !== step.field)) return;
           step.proposals.add(proposal.id);
           if (proposal_id && step.edited.has(proposal_id)) step.edited.add(proposal.id);
         }
