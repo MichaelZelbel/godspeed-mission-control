@@ -3,11 +3,10 @@ import {channel} from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
-import {fileURLToPath} from 'node:url';
 import {run} from 'node:test';
 import {PassThrough, Readable} from 'node:stream';
-import {pipeline} from 'node:stream/promises';
-import {PROVIDER_TEST} from './run-tests.mjs';
+import {finished, pipeline} from 'node:stream/promises';
+import {PROVIDER_TEST, testDirectory, testPattern} from './run-tests.mjs';
 
 async function* suiteEvents(phases, options, setStatus) {
   // The provider checks measure real HTTP deadlines and need the CPU and disk before the suite starts.
@@ -38,7 +37,7 @@ async function* suiteEvents(phases, options, setStatus) {
   const duration = performance.now() - started;
   const diagnostics = {tests, suites, pass: passed, fail: failed, cancelled, skipped, todo, duration_ms: duration};
   for (const [name, count] of Object.entries(diagnostics)) {
-    yield {type: 'test:diagnostic', data: {nesting: 0, message: name + ' ' + count}};
+    yield {type: 'test:diagnostic', data: {nesting: 0, message: name + ' ' + count, level: 'info'}};
   }
   yield {type: 'test:summary', data: {counts: {...counts, topLevel}, duration_ms: duration, success,
     file: undefined}};
@@ -50,7 +49,8 @@ function suiteOptions() {
   // Reuse Node's parsed options and its reporter setup, including custom reporters.
   const require = createRequire(import.meta.url);
   const {getOptionValue} = require('internal/options');
-  const {parseCommandLine} = require('internal/test_runner/utils');
+  const {validateInteger} = require('internal/validators');
+  const {parseCommandLine, reporterScope} = require('internal/test_runner/utils');
   const options = parseCommandLine();
   // In process isolation, the child uses the inherited filters. Applying them in
   // the parent as well filters synthetic file tests by their path.
@@ -60,18 +60,19 @@ function suiteOptions() {
   if (value) {
     if (!/^\d+\/\d+$/.test(value)) throw Error('--test-shard must be in the form of <index>/<total>');
     const [index, total] = value.split('/').map(Number);
-    shard = {index, total};
+    validateInteger(total, 'options.shard.total', 1);
+    validateInteger(index, 'options.shard.index', 1, total);
+    if (total > 1) shard = {index, total};
   }
-  return {shard, setup: options.setup};
+  return {shard, setup: options.setup, reporterScope};
 }
 
 async function main() {
   // Keep the private option reader confined to this coordinator.
   process.execArgv = process.execArgv.filter(arg => arg !== '--expose-internals');
-  const {shard, setup} = suiteOptions();
-  const directory = fileURLToPath(new URL('../test/', import.meta.url));
-  const names = fs.readdirSync(directory).filter(name => path.matchesGlob(name, '*.test.mjs')).sort();
-  const runFiles = names => names.map(name => path.join(directory, name));
+  const {shard, setup, reporterScope} = suiteOptions();
+  const names = fs.readdirSync(testDirectory).filter(name => path.matchesGlob(name, testPattern)).sort();
+  const runFiles = names => names.map(name => path.join(testDirectory, name));
   const phases = shard ? [runFiles(names)] : [
     runFiles([PROVIDER_TEST]),
     runFiles(names.filter(name => name !== PROVIDER_TEST)),
@@ -106,9 +107,17 @@ async function main() {
   try {
     const output = new PassThrough({objectMode: true});
     await setup(output);
+    // Node attaches its file sinks downstream of the input stream.
+    const fileReports = Array.from(reporterScope.reporters)
+      .map(({destination}) => destination)
+      .filter(destination => destination !== process.stdout && destination !== process.stderr)
+      .map(destination => finished(destination, {cleanup: true}));
     let status = 0;
     const options = {shard, signal: cancellation.signal, execArgv: [marker]};
-    await pipeline(Readable.from(suiteEvents(phases, options, code => { status = code; })), output);
+    await Promise.all([
+      pipeline(Readable.from(suiteEvents(phases, options, code => { status = code; })), output),
+      ...fileReports,
+    ]);
     return stoppedBy ? (stoppedBy === 'SIGINT' ? 130 : 1) : status;
   } finally {
     // Node can finish reporting cancellation before its workers exit.
@@ -120,7 +129,8 @@ async function main() {
 }
 
 try {
-  process.exitCode = await main();
+  const status = await main();
+  if (status) process.exitCode = status;
 } catch (error) {
   process.stderr.write(`The tests could not start: ${error.message}\n`);
   process.exitCode = 1;

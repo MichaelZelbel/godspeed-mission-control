@@ -84,10 +84,12 @@ test('the default run preserves inherited selection and reporter options', t => 
     assert.ok(result.stdout.includes(included), result.stdout);
     assert.ok(!result.stdout.includes(excluded), result.stdout);
   }
-  for (const shard of ['invalid', '3/2']) {
-    const invalid = runDefault(box, {NODE_OPTIONS: `--test-shard=${shard}`});
+  for (const shard of ['invalid', '0/2', '3/2', '1/0', '1/9007199254740992', '9007199254740992/2']) {
+    fs.writeFileSync(sink, 'saved report');
+    const invalid = runDefault(box, {NODE_OPTIONS: `--test-shard=${shard} --test-reporter=tap --test-reporter-destination="${sink}"`});
     assert.equal(invalid.status, 1, invalid.stdout + invalid.stderr);
     assert.match(invalid.stderr, /shard/);
+    assert.equal(fs.readFileSync(sink, 'utf8'), 'saved report', shard);
   }
   const only = runDefault(box, {NODE_OPTIONS: '--test-only'});
   assert.equal(only.status, 0, only.stderr);
@@ -104,6 +106,52 @@ test('the default run preserves inherited selection and reporter options', t => 
   const destinationOnly = runDefault(box, {NODE_OPTIONS: '--test-reporter-destination=stdout'});
   assert.equal(destinationOnly.status, 1, destinationOnly.stdout + destinationOnly.stderr);
   assert.match(destinationOnly.stderr, /must match/);
+  assert.deepEqual(fs.readdirSync(box.outer), []);
+});
+
+test('reporters receive native footer diagnostics and preserve errors and exit status', t => {
+  const box = defaultSandbox(t);
+  fs.writeFileSync(box.provider, '');
+  fs.writeFileSync(box.peer, '');
+  const reporter = path.join(box.files, 'reporter.mjs');
+  fs.writeFileSync(reporter, `import fs from 'node:fs';
+export default async function* (events) {
+  const footer = [];
+  let probe = process.env.REPORT_PROBE;
+  for await (const {type, data} of events) {
+    if (probe) {
+      try { fs.writeFileSync(probe, 'report opened'); }
+      catch (error) { process.stderr.write(error.message); process.exitCode = 7; }
+      probe = undefined;
+    }
+    if (type === 'test:diagnostic' && data.level === 'info' && data.nesting === 0) {
+      footer.push({...data, message: data.message.replace(/^duration_ms .+$/, 'duration_ms <elapsed>')});
+    }
+  }
+  fs.writeFileSync(process.env.REPORT, JSON.stringify(footer));
+}`);
+  const NODE_OPTIONS = `--test-reporter=${pathToFileURL(reporter).href}`;
+  const env = envFor(box, {NODE_OPTIONS});
+  delete env.NODE_TEST_CONTEXT;
+  const native = spawnSync(process.execPath, ['--test', box.provider, box.peer], {
+    env, encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(native.status, 0, native.stderr);
+  const expected = JSON.parse(fs.readFileSync(box.report, 'utf8'));
+  assert.equal(expected.length, 8);
+  const phased = runDefault(box, {NODE_OPTIONS});
+  assert.equal(phased.status, 0, phased.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(box.report, 'utf8')), expected);
+  const missing = path.join(box.files, 'missing', 'report.tap');
+  for (const [destination, code] of [[missing, 'ENOENT'], [box.tests, 'EISDIR']]) {
+    const failed = runDefault(box, {NODE_OPTIONS: `--test-reporter=tap --test-reporter-destination="${destination}"`});
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.match(failed.stderr, new RegExp(code));
+    assert.ok(failed.stderr.includes(destination), failed.stderr);
+  }
+  const failed = runDefault(box, {NODE_OPTIONS, REPORT_PROBE: missing});
+  assert.equal(failed.status, 7, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /ENOENT/);
   assert.deepEqual(fs.readdirSync(box.outer), []);
 });
 
@@ -247,10 +295,12 @@ test('${name}', async t => {
   fs.writeFileSync(box.provider, worker('provider', 'await new Promise(resolve => setTimeout(resolve, 100));'));
   fs.writeFileSync(box.peer, worker('peer'));
 
-  for (const [failure, cwd] of [['', box.tests], ['provider', box.outer], ['peer', box.files]]) {
+  for (const [failure, cwd, NODE_OPTIONS = ''] of [
+    ['', box.tests], ['', box.files, '--test-shard=01/01'], ['provider', box.outer], ['peer', box.files],
+  ]) {
     fs.writeFileSync(box.report, '');
     const result = spawnSync(process.execPath, [box.copiedRunner], {
-      cwd, env: envFor(box, {FAIL_PHASE: failure}), encoding: 'utf8', timeout: 120000,
+      cwd, env: envFor(box, {FAIL_PHASE: failure, NODE_OPTIONS}), encoding: 'utf8', timeout: 120000,
     });
     assert.equal(result.status, failure ? 1 : 0, result.stdout + result.stderr);
     const entries = fs.readFileSync(box.report, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -367,6 +417,32 @@ process.on('SIGTERM', () => {
 });
 fs.writeFileSync(base, String(process.pid));
 setInterval(() => {}, 1000);`;
+
+test('terminal Ctrl+C keeps the run folder until the provider worker tears down', {
+  skip: process.platform !== 'linux' || spawnSync('script', ['--version'], {timeout: 3000}).status !== 0,
+}, async t => {
+  const box = defaultSandbox(t);
+  fs.writeFileSync(box.provider, delayedWorker(''));
+  const terminal = spawn('script', ['-qefc', 'exec "$FIXTURE_NODE" "$FIXTURE_RUNNER"', '/dev/null'], {
+    env: envFor(box, {FIXTURE_NODE: process.execPath, FIXTURE_RUNNER: box.copiedRunner, NODE_OPTIONS: ''}),
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  t.after(() => { if (terminal.exitCode === null && terminal.signalCode === null) terminal.kill('SIGTERM'); });
+  const ended = once(terminal, 'exit', {signal: AbortSignal.timeout(15000)});
+  ended.catch(() => {});
+  await waitForFile(box.report);
+  const fixture = trackFixture(t, box.report);
+  terminal.stdin.write('\x03');
+  await waitForFile(box.report + '.stopping');
+  assert.equal(await Promise.race([ended, delay(70, 'waiting')]), 'waiting');
+  assert.equal(fs.readdirSync(box.outer).length, 1);
+  fs.writeFileSync(box.report + '.release', '');
+  assert.deepEqual(await ended, [130, null]);
+  assert.equal(fs.readFileSync(box.report + '.done', 'utf8'), 'finished');
+  await waitForWorkerExit(fixture.pid);
+  fixture.finished();
+  assert.deepEqual(fs.readdirSync(box.outer), []);
+});
 
 for (const phase of ['provider', 'peer']) {
   const configurations = [

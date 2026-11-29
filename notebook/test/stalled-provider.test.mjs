@@ -205,6 +205,7 @@ test('a stalled send says the AI is not answering on the chat page, note panel a
   ai.mode='stalled';
   for(const [chat,extra] of [['conversation-chat',{}],['note-chat',{note_id:note.id}],['collection-chat',{collection_id:collection.id}]]){
     const chats=ai.chats,result=await send(chat,extra);
+    t.diagnostic(chat+' stalled: '+sendPhases(ai,result));
     assert.equal(result.error,STALLED,chat);if(chat==='conversation-chat')assert.equal(ai.chats-chats,1,'a stalled meaning expansion is not followed by a chat call that would stall too');assert.ok(result.elapsed<1500,chat+' ended in '+Math.round(result.elapsed)+' ms ('+sendPhases(ai,result)+')');
   }
   ai.mode='working';
@@ -218,6 +219,7 @@ test('a send made during a stall is answered once the AI is back, on the chat pa
     const chats=ai.chats,sending=send(chat,extra);
     await whenChatArrives(ai,chats);ai.mode='working';const recovered=performance.now();
     const result=await sending,observed=performance.now(),afterRecovery=observed-recovered;
+    t.diagnostic(chat+' recovered: '+sendPhases(ai,result,{recovered,observed}));
     assert.equal(result.error,null,chat);assert.equal(result.data.reply,'Here is your answer.',chat);assert.ok(afterRecovery<1500,chat+' ended '+Math.round(afterRecovery)+' ms after the AI came back ('+sendPhases(ai,result,{recovered,observed})+')');
   }
 });

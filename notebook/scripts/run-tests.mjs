@@ -52,8 +52,8 @@ export function sweepRuns(outer) {
   return removed;
 }
 
-const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
-const testPattern = '*.test.mjs';
+export const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
+export const testPattern = '*.test.mjs';
 export const PROVIDER_TEST = 'stalled-provider.test.mjs';
 const suite = fileURLToPath(new URL('./run-notebook-suite.mjs', import.meta.url));
 

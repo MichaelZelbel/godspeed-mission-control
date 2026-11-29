@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync,execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {openStep,readStep} from '../core/waiting-steps.mjs';
+import {recordReport,delivered} from '../core/background-reports.mjs';
 import {Store} from '../core/records/store.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
@@ -13,7 +15,6 @@ import {beginContext,readContext,writeContext,inviteNow,scheduleInvite,markConte
 import {createService} from '../server/main.mjs';
 
 const reportsURL=import.meta.resolve('../core/background-reports.mjs');
-const {recordReport,delivered}=await import(reportsURL);
 
 for(const key of Object.keys(process.env))if(/^(GODSPEED_|HERMES_)/.test(key))delete process.env[key];
 
@@ -168,22 +169,12 @@ test('the installed plugin hands the owner\'s private Telegram yes to a real wai
   execFileSync(process.execPath,[path.join(kit,'notebook','scripts','wire-assistant.mjs'),home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41990',GODSPEED_DEVICE:'local'},windowsHide:true});
   fs.mkdirSync(path.join(base,'stubs','gateway'),{recursive:true});fs.writeFileSync(path.join(base,'stubs','gateway','__init__.py'),'');
   fs.writeFileSync(path.join(base,'stubs','gateway','session_context.py'),'import os\ndef get_session_env(key, default=""):\n    return os.environ.get("STUB_" + key, default)\n');
-  const step=(...args)=>JSON.parse(execFileSync(process.execPath,[path.join(kit,'notebook','bin','godspeed-step.mjs'),...args,'--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_STEP_SEND_WAIT:'0'}}));
+  const step=(...args)=>JSON.parse(execFileSync(process.execPath,[path.join(kit,'notebook','bin','godspeed-step.mjs'),...args,'--godspeed',root],{encoding:'utf8'}));
   const open=async about=>{const {id,message}=step('open','--about',about,'--question','Restart it?','--yes','I restart it.','--no','I leave it.','--by','routine:test','--chat','telegram');const store=new Store(root,{device:'vps'});await recordReport(store,{text:message,steps:[id],delivery:'telegram'});delivered(store,message);return id;};
   const plugin=path.join(home,'plugins','godspeed-context','__init__.py');
   const lines=[];
-  const rejectReports = 'data:text/javascript,' + encodeURIComponent(`
-    import {registerHooks} from 'node:module';
-    registerHooks({
-      resolve(specifier, context, nextResolve) {
-        const resolved = nextResolve(specifier, context);
-        if (resolved.url === ${JSON.stringify(reportsURL)}) throw Error('heard loaded background reports');
-        return resolved;
-      }
-    });
-  `);
   const turn=(session,words='yes')=>{
-    const out=execFileSync(python,['-c',`import importlib.util,json,sys,logging,time,os
+    const out=execFileSync(python,['-c',`import importlib.util,json,sys,logging,time
 seen=[];h=logging.Handler();h.emit=lambda r:seen.append(r.getMessage());logging.getLogger("godspeed-step").addHandler(h);logging.getLogger("godspeed-step").setLevel(logging.INFO)
 spec=importlib.util.spec_from_file_location("p",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 run=m.subprocess.run
@@ -192,9 +183,7 @@ def timed_run(*args, **kwargs):
     global command
     start=time.monotonic()
     try:
-        env=os.environ.copy()
-        env["NODE_OPTIONS"]=" ".join(filter(None,[env.get("NODE_OPTIONS"),"--import="+sys.argv[3]]))
-        result=run(*args, **kwargs, env=env)
+        result=run(*args, **kwargs)
         command={"exit": result.returncode}
         return result
     except Exception as e:
@@ -204,7 +193,7 @@ def timed_run(*args, **kwargs):
         command["ms"]=round((time.monotonic()-start)*1000)
 m.subprocess.run=timed_run
 reply=m.on_pre_llm_call(platform="telegram",user_message=sys.argv[2],session_id="sess")
-print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words,rejectReports],
+print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words],
       {encoding:'utf8',env:{...process.env,PYTHONPATH:path.join(base,'stubs'),TELEGRAM_ALLOWED_USERS:'4242',STUB_HERMES_SESSION_PLATFORM:'telegram',STUB_HERMES_SESSION_CHAT_TYPE:'dm',
         STUB_HERMES_SESSION_CHAT_ID:session.chat,STUB_HERMES_SESSION_USER_ID:session.user,STUB_HERMES_SESSION_ID:session.id}});
     const observed=JSON.parse(out);
@@ -215,6 +204,7 @@ print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words,
   const checkAnswer=(id,{reply,command},expected)=>{
     const stored=status(id);
     const detail=JSON.stringify({command,stored});
+    t.diagnostic(detail);
     assert.equal(command?.exit,0,detail);
     assert.match(reply?.context??'',/the program has recorded it/,detail);
     assert.equal(stored,expected,detail);
@@ -226,12 +216,14 @@ print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words,
     assert.equal(reply?.context?.includes('godspeed-step')??false,false);
   }
   assert.equal(status(stranger),'waiting');
+  t.diagnostic('Mismatched user, chat and session invoked no command and left the step waiting.');
   checkAnswer(stranger,turn(owner),'yes');
   const refused=await open('The cache is stale.');
   checkAnswer(refused,turn(owner,'no'),'no');
   const command=path.join(home,'plugins','godspeed-context','step-command.txt'),kept=fs.readFileSync(command,'utf8');
   fs.writeFileSync(command,JSON.stringify([path.join(base,'no-such-node'),'x','y'])+'\n');
   const {reply:failed,command:unavailable}=turn(owner);
+  t.diagnostic(JSON.stringify({unavailable,reply:failed?.context}));
   assert.equal(unavailable?.error,'FileNotFoundError',JSON.stringify(unavailable));
   assert.match(failed?.context??'',/send it again/,JSON.stringify(unavailable));
   assert.ok(!/no-such-node/.test(failed.context));
@@ -260,6 +252,29 @@ print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words,
   from=lines.length;
   checkAnswer(later,turn({...owner,id:''}),'yes');
   assert.deepEqual(lines.slice(from),[accepted,'godspeed-step (telegram): a message of 1 words was heard as answered'],lines.join('\n'));
+});
+
+test('hearing a Telegram approval does not load background reports',async t=>{
+  const {root,store}=workspace(t);
+  const {id,message}=openStep(store,{about:'The disk is full.',question:'Restart it?',yes:'I restart it.',no:'I leave it.',by:'routine:test',chat:'telegram'});
+  await recordReport(store,{text:message,steps:[id],delivery:'telegram'});
+  delivered(store,message);
+  const rejectReports = 'data:text/javascript,' + encodeURIComponent(`
+    import {registerHooks} from 'node:module';
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const resolved = nextResolve(specifier, context);
+        if (resolved.url === ${JSON.stringify(reportsURL)}) throw Error('heard loaded background reports');
+        return resolved;
+      }
+    });
+  `);
+  const answer=spawnSync(process.execPath,['--import='+rejectReports,path.join(kit,'notebook','bin','godspeed-step.mjs'),'heard','--chat','telegram','--godspeed',root],{
+    encoding:'utf8',input:'yes',timeout:5000,
+  });
+  assert.equal(answer.status,0,answer.stderr);
+  assert.equal(JSON.parse(answer.stdout).kind,'answered');
+  assert.equal(readStep(store.get('approvals',id)).status,'yes');
 });
 
 test('the recipe is installed for a starter-born assistant, names its doors and uses only tools the notebook has',async t=>{
