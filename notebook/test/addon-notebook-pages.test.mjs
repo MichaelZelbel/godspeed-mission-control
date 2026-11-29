@@ -5,7 +5,7 @@ import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
 import {previewFields} from '../core/addon-field-preview.mjs';
-import {applyField,readSection,writeSection} from '../core/addon-fields.mjs';
+import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
@@ -108,6 +108,25 @@ test('case matching includes Greek final sigma and treats punctuation literally'
     assert.throws(()=>applyField(note,binding,false,'Updated.\n\n### '+binding),{status:400});
   }
   assert.equal(readSection('## σ (a+b)\nFirst.\n## Σ (A+B)\nExact.','Σ (A+B)'),'Exact.');
+});
+
+test('bound text and lists match uppercase expansions in both directions',()=>{
+  for(const [left,right] of [['Straße','STRASSE'],['ﬃ','FFI'],['ΐ','Ϊ́'],['և','ԵՒ']]){
+    for(const [stored,section] of [[left,right],[right,left]]){
+      const bind={...about,section};
+      for(const list of [false,true]){
+        const original='## '+stored+'\n\n'+(list?'- ':'')+'Old.\n\n## Other\n\nKeep.\n';
+        const value=list?['New.']:'New.';
+        const updated=original.replace('Old.','New.');
+        assert.deepEqual(projectField(original,section,list).value,list?['Old.']:'Old.');
+        assert.equal(applyField(original,section,list,value),updated);
+        assert.deepEqual(previewFields(
+          new Map([['field',{part:{bind,kind:list?'list':'text'},note:{uid:'note',content:original}}]]),
+          new Map([['field',value]])
+        ).affected.get('field').value,value);
+      }
+    }
+  }
 });
 
 test('bound text and list save in place through case variants and prefer an exact heading',async()=>{

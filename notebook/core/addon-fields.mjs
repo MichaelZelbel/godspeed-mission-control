@@ -33,10 +33,21 @@ function scanSections(lines){
   return {headings:found,fence};
 }
 
+function expandUppercase(title){
+  return Array.from(title,letter=>{
+    const upper=letter.toUpperCase();
+    return [...upper].length>1?upper:letter;
+  }).join('');
+}
+
 function headingMatcher(title){
-  const lower=title.toLowerCase();
-  const folded=new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
-  return name=>name.toLowerCase()===lower||folded.test(name);
+  const expanded=expandUppercase(title.toLowerCase());
+  const lower=expanded.toLowerCase();
+  const folded=new RegExp('^'+expanded.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
+  return name=>{
+    const expandedName=expandUppercase(name.toLowerCase());
+    return expandedName.toLowerCase()===lower||folded.test(expandedName);
+  };
 }
 
 function sectionRange(lines,title,includeNested){
