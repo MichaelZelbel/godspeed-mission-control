@@ -25,20 +25,19 @@ function resolveNote(store,path){
 // Hook output becomes model context here. Every hidden field's current value (exact, or with
 // whitespace collapsed) is replaced, so a brief or a check reason cannot carry it to the model.
 // A paraphrase of a hidden value cannot be caught this way.
-export function redactHidden(text,hiddenValues){
-  let out=String(text??'');
+export function redactHidden(text,hiddenValues,limit=Infinity){
   const texts=[];
   for(const value of hiddenValues??[]){
     if(Array.isArray(value))texts.push(...value,value.join('\n'),value.join(' '));
     else texts.push(value);
   }
-  for(const raw of texts){
-    const tokens=String(raw??'').trim().split(/\s+/).filter(Boolean);
-    if(!tokens.length)continue;
-    const pattern=tokens.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+');
-    out=out.replace(new RegExp(pattern,'g'),'[hidden field]');
-  }
-  return out;
+  // Longest first, in one pass, so a short value inside a long one cannot leave the long one's rest behind.
+  const patterns=[...new Set(texts.map(raw=>String(raw??'').trim().split(/\s+/).filter(Boolean)).filter(t=>t.length).map(tokens=>
+    tokens.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+')))].sort((x,y)=>y.length-x.length);
+  const whole=String(text??'');
+  // Redact the whole text first, then shorten, so a cut cannot split a hidden value.
+  const out=patterns.length?whole.replace(new RegExp(patterns.join('|'),'g'),'[hidden field]'):whole;
+  return out.slice(0,limit);
 }
 
 function snapshot(query,page){
@@ -181,6 +180,9 @@ export class AddonChat {
     if(!equal(state.visibility,snapshot(this.query,page).visibility))throw Error('Notebook visibility changed. Ask again to use the current page.');
   }
 
+  // Hidden values as they are now and as they were when the turn started.
+  hidden(page,state){return [...state.hiddenValues,...snapshot(this.query,page).hiddenValues];}
+
   async check(addon,page,state,preview,verify,signal){
     for(const [id,item] of preview.affected){
       if(state.privateFields.has(id))return manual;
@@ -190,7 +192,7 @@ export class AddonChat {
       verify();
       const answer=await this.addons.action(addon,field.check,{page:page.id,field:id,value:item.value},{signal});
       verify();
-      if(answer?.state!=='done')return redactHidden(answer?.message?.slice(0,1000)||'The add-on could not approve this draft.',state.hiddenValues);
+      if(answer?.state!=='done')return redactHidden(answer?.message||'The add-on could not approve this draft.',this.hidden(page,state),1000);
     }
     return null;
   }
@@ -242,7 +244,7 @@ export class AddonChat {
       const result=await this.addons.action(addon,part.brief,{page:page.id,field:id},{signal});
       verify();
       if(result?.state!=='done')failedBriefs.add(id);
-      else if(result.message)briefs.push({field:id,text:redactHidden(result.message.slice(0,4000),state.hiddenValues)});
+      else if(result.message)briefs.push({field:id,text:redactHidden(result.message,this.hidden(page,state),4000)});
     };
     for(const {id} of state.parts){
       if(!draft||id===field)await readBrief(id);

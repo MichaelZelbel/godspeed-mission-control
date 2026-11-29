@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {AddonChat,addonFieldAccess} from '../core/addon-chat.mjs';
+import {AddonChat,addonFieldAccess,redactHidden} from '../core/addon-chat.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';
 import {readSection} from '../core/addon-fields.mjs';
@@ -403,4 +403,11 @@ test('hidden field values never reach the model through a brief or a check refus
   assert.doesNotMatch(reply,/HIDDEN-VALUE/);
   assert.match(reply,/\[hidden field\]/);
   assert.ok(g.calls.every(([,,input])=>!JSON.stringify(input).includes('HIDDEN-VALUE')));
+});
+
+test('redaction handles overlapping hidden values and cuts only after redacting',()=>{
+  assert.equal(redactHidden('a Alice sees Dr Bob for anxiety',[['Alice','Carol'],'Alice sees Dr Bob for anxiety']),'a [hidden field]');
+  assert.equal(redactHidden('x alpha  bravo y',['alpha','alpha bravo']),'x [hidden field] y');
+  const long='z'.repeat(3990)+' secret words here';
+  assert.doesNotMatch(redactHidden(long,['secret words here'],4000),/secret|words/);
 });

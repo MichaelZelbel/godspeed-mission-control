@@ -31,7 +31,7 @@ function conflictRecord(store,conflict){
 function staleTarget(store,conflict){
   const record=store.get(conflict.type,conflict.record_id);
   const uid=conflict.local?.uid||conflict.base?.uid||conflict.remote?.uid;
-  return record&&!record.removed_at&&(!uid||record.uid===uid)?record:null;
+  return record&&!record.removed_at&&!record.is_trashed&&(!uid||record.uid===uid)?record:null;
 }
 
 const isRecord=(bytes,file)=>{if(!bytes)return false;try{decode(bytes.toString('utf8'),file);return true;}catch{return false;}};
