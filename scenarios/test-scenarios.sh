@@ -6364,6 +6364,14 @@ copy "$T/good" "$T/leak"; printf 'scenario-secret-never-retain\n' >"$T/leak/leak
 GODSPEED_SCENARIO_AI_KEY=scenario-secret-never-retain refuses 'an AI key in retained evidence' talk-preparation-installed "$T/leak" 'leaked into retained evidence'
 
 # ================================================================ the night's report
+section "ai-provider-prerequisite.mjs: its node --test cases"
+if node --test "$ROOT/scenarios/test-ai-provider-prerequisite.mjs" >"$TMP/ai-provider-prerequisite.log" 2>&1; then
+  ok "ai-provider-prerequisite.mjs: its node --test cases pass"
+else
+  cat "$TMP/ai-provider-prerequisite.log"
+  bad "ai-provider-prerequisite.mjs: its node --test cases fail"
+fi
+
 # report-night.mjs opens, comments on and closes the issues of a failed night; its own tests stand a
 # fake GitHub in for the real one.
 section "report-night.mjs: the night's issues"
