@@ -4,6 +4,7 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 const [scenario, readyFile, logFile] = process.argv.slice(2);
 const { key, model } = JSON.parse(readFileSync(0, 'utf8'));
 const briefScenarios = new Set(['briefing-breaks-a-rule', 'brief-asked-in-chat']);
+const customProviderProbes = new Set(['/api/v1/models', '/api/tags', '/v1/props', '/props', '/version']);
 
 function structured(text) {
   if (!text?.startsWith('{')) return null;
@@ -146,8 +147,8 @@ const server = createServer(async (request, response) => {
     log('models detail');
     return sendJson(response, 200, modelRecord);
   }
-  // Hermes checks optional LM Studio and Ollama metadata when it opens a custom connection.
-  if ((request.method === 'GET' && request.url === '/api/v1/models') ||
+  // Hermes identifies local backends before using the OpenAI-compatible route.
+  if ((request.method === 'GET' && customProviderProbes.has(request.url)) ||
       (request.method === 'POST' && request.url === '/api/show')) {
     log('models custom-provider-probe');
     return sendJson(response, 404, { error: { message: 'OpenAI-compatible fixture' } });

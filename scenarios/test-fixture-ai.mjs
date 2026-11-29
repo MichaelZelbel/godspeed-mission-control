@@ -59,15 +59,18 @@ test('the update can discover and complete on the exact fixture model only', asy
   assert.equal((await models.json()).data[0].id, config.model);
   assert.equal((await (await fetch(fixture.url + '/models/' + config.model, { headers: fixture.headers })).json()).id, config.model);
   const origin = new URL(fixture.url).origin;
-  assert.equal((await fetch(origin + '/api/v1/models', { headers: fixture.headers })).status, 404);
+  const backendProbes = ['/api/v1/models', '/api/tags', '/v1/props', '/props', '/version'];
+  for (const path of backendProbes) {
+    assert.equal((await fetch(origin + path, { headers: fixture.headers })).status, 404);
+  }
   assert.equal((await fetch(origin + '/api/show', { headers: fixture.headers, method: 'POST' })).status, 404);
   const request = [user('Reply with the single word Hello.')];
   assert.equal(await reply(await fixture.send(request)), 'Hello');
   assert.equal((await fixture.send(request, { model: 'another-model' })).status, 422);
   assert.equal((await fixture.send(request, {}, { Authorization: 'Bearer unexpected-key' })).status, 422);
   assert.equal((await fixture.send([user('private unmatched request')])).status, 422);
-  assert.equal(await fixture.log(), ['models anonymous', 'models discovery', 'models detail', 'models custom-provider-probe',
-    'models custom-provider-probe', 'completion update-greeting', 'unmatched', 'unmatched', 'unmatched', ''].join('\n'));
+  assert.equal(await fixture.log(), ['models anonymous', 'models discovery', 'models detail',
+    ...Array(backendProbes.length + 1).fill('models custom-provider-probe'), 'completion update-greeting', 'unmatched', 'unmatched', 'unmatched', ''].join('\n'));
   fixture.child.kill();
   await fixture.exited;
   await assert.rejects(() => fixture.send(request), /fetch failed/);
