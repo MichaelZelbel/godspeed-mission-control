@@ -166,31 +166,72 @@ test('the installed plugin hands the owner\'s private Telegram yes to a real wai
   execFileSync(process.execPath,[path.join(kit,'notebook','scripts','wire-assistant.mjs'),home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41990',GODSPEED_DEVICE:'local'},windowsHide:true});
   fs.mkdirSync(path.join(base,'stubs','gateway'),{recursive:true});fs.writeFileSync(path.join(base,'stubs','gateway','__init__.py'),'');
   fs.writeFileSync(path.join(base,'stubs','gateway','session_context.py'),'import os\ndef get_session_env(key, default=""):\n    return os.environ.get("STUB_" + key, default)\n');
-  const step=(...args)=>JSON.parse(execFileSync(process.execPath,[path.join(kit,'notebook','bin','godspeed-step.mjs'),...args,'--godspeed',root],{encoding:'utf8'}));
+  const step=(...args)=>JSON.parse(execFileSync(process.execPath,[path.join(kit,'notebook','bin','godspeed-step.mjs'),...args,'--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_STEP_SEND_WAIT:'0'}}));
   const open=async about=>{const {id,message}=step('open','--about',about,'--question','Restart it?','--yes','I restart it.','--no','I leave it.','--by','routine:test','--chat','telegram');const store=new Store(root,{device:'vps'});await recordReport(store,{text:message,steps:[id],delivery:'telegram'});delivered(store,message);return id;};
   const plugin=path.join(home,'plugins','godspeed-context','__init__.py');
   const lines=[];
+  const rejectReports = 'data:text/javascript,' + encodeURIComponent(`
+    import {registerHooks} from 'node:module';
+    if (process.argv[2] === 'heard') registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const resolved = nextResolve(specifier, context);
+        if (resolved.url.endsWith('/background-reports.mjs')) throw Error('heard loaded background reports');
+        return resolved;
+      }
+    });
+  `);
   const turn=(session,words='yes')=>{
-    const out=execFileSync(python,['-c',`import importlib.util,json,sys,logging
+    const out=execFileSync(python,['-c',`import importlib.util,json,sys,logging,time
 seen=[];h=logging.Handler();h.emit=lambda r:seen.append(r.getMessage());logging.getLogger("godspeed-step").addHandler(h);logging.getLogger("godspeed-step").setLevel(logging.INFO)
 spec=importlib.util.spec_from_file_location("p",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
-r=m.on_pre_llm_call(platform="telegram",user_message=sys.argv[2],session_id="sess")
-print(json.dumps(seen));print(json.dumps(r))`,plugin,words],
+run=m.subprocess.run
+command=None
+def timed_run(*args, **kwargs):
+    global command
+    start=time.monotonic()
+    try:
+        result=run(*args, **kwargs)
+        command={"exit": result.returncode}
+        return result
+    except Exception as e:
+        command={"error": type(e).__name__}
+        raise
+    finally:
+        command["ms"]=round((time.monotonic()-start)*1000)
+m.subprocess.run=timed_run
+reply=m.on_pre_llm_call(platform="telegram",user_message=sys.argv[2],session_id="sess")
+print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words],
       {encoding:'utf8',env:{...process.env,PYTHONPATH:path.join(base,'stubs'),TELEGRAM_ALLOWED_USERS:'4242',STUB_HERMES_SESSION_PLATFORM:'telegram',STUB_HERMES_SESSION_CHAT_TYPE:'dm',
-        STUB_HERMES_SESSION_CHAT_ID:session.chat,STUB_HERMES_SESSION_USER_ID:session.user,STUB_HERMES_SESSION_ID:session.id}}).trim().split('\n');
-    lines.push(...JSON.parse(out[0]));
-    return JSON.parse(out[1]);
+        NODE_OPTIONS:[process.env.NODE_OPTIONS,'--import='+rejectReports].filter(Boolean).join(' '),
+        STUB_HERMES_SESSION_CHAT_ID:session.chat,STUB_HERMES_SESSION_USER_ID:session.user,STUB_HERMES_SESSION_ID:session.id}});
+    const observed=JSON.parse(out);
+    lines.push(...observed.lines);
+    return observed;
   };
   const owner={chat:'4242',user:'4242',id:'sess'},status=id=>step('get',id).status;
+  const checkAnswer=(id,{reply,command},expected)=>{
+    const stored=status(id);
+    const detail=JSON.stringify({command,stored});
+    assert.equal(command?.exit,0,detail);
+    assert.match(reply?.context??'',/the program has recorded it/,detail);
+    assert.equal(stored,expected,detail);
+  };
   const stranger=await open('The disk is full.');
-  for(const other of [{...owner,user:'7'},{...owner,chat:'-100'},{...owner,id:'other'}])assert.equal(turn(other)?.context?.includes('godspeed-step')??false,false);
+  for(const other of [{...owner,user:'7'},{...owner,chat:'-100'},{...owner,id:'other'}]){
+    const {reply,command}=turn(other);
+    assert.equal(command,null);
+    assert.equal(reply?.context?.includes('godspeed-step')??false,false);
+  }
   assert.equal(status(stranger),'waiting');
-  const reply=turn(owner);assert.match(reply.context,/the program has recorded it/);assert.equal(status(stranger),'yes');
+  checkAnswer(stranger,turn(owner),'yes');
   const refused=await open('The cache is stale.');
-  assert.match(turn(owner,'no').context,/the program has recorded it/);assert.equal(status(refused),'no');
+  checkAnswer(refused,turn(owner,'no'),'no');
   const command=path.join(home,'plugins','godspeed-context','step-command.txt'),kept=fs.readFileSync(command,'utf8');
   fs.writeFileSync(command,JSON.stringify([path.join(base,'no-such-node'),'x','y'])+'\n');
-  const failed=turn(owner);assert.match(failed.context,/send it again/);assert.ok(!/no-such-node/.test(failed.context));
+  const {reply:failed,command:unavailable}=turn(owner);
+  assert.equal(unavailable?.error,'FileNotFoundError',JSON.stringify(unavailable));
+  assert.match(failed?.context??'',/send it again/,JSON.stringify(unavailable));
+  assert.ok(!/no-such-node/.test(failed.context));
   // The gateway log says what the match did each turn, and never the owner's words (#372).
   assert.deepEqual(lines.filter(l=>/not the owner's private chat in this session/.test(l)).map(l=>l.match(/session \((.*) differs\)/)[1]),['USER_ID','CHAT_ID','ID'],lines.join('\n'));
   assert.ok(lines.includes('godspeed-step (telegram): a message of 1 words was heard as answered'),lines.join('\n'));
@@ -205,17 +246,16 @@ print(json.dumps(seen));print(json.dumps(r))`,plugin,words],
   const accepted='godspeed-step (telegram): a message in the owner\'s private chat was accepted without a session id (Hermes gave none; every other check matched)';
   const later=await open('The backup is late.');
   let from=lines.length;
-  assert.equal(turn({...owner,chat:'-100',id:''})?.context?.includes('godspeed-step')??false,false,'empty id, another chat: refused');
+  assert.equal(turn({...owner,chat:'-100',id:''}).reply?.context?.includes('godspeed-step')??false,false,'empty id, another chat: refused');
   assert.equal(status(later),'waiting');
   assert.ok(!lines.slice(from).includes(accepted),lines.join('\n'));
   assert.match(lines.at(-1),/not the owner's private chat in this session \(CHAT_ID, ID \(empty\) differs\)/);
   from=lines.length;
-  assert.equal(turn({...owner,id:'another-session'})?.context?.includes('godspeed-step')??false,false,'a different id: refused');
+  assert.equal(turn({...owner,id:'another-session'}).reply?.context?.includes('godspeed-step')??false,false,'a different id: refused');
   assert.equal(status(later),'waiting');
   assert.match(lines.at(-1),/not the owner's private chat in this session \(ID differs\)/);
   from=lines.length;
-  assert.match(turn({...owner,id:''}).context,/the program has recorded it/,'empty id, everything else the owner: accepted');
-  assert.equal(status(later),'yes');
+  checkAnswer(later,turn({...owner,id:''}),'yes');
   assert.deepEqual(lines.slice(from),[accepted,'godspeed-step (telegram): a message of 1 words was heard as answered'],lines.join('\n'));
 });
 
