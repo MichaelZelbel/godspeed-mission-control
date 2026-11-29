@@ -213,7 +213,14 @@ try {
         }
         if (missing.length) res.imgs.push(`${(img.currentSrc || img.src).split("/").pop().slice(0, 60)} (${missing.join(", ")})`);
       }
-      const name = (el) => (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.title || el.innerText || el.querySelector("img[alt]:not([alt=''])")?.alt || el.querySelector("svg title")?.textContent || "").trim();
+      const joinedText = (nodes) => [...nodes].map(node => node?.textContent).join(" ").trim();
+      const name = (el) => {
+        const references = (el.getAttribute("aria-labelledby") || "").trim().split(/\s+/);
+        return joinedText(references.map(id => document.getElementById(id))) ||
+          el.getAttribute("aria-label")?.trim() || joinedText(el.labels ?? []) ||
+          (el.title || el.innerText || el.querySelector("img[alt]:not([alt=''])")?.alt ||
+            el.querySelector("svg title")?.textContent || "").trim();
+      };
       for (const el of document.querySelectorAll("a[href], button, [role=button]")) {
         if (visible(el) && !name(el)) res.unnamed.push(el.outerHTML.slice(0, 90));
       }
@@ -282,12 +289,37 @@ try {
 
       // Text running into other text: the boxes of text lines from different elements overlap,
       // or sit closer than 2px on the same line ("SeptemberBurundi").
+      const paintedRect = (el, rect) => {
+        let { left, top, right, bottom } = rect;
+        for (let node = el; node && node !== document.body; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.display !== "inline" && (style.overflowX !== "visible" || style.overflowY !== "visible")) {
+            const box = node.getBoundingClientRect();
+            const x = box.left + node.clientLeft, y = box.top + node.clientTop;
+            if (style.overflowX !== "visible") {
+              left = Math.max(left, x);
+              right = Math.min(right, x + node.clientWidth);
+            }
+            if (style.overflowY !== "visible") {
+              top = Math.max(top, y);
+              bottom = Math.min(bottom, y + node.clientHeight);
+            }
+            if (right <= left || bottom <= top) return null;
+          }
+          // An out-of-flow descendant can escape intervening overflow containers.
+          if (style.position === "absolute" || style.position === "fixed") break;
+        }
+        return { left, top, right, bottom, width: right - left, height: bottom - top };
+      };
       const lines = [];
       const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       for (let t = walker.nextNode(); t; t = walker.nextNode()) {
         if (!t.textContent.trim() || !t.parentElement || !visible(t.parentElement)) continue;
         const range = document.createRange(); range.selectNodeContents(t);
-        for (const rc of range.getClientRects()) if (rc.width > 2 && rc.height > 2) lines.push({ el: t.parentElement, r: rc, txt: t.textContent.trim().slice(0, 24) });
+        for (const rect of range.getClientRects()) {
+          const r = paintedRect(t.parentElement, rect);
+          if (r && r.width > 2 && r.height > 2) lines.push({ el: t.parentElement, r, txt: t.textContent.trim().slice(0, 24) });
+        }
         if (lines.length > 4000) break;
       }
       res.collisions = [];
