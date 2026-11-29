@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {AddonChat,addonFieldAccess,redactHidden} from '../core/addon-chat.mjs';
+import {AddonChat,addonFieldAccess,redactHidden,guideLink} from '../core/addon-chat.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';
 import {readSection} from '../core/addon-fields.mjs';
@@ -410,4 +410,40 @@ test('redaction handles overlapping hidden values and cuts only after redacting'
   assert.equal(redactHidden('x alpha  bravo y',['alpha','alpha bravo']),'x [hidden field] y');
   const long='z'.repeat(3990)+' secret words here';
   assert.doesNotMatch(redactHidden(long,['secret words here'],4000),/secret|words/);
+});
+
+// The guided walk asks one Draft turn per field, so each step follows the field help's rules.
+test('guided walk: a step with a missing fact asks one question first and saves nothing',async t=>{
+  const f=fixture(t,{checked:true});
+  const result=await f.answer(async()=>({reply:'What do you enjoy about ceramics?',field_changes:[]}),{draft:true,field:'about'});
+  assert.equal(result.reply,'What do you enjoy about ceramics?');
+  assert.equal(result.proposal,undefined);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('guided walk: each step drafts only its own field and a hidden field is never a step',async t=>{
+  const f=fixture(t);
+  const seen=[];
+  for(const field of ['about','likes']){
+    const {proposal}=await f.answer(async({input})=>{
+      seen.push(input.field);
+      return {reply:'Draft',field_changes:[{field,value:field==='likes'?['clay']:'Words.'}]};
+    },{draft:true,field});
+    assert.deepEqual(proposal.fields.filter(p=>p.explicit).map(p=>p.id),[field]);
+  }
+  assert.deepEqual(seen,['about','likes']);
+  assert.match((await f.answer(()=>assert.fail('reached provider'),{draft:true,field:'private'})).reply,/by hand/);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('"help me with my dating profile" answers with the page link when such a page exists',async()=>{
+  const page={id:'your-way',title:'Your way',intro:'Your dating profile, one field at a time.',parts:[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}]};
+  const steps={id:'start',title:'Start',parts:[{kind:'steps',steps:[]}]};
+  const addons={walkPages:async()=>[{addon:'wingman',page:steps},{addon:'wingman',page}]};
+  assert.deepEqual(await guideLink(addons,'help me with my dating profile'),{url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.deepEqual(await guideLink(addons,'Please lead me through Your way.'),{url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.equal(await guideLink(addons,'help me with my tax return'),null);
+  assert.equal(await guideLink(addons,'what is a dating profile?'),null);
+  assert.equal(await guideLink({walkPages:async()=>[]},'help me with my dating profile'),null);
+  assert.equal(await guideLink({},'help me with my dating profile'),null);
 });

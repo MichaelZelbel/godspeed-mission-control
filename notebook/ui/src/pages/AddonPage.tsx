@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type AddonEditor, type Api, type Part } from "@/components/addons/AddonParts";
@@ -118,6 +118,17 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     refresh();
   }, [id, pageId, refresh, showPage]);
   const help = usePageHelp(id, pageId ?? "", !removed && !error ? page : null, reloadSaved);
+  // ?guide=1 on the page address starts the walk once, when the page has shown.
+  const [query] = useSearchParams();
+  const wantsGuide = query.get("guide") === "1";
+  const autoStarted = useRef(false);
+  const startWalk = help.startWalk;
+  useEffect(() => {
+    if (wantsGuide && page && !removed && !error && !autoStarted.current) {
+      autoStarted.current = true;
+      startWalk();
+    }
+  }, [wantsGuide, page, removed, error, startWalk]);
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
@@ -139,6 +150,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
+          {!error && help.walk}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) ? null
             : <AddonPart key={key} part={part} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
           {help.controls}
@@ -262,8 +274,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     }
   };
 
-  const save = async () => {
-    if (!draft?.checked || !proposals.beginSave()) return;
+  const save = async (): Promise<boolean> => {
+    if (!draft?.checked || !proposals.beginSave()) return false;
     setProblem("");
     setStatus("");
     try {
@@ -274,12 +286,79 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       }
       setStatus(result.warnings.join(" ") || "Draft saved.");
       try { await reloadSaved(); } finally { proposals.undo(); }
+      return true;
     } catch (error) {
       showProblem(error);
+      return false;
     } finally {
       proposals.endSave();
     }
   };
+
+  // The guided walk: one field at a time, in page order. Nothing here writes a field;
+  // a draft is saved only by "Save draft and next" or "Save draft", which the person presses.
+  const [walk, setWalk] = useState<{ order: string[]; index: number; run: number } | null>(null);
+  const walked = useRef("");
+  const fieldParts = page?.parts.filter(part => isBound(part) && part.id && part.aiEligible) ?? [];
+  const labelOf = (part: Part) => String(part.label ?? part.title ?? "");
+  const partOf = (id: string) => fieldParts.find(part => part.id === id);
+  const startIndex = () => {
+    const done = new Map(page?.parts.flatMap(part => part.kind === "steps"
+      ? (part.steps ?? []).map((step: { title: string; state: string }) => [String(step.title).trim().toLowerCase(), step.state === "done"] as const) : []));
+    const empty = (value: unknown) => Array.isArray(value) ? value.every(item => !String(item).trim()) : !String(value ?? "").trim();
+    return fieldParts.findIndex(part => empty(part.value ?? part.items) || done.get(labelOf(part).trim().toLowerCase()) === false);
+  };
+  const startWalk = useCallback(() => {
+    const ids = [...current.current.eligible.keys()];
+    if (!ids.length) return;
+    setWalk(previous => previous ?? { order: ids, index: -2, run: Date.now() });
+  }, []);
+  // index -2 means "not placed yet": place it at the first field not done or empty.
+  useEffect(() => {
+    if (walk && walk.index === -2 && page) {
+      const index = startIndex();
+      setWalk({ ...walk, index: index < 0 ? -1 : index });
+    }
+  });
+  const walkField = walk && walk.index >= 0 ? walk.order[walk.index] : undefined;
+  useEffect(() => {
+    const key = walk && walkField ? walk.run + ":" + walkField : "";
+    if (!key || walked.current === key) return;
+    walked.current = key;
+    void requestDraft(walkField!);
+  });
+  const moveWalk = (to: number) => {
+    walked.current = "";
+    setWalk(previous => previous ? { ...previous, index: to } : previous);
+  };
+  const advance = () => {
+    if (!walk) return;
+    if (walk.index + 1 >= walk.order.length) { setWalk(null); setStatus("That was the last field. Your page is as you left it."); }
+    else moveWalk(walk.index + 1);
+  };
+  const walkPanel = walk && walk.index !== -2 ? (() => {
+    const part = walkField ? partOf(walkField) : undefined;
+    const guide = String(part?.guide ?? "").split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
+    return <section aria-label="Guided walk" className="space-y-2 rounded border border-primary/40 p-3">
+      {part ? <>
+        <p className="font-medium">Step {walk.index + 1} of {walk.order.length}: {labelOf(part)}</p>
+        <p>{guide || "Let's fill in " + labelOf(part) + "."}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" disabled={busy || requesting} onClick={() => {
+            if (draft?.checked) void save().then(saved => { if (saved) advance(); });
+            else advance();
+          }}>{draft?.checked ? "Save draft and next" : "Next"}</Button>
+          <Button type="button" variant="outline" disabled={busy || requesting || saving} onClick={() => { if (draft) proposals.undo(); setProblem(""); advance(); }}>Skip</Button>
+          <Button type="button" variant="outline" onClick={() => { walked.current = ""; setWalk(null); }}>Stop</Button>
+        </div></>
+        : <>
+          <p>Everything here is filled in. Pick a field to improve.</p>
+          <div className="flex flex-wrap gap-2">
+            {fieldParts.map(item => <Button key={item.id} type="button" variant="outline" onClick={() => moveWalk(walk.order.indexOf(item.id!))}>{labelOf(item)}</Button>)}
+            <Button type="button" variant="outline" onClick={() => setWalk(null)}>Stop</Button>
+          </div></>}
+    </section>;
+  })() : null;
 
   const field = (id: string) => {
     if (!registers.current.has(id)) registers.current.set(id, editor => {
@@ -301,7 +380,10 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   };
 
   return {
-    field, visibility, chat: { addon, page: pageId, prepare },
+    field, visibility, chat: { addon, page: pageId, prepare }, startWalk, walk: <>
+      {!walk && fieldParts.length > 0 && <Button type="button" variant="outline" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
+      {walkPanel}
+    </>,
     controls: <>
       {status && <p role="status">{status}</p>}
       {problem && <p role="alert">{problem}</p>}
