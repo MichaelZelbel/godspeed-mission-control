@@ -16,5 +16,8 @@ jobs:
         with: { fetch-depth: 0, filter: 'blob:none', persist-credentials: false }
       - name: The check works
         run: node .github/guide-check.mjs --self-test
+      # Since 2026-11-29 this only names the pages; it never fails a change. Michael: "Why should help
+      # pages hold up anything?" The pages are reviewed once per release instead.
       - name: Guide pages to review
+        continue-on-error: true
         run: node .github/guide-check.mjs
