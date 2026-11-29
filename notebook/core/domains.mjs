@@ -350,7 +350,7 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    if(name==='conversation-chat'&&this.addonChat&&!input.note_id&&!input.contact_id&&!input.person_id&&!input.page&&!input.collection_id){
+    if(name==='conversation-chat'&&this.addonChat&&!input.note_id&&!input.contact_id&&!input.person_id&&!input.page&&!input.collection_id&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
       const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
       if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
     }

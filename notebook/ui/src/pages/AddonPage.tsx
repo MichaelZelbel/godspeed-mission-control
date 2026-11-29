@@ -344,7 +344,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         <p className="font-medium">Step {walk.index + 1} of {walk.order.length}: {labelOf(part)}</p>
         <p>{guide || "Let's fill in " + labelOf(part) + "."}</p>
         <div className="flex flex-wrap gap-2">
-          <Button type="button" disabled={busy || requesting} onClick={() => {
+          <Button type="button" disabled={busy || requesting || (!!draft && !draft.checked)} onClick={() => {
             if (draft?.checked) void save().then(saved => { if (saved) advance(); });
             else advance();
           }}>{draft?.checked ? "Save draft and next" : "Next"}</Button>

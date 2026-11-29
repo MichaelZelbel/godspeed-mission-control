@@ -447,3 +447,14 @@ test('"help me with my dating profile" answers with the page link when such a pa
   assert.equal(await guideLink({walkPages:async()=>[]},'help me with my dating profile'),null);
   assert.equal(await guideLink({},'help me with my dating profile'),null);
 });
+
+test('the walk link does not swallow ordinary requests',async()=>{
+  const page={id:'your-way',title:'Your way',intro:'Nine steps from what you want to a first date.',parts:[{kind:'text',id:'bio',label:'About you',guide:'Write your profile text.',aiEligible:true,bind:{note:'a.md',section:'Bio'}}]};
+  const addons={walkPages:async()=>[{addon:'wingman',page}]};
+  for(const message of ['Can you help me with that?','help me with the next step','walk me through the steps','help me with what you want'])
+    assert.equal(await guideLink(addons,message),null,message);
+  assert.equal((await guideLink(addons,'help me with my dating profile'))?.title,'Your way');
+  const hidden={walkPages:async()=>[{addon:'wingman',page:{...page,parts:[{...page.parts[0],aiEligible:false}]}}]};
+  assert.equal(await guideLink(hidden,'lead me through Your way'),null);
+});
+
