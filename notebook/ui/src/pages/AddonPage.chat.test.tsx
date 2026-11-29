@@ -531,3 +531,23 @@ it("restores a declared answer input after the action and its follow-up", async 
   expect(screen.getByText("Follow-up received.")).toBeVisible();
   expect(actions.map(action => action.input)).toEqual([{ answer: "Riga" }, { answer: "Monday" }]);
 });
+
+
+it("keeps the last progress message without restarting polling from a departed page", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", message: "Planning the trip.", job: "trip-1" }));
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(false);
+  await screen.findByText("Planning the trip.", undefined, WAIT);
+  expect(screen.getByRole("button", { name: "Plan" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByText("Planning the trip.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Plan" })).toBeEnabled();
+});

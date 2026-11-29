@@ -263,14 +263,16 @@ function useRun(api: Api, part: Part, { actions, draftKey }: ActionLocation) {
   const exchange = useSyncExternalStore(subscribe, () => slot.exchange);
   const [running, setRunning] = useState(false);
   const ownsSlot = useCallback(() => !actions || !draftKey || actions.get(draftKey) === slot, [actions, draftKey, slot]);
-  useEffect(() => {
-    if (draftKey) actions?.set(draftKey, slot);
-  }, [actions, draftKey, slot]);
-
   const publish = useCallback((next: ActionSlot["exchange"]) => {
     slot.exchange = next;
     slot.listeners.forEach(listener => listener());
   }, [slot]);
+  useEffect(() => {
+    if (draftKey) actions?.set(draftKey, slot);
+    return () => {
+      if (ownsSlot() && slot.exchange?.poll) publish({ ...slot.exchange, poll: undefined });
+    };
+  }, [actions, draftKey, ownsSlot, publish, slot]);
 
   useEffect(() => {
     if (!exchange?.poll) return;
