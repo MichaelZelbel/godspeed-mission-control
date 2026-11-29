@@ -203,10 +203,10 @@ export function DashboardSidebar() {
                             </NavLink>
                           </SidebarMenuButton>
                         </SidebarMenuItem>
-                        {menu.pages.length > 1 && !collapsed && menu.pages.map((page) => (
+                        {menu.pages.length > 1 && !collapsed && menu.pages.map((page, index) => (
                           <SidebarMenuItem key={page.id}>
                             <SidebarMenuButton asChild isActive={isActive(addonPagePath(menu.id, page.id))} className="pl-8">
-                              <NavLink to={addonPagePath(menu.id, page.id)}><span>{page.title}</span></NavLink>
+                              <NavLink to={addonPagePath(menu.id, page.id)}><span>{index + 1}. {page.title}</span></NavLink>
                             </SidebarMenuButton>
                           </SidebarMenuItem>
                         ))}

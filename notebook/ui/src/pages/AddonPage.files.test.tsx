@@ -27,14 +27,14 @@ const parts = [
 ];
 type Call = { url: string; body?: unknown };
 type Reply = { data: unknown; status?: number };
-function stub(handle: (call: Call) => Reply | undefined, listed: () => string | undefined = () => undefined) {
+function stub(handle: (call: Call) => Reply | undefined | Promise<Reply | undefined>, listed: () => string | undefined = () => undefined) {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
     const call = { url, body };
     calls.push(call);
     const active = listed();
-    const answer = handle(call) ?? { data: url === page
+    const answer = await handle(call) ?? { data: url === page
       ? { id: "photos", title: "Your photos", parts, jobs: active ? [{ part: "suggest", job: active }] : [] }
       : {} };
     const status = answer.status ?? 200;
@@ -176,6 +176,22 @@ it("shows the acknowledged job result while the page listing fails", async () =>
   expect(screen.getByText("Suggestions ready.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
   expect(calls.filter(({ url }) => url === api + "/action")).toHaveLength(1);
+});
+
+it("shows progress immediately while the add-on is still starting the job", async () => {
+  vi.useFakeTimers();
+  let answer!: (value: Reply) => void;
+  stub(({ url }) => {
+    if (url === api + "/action") return new Promise(resolve => { answer = resolve; });
+    if (url === job + scope) return { data: { state: "working", message: "Making your photos." } };
+  });
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
+  expect(screen.getByText("Working…")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+  answer({ data: { state: "working", job: "attempt-1", message: "Making your photos." } });
+  await tick();
+  expect(screen.getByText("Making your photos.")).toBeVisible();
 });
 
 it("re-enables a stalled unlisted job's button and retries with the same job ID", async () => {

@@ -13,7 +13,7 @@ const page = {
   id: "profile", title: "Profile", intro: "Set up your profile.", parts: [
     { kind: "text", id: "about", title: "About", label: "About you", guide: "Use your own words.", value: "Old words.", binding },
     { kind: "list", id: "likes", title: "Likes", items: ["tea", "jam"], binding: "original-likes-binding" },
-    { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current" }] },
+    { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current", page: "profile", part: "likes" }] },
     { kind: "people", id: "p", title: "Dates", people: [{ id: "c1", name: "Alex" }] },
     { kind: "note", id: "n", title: "Open the note", noteId: "n1" },
     { kind: "action", id: "go", title: "Go", label: "Go now", inputs: [] },
@@ -42,7 +42,7 @@ describe("An add-on's page", () => {
     expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeInTheDocument();
     expect(screen.getByLabelText("About you")).toHaveValue("Old words.");
     expect(screen.getByLabelText("Likes 2")).toHaveValue("jam");
-    expect(screen.getByText("Two")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Two" })).toHaveAttribute("href", "/dashboard/addons/wingman/profile#addon-part-likes");
     expect(screen.getByRole("link", { name: "Alex" })).toHaveAttribute("href", "/dashboard/people/c1");
     expect(screen.getByRole("link", { name: "Open the note" })).toHaveAttribute("href", "/dashboard/notes/n1");
     expect(screen.getByRole("button", { name: "Go now" })).toBeInTheDocument();

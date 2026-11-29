@@ -30,11 +30,11 @@ describe("An add-on's menu entry", () => {
     expect(entry).toHaveAttribute("title", "Dating");
     expect(screen.getByText("System").compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     expect(screen.getByRole("link", { name: /My Profile/ }).compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Dates" })).toHaveAttribute("href", "/dashboard/addons/wingman/dates");
+    expect(screen.getByRole("link", { name: "2. Dates" })).toHaveAttribute("href", "/dashboard/addons/wingman/dates");
     addons.length = 0;
     fireEvent.focus(window);
     await waitFor(() => expect(screen.queryByRole("link", { name: "Dating" })).toBeNull(), WAIT);
-    expect(screen.queryByRole("link", { name: "Dates" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "2. Dates" })).toBeNull();
   });
   it("refreshes when another tab changes the installed add-ons", async () => {
     const title = "A long add-on title ".repeat(10) + "with an ending";
