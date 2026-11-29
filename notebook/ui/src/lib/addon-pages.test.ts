@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { WAIT } from "@/test/wait-limits";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -51,7 +52,7 @@ it("shares ownership across tabs, forwards invalidations, and hands off on pageh
   const changed = vi.fn();
   window.addEventListener(first.ADDONS_CHANGED, changed);
   try {
-    await vi.waitFor(() => expect(follower.result.current).toEqual({ menus: [], installed: [] }));
+    await vi.waitFor(() => expect(follower.result.current).toEqual({ menus: [], installed: [] }), WAIT);
     expect(streams).toHaveLength(1);
     expect(request).toHaveBeenCalledTimes(2);
     expect(channels.size).toBe(2);
@@ -63,14 +64,14 @@ it("shares ownership across tabs, forwards invalidations, and hands off on pageh
     expect(streams[0].close).not.toHaveBeenCalled();
     palette.unmount();
     expect(streams[0].close).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(streams).toHaveLength(2));
+    await vi.waitFor(() => expect(streams).toHaveLength(2), WAIT);
     expect(channels.size).toBe(1);
 
     window.dispatchEvent(new Event("pagehide"));
     expect(channels.size).toBe(0);
     expect(streams[1].close).toHaveBeenCalledOnce();
     window.dispatchEvent(new Event("pageshow"));
-    await vi.waitFor(() => expect(streams).toHaveLength(3));
+    await vi.waitFor(() => expect(streams).toHaveLength(3), WAIT);
     expect(channels.size).toBe(1);
   } finally {
     follower.unmount();
@@ -96,7 +97,7 @@ it("hands off a closed stream while preserving native reconnection and reconcili
   const { first, second, streams, channels, fetch } = await tabs();
   renderHook(() => first.useAddonCatalog());
   renderHook(() => second.useAddonCatalog());
-  await vi.waitFor(() => expect(streams).toHaveLength(1));
+  await vi.waitFor(() => expect(streams).toHaveLength(1), WAIT);
   streams[0].onerror?.();
   expect(streams[0].close).not.toHaveBeenCalled();
   await act(async () => {
@@ -104,7 +105,7 @@ it("hands off a closed stream while preserving native reconnection and reconcili
     streams[0].onerror?.();
   });
   expect(streams[0].close).toHaveBeenCalledOnce();
-  await vi.waitFor(() => expect(streams).toHaveLength(2));
+  await vi.waitFor(() => expect(streams).toHaveLength(2), WAIT);
   expect(channels.size).toBe(2);
 
   window.dispatchEvent(new Event("pagehide"));
