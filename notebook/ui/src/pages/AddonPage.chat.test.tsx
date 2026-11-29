@@ -59,7 +59,7 @@ const preview = {
   ],
 };
 
-function showPage({ privateSaveFails = false, refreshFails = false, choice = false } = {}) {
+function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false } = {}) {
   let command = "plan-trip";
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
@@ -71,8 +71,8 @@ function showPage({ privateSaveFails = false, refreshFails = false, choice = fal
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
     if (url.endsWith("/pages/other")) return json({ id: "other", title: "Other page", parts: [] });
     if (url.endsWith("/action")) {
-      actions.push(body.input);
-      return json(body.input.answer ? { state: "done", message: "Follow-up received." } : { state: "ask", message: "Which day?" });
+      actions.push(body);
+      return json(body.input.answer === "Monday" ? { state: "done", message: "Follow-up received." } : { state: "ask", message: "Which day?" });
     }
     if (url.endsWith("/pages/profile") && accepted && refreshFails) return new Response(null, { status: 503 });
     if (url.endsWith("/pages/profile")) return json({
@@ -82,7 +82,7 @@ function showPage({ privateSaveFails = false, refreshFails = false, choice = fal
         { id: "likes", kind: "list", title: "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
         choice
           ? { id: "plan", kind: "choice", title: "Plan", action: command, value: "", choices: [{ id: "riga", title: "Riga" }] }
-          : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: "city", label: "City" }] },
+          : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: answerInput ? "answer" : "city", label: "City" }] },
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -394,14 +394,17 @@ it("restores a page's chat, draft and action question after visiting another add
   fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
   expect(await screen.findByText("Review your draft.", undefined, WAIT)).toBeVisible();
   expect(screen.getByText("Which day?")).toBeVisible();
-  expect(actions).toEqual([{ city: "Riga" }]);
+  expect(actions).toEqual([{ page: "profile", part: "plan", action: "plan-trip", input: { city: "Riga" } }]);
   const city = screen.getByRole("textbox", { name: "City" });
   expect(city).toHaveValue("Riga");
   fireEvent.change(city, { target: { value: "Berlin" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
   fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await screen.findByText("Follow-up received.", undefined, WAIT);
-  expect(actions).toEqual([{ city: "Riga" }, { city: "Berlin", answer: "Monday" }]);
+  expect(actions).toEqual([
+    { page: "profile", part: "plan", action: "plan-trip", input: { city: "Riga" } },
+    { page: "profile", part: "plan", action: "plan-trip", input: { city: "Berlin", answer: "Monday" } },
+  ]);
   expect(writes).toEqual([]);
 });
 
@@ -444,12 +447,17 @@ it.each([false, true])("invalidates a retained question when its command changes
 });
 
 it.each([
-  [false, "done"], [false, "ask"], [false, "failed"], [true, "done"], [true, "ask"], [true, "failed"],
+  [false, "done"], [false, "ask"], [false, "failed"], [true, "done"], [true, "ask"], [true, "failed"], [false, "working"], [true, "working"],
 ] as const)("settles a %s choice action after departure with result %s", async (choice, state) => {
   showPage({ choice });
   const normalFetch = vi.mocked(fetch).getMockImplementation()!;
   let finish!: (response: Response) => void;
+  let jobCalls = 0;
   vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/job/trip-1")) {
+      jobCalls++;
+      return new Response(JSON.stringify({ state: "done", message: "Job completed." }));
+    }
     if (String(url).endsWith("/action") && JSON.parse(String(options?.body)).input.answer) {
       return new Promise(resolve => { finish = resolve; });
     }
@@ -467,10 +475,15 @@ it.each([
   expect(screen.queryByText("Which day?")).toBeNull();
   expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   const message = "Settled after leaving.";
-  await act(async () => finish(new Response(JSON.stringify(state === "failed" ? { error: message } : { state, message }),
+  await act(async () => finish(new Response(JSON.stringify(state === "failed" ? { error: message } : { state, message, ...(state === "working" ? { job: "trip-1" } : {}) }),
     { status: state === "failed" ? 503 : 200 })));
   expect(await screen.findByText(message, undefined, WAIT)).toBeVisible();
   if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  if (state === "working") {
+    expect(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" })).toBeDisabled();
+    await screen.findByText("Job completed.", undefined, WAIT);
+    expect(jobCalls).toBe(1);
+  }
 });
 
 it("keeps the newer action result when an earlier visit settles late", async () => {
@@ -497,4 +510,24 @@ it("keeps the newer action result when an earlier visit settles late", async () 
   await act(async () => finish(new Response(JSON.stringify({ state: "ask", message: "Which day in Riga?" }))));
   expect(screen.getByText("Berlin is ready.")).toBeVisible();
   expect(screen.queryByText("Which day in Riga?")).toBeNull();
+});
+
+
+it("restores a declared answer input after the action and its follow-up", async () => {
+  const { actions } = showPage({ answerInput: true });
+  async function returnToPage() {
+    fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+    fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+    expect(await screen.findByRole("textbox", { name: "City" }, WAIT)).toHaveValue("Riga");
+  }
+  fireEvent.change(await screen.findByRole("textbox", { name: "City" }, WAIT), { target: { value: "Riga" } });
+  startAction(false);
+  await screen.findByText("Which day?", undefined, WAIT);
+  await returnToPage();
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await screen.findByText("Follow-up received.", undefined, WAIT);
+  await returnToPage();
+  expect(screen.getByText("Follow-up received.")).toBeVisible();
+  expect(actions.map(action => action.input)).toEqual([{ answer: "Riga" }, { answer: "Monday" }]);
 });

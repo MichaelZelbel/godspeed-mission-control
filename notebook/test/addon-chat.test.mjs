@@ -481,7 +481,7 @@ test('a bare answer to a guided question can only draft its field and requires e
   const scope={guided:true,field:'about'};
   const question=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]}),{...scope,draft:true});
   assert.equal(question.proposal,undefined);
-  const answer=field=>({reply:'Here is a draft.',edit_intent:{fields:[field],source_quote:'Riga'},
+  const answer=field=>({reply:'Here is a draft.',edit_intent:{kind:'answer',fields:[field],source_quote:'Riga'},
     field_changes:[{field,value:field==='about'?'I live in Riga.':['Riga'],source_quote:'Riga'}]});
   assert.equal((await f.answer(async()=>answer('about'),{field:'about',message:'Riga'})).proposal,undefined);
   const response={...scope,message:'Riga',walk_question:question.walkQuestion};
@@ -535,6 +535,8 @@ test('guided edits require intent and an answer to a question still respects neg
     ['Riga',false,walkQuestion],
     ['Do not change About.',true,walkQuestion],
     ['Change Likes.',true,walkQuestion],
+    ['Never change About.',true,walkQuestion],
+    ['Leave About unchanged.',true,walkQuestion],
   ]){
     const result=await f.answer(async()=>({reply:'Draft ready.',edit_intent:intent?{fields:['about'],source_quote:message}:null,
       field_changes:[{field:'about',value:'I live in Riga.',source_quote:message}]
@@ -560,7 +562,7 @@ test('typed guided questions stay out of unrelated chat and survive a rejected e
     return {reply:'Ordinary chat.'};
   },{message:'Hello.'});
   const input={...scope,message:'Riga',walk_question:walkQuestion};
-  const edit=value=>({reply:'Draft ready.',edit_intent:{fields:['about'],source_quote:'Riga'},
+  const edit=value=>({reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:'Riga'},
     field_changes:[{field:'about',value,source_quote:'Riga'}]});
   const rejected=await f.answer(async()=>edit('Bad'),input);
   assert.deepEqual(rejected,{reply:'Use a complete sentence.'});
@@ -571,4 +573,38 @@ test('typed guided questions stay out of unrelated chat and survive a rejected e
   assert.ok(completed.proposal);
   const expired=await f.answer(()=>assert.fail('Closed question reached the model'),input);
   assert.equal(expired.walkQuestionClosed,true);
+});
+
+
+test('required guided turns cannot announce a draft without a preview',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  for(const fields of [undefined,[]]){
+    const model=async()=>({reply:'Draft ready.',field_changes:fields});
+    const automatic=await f.answer(model,{...scope,draft:true});
+    assert.match(automatic.reply,/could not prepare a draft/);
+    assert.equal(automatic.proposal,undefined);
+    const {walkQuestion}=await f.answer(async()=>({reply:'Where?',follow_up:'Where?'}),{...scope,draft:true});
+    const input={...scope,message:'Riga',walk_question:walkQuestion};
+    const typed=await f.answer(model,input);
+    assert.deepEqual(typed,automatic);
+    const retry=await f.answer(async()=>({reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:'Riga'},
+      field_changes:[{field:'about',value:'I live in Riga.',source_quote:'Riga'}]}),input);
+    assert.ok(retry.proposal);
+  }
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('a check refusal keeps its guided question even when its message matches a terminal error',async t=>{
+  const f=fixture(t,{checked:true});
+  const scope={guided:true,field:'about'};
+  for(const message of ['This field is private and can only be edited by hand.', 'Godspeed cannot draft this field because the add-on declared an invalid AI action.']){
+    f.hookText.refusal=message;
+    const {walkQuestion}=await f.answer(async()=>({reply:'Where?',follow_up:'Where?'}),{...scope,draft:true});
+    const input={...scope,message:'Riga',walk_question:walkQuestion};
+    const edit=value=>({reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:'Riga'},
+      field_changes:[{field:'about',value,source_quote:'Riga'}]});
+    assert.deepEqual(await f.answer(async()=>edit('Bad'),input),{reply:message});
+    assert.ok((await f.answer(async()=>edit('I live in Riga.'),input)).proposal);
+  }
 });

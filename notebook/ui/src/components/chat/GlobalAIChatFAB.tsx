@@ -90,7 +90,7 @@ export type AddonChatContext = {
   isCommand?: (text: string) => boolean;
   visit?: object;
   activeQuestion?: string;
-  notice?: { id: string; text: string; walkQuestion?: string };
+  notice?: { id: string; message: PersistedChatMessage };
 };
 // The same conversation opened in its own window (/dashboard/chat?page=identity).
 const PAGE_CHATS:Record<string,PageContext>={identity:{page:'identity',label:BRAIN_PAGE.label}};
@@ -254,7 +254,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   useEffect(()=>{
     if(!notice||noticeRef.current===notice.id)return;
     noticeRef.current=notice.id;
-    setState(previous=>({...previous,messages:[...previous.messages,{role:"assistant",content:notice.text,walkQuestion:notice.walkQuestion}]}));
+    setState(previous=>({...previous,messages:[...previous.messages,notice.message]}));
   },[notice,setState]);
 
   // Persist on every change

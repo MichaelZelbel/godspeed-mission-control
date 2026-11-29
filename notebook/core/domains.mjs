@@ -350,7 +350,8 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    const scopedConversation=name==='conversation-chat'&&(input.note_id||input.contact_id||input.person_id||input.page||input.collection_id);
+    const contact_id=input.contact_id||input.person_id||input.personId;
+    const scopedConversation=name==='conversation-chat'&&(input.note_id||contact_id||input.page||input.collection_id);
     if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&
        !scopedConversation&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
       const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
@@ -373,7 +374,6 @@ export class Domains {
     }
     await this.store.waitForWriter({signal:input.signal});
     if(name==='conversation-chat'){
-      const contact_id=input.contact_id||input.person_id||input.personId;
       if(contact_id)input={...input,contact_id,person_id:contact_id,conversation_id:'notebook:person:'+contact_id};
     }
     if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)){

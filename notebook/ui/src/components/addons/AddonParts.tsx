@@ -261,54 +261,63 @@ function useRun(api: Api, part: Part, { actions, draftKey }: ActionLocation) {
     return () => { slot.listeners.delete(listener); };
   }, [slot]);
   const exchange = useSyncExternalStore(subscribe, () => slot.exchange);
-  const [progress, setProgress] = useState<ActionReply | null>(null);
   const [running, setRunning] = useState(false);
-  const gone = useRef(false);
+  const ownsSlot = useCallback(() => !actions || !draftKey || actions.get(draftKey) === slot, [actions, draftKey, slot]);
   useEffect(() => {
-    gone.current = false;
     if (draftKey) actions?.set(draftKey, slot);
-    return () => { gone.current = true; };
   }, [actions, draftKey, slot]);
 
-  const run = async (input: Record<string, string>) => {
+  const publish = useCallback((next: ActionSlot["exchange"]) => {
+    slot.exchange = next;
+    slot.listeners.forEach(listener => listener());
+  }, [slot]);
+
+  useEffect(() => {
+    if (!exchange?.poll) return;
+    const { input, poll: { job, deadline } } = exchange;
+    let live = true;
+    const timer = window.setTimeout(async () => {
+      if (!ownsSlot() || slot.exchange !== exchange) return;
+      try {
+        if (Date.now() >= deadline) throw new Error("The add-on is still working. Open this page again to see its latest state.");
+        const reply = await api.job(job);
+        if (live && ownsSlot() && slot.exchange === exchange) {
+          publish({ reply, input, poll: reply.state === "working" ? { job: reply.job ?? job, deadline } : undefined });
+        }
+      } catch (error) {
+        if (live && ownsSlot() && slot.exchange === exchange) publish({ reply: failedAction(error), input });
+      }
+    }, Math.min(2000, Math.max(0, deadline - Date.now())));
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [api, exchange, ownsSlot, publish, slot]);
+
+  const run = async (input: Record<string, string>, form = input) => {
     const request = Symbol();
     slot.pending = request;
-    slot.lastInput = input;
-    const ownsRequest = () => slot.pending === request && (!actions || !draftKey || actions.get(draftKey) === slot);
-    const publish = (next: ActionSlot["exchange"]) => {
-      slot.exchange = next;
-      slot.listeners.forEach(listener => listener());
-    };
-    const settle = (reply: ActionReply) => {
-      if (!ownsRequest() || reply.state === "working") return;
-      if (!gone.current) setProgress(null);
-      publish({ reply, input });
-    };
+    slot.form = form;
+    const ownsRequest = () => slot.pending === request && ownsSlot();
     setRunning(true);
-    setProgress(null);
-    if (slot.exchange?.reply.state === "ask") publish(undefined);
+    publish(undefined);
     try {
-      let next = await api.act(part.id!, command, input);
-      let job = next.job;
-      const deadline = Date.now() + 10 * 60_000;
-      while (next.state === "working" && job && !gone.current && ownsRequest()) {
-        setProgress(next);
-        if (Date.now() >= deadline) throw new Error("The add-on is still working. Open this page again to see its latest state.");
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        if (gone.current || !ownsRequest()) return;
-        next = await api.job(job);
-        job = next.job ?? job;
+      const reply = await api.act(part.id!, command, input);
+      if (ownsRequest()) {
+        const poll = reply.state === "working" && reply.job ? { job: reply.job, deadline: Date.now() + 10 * 60_000 } : undefined;
+        publish({ reply, input, poll });
       }
-      if (!gone.current && next.state === "working") setProgress(next);
-      settle(next);
     } catch (error) {
-      settle({ state: "failed", message: error instanceof Error ? error.message : "That did not work." });
+      if (ownsRequest()) publish({ reply: failedAction(error), input });
     } finally {
-      if (slot.pending === request) slot.pending = undefined;
-      if (!gone.current) setRunning(false);
+      if (slot.pending === request) {
+        slot.pending = undefined;
+        setRunning(false);
+      }
     }
   };
-  return { answer: running || progress ? progress : exchange?.reply ?? null, running, run, submitted: exchange?.input, lastInput: slot.lastInput };
+  return { answer: exchange?.reply ?? null, running: running || Boolean(exchange?.poll), run, submitted: exchange?.input, form: slot.form };
+}
+
+function failedAction(error: unknown): ActionReply {
+  return { state: "failed", message: error instanceof Error ? error.message : "That did not work." };
 }
 
 function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: (answer: string) => void }) {
@@ -332,16 +341,14 @@ function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: 
 
 function ActionPart({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
   const r = useRun(api, part, location);
-  const [inputs, setInputs] = useState(() => Object.fromEntries(
-    Object.entries(r.lastInput ?? {}).filter(([id]) => id !== "answer"),
-  ));
+  const [inputs, setInputs] = useState(() => r.form ?? {});
   return (
     <div className="space-y-2">
       {part.inputs?.map((i: any) => (
         <div key={i.id} className="space-y-1"><Label htmlFor={`part-${part.id}-${i.id}`}>{i.label}</Label><Input id={`part-${part.id}-${i.id}`} value={inputs[i.id] ?? ""} onChange={(e) => setInputs({ ...inputs, [i.id]: e.target.value })} /></div>
       ))}
       <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...inputs, answer })} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...inputs, answer }, inputs)} />
     </div>
   );
 }

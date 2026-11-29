@@ -105,7 +105,7 @@ function proposedChanges(answer,input,state,active,question){
   if(input.guided&&!rows.length)return new Map();
   if(!input.draft&&intent==null)return input.guided?null:new Map();
   const requested=input.draft?[input.field]:editTargets(input,state,active);
-  if(question&&!requested.length&&!negatesEdit(input.message))requested.push(input.field);
+  if(question&&intent?.kind==='answer'&&!requested.length&&!negatesEdit(input.message))requested.push(input.field);
   const targets=input.guided?requested.filter(id=>id===input.field):requested;
   if(!input.draft&&(intent.source_quote!==input.message||!Array.isArray(intent.fields)||
      intent.fields.some(id=>!targets.includes(id))))return input.guided||targets.length?null:new Map();
@@ -228,14 +228,14 @@ export class AddonChat {
 
   async check(addon,page,state,preview,verify,signal){
     for(const [id,item] of preview.affected){
-      if(state.privateFields.has(id))return manual;
+      if(state.privateFields.has(id))return {message:manual,terminal:true};
       const field=state.fields.get(id)?.part;
-      if(field?.aiHookInvalid)return invalidHook;
+      if(field?.aiHookInvalid)return {message:invalidHook,terminal:true};
       if(!field?.check)continue;
       verify();
       const answer=await this.addons.action(addon,field.check,{page:page.id,field:id,value:item.value},{signal});
       verify();
-      if(answer?.state!=='done')return redactHidden(answer?.message||'The add-on could not approve this draft.',this.hidden(page,state),1000);
+      if(answer?.state!=='done')return {message:redactHidden(answer?.message||'The add-on could not approve this draft.',this.hidden(page,state),1000),terminal:false};
     }
     return null;
   }
@@ -324,8 +324,8 @@ export class AddonChat {
       verify();
       const answer=readReply(await provider({
         kind:ADDON_CHAT_FUNCTION,signal,context,
-        contract:contract+(guided?' This walkthrough step may draft only the focused field. When you need a fact, put one question in follow_up and leave field_changes empty. A reply to the supplied walkthrough question authorizes a draft for the focused field when the answer supplies the fact.': ''),
-        input:{message,field,draft,...(question?{walk_question:question.text}:{}),...(reason?{check_reason:reason}:{})}
+        contract:contract+(guided?' This walkthrough step may draft only the focused field. When you need a fact, put one question in follow_up and leave field_changes empty. When the current message supplies the fact asked for in the supplied walkthrough question, include kind:"answer" in edit_intent. A refusal or request to leave the field unchanged is discussion and must have null edit_intent.': ''),
+        input:{message,field,draft,...(question?{walk_question:question.text}:{}),...(reason?{check_reason:reason.message}:{})}
       }));
       verify();
       if(typeof answer?.reply!=='string')throw unreadableReply(new Error('Expected a chat reply'));
@@ -333,7 +333,7 @@ export class AddonChat {
       if(!changes)return reply({reply:'Which visible field would you like to change?'});
       if(!changes.size){
         if(guided&&!reason&&typeof answer.follow_up==='string'&&answer.follow_up.trim())return reply(askFact(answer.follow_up.trim()));
-        return reply({reply:reason||answer.reply});
+        return reply({reply:reason?.message||(guided?'I could not prepare a draft for this field. Try answering again or choose Draft.':answer.reply)});
       }
       const failed=[...changes.keys()].find(id=>failedBriefs.has(id));
       if(failed)return reply({reply:briefFailure(failed)});
@@ -348,14 +348,14 @@ export class AddonChat {
         if(failedBriefs.has(id))return reply({reply:briefFailure(id)});
       }
       reason=await this.check(addon,page,state,preview,verify,signal);
-      if(reason===manual||reason===invalidHook)return reply({reply:reason,...(guided?{walkQuestionClosed:true}:{})});
+      if(reason?.terminal)return reply({reply:reason.message,...(guided?{walkQuestionClosed:true}:{})});
       if(!reason){
         const entry={id:randomUUID(),scope,state,revision,page,changes,preview};
         this.issue(entry);
         return reply({reply:describe(entry),proposal:publicPreview(entry)});
       }
     }
-    return reply({reply:reason});
+    return reply({reply:reason.message});
   }
 
   issue(entry){
@@ -392,7 +392,7 @@ export class AddonChat {
     verify();
     const latest=this.read(this.drafts,input.id,scope);
     if(latest?.token!==version||latest.accepting||latest.saved)return {state:'expired',error:expired};
-    if(reason)return {state:'rejected',error:reason};
+    if(reason)return {state:'rejected',error:reason.message};
     const next={...latest,changes,preview,revision,page,...(input.previous?{state:current}:{})};
     this.issue(next);
     return {state:'ready',proposal:publicPreview(next)};
@@ -421,7 +421,7 @@ export class AddonChat {
     const verify=()=>this.stillVisible(addon,revision,page,state);
     const reason=await this.check(addon,page,state,preview,verify);
     verify();
-    if(reason)return {state:'rejected',error:reason};
+    if(reason)return {state:'rejected',error:reason.message};
     const entry={id:randomUUID(),scope,state,revision,page,changes,preview};
     this.issue(entry);
     return {state:'ready',proposal:publicPreview(entry)};

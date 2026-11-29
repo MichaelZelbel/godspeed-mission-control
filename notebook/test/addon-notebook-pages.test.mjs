@@ -4,6 +4,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
+import {previewFields} from '../core/addon-field-preview.mjs';
 import {applyField,readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const program=`import fs from 'node:fs';
@@ -76,22 +77,36 @@ test('bound saves preserve nested text, neighboring sections and note history ac
   }finally{await w.close();}
 });
 
-test('a nested exact heading cannot retarget a folded text binding',async()=>{
+test('text saves and AI previews cannot add duplicate matching headings',async()=>{
   const w=await world();
   try{
-    const original=NOTE.replace('## About','## about');
-    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
-    const result=await w.post('/api/addons/teston/field',{
-      page:'profile',part:'about',binding:ABOUT,value:'New words.\n\n### About\n\nNested.',base:'Old words.'
-    });
-    assert.equal(result.status,400);
-    assert.throws(()=>applyField(original,'About',false,'New words.\n\n### About\n\nNested.'),{status:400});
-    assert.equal(w.service.store.get('notes',note.id).content,original);
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
+    for(const heading of ['About','about',null]){
+      const original=heading ? NOTE.replace('## About','## '+heading) : NOTE.replace('## About\n\nOld words.\n\n','');
+      w.service.store.save('notes',{id:note.id,content:original});
+      const source=w.service.store.get('notes',note.id);
+      for(const nested of ['About','about']){
+        const value='New words.\n\n### '+nested+'\n\nNested.';
+        const result=await w.post('/api/addons/teston/field',{
+          page:'profile',part:'about',binding:ABOUT,value,base:heading?'Old words.':''
+        });
+        assert.equal(result.status,400,heading+' / '+nested);
+        const fields=new Map([['about',{part:{bind:about,kind:'text'},note:source}]]);
+        assert.throws(()=>previewFields(fields,new Map([['about',value]])),{status:400});
+        assert.equal(w.service.store.get('notes',note.id).content,original);
+      }
+    }
+    assert.match(applyField(NOTE,'Likes',true,['### Likes']),/^- ### Likes$/m);
   }finally{await w.close();}
 });
 
 test('case matching includes Greek final sigma and treats punctuation literally',()=>{
-  assert.equal(readSection('## ς (a+b)\nExisting.','Σ (A+B)'),'Existing.');
+  for(const [stored,binding] of [['ς (a+b)','Σ (A+B)'],['İ','i\u0307']]){
+    const note='## '+stored+'\n\nExisting.\n';
+    assert.equal(readSection(note,binding),'Existing.');
+    assert.equal(applyField(note,binding,false,'Updated.'),note.replace('Existing.','Updated.'));
+    assert.throws(()=>applyField(note,binding,false,'Updated.\n\n### '+binding),{status:400});
+  }
   assert.equal(readSection('## σ (a+b)\nFirst.\n## Σ (A+B)\nExact.','Σ (A+B)'),'Exact.');
 });
 
@@ -368,6 +383,11 @@ test('an add-on whose pages fail has no entry and one plain line',async()=>{
     try{
       const listed=(await w.get('/api/addons')).body.addons.find(a=>a.id==='teston');
       assert.equal(listed.pages,undefined);assert.match(listed.pagesError,/did not say what its pages are/);
+      const expected=typeof bad==='string'?503:404;
+      assert.equal((await w.get('/api/addons/teston/pages/profile')).status,expected);
+      for(const operation of ['field','action']){
+        assert.equal((await w.post('/api/addons/teston/'+operation,{page:'profile'})).status,expected);
+      }
     }finally{await w.close();}
   }
 });

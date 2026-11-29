@@ -33,10 +33,17 @@ function scanSections(lines){
   return {headings:found,fence};
 }
 
+function headingMatcher(title){
+  const lower=title.toLowerCase();
+  const folded=new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
+  return name=>name.toLowerCase()===lower||folded.test(name);
+}
+
 function sectionRange(lines,title,includeNested){
-  const {headings,fence}=scanSections(lines),exact=headings.findIndex(h=>h.title===title);
-  const folded=exact<0&&new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
-  const at=exact>=0?exact:headings.findIndex(h=>folded.test(h.title));
+  const {headings,fence}=scanSections(lines);
+  const matches=headingMatcher(title);
+  const exact=headings.findIndex(h=>h.title===title);
+  const at=exact>=0?exact:headings.findIndex(h=>matches(h.title));
   const heading=headings[at];
   const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
   const ancestors=[];
@@ -49,7 +56,7 @@ function sectionRange(lines,title,includeNested){
       level=parent.level;
     }
   }
-  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,openFence:!next&&Boolean(fence)};
+  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,matching:headings.filter(h=>matches(h.title)).length,openFence:!next&&Boolean(fence)};
 }
 
 export function readSection(content,title,includeNested=true){
@@ -197,8 +204,12 @@ function editText(content,section,field,value){
   validateSection(field.range,scanSections(value.split('\n')),field.range.level);
   if(field.value===value)return content;
   const replacement=writeSection(content,section,value);
-  if(field.range.start!==undefined&&sectionRange(replacement.split('\n'),section,true).start!==field.range.start){
+  const after=sectionRange(replacement.split('\n'),section,true);
+  if(field.range.start!==undefined&&after.start!==field.range.start){
     throw plain('A heading in this text would change which section the field uses.',{status:400});
+  }
+  if(after.matching>Math.max(1,field.range.matching)){
+    throw plain('This text would add a duplicate heading for the field.',{status:400});
   }
   return replacement;
 }

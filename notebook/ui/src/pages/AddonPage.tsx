@@ -4,6 +4,7 @@ import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type AddonEditor, type Api, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts, useAddonPresentation, useAddonProposalState } from "@/components/addons/AddonDrafts";
+import type { AddonChatContext } from "@/components/chat/GlobalAIChatFAB";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
 import { Button } from "@/components/ui/button";
 import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type AddonProposal, type ProposalFailure } from "@/lib/addon-chat";
@@ -42,6 +43,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const [page, setPage] = useState<Page | null>(null);
   const [boundParts, setBoundParts] = useState<Map<string, Part>>(() => new Map());
   const [error, setError] = useState("");
+  const [missingPage, setMissingPage] = useState(false);
   const [refreshWarning, setRefreshWarning] = useState(false);
   const [version, setVersion] = useState(0);
   const menu = catalog?.menus?.find((m) => m.id === id);
@@ -62,6 +64,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       return parts;
     });
     setPage(next);
+    setMissingPage(false);
     setError("");
     setRefreshWarning(false);
   }, []);
@@ -86,6 +89,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
         showPage(r.data);
       } else {
         // The last declaration keeps bound editors and their pending saves mounted.
+        if (r.status === 404) setMissingPage(true);
         setError(r.data.error || "That page is not there.");
       }
     }).catch(() => { if (live) setError("That page could not be loaded."); })
@@ -130,7 +134,6 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   // ?guide=1 on the page address starts the walk once, when the page has shown.
   const [query] = useSearchParams();
   const wantsGuide = query.get("guide") === "1";
-  const missingPage = !!error && menu && !menu.pages.some(entry => entry.id === pageId);
   const help = usePageHelp(id, pageId ?? "", removed || missingPage ? null : page, reloadSaved, wantsGuide, !!error);
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (
@@ -139,6 +142,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       <Link className="underline" to="/dashboard">Back to the notebook</Link>
     </div>
   );
+  if (missingPage) return <p role="alert" className="p-6 text-muted-foreground">{error}</p>;
   if (!pageId) return first ? <Navigate to={addonPagePath(id, first)} replace /> : <p className="p-6 text-muted-foreground">Looking for this add-on's pages…</p>;
   const parts = new Map(page?.parts.map((part, index) => [partKey(part, index), part]));
   // A declaration may omit a field during recovery. Keep its editor alive until
@@ -194,12 +198,13 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const saving = snapshot.operation === "saving";
   const [requesting, setRequesting] = useState(false);
   const [openRequest, setOpenRequest] = useState(0);
-  const [notice, setNotice] = useState<{ id: string; text: string; visibility: string; walkQuestion?: string }>();
+  const [notice, setNotice] = useState<NonNullable<AddonChatContext["notice"]> & { visibility: string }>();
   const [activeQuestion, setActiveQuestion] = useState<string>();
   const walkStep = useRef<{ field: string; question?: string; proposals: Set<string>; edited: Set<string> }>();
   const say = (text: string, walkQuestion?: string) =>
-    setNotice({ id: crypto.randomUUID(), text, visibility: current.current.visibility, walkQuestion });
+    setNotice({ id: crypto.randomUUID(), message: { role: "assistant", content: text, walkQuestion }, visibility: current.current.visibility });
   const [status, setStatus] = useState("");
+  const [saveWarning, setSaveWarning] = useState("");
   const [problem, setProblem] = useState("");
   const [expired, setExpired] = useState(false);
 
@@ -337,7 +342,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         if (result.state === "prepare") proposals.needsCheck();
         throw new ProposalError(result.state, result.error);
       }
-      setStatus(result.warnings.join(" ") || "Draft saved.");
+      setSaveWarning(result.warnings.join(" "));
+      setStatus("Draft saved.");
       proposals.undo();
       await reloadSaved();
       return true;
@@ -506,6 +512,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     </>,
     controls: <>
       {status && <p role="status">{status}</p>}
+      {saveWarning && <p role="alert">{saveWarning}</p>}
       {problem && <p role="alert">{problem}</p>}
       {waiting && draft && <p>Another draft is ready. Save or undo the current draft to review it.</p>}
       {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" disabled={busy}

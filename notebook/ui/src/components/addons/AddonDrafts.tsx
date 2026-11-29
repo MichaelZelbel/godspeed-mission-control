@@ -26,12 +26,12 @@ export type PageDrafts = Map<string, DraftEntry<any>>;
 type AddonDrafts = Map<string | undefined, PageDrafts>;
 type ProposalPages = Map<string, AddonProposalState>;
 const ProposalsContext = createContext<ProposalPages | null>(null);
-export type ActionExchange = { reply: ActionReply; input: Record<string, string> };
+export type ActionExchange = { reply: ActionReply; input: Record<string, string>; poll?: { job: string; deadline: number } };
 export type ActionSlot = {
   command: string;
   exchange?: ActionExchange;
   pending?: symbol;
-  lastInput?: Record<string, string>;
+  form?: Record<string, string>;
   listeners: Set<() => void>;
 };
 type Presentation = {

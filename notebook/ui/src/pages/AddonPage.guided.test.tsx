@@ -358,3 +358,70 @@ it.each([false, true])("keeps the post-save refresh warning after moving (last s
   if (last) expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
   else await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
 });
+
+
+it("keeps a new dock request active when the departed step's request finishes", async () => {
+  let retire!: (result: unknown) => void;
+  let complete!: (result: unknown) => void;
+  invoke.mockResolvedValueOnce({ data: { reply: "Question one?", walkQuestion: "first" } });
+  invoke.mockImplementationOnce(() => new Promise(resolve => { retire = resolve; }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Question two?", walkQuestion: "second" } });
+  invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  const writes = show({ listLikes: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByText("Question one?", undefined, WAIT);
+  await chat("First answer");
+  await waitFor(() => expect(asked()[1]).toMatchObject({ field: "about", walk_question: "first" }), WAIT);
+  await chat("next");
+  await screen.findByText("Question two?", undefined, WAIT);
+  await chat("Second answer");
+  await waitFor(() => expect(asked()[3]).toMatchObject({ field: "likes", walk_question: "second" }), WAIT);
+  await act(async () => retire({ data: { reply: "Obsolete reply", proposal: proposalFor("about", "obsolete") } }));
+  expect(screen.queryByText("Obsolete reply")).toBeNull();
+  expect(screen.getByRole("button", { name: "Stop reply" })).toBeVisible();
+  await act(async () => complete({ data: { reply: "Successor reply", proposal: proposalFor("likes", "successor", true) } }));
+  expect(await screen.findByDisplayValue("Draft for successor", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("Successor reply")).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it.each([false, true])("shows notification failure after saving and moving (last step: %s)", async last => {
+  const writes = show({ about: last ? "Written." : "", steps: last, listLikes: true });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "accept") {
+      await normalFetch(url, options);
+      return new Response(JSON.stringify({ state: "saved", warnings: ["The add-on did not refresh."] }));
+    }
+    return normalFetch(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  if (last) await screen.findByText(/That was the last field/, undefined, WAIT);
+  else await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
+  expect(screen.getByText("The add-on did not refresh.")).toBeVisible();
+  expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
+});
+
+it("removes the guided editor when the installed add-on confirms its only page disappeared", async () => {
+  const writes = show();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let missing = false;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (url === "/api/addons") return new Response(JSON.stringify({
+      addons: [{ id: "guided", installed: true, ...(missing ? {} : { pages: { pages: [{ id: "profile" }] } }) }],
+    }));
+    if (missing && String(url).endsWith("/pages/profile")) {
+      return new Response(JSON.stringify({ error: "That page is not there." }), { status: 404 });
+    }
+    return normalFetch(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  missing = true;
+  fireEvent.focus(window);
+  expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent("That page is not there.");
+  expect(screen.queryByRole("textbox", { name: "About" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
+  expect(writes).toEqual([]);
+});

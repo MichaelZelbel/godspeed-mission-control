@@ -46,8 +46,8 @@ export function validatePages(raw){
     ids.add(p.id);const seen=new Set();
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
   }
-  if(!pages.length)throw new Error(PAGES_FAILED);
-  return {menu:{title:line(raw.menu?.title,Infinity)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
+  if(!pages.length&&raw.pages.length)throw new Error(PAGES_FAILED);
+  return {menu:{title:line(raw.menu?.title,Infinity)||pages[0]?.title||'',icon:line(raw.menu?.icon,40)},pages};
 }
 
 export class AddonNotebook{
@@ -88,7 +88,7 @@ export class AddonNotebook{
     const m=await cached.result;
     if(!this.installed(id))return {};
     if(this.cache.get(id)!==cached)return this.summary(id);
-    return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
+    return !m.pages?.length?{pagesError:PAGES_FAILED}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
   // Every page of every installed add-on, for the notebook chat to find "lead me through <page>".
   async walkPages(signal){
@@ -103,7 +103,9 @@ export class AddonNotebook{
   }
   async page(id,pageId,signal){
     const m=await this.model(this.installed(id),signal);
-    return this.installed(id)?m?.pages?.find(p=>p.id===pageId)||null:null;
+    if(!this.installed(id))return null;
+    if(m?.error)throw Object.assign(new Error(m.error),{status:503});
+    return m?.pages.find(p=>p.id===pageId)??null;
   }
   async changed(id,partId){
     const found=this.installed(id);
