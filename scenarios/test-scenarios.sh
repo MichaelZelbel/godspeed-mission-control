@@ -3547,7 +3547,9 @@ monoforum-endpoint refuses {"chat":-4000000000000}
 negative-non-peer refuses {"chat":-4000000000001}
 CASES
 }
-if telegram_prepare_chat_cases; then
+# Only the destination tests read this corpus; the other Telegram checks run without it.
+TL_CHAT_CASES=1
+telegram_prepare_chat_cases || { TL_CHAT_CASES=0; bad "could not prepare scheduled chat ID cases"; }
 if telegram_good "$TL/good"; then
   passes "three English journal messages with a German draft sent in English, a chat that follows its messages, a cron delivery left alone" \
     telegram-language "$TL/good" "three English journal messages with a German draft were sent in English"
@@ -3555,10 +3557,12 @@ else
   bad "could not prepare the Telegram replay fixture"
 fi
 
+if [ "$TL_CHAT_CASES" = 1 ]; then
 if telegram_capture_keeps_each_send; then
   ok "the driver retains ordered requests by turn and refuses invalid scheduled chat IDs"
 else
   bad "the driver failed the capture or scheduled chat checks"
+fi
 fi
 
 copy "$TL/good" "$TL/german-question"
@@ -3779,7 +3783,7 @@ telegram_case_chats() {
     fi
   done <"$TL/chat-cases" || bad "could not read scheduled chat ID cases"
 }
-telegram_case_chats
+[ "$TL_CHAT_CASES" = 1 ] && telegram_case_chats
 
 telegram_cron_variant refuses cron-entities "a scheduled delivery with formatting entities" "unsupported Telegram request" 'request.entities = [{type: "bold", offset: 0, length: 5}];'
 
@@ -3848,9 +3852,6 @@ refuses "a Hermes that never loaded the plugin" telegram-language "$TL/not-loade
 copy "$TL/good" "$TL/short-log"
 sed -i '1d' "$TL/short-log/godspeed-reply.log"
 refuses "a plugin log that misses a correction" telegram-language "$TL/short-log" "records 5 corrections, not 6"
-else
-  bad "could not prepare scheduled chat ID cases"
-fi
 
 # ============================================================ the assistant's command log
 # night-tidy-chat.mjs commands: the commands the model ran with a tool, as it typed them, read only.
