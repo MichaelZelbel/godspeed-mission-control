@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 import { BRAIN_PAGE } from "@/lib/brain-page";
 import { startNotebook, type RealNotebook } from "@/test/real-notebook";
+import { WAIT } from "@/test/wait-limits";
 // The seed's habit is a coach file, the one owner of its days (habit-trackers.mjs), so it is written
 // with the coach's own writer, the way a chat's "track walk to work" makes one.
 import { addArea } from "../../../third-party/addons/godspeed-coach/lib/areas.mjs";
@@ -60,6 +61,7 @@ type RouteCheck = {
 
 const MISSING = "missing";
 const ADDON_PAGE = "/dashboard/addons/wingman/layout";
+const ADDON_FIELD_PAGE = "/dashboard/addons/wingman/field-layout";
 const ROUTES: RouteCheck[] = [
   { pattern: "/setup", urls: () => ["/setup"] },
   { pattern: "/shared/:token", urls: (s) => (s ? [`/shared/${s.sharedToken}`] : [`/shared/${MISSING}`]) },
@@ -149,7 +151,7 @@ const COLLECTION_SPACED = "Long reading list of books about cities and their mak
 async function seed(notebook: RealNotebook): Promise<Seeded> {
   const insert = (table: string, values: Record<string, unknown>, selection = "id") => notebook.query({ table, operation: "insert", values, selection, single: true });
   if (UNBROKEN.length < 30 || SPACED.length < 70 || COLLECTION_SPACED.length > 60) throw new Error("the seed's names are not the long names the check must see");
-  const note = await insert("notes", { title: "Trip to Lisbon", content: "Book the train." });
+  const note = await insert("notes", { title: "Trip to Lisbon", content: "# Plans\nBook the train.\n\n# Packing\n- Charger\n" });
   const sharedNote = await insert("notes", { title: UNBROKEN, content: "Break the word, not the page." });
   await insert("notes", { title: SPACED, content: "Wrap between the words." });
   const person = await insert("contacts", { name: "Ada Lovelace" });
@@ -210,10 +212,16 @@ async function seed(notebook: RealNotebook): Promise<Seeded> {
   mkdirSync(bin, { recursive: true });
   const addon = {
     format: 1, menu: { title: "Layout add-on", icon: "heart" },
-    pages: [{ id: "layout", title: "Layout add-on page", intro: SPACED, parts: [
-      { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
-      { kind: "choice", id: "city", title: "Pick a city", action: "pick", value: "lisbon", choices: [{ id: "lisbon", title: "Lisbon" }, { id: "porto", title: "Porto" }] },
-    ] }],
+    pages: [
+      { id: "layout", title: "Layout add-on page", intro: SPACED, parts: [
+        { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
+        { kind: "choice", id: "city", title: "Pick a city", action: "pick", value: "lisbon", choices: [{ id: "lisbon", title: "Lisbon" }, { id: "porto", title: "Porto" }] },
+      ] },
+      { id: "field-layout", title: "Wingman field layout", walk: false, intro: SPACED, parts: [
+        { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
+        { kind: "list", id: "packing", title: "Packing list", bind: { note: "Trip to Lisbon.md", section: "Packing" } },
+      ] },
+    ],
   };
   writeFileSync(join(bin, "godspeed-wingman.mjs"), `console.log(${JSON.stringify(JSON.stringify(addon))});\n`);
   writeFileSync(join(addons, "added.json"), JSON.stringify({ wingman: { commit: "layout-fixture", checked_at: "2026-11-28T00:00:00Z" } }));
@@ -1274,4 +1282,97 @@ describe("every page at a phone's and a desktop's width", () => {
     }
     expect(failures, failures.join("\n")).toEqual([]);
   }, 60_000);
+
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 360, height: 640 }]) {
+    it(`keeps Wingman field suggestions readable and the page stationary at ${viewport.width} px`, async () => {
+      const context = await browser.newContext({ viewport });
+      try {
+        const page = await context.newPage();
+        const cdp = await context.newCDPSession(page);
+        let reply: (() => void) | undefined;
+        await page.route("**/api/functions/addon-chat", async route => {
+          const { field } = route.request().postDataJSON();
+          const list = field === "packing";
+          await new Promise<void>(resolve => { reply = resolve; });
+          await route.fulfill({ json: { data: { reply: "Here is a suggestion for your review.", proposal: {
+            id: field, token: `checked-${field}`, baseline: "fixture",
+            fields: [{ id: field, label: list ? "Packing list" : "Travel plans", explicit: true,
+              value: list ? ["Travel adapter", "Spare batteries"] : "Book the early train to Lisbon." }],
+          } }, error: null } });
+        });
+        const accepts: string[] = [];
+        await page.route("**/api/addons/wingman/field-proposal", async route => {
+          const { operation, token } = route.request().postDataJSON();
+          if (operation === "accept") accepts.push(token);
+          await route.fulfill({ json: { state: "saved", warnings: [] } });
+        });
+        await page.goto(seededNotebook.base + ADDON_FIELD_PAGE + "?guide=1");
+        await page.getByRole("heading", { name: "Wingman field layout" }).waitFor(WAIT);
+        expect(await page.getByRole("button", { name: "Lead me through" }).count()).toBe(0);
+        const pane = page.locator("[data-addon-page-pane]");
+        const sampleScroll = async () => {
+          const stop = await pane.evaluateHandle(el => {
+            const samples: number[] = [];
+            let frame: number;
+            const sample = () => {
+              samples.push(el.scrollTop);
+              frame = requestAnimationFrame(sample);
+            };
+            sample();
+            return () => { cancelAnimationFrame(frame); return samples; };
+          });
+          return async () => {
+            const samples = await stop.evaluate(finish => finish());
+            await stop.dispose();
+            expect([...new Set(samples)]).toEqual([samples[0]]);
+          };
+        };
+        for (const [field, label, use] of [
+          ["plans", "Travel plans", "Use this text"],
+          ["packing", "Packing list", "Use this list"],
+        ]) {
+          const card = page.locator(`#addon-part-${field}`);
+          const discussion = card.getByRole("button", { name: `Discuss with Godspeed about ${label}` });
+          reply = undefined;
+          await discussion.click();
+          await card.getByText("Waiting for Godspeed…").waitFor(WAIT);
+          await expect.poll(() => !!reply, { timeout: 10_000 }).toBe(true);
+          const endReplySample = await sampleScroll();
+          reply!();
+          const review = card.getByRole("region", { name: "Review Godspeed’s draft" });
+          await review.getByText(`Godspeed suggests this for ${label}. Your page has not changed.`).waitFor(WAIT);
+          await endReplySample();
+          await review.evaluate(el => el.scrollIntoView({ block: "center" }));
+          await settleAnimations(page);
+          const useButton = review.getByRole("button", { name: use });
+          for (const control of [
+            discussion, useButton, review.getByRole("button", { name: "Keep what I have" }),
+            page.getByRole("button", { name: "Close the chat" }),
+            ...(field === "packing" ? [card.getByRole("button", { name: "Add", exact: true }),
+              ...await card.getByRole("button", { name: /^Remove / }).all()] : []),
+          ]) {
+            const bounds = await control.boundingBox();
+            expect(bounds?.width).toBeGreaterThanOrEqual(44);
+            expect(bounds?.height).toBeGreaterThanOrEqual(44);
+          }
+          expect(await pane.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
+          const found = await auditShown(page, cdp);
+          expect(found, JSON.stringify(found)).toEqual([]);
+          if (field === "plans") {
+            await useButton.evaluate(el => el.scrollIntoView({ block: "center" }));
+            const endSaveSample = await sampleScroll();
+            const refreshed = page.waitForResponse(response => response.url().endsWith("/pages/field-layout") && response.ok());
+            await useButton.click();
+            await refreshed;
+            await card.getByText("Suggestion saved.").waitFor(WAIT);
+            await page.evaluate(() => new Promise(requestAnimationFrame));
+            await endSaveSample();
+          }
+        }
+        expect(accepts).toEqual(["checked-plans"]);
+      } finally {
+        await context.close();
+      }
+    }, 30_000);
+  }
 });
