@@ -1,0 +1,38 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { MessageSquare } from "lucide-react";
+import { GlobalAIChatFAB, type AddonChatContext } from "@/components/chat/GlobalAIChatFAB";
+import { Button } from "@/components/ui/button";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { cn } from "@/lib/utils";
+
+type Props = {
+  chat: AddonChatContext;
+  title: string;
+  visibility: string;
+  children: ReactNode;
+};
+
+export function AddonChatDock({ chat, title, visibility, children }: Props) {
+  const page = JSON.stringify([chat.addon, chat.page, visibility]);
+  const [started, setStarted] = useState<string>();
+  const [open, setOpen] = useState(false);
+  const active = started === page;
+  useEffect(() => { setStarted(undefined); }, [page]);
+  const mobile = useIsMobile();
+  const toggleEvent = "godspeed:toggle-addon-chat:" + page;
+  const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";
+  return (
+    <div className={cn("flex", mobile && active && open ? "flex-col" : "h-[calc(100dvh-6.5rem)] overflow-hidden")}>
+      {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} onOpenChange={setOpen} />}
+      <div className="min-w-0 flex-1 overflow-y-auto">
+        <div className="sticky top-0 z-10 border-b bg-background px-2 py-1">
+          <Button type="button" size="icon" title={action} aria-label={action} aria-expanded={active && open}
+            onClick={() => active ? window.dispatchEvent(new Event(toggleEvent)) : setStarted(page)}>
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}

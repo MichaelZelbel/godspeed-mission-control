@@ -6,7 +6,8 @@ import {conversationRuntimeId,bindConversationSession} from './conversation-stat
 import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
 import {savedBriefAnswer,missingBriefAnswer} from './briefing.mjs';
-import {NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
+import {AddonChat} from './addon-chat.mjs';
+import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
 
 const STEP_RETRY='I could not check your waiting questions just now. Please send your answer again in a moment.';
 import {draftEvent} from './draft-event.mjs';
@@ -160,7 +161,7 @@ export function weekNotes(notes){
 // test (test/ai-provider-outcomes.test.mjs) drives every declared name — the true ones through
 // every outcome, the false ones against the counting stub, which they must never reach.
 export const AI_DISPATCH=Object.freeze({
-  'conversation-chat':true,'note-chat':true,'collection-chat':true,'draft-event':true,'draft-chat-moments':true,
+  ...Object.fromEntries(NOTEBOOK_CHAT_FUNCTIONS.map(name=>[name,true])),'draft-event':true,'draft-chat-moments':true,
   'process-note':true,'generate-profile-suggestions':true,'enrich-people':true,
   'extract-moment-profile':true,'analyze-media':true,'analyze-pdf':true,
   'classify-profile-fact':true,'generate_collection_schema':true,'weekly-review':true,
@@ -187,7 +188,7 @@ export const AI_FUNCTIONS=Object.freeze(Object.keys(AI_DISPATCH).filter(name=>AI
 publishAIFunctions(AI_FUNCTIONS);
 
 export class Domains {
-  constructor(query, { provider = null } = {}) { this.query = query; this.store = query.store; this.provider = provider; }
+  constructor(query, { provider = null, addonNotebook } = {}) { this.query = query; this.store = query.store; this.provider = provider; if(addonNotebook)this.addonChat=new AddonChat(query,addonNotebook); }
   // A saved picture or PDF, read where it is kept (media-store.mjs). A call that names none, such as
   // Analyze media on a note without one, is told so; it was a server error until #808.
   media(original){
@@ -329,14 +330,26 @@ export class Domains {
   // Every AI route's errors are said in plain words by construction (#861): the cause travels on the
   // error as aiCause (core/runtime.mjs) and plainAIError turns it into the one sentence a person
   // reads. An error that is not the AI's passes as it is.
-  async invoke(name, input = {}) {
-    try{return await this.answer(name,input);}catch(error){throw plainAIError(error);}
+  async invoke(name, input = {}, options) {
+    try{return await this.answer(name,input,options);}catch(error){throw plainAIError(error);}
   }
-  async answer(name, input = {}) {
+  async answer(name, input = {}, {session} = {}) {
     // The dispatch table is the register of names this dispatch serves: a branch added without a
     // table entry is unreachable, so a builder must declare it there, and its entry says whether
     // the AI is asked (#861).
     if(!(name in AI_DISPATCH))throw new Error('Processing function has not been ported: ' + name);
+    if(name===ADDON_CHAT_FUNCTION){
+      if(!session)throw Error('Sign in to use add-on chat.');
+      if(input.mode==='summarize')return this.summarizeChat(input);
+      if(!input.draft){
+        const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
+        const saved=savedBriefAnswer(this.store,message);
+        if(saved)return {reply:String(saved.content||'')};
+        const missing=missingBriefAnswer(this.store,message);
+        if(missing)return {reply:missing};
+      }
+      return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
+    }
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);
     if(name==='retrieve-memory')return retrieveNoteWindows(this.query,input.query||input.message||'');
@@ -352,12 +365,12 @@ export class Domains {
       const contact_id=input.contact_id||input.person_id||input.personId;
       if(contact_id)input={...input,contact_id,person_id:contact_id,conversation_id:'notebook:person:'+contact_id};
     }
-    if(NOTEBOOK_CHAT_FUNCTIONS.includes(name)){
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)){
       if(input.conversation_session===undefined)bindConversationSession(this.store,input);
       input={...input,conversation_id:conversationRuntimeId(input)};
       if(!input.message)input={...input,message:input.messages?.filter(m=>m.role==='user').at(-1)?.content||''};
     }
-    if(NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'){
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'){
       const saved=savedBriefAnswer(this.store,input.message);
       if(saved){
         const reply=String(saved.content||'');
@@ -673,8 +686,8 @@ export class Domains {
       const leftOut=screened.dropped.length;
       return { success: true, suggestions: saved.map(r=>({...r,...r.payload,review_id:r.id})), processed: saved.length,left_out:leftOut,created:0,linked:0,message:'Saved '+saved.length+' proposals for review.'+(leftOut?' Left out '+leftOut+' the notebook already has or had already suggested.':'') };
     }
-    if(NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode==='summarize')return this.summarizeChat(input);
-    if (NOTEBOOK_CHAT_FUNCTIONS.includes(name)||['weekly-review','generate_collection_schema'].includes(name)) {
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode==='summarize')return this.summarizeChat(input);
+    if (RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)||['weekly-review','generate_collection_schema'].includes(name)) {
       if (!this.provider) throw new Error(NO_AI_CHAT);
       // A barcode in a message about food is looked up first (Open Food Facts, cached), so the model is
       // given the product as a candidate; a failed lookup leaves it out and the model says it found

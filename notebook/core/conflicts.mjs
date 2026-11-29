@@ -26,6 +26,14 @@ function conflictRecord(store,conflict){
   }
   return null;
 }
+// A deleted record may still have a tombstone, or its old ID may point at
+// another record. Neither is a target for this retained edit.
+function staleTarget(store,conflict){
+  const record=store.get(conflict.type,conflict.record_id);
+  const uid=conflict.local?.uid||conflict.base?.uid||conflict.remote?.uid;
+  return record&&!record.removed_at&&!record.is_trashed&&(!uid||record.uid===uid)?record:null;
+}
+
 const isRecord=(bytes,file)=>{if(!bytes)return false;try{decode(bytes.toString('utf8'),file);return true;}catch{return false;}};
 function targetFor(store,conflict,assistantPath){
   let target,allowed;
@@ -37,8 +45,8 @@ function targetFor(store,conflict,assistantPath){
     const record=conflictRecord(store,conflict);
     allowed=store.root;target=record?store.file(record):path.resolve(store.root,conflict.path);
   }else if(conflict.kind==='stale-write'){
-    const record=store.get(conflict.type,conflict.record_id);
-    if(!record)throw Error('The current record is missing; retain the conflict for review');
+    const record=staleTarget(store,conflict);
+    if(!record)throw Error('The current record is missing; the pending edit remains saved for review');
     allowed=store.root;target=store.file(record);
   }else throw Error('Unsupported saved conflict');
   if(!target.startsWith(allowed+path.sep))throw Error('Conflict target is outside its workspace');
@@ -52,6 +60,12 @@ export function conflictView(store,id,{assistantPath}={}){
   const {conflict}=retained(store,id);
   // A removal of many records from the other machines (sync/git.mjs massReview): what they are is its version here.
   if(conflict.kind==='mass-removal')return {...conflict,current:conflict.local,current_hash:hash(conflict.local),current_encoding:'utf8'};
+  if(conflict.kind==='stale-write'){
+    const record=staleTarget(store,conflict);
+    if(!record&&typeof conflict.local?.uid==='string'){
+      return {...conflict,current:null,current_hash:null,current_encoding:'utf8',source_missing:true};
+    }
+  }
   const target=targetFor(store,conflict,assistantPath);
   const bytes=fs.existsSync(target)?fs.readFileSync(target):null;
   const binary=bytes&&(bytes.includes(0)||!Buffer.from(bytes.toString('utf8')).equals(bytes));
