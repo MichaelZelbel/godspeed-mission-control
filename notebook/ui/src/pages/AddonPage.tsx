@@ -256,7 +256,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
-            : <AddonPart key={key} part={part} listing={page} api={api} addon={id} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
+            : <AddonPart key={key} part={part} listing={page} api={api} addon={id} page={page.id} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
           {help.saveFeedback}
           {help.controls}
         </>)}

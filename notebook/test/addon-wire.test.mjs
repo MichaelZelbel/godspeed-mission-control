@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
+import {readAddonPage,readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
 
 for(const [name,read,extra] of [
   ['choices',readChoices,{}],
@@ -26,4 +26,11 @@ test('only questions can carry choices and terminal readers reject questions',()
   assert.throws(()=>readActionReply({...reply,state:'done'}));
   assert.throws(()=>readActionReply(reply,{terminal:true}));
   assert.throws(()=>readActionReply({...reply,choices:[{title:'First'}]}));
+});
+
+test('projected people rows validate declared discussions',()=>{
+  const row={id:'contact-id',name:'Ada',discussions:[{id:'prepare',title:'Prepare',prompt:'Think together.'}]};
+  const page={id:'dates',title:'Dates',parts:[{kind:'people',people:[row,{id:'another-contact',name:'Bea'}]}]};
+  assert.equal(readAddonPage(page),page);
+  assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,discussions:[{id:'prepare'}]}]}]}));
 });

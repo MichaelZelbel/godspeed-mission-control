@@ -15,6 +15,7 @@ import type { ActionSlot, DraftEntry, FieldDraft, PageDrafts } from "./AddonDraf
 import { MEDIA_UPLOAD_MAX_BYTES, MEDIA_UPLOAD_MAX_MB } from "../../../../shared/media-limits.mjs";
 import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
+import { openAddonChat } from "./AddonChatDock";
 import { addonPagePath } from "@/lib/addon-pages";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
@@ -628,10 +629,22 @@ function StepsPart({ part, addon }: { part: Part; addon: string }) {
   );
 }
 
-function PeoplePart({ part }: { part: Part }) {
-  return part.people?.length
-    ? <ul className="space-y-1">{part.people.map((p: any) => <li key={p.id}><Link className="underline" to={`/dashboard/people/${p.id}`}>{p.name}</Link></li>)}</ul>
-    : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
+type PersonRow = { id: string; name: string; discussions?: { id: string; title: string }[] };
+
+function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: string }) {
+  const people: PersonRow[] = part.people ?? [];
+  return people.length ? (
+    <ul className="space-y-2">
+      {people.map(person => <li key={person.id} className="flex flex-wrap items-center gap-2">
+        <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}`}>{person.name}</Link>
+        {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
+          className="h-auto min-h-10 whitespace-normal text-left"
+          aria-label={`${title} for ${person.name}`}
+          onClick={() => openAddonChat(addon, page, { label: `${person.name} · ${title}`, discussion: { person: person.id, id } })}
+        >{title}</Button>)}
+      </li>)}
+    </ul>
+  ) : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
 }
 
 type FileItem = {
@@ -718,7 +731,7 @@ function FilesPart({ part, api, listing }: { part: Part; api: Api; listing: JobL
   );
 }
 
-function Body({ part, api, listing, addon, ...location }: { part: Part; api: Api; listing: JobListing; addon: string } & DraftLocation) {
+function Body({ part, api, listing, addon, page, ...location }: { part: Part; api: Api; listing: JobListing; addon: string; page?: string } & DraftLocation) {
   // Files and declared job slots use scoped polling. Keep the legacy action protocol for earlier declarations.
   const managed = listing.jobs !== undefined || listing.parts?.some(item => item.kind === "files");
   switch (part.kind) {
@@ -730,18 +743,18 @@ function Body({ part, api, listing, addon, ...location }: { part: Part; api: Api
     case "choice": return managed ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyChoicePart key={part.action} part={part} api={api} {...location} />;
     case "steps": return <StepsPart part={part} addon={addon} />;
-    case "people": return <PeoplePart part={part} />;
+    case "people": return <PeoplePart part={part} addon={addon} page={page} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
     default: return <p className="text-sm text-muted-foreground">This part is not available in this version of the notebook.</p>;
   }
 }
 
-export function AddonPart({ part, api, hidden, listing, addon, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string } & DraftLocation) {
+export function AddonPart({ part, api, hidden, listing, addon, page, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string; page?: string } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
     <Card id={part.id ? `addon-part-${part.id}` : undefined} hidden={hidden} className="break-words scroll-mt-12">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} addon={addon} {...location} />
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} addon={addon} page={page} {...location} />
         {part.aiHookInvalid && <p className="text-sm text-muted-foreground">Godspeed’s draft is unavailable because the add-on declared an invalid AI action.</p>}
       </CardContent>
     </Card>

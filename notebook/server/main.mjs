@@ -24,7 +24,7 @@ import {GitHubSignIn,connectRecordSync} from '../core/sync/github-sign-in.mjs';
 import {Addons,readAdded,watchAdded} from '../core/addons-install.mjs';
 import {publicFiles,openListedFile,fileHeaders,handOffUpload} from './addon-files.mjs';
 import {validJobId,validJobScope} from '../shared/addon-wire.mjs';
-import {AddonNotebook} from '../core/addon-notebook.mjs';
+import {AddonNotebook,projectPeople} from '../core/addon-notebook.mjs';
 import {readField,readListField,writeField,noteOf,listItems} from '../core/addon-fields.mjs';
 import {AddonPages} from '../core/addon-pages.mjs';
 import { restore } from '../core/archives.mjs';
@@ -826,7 +826,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
               const base=field(readListField,p.bind);
               return {...bound,base,items:listItems(base)};
             }
-            if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>!c.is_trashed&&!c.merged_into&&p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
+            if(p.kind==='people')return {...p,people:projectPeople(query,p)};
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
@@ -1154,13 +1154,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const name=route.slice('/api/functions/'.length),input=JSON.parse(await body(req));
         // A chat summary is read-only (Domains.summarizeChat): no message, receipt or retained conversation.
         const isAddonChat=name===ADDON_CHAT_FUNCTION;
+        const discussing=isAddonChat&&input.discussion!==undefined;
         const retainChat=RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize';
-        const isChat=(isAddonChat&&input.mode!=='summarize')||retainChat,id=isChat?input.request_id:undefined;
+        const isChat=(isAddonChat&&(discussing||input.mode!=='summarize'))||retainChat,id=isChat?input.request_id:undefined;
         // A saved connection the notebook can no longer read (#826): every chat function, a summary
         // included, says what Settings says and asks the provider loaded before the damage nothing.
         // Read before the settings-only check: with the file damaged, its advice cannot be followed.
         if(NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&domains.provider&&!assistantMissing&&chatAIAvailability()==='unreadable')throw new Error(AI_CONNECTION_UNREADABLE_STATUS);
-        if(isChat&&domains.provider&&!assistantMissing&&settingsOnlyAI()&&((isAddonChat&&input.draft)||!savedBriefAnswer(store,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'')))throw new Error(SETTINGS_ONLY_AI_STATUS+'. '+SETTINGS_ONLY_AI_HELP);
+        if(isChat&&domains.provider&&!assistantMissing&&settingsOnlyAI()&&(discussing||(isAddonChat&&input.draft)||!savedBriefAnswer(store,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'')))throw new Error(SETTINGS_ONLY_AI_STATUS+'. '+SETTINGS_ONLY_AI_HELP);
         if(isChat&&id&&(!/^[a-f0-9-]{36}$/.test(id)||chatRequests.has(id)))throw new Error('Invalid chat request');
         const receiptId=retainChat&&id?'chat-request-'+id:null,requestHash=hash({name,input}),previous=receiptId?store.get('command_receipts',receiptId):null;
         if(previous){if(previous.request_hash!==requestHash)throw Error('Chat retry differs from the retained request');if(previous.state==='verified')return send(res,200,{data:previous.result,error:null});throw Error('This interrupted chat request needs review before replay');}

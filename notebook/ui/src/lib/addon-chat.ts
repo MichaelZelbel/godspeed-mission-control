@@ -6,6 +6,9 @@ import { functionErrorMessage } from "@/lib/function-error";
 import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalRequest, type ProposalResult } from "../../../shared/addon-proposal.ts";
 export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from "../../../shared/addon-proposal.ts";
 
+export type DiscussionSelector = { person: string; id: string };
+export const DISCUSSION_STARTER = "Help me think through this discussion.";
+
 export type AddonTurnContext = {
   field?: string;
   proposal_id?: string;
@@ -13,7 +16,10 @@ export type AddonTurnContext = {
   walk_question?: string;
 };
 
-type AddonTurn = AddonTurnContext & { addon: string; page: string } & ({ message: string } | { draft: true });
+type AddonTurn = { addon: string; page: string } & (
+  | ({ discussion?: never } & AddonTurnContext & ({ message: string } | { draft: true }))
+  | { discussion: DiscussionSelector; message: string }
+);
 
 export async function askAddon(turn: AddonTurn, request_id: string): Promise<AddonReply> {
   const { data, error } = await supabase.functions.invoke(ADDON_CHAT_FUNCTION, { body: { ...turn, request_id } });

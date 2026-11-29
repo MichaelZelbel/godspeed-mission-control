@@ -71,7 +71,7 @@ const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'prof
   {kind:'text',id:'about',title:'About',label:'About you',guide:'Use your own words.',bind},{kind:'list',id:'likes',title:'Likes',bind:{...bind,section:'Likes'}},
   {kind:'people',id:'dates',title:'Dates',filter:{property:'relationship',value:'date'}},{kind:'action',id:'go',title:'Go',action:'refresh',label:'Go'},{kind:'blink',id:'x'},{kind:'choice',id:'pick',value:'tea',choices:[{id:'tea',title:'Tea'}],action:'pick'}]}]});
 const installationToken="fixture-installation-token";
-async function world(modelValue){
+async function world(modelValue,provider){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-addon-pages-')),copy=path.join(root,'.godspeed','addons','teston'),catalog=path.join(root,'catalog.json');
   const script='teston.mjs',entrypoint=path.join(copy,script);
   fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(entrypoint,program);
@@ -79,7 +79,7 @@ async function world(modelValue){
   fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:[script,'setup'],check:[script,'check'],remove:[script,'remove'],pages:[script,pagesVerb],changed:[script,'changed']}]));
   fs.writeFileSync(path.join(root,'model.json'),JSON.stringify(modelValue??model({note:'Dating Profile.md',section:'About'})));
   const previous=process.env.GODSPEED_ADDON_CATALOG;process.env.GODSPEED_ADDON_CATALOG=catalog;
-  const service=await createService({root,port:0,webPort:0,token:installationToken}),base='http://127.0.0.1:'+service.address.port;
+  const service=await createService({root,port:0,webPort:0,token:installationToken,provider}),base='http://127.0.0.1:'+service.address.port;
   const get=async route=>{const r=await fetch(base+route);return {status:r.status,body:await r.json()};};
   const post=async(route,value)=>{const r=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});return {status:r.status,body:await r.json()};};
   const close=async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});if(previous===undefined)delete process.env.GODSPEED_ADDON_CATALOG;else process.env.GODSPEED_ADDON_CATALOG=previous;};
@@ -406,6 +406,51 @@ test('empty People filters show nobody and notes in Trash cannot be opened',asyn
     const refreshed=(await w.get('/api/addons/teston/pages/profile')).body;
     assert.deepEqual(refreshed.parts[2].people.map(person=>person.name),['Visible person']);
   }finally{await w.close();}
+});
+
+test('people discussions project only onto eligible matching contacts',async t=>{
+  const declaration=model(about),parts=declaration.pages[0].parts,people=parts[2];
+  const calls=[];
+  const w=await world(declaration,async input=>{
+    calls.push(input);
+    return {reply:'Discussion reply',field_changes:[{field:'about',value:'An edit'}]};
+  });
+  t.after(w.close);
+  const save=(name,relationship,extra={})=>w.service.store.save('contacts',{name,relationship,...extra});
+  const a=save('Ada','date'),b=save('Bea','date',{ai_visibility:'hidden'}),c=save('Cam','friend');
+  const topic={id:'prepare',title:'<b>Prepare</b>',prompt:'Plan with Ada.'};
+  people.people=[{id:a.id,discussions:[topic]},{id:b.id,discussions:[{...topic,prompt:'Hidden prompt'}]},
+    {id:c.id,discussions:[{...topic,prompt:'Unmatched prompt'}]}];
+  const load=async()=>{
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
+    return w.get('/api/addons/teston/pages/profile');
+  };
+  const {status,body}=await load();
+  assert.equal(status,200);
+  assert.deepEqual(new Map(body.parts[2].people.map(person=>[person.id,person])),new Map([
+    [a.id,{id:a.id,name:'Ada',discussions:[topic]}],[b.id,{id:b.id,name:'Bea'}],
+  ]));
+  assert.doesNotMatch(JSON.stringify(body),/Hidden prompt|Unmatched prompt/);
+  const discuss=(person,extra={})=>w.post('/api/functions/addon-chat',{
+    addon:'teston',page:'profile',message:"Please show me today's brief.",
+    discussion:{person,id:topic.id},...extra,
+  });
+  assert.deepEqual(await discuss(a.id),{status:200,body:{data:{reply:'Discussion reply'},error:null}});
+  assert.deepEqual(calls[0].context.discussion,{...topic,person:{id:a.id,name:'Ada'}});
+  assert.notEqual((await discuss(b.id)).status,200);
+  assert.notEqual((await discuss(a.id,{field:'about'})).status,200);
+  assert.equal(calls.length,1);
+  const duplicate={...people,id:'another',people:[{id:a.id,discussions:[topic]}]};
+  parts.push(duplicate);
+  assert.equal((await load()).status,200);
+  duplicate.people[0].discussions=[{...topic,prompt:'Conflict'}];
+  assert.equal((await load()).status,503);
+  parts.pop();
+  people.people.push(people.people[0]);
+  assert.equal((await load()).status,503);
+  people.people.pop();
+  people.people[0].discussions=[{...topic,html:'<p>bad</p>'}];
+  assert.equal((await load()).status,503);
 });
 
 test('an add-on that answers pages gets a menu entry, a page with its values, writes through the note, and loses both when removed',async()=>{

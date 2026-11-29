@@ -59,7 +59,7 @@ const preview = {
   ],
 };
 
-function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false } = {}) {
+function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false, discussions = false } = {}) {
   let command = "plan-trip";
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
@@ -83,6 +83,11 @@ function showPage({ privateSaveFails = false, refreshFails = false, choice = fal
         choice
           ? { id: "plan", kind: "choice", title: "Plan", action: command, value: "", choices: [{ id: "riga", title: "Riga" }] }
           : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: answerInput ? "answer" : "city", label: "City" }] },
+        ...(discussions ? [{ id: "dates", kind: "people", title: "Dates", people: [
+          { id: "ada", name: "Ada", discussions: [{ id: "prepare", title: "<b>Prepare</b>", prompt: "Ada declaration" }] },
+          { id: "bea", name: "Bea", discussions: [{ id: "prepare", title: "Prepare", prompt: "Bea declaration" }] },
+          { id: "cam", name: "Cam" },
+        ] }] : []),
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -676,4 +681,49 @@ it.each([false, true])("restores a timed-out action without asking the person to
   await screen.findByRole("textbox", { name: "About" }, WAIT);
   expect(screen.getByText(timeout)).toBeVisible();
   expect(jobReads).not.toHaveBeenCalled();
+});
+
+it("keeps two person discussions and ordinary page chat separate across late replies and page visits", async () => {
+  const finishAda = vi.fn<(reply: unknown) => void>();
+  invoke.mockImplementation(async (_name, { body }) => {
+    if (body.discussion?.person === "ada") return new Promise(resolve => finishAda.mockImplementation(resolve));
+    return { data: { reply: body.discussion?.person === "bea" ? "Bea reply" : "Page reply" }, error: null };
+  });
+  showPage({ discussions: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
+  expect(await screen.findByText("Page reply", undefined, WAIT)).toBeVisible();
+  for (const [name, id] of [["Ada", "ada"], ["Bea", "bea"], ["Cam", "cam"]]) {
+    expect(screen.getByRole("link", { name })).toHaveAttribute("href", `/dashboard/people/${id}`);
+  }
+  const openAda = async () => fireEvent.click(await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT));
+  await openAda();
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
+  expect(screen.getByRole("status")).toHaveTextContent("Ada · <b>Prepare</b>");
+  fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  expect(await screen.findByText("Bea reply", undefined, WAIT)).toBeVisible();
+  expect(screen.queryByText("Page reply")).toBeNull();
+  const scopedCalls = invoke.mock.calls.slice(1);
+  expect(scopedCalls).toEqual(["ada", "bea"].map(person => ["addon-chat", { body: {
+    addon: "wingman", page: "profile", discussion: { person, id: "prepare" },
+    message: "Help me think through this discussion.", request_id: expect.any(String),
+  } }]));
+
+  await openAda();
+  expect(screen.queryByText("Bea reply")).toBeNull();
+  await act(async () => finishAda({ data: { reply: "Late Ada reply" }, error: null }));
+  expect(await screen.findByText("Late Ada reply", undefined, WAIT)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  expect(await screen.findByText("Bea reply", undefined, WAIT)).toBeVisible();
+  expect(screen.queryByText("Late Ada reply")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  expect(await screen.findByText("Page reply", undefined, WAIT)).toBeVisible();
+  expect(screen.queryByText("Bea reply")).toBeNull();
+
+  fireEvent.click(screen.getByRole("link", { name: "Other add-on page" }));
+  expect(await screen.findByText("Other page", undefined, WAIT)).toBeVisible();
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await openAda();
+  expect(await screen.findByText("Late Ada reply", undefined, WAIT)).toBeVisible();
+  expect(invoke).toHaveBeenCalledTimes(3);
 });

@@ -1,5 +1,6 @@
 import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
-import {readChoices,validJobId,validJobScope} from '../shared/addon-wire.mjs';
+import {readChoices,readDiscussions,validJobId,validJobScope} from '../shared/addon-wire.mjs';
+import {visibleRows} from './visibility.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {folderOf,readAdded,runStep} from './addons-install.mjs';
@@ -63,11 +64,50 @@ function part(raw,seen){
   }));
   if(kind==='choice'){out.text=line(raw.text,1000);out.choices=list(raw.choices).slice(0,12).map(c=>({id:line(c?.id,80),title:line(c?.title,120)})).filter(c=>c.id);out.value=line(raw.value,80);out.action=idPattern.test(raw.action||'')?raw.action:'';}
   if(kind==='note')out.note=typeof raw.note==='string'?raw.note:'';
-  if(kind==='people')out.filter={property:line(raw.filter?.property,80),value:line(raw.filter?.value,200)};
+  if(kind==='people'){
+    out.filter={property:line(raw.filter?.property,80),value:line(raw.filter?.value,200)};
+    if(raw.people!==undefined){
+      const ids=new Set();
+      if(!Array.isArray(raw.people))throw Error(PAGES_FAILED);
+      out.people=raw.people.map(row=>{
+        if(typeof row?.id!=='string'||!row.id.trim()||ids.has(row.id)||
+           Object.keys(row).length!==2||!Object.hasOwn(row,'discussions'))throw Error(PAGES_FAILED);
+        ids.add(row.id);
+        return {id:row.id,discussions:readDiscussions(row.discussions)};
+      });
+    }
+  }
   if(kind==='action'){out.action=idPattern.test(raw.action||'')?raw.action:'';out.label=line(raw.label,80)||out.title;out.inputs=list(raw.inputs).slice(0,8).map(i=>({id:line(i?.id,80),label:line(i?.label,120)})).filter(i=>i.id);}
   if(kind==='action'&&out.action&&raw.jobBacked===true)out.jobBacked=true;
   if(kind==='files')Object.assign(out,filesPart(raw));
   return out;
+}
+
+export function projectPeople(query,part){
+  return query.withSnapshot(()=>{
+    const {property,value}=part.filter;
+    const declarations=new Map(part.people?.map(row=>[row.id,row.discussions]));
+    const visible=declarations.size?new Set(visibleRows(query,'contacts').map(person=>person.id)):new Set();
+    return query.rows('contacts').filter(person=>!person.is_trashed&&!person.merged_into&&property&&value&&
+      String(person.metadata?.[property]??person[property]??'')===value).map(({id,name})=>{
+      const discussions=visible.has(id)?declarations.get(id):undefined;
+      return {id,name,...(discussions?.length?{discussions}:{})};
+    });
+  });
+}
+
+function validateDiscussionIdentities(parts){
+  const definitions=new Map();
+  for(const part of parts){
+    if(part.kind!=='people')continue;
+    for(const {id:person,discussions} of part.people??[]){
+      for(const {id,title,prompt} of discussions){
+        const key=JSON.stringify([person,id]),definition=JSON.stringify([title,prompt]);
+        if(definitions.has(key)&&definitions.get(key)!==definition)throw Error(PAGES_FAILED);
+        definitions.set(key,definition);
+      }
+    }
+  }
 }
 
 export function validatePages(raw){
@@ -77,6 +117,7 @@ export function validatePages(raw){
     if(!validId(p?.id)||ids.has(p.id))continue;
     ids.add(p.id);const seen=new Set();
     const parts=list(p.parts).slice(0,60).map(x=>part(x,seen));
+    validateDiscussionIdentities(parts);
     const candidates=list(p.jobs).filter(entry=>{
       if(!validJobScope(entry)||!validJobId(entry.job))return false;
       const owner=parts.find(part=>part.id===entry.part);

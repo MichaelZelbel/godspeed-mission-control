@@ -36,7 +36,10 @@ export function readAddonPage(value) {
       (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
       entries(value.parts, part => text(part?.kind) &&
         (part.kind !== 'files' || validFilesPart(part)) &&
-        (part.kind !== 'steps' || validStepsPart(part))) &&
+        (part.kind !== 'steps' || validStepsPart(part)) &&
+        (part.kind !== 'people' || entries(part.people, person =>
+          text(person?.id) && !!person.id.trim() && text(person.name) &&
+          (person.discussions === undefined || readDiscussions(person.discussions))))) &&
       (value.jobs === undefined || entries(value.jobs, job => validJobScope(job) && validJobId(job.job)))) return value;
   throw new Error('The add-on returned a page the notebook could not read.');
 }
