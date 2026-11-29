@@ -425,6 +425,9 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
       page:'profile',operation:'prepare',id:proposal.id,values:{about:'My revision.'},previous:invalidPrevious
     },first);
     assert.equal(malformed.status,400);
+    const nullProposal=await send('/api/addons/teston/field-proposal',null,first);
+    assert.equal(nullProposal.status,400);
+    assert.equal((await nullProposal.json()).error,'Send a valid draft to prepare or save.');
     const revised=await post({operation:'prepare',id:proposal.id,values:{about:'My revision.'}});
     assert.equal(revised.state,'ready');
     const accept={operation:'accept',token:revised.proposal.token};
@@ -440,21 +443,21 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
       const request_id=crypto.randomUUID();
       fs.writeFileSync(setting,stage);
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
-      await waitFor(()=>fs.existsSync(marker));
+      await waitFor(()=>fs.existsSync(marker),{timeout:5000});
       const pid=Number(fs.readFileSync(marker,'utf8'));
       assert.equal((await send('/api/chat/stop',{id:request_id},first)).status,200);
       assert.notEqual((await pending).status,200);
       await waitFor(()=>{
         try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
-      });
+      },{timeout:5000});
       fs.unlinkSync(marker);
       fs.unlinkSync(setting);
     }
   }finally{await w.close();}
 });
 
-async function waitFor(ready){
-  const until=Date.now()+5000;
+async function waitFor(ready,{timeout}){
+  const until=Date.now()+timeout;
   while(!ready()){
     assert.ok(Date.now()<until,'The add-on stage did not settle');
     await new Promise(resolve=>setTimeout(resolve,20));

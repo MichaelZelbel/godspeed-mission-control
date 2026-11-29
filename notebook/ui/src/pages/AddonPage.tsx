@@ -239,7 +239,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       receive: (proposal: AddonProposal) => {
         if (live.current && (current.current.visibility !== scope || !allowed(proposal))) return;
         proposals.receive(proposal, live.current && proposals.getSnapshot().operation !== "saving" && turn.current === request &&
-          proposals.getSnapshot() === before && seen.every(({ editor, version }) => editor.version() === version));
+          proposals.getSnapshot() === before && seen.every(({ editor, version }) => editor.version() === version), proposal_id);
       },
     };
   };

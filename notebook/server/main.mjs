@@ -39,7 +39,7 @@ import {notebookTotals} from './memory-tools.mjs';
 import { spawn } from 'node:child_process';
 import {ApiKeys,toolScope} from '../core/api-keys.mjs';
 import {Telegram} from '../core/telegram.mjs';
-import {isProposalOperation} from '../shared/addon-proposal.ts';
+import {isProposalRequest} from '../shared/addon-proposal.ts';
 import {addonFieldAccess} from '../core/addon-chat.mjs';
 import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
 import {savedBriefAnswer} from '../core/briefing.mjs';
@@ -731,8 +731,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         }
         if(what==='field-proposal'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),session=addonSession(req);
-          if(typeof input.page!=='string')return missing();
-          if(!isProposalOperation(input))return send(res,400,{error:'Send a valid draft to prepare or save.'});
+          if(!isProposalRequest(input))return send(res,400,{error:'Send a valid draft to prepare or save.'});
           const result=input.operation==='prepare'
             ?await domains.addonChat.prepare(addonId,input,session)
             :await domains.addonChat.accept(addonId,input,session);
@@ -982,12 +981,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         // A chat summary is read-only (Domains.summarizeChat): no message, receipt or retained conversation.
         const isAddonChat=name===ADDON_CHAT_FUNCTION;
         const retainChat=RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize';
-        const isChat=isAddonChat||retainChat,id=isChat?input.request_id:undefined;
+        const isChat=(isAddonChat&&input.mode!=='summarize')||retainChat,id=isChat?input.request_id:undefined;
         // A saved connection the notebook can no longer read (#826): every chat function, a summary
         // included, says what Settings says and asks the provider loaded before the damage nothing.
         // Read before the settings-only check: with the file damaged, its advice cannot be followed.
         if(NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&domains.provider&&!assistantMissing&&chatAIAvailability()==='unreadable')throw new Error(AI_CONNECTION_UNREADABLE_STATUS);
-        if(isChat&&domains.provider&&!assistantMissing&&settingsOnlyAI()&&(isAddonChat||!savedBriefAnswer(store,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'')))throw new Error(SETTINGS_ONLY_AI_STATUS+'. '+SETTINGS_ONLY_AI_HELP);
+        if(isChat&&domains.provider&&!assistantMissing&&settingsOnlyAI()&&((isAddonChat&&input.draft)||!savedBriefAnswer(store,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'')))throw new Error(SETTINGS_ONLY_AI_STATUS+'. '+SETTINGS_ONLY_AI_HELP);
         if(isChat&&id&&(!/^[a-f0-9-]{36}$/.test(id)||chatRequests.has(id)))throw new Error('Invalid chat request');
         const receiptId=retainChat&&id?'chat-request-'+id:null,requestHash=hash({name,input}),previous=receiptId?store.get('command_receipts',receiptId):null;
         if(previous){if(previous.request_hash!==requestHash)throw Error('Chat retry differs from the retained request');if(previous.state==='verified')return send(res,200,{data:previous.result,error:null});throw Error('This interrupted chat request needs review before replay');}

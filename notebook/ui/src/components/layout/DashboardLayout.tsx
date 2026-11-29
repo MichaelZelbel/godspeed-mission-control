@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, matchPath } from "react-router-dom";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { DashboardSidebar } from "./DashboardSidebar";
 import { DashboardSearch } from "./DashboardSearch";
@@ -11,7 +11,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { useProcessingSweep } from "@/hooks/useProcessingSweep";
 import { RouteErrorBoundary } from "@/components/ErrorBoundary";
 import { PageLoader } from "@/components/LoadingStates";
-import { ADDON_PAGE_PREFIX } from "@/lib/addon-pages";
+import { ADDON_PAGE_ROUTE } from "@/lib/addon-pages";
 import { BRAIN_PAGE } from "@/lib/brain-page";
 import { tabOnlyStorage } from "@/lib/tab-storage";
 import { isCollectionPage, isCollectionItemPage } from "./collection-route";
@@ -56,7 +56,7 @@ export function DashboardLayout() {
   // A collection page (not templates or schema) reaches the window's bottom at phone widths: the
   // button floats over it, and its own card leaves room (#1045). Other pages keep the reserve.
   const isCollection=isCollectionPage(pathname),isCollectionItem=isCollectionItemPage(pathname);
-  const isAddon=pathname.startsWith(ADDON_PAGE_PREFIX);
+  const isAddon=!!matchPath(ADDON_PAGE_ROUTE, pathname);
   const floatingChat=!isChat&&!isNotes&&!isImport&&!isHabit&&!isBrain&&!isAddon;
 
   return (

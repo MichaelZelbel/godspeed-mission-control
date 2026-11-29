@@ -11,6 +11,8 @@ export type ProposalOperation =
   | { operation: "prepare"; id: string; previous?: AddonProposal; values: Record<string, AddonFieldValue> }
   | { operation: "accept"; token: string };
 
+export type ProposalRequest = ProposalOperation & { page: string };
+
 const failureStates = ["expired", "private", "binding-changed", "rejected", "conflict", "prepare"] as const;
 export type ProposalFailure = typeof failureStates[number];
 
@@ -44,8 +46,8 @@ function preview(value: unknown): value is AddonProposal {
     );
 }
 
-export function isProposalOperation(value: unknown): value is ProposalOperation {
-  if (!object(value)) return false;
+export function isProposalRequest(value: unknown): value is ProposalRequest {
+  if (!object(value) || typeof value.page !== "string") return false;
   if (value.operation === "accept") return typeof value.token === "string";
   return value.operation === "prepare" && typeof value.id === "string" &&
     object(value.values) && Object.values(value.values).every(fieldValue) &&

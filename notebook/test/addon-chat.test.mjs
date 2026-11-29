@@ -81,6 +81,12 @@ test('chat validates intent and saves two independently bound notes as one group
     {...fields[0],source_quote:question}
   ]}),{message:question}),{reply:'About'});
   const aboutOnly='Change About.';
+  assert.deepEqual(await f.answer(async()=>({reply:'About',edit_intent:{fields:['about'],source_quote:question},field_changes:[
+    {...fields[0],source_quote:question}
+  ]}),{message:question,field:'about'}),{reply:'About'});
+  assert.equal((await f.answer(async()=>({reply:'Draft',edit_intent:{fields:['likes'],source_quote:aboutOnly},field_changes:[
+    {...fields[1],source_quote:aboutOnly}
+  ]}),{message:aboutOnly})).proposal,undefined);
   assert.equal((await f.answer(async()=>({reply:'Draft',edit_intent:{fields:['about'],source_quote:aboutOnly},field_changes:[
     {...fields[1],source_quote:aboutOnly}
   ]}),{message:aboutOnly})).proposal,undefined);
@@ -241,12 +247,12 @@ for(const companion of [false,true]){
   });
 }
 
-test('deletion on the final transaction reread aborts the group and retains every draft',async t=>{
+for(const value of ['tea','coffee'])test('deletion on the final transaction reread aborts a group with proposed Likes '+value,async t=>{
   const f=fixture(t,{crossNote:true});
   const message='Update About and Likes.';
   const {proposal}=await f.answer(async()=>({
     reply:'Draft',edit_intent:{fields:['about','likes'],source_quote:message},field_changes:[
-      {field:'about',value:'New.',source_quote:message},{field:'likes',value:['coffee'],source_quote:message},
+      {field:'about',value:'New.',source_quote:message},{field:'likes',value:[value],source_quote:message},
     ]
   }),{message});
   const file=f.store.fileOf.get('notes/'+f.likes.id);
@@ -263,7 +269,7 @@ test('deletion on the final transaction reread aborts the group and retains ever
   const byId=new Map(f.conflicts().map(item=>[item.record_id,item]));
   assert.equal(byId.get(f.likes.id).remote,null);
   assert.equal(readSection(byId.get(f.likes.id).base.content,'Likes'),'- tea');
-  assert.equal(readSection(byId.get(f.likes.id).local.content,'Likes'),'- coffee');
+  assert.equal(readSection(byId.get(f.likes.id).local.content,'Likes'),'- '+value);
   assert.equal(readSection(byId.get(f.profile.id).local.content,'About'),'New.');
   assert.deepEqual(f.hooks,[]);
 });
@@ -306,6 +312,42 @@ test('a declared brief failure blocks dependent drafts but empty guidance succee
   }
   f.addons.action=async()=>({state:'done'});
   assert.ok((await f.draft('New.')).proposal);
+});
+
+test('failed and malformed linked hooks block linked drafts while other fields remain available',async t=>{
+  const f=fixture(t,{linked:true});
+  const linked=f.page.parts.find(part=>part.id==='alias');
+  linked.brief='brief';
+  f.addons.action=async()=>({state:'failed'});
+  assert.match((await f.draft('New.')).reply,/guidance for Linked summary/);
+  const message='Change About.';
+  assert.match((await f.answer(async()=>({
+    reply:'Draft',edit_intent:{fields:['about'],source_quote:message},
+    field_changes:[{field:'about',value:'New.',source_quote:message}],
+  }),{message})).reply,/guidance for Linked summary/);
+  linked.aiHookInvalid=true;
+  assert.match((await f.draft('New.')).reply,/invalid AI action/);
+  const independent=await f.answer(async()=>({
+    reply:'Draft',field_changes:[{field:'likes',value:['coffee']}],
+  }),{draft:true,field:'likes'});
+  assert.ok(independent.proposal);
+});
+
+test('cached recovery refreshes unrelated visibility but refuses a changed baseline',async t=>{
+  const f=fixture(t);
+  const {proposal}=await f.draft('New.');
+  const recover=()=>f.chat.prepare('teston',{
+    page:'profile',id:proposal.id,previous:proposal,values:{about:'Edited draft.'}
+  },'session');
+  f.store.save('notes',{id:f.secret.id,ai_visibility:'visible'});
+  const ready=await recover();
+  assert.equal(ready.state,'ready');
+  await f.answer(async({context})=>{
+    assert.equal(context.active_draft[0].value,'Edited draft.');
+    return {reply:'I can see the draft.'};
+  },{message:'What is in the draft?',field:'about',proposal_id:ready.proposal.id});
+  f.edit(f.contents().replace('Original.','Newer manual words.'));
+  assert.equal((await recover()).state,'expired');
 });
 
 test('concurrent turns both remain in history until visibility changes',async t=>{

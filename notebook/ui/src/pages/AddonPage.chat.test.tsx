@@ -172,6 +172,49 @@ it("sends the focused field from the production dock and holds a late draft for 
 });
 
 
+it.each(["undo", "save", "late typing"])("handles a docked revision with %s", async outcome => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review your draft.", proposal: preview }, error: null });
+  let answer!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  const { writes } = showPage();
+  const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
+  await waitFor(() => expect(about).toHaveValue("Draft text"), WAIT);
+  fireEvent.focus(about);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Shorter" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: {
+    addon: "wingman", page: "profile", field: "about", proposal_id: "draft",
+    message: "Shorter", request_id: expect.any(String),
+  } }), WAIT);
+  if (outcome === "late typing") fireEvent.change(about, { target: { value: "My newer words" } });
+  answer({ data: { reply: "Here is the shorter draft.", proposal: {
+    ...preview, id: "revision", token: "revised",
+    fields: preview.fields.map(field => ({ ...field, value: "Short draft" })),
+  } }, error: null });
+  await screen.findByText("Here is the shorter draft.", undefined, WAIT);
+  expect(writes).toEqual([]);
+  if (outcome === "late typing") {
+    expect(about).toHaveValue("My newer words");
+    expect(screen.getByText("Another draft is ready. Save or undo the current draft to review it.")).toBeInTheDocument();
+    return;
+  }
+  expect(about).toHaveValue("Short draft");
+  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Short draft");
+  expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
+  if (outcome === "undo") {
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(about).toHaveValue("Original");
+    expect(writes).toEqual([]);
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    await screen.findByText("Draft saved.", undefined, WAIT);
+    expect(writes).toEqual([{ operation: "accept", page: "profile", token: "revised" }]);
+  }
+});
+
 const listPreview = {
   id: "list", token: "list-preview", baseline: "original",
   fields: [{ id: "likes", label: "Likes", value: ["apples", "jam"], explicit: true }],

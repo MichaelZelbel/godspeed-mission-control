@@ -61,13 +61,26 @@ function validValue(value,kind){
   return kind==='list'?Array.isArray(value)&&value.every(item=>typeof item==='string'):typeof value==='string';
 }
 
-function proposedChanges(answer,input,state){
+function editTargets({message,field},state,active){
+  const request=message.trim().replace(/^(?:(?:please|bitte)\s*,?\s*|(?:can|could|would|will) you\s+|(?:kannst|könntest|würdest) du\s+)*/iu,'');
+  if(/\b(?:don['’]t|do not|if you|without changing|nicht ändern|nicht bearbeiten)\b/iu.test(request))return [];
+  if(!/^(?:add|change|draft|edit|expand|include|make|put|remove|replace|revise|rewrite|shorten|update|write|shorter|longer|more about|less about|ändere|ergänze|entferne|formuliere|kürze|schreib(?:e)?|kürzer|länger|mehr über)(?:\s|[.!?]|$)/iu.test(request))return [];
+  const named=[...state.fields].filter(([id,{part}])=>
+    !state.privateFields.has(id)&&[id,part.label].some(name=>namesField(request,name)));
+  if(named.length)return named.map(([id])=>id);
+  if(field)return [field];
+  const fields=[...(active?.changes.keys()??[])];
+  return fields.length===1?fields:[];
+}
+
+function proposedChanges(answer,input,state,active){
   const rows=answer.field_changes??[];
   if(!Array.isArray(rows))throw unreadableReply(new Error('Expected field_changes to be a list'));
   const intent=answer.edit_intent;
   if(!input.draft&&intent==null)return new Map();
+  const targets=input.draft?[input.field]:editTargets(input,state,active);
   if(!input.draft&&(intent.source_quote!==input.message||!Array.isArray(intent.fields)||
-     intent.fields.some(id=>!state.fields.has(id)||state.privateFields.has(id))))return null;
+     intent.fields.some(id=>!targets.includes(id))))return targets.length?null:new Map();
   const authorized=new Set(input.draft?[input.field]:intent.fields);
   const changes=new Map();
   for(const row of rows){
@@ -197,15 +210,19 @@ export class AddonChat {
     if(active){
       context.active_draft=publicPreview(active).fields;
     }
-    const briefs=[],failedBriefs=new Set();
-    for(const {id} of state.parts){
+    const briefs=[],failedBriefs=new Set(),readBriefs=new Set();
+    const readBrief=async id=>{
       const part=state.fields.get(id)?.part;
-      if(!part?.brief||part.aiHookInvalid||(draft&&id!==field))continue;
+      if(!part?.brief||part.aiHookInvalid||readBriefs.has(id))return;
+      readBriefs.add(id);
       verify();
       const result=await this.addons.action(addon,part.brief,{page:page.id,field:id},{signal});
       verify();
       if(result?.state!=='done')failedBriefs.add(id);
       else if(result.message)briefs.push({field:id,text:result.message.slice(0,4000)});
+    };
+    for(const {id} of state.parts){
+      if(!draft||id===field)await readBrief(id);
     }
     const briefFailure=id=>'The add-on could not provide guidance for '+(state.fields.get(id).part.label||id)+'. Try again.';
     if(draft&&failedBriefs.has(field))return {reply:briefFailure(field)};
@@ -227,7 +244,7 @@ export class AddonChat {
       }));
       verify();
       if(typeof answer?.reply!=='string')throw unreadableReply(new Error('Expected a chat reply'));
-      const changes=proposedChanges(answer,{message,field,draft},state);
+      const changes=proposedChanges(answer,{message,field,draft},state,active);
       if(!changes)return reply({reply:'Which visible field would you like to change?'});
       if(!changes.size)return reply({reply:reason||answer.reply});
       const failed=[...changes.keys()].find(id=>failedBriefs.has(id));
@@ -236,6 +253,11 @@ export class AddonChat {
       try{preview=previewFields(state.fields,changes);}catch(error){
         if(!error.status&&error.code!=='INCOMPATIBLE_FIELDS')throw error;
         return reply({reply:error.message});
+      }
+      for(const id of preview.affected.keys()){
+        if(state.privateFields.has(id))return reply({reply:manual});
+        await readBrief(id);
+        if(failedBriefs.has(id))return reply({reply:briefFailure(id)});
       }
       reason=await this.check(addon,page,state,preview,verify,signal);
       if(reason===manual)return reply({reply:manual});
@@ -274,13 +296,16 @@ export class AddonChat {
     const originals=this.originalNotes(this.query.store);
     if(this.isPrivate(current,preview,originals))return {state:'private',error:manual};
     if(!this.sameBindings(current,preview))return {state:'binding-changed',error:bindingChanged};
+    if(input.previous&&!this.matches(current,entry)){
+      return {state:'expired',error:'The original fields have changed. Keep your edits and start a new draft.'};
+    }
     const verify=()=>this.stillVisible(addon,revision,page,current);
     const reason=await this.check(addon,page,current,preview,verify);
     verify();
     const latest=this.read(this.drafts,input.id,scope);
     if(latest?.token!==version||latest.accepting||latest.saved)return {state:'expired',error:expired};
     if(reason)return {state:'rejected',error:reason};
-    const next={...latest,changes,preview,revision,page};
+    const next={...latest,changes,preview,revision,page,...(input.previous?{state:current}:{})};
     this.issue(next);
     return {state:'ready',proposal:publicPreview(next)};
   }
@@ -369,14 +394,14 @@ export class AddonChat {
         if(this.isPrivate(current,entry.preview,originals))return {state:'private',error:manual};
         const fresh=this.matches(current,entry);
         if(!fresh){
-          this.retainConflict(view,entry,originals);
           const error=this.sameBindings(current,entry.preview)?review:bindingChanged+' Review it in Settings, Review conflicting edits.';
-          return {state:'conflict',error};
+          return this.retainConflict(view,entry,originals,error);
         }
         const checks=p=>p.parts.map(part=>[part.id,part.check,part.aiHookInvalid]);
         if(revision!==entry.revision||revision!==installedRevision(this.addons,addon)||!equal(checks(page),checks(entry.page))){
           return {state:'prepare',error:changedPage};
         }
+        for(const {previous:{uid}} of fresh.affected.values())view.guardRecord(originals.get(uid));
         for(const [uid,content] of fresh.bodies){
           const note=originals.get(uid);
           view.commit([view.prepare('notes',{...note,content},note)]);
@@ -385,10 +410,12 @@ export class AddonChat {
       });
     }catch(error){
       if(error.code!=='CONFLICT')throw error;
-      this.query.store.transaction(view=>{
-        this.retainConflict(view,entry,this.originalNotes(view),error.recordUid);
+      return this.query.store.transaction(view=>{
+        const current=snapshot(new this.query.constructor(view),page);
+        const originals=this.originalNotes(view);
+        if(this.isPrivate(current,entry.preview,originals))return {state:'private',error:manual};
+        return this.retainConflict(view,entry,originals,review);
       });
-      return {state:'conflict',error:review};
     }
     if(result.state!=='saved')return result;
     const warnings=[];
@@ -402,10 +429,10 @@ export class AddonChat {
     return {...result,warnings:[...new Set(warnings)]};
   }
 
-  retainConflict(view,entry,original,retainedUid){
+  retainConflict(view,entry,original,error){
+    let incomplete=false;
     const uids=new Set([...entry.preview.affected.values()].map(item=>item.previous.uid));
     for(const uid of uids){
-      if(uid===retainedUid)continue;
       const affected=new Map([...entry.preview.affected].filter(([,item])=>item.previous.uid===uid));
       const before=entry.state.fields.get(affected.keys().next().value).note;
       const remote=original.get(uid)||null;
@@ -422,7 +449,13 @@ export class AddonChat {
             equal(projected.next,item.next)&&equal(projected.value,item.value);
         }))local=fresh.bodies.get(uid)??remote.content;
       }
-      try{view.conflict('notes',{...(remote||before),content:local},remote,before);}catch(error){if(error.code!=='CONFLICT')throw error;}
+      try{view.conflict('notes',{...(remote||before),content:local},remote,before);}catch(failure){
+        if(failure.code!=='CONFLICT'){
+          incomplete=true;
+          console.error('Could not retain an add-on draft conflict:',failure);
+        }
+      }
     }
+    return {state:'conflict',error:incomplete?'The notes changed. Your draft is still on the page. Some review copies could not be saved.':error};
   }
 }

@@ -732,15 +732,22 @@ export class Store {
   // Reads through the staged view see earlier changes, without nested locks.
   transaction(work) {
     return this.withLock(()=>{
-      this.scan();const before=new Map(this.records),changed=new Map(),files=new Map(),view=Object.create(this);
+      this.scan();const before=new Map(this.records),changed=new Map(),files=new Map(),watched=new Set(),view=Object.create(this);
       view.records=new Map(before);view.scan=()=>view.records;view.withLock=fn=>fn();
       view.get=(type,id)=>view.records.get(type+'/'+id)||[...view.records.values()].find(r=>r.type===type&&(r.former_ids||[]).includes(id))||[...view.records.values()].find(r=>r.type===type&&(r.aliases||[]).includes(id))||null;
       view.list=(type,{removed=false}={})=>[...view.records.values()].filter(r=>r.type===type&&(removed||!r.removed_at));
+      view.guardRecord=record=>watched.add(record.type+'/'+record.id);
       view.commit=(records,options={})=>{for(const item of options.files||[])files.set(item.file,item);for(const raw of records){const record={...raw};delete record._hash;const key=record.type+'/'+record.id;changed.set(key,record);view.records.set(key,{...record,_hash:hash(encode(record))});}};
       const result=work(view,changed,before,files);
       if(result&&typeof result.then==='function')throw Error('Record transactions must finish synchronously');
       // A record edited outside since the work read it is not overwritten unseen.
-      if(this.freshen([...changed.keys()].map(key=>this.fileOf.get(key))))for(const [key,record] of changed){
+      const refreshed=this.freshen([...new Set([...changed.keys(),...watched])].map(key=>this.fileOf.get(key)));
+      for(const key of watched){
+        if(before.get(key)?._hash!==this.records.get(key)?._hash){
+          throw Object.assign(Error('A record in this transaction changed.'),{code:'CONFLICT'});
+        }
+      }
+      if(refreshed)for(const [key,record] of changed){
         const seen=before.get(key),now=this.records.get(key)||null;
         if(seen&&seen._hash!==now?._hash)this.conflict(record.type,record,copy(now),copy(seen));
       }

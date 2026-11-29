@@ -338,7 +338,18 @@ export class Domains {
     // table entry is unreachable, so a builder must declare it there, and its entry says whether
     // the AI is asked (#861).
     if(!(name in AI_DISPATCH))throw new Error('Processing function has not been ported: ' + name);
-    if(name===ADDON_CHAT_FUNCTION)return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
+    if(name===ADDON_CHAT_FUNCTION){
+      if(!session)throw Error('Sign in to use add-on chat.');
+      if(input.mode==='summarize')return this.summarizeChat(input);
+      if(!input.draft){
+        const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
+        const saved=savedBriefAnswer(this.store,message);
+        if(saved)return {reply:String(saved.content||'')};
+        const missing=missingBriefAnswer(this.store,message);
+        if(missing)return {reply:missing};
+      }
+      return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
+    }
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);
     if(name==='retrieve-memory')return retrieveNoteWindows(this.query,input.query||input.message||'');

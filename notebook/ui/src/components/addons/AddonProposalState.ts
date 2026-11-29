@@ -30,9 +30,12 @@ export class AddonProposalState {
     for (const listener of this.listeners) listener();
   }
 
-  receive(proposal: AddonProposal, canOverlay: boolean) {
+  receive(proposal: AddonProposal, canOverlay: boolean, revises?: string) {
     const { draft, waiting = [] } = this.snapshot;
-    if (canOverlay && !draft) this.install(proposal, waiting);
+    const replacesDraft = draft && revises === draft.proposal.id &&
+      proposal.fields.filter(field => field.explicit).length === Object.keys(draft.values).length &&
+      proposal.fields.every(field => !field.explicit || Object.hasOwn(draft.values, field.id));
+    if (canOverlay && (!draft || replacesDraft)) this.install(proposal, waiting);
     else this.publish({ ...this.snapshot, waiting: [...waiting, proposal] });
   }
 
