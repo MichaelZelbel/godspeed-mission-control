@@ -27,6 +27,17 @@ import types
 
 
 def drive(args):
+    with open(args.cases, encoding="utf-8") as f:
+        cases = json.load(f)
+    for case in cases:
+        if case["name"] != "cron":
+            continue
+        chat = case.get("chat")
+        # The scheduled fixture models a private chat, whose ID is a Telegram UserId.
+        if type(chat) not in (int, float) or not 0 < chat < 2**40 or chat % 1:
+            raise SystemExit("the scheduled case needs a valid numeric private chat ID")
+        case["chat"] = int(chat)
+
     os.environ["HERMES_HOME"] = args.home
     if args.source:
         sys.path.insert(0, args.source)
@@ -66,14 +77,8 @@ def drive(args):
     loaded = sorted(n for n, p in get_plugin_manager()._plugins.items() if getattr(p, "enabled", True))
     db = SessionDB()
     results = {}
-    for case in json.load(open(args.cases, encoding="utf-8")):
-        if case["name"] == "cron":
-            chat = case.get("chat")
-            if type(chat) not in (int, float) or not 0 < abs(chat) < 2**52 or chat % 1:
-                raise SystemExit("the scheduled case needs a valid numeric chat ID")
-            chat = int(chat)
-        else:
-            chat = case.get("chat", "31415")
+    for case in cases:
+        chat = case.get("chat", "31415")
         session = case["session"]
         if db.get_session(session) is None:
             db.create_session(session, case.get("source", "telegram"))

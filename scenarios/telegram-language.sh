@@ -180,8 +180,9 @@ function reject(reason) {
   process.exit(1);
 }
 
-if (!Number.isInteger(chat) || chat === 0 || Math.abs(chat) >= 2 ** 52) {
-  reject("the scheduled case needs a valid numeric chat ID");
+// The scheduled fixture models a private chat, whose ID is a Telegram UserId.
+if (!Number.isInteger(chat) || chat < 1 || chat >= 2 ** 40) {
+  reject("the scheduled case needs a valid numeric private chat ID");
 }
 if (cron.delivered !== true) reject("the scheduled delivery did not report success");
 if (!Array.isArray(cron.requests)) {

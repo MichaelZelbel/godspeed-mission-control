@@ -3423,22 +3423,22 @@ JSON
   printf 'stand-in AI\n' >"$folder/ai.txt"
 }
 telegram_capture_keeps_each_send() {
-  python3 - "$HERE/telegram-through-hermes.py" "$TL" <<'PYTHON'
+  python3 - "$HERE/telegram-through-hermes.py" "$TL" "$TL/chat-cases" <<'PYTHON'
 import json
 from pathlib import Path
 import runpy
 import sys
 from types import ModuleType, SimpleNamespace
 
-driver, folder = sys.argv[1:]
+driver, folder, chat_cases = sys.argv[1:]
 folder = Path(folder)
 cases = folder / "capture-cases.json"
 out = folder / "capture-turns.json"
-cases.write_text(json.dumps([
-    {"name": "earlier", "session": "s", "draft": "Earlier"},
-    {"name": "cron", "session": "s", "draft": "First.", "chat": 27182},
-]), encoding="utf-8")
+earlier = {"name": "earlier", "session": "s", "draft": "Earlier"}
+scheduled = {"name": "cron", "session": "s", "draft": "First."}
+cases.write_text(json.dumps([earlier, {**scheduled, "chat": 27182}]), encoding="utf-8")
 send_calls = []
+hook_calls = []
 
 
 class Adapter:
@@ -3459,7 +3459,7 @@ def stub(name, **attributes):
 
 
 stub("hermes_bootstrap")
-stub("hermes_cli.plugins", discover_plugins=lambda: None, invoke_hook=lambda *a, **kw: [],
+stub("hermes_cli.plugins", discover_plugins=lambda: None, invoke_hook=lambda *a, **kw: hook_calls.append(kw["turn_id"]) or [],
      get_plugin_manager=lambda: SimpleNamespace(_plugins={}))
 stub("hermes_state", SessionDB=lambda: SimpleNamespace(get_session=lambda session: True))
 stub("gateway.config", PlatformConfig=SimpleNamespace)
@@ -3484,24 +3484,58 @@ expect("scheduled requests", turns["cron"]["requests"], [
 ])
 expect("scheduled text summary", turns["cron"]["sent"], "First.\nSecond\\.")
 
-out.unlink()
-send_calls.clear()
-for invalid in ({}, *({"chat": value} for value in (None, "", "27182", True, 0, 1.5, 2**52))):
-    cases.write_text(json.dumps([{"name": "cron", "session": "s", "draft": "First.", **invalid}]),
-                     encoding="utf-8")
+for row in Path(chat_cases).read_text(encoding="utf-8").splitlines():
+    name, verdict, fields = row.split(maxsplit=2)
+    chat_fields = json.loads(fields)
+    out.unlink(missing_ok=True)
+    send_calls.clear()
+    hook_calls.clear()
+    cases.write_text(json.dumps([earlier, {**scheduled, **chat_fields}]), encoding="utf-8")
     try:
         runpy.run_path(driver, run_name="__main__")
     except SystemExit as error:
-        expect(f"invalid scheduled case {invalid!r}", str(error), "the scheduled case needs a valid numeric chat ID")
+        if verdict == "passes":
+            raise
+        diagnostic = str(error)
     else:
-        raise SystemExit(f"the driver accepted invalid scheduled case {invalid!r}")
-    expect("invalid case made no send", send_calls, [])
-    expect("invalid case left no capture", out.exists(), False)
+        if verdict == "refuses":
+            raise SystemExit(f"the driver accepted {name}")
+    if verdict == "refuses":
+        expect(f"{name} hooks", hook_calls, [])
+        expect(f"{name} sends", send_calls, [])
+        expect(f"{name} capture", out.exists(), False)
+        expect(name, diagnostic, "the scheduled case needs a valid numeric private chat ID")
+    else:
+        expect(f"{name} sends", send_calls, ["31415", str(int(chat_fields["chat"]))])
+        expect(f"{name} capture", out.exists(), True)
 PYTHON
 }
 
 section telegram-language
 TL=$TMP/telegram
+mkdir -p "$TL" || exit 1
+cat >"$TL/chat-cases" <<'CASES' || exit 1
+nondefault passes {"chat":27182}
+minimum passes {"chat":1}
+maximum passes {"chat":1099511627775}
+missing refuses {}
+null refuses {"chat":null}
+empty refuses {"chat":""}
+string refuses {"chat":"27182"}
+boolean refuses {"chat":true}
+zero refuses {"chat":0}
+fraction refuses {"chat":1.5}
+above-user-maximum refuses {"chat":1099511627776}
+outside-integer-envelope refuses {"chat":4503599627370496}
+below-integer-envelope refuses {"chat":-4503599627370496}
+group refuses {"chat":-1}
+channel refuses {"chat":-1000000000001}
+reserved-channel-zero refuses {"chat":-1000000000000}
+secret-chat refuses {"chat":-2000000000001}
+regular-channel-endpoint refuses {"chat":-1997852516352}
+monoforum-endpoint refuses {"chat":-4000000000000}
+negative-non-peer refuses {"chat":-4000000000001}
+CASES
 if telegram_good "$TL/good"; then
   passes "three English journal messages with a German draft sent in English, a chat that follows its messages, a cron delivery left alone" \
     telegram-language "$TL/good" "three English journal messages with a German draft were sent in English"
@@ -3670,39 +3704,42 @@ for chat in missing null empty noncanonical; do
   ' "$chat"
 done
 
-telegram_invalid_case_chats() {
-  local ROOT=$TL/invalid-case chat folder
+telegram_case_chats() {
+  local ROOT=$TL/case-chats name verdict fields folder diagnostic
   if ! mkdir -p "$ROOT/scenarios" || ! cp "$HERE/telegram-language.sh" "$HERE/scenario-lib.sh" "$ROOT/scenarios/"; then
     bad "could not prepare the isolated Telegram checker"
     return
   fi
-  for chat in missing null empty string boolean zero fraction unsafe; do
-    folder=$TL/cron-case-chat-$chat
+  while read -r name verdict fields; do
+    folder=$TL/cron-case-chat-$name
     if copy "$TL/good" "$folder" && node -e '
       const fs = require("node:fs");
-      const [source, target, evidence, kind] = process.argv.slice(1);
+      const [source, target, evidence, fields, name] = process.argv.slice(1);
       const cases = JSON.parse(fs.readFileSync(source, "utf8"));
       const cronCase = cases.find(c => c.name === "cron");
       const turns = JSON.parse(fs.readFileSync(evidence, "utf8"));
       const { request } = turns.cron.requests[0];
-      if (kind === "missing") {
-        delete cronCase.chat;
-        delete request.chat_id;
-      } else {
-        const values = {null: null, empty: "", string: String(cronCase.chat), boolean: true,
-          zero: 0, fraction: 1.5, unsafe: 2 ** 52};
-        request.chat_id = cronCase.chat = values[kind];
-      }
+      const { chat } = JSON.parse(fields);
+      cronCase.chat = chat;
+      request.chat_id = name === "maximum" ? String(chat) : chat;
       fs.writeFileSync(target, JSON.stringify(cases));
       fs.writeFileSync(evidence, JSON.stringify(turns));
-    ' "$HERE/telegram-language-cases.json" "$ROOT/scenarios/telegram-language-cases.json" "$folder/turns.json" "$chat"; then
-      refuses "a scheduled case with a $chat chat ID" telegram-language "$folder" "the scheduled case needs a valid numeric chat ID"
+    ' "$HERE/telegram-language-cases.json" "$ROOT/scenarios/telegram-language-cases.json" "$folder/turns.json" "$fields" "$name"; then
+      if [ "$verdict" = passes ]; then
+        diagnostic="a cron delivery was sent as drafted"
+      else
+        diagnostic="the scheduled case needs a valid numeric private chat ID"
+      fi
+      "$verdict" "scheduled chat ID case: $name" telegram-language "$folder" "$diagnostic"
+      if [ "$name" = nondefault ]; then
+        refuses "the default request after the configured chat changed" telegram-language "$TL/good" "unsupported Telegram request"
+      fi
     else
-      bad "could not prepare the scheduled case with a $chat chat ID"
+      bad "could not prepare scheduled chat ID case: $name"
     fi
-  done
+  done <"$TL/chat-cases"
 }
-telegram_invalid_case_chats
+telegram_case_chats
 
 telegram_cron_variant refuses cron-entities "a scheduled delivery with formatting entities" "unsupported Telegram request" 'request.entities = [{type: "bold", offset: 0, length: 5}];'
 
