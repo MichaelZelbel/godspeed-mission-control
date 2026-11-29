@@ -78,6 +78,13 @@ if(verb==='pages'){
     });
     if(input.loseReply)process.exit(2);
     response(id==='suggest'?{job:result.job}:{state:'working',job:result.job});
+  }else if(id==='other'&&typeof input.answer==='string'){
+    if(input.answer==='Apricot'){
+      write('quick-held.json',true);
+      for(let i=0;i<500&&!read('release-quick.json',false);i++)await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    write('quick-'+input.answer+'.json',input.answer);
+    response({state:'done',message:input.answer});
   }else if(id==='save-photo'){
     response(input.answer?{state:'done',message:'Kept '+input.file+': '+input.answer}:{state:'ask',message:'Why keep '+input.file+'?'});
   }else response({state:'done',message:id+' '+input.file});
@@ -302,6 +309,28 @@ test('a reload and start again before acknowledgement invokes an unlisted action
   const replies=await Promise.all([first,second].map(async request=>(await request).json()));
   assert.equal(w.read('action-calls.json'),1);
   assert.deepEqual(replies.map(reply=>reply.job),['held-1','held-1']);
+});
+
+test('overlapping quick submissions from the same button each get their own reply',async t=>{
+  const w=await world(t);
+  w.write('quick-held.json',false);
+  const submit=answer=>w.request(api+'/action',{body:{page:'photos',part:'other',previous:null,input:{answer}}});
+  const first=submit('Apricot');
+  let second;
+  try{
+    for(let i=0;i<200&&!w.read('quick-held.json');i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(w.read('quick-held.json'),true);
+    second=submit('Blueberry');
+    // Let the second request reach the guard while the first command is held.
+    assert.equal((await w.request(page)).status,200);
+  }finally{
+    w.write('release-quick.json',true);
+  }
+  const replies=await Promise.all([first,second]);
+  assert.deepEqual(replies.map(reply=>reply.status),[200,200]);
+  assert.deepEqual(await Promise.all(replies.map(async reply=>(await reply.json()).message)),['Apricot','Blueberry']);
+  assert.equal(w.read('quick-Apricot.json'),'Apricot');
+  assert.equal(w.read('quick-Blueberry.json'),'Blueberry');
 });
 
 for(const listing of ['omitted','empty','other']){

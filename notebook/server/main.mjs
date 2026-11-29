@@ -847,7 +847,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const current=listedJob(page,scope)??null;
           const key=jobKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);
           if(!installed)return missing();
-          const revision=addonNotebook.revision(installed), acknowledged=acknowledgedJobs.get(key);
+          const revision=addonNotebook.revision(installed);
           const remember=answer=>{
             if(answer?.state==='working'&&answer.job)acknowledgedJobs.set(key,{job:answer.job,state:'working',revision,command});
             return answer;
@@ -855,12 +855,13 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(input.previous===undefined&&!part.jobBacked&&!current)return send(res,200,remember(await addonNotebook.action(addonId,command,values)));
           if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
           const startKey=JSON.stringify([key,revision,command]);
-          const pending=startingJobs.get(startKey);
-          if(pending){
+          // Share a job acknowledgement, but run each quick submission with its own input.
+          for(let pending=startingJobs.get(startKey);pending;pending=startingJobs.get(startKey)){
             const answer=await pending;
             if(answer?.state==='working')return send(res,200,answer);
-            return send(res,409,{error:'Another request just ran this action. Try again.'});
+            if(!answer)return send(res,409,{error:'Another request just ran this action. Try again.'});
           }
+          const acknowledged=acknowledgedJobs.get(key);
           const acknowledge=job=>send(res,200,{state:'working',job,message:''});
           if(current&&input.previous!==current)return acknowledge(current);
           const unlisted=!current&&acknowledged?.revision===revision&&acknowledged.command===command?acknowledged:undefined;
