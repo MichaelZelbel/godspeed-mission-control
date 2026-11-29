@@ -414,14 +414,21 @@ test('a rejected focused fact question leaves no pending edit and hides its priv
   },{field:'about',message:'Pottery.'});
 });
 
-test('focused chat rejects malformed verdicts and unsupported retry languages',async t=>{
+test('focused chat rejects malformed verdicts and uses French recovery prose',async t=>{
   const f=fixture(t);
   for(const verdict of [null,{...approved,accepted:'true'},{...approved,language:'German'},
-    {...approved,asks_for_edit_fact:undefined},{...approved,asks_for_edit_fact:true},{...approved,scope:'other'},{...approved,request_quote:'About'},{...rejected,language:'fr'}]){
+    {...approved,asks_for_edit_fact:undefined},{...approved,asks_for_edit_fact:true},{...approved,scope:'other'},{...approved,request_quote:'About'}]){
     await assert.rejects(f.answer(()=>({reply:'Consider an example.'}),{field:'about',message:'What now?'},()=>verdict),
       {aiCause:'unusable'});
   }
-  assert.equal(f.chat.turns.size,0);
+  const retryFrench='Pouvez-vous reformuler votre demande pour ce champ ?';
+  assert.deepEqual(await f.answer(()=>({reply:'Consider an example.'}),
+    {field:'about',message:'Que dois-je écrire ?'},()=>({...rejected,language:'fr'})),{reply:retryFrench});
+  const message='Modifiez le texte pour parler de poterie.';
+  assert.deepEqual(await f.answer(()=>({
+    reply:'I changed the text.',edit_intent:{fields:['about'],source_quote:message},
+    field_changes:[{field:'about',value:'J’aime la poterie.',source_quote:message}]
+  }),{field:'about',message},()=>({...rejected,language:'fr'})),{reply:retryFrench});
 });
 
 test('a removed original note still has a review copy and is never recreated',async t=>{
@@ -702,6 +709,17 @@ test('"help me with my dating profile" answers with the page link when such a pa
   assert.equal(await guideLink(addons,'what is a dating profile?'),null);
   assert.equal(await guideLink({walkPages:async()=>[]},'help me with my dating profile'),null);
   assert.equal(await guideLink({},'help me with my dating profile'),null);
+});
+
+test('walk links skip opted-out pages for both title matching and the dating shortcut',async()=>{
+  const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
+  const disabled={addon:'wingman',page:{id:'want',title:'Dating Profile',walk:false,parts}};
+  const enabled={addon:'wingman',page:{id:'your-way',title:'Dating Profile',walk:true,parts}};
+  for(const message of ['help me with my dating profile','lead me through Profile']){
+    assert.equal(await guideLink({walkPages:async()=>[disabled]},message),null);
+    assert.deepEqual(await guideLink({walkPages:async()=>[disabled,enabled]},message),
+      {url:'/dashboard/addons/wingman/your-way?guide=1',title:'Dating Profile'});
+  }
 });
 
 test('the dating profile shortcut picks Your way even when Photos comes first',async()=>{
@@ -1424,4 +1442,23 @@ test('linked labels stay screened when the alias leaves and rejoins the draft pr
     });
     assert.equal(revised.fields.find(part=>part.id==='alias').label,screened);
   }
+});
+
+test('a live walk opt-out blocks guided starts and continuations before the provider',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]}),{...scope,draft:true});
+  assert.ok(walkQuestion);
+  f.page.walk=false;
+  const forbidden=()=>assert.fail('An opted-out walk reached the provider');
+  for(const turn of [
+    {...scope,draft:true},
+    {...scope,message:'Riga'},
+    {...scope,message:'Riga',walk_question:walkQuestion},
+    {field:'about',message:'Riga',walk_question:walkQuestion},
+  ]){
+    assert.deepEqual(await f.answer(forbidden,turn),{reply:'This page does not offer a guided walk.',walkQuestionClosed:true});
+  }
+  const reply=await f.answer(async()=>({reply:'Let us discuss About.'}),{field:'about',message:'Discuss About'});
+  assert.equal(reply.reply,'Let us discuss About.');
 });

@@ -834,6 +834,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           // File declarations already advertise the scoped protocol.
           const jobs=page.jobs??(parts.some(p=>p.kind==='action'||p.kind==='choice')&&!parts.some(p=>p.kind==='files')?[]:undefined);
           return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,
+            ...(typeof page.walk==='boolean'?{walk:page.walk}:{}),
             ...(page.chat?{chat:page.chat}:{}),...(jobs?{jobs}:{})});
         }
         if(what==='field-proposal'&&req.method==='POST'&&!rest){

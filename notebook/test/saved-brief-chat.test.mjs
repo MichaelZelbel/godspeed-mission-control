@@ -206,13 +206,13 @@ test('retained chat summarizes guide requests and tolerates an unavailable add-o
  await assert.rejects(domains.invoke('note-chat',{message,signal:controller.signal},session),error=>error===cancellation);
 });
 
-function guideChatFixture(t){
+function guideChatFixture(t,walk){
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-guide-scopes-'))),query=new QueryService(store);
  t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
  const body=store.save('notes',{title:'Profile',content:'## Body\n\nI enjoy pottery.'});
  const bind={note:path.relative(store.recordsRoot,store.fileOf.get('notes/'+body.id)),section:'Body'};
  const page={id:'profile',title:'Profile',parts:[{kind:'text',id:'body',label:'Body',guide:'Use a short example.',bind}]};
- const notes={addon:'fixture',page:{id:'notes',title:'Notes',parts:[{kind:'text',id:'body',label:'Body',aiEligible:true,bind:{note:'current.md',section:'Body'}}]}};
+ const notes={addon:'fixture',page:{id:'notes',title:'Notes',walk,parts:[{kind:'text',id:'body',label:'Body',aiEligible:true,bind:{note:'current.md',section:'Body'}}]}};
  let lookups=0;
  const calls=[];
  const addonNotebook={
@@ -274,4 +274,13 @@ test('ordinary add-on dispatch rejects partial draft references before generatio
    {status:400,message:'Send both the draft ID and its current token.'});
  }
  assert.deepEqual(calls,[]);
+});
+
+test('a walkthrough request for an opted-out page keeps the ordinary chat replies',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t,false);
+ const message='Lead me through Notes.';
+ assert.equal((await domains.invoke('conversation-chat',{conversation_id:'notebook:general',message},session)).reply,'Ordinary scoped reply.');
+ assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message},session)).reply,'Ordinary add-on reply.');
+ assert.equal(providerCalls(),2);
+ assert.equal(lookups(),2);
 });

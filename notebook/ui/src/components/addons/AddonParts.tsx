@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
@@ -20,6 +20,7 @@ import { addonPagePath } from "@/lib/addon-pages";
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
+export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type JobScope = { part: string; file?: string; fileAction?: string };
 export type ListedJob = JobScope & { job: string };
@@ -45,6 +46,9 @@ type FieldHelp = {
   register: (editor: AddonEditor) => () => void;
   request?: () => void;
   busy: boolean;
+  status?: string;
+  problem?: string;
+  review?: ReactNode;
   overlay?: { value: AddonFieldValue; editable: boolean; edit: (value: AddonFieldValue) => void };
 };
 type ActionLocation = { actions?: Map<string, ActionSlot>; draftKey?: string };
@@ -169,8 +173,14 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
 }
 
 function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
-  if (help?.overlay) return <p className="text-sm font-medium">Godspeed’s draft</p>;
-  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Ask Godspeed about ${label}`} disabled={help.busy} onClick={help.request}>Ask Godspeed</Button>;
+  if (!help) return null;
+  return <>
+    {help.review}
+    {help.request && <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal"
+      aria-label={`Discuss with Godspeed about ${label}`} disabled={help.busy} onClick={help.request}>Discuss with Godspeed</Button>}
+    <div aria-live="polite" className="break-words text-sm">{help.status && <p role="status">{help.status}</p>}</div>
+    {help.problem && <p role="alert" className="text-sm text-destructive">{help.problem}</p>}
+  </>;
 }
 
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
@@ -178,12 +188,12 @@ function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
   const { help } = location;
   const overlay = help?.overlay;
-  const label = part.label || part.title || "Text";
+  const label = fieldLabel(part);
   return (
     <div className="space-y-2" onFocus={help?.focus}>
       <Label className="break-words" htmlFor={inputId}>{label}</Label>
-      <DraftControl help={help} label={label} />
       <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
+      <DraftControl help={help} label={label} />
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -218,8 +228,8 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const { help } = location;
   const overlay = help?.overlay;
   const aiItems = Array.isArray(overlay?.value) ? overlay.value : undefined;
-  const rows = aiItems?.map((text, index) => ({ id: `draft-${index}`, text })) ?? f.value;
-  const label = part.label || part.title || "List";
+  const rows = aiItems?.map((text, index) => ({ id: f.value[index]?.id ?? `draft-${index}`, text })) ?? f.value;
+  const label = fieldLabel(part);
   const add = () => {
     const item = fresh.trim();
     if (!item) return;
@@ -227,30 +237,33 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
     else f.change([...f.value, listItem(item)]);
     setFresh("");
   };
+  const canAdd = !overlay || overlay.editable;
   return (
     <div className="space-y-2" onFocus={help?.focus}>
-      <Label className="break-words" htmlFor={inputId}>{label}</Label>
-      <DraftControl help={help} label={label} />
+      {canAdd || rows.length > 0
+        ? <Label className="break-words" htmlFor={inputId}>{label}</Label>
+        : <p className="break-words text-sm font-medium">{label}</p>}
       <ul className="space-y-2">
         {rows.map((item, i) => (
           <li key={item.id} className="flex items-start gap-2">
-            <Textarea rows={1} className="min-h-9 resize-none break-words py-2 [field-sizing:content]" aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
+            <Textarea id={!canAdd && i === 0 ? inputId : undefined} rows={1} className="min-h-9 resize-none break-words py-2 [field-sizing:content]" aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
               onChange={(e) => {
                 const text = e.target.value;
                 if (aiItems) overlay?.edit(aiItems.map((x, j) => j === i ? text : x));
                 else f.change(f.value.map((x, j) => j === i ? { ...x, text } : x));
               }} onBlur={() => { if (!overlay) void f.flush(); }} />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} disabled={overlay && !overlay.editable} onClick={() => {
+            <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label={`Remove ${item.text}`} disabled={overlay && !overlay.editable} onClick={() => {
               if (aiItems) overlay?.edit(aiItems.filter((_, j) => j !== i));
               else { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }
             }}><X className="h-4 w-4" /></Button>
           </li>
         ))}
       </ul>
-      {(!overlay || overlay.editable) && <div className="flex gap-2">
+      {canAdd && <div className="flex gap-2">
         <Input id={inputId} value={fresh} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
-        <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
+        <Button type="button" variant="outline" className="min-h-11" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
       </div>}
+      <DraftControl help={help} label={label} />
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}

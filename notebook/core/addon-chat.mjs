@@ -57,6 +57,8 @@ const fieldMessages=new Map([
     stale:'Dieser Entwurf ist im Chat nicht mehr verfügbar.'
   }],
   ['fr',{
+    retry:'Pouvez-vous reformuler votre demande pour ce champ ?',
+    check:'La vérification du module complémentaire n’a pas approuvé ce brouillon.',
     private:'Ce brouillon contient du texte qui figure aussi dans un champ privé.',
     fence:'Fermez le bloc de code ouvert dans la note avec le même délimiteur, puis réessayez.',
     closeDraftFence:'Fermez le bloc de code dans le brouillon avec le même délimiteur, puis réessayez.',
@@ -67,8 +69,7 @@ const fieldMessages=new Map([
   }]
 ]);
 
-const recoveryMessages=Object.fromEntries(Object.entries(fieldMessages.get('en'))
-  .filter(([kind])=>kind!=='retry'&&kind!=='check'));
+const recoveryMessages=Object.fromEntries(Object.entries(fieldMessages.get('en')));
 const replyReviewContract=replyReviewInstructions+
   ' If the expected language is neither English, German nor French, also return recovery_messages: '+
   'translate these fixed messages into the expected language, keeping their keys and adding no details: '+
@@ -314,7 +315,7 @@ export async function guideLink(addons,message,signal){
   if(!topic||!addons?.walkPages)return null;
   const wanted=words(topic).filter(w=>!FILLER.has(w));
   if(!wanted.length)return null;
-  const pages=await addons.walkPages(signal);
+  const pages=(await addons.walkPages(signal)).filter(({page})=>page.walk!==false);
   const datingProfile=wanted.join(' ')==='dating profile';
   if(datingProfile){
     for(const id of ['want','way','your-way']){
@@ -402,6 +403,9 @@ export class AddonChat {
     const {addon,field,draft=false,signal}=input;
     const scope=this.scope(session,addon,input.page);
     const {page,revision}=await this.page(addon,input.page,signal);
+    if(page.walk===false&&(input.guided===true||input.walk_question!==undefined)){
+      return {reply:'This page does not offer a guided walk.',walkQuestionClosed:true};
+    }
     const state=snapshot(this.query,page);
     const guided=input.guided===true&&!!field;
     const focused=!draft&&!guided&&!!field;
