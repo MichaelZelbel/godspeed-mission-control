@@ -18,6 +18,7 @@ copy): an OpenAI-compatible endpoint that translates the few texts the scenario 
 """
 import argparse
 import asyncio
+from copy import deepcopy
 import importlib
 import json
 import os
@@ -52,7 +53,7 @@ def drive(args):
         id = 1
 
         async def send_message(self, **kw):
-            sent.append(kw)
+            sent.append(deepcopy(kw))
             return types.SimpleNamespace(message_id=len(sent))
 
     try:
@@ -76,12 +77,23 @@ def drive(args):
                                    model="scenario", platform=case.get("platform", "telegram"), turn_id=case["name"])
         text = next((r for r in replacements if isinstance(r, str) and r), case["draft"])
         result = asyncio.run(adapter.send(str(case.get("chat", "31415")), text))
+        requests = sent[before:]
         results[case["name"]] = {"user": case.get("user", ""), "draft": case["draft"], "platform": case.get("platform", "telegram"),
                                  "hook_text": text, "delivered": bool(getattr(result, "success", False)),
-                                 "sent": "\n".join(str(c.get("text", "")) for c in sent[before:])}
+                                 "sent": "\n".join(str(request.get("text", "")) for request in requests),
+                                 "requests": [{"request": request, "parse_mode": request.get("parse_mode")}
+                                              for request in requests]}
     results["_plugins"] = loaded
     with open(args.out, "w", encoding="utf-8") as f:
-        json.dump(results, f, ensure_ascii=False, indent=1)
+        json.dump(results, f, ensure_ascii=False, indent=1, allow_nan=False, default=telegram_api_data)
+
+
+def telegram_api_data(value):
+    from telegram import TelegramObject
+
+    if isinstance(value, TelegramObject):
+        return value.to_dict()
+    raise TypeError(f"cannot record Telegram request value of type {type(value).__name__}")
 
 
 def serve(args):

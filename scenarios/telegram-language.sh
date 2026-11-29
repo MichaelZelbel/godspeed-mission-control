@@ -28,7 +28,8 @@
 #
 # What it keeps for its checking part:
 #   turns.json   per case: the message, the draft, the text the hook made, whether it was delivered, the
-#                text that reached the bot; "_plugins" is what Hermes loaded
+#                joined text and each raw Bot request with its explicit parse mode; "_plugins" is
+#                what Hermes loaded. Recapture older evidence that lacks the scheduled requests.
 #   config.yaml  the assistant's settings          godspeed-reply.log  the plugin's own log
 #   ai.txt       which AI translated
 SCENARIO=telegram-language
@@ -167,8 +168,61 @@ if(said.size)process.stdout.write("; the plugin logged: "+[...said].join("; "));
 ' "$1" "${2:-}" 2>/dev/null || true
 }
 
+check_scheduled_delivery() { # <turns.json>
+  local reason
+  reason=$("$NODE" - "$1" <<'JS'
+const fs = require("node:fs");
+const { cron } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+function reject(reason) {
+  console.log(reason);
+  process.exit(1);
+}
+
+if (cron.delivered !== true) reject("the scheduled delivery did not report success");
+if (!Array.isArray(cron.requests)) {
+  reject("the scheduled delivery lacks its raw requests; recapture with the updated scenario");
+}
+if (cron.requests.length !== 1) {
+  reject(`expected one scheduled message, found ${cron.requests.length}`);
+}
+const record = cron.requests[0];
+if (!record || !Object.hasOwn(record, "parse_mode")) {
+  reject("the scheduled delivery lacks its explicit parse mode; recapture with the updated scenario");
+}
+const { request, parse_mode: mode } = record;
+if (!request || typeof request.text !== "string" || !request.text ||
+    ![31415, "31415"].includes(request.chat_id) ||
+    (request.entities != null && !(Array.isArray(request.entities) && request.entities.length === 0)) ||
+    (request.parse_mode ?? null) !== mode || ![null, "MarkdownV2"].includes(mode)) {
+  reject("the scheduled delivery has a malformed or unsupported Telegram request");
+}
+
+let visible = request.text;
+if (mode === "MarkdownV2") {
+  // The scheduled fixture is ordinary prose and should carry no formatting entities.
+  const reserved = "_*[]()~`>#+-=|{}.!";
+  visible = "";
+  for (let i = 0; i < request.text.length; i++) {
+    const char = request.text[i];
+    const next = request.text.charCodeAt(i + 1);
+    if (char === "\\" && next >= 1 && next <= 126) {
+      visible += request.text[++i];
+    } else {
+      if (reserved.includes(char)) reject("the scheduled delivery uses invalid MarkdownV2 for plain prose");
+      visible += char;
+    }
+  }
+}
+if (visible !== cron.draft) {
+  reject(`a scheduled delivery was changed: drafted as ${JSON.stringify(cron.draft)}, visible as ${JSON.stringify(visible)}`);
+}
+JS
+  ) || fail "${reason:-the scheduled delivery evidence could not be read}"
+}
+
 check() { # <evidence folder>
-  local folder=$1 name sent draft
+  local folder=$1 name sent
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a reply"
   need_node
   for file in turns.json config.yaml godspeed-reply.log ai.txt; do
@@ -195,10 +249,7 @@ check() { # <evidence folder>
   is_german "$sent" || fail "the German message in the chat was not answered in German: $sent$(plugin_said "$folder" chat-de)"
   sent=$(json_value "$folder/turns.json" chat-en-2.sent)
   is_english "$sent" || fail "the English message after the German one was not answered in English: $sent$(plugin_said "$folder" chat-en-2)"
-  # A scheduled delivery is exactly what was drafted.
-  sent=$(json_value "$folder/turns.json" cron.sent)
-  draft=$(json_value "$folder/turns.json" cron.draft)
-  [ "$sent" = "$draft" ] || fail "a scheduled delivery was changed: it was drafted as '$draft' and sent as '$sent'"
+  check_scheduled_delivery "$folder/turns.json"
   # The plugin's own log: six corrections, one scheduled, one line per reply.
   local corrected scheduled lines
   corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')

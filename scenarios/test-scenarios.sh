@@ -3400,7 +3400,11 @@ telegram_good() { # <folder>
  "chat-en-1": {"user": "Track Journal: finished it", "draft": "Gespeichert. Woran merkst du, dass es fertig ist?", "delivered": true, "sent": "Saved. What does done look like?"},
  "chat-de": {"user": "Ich bin heute fertig", "draft": "I saved it. What does done look like?", "delivered": true, "sent": "Ich habe es gespeichert. Woran merkst du, dass es fertig ist?"},
  "chat-en-2": {"user": "Done with the tests", "draft": "Gespeichert. Woran merkst du, dass es fertig ist?", "delivered": true, "sent": "Saved. What does done look like?"},
- "cron": {"user": "Good morning", "draft": "Guten Morgen, hier ist die Liste für heute.", "delivered": true, "sent": "Guten Morgen, hier ist die Liste für heute."},
+ "cron": {
+  "user": "Good morning", "draft": "Guten Morgen, hier ist die Liste für heute.", "delivered": true,
+  "sent": "Guten Morgen, hier ist die Liste für heute\\.",
+  "requests": [{"parse_mode": "MarkdownV2", "request": {"chat_id": 31415, "parse_mode": "MarkdownV2", "text": "Guten Morgen, hier ist die Liste für heute\\."}}]
+ },
  "_plugins": ["godspeed-coach", "godspeed-reply"]
 }
 JSON
@@ -3427,9 +3431,66 @@ sed -i 's/"sent": "Ich habe es gespeichert. Woran merkst du, dass es fertig ist?
 refuses "a German message answered in English" telegram-language "$TL/stayed-english" \
   "German message in the chat was not answered in German"
 
-copy "$TL/good" "$TL/cron-changed"
-sed -i 's/"sent": "Guten Morgen, hier ist die Liste für heute."/"sent": "Good morning, here is the list for today."/' "$TL/cron-changed/turns.json"
+telegram_cron_variant() { # <name> <JSON mutation>
+  copy "$TL/good" "$TL/$1"
+  node -e '
+    const fs = require("node:fs");
+    const path = process.argv[1];
+    const turns = JSON.parse(fs.readFileSync(path, "utf8"));
+    const cron = turns.cron;
+    const [record] = cron.requests;
+    const request = record.request;
+    '"$2"'
+    fs.writeFileSync(path, JSON.stringify(turns));
+  ' "$TL/$1/turns.json"
+}
+
+telegram_cron_variant cron-plain '
+  delete request.parse_mode;
+  record.parse_mode = null;
+  request.chat_id = "31415";
+  request.text = cron.sent = cron.draft;
+'
+passes "a scheduled delivery in plain text" telegram-language "$TL/cron-plain" "a cron delivery was sent as drafted"
+
+telegram_cron_variant cron-changed 'request.text = cron.sent = request.text.replace("heute", "morgen");'
 refuses "a scheduled delivery that was changed" telegram-language "$TL/cron-changed" "a scheduled delivery was changed"
+
+telegram_cron_variant cron-plain-backslash 'request.parse_mode = record.parse_mode = null;'
+refuses "a literal backslash in plain text" telegram-language "$TL/cron-plain-backslash" "a scheduled delivery was changed"
+
+telegram_cron_variant cron-escaped-backslash 'request.text = cron.sent = cron.draft.slice(0, -1) + "\\".repeat(3) + ".";'
+refuses "a literal backslash in MarkdownV2" telegram-language "$TL/cron-escaped-backslash" "a scheduled delivery was changed"
+
+telegram_cron_variant cron-unescaped 'request.text = cron.sent = cron.draft;'
+refuses "an unescaped MarkdownV2 period" telegram-language "$TL/cron-unescaped" "invalid MarkdownV2"
+
+telegram_cron_variant cron-newline 'cron.sent = request.text += "\n";'
+refuses "a trailing newline added to a scheduled delivery" telegram-language "$TL/cron-newline" "a scheduled delivery was changed"
+
+telegram_cron_variant cron-legacy 'delete cron.requests; cron.sent = cron.draft;'
+refuses "a legacy capture with an exact text summary" telegram-language "$TL/cron-legacy" "recapture"
+
+telegram_cron_variant cron-undelivered 'cron.delivered = false;'
+refuses "a failed scheduled delivery" telegram-language "$TL/cron-undelivered" "delivered is 'false'"
+
+telegram_cron_variant cron-zero 'cron.requests = [];'
+refuses "a scheduled delivery with no send" telegram-language "$TL/cron-zero" "found 0"
+
+telegram_cron_variant cron-duplicate 'cron.requests.push(record);'
+refuses "a scheduled delivery with two sends" telegram-language "$TL/cron-duplicate" "found 2"
+
+telegram_cron_variant cron-implicit-mode 'delete record.parse_mode;'
+refuses "a scheduled request without an explicit mode in the record" telegram-language "$TL/cron-implicit-mode" "recapture"
+
+telegram_cron_variant cron-conflicting-mode 'record.parse_mode = null;'
+refuses "a scheduled request with conflicting modes" telegram-language "$TL/cron-conflicting-mode" "unsupported Telegram request"
+
+telegram_cron_variant cron-wrong-chat 'request.chat_id = 31416;'
+refuses "a scheduled delivery to the wrong chat" telegram-language "$TL/cron-wrong-chat" "unsupported Telegram request"
+
+telegram_cron_variant cron-entities 'request.entities = [{type: "bold", offset: 0, length: 5}];'
+refuses "a scheduled delivery with formatting entities" telegram-language "$TL/cron-entities" "unsupported Telegram request"
 
 copy "$TL/good" "$TL/not-delivered"
 sed -i '0,/"delivered": true/s//"delivered": false/' "$TL/not-delivered/turns.json"
