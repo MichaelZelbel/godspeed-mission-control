@@ -338,6 +338,15 @@ export class Domains {
     // table entry is unreachable, so a builder must declare it there, and its entry says whether
     // the AI is asked (#861).
     if(!(name in AI_DISPATCH))throw new Error('Processing function has not been ported: ' + name);
+    const walkthrough=async()=>{
+      const link=await guideLink(this.addonChat?.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
+        input.signal?.throwIfAborted();
+        if(error?.name==='AbortError')throw error;
+        return null;
+      });
+      input.signal?.throwIfAborted();
+      return link?{reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'}:null;
+    };
     if(name===ADDON_CHAT_FUNCTION){
       if(!session)throw Error('Sign in to use add-on chat.');
       if(input.mode==='summarize')return this.summarizeChat(input);
@@ -347,20 +356,17 @@ export class Domains {
         if(saved)return {reply:String(saved.content||'')};
         const missing=missingBriefAnswer(this.store,message);
         if(missing)return {reply:missing};
+        const guide=await walkthrough();
+        if(guide)return guide;
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
     const contact_id=input.contact_id||input.person_id||input.personId;
-    const scopedConversation=name==='conversation-chat'&&(input.note_id||contact_id||input.page||input.collection_id);
+    const scopedConversation=input.note_id||contact_id||input.page||input.collection_id;
     if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&
        !scopedConversation&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
-      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
-        input.signal?.throwIfAborted();
-        if(error?.name==='AbortError')throw error;
-        return null;
-      });
-      input.signal?.throwIfAborted();
-      if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
+      const guide=await walkthrough();
+      if(guide)return guide;
     }
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);

@@ -77,24 +77,37 @@ test('bound saves preserve nested text, neighboring sections and note history ac
   }finally{await w.close();}
 });
 
-test('text saves and AI previews cannot add duplicate matching headings',async()=>{
+test('text saves and AI previews allow nested matches only when the original binding stays put',async()=>{
   const w=await world();
   try{
     const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
-    for(const heading of ['About','about',null]){
-      const original=heading ? NOTE.replace('## About','## '+heading) : NOTE.replace('## About\n\nOld words.\n\n','');
+    const original=NOTE;
+    for(const nested of ['about','ABOUT']){
       w.service.store.save('notes',{id:note.id,content:original});
-      const source=w.service.store.get('notes',note.id);
-      for(const nested of ['About','about']){
-        const value='New words.\n\n### '+nested+'\n\nNested.';
-        const result=await w.post('/api/addons/teston/field',{
-          page:'profile',part:'about',binding:ABOUT,value,base:heading?'Old words.':''
-        });
-        assert.equal(result.status,400,heading+' / '+nested);
-        const fields=new Map([['about',{part:{bind:about,kind:'text'},note:source}]]);
-        assert.throws(()=>previewFields(fields,new Map([['about',value]])),{status:400});
-        assert.equal(w.service.store.get('notes',note.id).content,original);
-      }
+      const value='New words.\n\n### '+nested+'\n\nNested.';
+      const result=await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base:'Old words.'
+      });
+      assert.equal(result.status,200,nested);
+      assert.equal(w.service.store.get('notes',note.id).content,original.replace('Old words.',value));
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'About'),value);
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'Other'),'Keep me.');
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.doesNotThrow(()=>previewFields(fields,new Map([['about',value]])));
+    }
+    const invalid=[
+      {original:NOTE.replace('## About\n\nOld words.\n\n',''),base:'',value:'New words.\n\n### About\n\nNested.'},
+      {original:NOTE,base:'Old words.',value:'New words.\n\n## About\n\nSplit.'},
+      {original:NOTE.replace('## About','## about'),base:'Old words.',value:'New words.\n\n### About\n\nRedirect.'},
+    ];
+    for(const {original,base,value} of invalid){
+      w.service.store.save('notes',{id:note.id,content:original});
+      assert.equal((await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base
+      })).status,400);
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.throws(()=>previewFields(fields,new Map([['about',value]])),{status:400});
+      assert.equal(w.service.store.get('notes',note.id).content,original);
     }
     assert.match(applyField(NOTE,'Likes',true,['### Likes']),/^- ### Likes$/m);
   }finally{await w.close();}
