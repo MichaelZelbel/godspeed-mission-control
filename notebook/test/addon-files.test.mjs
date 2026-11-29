@@ -127,7 +127,8 @@ async function world(t){
   await open();
   const authBody={username:'addon-owner',password:'correct horse battery staple'};
   const origin=()=>'http://127.0.0.1:'+service.webAddress.port;
-  const web=(route,{cookie,body,headers={}}={})=>fetch(origin()+route,{
+  const web=(route,{cookie,body,headers={},signal}={})=>fetch(origin()+route,{
+    signal,
     method:body===undefined?'GET':'POST',headers:{...(cookie?{Cookie:cookie}:{}),
       ...(body===undefined?{}:{Origin:origin()}),...(body instanceof FormData||body===undefined?{}:{'Content-Type':'application/json'}),...headers},
     body:body===undefined||body instanceof FormData?body:JSON.stringify(body),
@@ -278,6 +279,11 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await stop(first,job)).status,404);
   assert.equal((await w.web(job+scope,{cookie:first})).status,404);
   const nextJob=api+'/job/attempt-2';
+  assert.equal((await observe(first,nextJob)).state,'working');
+  w.write('pages-off.json',true);
+  assert.equal((await observe(first,nextJob)).state,'working');
+  assert.equal((await stop(first,nextJob)).status,503);
+  w.write('pages-off.json',false);
   assert.equal((await stop(first,nextJob,'set')).status,404);
   assert.equal((await stop(undefined,nextJob)).status,401);
   assert.equal((await (await stop(second,nextJob)).json()).message,'Stopped.');
@@ -286,6 +292,43 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await (await start('attempt-2')).json()).job,'attempt-3');
   assert.equal(w.read('job.json').count,3);
 });
+
+for(const listing of ['failed','stalled']){
+  test(`an acknowledged job reports its result when the page listing has ${listing}`,async t=>{
+    const w=await world(t);
+    w.write('job-listing.json','omitted');
+    const start=async previous=>{
+      const response=await w.request(api+'/action',{body:{page:'photos',part:'suggest',previous}});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    const {job}=await start(null);
+    assert.equal((await start(null)).job,job);
+    assert.equal(w.read('job.json').count,1);
+    const jobUrl=api+'/job/'+job, status=jobUrl+'?page=photos&part=suggest';
+    w.write('job.json',{...w.read('job.json'),state:'done',message:'Suggestions ready.'});
+    const outage=listing==='failed'?'pages-off.json':'hold-next.json';
+    w.write(outage,true);
+    try{
+      const result=await w.request(status,{signal:AbortSignal.timeout(3500)});
+      assert.equal(result.status,200);
+      assert.equal((await result.json()).message,'Suggestions ready.');
+      if(listing==='stalled')assert.equal(w.read('listing-held.json'),true);
+    }finally{
+      w.write('release-listing.json',true);
+    }
+    if(listing==='stalled')w.write('pages-off.json',true);
+    assert.equal((await w.web(status)).status,401);
+    assert.equal((await w.request(jobUrl+'/stop',{body:{page:'photos',part:'suggest'}})).status,503);
+
+    // A fast successful listing still takes precedence over the acknowledgement.
+    w.write('pages-off.json',false);
+    w.write('job-listing.json','listed');
+    w.write('job.json',{...w.read('job.json'),scope:{part:'other'}});
+    assert.equal((await w.request(status)).status,404);
+    assert.equal((await w.request(jobUrl+'/stop',{body:{page:'photos',part:'suggest'}})).status,404);
+  });
+}
 
 test('an unanswered unlisted job reports failure and accepts a retry',async t=>{
   const w=await world(t);

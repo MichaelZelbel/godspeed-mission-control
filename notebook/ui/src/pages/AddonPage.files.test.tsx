@@ -150,6 +150,34 @@ it.each([
   expect(calls.filter(c => c.url === job + scope).length).toBeGreaterThanOrEqual(2);
 });
 
+it("shows the acknowledged job result while the page listing fails", async () => {
+  vi.useFakeTimers();
+  let started = false, done = false;
+  const calls = stub(({ url }) => {
+    if (url === page && started) return { status: 503, data: { error: "Page unavailable" } };
+    if (url === api + "/action") {
+      started = true;
+      return { data: { state: "working", job: "attempt-1", message: "Looking at photos." } };
+    }
+    if (url === job + scope) return { data: done
+      ? { state: "done", message: "Suggestions ready." }
+      : { state: "working", message: "Still looking." } };
+  });
+  await show();
+  await click("Suggest");
+  expect(screen.getByText("Page unavailable")).toBeVisible();
+  expect(screen.getByText("Still looking.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Other action" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  done = true;
+  await tick(2000);
+  expect(screen.getByText("Page unavailable")).toBeVisible();
+  expect(screen.getByText("Suggestions ready.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+  expect(calls.filter(({ url }) => url === api + "/action")).toHaveLength(1);
+});
+
 it.each([false, true])("reconciles a lost job after restart (replacement listed: %s)", async (replacement) => {
   vi.useFakeTimers();
   let restarted = false;
