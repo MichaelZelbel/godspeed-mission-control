@@ -198,7 +198,7 @@ export function DashboardSidebar() {
               {systemItems.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)} tooltip={item.title}>
-                    <NavLink to={item.url} {...newTab(item.url)} onClick={closeMobileMenu}>
+                    <NavLink to={item.url} {...newTab(item.url)}>
                       <item.icon className="h-4 w-4" />
                       <span>{item.title}</span>
                       {item.title === "My Profile" && !collapsed && (
