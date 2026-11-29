@@ -1,4 +1,4 @@
-import {addonRoute,fileRoute,stopRoute,fileBase,downloadParam,jobScope,sameJobScope} from '../shared/addon-routes.mjs';
+import {addonIdPattern,addonRoute,fileRoute,stopRoute,fileBase,downloadParam,jobScope,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -439,61 +439,39 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // Acknowledged jobs can be followed by the button that started them until the notebook restarts.
   const acknowledgedJobs=new Map();
   const startingJobs=new Map();
-  const jobPageRefreshes=new Map();
   const jobKey=(addonId,pageId,{part,file,fileAction})=>JSON.stringify([addonId,pageId,part,file,fileAction]);
   const listedJob=(page,scope)=>page?.jobs?.find(entry=>sameJobScope(entry,scope))?.job;
-  async function acknowledgedJobPage(addonId,pageId,revision){
-    const key=JSON.stringify([addonId,pageId,revision]);
-    let refresh=jobPageRefreshes.get(key);
-    if(!refresh){
-      refresh=addonNotebook.page(addonId,pageId,{strict:true})
-        .catch(error=>{if(error.status!==503)throw error;})
-        .finally(()=>jobPageRefreshes.delete(key));
-      jobPageRefreshes.set(key,refresh);
-    }
-    // Give a fresh listing a short chance to answer. Slow refreshes can still
-    // update the accepted listing, and repeated polls share the outstanding command.
-    let timer;
-    try{
-      const page=await Promise.race([refresh,new Promise(resolve=>{timer=setTimeout(resolve,1000);})]);
-      return page===undefined?addonNotebook.latestPage(addonId,pageId):page;
-    }finally{
-      clearTimeout(timer);
-    }
-  }
   async function scopedJob(res,addonId,pageId,scope,jobId,stop,missing){
-    if(!validJobId(jobId)||!validJobScope(scope))return missing();
+    if(typeof pageId!=='string'||!addonIdPattern.test(pageId)||!validJobId(jobId)||!validJobScope(scope))return missing();
     const installed=addonNotebook.installed(addonId);
     if(!installed)return missing();
     const revision=addonNotebook.revision(installed);
-    const key=jobKey(addonId,pageId,scope);
-    const acknowledged=acknowledgedJobs.get(key);
-    const known=acknowledged?.job===jobId&&acknowledged.revision===revision;
     const sameInstallation=()=>{
       const found=addonNotebook.installed(addonId);
       return found&&addonNotebook.revision(found)===revision;
     };
-    const page=!stop&&known
-      ?await acknowledgedJobPage(addonId,pageId,revision)
-      :await addonNotebook.page(addonId,pageId,{strict:true});
-    if(!page||!sameInstallation())return missing();
-    const current=listedJob(page,scope);
-    if(current){
-      if(acknowledged?.job!==current&&acknowledgedJobs.get(key)===acknowledged)acknowledgedJobs.delete(key);
-      if(current!==jobId)return missing();
-    }else{
-      if(stop||!known||acknowledgedJobs.get(key)!==acknowledged
-        ||page.jobs?.some(entry=>entry.job===jobId))return missing();
-      const part=page.parts.find(part=>part.id===scope.part);
-      const command=part?.kind==='files'
-        ?part.files.find(file=>file.id===scope.file)?.actions.find(action=>action.id===scope.fileAction)?.action
-        :scope.file===undefined?part?.action:undefined;
-      if(command!==acknowledged.command)return missing();
+    if(stop){
+      const fresh=await addonNotebook.page(addonId,pageId,{strict:true});
+      if(listedJob(fresh,scope)!==jobId||!sameInstallation())return missing();
+    }
+    // Poll the installed add-on directly. A listing already accepted by the
+    // notebook can identify the button or a temporary failure for a listed job.
+    const page=addonNotebook.latestPage(addonId,pageId);
+    const listed=listedJob(page,scope)===jobId;
+    if(stop&&!listed)return missing();
+    if(!stop&&page?.jobs?.some(entry=>entry.job===jobId&&!sameJobScope(entry,scope)))return missing();
+    const acknowledged=acknowledgedJobs.get(jobKey(addonId,pageId,scope));
+    const known=acknowledged?.job===jobId&&acknowledged.revision===revision;
+    if(!stop&&!listed&&!known){
+      for(const attempt of acknowledgedJobs.values()){
+        if(attempt.addonId===addonId&&attempt.revision===revision&&attempt.job===jobId)return missing();
+      }
     }
     let answer=await addonNotebook.job(addonId,jobId,{managed:true,stop});
     if(!sameInstallation())return missing();
     if(!answer||answer.job&&answer.job!==jobId){
-      if(current)return send(res,503,{error:'The add-on could not report this job yet.'});
+      if(listed)return send(res,503,{error:'The add-on could not report this job yet.'});
+      if(!known)return missing();
       answer={state:'failed',message:'The add-on did not answer.',refresh:false};
     }
     if(known&&acknowledged.state==='working')acknowledged.state=answer.state;
@@ -902,7 +880,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             if(answer?.state==='working'&&answer.job){
               const prior=acknowledgedJobs.get(key);
               if(prior?.job!==answer.job||prior.revision!==revision||prior.command!==command){
-                acknowledgedJobs.set(key,{job:answer.job,state:'working',revision,command});
+                acknowledgedJobs.set(key,{addonId,job:answer.job,state:'working',revision,command});
               }
             }
             return answer;

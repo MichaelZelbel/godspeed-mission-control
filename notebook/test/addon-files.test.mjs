@@ -260,9 +260,6 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.deepEqual(await list(second),await list(first));
   assert.equal((await observe(second)).message,'Looking at photos.');
   assert.equal((await w.web(job+'?page=photos&part=set',{cookie:first})).status,404);
-  w.write('pages-off.json',true);
-  assert.equal((await w.web(job+scope,{cookie:first})).status,503);
-  w.write('pages-off.json',false);
   w.write('jobs-off.json',true);
   assert.equal((await w.web(job+scope,{cookie:first})).status,503);
   w.write('jobs-off.json',false);
@@ -293,6 +290,38 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal(w.read('job.json').count,3);
 });
 
+test('a job observed after restart returns its result during a listing outage',async t=>{
+  const w=await world(t);
+  const started=await w.request(api+'/action',{body:{page:'photos',part:'suggest',previous:null}});
+  assert.equal(started.status,200);
+  const {job}=await started.json();
+  const jobUrl=api+'/job/'+job, status=jobUrl+'?page=photos&part=suggest';
+
+  await w.restart();
+  assert.equal((await w.request(status)).status,200);
+  assert.equal((await w.request(page)).status,200);
+  const working=await w.request(status);
+  assert.equal(working.status,200);
+  assert.equal((await working.json()).message,'Looking at photos.');
+
+  w.write('pages-off.json',true);
+  assert.equal((await w.request(page)).status,404);
+  w.write('job.json',{...w.read('job.json'),state:'done',message:'Suggestions ready.'});
+  const result=await w.request(status);
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).message,'Suggestions ready.');
+  assert.equal((await w.web(status)).status,401);
+  const stop=()=>w.request(jobUrl+'/stop',{body:{page:'photos',part:'suggest'}});
+  assert.equal((await stop()).status,503);
+
+  w.write('pages-off.json',false);
+  w.write('job.json',{...w.read('job.json'),scope:{part:'other'}});
+  assert.equal((await stop()).status,404);
+  assert.equal(w.read('job.json').count,1);
+  fs.writeFileSync(path.join(w.copy,'../added.json'),'{}');
+  assert.equal((await w.request(status)).status,404);
+});
+
 for(const listing of ['failed','stalled']){
   test(`an acknowledged job reports its result when the page listing has ${listing}`,async t=>{
     const w=await world(t);
@@ -313,7 +342,7 @@ for(const listing of ['failed','stalled']){
       const result=await w.request(status,{signal:AbortSignal.timeout(3500)});
       assert.equal(result.status,200);
       assert.equal((await result.json()).message,'Suggestions ready.');
-      if(listing==='stalled')assert.equal(w.read('listing-held.json'),true);
+      if(listing==='stalled')assert.ok(!fs.existsSync(path.join(w.own,'listing-held.json')));
     }finally{
       w.write('release-listing.json',true);
     }
@@ -321,10 +350,11 @@ for(const listing of ['failed','stalled']){
     assert.equal((await w.web(status)).status,401);
     assert.equal((await w.request(jobUrl+'/stop',{body:{page:'photos',part:'suggest'}})).status,503);
 
-    // A fast successful listing still takes precedence over the acknowledgement.
+    // A separately accepted listing can identify a different scope for this job.
     w.write('pages-off.json',false);
     w.write('job-listing.json','listed');
     w.write('job.json',{...w.read('job.json'),scope:{part:'other'}});
+    assert.equal((await w.request(page)).status,200);
     assert.equal((await w.request(status)).status,404);
     assert.equal((await w.request(jobUrl+'/stop',{body:{page:'photos',part:'suggest'}})).status,404);
   });
@@ -367,6 +397,7 @@ test('an open client can start again after a restart loses its unlisted acknowle
 
   // The add-on finishes while the notebook is down. The original session stays open.
   w.write('job.json',{...w.read('job.json'),state:'done'});
+  w.write('jobs-off.json',true);
   await w.restart();
   assert.equal((await w.request(status)).status,404);
   const listing=await w.request(page);
