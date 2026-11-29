@@ -6,6 +6,7 @@ export type AddonFieldValue = string | string[];
 export type AddonProposal = {
   id: string;
   token: string;
+  baseline?: string;
   fields: { id: string; label: string; value: AddonFieldValue; explicit: boolean }[];
 };
 
@@ -28,7 +29,7 @@ export type ProposalResult =
   | { state: string; error: string };
 
 type ProposalOperation =
-  | { operation: "prepare"; id: string; values: Record<string, AddonFieldValue> }
+  | { operation: "prepare"; id: string; previous?: AddonProposal; values: Record<string, AddonFieldValue> }
   | { operation: "accept"; token: string };
 
 export async function fieldProposal(addon: string, page: string, operation: ProposalOperation): Promise<ProposalResult> {

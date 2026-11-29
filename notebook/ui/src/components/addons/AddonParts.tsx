@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
 import type { DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
+import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
@@ -27,10 +28,19 @@ export type Api = {
 // it is not overwritten: the newer text is shown beside what the person typed, and they choose.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-type DraftLocation = { drafts?: PageDrafts; draftKey?: string };
+export type AddonEditor = { settle: () => Promise<void>; version: () => number };
+type FieldHelp = {
+  focus: () => void;
+  register: (editor: AddonEditor) => () => void;
+  request?: () => void;
+  busy: boolean;
+  overlay?: { value: AddonFieldValue; editable: boolean; edit: (value: AddonFieldValue) => void };
+};
+type DraftLocation = { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
 
 function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same) {
-  const { drafts, draftKey } = location;
+  const { drafts, draftKey, help } = location;
+  const version = useRef(0);
   const [entry] = useState<DraftEntry<T>>(() => (draftKey && drafts?.get(draftKey)) || {
     snapshot: { value: initial, base: { value: initial, section, binding }, conflict: null, error: "", warning: "", resolving: false },
     blocked: false, busy: false, again: false, listeners: new Set(),
@@ -64,7 +74,9 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
     if (same(sent, baseline.value)) return;
     entry.busy = true;
     try {
-      const result = await save(sent, baseline.section ?? baseline.value, baseline.value, baseline.binding);
+      const write = save(sent, baseline.section ?? baseline.value, baseline.value, baseline.binding);
+      entry.pending = write.then(() => {}, () => {});
+      const result = await write;
       if (result.state === "conflict") {
         entry.blocked = true;
         publish({ conflict: result });
@@ -80,13 +92,28 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
       publish({ error: e.message || "This could not be saved." });
     } finally {
       entry.busy = false;
+      entry.pending = undefined;
       if (keepingDraft) publish({ resolving: false });
       if (draftKey && drafts?.get(draftKey) === entry && !entry.snapshot.conflict &&
           same(entry.snapshot.value, entry.snapshot.base.value)) drafts.delete(draftKey);
       if (entry.again) { entry.again = false; void flush(); }
     }
   }, [save, entry, publish, drafts, draftKey]);
+  const register = help?.register;
+  useEffect(() => register?.({
+    version: () => version.current,
+    settle: async () => {
+      while (entry.pending) await entry.pending;
+      await flush();
+      while (entry.pending) await entry.pending;
+      if (entry.blocked || !same(entry.snapshot.value, entry.snapshot.base.value)) {
+        throw new Error("Finish saving your manual edits before asking Godspeed.");
+      }
+    },
+  }), [entry, flush, register]);
+  const touch = () => { version.current++; };
   const change = (next: T) => {
+    touch();
     if (draftKey && drafts) {
       if (entry.busy || entry.blocked || !same(next, entry.snapshot.base.value)) drafts.set(draftKey, entry);
       else drafts.delete(draftKey);
@@ -100,6 +127,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
   const resolve = (keep: boolean) => {
     const { conflict, base, value } = entry.snapshot;
     if (!conflict || entry.busy) return;
+    touch();
     const nextBase = { ...base, value: conflict.current, section: conflict.base };
     entry.blocked = false;
     if (keep && !same(value, conflict.current)) {
@@ -112,7 +140,7 @@ function useField<T>(initial: T, save: (value: T, base: T | string, previous: T,
   };
   return {
     ...state, conflict: state.conflict?.current ?? null,
-    change, flush, keepMine: () => resolve(true), useNewer: () => resolve(false),
+    change, flush, touch, keepMine: () => resolve(true), useNewer: () => resolve(false),
   };
 }
 
@@ -128,13 +156,22 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
   );
 }
 
+function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
+  if (help?.overlay) return <p className="text-sm font-medium">Godspeed’s draft</p>;
+  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Draft ${label}`} disabled={help.busy} onClick={help.request}>Draft</Button>;
+}
+
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
   const inputId = useId();
   const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
+  const { help } = location;
+  const overlay = help?.overlay;
+  const label = part.label || part.title || "Text";
   return (
-    <div className="space-y-2">
-      <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "Text"}</Label>
-      <Textarea id={inputId} value={f.value} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => f.change(e.target.value)} onBlur={() => void f.flush()} />
+    <div className="space-y-2" onFocus={help?.focus}>
+      <Label className="break-words" htmlFor={inputId}>{label}</Label>
+      <DraftControl help={help} label={label} />
+      <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
       {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
@@ -167,22 +204,42 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const inputId = useId();
   const f = useField(initial, save, location, part.binding, part.base, sameListText);
   const [fresh, setFresh] = useState("");
-  const add = () => { const item = fresh.trim(); if (!item) return; f.change([...f.value, listItem(item)]); setFresh(""); };
+  const { help } = location;
+  const overlay = help?.overlay;
+  const aiItems = Array.isArray(overlay?.value) ? overlay.value : undefined;
+  const rows = aiItems?.map((text, index) => ({ id: `draft-${index}`, text })) ?? f.value;
+  const label = part.label || part.title || "List";
+  const add = () => {
+    const item = fresh.trim();
+    if (!item) return;
+    if (aiItems) overlay?.edit([...aiItems, item]);
+    else f.change([...f.value, listItem(item)]);
+    setFresh("");
+  };
   return (
-    <div className="space-y-2">
-      <Label className="break-words" htmlFor={inputId}>{part.label || part.title || "List"}</Label>
+    <div className="space-y-2" onFocus={help?.focus}>
+      <Label className="break-words" htmlFor={inputId}>{label}</Label>
+      <DraftControl help={help} label={label} />
       <ul className="space-y-2">
-        {f.value.map((item, i) => (
+        {rows.map((item, i) => (
           <li key={item.id} className="flex items-center gap-2">
-            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} onChange={(e) => f.change(f.value.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} onBlur={() => void f.flush()} />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} onClick={() => { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }}><X className="h-4 w-4" /></Button>
+            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
+              onChange={(e) => {
+                const text = e.target.value;
+                if (aiItems) overlay?.edit(aiItems.map((x, j) => j === i ? text : x));
+                else f.change(f.value.map((x, j) => j === i ? { ...x, text } : x));
+              }} onBlur={() => { if (!overlay) void f.flush(); }} />
+            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} disabled={overlay && !overlay.editable} onClick={() => {
+              if (aiItems) overlay?.edit(aiItems.filter((_, j) => j !== i));
+              else { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }
+            }}><X className="h-4 w-4" /></Button>
           </li>
         ))}
       </ul>
-      <div className="flex gap-2">
-        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => setFresh(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+      {(!overlay || overlay.editable) && <div className="flex gap-2">
+        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
         <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
-      </div>
+      </div>}
       {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}

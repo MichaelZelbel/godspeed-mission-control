@@ -15,6 +15,7 @@ export type DraftEntry<T> = {
   blocked: boolean;
   busy: boolean;
   again: boolean;
+  pending?: Promise<void>;
   listeners: Set<() => void>;
 };
 

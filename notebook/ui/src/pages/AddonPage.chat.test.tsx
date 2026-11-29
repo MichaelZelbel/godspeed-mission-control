@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Link, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
+import AddonPage from "./AddonPage";
+import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
 import { WAIT } from "@/test/wait-limits";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -48,4 +50,115 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
   expect(await screen.findByRole("textbox", { name: "Message" }, WAIT)).toBeInTheDocument();
   expect(screen.queryByText("Review the About draft.")).toBeNull();
+});
+
+const preview = {
+  id: "draft", token: "initial", fields: [
+    { id: "about", label: "About", value: "Draft text", explicit: true },
+    { id: "summary", label: "Summary", value: "Draft text", explicit: false },
+  ],
+};
+
+function showPage() {
+  const writes: Record<string, unknown>[] = [];
+  let value = "Original";
+  let pendingManual: string | undefined;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null;
+    const json = (data: unknown) => new Response(JSON.stringify(data));
+    if (url.endsWith("/pages/profile")) return json({
+      id: "profile", title: "Profile", parts: [
+        { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
+        { id: "summary", kind: "text", label: "Summary", binding: "same", aiEligible: true, value },
+        { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
+      ],
+    });
+    if (url.endsWith("/field")) {
+      writes.push(body);
+      pendingManual = body.value;
+      return json({ value: body.value });
+    }
+    if (url.endsWith("/field-proposal")) {
+      writes.push(body);
+      if (body.operation === "prepare") {
+        return json({ state: "ready", proposal: {
+          ...preview, token: "checked", fields: preview.fields.map(field => ({ ...field, value: body.values.about })),
+        } });
+      }
+      value = "My revised draft";
+      return json({ state: "saved", warnings: [] });
+    }
+    return json({ connected: true, usable: true, models: [] });
+  }));
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}><AddonDraftsProvider>
+    <MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}>
+      <Link to="/">Leave page</Link>
+      <Link to="/dashboard/addons/wingman/profile">Return to page</Link>
+      <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} />
+        <Route path="/" element={<p>Notebook home</p>} /></Routes>
+    </MemoryRouter>
+  </AddonDraftsProvider></QueryClientProvider>);
+  return { writes, manual: () => pendingManual };
+}
+
+it("edits, undoes and remounts a linked draft before saving the checked group once", async () => {
+  invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: preview }, error: null });
+  const { writes } = showPage();
+  const draft = await screen.findByRole("button", { name: "Draft About" }, WAIT);
+  expect(screen.queryByRole("button", { name: "Draft Contact" })).toBeNull();
+  fireEvent.click(draft);
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft text");
+  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveAttribute("readonly");
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Original");
+
+  fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  const about = screen.getByRole("textbox", { name: "About" });
+  fireEvent.change(about, { target: { value: "My revised draft" } });
+  fireEvent.blur(about);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  await screen.findByText("Notebook home", WAIT);
+  expect(writes).toEqual([]);
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("My revised draft");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
+  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("My revised draft");
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: "draft", values: { about: "My revised draft" } }]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await screen.findByText("Draft saved.", WAIT);
+  expect(writes.at(-1)).toEqual({ operation: "accept", page: "profile", token: "checked" });
+  expect(writes).toHaveLength(2);
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("My revised draft");
+  expect(screen.queryByText("Godspeed’s draft")).toBeNull();
+});
+
+it("sends the focused field from the production dock and holds a late draft for review", async () => {
+  let answer!: (value: unknown) => void;
+  invoke.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+  const { manual } = showPage();
+  const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.change(about, { target: { value: "Manual baseline" } });
+  fireEvent.focus(about);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Make this shorter" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("addon-chat", { body: {
+    addon: "wingman", page: "profile", field: "about", message: "Make this shorter",
+    proposal_id: undefined, request_id: expect.any(String),
+  } }), WAIT);
+  expect(manual()).toBe("Manual baseline");
+  fireEvent.change(about, { target: { value: "Newer local words" } });
+  answer({ data: { reply: "Review your draft.", proposal: preview }, error: null });
+  const review = await screen.findByRole("button", { name: "Review later draft" }, WAIT);
+  expect(about).toHaveValue("Newer local words");
+  fireEvent.click(review);
+  expect(about).toHaveValue("Draft text");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(about).toHaveValue("Newer local words");
 });

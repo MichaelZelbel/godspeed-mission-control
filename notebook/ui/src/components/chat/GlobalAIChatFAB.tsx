@@ -91,7 +91,7 @@ class Resend{constructor(readonly index:number){}}
 // Opens the floating chat when one is on the page, and sends `message` there when one is given (the
 // dashboard's "Tell Godspeed about you" sends "context"); returns false when no floating chat answered.
 export function openFloatingChat(message?:string){const event=new CustomEvent(OPEN_CHAT_EVENT,{cancelable:true,detail:{message}});window.dispatchEvent(event);return event.defaultPrevented;}
-export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext}) {
+export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,initiallyOpen=false}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;initiallyOpen?:boolean}) {
   const { user, session } = useAuth();
   const location = useLocation();
   const talkId=page?new URLSearchParams(location.search).get('talk'):null;
@@ -103,7 +103,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   useEffect(()=>{const vv=window.visualViewport;const target:EventTarget=vv??window;const read=()=>setVisibleHeight(vv?.height??window.innerHeight);read();target.addEventListener("resize",read);return()=>target.removeEventListener("resize",read);},[]);
   // A narrow window shows one way into the chat at a time (chat-entry.ts, issue #530).
   const entryInView = useChatEntryInView();
-  const [open, setOpen] = useState(page);
+  const [open, setOpen] = useState(page || initiallyOpen);
   const openChangeRef=useRef(onOpenChange);openChangeRef.current=onOpenChange;
   useEffect(()=>{openChangeRef.current?.(open);},[open]);
   const toggleEvent=pageContext?.toggleEvent??"godspeed:toggle-note-chat";
