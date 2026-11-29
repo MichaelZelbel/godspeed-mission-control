@@ -1,4 +1,3 @@
-import {recordReport,delivered} from '../core/background-reports.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,6 +11,9 @@ import {installSkillTree} from '../core/packaged-skills.mjs';
 import {beginContext,readContext,writeContext,inviteNow,scheduleInvite,markContext,showCard,setTimezone,findZone,contextStatus,
   INVITE_SCRIPT,INVITE_JOB,INVITE_MINUTES} from '../core/context-setup.mjs';
 import {createService} from '../server/main.mjs';
+
+const reportsURL=import.meta.resolve('../core/background-reports.mjs');
+const {recordReport,delivered}=await import(reportsURL);
 
 for(const key of Object.keys(process.env))if(/^(GODSPEED_|HERMES_)/.test(key))delete process.env[key];
 
@@ -172,16 +174,16 @@ test('the installed plugin hands the owner\'s private Telegram yes to a real wai
   const lines=[];
   const rejectReports = 'data:text/javascript,' + encodeURIComponent(`
     import {registerHooks} from 'node:module';
-    if (process.argv[2] === 'heard') registerHooks({
+    registerHooks({
       resolve(specifier, context, nextResolve) {
         const resolved = nextResolve(specifier, context);
-        if (resolved.url.endsWith('/background-reports.mjs')) throw Error('heard loaded background reports');
+        if (resolved.url === ${JSON.stringify(reportsURL)}) throw Error('heard loaded background reports');
         return resolved;
       }
     });
   `);
   const turn=(session,words='yes')=>{
-    const out=execFileSync(python,['-c',`import importlib.util,json,sys,logging,time
+    const out=execFileSync(python,['-c',`import importlib.util,json,sys,logging,time,os
 seen=[];h=logging.Handler();h.emit=lambda r:seen.append(r.getMessage());logging.getLogger("godspeed-step").addHandler(h);logging.getLogger("godspeed-step").setLevel(logging.INFO)
 spec=importlib.util.spec_from_file_location("p",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 run=m.subprocess.run
@@ -190,7 +192,9 @@ def timed_run(*args, **kwargs):
     global command
     start=time.monotonic()
     try:
-        result=run(*args, **kwargs)
+        env=os.environ.copy()
+        env["NODE_OPTIONS"]=" ".join(filter(None,[env.get("NODE_OPTIONS"),"--import="+sys.argv[3]]))
+        result=run(*args, **kwargs, env=env)
         command={"exit": result.returncode}
         return result
     except Exception as e:
@@ -200,9 +204,8 @@ def timed_run(*args, **kwargs):
         command["ms"]=round((time.monotonic()-start)*1000)
 m.subprocess.run=timed_run
 reply=m.on_pre_llm_call(platform="telegram",user_message=sys.argv[2],session_id="sess")
-print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words],
+print(json.dumps({"lines":seen,"reply":reply,"command":command}))`,plugin,words,rejectReports],
       {encoding:'utf8',env:{...process.env,PYTHONPATH:path.join(base,'stubs'),TELEGRAM_ALLOWED_USERS:'4242',STUB_HERMES_SESSION_PLATFORM:'telegram',STUB_HERMES_SESSION_CHAT_TYPE:'dm',
-        NODE_OPTIONS:[process.env.NODE_OPTIONS,'--import='+rejectReports].filter(Boolean).join(' '),
         STUB_HERMES_SESSION_CHAT_ID:session.chat,STUB_HERMES_SESSION_USER_ID:session.user,STUB_HERMES_SESSION_ID:session.id}});
     const observed=JSON.parse(out);
     lines.push(...observed.lines);

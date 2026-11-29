@@ -190,9 +190,9 @@ async function serviceWith(t,aiProvider){
   };
   return {service,send};
 }
-function sendPhases(ai,result,recovered){
+function sendPhases(ai,result,recovery){
   const events=ai.events.filter(([,time])=>time>=result.started);
-  if(recovered!==undefined)events.push(['provider recovered',recovered]);
+  if(recovery)events.push(['provider recovered',recovery.recovered],['recovery observed',recovery.observed]);
   events.push(['HTTP headers',result.headers],['HTTP body',result.completed]);
   return events.sort((a,b)=>a[1]-b[1]).map(([label,time])=>label+' '+Math.round(time-result.started)+' ms').join(', ');
 }
@@ -217,8 +217,8 @@ test('a send made during a stall is answered once the AI is back, on the chat pa
     ai.mode='stalled';assert.ok((await send(chat,extra)).error,chat+' gets the outage reply while stalled');
     const chats=ai.chats,sending=send(chat,extra);
     await whenChatArrives(ai,chats);ai.mode='working';const recovered=performance.now();
-    const result=await sending,afterRecovery=performance.now()-recovered;
-    assert.equal(result.error,null,chat);assert.equal(result.data.reply,'Here is your answer.',chat);assert.ok(afterRecovery<1500,chat+' ended '+Math.round(afterRecovery)+' ms after the AI came back ('+sendPhases(ai,result,recovered)+')');
+    const result=await sending,observed=performance.now(),afterRecovery=observed-recovered;
+    assert.equal(result.error,null,chat);assert.equal(result.data.reply,'Here is your answer.',chat);assert.ok(afterRecovery<1500,chat+' ended '+Math.round(afterRecovery)+' ms after the AI came back ('+sendPhases(ai,result,{recovered,observed})+')');
   }
 });
 test('a closed port keeps its own reply',async t=>{
