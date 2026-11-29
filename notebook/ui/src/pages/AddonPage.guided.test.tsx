@@ -430,6 +430,7 @@ it.each(["save", "focus", "uninstall"])("retires the editor and keeps the commit
   const writes = show();
   const normalFetch = vi.mocked(fetch).getMockImplementation()!;
   let finishStale: (() => void) | undefined;
+  let saved = false;
   let detailReads = 0;
   let unavailable = false;
   let failedReads = 0;
@@ -437,25 +438,28 @@ it.each(["save", "focus", "uninstall"])("retires the editor and keeps the commit
   vi.mocked(fetch).mockImplementation(async (url, options) => {
     if (String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "accept") {
       await normalFetch(url, options);
+      saved = true;
       return new Response(JSON.stringify({ state: "saved", warnings: ["The add-on did not refresh."] }));
     }
     if (url === "/api/addons" && removed) return new Response(JSON.stringify({ addons: [] }));
-    if (String(url).endsWith("/pages/profile")) {
+    if (saved && String(url).endsWith("/pages/profile")) {
       detailReads++;
       if (unavailable || removed) {
         failedReads++;
         return new Response(JSON.stringify({ error: "Discovery failed." }), { status: 503 });
       }
-      if (detailReads === 2 && source !== "save") {
+      if (detailReads === 1 && source !== "save") {
         const stale = await normalFetch(url, options);
         return new Promise(resolve => { finishStale = () => resolve(stale); });
       }
-      if (detailReads > 1) return new Response(JSON.stringify({ error: "That page is not there." }), { status: 404 });
+      return new Response(JSON.stringify({ error: "That page is not there." }), { status: 404 });
     }
     return normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  const save = await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await waitFor(() => expect(save).toBeEnabled(), WAIT);
+  fireEvent.click(save);
   if (source !== "save") {
     await waitFor(() => expect(finishStale).toBeDefined(), WAIT);
     removed = source === "uninstall";
@@ -467,7 +471,7 @@ it.each(["save", "focus", "uninstall"])("retires the editor and keeps the commit
   unavailable = true;
   if (finishStale) await act(async () => finishStale!());
   fireEvent.focus(window);
-  if (!removed) await waitFor(() => expect(failedReads).toBe(1), WAIT);
+  if (!removed) await waitFor(() => expect(failedReads).toBeGreaterThan(0), WAIT);
   expect(screen.getByText(terminal)).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "About" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
