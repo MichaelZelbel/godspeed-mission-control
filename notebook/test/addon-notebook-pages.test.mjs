@@ -17,6 +17,7 @@ else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfwa
 const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'profile',title:'Profile',intro:'Set up your profile.',parts:[
   {kind:'text',id:'about',title:'About',label:'About you',guide:'Use your own words.',bind},{kind:'list',id:'likes',title:'Likes',bind:{...bind,section:'Likes'}},
   {kind:'people',id:'dates',title:'Dates',filter:{property:'relationship',value:'date'}},{kind:'action',id:'go',title:'Go',action:'refresh',label:'Go'},{kind:'blink',id:'x'},{kind:'choice',id:'pick',value:'tea',choices:[{id:'tea',title:'Tea'}],action:'pick'}]}]});
+const installationToken="fixture-installation-token";
 async function world(modelValue){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-addon-pages-')),copy=path.join(root,'.godspeed','addons','teston'),catalog=path.join(root,'catalog.json');
   fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(path.join(copy,'teston.mjs'),program);
@@ -24,7 +25,7 @@ async function world(modelValue){
   fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:['teston.mjs','setup'],check:['teston.mjs','check'],remove:['teston.mjs','remove'],pages:['teston.mjs','pages'],changed:['teston.mjs','changed']}]));
   fs.writeFileSync(path.join(root,'model.json'),JSON.stringify(modelValue??model({note:'Dating Profile.md',section:'About'})));
   const previous=process.env.GODSPEED_ADDON_CATALOG;process.env.GODSPEED_ADDON_CATALOG=catalog;
-  const service=await createService({root,port:0,webPort:0}),base='http://127.0.0.1:'+service.address.port;
+  const service=await createService({root,port:0,webPort:0,token:installationToken}),base='http://127.0.0.1:'+service.address.port;
   const get=async route=>{const r=await fetch(base+route);return {status:r.status,body:await r.json()};};
   const post=async(route,value)=>{const r=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});return {status:r.status,body:await r.json()};};
   const close=async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});if(previous===undefined)delete process.env.GODSPEED_ADDON_CATALOG;else process.env.GODSPEED_ADDON_CATALOG=previous;};
@@ -187,7 +188,8 @@ test('unsigned requests cannot use any of the integrated add-on endpoints',async
   const w=await world();
   try{
     const web='http://127.0.0.1:'+w.service.webAddress.port;
-    for(const [route,method] of [['','GET'],['/events','GET'],['/teston/pages/profile','GET'],['/teston/field','POST'],['/teston/action','POST'],['/teston/job/j-1','GET']]){
+    assert.equal((await fetch(web+'/api/functions/addon-chat',{method:'POST',body:'{}'})).status,401);
+    for(const [route,method] of [['','GET'],['/events','GET'],['/teston/pages/profile','GET'],['/teston/field','POST'],['/teston/field-proposal','POST'],['/teston/action','POST'],['/teston/job/j-1','GET']]){
       const response=await fetch(web+'/api/addons'+route,{method,body:method==='POST'?'{}':undefined});
       assert.equal(response.status,401,route);
       assert.equal((await response.json()).code,'SIGN_IN_REQUIRED');
@@ -378,4 +380,49 @@ test('CLI removal notifies both connected notebook clients',async()=>{
     assert.equal(JSON.parse(stdout).state,'removed');
     await Promise.all(clients.map(read=>read('data: []\n\n')));
   }finally{clearTimeout(deadline);controller.abort();await w.close();}
+});
+
+test('signed-in add-on chat prepares a checked revision and accepts only its session’s preview',async()=>{
+  const declaration=model(about);
+  Object.assign(declaration.pages[0].parts[0],{brief:'context',check:'validate'});
+  const w=await world(declaration);
+  try{
+    const root='http://127.0.0.1:'+w.service.webAddress.port;
+    const send=(route,data,cookie)=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data)});
+    const invitation=await (await send('/api/auth/bootstrap',{token:installationToken})).json();
+    const invite=new URLSearchParams(invitation.path.split('#')[1]).get('invite');
+    const credentials={username:'owner-test',password:'fixture password for add-on chat'};
+    const setup=await send('/api/auth/setup',{...credentials,invite});
+    assert.equal(setup.status,200);
+    const cookie=response=>response.headers.get('set-cookie').split(';')[0];
+    const first=cookie(setup),second=cookie(await send('/api/login',credentials));
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
+    const loaded=(await w.get('/api/addons/teston/pages/profile')).body.parts[0];
+    assert.equal(loaded.aiEligible,true);
+    assert.equal(loaded.check,'validate');
+    let calls=0;
+    w.service.domains.provider=async request=>{
+      calls++;
+      assert.match(request.context.addon_page.briefs[0].text,/Did context/);
+      return {reply:'Draft prepared.',field_changes:[{field:'about',value:'Model draft.'}]};
+    };
+    const draft=await send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id:crypto.randomUUID()},first);
+    assert.equal(draft.status,200);
+    const {data:{proposal}}=await draft.json();
+    assert.equal(calls,1);
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE);
+    assert.equal(w.service.store.list('command_receipts').length,0);
+    assert.equal(w.service.store.list('conversation_messages').length,0);
+    const post=async(data,session=first)=>(await send('/api/addons/teston/field-proposal',{page:'profile',...data},session)).json();
+    const revised=await post({operation:'prepare',id:proposal.id,values:{about:'My revision.'}});
+    assert.equal(revised.state,'ready');
+    const accept={operation:'accept',token:revised.proposal.token};
+    assert.equal((await post(accept,second)).state,'expired');
+    assert.equal((await post({operation:'accept',token:proposal.token})).state,'expired');
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE);
+    assert.equal((await post(accept)).state,'saved');
+    assert.equal((await post(accept)).state,'saved');
+    assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
+    assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
+  }finally{await w.close();}
 });
