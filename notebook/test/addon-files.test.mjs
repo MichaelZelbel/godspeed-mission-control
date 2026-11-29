@@ -311,26 +311,30 @@ test('a reload and start again before acknowledgement invokes an unlisted action
   assert.deepEqual(replies.map(reply=>reply.job),['held-1','held-1']);
 });
 
-test('overlapping quick submissions from the same button each get their own reply',async t=>{
+test('a second quick submission from the same button finishes while the first reply is held',async t=>{
   const w=await world(t);
   w.write('quick-held.json',false);
   const submit=answer=>w.request(api+'/action',{body:{page:'photos',part:'other',previous:null,input:{answer}}});
   const first=submit('Apricot');
-  let second;
+  let deadline;
   try{
     for(let i=0;i<200&&!w.read('quick-held.json');i++)await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(w.read('quick-held.json'),true);
-    second=submit('Blueberry');
-    // Let the second request reach the guard while the first command is held.
-    assert.equal((await w.request(page)).status,200);
+    const second=submit('Blueberry').then(async reply=>[reply.status,(await reply.json()).message]);
+    const timeout=new Promise((_,reject)=>{
+      deadline=setTimeout(()=>reject(new Error('Blueberry did not finish while Apricot was held')),2000);
+    });
+    assert.deepEqual(await Promise.race([second,timeout]),[200,'Blueberry']);
+    assert.equal(w.read('quick-Blueberry.json'),'Blueberry');
+    assert.equal(fs.existsSync(path.join(w.own,'quick-Apricot.json')),false);
   }finally{
+    clearTimeout(deadline);
     w.write('release-quick.json',true);
+    const reply=await first;
+    assert.equal(reply.status,200);
+    assert.equal((await reply.json()).message,'Apricot');
   }
-  const replies=await Promise.all([first,second]);
-  assert.deepEqual(replies.map(reply=>reply.status),[200,200]);
-  assert.deepEqual(await Promise.all(replies.map(async reply=>(await reply.json()).message)),['Apricot','Blueberry']);
   assert.equal(w.read('quick-Apricot.json'),'Apricot');
-  assert.equal(w.read('quick-Blueberry.json'),'Blueberry');
 });
 
 for(const listing of ['omitted','empty','other']){

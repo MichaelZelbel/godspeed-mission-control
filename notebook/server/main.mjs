@@ -854,8 +854,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           };
           if(input.previous===undefined&&!part.jobBacked&&!current)return send(res,200,remember(await addonNotebook.action(addonId,command,values)));
           if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
-          const startKey=JSON.stringify([key,revision,command]);
-          // Share a job acknowledgement, but run each quick submission with its own input.
+          // Listed jobs have one slot. For buttons that can answer immediately,
+          // only a repeat of the same submission should wait for its acknowledgement.
+          const submission=part.jobBacked||current
+            ?null
+            :[input.previous,Object.entries({...values}).sort(([a],[b])=>a<b?-1:a>b?1:0)];
+          const startKey=JSON.stringify([key,revision,command,submission]);
           for(let pending=startingJobs.get(startKey);pending;pending=startingJobs.get(startKey)){
             const answer=await pending;
             if(answer?.state==='working')return send(res,200,answer);
