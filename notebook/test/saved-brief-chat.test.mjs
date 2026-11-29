@@ -199,9 +199,54 @@ test('retained chat summarizes guide requests and tolerates an unavailable add-o
  for(const [name,input] of surfaces){
   assert.equal((await domains.invoke(name,{...input,message},session)).reply,'Ordinary chat reply.');
  }
- assert.equal(lookups,3);
+ assert.equal(lookups,1);
  const cancellation=new DOMException('Cancelled','AbortError');
  const controller=new AbortController();
  addonNotebook.walkPages=async signal=>{assert.equal(signal,controller.signal);controller.abort(cancellation);throw unavailable;};
  await assert.rejects(domains.invoke('note-chat',{message,signal:controller.signal},session),error=>error===cancellation);
+});
+
+function guideChatFixture(t){
+ const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-guide-scopes-'))),query=new QueryService(store);
+ t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
+ const page={id:'profile',title:'Profile',parts:[]};
+ const notes={addon:'fixture',page:{id:'notes',title:'Notes',parts:[{kind:'text',id:'body',label:'Body',aiEligible:true,bind:{note:'current.md',section:'Body'}}]}};
+ let lookups=0,providerCalls=0;
+ const addonNotebook={
+  walkPages:async()=>{lookups++;return [notes];},
+  installed:()=>({record:{commit:'fixture',checked_at:'now'}}),
+  page:async()=>page,
+ };
+ const domains=new Domains(query,{addonNotebook,provider:async({kind})=>{
+  providerCalls++;
+  return kind==='addon-chat'
+   ? {reply:'Ordinary add-on reply.',edit_intent:null,field_changes:[]}
+   : {reply:'Ordinary scoped reply.'};
+ }});
+ return {domains,inputs:Object.fromEntries(chatInputs(store)),lookups:()=>lookups,providerCalls:()=>providerCalls};
+}
+
+test('ordinary help stays in its scoped note or collection chat',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t);
+ for(const name of ['note-chat','collection-chat']){
+  assert.equal((await domains.invoke(name,{...inputs[name],message:'Help me with this note.'},session)).reply,'Ordinary scoped reply.');
+ }
+ assert.equal(lookups(),0);
+ assert.equal(providerCalls(),2);
+});
+
+test('an explicit walkthrough request links from general and add-on chat',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t);
+ const expected='Open [Notes](/dashboard/addons/fixture/notes?guide=1) and I will lead you through it, field by field.';
+ assert.equal((await domains.invoke('conversation-chat',{conversation_id:'notebook:general',message:'Lead me through Notes.'},session)).reply,expected);
+ assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message:'Lead me through Notes.'},session)).reply,expected);
+ assert.equal(providerCalls(),0);
+ assert.equal(lookups(),2);
+});
+
+test('an unmatched add-on walkthrough request keeps the ordinary dock reply',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t);
+ assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message:'Help me with taxes.'},session)).reply,'Ordinary add-on reply.');
+ assert.equal(providerCalls(),1);
+ assert.equal(lookups(),1);
 });

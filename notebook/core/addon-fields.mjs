@@ -219,7 +219,7 @@ function editText(content,section,field,value){
   if(field.range.start!==undefined&&after.start!==field.range.start){
     throw plain('A heading in this text would change which section the field uses.',{status:400});
   }
-  if(after.matching>Math.max(1,field.range.matching)){
+  if(field.range.start===undefined&&after.matching>1){
     throw plain('This text would add a duplicate heading for the field.',{status:400});
   }
   return replacement;
