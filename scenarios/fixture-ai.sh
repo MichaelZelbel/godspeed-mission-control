@@ -21,7 +21,7 @@ process.stdout.write(JSON.stringify({key:"scenario-"+randomUUID(), model:"scenar
     python3 "$HERE/telegram-through-hermes.py" serve --cases "$1" --ready "$ready"       --match-log "$FIXTURE_AI_LOG" <<<"$config" &
   fi
   FIXTURE_AI_PID=$!
-  trap 'kill "$FIXTURE_AI_PID" 2>/dev/null; wait "$FIXTURE_AI_PID" 2>/dev/null' EXIT
+  trap 'kill "$FIXTURE_AI_PID" 2>/dev/null || true; wait "$FIXTURE_AI_PID" 2>/dev/null || true' EXIT
   wait_for 10 "the fixture AI to listen on loopback" test -s "$ready" ||
     fail "the fixture AI did not start"
   FIXTURE_AI_URL="http://127.0.0.1:$(cat "$ready")/v1"

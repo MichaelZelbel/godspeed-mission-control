@@ -113,6 +113,10 @@ def serve(args):
                     match = None
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 match = None
+            if not config:
+                response = {"choices": [{"message": {"role": "assistant", "content": match[1]}}]} if match else {"error": "unknown text"}
+                self.send_json(200 if match else 500, response)
+                return
             if match:
                 name, answer = match
                 log("completion translate-" + name)
