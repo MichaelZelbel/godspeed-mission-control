@@ -3253,6 +3253,15 @@ else
 fi
 checkout_install_reached held-by-a-claim .install.log 'explicit new workspace' GODSPEED_SCENARIO_ROOT="$ISO/new"
 if [ -d "$ISO/new/.git" ]; then ok 'explicit new workspace is used'; else bad 'explicit new workspace was ignored'; fi
+checkout_install_reached held-by-a-claim .install.log 'checkout with a missing work directory' \
+  GODSPEED_SCENARIO_WORK="$ISO/new-work/nested"
+checkout_install_reached held-by-a-claim .install.log 'checkout with a missing workspace parent' \
+  GODSPEED_SCENARIO_ROOT="$ISO/new-parent/nested/workspace"
+if [ -d "$ISO/new-parent/nested/workspace/.git" ]; then
+  ok 'checkout uses the explicit workspace under a new parent'
+else
+  bad 'checkout missed the explicit workspace under a new parent'
+fi
 checkout_install_reached reminder-closed-elsewhere folder-install-a.log 'folder checkout' \
   GODSPEED_SCENARIO_MODES=folder GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
 checkout_install_reached reminder-closed-elsewhere connected-install-a.log 'connected checkout with explicit root' \
@@ -3281,7 +3290,14 @@ for alias in workspace-link product-link; do
     GODSPEED_SCENARIO_ROOT="$ISO/$alias/new"
   checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
     GODSPEED_SCENARIO_WORK="$ISO/$alias"
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_ROOT="$ISO/$alias/missing/nested/workspace"
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_WORK="$ISO/$alias/missing/nested"
+  if [ -e "$ISO/$alias/missing" ]; then bad "checkout created a parent under $alias"; fi
 done
+checkout_refuses_before_evidence held-by-a-claim 'must be outside the explicit workspace' \
+  GODSPEED_SCENARIO_ROOT="$ISO/overlap" GODSPEED_SCENARIO_WORK="$ISO/overlap/runs"
 for tree in home/godspeed-v2 product; do
   checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
     GODSPEED_SCENARIO_WORK="/$ISO/$tree"

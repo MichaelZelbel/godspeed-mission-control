@@ -138,6 +138,42 @@ scenario_inside_protected_tree() { # <destination> <protected trees...>
   return 1
 }
 
+scenario_directory_destination() { # <directory that may not exist yet>
+  local directory=$1 parent leaf
+  while [[ $directory == ?*/ ]]; do directory=${directory%/}; done
+  if [ -d "$directory" ]; then
+    scenario_physical_directory "$directory"
+    return
+  fi
+  [ ! -e "$directory" ] && [ ! -L "$directory" ] || return 1
+  leaf=${directory##*/}
+  parent=.
+  if [[ $directory == */* ]]; then parent=${directory%/*}; fi
+  parent=$(scenario_directory_destination "${parent:-/}") || return
+  parent=${parent%.}
+  case $leaf in
+    .) printf '%s.' "$parent" ;;
+    ..) parent=${parent%/*}; printf '%s.' "${parent:-/}" ;;
+    *) printf '%s.' "${parent%/}/$leaf" ;;
+  esac
+}
+
+scenario_make_parent() { # <checked physical destination>
+  local directory=$1 parent
+  if [ ! -d "$directory" ]; then
+    parent=${directory%/*}
+    scenario_make_parent "${parent:-/}" || return
+    # Open the checked parent and create only its immediate child. A competing
+    # run can make the same parent, but a symlink cannot redirect creation.
+    (
+      CDPATH= cd -P -- "${parent:-/}" &&
+        [ "$PWD" = "${parent:-/}" ] &&
+        { mkdir -- "${directory##*/}" 2>/dev/null || [ -d "${directory##*/}" ]; }
+    ) || return
+  fi
+  [ "$(scenario_physical_directory "$directory")" = "$directory." ]
+}
+
 prepare_local_scenario() { # [explicit workspace]
   local requested=${1:-} work parent developer product home root='' node run alias_needed alias_parent
   home=$(scenario_physical_directory "$HOME") || fail "the home folder $HOME could not be resolved"
@@ -151,13 +187,13 @@ prepare_local_scenario() { # [explicit workspace]
     fail "the product checkout $GODSPEED_SCENARIO_PRODUCT could not be resolved"
   product=${product%.}
   work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
-  work=$(scenario_physical_directory "$work") || fail "the local scenario work parent could not be resolved"
+  work=$(scenario_directory_destination "$work") || fail "the local scenario work parent could not be resolved"
   work=${work%.}
   if [ -n "$requested" ]; then
     while [[ $requested == ?*/ ]]; do requested=${requested%/}; done
     parent=.
     if [[ $requested == */* ]]; then parent=${requested%/*}; fi
-    parent=$(scenario_physical_directory "${parent:-/}") ||
+    parent=$(scenario_directory_destination "${parent:-/}") ||
       fail "the parent of local workspace $requested could not be resolved"
     parent=${parent%.}
     root=${parent%/}/${requested##*/}
@@ -170,13 +206,17 @@ prepare_local_scenario() { # [explicit workspace]
     if scenario_inside_protected_tree "$root" "${protected[@]}"; then
       fail "the local workspace $root is inside the developer workspace or product checkout"
     fi
-    if [ -e "$root" ] || [ -L "$root" ]; then
+    if [[ ${root##*/} == . || ${root##*/} == .. ]] || [ -e "$root" ] || [ -L "$root" ]; then
       fail "the local workspace $root must be a new directory"
+    fi
+    if scenario_inside_protected_tree "$work" "$root"; then
+      fail "the local scenario work parent $work must be outside the explicit workspace"
     fi
   fi
   node=$(node_bin) || fail "node is needed for a local scenario"
+  scenario_make_parent "$work" || fail "the local scenario work parent $work could not be made"
   # Let the shell open the parent with its original bytes. mktemp only needs the new name.
-  run=$(CDPATH= cd -P -- "$work" && mktemp -d "$SCENARIO.XXXXXX") ||
+  run=$(CDPATH= cd -P -- "$work" && [ "$PWD" = "$work" ] && mktemp -d "$SCENARIO.XXXXXX") ||
     fail "a private run directory could not be made in $work"
   run=${work%/}/$run
   GODSPEED_SCENARIO_WORK=$run
@@ -224,7 +264,9 @@ prepare_local_scenario() { # [explicit workspace]
     fail "the local scenario run directory could not be reported"
   scenario_git_identity
   if [ -n "$root" ]; then
-    mkdir -- "$root" || fail "the local workspace $root must be a new directory"
+    scenario_make_parent "$parent" || fail "the parent of local workspace $root could not be made"
+    (CDPATH= cd -P -- "$parent" && [ "$PWD" = "$parent" ] && mkdir -- "${root##*/}") ||
+      fail "the local workspace $root must be a new directory"
   fi
 }
 
