@@ -241,7 +241,9 @@ function useUpload() {
 const working: ActionReply = { state: "working", message: "Working…" };
 const reconnecting: ActionReply = { state: "working", message: "Reconnecting to the add-on…" };
 
-function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob?: string) {
+// `listed` is false for an add-on whose page lists no jobs: its job is followed while the page is
+// open, but only a listed job can be stopped.
+function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob?: string, listed = true) {
   const scope = useMemo(() => ({ part, file, fileAction }), [part, file, fileAction]);
   const settledStop = useRef<string>();
   const [start, setStart] = useState<{ previous?: string; job: string; reply: ActionReply }>();
@@ -332,7 +334,8 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
   return {
     answer: (!active && immediate && immediate.job === job ? immediate.answer : jobAnswer) ?? null,
     running: sending || active || (job !== undefined && observedAnswer === null),
-    canStop: active && stopping === undefined,
+    canStop: listed && active && stopping === undefined,
+    showStop: listed && active,
     active, run, stop,
   };
 }
@@ -368,30 +371,30 @@ function ActionFields({ part, inputs, change }: { part: Part; inputs: Record<str
   ));
 }
 
-function ActionPart({ part, api, listedJob }: { part: Part; api: Api; listedJob?: string }) {
+function ActionPart({ part, api, listedJob, listed }: { part: Part; api: Api; listedJob?: string; listed: boolean }) {
   const [inputs, setInputs] = useState<Record<string, string>>({});
-  const r = useManagedRun(api, { part: part.id! }, listedJob);
+  const r = useManagedRun(api, { part: part.id! }, listedJob, listed);
   return (
     <div className="space-y-2">
       <ActionFields part={part} inputs={inputs} change={setInputs} />
       <div className="flex gap-2">
         <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
-        {r.active && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
+        {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
       <ActionAnswer answer={r.answer} submit={(answer) => void r.run(inputs, answer)} />
     </div>
   );
 }
 
-function ChoicePart({ part, api, listedJob }: { part: Part; api: Api; listedJob?: string }) {
-  const r = useManagedRun(api, { part: part.id! }, listedJob);
+function ChoicePart({ part, api, listedJob, listed }: { part: Part; api: Api; listedJob?: string; listed: boolean }) {
+  const r = useManagedRun(api, { part: part.id! }, listedJob, listed);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
       <RadioGroup value={part.value ?? ""} aria-label={part.title} disabled={r.running} onValueChange={(choice) => void r.run({ choice })}>
         {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
       </RadioGroup>
-      {r.active && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
+      {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       <ActionAnswer answer={r.answer} submit={(answer) => void r.run({}, answer)} />
     </div>
   );
@@ -451,10 +454,10 @@ function UploadFile({ upload, api }: { upload: Upload; api: Api }) {
   );
 }
 
-function FileAction({ file, partId, action, api, listedJob }: {
-  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listedJob?: string;
+function FileAction({ file, partId, action, api, listedJob, listed }: {
+  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listedJob?: string; listed: boolean;
 }) {
-  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listedJob);
+  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listedJob, listed);
   const label = `${action.title} ${file.title}`;
   return (
     <div className="space-y-2">
@@ -463,14 +466,14 @@ function FileAction({ file, partId, action, api, listedJob }: {
           if (action.confirm && !window.confirm(`${label}?`)) return;
           void r.run({}, undefined, action.confirm);
         }}>{action.title}</Button>
-        {r.active && <Button size="sm" variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
+        {r.showStop && <Button size="sm" variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
       <ActionAnswer answer={r.answer} submit={(answer) => void r.run({}, answer)} />
     </div>
   );
 }
 
-function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string; api: Api; jobs: ListedJob[] }) {
+function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string; api: Api; jobs?: ListedJob[] }) {
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">{file.title}</CardTitle></CardHeader>
@@ -479,7 +482,7 @@ function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string;
         {file.state && <p className="text-sm text-muted-foreground">{file.state}</p>}
         <div className="flex flex-wrap items-start gap-2">
           {file.actions.map((action) => <FileAction key={action.id} file={file} partId={partId} action={action} api={api}
-            listedJob={jobs.find((entry) => entry.file === file.id && entry.fileAction === action.id)?.job} />)}
+            listedJob={jobs?.find((entry) => entry.file === file.id && entry.fileAction === action.id)?.job} listed={jobs !== undefined} />)}
           <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>
         </div>
       </CardContent>
@@ -487,7 +490,7 @@ function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string;
   );
 }
 
-function FilesPart({ part, api, jobs }: { part: Part; api: Api; jobs: ListedJob[] }) {
+function FilesPart({ part, api, jobs }: { part: Part; api: Api; jobs?: ListedJob[] }) {
   const files: FileItem[] = part.files;
   const uploads: Upload[] = part.uploads;
   return (
@@ -501,14 +504,14 @@ function FilesPart({ part, api, jobs }: { part: Part; api: Api; jobs: ListedJob[
   );
 }
 
-function Body({ part, api, jobs, ...location }: { part: Part; api: Api; jobs: ListedJob[] } & DraftLocation) {
-  const listedJob = jobs.find((entry) => entry.file === undefined)?.job;
+function Body({ part, api, jobs, ...location }: { part: Part; api: Api; jobs?: ListedJob[] } & DraftLocation) {
+  const listedJob = jobs?.find((entry) => entry.file === undefined)?.job, listed = jobs !== undefined;
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return <ActionPart part={part} api={api} listedJob={listedJob} />;
+    case "action": return <ActionPart part={part} api={api} listedJob={listedJob} listed={listed} />;
     case "files": return <FilesPart part={part} api={api} jobs={jobs} />;
-    case "choice": return <ChoicePart part={part} api={api} listedJob={listedJob} />;
+    case "choice": return <ChoicePart part={part} api={api} listedJob={listedJob} listed={listed} />;
     case "steps": return <StepsPart part={part} />;
     case "people": return <PeoplePart part={part} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
@@ -516,7 +519,8 @@ function Body({ part, api, jobs, ...location }: { part: Part; api: Api; jobs: Li
   }
 }
 
-export function AddonPart({ part, api, hidden, jobs, ...location }: { part: Part; api: Api; hidden?: boolean; jobs: ListedJob[] } & DraftLocation) {
+// `jobs` is undefined when the add-on's page lists no jobs at all.
+export function AddonPart({ part, api, hidden, jobs, ...location }: { part: Part; api: Api; hidden?: boolean; jobs?: ListedJob[] } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
     <Card hidden={hidden} className="break-words">

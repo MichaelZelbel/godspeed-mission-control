@@ -39,7 +39,7 @@ if(verb==='pages'){
     write('listing-held.json',true);
     for(let i=0;i<500&&!read('release-listing.json',false);i++)await new Promise(resolve=>setTimeout(resolve,10));
   }
-  response({format:1,pages:[{id:'photos',title:'Your photos',jobs:slot()?[{...slot().scope,job:slot().job}]:[],parts:[
+  response({format:1,pages:[{id:'photos',title:'Your photos',...(read('unlisted.json',false)?{}:{jobs:slot()?[{...slot().scope,job:slot().job}]:[]}),parts:[
     {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest'},
@@ -267,6 +267,26 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await observe(first,nextJob)).message,'Stopped.');
   assert.equal((await (await start('attempt-2')).json()).job,'attempt-3');
   assert.equal(w.read('job.json').count,3);
+});
+
+test('an add-on that lists no jobs still shows a slow button\'s progress and result while the page is open',async t=>{
+  const w=await world(t);
+  w.write('unlisted.json',true);
+  const started=await (await w.request(api+'/action',{body:{page:'photos',part:'suggest',previous:null}})).json();
+  assert.equal(started.state,'working');
+  assert.equal(started.job,'attempt-1');
+  assert.equal((await (await w.request(page)).json()).jobs,undefined);
+  const job=api+'/job/attempt-1',scope='?page=photos&part=suggest';
+  const observed=await w.request(job+scope);
+  assert.equal(observed.status,200);
+  assert.deepEqual(readActionReply(await observed.json(),{observation:true}).message,'Looking at photos.');
+  assert.equal((await w.request(job+'?page=photos&part=missing')).status,404);
+  assert.equal((await w.web(job+scope)).status,401);
+  w.write('job.json',{...w.read('job.json'),state:'done',message:'Suggestions ready.'});
+  const finished=await (await w.request(job+scope)).json();
+  assert.equal(finished.state,'done');
+  assert.equal(finished.message,'Suggestions ready.');
+  assert.equal((await w.request(job+'/stop',{body:{page:'photos',part:'suggest'}})).status,404);
 });
 
 test('a per-file job recovers and stops only under its original file and action',async t=>{

@@ -158,7 +158,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
-            : <AddonPart key={key} part={part} jobs={page.jobs?.filter((entry) => entry.part === part.id) ?? []} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} />)}
+            : <AddonPart key={key} part={part} jobs={page.jobs?.filter((entry) => entry.part === part.id)} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} />)}
         </>)}
     </div>
   );

@@ -437,6 +437,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   async function scopedJob(res,addonId,pageId,scope,jobId,stop,missing){
     if(!validJobId(jobId)||!validJobScope(scope))return missing();
     const page=await addonNotebook.page(addonId,pageId,{strict:true});
+    // An add-on whose page lists no jobs (one written before job listings) still has its job
+    // read while the page is open, as before; Stop and recovery stay with listed jobs.
+    if(!stop&&page&&!page.jobs&&page.parts.some(p=>p.id===scope.part)){const answer=await addonNotebook.job(addonId,jobId);return answer?send(res,200,answer):missing();}
     if(!page?.jobs?.some(entry=>sameJobScope(entry,scope)&&entry.job===jobId))return missing();
     const answer=await addonNotebook.job(addonId,jobId,{managed:true,stop});
     if(!addonNotebook.installed(addonId))return missing();

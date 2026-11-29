@@ -117,6 +117,27 @@ it("uses listed pictures, confirms removal, and retains a failed upload selectio
   }
 });
 
+it("follows a job from an add-on that lists no jobs while the page is open, without a Stop", async () => {
+  vi.useFakeTimers();
+  let current = { state: "working", message: "Looking at photos.", progress: 0.25 };
+  const calls = stub(({ url }) => {
+    if (url === page) return { data: { id: "photos", title: "Your photos", parts } };
+    if (url === api + "/action") return { data: { state: "working", job: "attempt-1", message: "" } };
+    if (url === job + scope) return { data: current };
+  });
+  await show();
+  await click("Suggest");
+  expect(screen.getByText("Looking at photos.")).toBeVisible();
+  expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  current = { state: "done", message: "Suggestions ready.", progress: 1 };
+  await tick(2000);
+  expect(screen.getByText("Suggestions ready.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+  expect(calls.filter(c => c.url === job + scope).length).toBeGreaterThanOrEqual(2);
+});
+
 it("recovers progress, retries transient observations, and stops and restarts beside the same button", async () => {
   vi.useFakeTimers();
   let listed = "attempt-1", polls = 0, stopRequests = 0;
