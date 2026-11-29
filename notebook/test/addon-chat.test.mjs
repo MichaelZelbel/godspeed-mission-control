@@ -496,6 +496,17 @@ test('"help me with my dating profile" answers with the page link when such a pa
   assert.equal(await guideLink({},'help me with my dating profile'),null);
 });
 
+test('walk links skip opted-out pages for both title matching and the dating shortcut',async()=>{
+  const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
+  const disabled={addon:'wingman',page:{id:'want',title:'Dating Profile',walk:false,parts}};
+  const enabled={addon:'wingman',page:{id:'your-way',title:'Dating Profile',walk:true,parts}};
+  for(const message of ['help me with my dating profile','lead me through Profile']){
+    assert.equal(await guideLink({walkPages:async()=>[disabled]},message),null);
+    assert.deepEqual(await guideLink({walkPages:async()=>[disabled,enabled]},message),
+      {url:'/dashboard/addons/wingman/your-way?guide=1',title:'Dating Profile'});
+  }
+});
+
 test('the dating profile shortcut picks Your way even when Photos comes first',async()=>{
   const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
   const photos={addon:'wingman',page:{id:'photos',title:'Photos',intro:'Your dating profile',parts}};

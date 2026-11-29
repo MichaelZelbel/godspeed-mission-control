@@ -18,13 +18,13 @@ const proposalFor = (id: string, label: string, listLikes = false) => ({
   fields: [{ id, label, value: listLikes && id === "likes" ? ["Draft for " + label] : "Draft for " + label, explicit: true }],
 });
 
-function show({ about = "", url = "/dashboard/addons/guided/profile", steps = false, linked = false, listLikes = false } = {}) {
+function show({ about = "", url = "/dashboard/addons/guided/profile", steps = false, linked = false, listLikes = false, walk = undefined as boolean | undefined } = {}) {
   const writes: Record<string, unknown>[] = [];
   vi.stubGlobal("fetch", vi.fn(async (route: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : null;
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
     if (route.endsWith("/pages/profile")) return json({
-      id: "profile", title: "Profile", parts: [
+      id: "profile", title: "Profile", walk, parts: [
         ...(steps ? [{ kind: "steps", id: "progress", steps: [{ title: "About", state: "done" }, { title: "Likes", state: "current" }] }] : []),
         { id: "about", kind: "text", label: "About", guide: "Say who you are. Keep it warm. Never invent anything.", binding: "a", aiEligible: true, value: about },
         ...(linked ? [{ id: "alias", kind: "text", label: "Linked summary", binding: "alias", aiEligible: true, value: about }] : []),
@@ -136,9 +136,45 @@ it("Save draft and next saves only that draft, then moves to the next field", as
   expect(writes.filter(w => w.operation === "accept")).toHaveLength(1);
 });
 
-it("?guide=1 starts the walk by itself", async () => {
-  show({ url: "/dashboard/addons/guided/profile?guide=1" });
+it.each([true, undefined])("?guide=1 starts the walk by itself with walk=%s", async walk => {
+  show({ walk, url: "/dashboard/addons/guided/profile?guide=1" });
   expect(await screen.findByRole("region", { name: "Guided walk" }, WAIT)).toHaveTextContent("Step 1 of 2: About");
+});
+
+it("an opted-out page ignores the guide query and offers no walk control", async () => {
+  const writes = show({ walk: false, url: "/dashboard/addons/guided/profile?guide=1" });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByRole("button", { name: "Lead me through" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+  expect(asked()).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+it("a live opt-out stops guiding, retains the draft and ignores the departed reply", async () => {
+  let complete!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  const writes = show({ walk: true });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
+  await act(async () => complete({ data: { reply: "Here is a draft.", proposal: proposalFor("about", "About") } }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for About"), WAIT);
+  invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  await chat("Can we revise this?");
+  await waitFor(() => expect(asked()).toHaveLength(2), WAIT);
+
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    const response = await normalFetch(url, options);
+    if (!String(url).endsWith("/pages/profile")) return response;
+    return new Response(JSON.stringify({ ...await response.json(), walk: false }));
+  });
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull(), WAIT);
+  expect(screen.queryByRole("button", { name: "Lead me through" })).toBeNull();
+  await act(async () => complete({ data: { reply: "Late reply", proposal: proposalFor("about", "Late") } }));
+  expect(screen.queryByText("Late reply")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for About");
+  expect(writes).toEqual([]);
 });
 
 async function chat(text: string) {

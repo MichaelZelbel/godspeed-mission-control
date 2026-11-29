@@ -15,7 +15,7 @@ import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
 import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
 // The add-on declares the page as data. The notebook draws it with its own components.
-type Page = { id: string; title: string; intro?: string; chat?: { label: string; prompt?: string }; parts: Part[]; jobs?: ListedJob[] };
+type Page = { id: string; title: string; intro?: string; walk?: boolean; chat?: { label: string; prompt?: string }; parts: Part[]; jobs?: ListedJob[] };
 const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
 const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
 const toApi = (id: string) => `/api/addons/${id}`;
@@ -266,8 +266,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     isBound(part) && part.id && (part.aiVisible ?? part.aiEligible) ? [[part.id, part.binding] as const] : [],
   ));
   const visibility = JSON.stringify([...visible].sort(([a], [b]) => a.localeCompare(b)));
-  const current = useRef({ eligible, visibility, bound });
-  current.current = { eligible, visibility, bound };
+  const walkEnabled = !!page && page.walk !== false && eligible.size > 0;
+  const current = useRef({ eligible, visibility, bound, walkEnabled });
+  current.current = { eligible, visibility, bound, walkEnabled };
   const allowed = (proposal: AddonProposal) => proposal.fields.every(field => current.current.eligible.has(field.id));
   const canReview = (proposal: AddonProposal) => page && proposal.fields.every(field =>
     !bound.has(field.id) || eligible.has(field.id),
@@ -339,7 +340,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     if (suspended) throw new Error("Wait for this page to reload.");
     if (step) field = step.field;
     const scope = current.current.visibility;
-    const inStep = () => live.current && current.current.visibility === scope && (!step || walkStep.current === step);
+    const inStep = () => live.current && current.current.visibility === scope && (!step || (current.current.walkEnabled && walkStep.current === step));
     if (proposals.getSnapshot().operation === "saving") throw new Error("Wait until the draft is saved.");
     const request = ++turn.current;
     const seen = [...editors.current].filter(([id]) => visible.has(id))
@@ -398,7 +399,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const requestDraft = async (field: string, step?: NonNullable<typeof walkStep.current>) => {
     if (!current.current.eligible.has(field)) return;
     const scope = current.current.visibility;
-    const stillHere = () => live.current && current.current.visibility === scope && (!step || walkStep.current === step);
+    const stillHere = () => live.current && current.current.visibility === scope && (!step || (current.current.walkEnabled && walkStep.current === step));
     active.current = field;
     setRequesting(true);
     setProblem("");
@@ -457,17 +458,17 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   };
   const startWalk = useCallback(() => {
     const ids = [...current.current.eligible.keys()];
-    if (!ids.length) return;
+    if (!current.current.walkEnabled) return;
     setWalk(previous => previous ?? { order: ids, index: -2, run: Date.now() });
     setOpenRequest(count => count + 1);
   }, []);
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (wantsGuide && fieldParts.length && !autoStarted.current) {
+    if (wantsGuide && walkEnabled && !autoStarted.current) {
       autoStarted.current = true;
       startWalk();
     }
-  }, [wantsGuide, fieldParts.length, startWalk]);
+  }, [wantsGuide, walkEnabled, startWalk]);
   // index -2 means "not placed yet": place it at the first field not done or empty.
   useEffect(() => {
     if (walk && walk.index === -2 && page) {
@@ -478,7 +479,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const walkField = walk && walk.index >= 0 ? walk.order[walk.index] : undefined;
   useEffect(() => {
     const key = walk && walkField ? JSON.stringify([walk.run, walkField, visibility]) : "";
-    if (suspended || !key || walked.current === key) return;
+    if (!walkEnabled || suspended || !key || walked.current === key) return;
     walked.current = key;
     const part = partOf(walkField!);
     if (!part) return;
@@ -507,7 +508,11 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     walked.current = "";
     setWalk(null);
   };
-  useEffect(() => { if (walk && (!page || (walkField && !eligible.has(walkField)))) stop("invalidate"); });
+  useEffect(() => {
+    if (!walk) return;
+    if (page?.walk === false) stop();
+    else if (!walkEnabled || (walkField && !eligible.has(walkField))) stop("invalidate");
+  });
   const moveWalk = (to: number) => {
     leaveStep("move");
     walked.current = "";
@@ -519,7 +524,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     else moveWalk(walk.index + 1);
   };
   const navigateWalk = (action: "next" | "skip" | "back" | "stop") => {
-    if (!walk) return;
+    if (!walk || !current.current.walkEnabled) return;
     if (suspended) return "Wait for this page to reload.";
     if (proposals.getSnapshot().operation === "saving") return "Wait until the draft is saved.";
     if (action === "stop") { stop(); return "Stopped."; }
@@ -532,7 +537,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     advance();
     return action === "skip" ? "Skipped." : "Next field.";
   };
-  const walkPanel = walk && walk.index !== -2 ? (() => {
+  const walkPanel = walkEnabled && walk && walk.index !== -2 ? (() => {
     const part = walkField ? partOf(walkField) : undefined;
     const guide = guideOf(part);
     const stepDraft = draft && walkStep.current?.proposals.has(draft.proposal.id) ? draft : undefined;
@@ -596,13 +601,13 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       focus: (field?: string) => { active.current = field; },
       visit: walkStep.current,
       activeQuestion,
-      isCommand: walk ? (text: string) => walkCommand(text) !== undefined : undefined,
+      isCommand: walkEnabled && walk ? (text: string) => walkCommand(text) !== undefined : undefined,
       command: (text: string) => {
         const action = walkCommand(text);
         return action && navigateWalk(action);
       },
     }, walk: <>
-      {!walk && fieldParts.length > 0 && <Button type="button" variant="outline" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
+      {!walk && walkEnabled && <Button type="button" variant="outline" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
       {walkPanel}
     </>,
     saveFeedback: saveWarning && <p role="alert">{saveWarning}</p>,

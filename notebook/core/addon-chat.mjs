@@ -163,7 +163,7 @@ export async function guideLink(addons,message,signal){
   if(!topic||!addons?.walkPages)return null;
   const wanted=words(topic).filter(w=>!FILLER.has(w));
   if(!wanted.length)return null;
-  const pages=await addons.walkPages(signal);
+  const pages=(await addons.walkPages(signal)).filter(({page})=>page.walk!==false);
   const datingProfile=wanted.join(' ')==='dating profile';
   if(datingProfile){
     for(const id of ['want','way','your-way']){
