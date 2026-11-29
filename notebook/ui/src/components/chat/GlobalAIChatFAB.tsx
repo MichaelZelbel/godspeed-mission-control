@@ -327,7 +327,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     [setState],
   );
 
-  const sendMessage = useCallback(async (override?: unknown) => {
+  const sendMessage = useCallback(async (override?: unknown, accepted?: () => void) => {
     const resend = override instanceof Resend;
     // A message handed in (openFloatingChat) is sent as if typed; a click or key event is not one.
     const text = (typeof override === "string" ? override : input).trim();
@@ -353,6 +353,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     followRef.current=true;setState(nextState);
     if (!resend) {setInput("");setFiles([]);}
     setIsLoading(true);setSendingAt(at);stoppedRef.current=false;requestRef.current=crypto.randomUUID();
+    accepted?.();
 
     try {
       if (addonChat) {
@@ -544,8 +545,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   const usedStarter = useRef("");
   useEffect(() => {
     if (!open || !session || !starter?.message || usedStarter.current === starter.id) return;
-    usedStarter.current = starter.id;
-    void sendMessage(starter.message);
+    void sendMessage(starter.message, () => { usedStarter.current = starter.id; });
   }, [open, session, starter, sendMessage]);
 
   // A message handed in with openFloatingChat goes out once the panel is open and free; after a

@@ -416,7 +416,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         const label = labelOf(partOf(id) ?? { kind: "text", id, label: id });
         openAddonChat(addon, pageId, {
           field: id, label,
-          prompt: `Help me with ${label}. Ask me what you need, then show one result I can save here.`,
+          prompt: `Draft ${label} with me. Ask me what you need, then show one result I can save here.`,
         });
       } : undefined,
       busy: busy || requesting,

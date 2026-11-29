@@ -123,6 +123,25 @@ it("opens the page conversation about one declared topic and sends its starting 
   } });
 });
 
+it("queues a different field starter clicked while the previous reply is still in flight", async () => {
+  let finishFirst!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Let us draft Summary." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Ask Godspeed about About" }, WAIT));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("addon-chat", { body: expect.objectContaining({
+    field: "about", message: "Draft About with me. Ask me what you need, then show one result I can save here.",
+  }) }), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Ask Godspeed about Summary" }));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  finishFirst({ data: { reply: "Tell me what About should say." }, error: null });
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
+  expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: expect.objectContaining({
+    field: "summary", message: "Draft Summary with me. Ask me what you need, then show one result I can save here.",
+  }) });
+  expect(await screen.findByText("Let us draft Summary.", undefined, WAIT)).toBeVisible();
+});
+
 it("edits, undoes and remounts a linked draft before saving the checked group once", async () => {
   invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: preview }, error: null });
   const { writes } = showPage();
