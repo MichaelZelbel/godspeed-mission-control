@@ -355,7 +355,35 @@ The add-on's catalog entry (`third-party/addons/catalog.json`) names two optiona
 - For ordinary page actions, `action <id>` gets the inputs as JSON on stdin and prints `{"state": "done|ask|failed|working", "message": "...", "refresh": false, "job": "<id>"}`. For `ask`, the notebook shows the message as a question and sends the reply to the same action as the `answer` input alongside its original inputs. For `working` with a job ID, the notebook asks `job <id>` every two seconds while the page is open. The notebook shows long messages in full under More.
 - Every page load calls `pages` again, including the reload after a field save, action or finished job. The menu can reuse its summary for one minute and refreshes it after those operations. The add-on has 20 seconds to answer `pages` and 120 seconds for an action. When `pages` fails, the add-on has no menu entry and Settings > Add-ons says so in one line.
 
-Limits: `files` parts come later. A note whose heading appears twice uses the first one.
+### Pictures and downloads
+
+A `files` part lists pictures and the actions available for each one.
+
+```json
+{"kind": "files", "id": "photos", "title": "Pictures",
+ "files": [{"id": "beach", "title": "Beach", "state": "Kept",
+            "path": "/absolute/add-on-data/beach.png", "mediaType": "image/png",
+            "actions": [{"id": "keep", "title": "Keep", "action": "keep"},
+                        {"id": "drop", "title": "Drop", "action": "drop", "confirm": true}]}],
+ "uploads": [{"kind": "portrait", "title": "Add a portrait", "action": "upload-photo"}],
+ "downloadAll": {"title": "photos.zip", "path": "/absolute/add-on-data/photos.zip"}}
+```
+
+- File IDs, per-file action IDs, and upload kinds must be unique within their respective lists. They and the command IDs use the same grammar as part IDs. Keep a file's ID stable. Each path must name a canonical, absolute, regular local file. The browser receives only the notebook URLs, labels and selectors.
+- Previews and downloads use the notebook's usual sign-in rules. The loopback notebook recognizes the local owner automatically. The web listener requires a valid session. Every file response checks the latest accepted listing before it starts. Set `mediaType` to exactly `image/jpeg`, `image/png`, `image/webp`, `image/gif` or `image/avif` to show a preview. Missing, differently capitalized or other values offer a download. The optional archive is a finished file supplied by the add-on. Its title is the suggested filename.
+- Per-file buttons use the existing action endpoint with `{page,part,file,fileAction}`. An action with `confirm: true` or a `drop` ID or command requires the person's confirmation and `confirmed: true`. The notebook calls the selected command with `{file}` and the job context below on stdin. A reply of `ask` shows an answer box on that card and sends `answer` back to the same listed file and action. Mark any action that erases the person's data with `confirm: true`.
+- Uploads go to `POST /api/addons/<addon>/pages/<page>/files/<part>/upload/<kind>` as multipart form data with one `file` field. The notebook applies the same file limit as note attachments and hands the declared action `{kind,path,name,mediaType}`. The original name is metadata. The path is a private temporary file. Durably adopt the file into add-on storage before replying `done`. Reply `failed` with a short reason if you cannot keep it. Upload handoff is synchronous. The notebook cleans up staging after the command and does not copy the file into notes or Git.
+
+### Actions that run as jobs
+
+Ordinary, choice and per-file actions can recover jobs after reload or on another device connected to the same notebook. An ordinary action lists its latest attempt as `"jobs": [{"part": "scan", "job": "scan-1"}]`. A per-file entry also includes `file` and `fileAction`, for example `{"part":"photos","file":"beach","fileAction":"scan","job":"beach-1"}`. List at most one attempt per button, and keep its selectors available while it can be recovered. No `jobBacked` flag is needed. IDs use letters, digits, periods, underscores and hyphens, up to 80 characters, and cannot be `.` or `..`. Keep the attempt listed through completion, failure or stop until a new attempt replaces it.
+
+- The browser sends the previous job ID, or `null` if none was listed, as `previous` on the action request. The notebook adds its own `notebookJob: {page,part,previous}` to command stdin, with `file` and `fileAction` included in that object for per-file actions. Under one atomic claim, compare that predecessor to the current slot before starting work. Return the existing job for a working slot or a stale request, including when the current job already finished. Only a matching terminal predecessor or an empty slot with a null predecessor can start a new attempt. Persist the claim before starting work or acknowledging it. Use a new ID for each new attempt.
+- A job start can reply with `{"job":"scan-1"}` or an ordinary working reply with the job ID. Quick and question replies still work. The answer to a question keeps the original inputs and predecessor.
+- The notebook polls `GET /api/addons/<addon>/job/<job>?page=<page>&part=<part>` immediately and two seconds after each reply while working. Per-file observations also send `file` and `fileAction` as query parameters. The underlying `job <id>` command reports `working`, `done` or `failed`, with a plain message and optional progress from 0 to 1. Give a failed job a single sentence explaining why. Keep the state and result readable across notebook restarts. The notebook retries temporary status failures and reads the page again when the listed attempt changes.
+- The Stop button posts `{page,part}` (also `file` and `fileAction` for a per-file button) to `/api/addons/<addon>/job/<job>/stop`. The notebook checks that the attempt is still listed and calls `job <id> --stop`. Stop the named attempt durably, accept repeated stops, and return the actual state. Use `failed` with a short stopped reason if cancellation won. If completion won, return that result. Keep reporting `working` until cancellation settles.
+
+A note whose heading appears twice uses the first one.
 
 ## Adding and removing an add-on
 
