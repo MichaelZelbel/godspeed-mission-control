@@ -116,3 +116,19 @@ it("hands off a closed stream while preserving native reconnection and reconcili
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("reconciles a default consumer on the timer when its only stream closes", async () => {
+  const { first, streams, fetch } = await tabs();
+  vi.useFakeTimers();
+  renderHook(() => first.useAddonCatalog());
+  await act(async () => {});
+  expect(streams).toHaveLength(1);
+  await act(async () => {
+    streams[0].readyState = 2;
+    streams[0].onerror?.();
+  });
+  fetch.mockClear();
+  await act(async () => { vi.advanceTimersByTime(first.ADDON_REFRESH_MS); });
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(streams).toHaveLength(1);
+});
