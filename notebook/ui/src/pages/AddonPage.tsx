@@ -233,6 +233,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     if (!live.current || current.current.visibility !== scope) throw new Error("The page changed. Please try again.");
     return {
       field: current.current.bound.has(field) ? field : undefined, proposal_id,
+      onDraftUnavailable: () => {
+        if (live.current && proposal_id && proposals.getSnapshot().draft?.proposal.id === proposal_id) setExpired(true);
+      },
       receive: (proposal: AddonProposal) => {
         if (live.current && (current.current.visibility !== scope || !allowed(proposal))) return;
         proposals.receive(proposal, live.current && proposals.getSnapshot().operation !== "saving" && turn.current === request &&

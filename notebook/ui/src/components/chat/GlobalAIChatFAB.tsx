@@ -81,6 +81,7 @@ export type AddonChatContext = {
     field?: string;
     proposal_id?: string;
     receive: (proposal: AddonProposal) => void;
+    onDraftUnavailable?: () => void;
   }>;
 };
 // The same conversation opened in its own window (/dashboard/chat?page=identity).
@@ -354,10 +355,11 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
 
     try {
       if (addonChat) {
-        const { field, proposal_id, receive } = await addonChat.prepare();
+        const { field, proposal_id, receive, onDraftUnavailable } = await addonChat.prepare();
         if (stoppedRef.current) return;
         const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: userMsg.content }, requestRef.current);
         if (stoppedRef.current) return;
+        if (response.draftUnavailable) onDraftUnavailable?.();
         if (response.proposal) receive(response.proposal);
         setState({
           ...nextState,

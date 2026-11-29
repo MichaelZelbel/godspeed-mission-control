@@ -297,3 +297,21 @@ it("releases the composer when Stop cancels a pending add-on reply", async () =>
   await screen.findByRole("button", { name: "Send message" }, WAIT);
   expect(message).toBeEnabled();
 });
+
+it("offers to prepare an unavailable chat draft again without dropping its local edits", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "Prepare the draft again.", draftUnavailable: true }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Draft About" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  const about = screen.getByRole("textbox", { name: "About" });
+  fireEvent.change(about, { target: { value: "My words " } });
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Shorter" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Prepare again" }, WAIT));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
+  expect(about).toHaveValue("My words ");
+  expect(writes.at(-1)).toMatchObject({ operation: "prepare", values: { about: "My words " }, previous: { baseline: "original" } });
+});

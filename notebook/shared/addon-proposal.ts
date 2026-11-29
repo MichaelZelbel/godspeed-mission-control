@@ -19,7 +19,10 @@ export type PrepareResult = { state: "ready"; proposal: AddonProposal } | Failur
 export type AcceptResult = { state: "saved"; warnings: string[] } | Failure;
 export type ProposalResult = PrepareResult | AcceptResult;
 
-export type AddonReply = { reply: string; proposal?: AddonProposal };
+export type AddonReply = { reply: string } & (
+  | { proposal?: AddonProposal; draftUnavailable?: never }
+  | { draftUnavailable: true; proposal?: never }
+);
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -57,6 +60,8 @@ export function isProposalResult(value: unknown): value is ProposalResult {
 }
 
 export function isAddonReply(value: unknown): value is AddonReply {
-  return object(value) && typeof value.reply === "string" &&
-    (value.proposal === undefined || preview(value.proposal));
+  if (!object(value) || typeof value.reply !== "string") return false;
+  return value.draftUnavailable === undefined
+    ? value.proposal === undefined || preview(value.proposal)
+    : value.draftUnavailable === true && value.proposal === undefined;
 }

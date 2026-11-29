@@ -281,10 +281,13 @@ test('checked revisions reach the model and unusable draft references stop the t
   assert.ok(followup.proposal);
   const unavailable=provider=>f.answer(provider,{message,field:'about',proposal_id:ready.id});
   const unreachable=()=>assert.fail('An unusable draft must not reach the provider');
-  f.edit(f.contents().replace('Original.','New baseline.'));
-  assert.match((await unavailable(unreachable)).reply,/no longer available/);
+  assert.equal((await f.accept(followup.proposal)).state,'saved');
+  assert.equal((await f.answer(unreachable,{message,proposal_id:followup.proposal.id})).draftUnavailable,true);
+  assert.equal((await unavailable(unreachable)).draftUnavailable,true);
+  f.store.save('notes',{id:f.secret.id,ai_visibility:'visible'});
+  assert.equal((await unavailable(unreachable)).draftUnavailable,true);
   f.chat.drafts.delete(ready.id);
-  assert.match((await unavailable(unreachable)).reply,/no longer available/);
+  assert.equal((await unavailable(unreachable)).draftUnavailable,true);
 });
 
 test('a private name in the synthetic Draft message does not block another field',async t=>{
