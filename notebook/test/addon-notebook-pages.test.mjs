@@ -7,19 +7,24 @@ import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
 import {readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
+const sampledStage='pages';
+const stopFiles={setting:'stop-stage',marker:'stop-pid',observation:'stop-pid-observation'};
+const stopStage=([verb,action])=>verb==='action'?action:verb;
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
-const stopFile=w+'/stop-stage';
-if(fs.existsSync(stopFile)&&fs.readFileSync(stopFile,'utf8')===(verb==='action'?rest[0]:verb)){
-  const marker=w+'/stop-pid';
-  if(verb==='pages'){
+const stopStage=${stopStage};
+const stopFiles=${JSON.stringify(stopFiles)};
+const setting=w+'/'+stopFiles.setting,stage=stopStage([verb,...rest]);
+if(fs.existsSync(setting)&&fs.readFileSync(setting,'utf8')===stage){
+  const marker=w+'/'+stopFiles.marker;
+  if(stage===${JSON.stringify(sampledStage)}){
     const write=fs.writeFileSync;
     fs.writeFileSync=(file,value)=>{
       if(file!==marker+'.tmp'&&file!==marker)return write(file,value);
       // Split Node's native write into open and write so this sample always lands between them.
       const fd=fs.openSync(file,'w');
       try{
-        fs.mkdirSync(marker+(fs.existsSync(marker)?'-visible':'-absent'));
+        write(w+'/'+stopFiles.observation,JSON.stringify(fs.existsSync(marker)));
         write(fd,value);
       }finally{fs.closeSync(fd);}
     };
@@ -40,16 +45,17 @@ const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'prof
 const installationToken="fixture-installation-token";
 async function world(modelValue){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-addon-pages-')),copy=path.join(root,'.godspeed','addons','teston'),catalog=path.join(root,'catalog.json');
-  fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(path.join(copy,'teston.mjs'),program);
+  const script='teston.mjs',entrypoint=path.join(copy,script);
+  fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(entrypoint,program);
   fs.writeFileSync(path.join(root,'.godspeed','addons','added.json'),JSON.stringify({teston:{commit:'c1',checked_at:'2026-11-28T00:00:00Z'}}));
-  fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:['teston.mjs','setup'],check:['teston.mjs','check'],remove:['teston.mjs','remove'],pages:['teston.mjs','pages'],changed:['teston.mjs','changed']}]));
+  fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:[script,'setup'],check:[script,'check'],remove:[script,'remove'],pages:[script,'pages'],changed:[script,'changed']}]));
   fs.writeFileSync(path.join(root,'model.json'),JSON.stringify(modelValue??model({note:'Dating Profile.md',section:'About'})));
   const previous=process.env.GODSPEED_ADDON_CATALOG;process.env.GODSPEED_ADDON_CATALOG=catalog;
   const service=await createService({root,port:0,webPort:0,token:installationToken}),base='http://127.0.0.1:'+service.address.port;
   const get=async route=>{const r=await fetch(base+route);return {status:r.status,body:await r.json()};};
   const post=async(route,value)=>{const r=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});return {status:r.status,body:await r.json()};};
   const close=async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});if(previous===undefined)delete process.env.GODSPEED_ADDON_CATALOG;else process.env.GODSPEED_ADDON_CATALOG=previous;};
-  return {root,service,base,catalog,get,post,close};
+  return {root,service,base,catalog,entrypoint,get,post,close};
 }
 const about={note:'Dating Profile.md',section:'About'};
 const bindingOf=({note,section})=>hash([note,section]);
@@ -215,8 +221,7 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     setModel('After job');
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'working');
     assert.equal(await menu(),'After action');
-    const programPath=path.join(w.root,'.godspeed/addons/teston/teston.mjs');
-    fs.writeFileSync(programPath,program.replace("state:'working',message:'Halfway'","state:'done',message:'Done'"));
+    fs.writeFileSync(w.entrypoint,program.replace("state:'working',message:'Halfway'","state:'done',message:'Done'"));
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'done');
     assert.equal(await menu(),'After job');
   }finally{await w.close();}
@@ -385,8 +390,7 @@ test('list add, edit and remove preserve untouched Markdown, even when item labe
 test('unknown action and job states return the plain malformed-response failure',async()=>{
   const w=await world();
   try{
-    const file=path.join(w.root,'.godspeed/addons/teston/teston.mjs');
-    fs.writeFileSync(file,program.replace("state:'done'","state:'unknown'").replace("state:'working'","state:'unknown'"));
+    fs.writeFileSync(w.entrypoint,program.replace("state:'done'","state:'unknown'").replace("state:'working'","state:'unknown'"));
     const expected={state:'failed',message:'The add-on did not answer.',refresh:false};
     assert.deepEqual((await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}})).body,expected);
     assert.deepEqual((await w.get('/api/addons/teston/job/j-1')).body,expected);
@@ -472,37 +476,41 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal((await post(accept)).state,'saved');
     assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
-    const fixture=path.join(w.root,'.godspeed','addons','teston','teston.mjs');
-    const stagePids=new Map();
+    const stageChildren=new Map();
     const spawn=childProcess.spawn;
     spawnMock=t.mock.method(childProcess,'spawn',(executable,args,options)=>{
       const child=spawn(executable,args,options);
-      if(args?.[0]===fixture&&options?.env?.GODSPEED_WORKSPACE===w.root)
-        stagePids.set(args[1]==='action'?args[2]:args[1],child.pid);
+      if(args?.[0]===w.entrypoint&&options?.env?.GODSPEED_WORKSPACE===w.root)
+        stageChildren.set(stopStage(args.slice(1)),child);
       return child;
     });
     syncBuiltinESMExports();
+    const marker=path.join(w.root,stopFiles.marker),setting=path.join(w.root,stopFiles.setting);
+    const observation=path.join(w.root,stopFiles.observation);
     for(const stage of ['pages','context','validate']){
-      const marker=path.join(w.root,'stop-pid'),setting=path.join(w.root,'stop-stage');
       const request_id=crypto.randomUUID();
-      stagePids.clear();
+      stageChildren.clear();
       fs.writeFileSync(setting,stage);
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
-      let markerValue,stop,interrupted;
+      let markerValue,child,exitedBeforeStop,stop,interrupted;
       try{
         await waitFor(()=>fs.existsSync(marker)&&
-          (stage!=='pages'||fs.existsSync(marker+'-absent')||fs.existsSync(marker+'-visible')),{timeout:5000});
+          (stage!==sampledStage||fs.existsSync(observation)),{timeout:5000});
         markerValue=fs.readFileSync(marker,'utf8');
+        child=stageChildren.get(stage);
+        exitedBeforeStop=child&&(child.exitCode!==null||child.signalCode!==null);
       }finally{
         stop=await send('/api/chat/stop',{id:request_id},first);
         interrupted=await pending;
       }
       assert.equal(stop.status,200);
-      assert.notEqual(interrupted.status,200);
-      if(stage==='pages')
-        assert.ok(fs.existsSync(marker+'-absent'),
+      assert.ok(!exitedBeforeStop,`The ${stage} child exited before Stop`);
+      assert.equal(interrupted.status,409,`Stop must interrupt the ${stage} request`);
+      assert.equal((await interrupted.json()).error,'Reply stopped.');
+      if(stage===sampledStage)
+        assert.equal(fs.readFileSync(observation,'utf8'),'false',
           'The PID marker was visible before its contents were written');
-      const pid=stagePids.get(stage);
+      const pid=child?.pid;
       assert.ok(Number.isSafeInteger(pid)&&pid>0,`No valid child PID observed for ${stage}`);
       assert.equal(markerValue,String(pid),`PID marker for ${stage} must identify the spawned child`);
       await waitFor(()=>{
