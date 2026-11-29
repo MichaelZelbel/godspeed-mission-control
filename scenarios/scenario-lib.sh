@@ -175,8 +175,10 @@ prepare_local_scenario() { # [explicit workspace]
     fi
   fi
   node=$(node_bin) || fail "node is needed for a local scenario"
-  run=$(mktemp -d "${work%/}/$SCENARIO.XXXXXX") ||
+  # Let the shell open the parent with its original bytes. mktemp only needs the new name.
+  run=$(CDPATH= cd -P -- "$work" && mktemp -d "$SCENARIO.XXXXXX") ||
     fail "a private run directory could not be made in $work"
+  run=${work%/}/$run
   GODSPEED_SCENARIO_WORK=$run
   GODSPEED_SCENARIO_ROOT=${root:-$run/workspace}
   GODSPEED_SCENARIO_PRODUCT=$product

@@ -3238,6 +3238,7 @@ checkout_install_reached() { # <actor> <install log basename> <case> [environmen
     ok "$label reaches the fixture commit with private Git identity"
   else
     bad "$label did not reach the fixture commit: $out"
+    cat "$ISO/actor.log" >&2
   fi
 }
 
@@ -3315,7 +3316,6 @@ checkout_install_reached held-by-a-claim .install.log 'work parent with backslas
   GODSPEED_SCENARIO_WORK="$byte_path"
 checkout_refuses_before_evidence held-by-a-claim 'must be a new directory' \
   GODSPEED_SCENARIO_ROOT="$byte_path/"$'work\n'
-
 
 mkdir "$ISO/saved-contender"
 printf 'another owner\n' >"$ISO/saved-contender/sentinel"
