@@ -48,7 +48,9 @@ if(fs.existsSync(setting)&&fs.readFileSync(setting,'utf8')===stage){
       fs.writeFileSync=write;
       fs.renameSync=rename;
       fs.copyFileSync=copy;
-      write(w+'/'+stopFiles.observation,JSON.stringify(observations));
+      const observation=w+'/'+stopFiles.observation;
+      write(observation+'.tmp',JSON.stringify(observations));
+      rename(observation+'.tmp',observation);
     }
   }else{
     publishPid();
@@ -633,7 +635,11 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     syncBuiltinESMExports();
     const marker=path.join(w.root,stopFiles.marker),setting=path.join(w.root,stopFiles.setting);
     const observation=path.join(w.root,stopFiles.observation);
-    const readMarker=()=>fs.readFileSync(marker,'utf8');
+    const readMarker=()=>{
+      try{return fs.readFileSync(marker,'utf8');}
+      catch(error){if(error.code==='ENOENT')return null;throw error;}
+    };
+    const markerContents=contents=>contents===null?'<missing>':JSON.stringify(contents);
     for(const stage of [pagesVerb,field.brief,field.check]){
       const request_id=crypto.randomUUID();
       stageChildren.clear();
@@ -645,12 +651,11 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
       try{
         await waitFor(()=>fs.existsSync(marker)&&
           (stage!==pagesVerb||fs.existsSync(observation)),{timeout:5000,message:()=>{
-            const contents=fs.existsSync(marker)?JSON.stringify(readMarker()):'<missing>';
-            return `PID marker for ${stage}: ${contents}; readiness timed out`;
+            return `PID marker for ${stage}: ${markerContents(readMarker())}; readiness timed out`;
           }});
         const readyAt=performance.now(),contents=readMarker();
         const child=stageChildren.get(stage),pid=child?.pid;
-        const markerDetail=`PID marker for ${stage}: ${JSON.stringify(contents)}; spawned PID: ${pid}`;
+        const markerDetail=`PID marker for ${stage}: ${markerContents(contents)}; spawned PID: ${pid}`;
         assert.ok(Number.isSafeInteger(pid)&&pid>0,markerDetail);
         assert.equal(contents,String(pid),markerDetail);
         if(stage===pagesVerb){
