@@ -425,3 +425,51 @@ it("removes the guided editor when the installed add-on confirms its only page d
   expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
   expect(writes).toEqual([]);
 });
+
+it.each(["save", "focus", "uninstall"])("retires the editor and keeps the committed warning when %s confirms removal", async source => {
+  const writes = show();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finishStale: (() => void) | undefined;
+  let detailReads = 0;
+  let unavailable = false;
+  let failedReads = 0;
+  let removed = false;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "accept") {
+      await normalFetch(url, options);
+      return new Response(JSON.stringify({ state: "saved", warnings: ["The add-on did not refresh."] }));
+    }
+    if (url === "/api/addons" && removed) return new Response(JSON.stringify({ addons: [] }));
+    if (String(url).endsWith("/pages/profile")) {
+      detailReads++;
+      if (unavailable || removed) {
+        failedReads++;
+        return new Response(JSON.stringify({ error: "Discovery failed." }), { status: 503 });
+      }
+      if (detailReads === 2 && source !== "save") {
+        const stale = await normalFetch(url, options);
+        return new Promise(resolve => { finishStale = () => resolve(stale); });
+      }
+      if (detailReads > 1) return new Response(JSON.stringify({ error: "That page is not there." }), { status: 404 });
+    }
+    return normalFetch(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  if (source !== "save") {
+    await waitFor(() => expect(finishStale).toBeDefined(), WAIT);
+    removed = source === "uninstall";
+    fireEvent.focus(window);
+  }
+  const terminal = removed ? "This add-on is no longer available." : "That page is not there.";
+  expect(await screen.findByText(terminal, undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("The add-on did not refresh.")).toBeVisible();
+  unavailable = true;
+  if (finishStale) await act(async () => finishStale!());
+  fireEvent.focus(window);
+  if (!removed) await waitFor(() => expect(failedReads).toBe(1), WAIT);
+  expect(screen.getByText(terminal)).toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "About" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
+  expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
+});

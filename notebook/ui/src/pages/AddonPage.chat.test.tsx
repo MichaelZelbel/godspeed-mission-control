@@ -456,7 +456,9 @@ it.each([
   vi.mocked(fetch).mockImplementation(async (url, options) => {
     if (String(url).endsWith("/job/trip-1")) {
       jobCalls++;
-      return new Response(JSON.stringify({ state: "done", message: "Job completed." }));
+      return new Response(JSON.stringify(jobCalls === 1
+        ? { state: "working", message: "Halfway there." }
+        : { state: "done", message: "Job completed." }));
     }
     if (String(url).endsWith("/action") && JSON.parse(String(options?.body)).input.answer) {
       return new Promise(resolve => { finish = resolve; });
@@ -481,8 +483,9 @@ it.each([
   if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
   if (state === "working") {
     expect(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" })).toBeDisabled();
+    await screen.findByText("Halfway there.", undefined, WAIT);
     await screen.findByText("Job completed.", undefined, WAIT);
-    expect(jobCalls).toBe(1);
+    expect(jobCalls).toBe(2);
   }
 });
 
@@ -550,4 +553,69 @@ it("keeps the last progress message without restarting polling from a departed p
   fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
   expect(await screen.findByText("Planning the trip.", undefined, WAIT)).toBeVisible();
   expect(screen.getByRole("button", { name: "Plan" })).toBeEnabled();
+});
+
+
+it.each([false, true])("retains a completed reply during a rerun and return (choice: %s)", async choice => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish: ((response: Response) => void) | undefined;
+  let launches = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/action")) return normalFetch(url, options);
+    if (++launches === 1) return new Response(JSON.stringify({ state: "done", message: "Previous trip." }));
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Previous trip.", undefined, WAIT);
+  startAction(choice);
+  await waitFor(() => expect(finish).toBeDefined(), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByText("Previous trip.", undefined, WAIT)).toBeVisible();
+  await act(async () => finish!(new Response(JSON.stringify({ state: "done", message: "Latest trip." }))));
+  expect(screen.getByText("Latest trip.")).toBeVisible();
+  expect(screen.queryByText("Previous trip.")).toBeNull();
+  expect(launches).toBe(2);
+});
+
+it.each([
+  [false, "done"], [true, "ask"], [false, "failed"], [true, "working"],
+] as const)("keeps an issued job through temporary discovery failure (choice: %s, reply: %s)", async (choice, state) => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let settle: (() => void) | undefined;
+  let unavailable = false;
+  let jobs = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", job: "trip-1", message: "Planning." }));
+    }
+    if (String(url).endsWith("/job/trip-1")) {
+      if (++jobs > 1) return new Response(JSON.stringify({ state: "done", message: "Completed after progress." }));
+      return new Promise((resolve, reject) => {
+        settle = () => state === "failed"
+          ? reject(new Error("Job response."))
+          : resolve(new Response(JSON.stringify({ state, message: "Job response." })));
+      });
+    }
+    if (unavailable && String(url).endsWith("/pages/profile")) {
+      return new Response(JSON.stringify({ error: "Discovery unavailable." }), { status: 503 });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await waitFor(() => expect(settle).toBeDefined(), WAIT);
+  unavailable = true;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Discovery unavailable.", undefined, WAIT)).toBeVisible();
+  await act(async () => settle!());
+  unavailable = false;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Job response.", undefined, WAIT)).toBeVisible();
+  if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  if (state === "working") await screen.findByText("Completed after progress.", undefined, WAIT);
+  expect(jobs).toBe(state === "working" ? 2 : 1);
 });

@@ -42,8 +42,12 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   });
   const [page, setPage] = useState<Page | null>(null);
   const [boundParts, setBoundParts] = useState<Map<string, Part>>(() => new Map());
-  const [error, setError] = useState("");
-  const [missingPage, setMissingPage] = useState(false);
+  const [failure, setFailure] = useState<{ message: string; missing: boolean }>();
+  const error = failure?.message;
+  const missingPage = failure?.missing;
+  const detailRequest = useRef(0);
+  const canReadDetail = useRef(false);
+  const savedRefreshPending = useRef(false);
   const [refreshWarning, setRefreshWarning] = useState(false);
   const [version, setVersion] = useState(0);
   const menu = catalog?.menus?.find((m) => m.id === id);
@@ -64,42 +68,54 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       return parts;
     });
     setPage(next);
-    setMissingPage(false);
-    setError("");
+    setFailure(undefined);
     setRefreshWarning(false);
+    savedRefreshPending.current = false;
   }, []);
 
   useEffect(() => {
+    canReadDetail.current = !removed;
     if (removed) {
       for (const pageDrafts of addonDrafts.values()) pageDrafts.clear();
       for (const { chats, actions } of presentations.values()) { chats.clear(); actions.clear(); }
       setPage(null);
       setBoundParts(new Map());
-      setError("");
-      return;
+      setFailure(undefined);
     }
-    if (!pageId) return;
+    return () => {
+      canReadDetail.current = false;
+      detailRequest.current++;
+    };
+  }, [removed, addonDrafts, presentations]);
+
+  const readDetail = useCallback(async () => {
+    if (!pageId || !canReadDetail.current) return;
+    const request = ++detailRequest.current;
+    const response = await send(`${toApi(id)}/pages/${pageId}`).catch(() => undefined);
+    if (request !== detailRequest.current) return;
+    if (response?.ok) {
+      showPage(response.data);
+    } else {
+      const missing = response?.status === 404;
+      const message = response?.data.error || "That page could not be loaded.";
+      setFailure(previous => previous?.missing && !missing ? previous : { message, missing });
+      if (savedRefreshPending.current && !missing) setRefreshWarning(true);
+    }
+  }, [id, pageId, showPage]);
+
+  useEffect(() => {
+    if (removed || !pageId) return;
     let live = true;
     let poll: number | undefined;
     const reload = () => setVersion((v) => v + 1);
     window.addEventListener("focus", reload);
-    void send(`${toApi(id)}/pages/${pageId}`).then((r) => {
-      if (!live) return;
-      if (r.ok) {
-        showPage(r.data);
-      } else {
-        // Keep bound editors mounted while recovering from a temporary load failure.
-        if (r.status === 404) setMissingPage(true);
-        setError(r.data.error || "That page is not there.");
-      }
-    }).catch(() => { if (live) setError("That page could not be loaded."); })
-      .finally(() => { if (live) poll = window.setTimeout(reload, ADDON_REFRESH_MS); });
+    void readDetail().finally(() => { if (live) poll = window.setTimeout(reload, ADDON_REFRESH_MS); });
     return () => {
       live = false;
       window.clearTimeout(poll);
       window.removeEventListener("focus", reload);
     };
-  }, [id, pageId, version, removed, revision, addonDrafts, presentations, showPage]);
+  }, [pageId, version, removed, revision, readDetail]);
 
   const api: Api = useMemo(() => ({
     save: async (part, value, base, binding, indices) => {
@@ -120,16 +136,10 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   }), [id, pageId, refresh]);
 
   const reloadSaved = useCallback(async () => {
-    try {
-      const response = await send(`${toApi(id)}/pages/${pageId}`);
-      if (!response.ok) throw new Error();
-      showPage(response.data);
-      refresh();
-    } catch {
-      setRefreshWarning(true);
-      refresh();
-    }
-  }, [id, pageId, refresh, showPage]);
+    savedRefreshPending.current = true;
+    await readDetail();
+    window.dispatchEvent(new Event(ADDONS_CHANGED));
+  }, [readDetail]);
 
   // ?guide=1 on the page address starts the walk once, when the page has shown.
   const [query] = useSearchParams();
@@ -139,10 +149,14 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
       <p role="status">This add-on is no longer available.</p>
+      {help.saveFeedback}
       <Link className="underline" to="/dashboard">Back to the notebook</Link>
     </div>
   );
-  if (missingPage) return <p role="alert" className="p-6 text-muted-foreground">{error}</p>;
+  if (missingPage) return <div className="space-y-2 p-6">
+    <p role="alert" className="text-muted-foreground">{error}</p>
+    {help.saveFeedback}
+  </div>;
   if (!pageId) return first ? <Navigate to={addonPagePath(id, first)} replace /> : <p className="p-6 text-muted-foreground">Looking for this add-on's pages…</p>;
   const parts = new Map(page?.parts.map((part, index) => [partKey(part, index), part]));
   // A declaration may omit a field during recovery. Keep its editor alive until
@@ -159,8 +173,12 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
-          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) ? null
-            : <AddonPart key={key} part={part} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
+          {[...parts, ...omitted].map(([key, part]) => (
+            <AddonPart key={key} part={part} api={api} hidden={omitted.has(key) || (!!error && !isBound(part))}
+              drafts={drafts} draftKey={key} actions={presentation.actions}
+              help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />
+          ))}
+          {help.saveFeedback}
           {help.controls}
         </>)}
     </div>
@@ -510,9 +528,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       {!walk && fieldParts.length > 0 && <Button type="button" variant="outline" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
       {walkPanel}
     </>,
+    saveFeedback: saveWarning && <p role="alert">{saveWarning}</p>,
     controls: <>
       {status && <p role="status">{status}</p>}
-      {saveWarning && <p role="alert">{saveWarning}</p>}
       {problem && <p role="alert">{problem}</p>}
       {waiting && draft && <p>Another draft is ready. Save or undo the current draft to review it.</p>}
       {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" disabled={busy}
