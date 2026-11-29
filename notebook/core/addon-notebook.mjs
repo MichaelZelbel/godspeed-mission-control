@@ -93,6 +93,7 @@ export function validatePages(raw){
     const jobs=[...byScope.values()].filter(Boolean);
     const chatLabel=line(p.chat?.label,120),chatPrompt=line(p.chat?.prompt,500);
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts,
+      ...(typeof p.walk==='boolean'?{walk:p.walk}:{}),
       ...(chatLabel?{chat:{label:chatLabel,...(chatPrompt?{prompt:chatPrompt}:{})}}:{}),
       ...(Array.isArray(p.jobs)||parts.some(item=>item.jobBacked)?{jobs}:{})});
   }

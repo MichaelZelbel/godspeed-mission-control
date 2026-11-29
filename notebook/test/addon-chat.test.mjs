@@ -344,7 +344,9 @@ test('checked revisions reach the model and unusable draft references stop the t
   const unreachable=()=>assert.fail('An unusable draft must not reach the provider');
   assert.equal((await f.accept(followup.proposal)).state,'saved');
   assert.equal((await f.answer(unreachable,{message,proposal_id:followup.proposal.id})).draftUnavailable,true);
-  assert.equal((await unavailable(unreachable)).draftUnavailable,true);
+  const reply=await unavailable(unreachable);
+  assert.equal(reply.draftUnavailable,true);
+  assert.match(reply.reply,/Choose Prepare again .* Keep what I have/);
   f.store.save('notes',{id:f.secret.id,ai_visibility:'visible'});
   assert.equal((await unavailable(unreachable)).draftUnavailable,true);
   f.chat.drafts.delete(ready.id);
@@ -494,6 +496,17 @@ test('"help me with my dating profile" answers with the page link when such a pa
   assert.equal(await guideLink(addons,'what is a dating profile?'),null);
   assert.equal(await guideLink({walkPages:async()=>[]},'help me with my dating profile'),null);
   assert.equal(await guideLink({},'help me with my dating profile'),null);
+});
+
+test('walk links skip opted-out pages for both title matching and the dating shortcut',async()=>{
+  const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
+  const disabled={addon:'wingman',page:{id:'want',title:'Dating Profile',walk:false,parts}};
+  const enabled={addon:'wingman',page:{id:'your-way',title:'Dating Profile',walk:true,parts}};
+  for(const message of ['help me with my dating profile','lead me through Profile']){
+    assert.equal(await guideLink({walkPages:async()=>[disabled]},message),null);
+    assert.deepEqual(await guideLink({walkPages:async()=>[disabled,enabled]},message),
+      {url:'/dashboard/addons/wingman/your-way?guide=1',title:'Dating Profile'});
+  }
 });
 
 test('the dating profile shortcut picks Your way even when Photos comes first',async()=>{
@@ -705,4 +718,23 @@ test('guided replies distinguish negative facts from resolved refusal and clarif
   },{...scope,message,walk_question:walkQuestion});
   assert.equal(result.proposal?.fields[0].value,message);
   assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('a live walk opt-out blocks guided starts and continuations before the provider',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]}),{...scope,draft:true});
+  assert.ok(walkQuestion);
+  f.page.walk=false;
+  const forbidden=()=>assert.fail('An opted-out walk reached the provider');
+  for(const turn of [
+    {...scope,draft:true},
+    {...scope,message:'Riga'},
+    {...scope,message:'Riga',walk_question:walkQuestion},
+    {field:'about',message:'Riga',walk_question:walkQuestion},
+  ]){
+    assert.deepEqual(await f.answer(forbidden,turn),{reply:'This page does not offer a guided walk.',walkQuestionClosed:true});
+  }
+  const reply=await f.answer(async()=>({reply:'Let us discuss About.'}),{field:'about',message:'Discuss About'});
+  assert.equal(reply.reply,'Let us discuss About.');
 });

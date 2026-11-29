@@ -1,3 +1,4 @@
+import {KEEP_CURRENT, PREPARE_AGAIN} from '../shared/addon-proposal.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {ADDON_CHAT_FUNCTION} from './notebook-chat.mjs';
@@ -163,7 +164,7 @@ export async function guideLink(addons,message,signal){
   if(!topic||!addons?.walkPages)return null;
   const wanted=words(topic).filter(w=>!FILLER.has(w));
   if(!wanted.length)return null;
-  const pages=await addons.walkPages(signal);
+  const pages=(await addons.walkPages(signal)).filter(({page})=>page.walk!==false);
   const datingProfile=wanted.join(' ')==='dating profile';
   if(datingProfile){
     for(const id of ['want','way','your-way']){
@@ -251,6 +252,9 @@ export class AddonChat {
     const {addon,field,draft=false,signal}=input;
     const scope=this.scope(session,addon,input.page);
     const {page,revision}=await this.page(addon,input.page,signal);
+    if(page.walk===false&&(input.guided===true||input.walk_question!==undefined)){
+      return {reply:'This page does not offer a guided walk.',walkQuestionClosed:true};
+    }
     const state=snapshot(this.query,page);
     const guided=input.guided===true&&!!field;
     const question=guided?this.read(this.walkQuestions,input.walk_question,scope):null;
@@ -282,7 +286,7 @@ export class AddonChat {
     const active=this.read(this.drafts,input.proposal_id,scope);
     if(input.proposal_id!==undefined&&(!active||active.saved||active.accepting||active.revision!==revision||
        !equal(active.state.visibility,state.visibility)||!this.matches(state,active))){
-      return {draftUnavailable:true,reply:'This draft is no longer available in chat. Your edits are still on the page. Choose Prepare again to check them or Undo to start a new draft.'};
+      return {draftUnavailable:true,reply:`This draft is no longer available in chat. Your edits are still on the page. Choose ${PREPARE_AGAIN} to check them or ${KEEP_CURRENT} to discard this suggestion.`};
     }
     const subject=state.fields.get(field)?.part;
     const terms=draft?[subject.label,subject.guide]:[message,subject?.label];
