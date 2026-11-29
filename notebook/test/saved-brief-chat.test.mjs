@@ -186,14 +186,17 @@ test('retained chat summarizes guide requests and tolerates an unavailable add-o
   ? {summary:'A guide was requested.'} : {reply:'Ordinary chat reply.'}});
  const message='Help me with my dating profile.';
  const messages=[{role:'user',content:message}];
- for(const [name,input] of chatInputs(store).filter(([name])=>name!=='addon-chat')){
+ const surfaces=chatInputs(store).filter(([name])=>name!=='addon-chat');
+ for(const [name,input] of surfaces){
   assert.deepEqual(await domains.invoke(name,{...input,mode:'summarize',messages},session),{summary:'A guide was requested.'});
  }
- for(const scope of [{page:'identity'},{contact_id:'contact'},{person_id:'person'},{note_id:'note'},{collection_id:'collection'}]){
+ const {id:contact}=store.save('contacts',{name:'Visible contact'});
+ const scoped=[{page:'identity'},{contact_id:contact},{person_id:contact},...surfaces.slice(1).map(([,input])=>input)];
+ for(const scope of scoped){
   assert.equal((await domains.invoke('conversation-chat',{...scope,message},session)).reply,'Ordinary chat reply.');
  }
  assert.equal(lookups,0);
- for(const [name,input] of chatInputs(store).filter(([name])=>name!=='addon-chat')){
+ for(const [name,input] of surfaces){
   assert.equal((await domains.invoke(name,{...input,message},session)).reply,'Ordinary chat reply.');
  }
  assert.equal(lookups,3);
