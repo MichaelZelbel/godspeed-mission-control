@@ -160,6 +160,30 @@ Named by the job, never in a file here (for the scenarios above that await their
 | `chat-tidy-at-night`, `deadline-closes-itself` | `GODSPEED_SCENARIO_AI_KEY` | the tidied chat and the next message need a model; Settings' own replacement of a key tests the new key with one; the same two say which. `missed-routine` and `disk-filling` need none |
 | `day-becomes-facts` | `GODSPEED_SCENARIO_AI_KEY` | the installed remembered-facts routine extracts from the invented archive with the scenario AI; the same URL and model variables say which. The workouts and Hermes fixtures need no real account or key. |
 
+### Deterministic AI on disposable native runners
+
+Set `GODSPEED_SCENARIO_AI_FIXTURE=1` with the usual stage argument for
+`update-keeps-everything`, `briefing-breaks-a-rule`, `brief-asked-in-chat`,
+`talk-prep-honest` or `telegram-language`. Start each on a clean, disposable
+runner with no real model credentials or existing assistant state. Invoke the
+scenario directly.
+
+```sh
+GODSPEED_SCENARIO_AI_FIXTURE=1 bash scenarios/briefing-breaks-a-rule.sh <stage-ref>
+```
+
+The acting part uses a fresh loopback provider and synthetic credentials.
+`ai.txt` labels the evidence as fixture-only and `fixture-ai.log` contains
+request classes and matched branches. The scenario fails if an expected
+request is missing or a request is rejected by the fixture. Pass the evidence
+folder to the same script with `--check` to replay the product judgment without
+starting a provider.
+
+The separate `node scenarios/ai-provider-prerequisite.mjs` command checks live
+completion on the designated OpenRouter `GODSPEED_SCENARIO_AI_FREE_MODEL`.
+It requires the scenario provider URL and key and verifies zero pricing before
+attempting a completion. Run it separately from the deterministic journeys.
+
 `GODSPEED_SCENARIO_AI_URL` and `GODSPEED_SCENARIO_AI_MODEL` have no default: a scenario that needs an AI fails with a plain sentence naming whichever is missing. The capped OpenRouter test account runs at `https://openrouter.ai/api/v1` with `anthropic/claude-haiku-5.5`, set as repository variables, and the key is the secret `GODSPEED_SCENARIO_AI_KEY`. The scenarios refuse a model that is not a small Claude Haiku model. Their Docker Telegram setup chooses OpenRouter for that URL (or Anthropic for `https://api.anthropic.com/v1`) and verifies that the installed assistant uses the configured model.
 
 The reminder scenarios do their reminder work entirely on the runner. "Two computers" are two

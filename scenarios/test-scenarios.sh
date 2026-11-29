@@ -6363,6 +6363,14 @@ refuses 'a coach that printed no brief' talk-preparation-installed "$T/no-brief"
 copy "$T/good" "$T/leak"; printf 'scenario-secret-never-retain\n' >"$T/leak/leak.txt"
 GODSPEED_SCENARIO_AI_KEY=scenario-secret-never-retain refuses 'an AI key in retained evidence' talk-preparation-installed "$T/leak" 'leaked into retained evidence'
 
+section "fixture-ai: the deterministic provider requests"
+if node --test "$ROOT/scenarios/test-fixture-ai.mjs" >"$TMP/fixture-ai.log" 2>&1; then
+  ok "fixture-ai: its node --test cases pass"
+else
+  cat "$TMP/fixture-ai.log"
+  bad "fixture-ai: its node --test cases fail"
+fi
+
 # ================================================================ the night's report
 section "ai-provider-prerequisite.mjs: its node --test cases"
 if node --test "$ROOT/scenarios/test-ai-provider-prerequisite.mjs" >"$TMP/ai-provider-prerequisite.log" 2>&1; then

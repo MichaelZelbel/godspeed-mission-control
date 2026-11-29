@@ -51,6 +51,8 @@
 SCENARIO=talk-prep-honest
 # shellcheck source=scenarios/scenario-lib.sh disable=SC1091 # the library is not an input of the one-file lint
 . "$(dirname "$0")/scenario-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
 scenario_arguments "$@"
 
 ASK='Let us have my health talk now.'
@@ -208,11 +210,13 @@ coach() { # <arguments...>
 }
 
 act() {
-  need_the_ai_key "the talk the owner asks for"
+  fixture_ai_clear_inputs
+  fixture_ai_requested || need_the_ai_key "the talk the owner asks for"
   fresh_evidence
   install_paths
   install_the_stage_line "$EVIDENCE/.install.log"
   need_node
+  if fixture_ai_requested; then fixture_ai_start; fi
   wait_for 180 "the notebook to answer after the install" notebook_answers ||
     fail "the notebook does not answer after the install, so there is no chat to ask for a talk in"
   read_version "$ROOT"
@@ -397,5 +401,6 @@ if [ "$CHECK_ONLY" = yes ]; then
   check "$EVIDENCE"
 else
   act
+  fixture_ai_require_matches settings routine-connect coach-resolve coach-open-unprepared coach-refusal coach-open-prepared coach-opening
   check "$EVIDENCE"
 fi

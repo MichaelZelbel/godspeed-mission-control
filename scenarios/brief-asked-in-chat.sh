@@ -42,6 +42,8 @@
 SCENARIO=brief-asked-in-chat
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "$0")/scenario-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
 scenario_arguments "$@"
 
 BANNED=synergy
@@ -120,11 +122,9 @@ read_the_notebook() { # <job file> <note file> <repairs file> <count file>
     fail "what the notebook holds of its morning brief could not be read"
 }
 
-act() {
-  fresh_evidence
-  install_paths
+connect_original_brief_ai() {
   need_node
-  local fixture_pid= fixture_port=
+  local fixture_pid fixture_port
   if [ -z "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
     fixture_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()') ||
       fail "no free port could be found for the stand-in AI"
@@ -140,7 +140,20 @@ act() {
     need_the_ai_key "the morning brief and the owner's own chat"
     printf 'the connected AI (%s)\n' "$AI_MODEL" >"$EVIDENCE/ai.txt"
   fi
-  install_the_stage_line "$EVIDENCE/.install.log"
+}
+
+act() {
+  fixture_ai_clear_inputs
+  fresh_evidence
+  install_paths
+  if fixture_ai_requested; then
+    install_the_stage_line "$EVIDENCE/.install.log"
+    need_node
+    fixture_ai_start
+  else
+    connect_original_brief_ai
+    install_the_stage_line "$EVIDENCE/.install.log"
+  fi
   wait_for 180 "the notebook to answer after the install" notebook_answers ||
     fail "the notebook does not answer after the install, so there is no chat to ask"
   read_version "$ROOT"
@@ -259,5 +272,6 @@ if [ "$CHECK_ONLY" = yes ]; then
   check "$EVIDENCE"
 else
   act
+  fixture_ai_require_matches settings routine-connect brief-draft source-facts plain-words-and-delivery
   check "$EVIDENCE"
 fi

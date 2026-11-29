@@ -23,6 +23,7 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 
 
 def drive(args):
@@ -86,25 +87,56 @@ def drive(args):
 
 def serve(args):
     from http.server import BaseHTTPRequestHandler, HTTPServer
-    table = json.load(open(args.table, encoding="utf-8"))
+    config = json.load(sys.stdin) if args.cases else None
+    if config:
+        cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+        table = {case["draft"]: (case["name"], case["translation"]) for case in cases if case.get("source") != "cron"}
+    else:
+        table = {text: ("", answer) for text, answer in json.loads(Path(args.table).read_text(encoding="utf-8")).items()}
+
+    def log(entry):
+        if config:
+            with open(args.match_log, "a", encoding="utf-8") as file:
+                file.write(entry + "\n")
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
-            prompt = body["messages"][-1]["content"]
-            text = prompt.split("\n\n", 1)[-1]
-            answer = table.get(text)
-            code = 200 if answer else 500
-            data = json.dumps({"choices": [{"message": {"role": "assistant", "content": answer}}]} if answer else {"error": "unknown text"})
-            self.send_response(code)
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+                prompt = body["messages"][-1]["content"]
+                instruction, separator, text = prompt.partition("\n\n")
+                match = table.get(text if separator else prompt)
+                if config and (self.path != "/v1/chat/completions"
+                               or self.headers.get("Authorization") != "Bearer " + config["key"]
+                               or body.get("model") != config["model"]
+                               or not separator or not instruction.startswith("Translate this ")):
+                    match = None
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+                match = None
+            if match:
+                name, answer = match
+                log("completion translate-" + name)
+                self.send_json(200, {"id": "chatcmpl-scenario", "created": 1, "object": "chat.completion",
+                                     "model": body.get("model"),
+                                     "choices": [{"index": 0, "finish_reason": "stop",
+                                                  "message": {"role": "assistant", "content": answer}}]})
+            else:
+                log("unmatched")
+                self.send_json(422, {"error": {"message": "No matching scenario AI request"}})
+
+        def send_json(self, status, body):
+            self.send_response(status)
             self.send_header("content-type", "application/json")
             self.end_headers()
-            self.wfile.write(data.encode("utf-8"))
+            self.wfile.write(json.dumps(body).encode("utf-8"))
 
         def log_message(self, *a):
             pass
 
-    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    with HTTPServer(("127.0.0.1", args.port or 0), Handler) as server:
+        if config:
+            Path(args.ready).write_text(str(server.server_port), encoding="utf-8")
+        server.serve_forever()
 
 
 parser = argparse.ArgumentParser()
@@ -115,7 +147,16 @@ d.add_argument("--source", default="")
 d.add_argument("--cases", required=True)
 d.add_argument("--out", required=True)
 s = sub.add_parser("serve")
-s.add_argument("--port", type=int, required=True)
-s.add_argument("--table", required=True)
+s.add_argument("--port", type=int)
+inputs = s.add_mutually_exclusive_group(required=True)
+inputs.add_argument("--table")
+inputs.add_argument("--cases")
+s.add_argument("--ready")
+s.add_argument("--match-log")
 arguments = parser.parse_args()
+if arguments.mode == "serve":
+    if arguments.table and arguments.port is None:
+        s.error("--table needs --port")
+    if arguments.cases and not (arguments.ready and arguments.match_log):
+        s.error("--cases needs --ready and --match-log")
 drive(arguments) if arguments.mode == "drive" else serve(arguments)
