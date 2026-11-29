@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type CDPSession, type Page } from "playwright-core";
 import { BRAIN_PAGE } from "@/lib/brain-page";
 import { startNotebook, type RealNotebook } from "@/test/real-notebook";
+import { WAIT } from "@/test/wait-limits";
 // The seed's habit is a coach file, the one owner of its days (habit-trackers.mjs), so it is written
 // with the coach's own writer, the way a chat's "track walk to work" makes one.
 import { addArea } from "../../../third-party/addons/godspeed-coach/lib/areas.mjs";
@@ -1368,7 +1369,7 @@ describe("every page at a phone's and a desktop's width", () => {
           await route.fulfill({ json: { state: "saved", warnings: [] } });
         });
         await page.goto(seededNotebook.base + ADDON_PAGE + "?guide=1");
-        await page.getByRole("heading", { name: "Layout add-on page" }).waitFor();
+        await page.getByRole("heading", { name: "Layout add-on page" }).waitFor(WAIT);
         expect(await page.getByRole("button", { name: "Lead me through" }).count()).toBe(0);
         const pane = page.locator("[data-addon-page-pane]");
         const sampleScroll = async () => {
@@ -1396,12 +1397,12 @@ describe("every page at a phone's and a desktop's width", () => {
           const discussion = card.getByRole("button", { name: `Discuss with Godspeed about ${label}` });
           reply = undefined;
           await discussion.click();
-          await card.getByText("Waiting for Godspeed…").waitFor();
+          await card.getByText("Waiting for Godspeed…").waitFor(WAIT);
           await expect.poll(() => !!reply, { timeout: 10_000 }).toBe(true);
           const endReplySample = await sampleScroll();
           reply!();
           const review = card.getByRole("region", { name: "Review Godspeed’s draft" });
-          await review.getByText(`Godspeed suggests this for ${label}. Your page has not changed.`).waitFor();
+          await review.getByText(`Godspeed suggests this for ${label}. Your page has not changed.`).waitFor(WAIT);
           await endReplySample();
           await review.evaluate(el => el.scrollIntoView({ block: "center" }));
           await settleAnimations(page);
@@ -1425,7 +1426,7 @@ describe("every page at a phone's and a desktop's width", () => {
             const refreshed = page.waitForResponse(response => response.url().endsWith("/pages/layout") && response.ok());
             await useButton.click();
             await refreshed;
-            await card.getByText("Suggestion saved.").waitFor();
+            await card.getByText("Suggestion saved.").waitFor(WAIT);
             await page.evaluate(() => new Promise(requestAnimationFrame));
             await endSaveSample();
           }
