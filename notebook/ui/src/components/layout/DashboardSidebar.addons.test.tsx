@@ -28,7 +28,8 @@ describe("An add-on's menu entry", () => {
     const entry = await screen.findByRole("link", { name: "Dating" }, WAIT);
     expect(entry).toHaveAttribute("href", "/dashboard/addons/wingman/profile");
     expect(entry).toHaveAttribute("title", "Dating");
-    expect(screen.getByText("System").compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("System").compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByRole("link", { name: /My Profile/ }).compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     expect(screen.getByRole("link", { name: "Dates" })).toHaveAttribute("href", "/dashboard/addons/wingman/dates");
     addons.length = 0;
     fireEvent.focus(window);

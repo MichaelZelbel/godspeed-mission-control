@@ -48,7 +48,8 @@ describe("An add-on's page", () => {
     expect(screen.getByRole("button", { name: "Go now" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Apple" })).toBeChecked();
     expect(screen.getByText("Set up your profile.")).toBeVisible();
-    expect(screen.getByLabelText("About you")).toHaveAccessibleDescription("Use your own words.");
+    expect(screen.getByLabelText("About you")).not.toHaveAccessibleDescription();
+    expect(screen.queryByText("Use your own words.")).toBeNull();
     expect(screen.getByText(/not available in this version/)).toBeInTheDocument();
     expect(document.querySelector("b")).toBeNull();
   });
