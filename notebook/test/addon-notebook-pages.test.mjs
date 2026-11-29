@@ -16,11 +16,11 @@ const stopStage=${stopStage};
 const stopFiles=${JSON.stringify(stopFiles)};
 const setting=w+'/'+stopFiles.setting,stage=stopStage([verb,...rest]);
 if(fs.existsSync(setting)&&fs.readFileSync(setting,'utf8')===stage){
-  const marker=w+'/'+stopFiles.marker;
+  const marker=w+'/'+stopFiles.marker,staging=marker+'.tmp';
   if(stage===${JSON.stringify(sampledStage)}){
     const write=fs.writeFileSync;
     fs.writeFileSync=(file,value)=>{
-      if(file!==marker+'.tmp'&&file!==marker)return write(file,value);
+      if(file!==staging&&file!==marker)return write(file,value);
       // Split Node's native write into open and write so this sample always lands between them.
       const fd=fs.openSync(file,'w');
       try{
@@ -29,8 +29,8 @@ if(fs.existsSync(setting)&&fs.readFileSync(setting,'utf8')===stage){
       }finally{fs.closeSync(fd);}
     };
   }
-  fs.writeFileSync(marker+'.tmp',String(process.pid));
-  fs.renameSync(marker+'.tmp',marker);
+  fs.writeFileSync(staging,String(process.pid));
+  fs.renameSync(staging,marker);
   await new Promise(resolve=>setTimeout(resolve,30000));
 }
 if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
@@ -477,45 +477,63 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
     const stageChildren=new Map();
+    const taskkills=new Map();
     const spawn=childProcess.spawn;
     spawnMock=t.mock.method(childProcess,'spawn',(executable,args,options)=>{
       const child=spawn(executable,args,options);
       if(args?.[0]===w.entrypoint&&options?.env?.GODSPEED_WORKSPACE===w.root)
         stageChildren.set(stopStage(args.slice(1)),child);
+      if(executable==='taskkill'&&args?.[0]==='/pid')taskkills.set(args[1],child);
       return child;
     });
     syncBuiltinESMExports();
     const marker=path.join(w.root,stopFiles.marker),setting=path.join(w.root,stopFiles.setting);
     const observation=path.join(w.root,stopFiles.observation);
-    for(const stage of ['pages','context','validate']){
+    for(const stage of [sampledStage,'context','validate']){
       const request_id=crypto.randomUUID();
       stageChildren.clear();
+      taskkills.clear();
       fs.writeFileSync(setting,stage);
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
-      let markerValue,child,exitedBeforeStop,stop,interrupted;
+      const settledPending=Promise.allSettled([pending]);
+      let stop,disappeared;
       try{
         await waitFor(()=>fs.existsSync(marker)&&
           (stage!==sampledStage||fs.existsSync(observation)),{timeout:5000});
-        markerValue=fs.readFileSync(marker,'utf8');
-        child=stageChildren.get(stage);
-        exitedBeforeStop=child&&(child.exitCode!==null||child.signalCode!==null);
+        if(stage===sampledStage)
+          assert.equal(fs.readFileSync(observation,'utf8'),'false',
+            'The PID marker was visible before its contents were written');
+        const child=stageChildren.get(stage),pid=child?.pid;
+        assert.ok(Number.isSafeInteger(pid)&&pid>0,`No valid child PID observed for ${stage}`);
+        assert.equal(fs.readFileSync(marker,'utf8'),String(pid),
+          `PID marker for ${stage} must identify the spawned child`);
+        assert.ok(child.exitCode===null&&child.signalCode===null,`The ${stage} child exited before Stop`);
+
+        const timeout=5000,deadline=performance.now()+timeout;
+        stop=send('/api/chat/stop',{id:request_id},first);
+        disappeared=waitFor(()=>{
+          if(child.exitCode===null&&child.signalCode===null)return false;
+          try{process.kill(pid,0);return false;}catch(error){if(error.code!=='ESRCH')throw error;}
+          assert.ok(performance.now()<deadline,`The ${stage} child outlived the Stop deadline`);
+          return true;
+        },{timeout});
+        const [stopped,interrupted]=await Promise.all([stop,pending,disappeared]);
+        assert.equal(stopped.status,200);
+        assert.equal(interrupted.status,409,`Stop must interrupt the ${stage} request`);
+        assert.equal((await interrupted.json()).error,'Reply stopped.');
+        if(process.platform==='win32'){
+          const taskkill=taskkills.get(String(pid));
+          assert.ok(taskkill,`Stop must run taskkill for the ${stage} child`);
+          await waitFor(()=>taskkill.exitCode!==null||taskkill.signalCode!==null,{timeout:5000});
+          assert.equal(taskkill.exitCode,0,`taskkill must end the ${stage} child`);
+          assert.notEqual(child.exitCode,0,`The ${stage} child exited normally`);
+        }else{
+          assert.equal(child.signalCode,'SIGTERM',`The ${stage} child must exit on SIGTERM`);
+        }
       }finally{
-        stop=await send('/api/chat/stop',{id:request_id},first);
-        interrupted=await pending;
+        stop??=send('/api/chat/stop',{id:request_id},first);
+        await Promise.allSettled([stop,settledPending,disappeared]);
       }
-      assert.equal(stop.status,200);
-      assert.ok(!exitedBeforeStop,`The ${stage} child exited before Stop`);
-      assert.equal(interrupted.status,409,`Stop must interrupt the ${stage} request`);
-      assert.equal((await interrupted.json()).error,'Reply stopped.');
-      if(stage===sampledStage)
-        assert.equal(fs.readFileSync(observation,'utf8'),'false',
-          'The PID marker was visible before its contents were written');
-      const pid=child?.pid;
-      assert.ok(Number.isSafeInteger(pid)&&pid>0,`No valid child PID observed for ${stage}`);
-      assert.equal(markerValue,String(pid),`PID marker for ${stage} must identify the spawned child`);
-      await waitFor(()=>{
-        try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
-      },{timeout:5000});
       fs.unlinkSync(marker);
       fs.unlinkSync(setting);
     }
