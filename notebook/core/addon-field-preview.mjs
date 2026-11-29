@@ -41,7 +41,7 @@ export function previewFields(fields,changes){
   const after=project(fields,bodies);
   for(const [id,value] of changes){
     if(!equal(after.get(id).value,normalizeFieldValue(value,fields.get(id).part.kind==='list'))){
-      throw new Error('Those values cannot be saved together in the same note. Which field would you like to change?');
+      throw Object.assign(new Error('Those values cannot be saved together in the same note. Which field would you like to change?'),{code:'INCOMPATIBLE_FIELDS'});
     }
   }
   const affected=new Map();
