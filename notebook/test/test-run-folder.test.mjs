@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {RUN_PREFIX, MARKER} from '../scripts/run-tests.mjs';
+import {RUN_PREFIX, MARKER, PROVIDER_TEST} from '../scripts/run-tests.mjs';
 
 // The tests run with one temporary folder per run (scripts/run-tests.mjs), which
 // goes when the run ends. Until 16 October 2026 they wrote straight into the
@@ -53,42 +53,75 @@ test('a failing run is cleaned up too, and still fails', t => {
   assert.deepEqual(fs.readdirSync(box.outer), []);
 });
 
-test('the default run finishes the provider phase before the other tests, even on failure', t => {
+function defaultSandbox(t) {
   const box = sandbox(t);
   const scripts = path.join(box.files, 'scripts'), tests = path.join(box.files, 'test');
   fs.mkdirSync(scripts);
   fs.mkdirSync(tests);
   const copiedRunner = path.join(scripts, 'run-tests.mjs');
   fs.copyFileSync(runner, copiedRunner);
-  const provider = path.join(tests, 'stalled-provider.test.mjs');
-  const peer = path.join(tests, 'peer.test.mjs');
-  const worker = name => `import fs from 'node:fs';
-fs.appendFileSync(process.env.REPORT, JSON.stringify({name: '${name}', parent:process.ppid, tmp:process.env.TMPDIR}) + '\\n');
-if (process.env.FAIL_PHASE === '${name}') throw Error('intentional failure');
-`;
-  fs.writeFileSync(provider, worker('provider'));
-  fs.writeFileSync(peer, worker('peer'));
+  assert.ok(fs.statSync(new URL('../test/' + PROVIDER_TEST, import.meta.url)).isFile());
+  return {...box, copiedRunner, tests, provider: path.join(tests, PROVIDER_TEST), peer: path.join(tests, '-peer.test.mjs')};
+}
 
-  for (const failure of ['', 'provider', 'peer']) {
+test('the default run finishes the provider phase before the other tests, even on failure', t => {
+  const box = defaultSandbox(t);
+  const worker = (name, action = '') => `import test from 'node:test';
+import fs from 'node:fs';
+test('${name}', async t => {
+  ${action}
+  t.diagnostic('${name} diagnostic');
+  fs.appendFileSync(process.env.REPORT, JSON.stringify({name: '${name}', tmp:process.env.TMPDIR}) + '\\n');
+  if (process.env.FAIL_PHASE === '${name}') throw Error('intentional failure');
+});
+`;
+  fs.writeFileSync(box.provider, worker('provider', 'await new Promise(resolve => setTimeout(resolve, 100));'));
+  fs.writeFileSync(box.peer, worker('peer'));
+
+  for (const [failure, cwd] of [['', box.tests], ['provider', box.outer], ['peer', box.files]]) {
     fs.writeFileSync(box.report, '');
-    const result = spawnSync(process.execPath, [copiedRunner], {
-      cwd: box.files, env: envFor(box, {FAIL_PHASE: failure}), encoding: 'utf8', timeout: 120000,
+    const result = spawnSync(process.execPath, [box.copiedRunner], {
+      cwd, env: envFor(box, {FAIL_PHASE: failure}), encoding: 'utf8', timeout: 120000,
     });
     assert.equal(result.status, failure ? 1 : 0, result.stdout + result.stderr);
     const entries = fs.readFileSync(box.report, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(entries.map(entry => entry.name), ['provider', 'peer']);
-    assert.notEqual(entries[0].parent, entries[1].parent, 'each phase has its own runner process');
     assert.equal(entries[0].tmp, entries[1].tmp);
     assert.deepEqual(fs.readdirSync(box.outer), []);
+    const tap = result.stdout.split(/\r?\n/);
+    assert.deepEqual(tap.filter(line => /^(TAP version|(?:not )?ok |1\.\.|# (?:tests|pass|fail) )/.test(line)), [
+      'TAP version 13', `${failure === 'provider' ? 'not ok' : 'ok'} 1 - provider`,
+      `${failure === 'peer' ? 'not ok' : 'ok'} 2 - peer`, '1..2', '# tests 2',
+      `# pass ${failure ? 1 : 2}`, `# fail ${failure ? 1 : 0}`,
+    ]);
+    assert.match(result.stdout, /^ *# provider diagnostic$/m);
+    assert.match(result.stdout, /^ *# peer diagnostic$/m);
+    if (failure) assert.match(result.stdout, /intentional failure/);
   }
 
   fs.writeFileSync(box.report, '');
-  const selected = spawnSync(process.execPath, [copiedRunner, peer], {
+  const selected = spawnSync(process.execPath, [box.copiedRunner, 'test/-peer.test.mjs'], {
     cwd: box.files, env: envFor(box), encoding: 'utf8', timeout: 120000,
   });
   assert.equal(selected.status, 0, selected.stdout + selected.stderr);
   assert.equal(JSON.parse(fs.readFileSync(box.report, 'utf8')).name, 'peer');
   assert.deepEqual(fs.readdirSync(box.outer), []);
+});
+
+test('a terminated worker fails the run and the other worker still runs', {skip: process.platform === 'win32'}, t => {
+  const box = defaultSandbox(t);
+  for (const [terminated, other] of [[box.provider, box.peer], [box.peer, box.provider]]) {
+    fs.rmSync(box.report, {force: true});
+    fs.writeFileSync(terminated, "process.kill(process.pid, 'SIGKILL');");
+    fs.writeFileSync(other, "import fs from 'node:fs'; fs.writeFileSync(process.env.REPORT, 'other worker ran');");
+    const result = spawnSync(process.execPath, [box.copiedRunner], {
+      env: envFor(box), encoding: 'utf8', timeout: 120000,
+    });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /signal: 'SIGKILL'/);
+    assert.equal(fs.readFileSync(box.report, 'utf8'), 'other worker ran');
+    assert.deepEqual(fs.readdirSync(box.outer), []);
+  }
 });
 
 test('GODSPEED_KEEP_TEST_TMP keeps the folder and says where it is', t => {
@@ -119,15 +152,18 @@ test('a run that was killed outright is cleaned up by the next one; a run still 
   assert.deepEqual(fs.readdirSync(box.outer).sort(), [foreign, running, other].sort());
 });
 
-test('Ctrl+C stops the tests and the folder still goes', {skip: process.platform === 'win32' && 'a program cannot send Ctrl+C to another on Windows; a run stopped any other way is removed by the next run (test above)'}, async t => {
-  const box = sandbox(t), file = path.join(box.files, 'waiting.test.mjs');
-  fs.writeFileSync(file, leaky('await new Promise(()=>setInterval(()=>{},1000));').replace("test('leaves a folder',()=>", "test('leaves a folder',async()=>"));
-  const child = spawn(process.execPath, [runner, file], {env: envFor(box), stdio: 'ignore'});
+test('Ctrl+C cancels the default run before starting the peer and cleans the folder', {timeout: 35000, skip: process.platform === 'win32' && 'a program cannot send Ctrl+C to another on Windows; a run stopped any other way is removed by the next run (test above)'}, async t => {
+  const box = defaultSandbox(t), peerReport = box.report + '.peer';
+  fs.writeFileSync(box.peer, `import fs from 'node:fs'; fs.writeFileSync(process.env.REPORT + '.peer', 'peer ran');`);
+  fs.writeFileSync(box.provider, leaky('await new Promise(()=>setInterval(()=>{},1000));').replace("test('leaves a folder',()=>", "test('leaves a folder',async()=>"));
+  const child = spawn(process.execPath, [box.copiedRunner], {env: envFor(box), stdio: 'ignore'});
+  const ended = new Promise(resolve => child.on('exit', (code, signal) => resolve({code, signal})));
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
   for (let i = 0; i < 300 && !fs.existsSync(box.report); i++) await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(fs.existsSync(box.report), 'the test started');
-  const ended = new Promise(resolve => child.on('exit', (code, signal) => resolve({code, signal})));
   child.kill('SIGINT');
   const {code} = await ended;
-  assert.notEqual(code, 0);
+  assert.equal(code, 130);
+  assert.ok(!fs.existsSync(peerReport), 'the pending peer was not started');
   assert.deepEqual(fs.readdirSync(box.outer), []);
 });

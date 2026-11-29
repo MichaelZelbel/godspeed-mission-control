@@ -17,6 +17,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {run} from 'node:test';
+import {spec, tap} from 'node:test/reporters';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 
 export const RUN_PREFIX = 'godspeed-test-run-';
 export const MARKER = '.godspeed-test-run.json';
@@ -52,23 +56,70 @@ export function sweepRuns(outer) {
   return removed;
 }
 
-function testPhases(argv) {
-  const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
-  const testPath = name => path.relative(process.cwd(), path.join(testDirectory, name)).split(path.sep).join('/');
-  if (argv.length) {
-    return [argv.some(arg => !arg.startsWith('-')) ? argv : [...argv, testPath('*.test.mjs')]];
-  }
+const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
+export const PROVIDER_TEST = 'stalled-provider.test.mjs';
 
+function explicitArgs(argv) {
+  const pattern = path.relative(process.cwd(), path.join(testDirectory, '*.test.mjs')).split(path.sep).join('/');
+  return argv.some(arg => !arg.startsWith('-')) ? argv : [...argv, pattern];
+}
+
+async function* defaultEvents(signal, fail) {
   // The provider checks measure real HTTP deadlines and need the CPU and disk before the suite starts.
-  const provider = 'stalled-provider.test.mjs';
-  const files = fs.globSync('*.test.mjs', {cwd: testDirectory}).sort();
-  if (!files.includes(provider)) return [[testPath('*.test.mjs')]];
-  const remaining = files.filter(name => name !== provider).map(testPath);
-  return remaining.length ? [[testPath(provider)], remaining] : [[testPath(provider)]];
+  const peers = fs.globSync('*.test.mjs', {cwd: testDirectory}).sort().filter(name => name !== PROVIDER_TEST);
+  const counts = {tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0};
+  const started = performance.now();
+  let topLevel = 0;
+  for (const names of [[PROVIDER_TEST], peers]) {
+    if (signal.aborted || !names.length) break;
+    const files = names.map(name => path.join(testDirectory, name));
+    for await (const event of run({files, concurrency: true, signal})) {
+      const {type, data} = event;
+      if (type === 'test:summary' && data.file === undefined) {
+        const {tests, suites, passed, failed, cancelled, skipped, todo} = data.counts;
+        counts.tests += tests;
+        counts.suites += suites;
+        counts.pass += passed;
+        counts.fail += failed;
+        counts.cancelled += cancelled;
+        counts.skipped += skipped;
+        counts.todo += todo;
+        if (!data.success) fail();
+      } else if (data.nesting === 0 && (type === 'test:pass' || type === 'test:fail')) {
+        yield {type, data: {...data, testNumber: ++topLevel}};
+      } else if (!(data.nesting === 0 && (type === 'test:plan' ||
+        (type === 'test:diagnostic' && /^(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) \d/.test(data.message))))) {
+        yield event;
+      }
+    }
+  }
+  yield {type: 'test:plan', data: {nesting: 0, count: topLevel}};
+  for (const [name, count] of Object.entries({...counts, duration_ms: performance.now() - started})) {
+    yield {type: 'test:diagnostic', data: {nesting: 0, message: name + ' ' + count}};
+  }
+}
+
+async function runDefault(env, signal) {
+  const keys = ['TMPDIR', 'TEMP', 'TMP', 'GODSPEED_TEST_RUN_DIR', 'NODE_TEST_CONTEXT'];
+  const saved = keys.map(key => process.env[key]);
+  try {
+    for (const key of keys) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
+    }
+    let status = 0;
+    const events = Readable.from(defaultEvents(signal, () => { status = 1; }));
+    await pipeline(events.compose(process.stdout.isTTY ? spec : tap), process.stdout, {end: false});
+    return status;
+  } finally {
+    for (const [index, key] of keys.entries()) {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    }
+  }
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const phases = testPhases(argv);
   const outer = os.tmpdir(), keep = /^(1|true|yes|on)$/i.test(process.env.GODSPEED_KEEP_TEST_TMP || '');
   sweepRuns(outer);
   const dir = fs.mkdtempSync(path.join(outer, RUN_PREFIX));
@@ -78,29 +129,31 @@ export async function main(argv = process.argv.slice(2)) {
   delete env.NODE_TEST_CONTEXT;
 
   let child, stoppedBy;
-  // Ctrl+C reaches the tests too (one console, one process group); the runner
-  // waits for them to stop and then cleans up. A second Ctrl+C stops them hard.
+  const cancellation = new AbortController();
+  // Ctrl+C can reach both the wrapper and its workers through the process group.
+  // Node owns cancellation for the default run. Explicit runs forward the signal to the CLI child.
   const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => {
     const stop = () => {
       child?.kill(stoppedBy ? 'SIGKILL' : signal);
       stoppedBy ??= signal;
+      cancellation.abort();
     };
     process.on(signal, stop);
     return [signal, stop];
   });
-  let status = 0;
   try {
-    for (const args of phases) {
-      const result = await new Promise((resolve, reject) => {
-        child = spawn(process.execPath, ['--test', ...args], {stdio: 'inherit', env});
-        child.once('error', reject);
-        child.once('exit', (code, signal) => resolve({code, signal}));
-      });
-      const signal = stoppedBy ?? result.signal;
-      if (signal) return signal === 'SIGINT' ? 130 : 1;
-      status ||= result.code;
+    if (!argv.length) {
+      const status = await runDefault(env, cancellation.signal);
+      return stoppedBy ? (stoppedBy === 'SIGINT' ? 130 : 1) : status;
     }
-    return status;
+    const {code, signal} = await new Promise((resolve, reject) => {
+      child = spawn(process.execPath, ['--test', ...explicitArgs(argv)], {stdio: 'inherit', env});
+      child.once('error', reject);
+      child.once('exit', (code, signal) => resolve({code, signal}));
+    });
+    if (stoppedBy) return stoppedBy === 'SIGINT' ? 130 : 1;
+    if (signal) process.stderr.write(`The tests stopped on ${signal}.\n`);
+    return code ?? 1;
   } catch (error) {
     process.stderr.write(`The tests could not start: ${error.message}\n`);
     return 1;
