@@ -50,14 +50,13 @@ const SIDEWAYS_FULL=" [@media(max-height:500px)]:max-h-none [@media(max-height:5
 
 export function DashboardLayout() {
   const pathname=useLocation().pathname;
-  // Godspeed's brain docks its own chat beside its content, as Notes does: no floating button
-  // over the rule being changed.
   const isChat=pathname==="/dashboard/chat",isNotes=pathname.startsWith("/dashboard/notes"),isImport=pathname==="/dashboard/settings/import",isHabit=pathname.startsWith("/trackers/habits/"),isBrain=pathname===BRAIN_PAGE.path;
   const isPeople=pathname.startsWith("/dashboard/people");
   // A collection page (not templates or schema) reaches the window's bottom at phone widths: the
   // button floats over it, and its own card leaves room (#1045). Other pages keep the reserve.
   const isCollection=isCollectionPage(pathname),isCollectionItem=isCollectionItemPage(pathname);
-  const floatingChat=!isChat&&!isNotes&&!isImport&&!isHabit&&!isBrain;
+  const isAddon=pathname.startsWith("/dashboard/addons/");
+  const floatingChat=!isChat&&!isNotes&&!isImport&&!isHabit&&!isBrain&&!isAddon;
 
   return (
     <SidebarProvider>
