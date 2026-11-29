@@ -22,17 +22,40 @@ function resolveNote(store,path){
   try{return noteOf(store,path);}catch(error){if(!error.status)throw error;return null;}
 }
 
+// Hook output becomes model context here. Every hidden field's current value (exact, or with
+// whitespace collapsed) is replaced, so a brief or a check reason cannot carry it to the model.
+// A paraphrase of a hidden value cannot be caught this way.
+export function redactHidden(text,hiddenValues){
+  let out=String(text??'');
+  const texts=[];
+  for(const value of hiddenValues??[]){
+    if(Array.isArray(value))texts.push(...value,value.join('\n'),value.join(' '));
+    else texts.push(value);
+  }
+  for(const raw of texts){
+    const tokens=String(raw??'').trim().split(/\s+/).filter(Boolean);
+    if(!tokens.length)continue;
+    const pattern=tokens.map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s+');
+    out=out.replace(new RegExp(pattern,'g'),'[hidden field]');
+  }
+  return out;
+}
+
 function snapshot(query,page){
   return query.withSnapshot(()=>{
     const notes=new Set(visibleRows(query,'notes').filter(n=>!n.is_trashed).map(n=>n.uid));
     const people=visibleRows(query,'contacts').filter(c=>!c.is_trashed);
-    const fields=new Map(),privateFields=new Set(),parts=[];
+    const fields=new Map(),privateFields=new Set(),parts=[],hiddenValues=[];
     for(const part of page.parts){
       if(part.bind){
         const note=resolveNote(query.store,part.bind.note);
         if(!note)continue;
         fields.set(part.id,{part,note});
-        if(!notes.has(note.uid)){privateFields.add(part.id);continue;}
+        if(!notes.has(note.uid)){
+          privateFields.add(part.id);
+          try{const {value}=projectField(note.content,part.bind.section,part.kind==='list');hiddenValues.push(value);}catch{}
+          continue;
+        }
         const {value}=projectField(note.content,part.bind.section,part.kind==='list');
         parts.push({id:part.id,kind:part.kind,label:part.label,guide:part.guide,value});
       }else if(part.kind==='note'){
@@ -48,7 +71,7 @@ function snapshot(query,page){
     }
     const visibility=[[...notes].sort(),people.map(p=>p.uid).sort(),[...privateFields],
       [...fields].map(([id,{note}])=>[id,note.uid])];
-    return {fields,privateFields,parts,visibility,notes};
+    return {fields,privateFields,parts,visibility,notes,hiddenValues};
   });
 }
 
@@ -167,7 +190,7 @@ export class AddonChat {
       verify();
       const answer=await this.addons.action(addon,field.check,{page:page.id,field:id,value:item.value},{signal});
       verify();
-      if(answer?.state!=='done')return answer?.message?.slice(0,1000)||'The add-on could not approve this draft.';
+      if(answer?.state!=='done')return redactHidden(answer?.message?.slice(0,1000)||'The add-on could not approve this draft.',state.hiddenValues);
     }
     return null;
   }
@@ -219,7 +242,7 @@ export class AddonChat {
       const result=await this.addons.action(addon,part.brief,{page:page.id,field:id},{signal});
       verify();
       if(result?.state!=='done')failedBriefs.add(id);
-      else if(result.message)briefs.push({field:id,text:result.message.slice(0,4000)});
+      else if(result.message)briefs.push({field:id,text:redactHidden(result.message.slice(0,4000),state.hiddenValues)});
     };
     for(const {id} of state.parts){
       if(!draft||id===field)await readBrief(id);

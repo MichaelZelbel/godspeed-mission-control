@@ -7,6 +7,7 @@ import {AddonChat,addonFieldAccess} from '../core/addon-chat.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';
 import {readSection} from '../core/addon-fields.mjs';
+import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
 
 function fixture(t,{linked=false,checked=false,crossNote=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'addon-chat-'));
@@ -27,13 +28,14 @@ function fixture(t,{linked=false,checked=false,crossNote=false}={}){
     part('private','Private',secret),
     ...(linked?[{...part('alias','About',profile,checked?{check:'check'}:{}),label:'Linked summary'}]:[])
   ]};
-  const calls=[],hooks=[],revision={commit:'test'};
+  const calls=[],hooks=[],revision={commit:'test'},hookText={};
   const addons={
     installed:()=>({record:revision}),
     page:async(id,pageId)=>id==='teston'&&pageId===page.id?structuredClone(page):null,
     action:async(id,action,input)=>{
       calls.push([id,action,input]);
-      if(action==='brief')return {state:'done',message:'Keep this short.'};
+      if(action==='brief')return {state:'done',message:hookText.brief??'Keep this short.'};
+      if(hookText.refusal&&input.value==='Bad')return {state:'failed',message:hookText.refusal};
       if(input.value==='Bad')return {state:'failed',message:'Use a complete sentence.'};
       return {state:'done'};
     },
@@ -48,7 +50,7 @@ function fixture(t,{linked=false,checked=false,crossNote=false}={}){
   const contents=()=>store.get('notes',profile.id).content;
   const edit=content=>store.save('notes',{id:profile.id,content});
   const conflicts=()=>fs.readdirSync(path.join(root,'conflicts')).map(file=>JSON.parse(fs.readFileSync(path.join(root,'conflicts',file))));
-  return {chat,addons,store,profile,likes,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
+  return {hookText,chat,addons,store,profile,likes,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
 }
 
 test('Draft includes visible fields, retrieval, guide and brief, and saves only on scoped acceptance',async t=>{
@@ -271,6 +273,11 @@ for(const value of ['tea','coffee'])test('deletion on the final transaction rere
   assert.equal(readSection(byId.get(f.likes.id).base.content,'Likes'),'- tea');
   assert.equal(readSection(byId.get(f.likes.id).local.content,'Likes'),'- '+value);
   assert.equal(readSection(byId.get(f.profile.id).local.content,'About'),'New.');
+  const retained=conflictView(f.store,byId.get(f.likes.id).id);
+  assert.equal(retained.source_missing,true);
+  assert.equal(retained.current,null);
+  assert.equal(readSection(retained.local.content,'Likes'),'- '+value);
+  assert.throws(()=>resolveSavedConflict(f.store,{id:retained.id,choice:'local',expected_hash:null}),/current record is missing/);
   assert.deepEqual(f.hooks,[]);
 });
 
@@ -370,4 +377,30 @@ test('concurrent turns both remain in history until visibility changes',async t=
     assert.doesNotMatch(JSON.stringify(input),/Original\.|quoted in the first turn/);
     return {reply:'Fresh turn'};
   },{message:'Check again'});
+});
+
+test('hidden field values never reach the model through a brief or a check refusal',async t=>{
+  const f=fixture(t,{checked:true});
+  f.hookText.brief='Keep it short. Note: HIDDEN-VALUE is private.';
+  const seen=[];
+  await f.answer(async({context})=>{
+    seen.push(JSON.stringify(context));
+    return {reply:'Drafting',field_changes:[{field:'about',value:'Fine.'}]};
+  },{draft:true,field:'about'});
+  assert.match(seen[0],/Keep it short\./);
+  assert.match(seen[0],/\[hidden field\]/);
+  assert.doesNotMatch(seen[0],/HIDDEN-VALUE/);
+
+  const g=fixture(t,{linked:true,checked:true});
+  g.hookText.refusal='Not allowed: HIDDEN-VALUE\n is the problem.';
+  const requests=[];
+  const {reply}=await g.answer(async req=>{
+    requests.push(JSON.stringify(req.input));
+    return {reply:'Draft',field_changes:[{field:'about',value:'Bad'}]};
+  },{draft:true,field:'about'});
+  assert.match(requests[1],/is the problem/);
+  assert.doesNotMatch(requests[1],/HIDDEN-VALUE/);
+  assert.doesNotMatch(reply,/HIDDEN-VALUE/);
+  assert.match(reply,/\[hidden field\]/);
+  assert.ok(g.calls.every(([,,input])=>!JSON.stringify(input).includes('HIDDEN-VALUE')));
 });
