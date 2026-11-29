@@ -63,13 +63,21 @@ function joinUpdates() {
     try {
       await navigator.locks.request(ADDONS_CHANGED, { signal: controller.signal }, async () => {
         if (controller.signal.aborted) return;
-        stream = new EventSource("/api/addons/events");
-        stream.onmessage = (event) => {
+        const source = stream = new EventSource("/api/addons/events");
+        source.onmessage = (event) => {
           if (controller.signal.aborted) return;
           channel.postMessage(ADDONS_CHANGED);
           window.dispatchEvent(new CustomEvent(ADDONS_CHANGED, { detail: JSON.parse(event.data) }));
         };
-        await new Promise<void>(resolve => { release = resolve; });
+        await new Promise<void>(resolve => {
+          release = resolve;
+          source.onerror = () => {
+            if (!controller.signal.aborted && source.readyState === EventSource.CLOSED) {
+              leave();
+              window.dispatchEvent(new Event(ADDONS_CHANGED));
+            }
+          };
+        });
       });
     } catch {
       if (leaveUpdates === leave) leave();
@@ -136,11 +144,13 @@ export function useAddonCatalog(keepFresh = false) {
     window.addEventListener("storage", onStorage);
     const reconcile = () => { if (keepFresh || !leaveUpdates) void load(); };
     const interval = window.setInterval(reconcile, ADDON_REFRESH_MS);
-    window.addEventListener("focus", reconcile);
+    window.addEventListener("focus", load);
+    window.addEventListener("pageshow", load);
     return () => {
       live = false;
       window.clearInterval(interval);
-      window.removeEventListener("focus", reconcile);
+      window.removeEventListener("focus", load);
+      window.removeEventListener("pageshow", load);
       window.removeEventListener(ADDONS_CHANGED, onChange);
       unsubscribe();
       window.removeEventListener("storage", onStorage);

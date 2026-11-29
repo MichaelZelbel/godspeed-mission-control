@@ -8,6 +8,9 @@ async function tabs() {
   const streams: Stream[] = [];
   const channels = new Set<Channel>();
   class Stream {
+    static CLOSED = 2;
+    readyState = 0;
+    onerror?: () => void;
     onmessage?: (event: { data: string }) => void;
     close = vi.fn();
     constructor(readonly url: string) { streams.push(this); }
@@ -22,10 +25,10 @@ async function tabs() {
     }
     close() { channels.delete(this); }
   }
-  let tail = Promise.resolve();
-  const request = vi.fn((_name: string, { signal }: LockOptions, hold: () => Promise<void>) => {
-    const next = tail.then(() => signal?.aborted ? undefined : hold());
-    tail = next;
+  const queues = new Map<string, Promise<void>>();
+  const request = vi.fn((name: string, { signal }: LockOptions, hold: () => Promise<void>) => {
+    const next = (queues.get(name) ?? Promise.resolve()).then(() => signal?.aborted ? undefined : hold());
+    queues.set(name, next);
     return next;
   });
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ addons: [] }) }));
@@ -87,4 +90,28 @@ it("leaves persistent connections closed when coordination is unavailable", asyn
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(streams).toHaveLength(0);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("hands off a closed stream while preserving native reconnection and reconciling on restore", async () => {
+  const { first, second, streams, fetch } = await tabs();
+  renderHook(() => first.useAddonCatalog());
+  renderHook(() => second.useAddonCatalog());
+  await vi.waitFor(() => expect(streams).toHaveLength(1));
+  streams[0].onerror?.();
+  expect(streams[0].close).not.toHaveBeenCalled();
+  await act(async () => {
+    streams[0].readyState = 2;
+    streams[0].onerror?.();
+  });
+  expect(streams[0].close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(streams).toHaveLength(2));
+
+  window.dispatchEvent(new Event("pagehide"));
+  fetch.mockClear();
+  await act(async () => { window.dispatchEvent(new Event("pageshow")); });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(streams).toHaveLength(3);
+  fetch.mockClear();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
