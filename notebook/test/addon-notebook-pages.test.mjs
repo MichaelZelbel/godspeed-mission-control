@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {execFile} from 'node:child_process';
+import childProcess,{execFile} from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
@@ -11,6 +12,18 @@ const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
 const stopFile=w+'/stop-stage';
 if(fs.existsSync(stopFile)&&fs.readFileSync(stopFile,'utf8')===(verb==='action'?rest[0]:verb)){
   const marker=w+'/stop-pid';
+  if(verb==='pages'){
+    const write=fs.writeFileSync;
+    fs.writeFileSync=(file,value)=>{
+      if(file!==marker+'.tmp'&&file!==marker)return write(file,value);
+      // Split Node's native write into open and write so this sample always lands between them.
+      const fd=fs.openSync(file,'w');
+      try{
+        fs.mkdirSync(marker+(fs.existsSync(marker)?'-visible':'-absent'));
+        write(fd,value);
+      }finally{fs.closeSync(fd);}
+    };
+  }
   fs.writeFileSync(marker+'.tmp',String(process.pid));
   fs.renameSync(marker+'.tmp',marker);
   await new Promise(resolve=>setTimeout(resolve,30000));
@@ -407,10 +420,11 @@ test('CLI removal notifies both connected notebook clients',async()=>{
   }finally{clearTimeout(deadline);controller.abort();await w.close();}
 });
 
-test('signed-in add-on chat prepares a checked revision and accepts only its session’s preview',async()=>{
+test('signed-in add-on chat prepares a checked revision and accepts only its session’s preview',async t=>{
   const declaration=model(about);
   Object.assign(declaration.pages[0].parts[0],{brief:'context',check:'validate'});
   const w=await world(declaration);
+  let spawnMock;
   try{
     const root='http://127.0.0.1:'+w.service.webAddress.port;
     const send=(route,data,cookie)=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data)});
@@ -458,23 +472,50 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal((await post(accept)).state,'saved');
     assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
+    const fixture=path.join(w.root,'.godspeed','addons','teston','teston.mjs');
+    const stagePids=new Map();
+    const spawn=childProcess.spawn;
+    spawnMock=t.mock.method(childProcess,'spawn',(executable,args,options)=>{
+      const child=spawn(executable,args,options);
+      if(args?.[0]===fixture&&options?.env?.GODSPEED_WORKSPACE===w.root)
+        stagePids.set(args[1]==='action'?args[2]:args[1],child.pid);
+      return child;
+    });
+    syncBuiltinESMExports();
     for(const stage of ['pages','context','validate']){
       const marker=path.join(w.root,'stop-pid'),setting=path.join(w.root,'stop-stage');
       const request_id=crypto.randomUUID();
+      stagePids.clear();
       fs.writeFileSync(setting,stage);
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
-      await waitFor(()=>fs.existsSync(marker),{timeout:5000});
-      const markerValue=fs.readFileSync(marker,'utf8'),pid=Number(markerValue);
-      assert.equal((await send('/api/chat/stop',{id:request_id},first)).status,200);
-      assert.notEqual((await pending).status,200);
-      assert.ok(Number.isSafeInteger(pid)&&pid>0,`Invalid PID marker for ${stage}: ${JSON.stringify(markerValue)}`);
+      let markerValue,stop,interrupted;
+      try{
+        await waitFor(()=>fs.existsSync(marker)&&
+          (stage!=='pages'||fs.existsSync(marker+'-absent')||fs.existsSync(marker+'-visible')),{timeout:5000});
+        markerValue=fs.readFileSync(marker,'utf8');
+      }finally{
+        stop=await send('/api/chat/stop',{id:request_id},first);
+        interrupted=await pending;
+      }
+      assert.equal(stop.status,200);
+      assert.notEqual(interrupted.status,200);
+      if(stage==='pages')
+        assert.ok(fs.existsSync(marker+'-absent'),
+          'The PID marker was visible before its contents were written');
+      const pid=stagePids.get(stage);
+      assert.ok(Number.isSafeInteger(pid)&&pid>0,`No valid child PID observed for ${stage}`);
+      assert.equal(markerValue,String(pid),`PID marker for ${stage} must identify the spawned child`);
       await waitFor(()=>{
         try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
       },{timeout:5000});
       fs.unlinkSync(marker);
       fs.unlinkSync(setting);
     }
-  }finally{await w.close();}
+  }finally{
+    spawnMock?.mock.restore();
+    syncBuiltinESMExports();
+    await w.close();
+  }
 });
 
 async function waitFor(ready,{timeout}){
