@@ -172,6 +172,7 @@ check() { # <evidence folder>
 }
 
 if [ "$CHECK_ONLY" = yes ]; then
+  prepare_local_scenario_replay
   install_paths
   need_node
   check "$EVIDENCE"

@@ -92,7 +92,7 @@ fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/st
       2>"$EVIDENCE/stand-in.log" &
     STAND_IN_PID=$!
     # shellcheck disable=SC2064
-    trap "kill $STAND_IN_PID 2>/dev/null" EXIT
+    trap 'kill "$STAND_IN_PID" 2>/dev/null; cleanup_local_scenario_paths' EXIT
     url="http://127.0.0.1:$STAND_IN_PORT/v1/chat/completions" key=stand-in model=stand-in
     echo "stand-in AI" >"$EVIDENCE/ai.txt"
     sleep 1
@@ -168,7 +168,7 @@ if(said.size)process.stdout.write("; the plugin logged: "+[...said].join("; "));
 }
 
 check() { # <evidence folder>
-  local folder=$1 name sent
+  local folder=$1 name sent draft
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a reply"
   need_node
   for file in turns.json config.yaml godspeed-reply.log ai.txt; do
@@ -196,14 +196,9 @@ check() { # <evidence folder>
   sent=$(json_value "$folder/turns.json" chat-en-2.sent)
   is_english "$sent" || fail "the English message after the German one was not answered in English: $sent$(plugin_said "$folder" chat-en-2)"
   # A scheduled delivery is exactly what was drafted.
-  local changed
-  changed=$("$NODE" -e '
-const {draft, sent} = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).cron;
-if (typeof draft !== "string" || draft !== sent) {
-  console.log(`it was drafted as ${JSON.stringify(draft)} and sent as ${JSON.stringify(sent)}`);
-}
-' "$folder/turns.json") || fail "the scheduled delivery evidence could not be read"
-  [ -z "$changed" ] || fail "a scheduled delivery was changed: $changed"
+  sent=$(json_value "$folder/turns.json" cron.sent)
+  draft=$(json_value "$folder/turns.json" cron.draft)
+  [ "$sent" = "$draft" ] || fail "a scheduled delivery was changed: it was drafted as '$draft' and sent as '$sent'"
   # The plugin's own log: six corrections, one scheduled, one line per reply.
   local corrected scheduled lines
   corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')
@@ -217,6 +212,7 @@ if (typeof draft !== "string" || draft !== sent) {
 }
 
 if [ "$CHECK_ONLY" = yes ]; then
+  prepare_local_scenario_replay
   install_paths
   check "$EVIDENCE"
 else

@@ -48,20 +48,7 @@ SCENARIO=reminder-closed-elsewhere
 scenario_arguments "$@"
 
 # GODSPEED_SCENARIO_MODES chooses the halves (connected, folder); both by default, as the workflow runs it.
-REMINDER_MODES=(connected folder)
-selection=${GODSPEED_SCENARIO_MODES:-${REMINDER_MODES[*]}}
-[[ $selection == *[!$' \t\n']* ]] || fail "select at least one reminder mode"
-IFS=$' \t\n' read -r -d '' -a requested_modes <<< "$selection" || :
-selected=''
-for mode in "${requested_modes[@]}"; do
-  [[ " ${REMINDER_MODES[*]} " == *" $mode "* ]] || fail "unknown reminder mode: $mode"
-  [[ " $selected " != *" $mode "* ]] || fail "repeated reminder mode: $mode"
-  selected="$selected $mode"
-done
-MODES=()
-for mode in "${REMINDER_MODES[@]}"; do
-  if [[ " $selected " == *" $mode "* ]]; then MODES+=("$mode"); fi
-done
+MODES=${GODSPEED_SCENARIO_MODES:-connected folder}
 SLUG=passport-renewal
 TITLE='Renew my passport'
 EVIDENCE_WORDS='I posted it at the town hall, receipt 4711'
@@ -181,11 +168,9 @@ one_pair() { # <mode> <A root> <A port> <B root> <B port> <stand-in folder>
 }
 
 act() {
-  local mode requested=''
+  local requested=''
   if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
-    for mode in "${MODES[@]}"; do
-      if [ "$mode" = connected ]; then requested=${GODSPEED_SCENARIO_ROOT:-}; fi
-    done
+    case " $MODES " in *" connected "*) requested=${GODSPEED_SCENARIO_ROOT:-} ;; esac
     prepare_local_scenario "$requested"
   fi
   fresh_evidence
@@ -197,12 +182,8 @@ act() {
     printf 'evidence\t%s\n' "$EVIDENCE_WORDS"
   } >"$EVIDENCE/what.txt"
   local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
-  for mode in "${MODES[@]}"; do
-    case $mode in
-      connected) one_pair connected "$ROOT" "$NOTEBOOK_PORT" "$work/computer-b" 47841 "$work/github-connected" ;;
-      folder) one_pair folder "$work/computer-c" 47851 "$work/computer-d" 47861 "$work/github-folder" ;;
-    esac
-  done
+  case " $MODES " in *" connected "*) one_pair connected "$ROOT" "$NOTEBOOK_PORT" "$work/computer-b" 47841 "$work/github-connected" ;; esac
+  case " $MODES " in *" folder "*) one_pair folder "$work/computer-c" 47851 "$work/computer-d" 47861 "$work/github-folder" ;; esac
   phase finished
 }
 
@@ -219,7 +200,7 @@ check() { # <evidence folder>
     fail "what.txt says no reminder (slug '$slug', title '$title', evidence '$evidence'), so there is nothing to look for"
   fi
 
-  for mode in "${MODES[@]}"; do
+  for mode in $MODES; do
     kept_all "$folder" "what the $mode pair of computers saw" \
       "$mode-sync-config.json" "$mode-state.json" "$mode-state.txt" "$mode-today.txt" \
       "$mode-closing.txt" "$mode-closings.txt" "$mode-rounds.txt"
@@ -279,24 +260,25 @@ check() { # <evidence folder>
 
   # Nobody ran Git. The steps are clean, and the sync rounds are where git was used.
   for step in $STEPS_WITHOUT_GIT; do
-    for mode in "${MODES[@]}"; do
+    for mode in $MODES; do
       git_calls=$(calls_in "$folder/git-calls.txt" "$mode-$step")
       [ "$git_calls" = 0 ] ||
         fail "the scenario ran git itself $git_calls times in the step $mode-$step, so what it proved is not that the notebook carried it"
     done
   done
   carried=0
-  for mode in "${MODES[@]}"; do
+  for mode in $MODES; do
     carried=$((carried + $(calls_in "$folder/git-calls.txt" "$mode-sync-a-2") + $(calls_in "$folder/git-calls.txt" "$mode-sync-b-2")))
   done
   [ "$carried" -gt 0 ] ||
     fail "no git call at all was made in the sync rounds that carry the closing, so nothing was carried by the product's own sync"
 
-  [ -z "${GODSPEED_SCENARIO_PRODUCT:-}" ] || built=" (in the builder's copy, from $GODSPEED_SCENARIO_PRODUCT, halves: ${MODES[*]})"
+  [ -z "${GODSPEED_SCENARIO_PRODUCT:-}" ] || built=" (in the builder's copy, from $GODSPEED_SCENARIO_PRODUCT, halves: $MODES)"
   pass "a reminder added on one computer and closed on the other with \"$evidence\" is closed on the first. Checked pairs joined ${joins[0]}${joins[1]:+ and ${joins[1]}}. The first computer's due today no longer names \"$title\", and the scenario ran no git of its own in any step - only the notebook's own sync did, $carried calls in the rounds that carried the closing${built:-}"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then
+  prepare_local_scenario_replay
   install_paths
   check "$EVIDENCE"
 else

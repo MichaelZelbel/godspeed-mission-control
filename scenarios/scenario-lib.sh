@@ -33,6 +33,8 @@ GH_RAW=https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control
 # a folder holding the commit's own stage as file://. Only the stage's own ref lives there.
 RAW=${GODSPEED_SCENARIO_RAW:-$GH_RAW}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCENARIO_PATH_ALIASES=''
+SCENARIO_PHYSICAL_PRODUCT=''
 
 # ------------------------------------------------------------------- what it says, and to whom
 say() { printf '%s\n' "$*" >&2; }
@@ -118,7 +120,7 @@ fresh_evidence() {
 }
 
 scenario_physical_directory() {
-  # Keep control bytes until the caller can reject them, including a final newline.
+  # The trailing marker survives command substitution even when the path ends in a newline.
   local directory=$1
   [[ $directory == /* ]] || directory=./$directory
   CDPATH= cd -P -- "$directory" || return
@@ -137,7 +139,7 @@ scenario_inside_protected_tree() { # <destination> <protected trees...>
 }
 
 prepare_local_scenario() { # [explicit workspace]
-  local requested=${1:-} work parent developer product home root='' path node
+  local requested=${1:-} work parent developer product home root='' node run alias_needed alias_parent
   home=$(scenario_physical_directory "$HOME") || fail "the home folder $HOME could not be resolved"
   home=${home%.}
   developer=${home%/}/godspeed-v2
@@ -160,9 +162,6 @@ prepare_local_scenario() { # [explicit workspace]
     parent=${parent%.}
     root=${parent%/}/${requested##*/}
   fi
-  for path in "$home" "$developer" "$product" "$work" "$root"; do
-    [[ $path != *[[:cntrl:]]* ]] || fail "local scenario paths must not contain control characters"
-  done
   local protected=("${home%/}/godspeed-v2" "$developer" "$product")
   if scenario_inside_protected_tree "$work" "${protected[@]}"; then
     fail "the local scenario work parent $work is inside the developer workspace or product checkout"
@@ -176,15 +175,41 @@ prepare_local_scenario() { # [explicit workspace]
     fi
   fi
   node=$(node_bin) || fail "node is needed for a local scenario"
-  # Node receives these paths as strings and replaces invalid UTF-8 bytes.
-  if ! printf '%s\0' "$HOME" "$home" "$product" "$work" "$root" |
-      NODE_OPTIONS= "$node" -e 'process.exitCode = Number(!require("node:buffer").isUtf8(require("node:fs").readFileSync(0)))'; then
-    fail "local scenario paths must be valid UTF-8"
-  fi
-  GODSPEED_SCENARIO_WORK=$(mktemp -d "${work%/}/$SCENARIO.XXXXXX") ||
+  run=$(mktemp -d "${work%/}/$SCENARIO.XXXXXX") ||
     fail "a private run directory could not be made in $work"
-  GODSPEED_SCENARIO_ROOT=${root:-$GODSPEED_SCENARIO_WORK/workspace}
+  GODSPEED_SCENARIO_WORK=$run
+  GODSPEED_SCENARIO_ROOT=${root:-$run/workspace}
   GODSPEED_SCENARIO_PRODUCT=$product
+  SCENARIO_PHYSICAL_PRODUCT=$product
+
+  # Use the physical paths for ownership checks and shell reservations. Give Node safe
+  # spellings when argv decoding or an ESM file URL cannot represent those paths.
+  alias_needed=$(scenario_path_needs_alias "$node" "$HOME" "$home" "$product" "$run" "$root") ||
+    fail "the local scenario paths could not be checked"
+  if [ "$alias_needed" = yes ]; then
+    alias_parent=$(scenario_physical_directory /tmp) ||
+      fail "the temporary folder could not be resolved"
+    if scenario_inside_protected_tree "${alias_parent%.}" "${protected[@]}"; then
+      fail "private runtime paths cannot be made inside the developer workspace or product checkout"
+    fi
+    SCENARIO_PATH_ALIASES=$(mktemp -d /tmp/godspeed-scenario-paths.XXXXXX) ||
+      fail "private runtime paths could not be allocated"
+    trap cleanup_local_scenario_paths EXIT
+    ln -s -- "$run" "$SCENARIO_PATH_ALIASES/run" &&
+      ln -s -- "$product" "$SCENARIO_PATH_ALIASES/product" &&
+      ln -s -- "$home" "$SCENARIO_PATH_ALIASES/home" ||
+      fail "private runtime paths could not be linked"
+    export HOME="$SCENARIO_PATH_ALIASES/home"
+    GODSPEED_SCENARIO_PRODUCT=$SCENARIO_PATH_ALIASES/product
+    GODSPEED_SCENARIO_WORK=$SCENARIO_PATH_ALIASES/run
+    GODSPEED_SCENARIO_ROOT=$GODSPEED_SCENARIO_WORK/workspace
+    if [ -n "$root" ]; then
+      ln -s -- "$root" "$SCENARIO_PATH_ALIASES/workspace" ||
+        fail "the private workspace path could not be linked"
+      GODSPEED_SCENARIO_ROOT=$SCENARIO_PATH_ALIASES/workspace
+    fi
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--preserve-symlinks --preserve-symlinks-main"
+  fi
   EVIDENCE=$GODSPEED_SCENARIO_WORK/$SCENARIO
 
   unset GIT_CONFIG GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
@@ -193,11 +218,44 @@ prepare_local_scenario() { # [explicit workspace]
     GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_SSH_VARIANT \
     GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   export GIT_CONFIG_GLOBAL="$GODSPEED_SCENARIO_WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
-  say "Local scenario run directory: $GODSPEED_SCENARIO_WORK" ||
+  say "Local scenario run directory: $run" ||
     fail "the local scenario run directory could not be reported"
   scenario_git_identity
   if [ -n "$root" ]; then
     mkdir -- "$root" || fail "the local workspace $root must be a new directory"
+  fi
+}
+
+scenario_path_needs_alias() { # <node> <paths...>
+  local node=$1
+  shift
+  printf '%s\0' "$@" | NODE_OPTIONS= "$node" -e '
+    const path = require("node:fs").readFileSync(0);
+    if (path.includes(92) || !require("node:buffer").isUtf8(path)
+        || path.some(byte => byte !== 0 && (byte < 32 || byte === 127))) process.stdout.write("yes");
+  '
+}
+
+# Replay opens the retained evidence through the same byte-safe path handoff.
+prepare_local_scenario_replay() {
+  [ -d "$EVIDENCE" ] || return 0
+  local node folder alias_needed
+  node=$(node_bin) || return 0   # The checker reports a missing Node.
+  alias_needed=$(scenario_path_needs_alias "$node" "$EVIDENCE" "$PWD") ||
+    fail "the evidence path could not be checked"
+  [ "$alias_needed" = yes ] || return 0
+  folder=$(scenario_physical_directory "$EVIDENCE") || fail "the evidence folder could not be resolved"
+  SCENARIO_PATH_ALIASES=$(mktemp -d /tmp/godspeed-scenario-paths.XXXXXX) ||
+    fail "a private runtime path could not be allocated for replay"
+  trap cleanup_local_scenario_paths EXIT
+  ln -s -- "${folder%.}" "$SCENARIO_PATH_ALIASES/run" || fail "the evidence path could not be linked"
+  EVIDENCE=$SCENARIO_PATH_ALIASES/run
+}
+
+cleanup_local_scenario_paths() {
+  if [ -n "${SCENARIO_PATH_ALIASES:-}" ]; then
+    rm -f -- "$SCENARIO_PATH_ALIASES/"{home,product,run,workspace}
+    rmdir -- "$SCENARIO_PATH_ALIASES"
   fi
 }
 
@@ -806,7 +864,7 @@ local_install_into() { # <root> <port> <trace file>
     fi
   fi
   mkdir -p "$root/.godspeed/integrated-runtime/versions" "$folder" || fail "the runtime folder in $root could not be made"
-  ln -sfn "$product" "$root/.godspeed/integrated-runtime/versions/local" || fail "the product could not be linked into $root"
+  ln -sfn "${SCENARIO_PHYSICAL_PRODUCT:-$product}" "$root/.godspeed/integrated-runtime/versions/local" || fail "the product could not be linked into $root"
   printf 'local\n' >"$root/.godspeed/integrated-runtime/version" || fail "the version file in $root could not be written"
   stand_in_answers_privacy
   RUNTIME=$(runtime_of "$root")
@@ -826,17 +884,23 @@ local_install_into() { # <root> <port> <trace file>
 # answers 404 for the stand-in owner's repositories and hands every other request to the real fetch:
 # the product's own check still runs, and still reads the repository with git afterwards.
 stand_in_answers_privacy() {
-  local source import
-  source=$(base64 <<'STUB'
+  local folder=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/stand-in-privacy
+  local import node
+  node=$(node_bin) || fail "node is needed to name GitHub's stand-in answer"
+  import=$(NODE_OPTIONS= "$node" -e '
+    process.stdout.write("--import=" + require("node:url").pathToFileURL(process.argv[1]).href);
+  ' "$folder/github-404.mjs") || fail "GitHub's stand-in answer could not be named"
+  case " ${NODE_OPTIONS:-} " in *" $import "*) return 0 ;; esac
+  mkdir -p "$folder" || fail "the folder for GitHub's stand-in answer ($folder) could not be made"
+  cat >"$folder/github-404.mjs" <<'STUB' || fail "GitHub's stand-in answer could not be written into $folder"
+// Written by scenarios/scenario-lib.sh (stand_in_answers_privacy): api.github.com answers 404 for the
+// stand-in owner's repositories, which is what it answers for a private one asked without a key.
 const real = globalThis.fetch;
 globalThis.fetch = (url, ...rest) =>
   String(url).startsWith('https://api.github.com/repos/godspeed-scenario-stand-in/')
     ? Promise.resolve(new Response('{"message":"Not Found"}', { status: 404 }))
     : real(url, ...rest);
 STUB
-  ) || fail "GitHub's stand-in answer could not be encoded"
-  import="--import=data:text/javascript;base64,${source//$'\n'/}"
-  case " ${NODE_OPTIONS:-} " in *" $import "*) return 0 ;; esac
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }$import"
   export NODE_OPTIONS
 }

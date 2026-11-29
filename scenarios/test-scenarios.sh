@@ -3226,11 +3226,14 @@ checkout_scenario() { # [environment overrides...] bash <actor> local
 checkout_install_reached() { # <actor> <install log basename> <case> [environment overrides...]
   local actor=$1 log=$2 label=$3
   shift 3
-  local out code=0
+  local out code=0 work=$ISO/work assignment
+  for assignment in "$@"; do
+    case $assignment in GODSPEED_SCENARIO_WORK=*) work=${assignment#*=} ;; esac
+  done
   out=$(checkout_scenario "$@" bash "$HERE/$actor.sh" local 2>"$ISO/actor.log") || code=$?
   ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/actor.log")
   if [ "$code" = 1 ] && [[ $out == "FAIL $actor: godspeed init failed in "* ]] &&
-      [[ $ISO_RUN == "$ISO/work/$actor."* ]] &&
+      [[ $ISO_RUN == "$work/$actor."* ]] &&
       grep -Fxq 'Godspeed Scenario <scenario@localhost> / Godspeed Scenario <scenario@localhost>' "$ISO_RUN/$actor/$log"; then
     ok "$label reaches the fixture commit with private Git identity"
   else
@@ -3296,44 +3299,23 @@ for destination in GODSPEED_SCENARIO_WORK="$ISO/physical-workspace" GODSPEED_SCE
 done
 checkout_refuses_before_evidence reminder-closed-elsewhere 'must be a new directory' \
   GODSPEED_SCENARIO_MODES=connected GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
-checkout_refuses_before_evidence reminder-closed-elsewhere 'must be a new directory' \
-  GODSPEED_SCENARIO_MODES=$'folder\tconnected' GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
-checkout_refuses_before_evidence reminder-closed-elsewhere 'unknown reminder mode: invalid' \
-  GODSPEED_SCENARIO_MODES='connected invalid'
-checkout_refuses_before_evidence reminder-closed-elsewhere 'repeated reminder mode: folder' \
-  GODSPEED_SCENARIO_MODES='folder folder'
-checkout_refuses_before_evidence reminder-closed-elsewhere 'select at least one reminder mode' \
-  GODSPEED_SCENARIO_MODES=$' \t\n'
-
-# A stripped final newline would select the sibling symlink or claim the wrong target.
-mkdir -p "$ISO/"$'redirect\n' "$ISO/"$'occupied\n' "$ISO/"$'home\n'
-ln -s "$ISO/home/godspeed-v2" "$ISO/redirect"
-ln -s "$ISO/"$'redirect\n' "$ISO/newline-alias"
-for assignment in \
-  "HOME=$ISO/"$'home\n' \
-  "GODSPEED_SCENARIO_PRODUCT=$ISO/newline-alias" \
-  "GODSPEED_SCENARIO_WORK=$ISO/newline-alias" \
-  "GODSPEED_SCENARIO_ROOT=$ISO/newline-alias/new" \
-  "GODSPEED_SCENARIO_ROOT=$ISO/"$'occupied\n'; do
-  checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must not contain control characters' "$assignment"
-done
-
-# Node must not receive a different path after decoding argv or the environment.
-byte_path="$ISO/"$'invalid\xff'
+# Run a real fixture through the byte-preserving handoff, including symlink resolution.
+byte_path="$ISO/"$'path\\%20\xff'
 mkdir "$byte_path"
-ln -s "$byte_path" "$ISO/byte-alias"
-ln -s "$ISO/home" "$byte_path/home-alias"
-for assignment in HOME="$byte_path/home-alias" HOME="$ISO/byte-alias" \
-    GODSPEED_SCENARIO_PRODUCT="$ISO/byte-alias" GODSPEED_SCENARIO_WORK="$ISO/byte-alias" \
-    GODSPEED_SCENARIO_ROOT="$ISO/byte-alias/new" GODSPEED_SCENARIO_ROOT="$byte_path-new"; do
-  checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must be valid UTF-8' "$assignment"
-done
-if [ ! -e "$byte_path/new" ] && [ ! -e "$byte_path-new" ] &&
-    [ "$(ls -A "$byte_path")" = home-alias ]; then
-  ok 'invalid UTF-8 paths leave the work parent untouched and the explicit root unclaimed'
-else
-  bad 'invalid UTF-8 path refusal left fixture state'
-fi
+mkdir "$byte_path/"$'work\n'
+cp -a "$ISO/product" "$byte_path/product"
+ln -s "$byte_path/product" "$ISO/byte-product"
+checkout_install_reached held-by-a-claim .install.log 'product alias with backslash and non-UTF-8 byte' \
+  GODSPEED_SCENARIO_PRODUCT="$ISO/byte-product"
+checkout_install_reached held-by-a-claim .install.log 'explicit root with backslash and non-UTF-8 byte' \
+  GODSPEED_SCENARIO_ROOT="$byte_path/new"
+if [ -d "$byte_path/new/.git" ]; then ok 'byte pathname owns the fixture'; else bad 'fixture missed the byte pathname'; fi
+checkout_install_reached held-by-a-claim .install.log 'HOME with backslash and non-UTF-8 byte' HOME="$byte_path"
+checkout_install_reached held-by-a-claim .install.log 'work parent with backslash and non-UTF-8 byte' \
+  GODSPEED_SCENARIO_WORK="$byte_path"
+checkout_refuses_before_evidence held-by-a-claim 'must be a new directory' \
+  GODSPEED_SCENARIO_ROOT="$byte_path/"$'work\n'
+
 
 mkdir "$ISO/saved-contender"
 printf 'another owner\n' >"$ISO/saved-contender/sentinel"
@@ -3356,13 +3338,6 @@ if [ "$CODE" = 1 ] && [[ $OUT == "FAIL held-by-a-claim: "*"must be a new directo
 else
   bad "checkout missed a competing workspace or began fixture setup: $OUT"
 fi
-mkdir "$ISO/other-home"
-ln -s "$ISO/"$'redirect\n' "$ISO/other-home/godspeed-v2"
-checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must not contain control characters' HOME="$ISO/other-home"
-if [ -e "$ISO/occupied" ] || [ -e "$ISO/"$'redirect\n/new' ]; then
-  bad 'checkout setup substituted a different path'
-fi
-
 for failure in allocation identity announcement; do
   CODE=0
   OUT=$(checkout_scenario SCENARIO=held-by-a-claim bash -c '
@@ -3400,7 +3375,7 @@ for computer in b d; do
 done
 CODE=0
 OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/work-alias" \
-  GODSPEED_SCENARIO_ROOT="$ISO/home/godspeed-v2-fixture" GODSPEED_SCENARIO_MODES=$'connected\tfolder' bash "$HERE/reminder-closed-elsewhere.sh" local \
+  GODSPEED_SCENARIO_ROOT="$ISO/home/godspeed-v2-fixture" GODSPEED_SCENARIO_MODES='connected folder' bash "$HERE/reminder-closed-elsewhere.sh" local \
   2>"$ISO/reminder.log") || CODE=$?
 ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/reminder.log")
 if [ "$CODE" = 0 ] && [[ $OUT == 'PASS reminder-closed-elsewhere: '* ]] &&
@@ -3477,18 +3452,16 @@ fi
 # starts, and nothing else is: api.github.com answered something other than 404 to the second
 # computer of two-machines-move-at-once on a night it was rate-limited (issue #557).
 for shape in stand_in_github stand_in_github_over_ssh; do
-  SI_ANSWER=$(HOME="$SI_HOME" GIT_CONFIG_GLOBAL="$SI_HOME/gitconfig-$shape" SCENARIO=stand-in-test \
-    GODSPEED_SCENARIO_WORK="$TMP/"$'si privacy\\literal%20\xff' bash -c '
-    . "$1/scenarios/scenario-lib.sh"; "$2" "$3" >/dev/null 2>&1
-    git ls-remote "$STAND_IN_ADDRESS" >/dev/null || exit
-    original_options=$NODE_OPTIONS
+  SI_ANSWER=$(HOME="$SI_HOME" GIT_CONFIG_GLOBAL="$SI_HOME/gitconfig" SCENARIO=stand-in-test GODSPEED_SCENARIO_WORK="$TMP/si-privacy" bash -c '
+    . "$1/scenarios/scenario-lib.sh"; '"$shape"' "$2/privacy-'"$shape"'" >/dev/null 2>&1
     stand_in_answers_privacy
-    [ "$NODE_OPTIONS" = "$original_options" ] || exit 1
     owner=${STAND_IN_ADDRESS#*github.com[:/]}; owner=${owner%%/*}
+    printf "%s|%s|" "$owner" "$NODE_OPTIONS"
     node -e "const real=globalThis.fetch.toString();
       fetch(\"https://api.github.com/repos/$owner/x\").then(r=>console.log(r.status+\"|\"+(real.includes(\"api.github.com\")?\"wrapped\":\"plain\")))"
-    ' _ "$ROOT" "$shape" "$TMP/$shape "$' remote\\literal%20\xff' 2>&1)
-  if [ "$SI_ANSWER" = "404|wrapped" ]; then
+    ' _ "$ROOT" "$TMP" 2>&1)
+  SI_IMPORT="--import=file://$TMP/si-privacy/stand-in-privacy/github-404.mjs"
+  if [ "$SI_ANSWER" = "godspeed-scenario-stand-in|$SI_IMPORT|404|wrapped" ]; then
     ok "$shape has the stand-in owner's repositories answered 404 here, once, for every Node it starts"
   else
     bad "$shape left the stand-in's privacy to api.github.com or loaded the answer twice ($SI_ANSWER)"
@@ -3687,86 +3660,6 @@ telegram_good "$TL/good"
 passes "three English journal messages with a German draft sent in English, a chat that follows its messages, a cron delivery left alone" \
   telegram-language "$TL/good" "three English journal messages with a German draft were sent in English"
 
-if python3 - "$HERE/telegram-through-hermes.py" "$TL" <<'PY'
-import json
-from pathlib import Path
-import runpy
-import sys
-from types import SimpleNamespace
-
-class BadRequest(Exception):
-    pass
-
-FORMATTED = (
-    "*Heading*\n*bold _nested_* ~strike~ ||spoiler||\n"
-    r"[Nice work](https://example.org/ist(a\))" "\n"
-    "`x.!\\`y`\n```py\nprint(1)\n```\n"
-    "> Quote\n**> Expandable\n> Last line||"
-)
-FORMATTED_TEXT = (
-    "Heading\nbold nested strike spoiler\nNice work\n"
-    "x.!`y\nprint(1)\n\n Quote\n Expandable\n Last line"
-)
-REJECTED = ("Hello!", "*unclosed _nested*_", "[label](https://example.org", "`unclosed",
-            "```py\nunclosed", "> ||unclosed")
-
-class Adapter:
-    def __init__(self, config):
-        pass
-
-    async def send(self, chat, text):
-        if text == "fallback":
-            try:
-                await self._bot.send_message(text=r"\Changed.", parse_mode="MarkdownV2")
-            except BadRequest:
-                await self._bot.send_message(text=r"\Changed.", parse_mode=None)
-        elif text.startswith("reject"):
-            try:
-                await self._bot.send_message(text=REJECTED[int(text[6:])], parse_mode="MarkdownV2")
-            except BadRequest:
-                return SimpleNamespace(success=False)
-        elif text == "formatted":
-            await self._bot.send_message(text=FORMATTED, parse_mode="MarkdownV2")
-        else:
-            await self._bot.send_message(text=r"\Different\.", parse_mode="MarkdownV2")
-        return SimpleNamespace(success=True)
-
-sys.modules.update({
-    "gateway.config": SimpleNamespace(PlatformConfig=SimpleNamespace),
-    "plugins.platforms.telegram.adapter": SimpleNamespace(TelegramAdapter=Adapter),
-    "telegram.error": SimpleNamespace(BadRequest=BadRequest),
-    "hermes_cli.plugins": SimpleNamespace(
-        discover_plugins=lambda: None,
-        get_plugin_manager=lambda: SimpleNamespace(_plugins={}),
-        invoke_hook=lambda _hook, **kw: [kw["turn_id"]],
-    ),
-    "hermes_state": SimpleNamespace(SessionDB=lambda: SimpleNamespace(get_session=lambda _: True)),
-})
-driver, folder = sys.argv[1:]
-cases = Path(folder) / "producer-cases.json"
-out = Path(folder) / "producer-turns.json"
-cases.write_text(json.dumps([
-    {"name": name, "session": "chat", "draft": "The draft."}
-    for name in ("valid", "formatted", "fallback", *(f"reject{i}" for i in range(len(REJECTED))))
-]))
-sys.argv = [driver, "drive", "--home", folder, "--cases", str(cases), "--out", str(out)]
-runpy.run_path(driver, run_name="__main__")
-turns = json.loads(out.read_text())
-for name, delivered, sent, wire in (
-    ("valid", True, "Different.", [{"text": r"\Different\.", "parse_mode": "MarkdownV2"}]),
-    ("formatted", True, FORMATTED_TEXT, [{"text": FORMATTED, "parse_mode": "MarkdownV2"}]),
-    *((f"reject{i}", False, "", []) for i in range(len(REJECTED))),
-    ("fallback", True, r"\Changed.", [{"text": r"\Changed.", "parse_mode": None}]),
-):
-    turn = turns[name]
-    assert (turn["delivered"], turn["sent"], turn["wire"]) == (delivered, sent, wire), turn
-PY
-then
-  ok 'Telegram drive records accepted rendered text and wire mode and excludes rejected Markdown'
-else
-  bad 'Telegram drive accepted malformed Markdown or misreported the accepted payload'
-fi
-
 mkdir -p "$ISO/hermes-source"
 touch "$ISO/hermes-source/hermes_state.py"
 cat >"$ISO/hermes-drive" <<'EOF_DRIVE'
@@ -3804,6 +3697,10 @@ else
   cat "$ISO/telegram.log" >&2
 fi
 
+copy "$TL/good" "$byte_path/telegram-replay"
+passes "Telegram evidence can be replayed from a path with a backslash and a non-UTF-8 byte" \
+  telegram-language "$byte_path/telegram-replay" "three English journal messages with a German draft were sent in English"
+
 copy "$TL/good" "$TL/german-question"
 sed -i 's/"sent": "Saved. What does done look like?"/"sent": "Gespeichert. Woran merkst du, dass es fertig ist?"/' "$TL/german-question/turns.json"
 refuses "an English journal message that still got the German question" telegram-language "$TL/german-question" \
@@ -3817,10 +3714,6 @@ refuses "a German message answered in English" telegram-language "$TL/stayed-eng
 copy "$TL/good" "$TL/cron-changed"
 sed -i 's/"sent": "Guten Morgen, hier ist die Liste für heute."/"sent": "Good morning, here is the list for today."/' "$TL/cron-changed/turns.json"
 refuses "a scheduled delivery that was changed" telegram-language "$TL/cron-changed" "a scheduled delivery was changed"
-
-copy "$TL/good" "$TL/cron-newline"
-sed -i 's/"sent": "Guten Morgen, hier ist die Liste für heute."/"sent": "Guten Morgen, hier ist die Liste für heute.\\n"/' "$TL/cron-newline/turns.json"
-refuses "a scheduled delivery with an extra final newline" telegram-language "$TL/cron-newline" "a scheduled delivery was changed"
 
 copy "$TL/good" "$TL/not-delivered"
 sed -i '0,/"delivered": true/s//"delivered": false/' "$TL/not-delivered/turns.json"

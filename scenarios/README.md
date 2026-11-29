@@ -103,7 +103,7 @@ synced (`sync_round`) is asked again until `GODSPEED_SCENARIO_ROUND_DEADLINE` se
 Checkout runs of `reminder-closed-elsewhere`, `held-by-a-claim` and `telegram-language` make a
 fresh workspace and use their own Git configuration and fixture author. The run directory is
 created under `GODSPEED_SCENARIO_WORK`, `RUNNER_TEMP` or `/tmp`, in that order. Create the work
-parent first and make sure it is writable. Use UTF-8 paths without control characters.
+parent first and make sure it is writable.
 The scenario prints the run directory to stderr and keeps it, with evidence in the subfolder named
 after the scenario. Pass that evidence folder to the same script with `--check` to replay it.
 You can remove the run directory when you are finished.
