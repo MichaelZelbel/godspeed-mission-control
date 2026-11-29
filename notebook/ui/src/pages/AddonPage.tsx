@@ -37,7 +37,8 @@ export default function AddonPage() {
 }
 
 function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
-  const location = useLocation();
+  const { key: navigationKey, hash } = useLocation();
+  const anchorNavigation = useRef({ key: navigationKey, scrolled: false });
   const catalog = useAddonCatalog(true);
   const addonDrafts = useAddonDrafts(id);
   const { state: presentation, pages: presentations } = useAddonPresentation(id, pageId ?? "");
@@ -207,10 +208,21 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const wantsGuide = query.get("guide") === "1";
   const help = usePageHelp(id, pageId ?? "", removed || missingPage ? null : page, reloadSaved, wantsGuide, !!error);
   useEffect(() => {
-    if (!page || !location.hash.startsWith("#addon-part-")) return;
-    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
-    if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
-  }, [page, location.hash]);
+    if (anchorNavigation.current.key !== navigationKey) {
+      anchorNavigation.current = { key: navigationKey, scrolled: false };
+    }
+    const navigation = anchorNavigation.current;
+    // A refresh can supply a missing anchor, but it cannot reopen a completed scroll.
+    if (navigation.scrolled || !page || !hash.startsWith("#addon-part-")) return;
+    const target = document.getElementById(decodeURIComponent(hash.slice(1)));
+    if (!target || target.hidden) return;
+    const frame = requestAnimationFrame(() => {
+      if (!target.isConnected || target.hidden) return;
+      target.scrollIntoView({ block: "start" });
+      navigation.scrolled = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [page, navigationKey, hash]);
   // ?guide=1 on the page address starts the walk once, when the page has shown.
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (

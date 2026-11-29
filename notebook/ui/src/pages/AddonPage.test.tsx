@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
 import type { Part } from "@/components/addons/AddonParts";
 import { WAIT } from "@/test/wait-limits";
+import { ADDON_REFRESH_MS } from "@/lib/addon-pages";
 
 // #1182: each part kind drawn with the notebook's own components; a field that changed meanwhile keeps the typing.
 const binding = "original-about-binding";
@@ -32,10 +33,53 @@ function stub(handler: (call: Call) => { status?: number; data: unknown }) {
   });
   return calls;
 }
-const show = () => render(<MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}><Routes><Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} /></Routes></MemoryRouter>);
+const show = (hash = "") => render(<MemoryRouter initialEntries={[`/dashboard/addons/wingman/profile${hash}`]}><Routes><Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} /></Routes></MemoryRouter>);
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("An add-on's page", () => {
+  it("scrolls once across polling, focus and save refreshes and once for a different part link", async () => {
+    vi.useFakeTimers();
+    let title = "Profile";
+    stub((c) => c.url.endsWith("/field") ? { data: { value: c.body.value } }
+      : c.url.includes("/pages/") ? { data: { ...page, title } } : { data: {} });
+    const paint = () => act(() => vi.advanceTimersToNextFrame());
+    await act(async () => { show("#addon-part-about"); });
+    const about = vi.fn();
+    const likes = vi.fn();
+    document.getElementById("addon-part-about")!.scrollIntoView = about;
+    document.getElementById("addon-part-likes")!.scrollIntoView = likes;
+    paint();
+    expect(about).toHaveBeenCalledTimes(1);
+    for (const nextTitle of ["First poll", "Second poll"]) {
+      title = nextTitle;
+      await act(() => vi.advanceTimersByTimeAsync(ADDON_REFRESH_MS));
+      paint();
+      expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    }
+    title = "Focus refresh";
+    await act(async () => { fireEvent.focus(window); });
+    paint();
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    title = "Save refresh";
+    const box = screen.getByLabelText("About you");
+    fireEvent.change(box, { target: { value: "New words." } });
+    await act(async () => { fireEvent.blur(box); });
+    paint();
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    expect(about).toHaveBeenCalledTimes(1);
+    expect(likes).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("link", { name: "Two" }));
+    paint();
+    expect(about).toHaveBeenCalledTimes(1);
+    expect(likes).toHaveBeenCalledTimes(1);
+    title = "Poll after navigation";
+    await act(() => vi.advanceTimersByTimeAsync(ADDON_REFRESH_MS));
+    paint();
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    expect(about).toHaveBeenCalledTimes(1);
+    expect(likes).toHaveBeenCalledTimes(1);
+  });
+
   it("draws every part kind, and an unknown kind as one plain line", async () => {
     stub((c) => ({ data: c.url.includes("/pages/") ? page : {} }));
     show();
