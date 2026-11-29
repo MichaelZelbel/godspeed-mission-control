@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
+
+for(const [name,read,extra] of [
+  ['choices',readChoices,{}],
+  ['discussions',readDiscussions,{prompt:'Prepare for the date.'}],
+]){
+  test(`reads bounded ${name} as literal data`,()=>{
+    const row={id:'first',title:'<b>First</b>',...extra};
+    const five=Array.from({length:5},(_,i)=>({...row,id:'option-'+i}));
+    assert.deepEqual(read(five),five);
+    assert.deepEqual(read([]),[]);
+    for(const invalid of [
+      null,{},[null],[{title:row.title,...extra}],[{id:row.id,...extra}],
+      [{...row,id:'has spaces'}],[{...row,title:' '}],[{...row,title:'x'.repeat(121)}],
+      [{...row,html:'<b>First</b>'}],[row,row],[...five,row],
+      ...(name==='discussions'?[[{id:row.id,title:row.title}],[{...row,prompt:' '}],[{...row,prompt:'x'.repeat(501)}]]:[]),
+    ]) assert.throws(()=>read(invalid));
+  });
+}
+
+test('only questions can carry choices and terminal readers reject questions',()=>{
+  const reply={state:'ask',message:'Which?',choices:[{id:'first',title:'First'}]};
+  assert.equal(readActionReply(reply),reply);
+  assert.throws(()=>readActionReply({...reply,state:'done'}));
+  assert.throws(()=>readActionReply(reply,{terminal:true}));
+  assert.throws(()=>readActionReply({...reply,choices:[{title:'First'}]}));
+});

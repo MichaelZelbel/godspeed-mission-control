@@ -23,7 +23,7 @@ export type Part = { kind: string; id?: string; title?: string; binding?: string
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type JobScope = { part: string; file?: string; fileAction?: string };
 export type ListedJob = JobScope & { job: string };
-export type ActionReply = { state: string; message: string; job?: string; progress?: number };
+export type ActionReply = { state: string; message: string; job?: string; progress?: number; choices?: { id: string; title: string }[] };
 export type Api = {
   save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   actLegacy: (part: string, command: string, input: Record<string, string>) => Promise<ActionReply>;
@@ -529,12 +529,19 @@ function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: 
         <details><summary>More</summary><p className="whitespace-pre-wrap break-words">{answer.message}</p></details>
       ) : <p role="status" className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{answer.message || (answer.state === "working" ? working.message : "")}</p>}
       {answer.state === "working" && progress !== undefined && <Progress aria-label="Add-on progress" aria-valuenow={progress} value={progress} />}
-      {answer.state === "ask" && (
+      {answer.state === "ask" && (answer.choices?.length ? (
+        <div className="flex flex-wrap gap-2">
+          {answer.choices.map((choice) => (
+            <Button key={choice.id} type="button" className="h-auto min-h-9 max-w-full whitespace-normal break-all"
+              onClick={() => submit(choice.id)}>{choice.title}</Button>
+          ))}
+        </div>
+      ) : (
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (text.trim()) { submit(text.trim()); setText(""); } }}>
           <label className="block space-y-1"><span>Your answer</span><Input value={text} onChange={(event) => setText(event.target.value)} /></label>
           <Button type="submit" disabled={!text.trim()}>Answer</Button>
         </form>
-      )}
+      ))}
     </div>
   );
 }
@@ -546,7 +553,7 @@ function LegacyActionPart({ part, api, ...location }: { part: Part; api: Api } &
     <div className="space-y-2">
       <ActionFields part={part} inputs={inputs} change={setInputs} />
       <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...inputs, answer }, inputs)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...(r.answer?.choices?.length ? r.submitted : inputs), answer }, inputs)} />
     </div>
   );
 }

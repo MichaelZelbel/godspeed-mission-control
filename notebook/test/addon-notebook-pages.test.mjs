@@ -545,6 +545,21 @@ test('unknown action and job states return the plain malformed-response failure'
   }finally{await w.close();}
 });
 
+test('installed actions project valid question choices and reject malformed choices',async()=>{
+  const w=await world();
+  try{
+    const choices=[{id:'first',title:'<b>First</b>'}];
+    const act=()=>w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}});
+    for(const [declared,valid] of [[choices,true],[[...choices,...choices],false]]){
+      const reply={state:'ask',message:'Which?',choices:declared};
+      fs.writeFileSync(w.entrypoint,program.replace(/else if\(verb==='action'\).*\n/,"else if(verb==='action')console.log("+JSON.stringify(JSON.stringify(reply))+");\n"));
+      assert.deepEqual((await act()).body,valid
+        ?{...reply,refresh:false}
+        :{state:'failed',message:'The add-on did not answer.',refresh:false});
+    }
+  }finally{await w.close();}
+});
+
 test('CLI removal notifies both connected notebook clients',async()=>{
   const w=await world();
   const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(),8000);

@@ -1,5 +1,5 @@
 import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
-import {validJobId,validJobScope} from '../shared/addon-wire.mjs';
+import {readChoices,validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {folderOf,readAdded,runStep} from './addons-install.mjs';
@@ -213,7 +213,10 @@ function reply(r,{managed=false,observation=false,start=false}={}){
     const state=start&&v?.state===undefined&&job?'working':v?.state;
     if(!['done','failed','working','ask'].includes(state))return invalid;
     if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
+    const choices=v.choices===undefined?undefined:readChoices(v.choices);
+    if(choices&&state!=='ask')return invalid;
     return {
+      ...(choices?{choices}:{}),
       state,message:(typeof v.message==='string'?v.message.trim():'')||(state==='failed'?failed.message:''),
       refresh:v.refresh===true,...(job?{job}:{}),...(typeof v.progress==='number'?{progress:v.progress}:{}),
     };

@@ -157,7 +157,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       const r = await send(`${toApi(id)}/action`, { page: pageId, part, action, input });
       if (!r.ok) throw new Error(r.data.error || "That did not work.");
       refresh();
-      return r.data;
+      return readActionReply(r.data);
     },
     act: async (scope, input, previous, confirmed, action) => {
       try {

@@ -4,6 +4,24 @@ const text = value => typeof value === 'string';
 const id = value => text(value) && addonIdPattern.test(value);
 const entries = (value, valid) => Array.isArray(value) && value.every(valid);
 
+const boundedText = (value, max) => text(value) && value.length <= max && value.trim().length > 0;
+
+function readOptions(value, discussion) {
+  const keys = discussion ? ['id','title','prompt'] : ['id','title'];
+  const seen = new Set();
+  if (!Array.isArray(value) || value.length > 5 || !value.every(row => {
+    if (!row || typeof row !== 'object' || Object.keys(row).length !== keys.length ||
+        !keys.every(key => Object.hasOwn(row, key)) || !id(row.id) || seen.has(row.id) ||
+        !boundedText(row.title, 120) || discussion && !boundedText(row.prompt, 500)) return false;
+    seen.add(row.id);
+    return true;
+  })) throw new Error('The add-on returned invalid choices or discussions.');
+  return value;
+}
+
+export const readChoices = value => readOptions(value, false);
+export const readDiscussions = value => readOptions(value, true);
+
 export const validJobId = value => text(value) && value !== '.' && value !== '..' && addonJobPattern.test(value);
 
 export function validJobScope(value) {
@@ -40,6 +58,12 @@ export function readActionReply(value, {terminal = false, observation = false} =
   const states = terminal ? ['done','failed'] : observation ? ['done','failed','working'] : ['done','failed','working','ask'];
   if (states.includes(value?.state) && text(value.message) &&
       (value.job === undefined || validJobId(value.job)) &&
-      (value.progress === undefined || Number.isFinite(value.progress))) return value;
+      (value.progress === undefined || Number.isFinite(value.progress))) {
+    if (value.choices !== undefined) {
+      if (value.state !== 'ask') throw new Error('The add-on returned choices without a question.');
+      readChoices(value.choices);
+    }
+    return value;
+  }
   throw new Error('The add-on returned an answer the notebook could not read.');
 }
