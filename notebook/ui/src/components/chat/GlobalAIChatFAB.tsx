@@ -81,7 +81,7 @@ const unansweredAddonTargets = new WeakMap<ChatMessage, AddonChatTarget>();
 export type AddonChatContext = {
   addon: string;
   page: string;
-  focus: (field?: string) => string | undefined;
+  focus: (target?: Pick<AddonChatTarget, "field" | "focused">) => string | undefined;
   target: (explicit?: { field?: string }) => AddonChatTarget;
   startTurn?: (target?: AddonChatTarget) => ((error?: string) => void) | undefined;
   prepare: (target?: AddonChatTarget) => Promise<{
@@ -113,7 +113,7 @@ class Resend{constructor(readonly index:number){}}
 // Opens the floating chat when one is on the page, and sends `message` there when one is given (the
 // dashboard's "Tell Godspeed about you" sends "context"); returns false when no floating chat answered.
 export function openFloatingChat(message?:string){const event=new CustomEvent(OPEN_CHAT_EVENT,{cancelable:true,detail:{message}});window.dispatchEvent(event);return event.defaultPrevented;}
-export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,addonTranscripts,initiallyOpen=false,starter,onAddonRetry}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;addonTranscripts?:Map<string,PersistedChatState>;initiallyOpen?:boolean;starter?:AddonStarter;onAddonRetry?:(target: AddonChatTarget)=>void}) {
+export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,addonTranscripts,initiallyOpen=false,starter,captureAddonRetryTopic}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;addonTranscripts?:Map<string,PersistedChatState>;initiallyOpen?:boolean;starter?:AddonStarter;captureAddonRetryTopic?:(target: AddonChatTarget)=>() => void}) {
   const { user, session } = useAuth();
   const location = useLocation();
   const talkId=page?new URLSearchParams(location.search).get('talk'):null;
@@ -408,6 +408,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       setError("Open the field discussion again to send a new message.");
       return;
     }
+    const restoreTopic = target && (resend || retry) ? captureAddonRetryTopic?.(target) : undefined;
     const userMsg: ChatMessage = failed ?? { role: "user", content, attachments:files };
     const nextState: PersistedChatState = failed ? state : {
       ...state,
@@ -437,7 +438,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
         const { request, receive, onDraftUnavailable, isCurrent: currentVisit, onReply } = await addonChat.prepare(target);
         isCurrent = currentVisit;
         if (requestRef.current !== requestId || stoppedRef.current || isCurrent?.() === false) return;
-        if (target && (resend || retry)) onAddonRetry?.(target);
+        restoreTopic?.();
         const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, ...request, message: userMsg.content }, requestId);
         if (requestRef.current !== requestId || stoppedRef.current) return;
         if (isCurrent?.() === false) {
@@ -634,7 +635,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
         setIsLoading(false);setSendingAt(null);requestRef.current=null;
       }
     }
-  }, [setState, input, retryTarget, onAddonRetry, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
+  }, [setState, input, retryTarget, captureAddonRetryTopic, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
 
   const usedStarter = useRef("");
   useEffect(() => {

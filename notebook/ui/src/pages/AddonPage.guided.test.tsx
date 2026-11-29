@@ -655,7 +655,10 @@ it.each([
   ["offline", "Checking is offline."],
 ])("keeps a parked draft’s %s check result with its edits", async (state, message) => {
   let settle!: () => void;
-  const prepare = () => new Promise<Response>((resolve, reject) => {
+  let recover = false;
+  const prepare = () => recover ? Promise.resolve(new Response(JSON.stringify({ state: "ready",
+    proposal: { ...proposalFor("about", "about", true), fields: [{ id: "about", label: "About", value: "My newer edit", explicit: true }] },
+  }))) : new Promise<Response>((resolve, reject) => {
     settle = () => state === "offline" ? reject(new Error(message))
       : resolve(new Response(JSON.stringify({ state, error: message }), { status: 409 }));
   });
@@ -668,8 +671,9 @@ it.each([
   await waitFor(() => expect(settle).toBeTypeOf("function"), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   await screen.findByDisplayValue("Draft for likes", undefined, WAIT);
-  await act(async () => settle());
   expect(screen.getByText(/Another suggestion is waiting to be checked/)).toBeVisible();
+  await act(async () => settle());
+  expect(screen.getByText(state === "expired" ? /Another suggestion expired/ : /Another suggestion could not be checked/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
@@ -680,4 +684,11 @@ it.each([
   expect(about.getByRole("button", { name: "Prepare again" })).toBeEnabled();
   expect(about.queryByRole("button", { name: "Use this text" })).toBeNull();
   expect(writes.map(write => write.operation)).toEqual(["prepare"]);
+  if (state !== "expired") {
+    recover = true;
+    fireEvent.change(about.getByRole("textbox", { name: "About" }), { target: { value: "My newer edit" } });
+    await waitFor(() => expect(about.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
+    expect(writes.map(write => write.operation)).toEqual(["prepare", "prepare"]);
+    expect(writes.at(-1)).toMatchObject({ values: { about: "My newer edit" } });
+  }
 });

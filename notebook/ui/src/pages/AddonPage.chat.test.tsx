@@ -910,3 +910,61 @@ it.each([
   expect(invoke.mock.lastCall?.[1].body.field).toBe(field);
   expect(invoke.mock.lastCall?.[1].body.message).toContain(prompt);
 });
+
+it.each(["composer", "transcript"])("keeps an editor-derived retry target for the next send through the %s", async method => {
+  if (method === "composer") invoke.mockRejectedValueOnce(new Error("Original attempt failed."));
+  else invoke.mockResolvedValueOnce({ data: null, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Retry answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered." }, error: null });
+  showPage();
+  fireEvent.focus(await screen.findByRole("textbox", { name: "About" }, WAIT));
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(composer, { target: { value: "Original question" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findAllByText(method === "composer" ? "Original attempt failed." : "Send again", undefined, WAIT);
+  fireEvent.focus(screen.getByRole("textbox", { name: "Summary" }));
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await screen.findByText("Retry answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Original question" });
+  expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
+  fireEvent.change(composer, { target: { value: "Follow-up" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Follow-up answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Follow-up" });
+});
+
+it.each([
+  ["composer", "Discuss with Godspeed about Likes", "likes", "Likes"],
+  ["transcript", "Discuss with Godspeed about Likes", "likes", "Likes"],
+  ["composer", "Talk to Godspeed about a date", undefined, "a date"],
+  ["transcript", "Talk to Godspeed about a date", undefined, "a date"],
+])("preserves the newer topic for a %s retry while opening %s", async (method, start, field, topic) => {
+  if (method === "composer") invoke.mockRejectedValueOnce(new Error("Original attempt failed."));
+  else invoke.mockResolvedValueOnce({ data: null, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Retry answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "New starter answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered." }, error: null });
+  showPage();
+  const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await screen.findAllByText(method === "composer" ? "Original attempt failed." : "Send again", undefined, WAIT);
+  const fetchPage = fetch;
+  let finish!: () => void;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => url.endsWith("/field")
+    ? new Promise<Response>(resolve => { finish = () => resolve(new Response(JSON.stringify({ value: "Manual edit" }))); })
+    : fetchPage(url, options));
+  fireEvent.change(about, { target: { value: "Manual edit" } });
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: start }));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  await screen.findByText("New starter answered.", undefined, WAIT);
+  expect(invoke.mock.calls.slice(1).map(([, request]) => request.body.field)).toEqual(["about", field]);
+  expect(screen.getByText(`Talking with Godspeed about ${topic}.`)).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Follow-up" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Follow-up answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field, message: "Follow-up" });
+});

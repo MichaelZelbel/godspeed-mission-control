@@ -18,6 +18,7 @@ import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
 // The add-on declares the page as data. The notebook draws it with its own components.
 type Page = { id: string; title: string; intro?: string; walk?: boolean; chat?: { label: string; prompt?: string }; parts: Part[]; jobs?: ListedJob[] };
+const pageTopic = (label: string) => label.replace(/^Talk to Godspeed about\s+/i, "");
 const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
 const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
 const toApi = (id: string) => `/api/addons/${id}`;
@@ -254,7 +255,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.chat && <Button type="button" variant="outline" onClick={() => openAddonChat(id, pageId!, {
-            label: page.chat!.label.replace(/^Talk to Godspeed about\s+/i, ""), prompt: page.chat!.prompt,
+            label: pageTopic(page.chat!.label), prompt: page.chat!.prompt,
           })}>{page.chat.label}</Button>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
@@ -295,8 +296,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const editors = useRef(new Map<string, AddonEditor>());
   const registers = useRef(new Map<string, (editor: AddonEditor) => () => void>());
   const active = useRef<string>();
-  const discussion = useRef<{ field?: string; visibility: string }>();
-  const discussionField = () => discussion.current?.visibility === current.current.visibility ? discussion.current?.field : undefined;
+  const discussion = useRef<AddonChatTarget>();
   const [turnFeedback, setTurnFeedback] = useState<Record<string, TurnFeedback>>({});
   const [stepFeedback, setStepFeedback] = useState<Record<string, TurnFeedback>>({});
   const startTurn = (field?: string, automatic = false, visit?: object) => {
@@ -713,11 +713,12 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     field, visibility, openRequest, chat: {
       addon, page: pageId,
       target: (explicit?: { field?: string }): AddonChatTarget => {
-        const field = explicit ? explicit.field : discussionField();
+        const selected = discussion.current?.visibility === visibility ? discussion.current : undefined;
+        const field = explicit ? explicit.field : selected?.field;
         const step = explicit || field !== undefined ? undefined : walkStep.current;
         return {
           field: field ?? step?.field ?? (explicit ? undefined : active.current),
-          focused: field !== undefined,
+          focused: explicit ? field !== undefined : selected?.focused,
           visit: step,
           visibility,
         };
@@ -734,11 +735,11 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       startTurn: (target?: AddonChatTarget) => target?.visibility === current.current.visibility
         ? startTurn(target?.field, false, target?.visit) : undefined,
       notice: notice?.visibility === visibility ? notice : undefined,
-      focus: (field?: string) => {
-        discussion.current = { field, visibility };
+      focus: ({ field, focused }: Pick<AddonChatTarget, "field" | "focused"> = {}) => {
+        discussion.current = { field, focused, visibility };
         if (!field) active.current = undefined;
         const part = field ? partOf(field) : undefined;
-        return part ? fieldLabel(part) : page?.chat?.label.replace(/^Talk to Godspeed about\s+/i, "");
+        return part ? fieldLabel(part) : (page?.chat ? pageTopic(page.chat.label) : undefined);
       },
       visit: walkStep.current,
       activeQuestion,
@@ -757,8 +758,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       {!owner && draftStatus && <p role="status">{draftStatus}</p>}
       {!owner && draftProblem && <p role="alert">{draftProblem}</p>}
       {confirmed && !confirmed.field && <p role="status">{confirmed.message}</p>}
-      {waiting && draft && <p>{waiting.checked && !waiting.expired && !waiting.checkFailure
-        ? "Another suggestion is ready."
+      {waiting && draft && <p>{waiting.expired ? "Another suggestion expired."
+        : waiting.checkFailure ? "Another suggestion could not be checked."
+        : waiting.checked ? "Another suggestion is ready."
         : "Another suggestion is waiting to be checked."} Use or keep the current one to review it.</p>}
       {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" className="min-h-11" disabled={busy}
         onClick={() => proposals.undo()}>Discard unavailable draft</Button>}

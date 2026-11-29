@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MessageSquare } from "lucide-react";
 import { GlobalAIChatFAB, type AddonChatContext, type AddonStarter } from "@/components/chat/GlobalAIChatFAB";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,7 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const [open, setOpen] = useState(false);
   const [topic, setTopic] = useState("");
   const [starter, setStarter] = useState<AddonStarter>();
+  const selection = useRef(0);
   const active = started === page;
   const toggleEvent = "godspeed:toggle-addon-chat:" + page;
   useEffect(() => { setStarted(undefined); setOpen(false); setStarter(undefined); setTopic(""); }, [page]);
@@ -36,7 +37,8 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
     const focus = (event: Event) => {
       const detail = (event as CustomEvent<ChatStart>).detail;
       if (!detail || typeof detail.label !== "string") return;
-      chat.focus(detail.field);
+      selection.current++;
+      chat.focus({ field: detail.field, focused: detail.field !== undefined });
       setTopic(detail.label);
       setStarted(page);
       if (active && !open) window.dispatchEvent(new Event(toggleEvent));
@@ -49,6 +51,7 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const mobile = useIsMobile();
   useEffect(() => {
     if (!openRequest) return;
+    selection.current++;
     chat.focus();
     setTopic("");
     if (!active) setStarted(page);
@@ -60,7 +63,13 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   return (
     <div className={cn("flex h-[calc(100dvh-6.5rem)] overflow-hidden", mobile && "flex-col")}>
       {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen}
-        onAddonRetry={target => setTopic(chat.focus(target.focused ? target.field : undefined) ?? title)} />}
+        captureAddonRetryTopic={target => {
+          const selected = selection.current;
+          return () => {
+            if (selection.current !== selected) return;
+            setTopic(chat.focus(target.visit ? undefined : target) ?? title);
+          };
+        }} />}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b bg-background px-2 py-1">
           <Button type="button" size="icon" className="size-11 shrink-0" title={action} aria-label={action} aria-expanded={active && open}
