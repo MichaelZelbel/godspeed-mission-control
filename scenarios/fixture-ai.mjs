@@ -121,7 +121,12 @@ function stepReply(user, context) {
 
 function completion(input) {
   if (!Array.isArray(input.messages) || input.model !== model) return;
-  const user = input.messages.findLast(message => message.role === 'user')?.content;
+  const content = input.messages.findLast(message => message.role === 'user')?.content;
+  const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that';
+  const user = dockerJourney && Array.isArray(content) && content.every(part =>
+    part.type === 'text' && typeof part.text === 'string')
+    ? content.map(part => part.text).join('\n\n')
+    : content;
   const data = typeof user === 'string' ? structured(user) : null;
   if (data?.kind === 'connection-test' && data.contract === 'Reply with the single word Connected.') {
     return ['routine-connect', 'Connected'];
@@ -130,10 +135,12 @@ function completion(input) {
   if (data?.kind === 'connection-check' && data.contract === 'Reply with OK.') return ['connection-check', 'OK'];
   if (user === 'Are you there?' && input.messages.some(message =>
     message.role === 'system' && message.content === 'Reply with the single word Connected.')) return ['routine-connect', 'Connected'];
-  if (tls && user === 'Reply with the single word: ready') return ['setup-ready', 'ready'];
-  if (scenario === 'plain-yes' || scenario === 'what-was-that') {
-    const context = input.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
-    return scenario === 'plain-yes' ? stepReply(user, context) : reportReply(data, user, context);
+  if (dockerJourney && typeof user === 'string') {
+    const [question, ...blocks] = user.split('\n\n');
+    const context = blocks.join('\n\n');
+    if (tls && question === 'Reply with the single word: ready') return ['setup-ready', 'ready'];
+    if (scenario === 'plain-yes') return stepReply(question, context);
+    if (scenario === 'what-was-that') return reportReply(data, question, context);
   }
   if (scenario === 'update-keeps-everything' && user === 'Reply with the single word Hello.') return ['update-greeting', 'Hello'];
   if (briefScenarios.has(scenario)) return briefReply(data);

@@ -150,12 +150,14 @@ test('the Telegram fixture serves the six translations and refuses a cron transl
 
 test('plain yes confirms the notebook decision and asks when two steps wait', async t => {
   const fixture = await start(t, 'plain-yes');
-  const send = (content, context) => fixture.send([{ role: 'system', content: context }, user(content)]);
+  const send = (content, context) => fixture.send([user(context ? content + '\n\n' + context : content)]);
   assert.equal(await reply(await send('yes', '[godspeed-step] Your owner answered yes and the program has recorded it. Confirm in one plain sentence what happens now: The books are renewed')), 'The books are renewed.');
   assert.equal(await reply(await send('yes', '[godspeed-step] Your owner answered yes but 2 things wait for an answer: Water the balcony plants this week; Cancel the renewal of your gym membership')), 'Did you mean watering the balcony plants or cancelling the gym membership?');
   assert.equal((await send('yes', '[godspeed-step] Your owner answered yes but 2 things wait for an answer: Water the balcony plants this week')).status, 422);
   assert.equal(await reply(await send('the plants one', '[godspeed-step] Your owner answered yes and the program has recorded it. Confirm in one plain sentence what happens now: The plants are watered')), 'The plants are watered.');
-  assert.equal(await reply(await send('yes', '')), 'What would you like to do next?');
+  assert.equal(await reply(await fixture.send([user([
+    { type: 'text', text: 'yes', cache_control: { type: 'ephemeral' } },
+  ])])), 'What would you like to do next?');
 });
 
 test('report follow-up needs the report and its kept facts in the new conversation', async t => {
@@ -173,6 +175,6 @@ test('report follow-up needs the report and its kept facts in the new conversati
   const question = user('what is this about?');
   assert.equal((await fixture.send([question])).status, 422);
   assert.equal(await reply(await fixture.send([
-    { role: 'system', content: '[godspeed-reports]\n' + report.about + '\nFacts: ' + facts.join('; ') }, question,
+    user(question.content + '\n\n[godspeed-reports]\n' + report.about + '\nFacts: ' + facts.join('; ')),
   ])), report.text);
 });
