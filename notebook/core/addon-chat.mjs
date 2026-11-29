@@ -160,7 +160,9 @@ export async function guideLink(addons,message){
     const fields=(page.parts??[]).filter(part=>part.bind&&(part.kind==='text'||part.kind==='list')&&part.aiEligible!==false);
     if(!fields.length)continue;
     if(datingProfile){
-      if(addon==='wingman'&&page.id==='your-way')return {url:'/dashboard/addons/wingman/your-way?guide=1',title:page.title};
+      if(addon==='wingman'&&(page.id==='way'||page.id==='your-way')){
+        return {url:'/dashboard/addons/wingman/'+page.id+'?guide=1',title:page.title};
+      }
       continue;
     }
     const title=new Set(words(page.title).map(stem));

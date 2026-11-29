@@ -458,6 +458,13 @@ test('the dating profile shortcut picks Your way even when Photos comes first',a
   assert.equal(await guideLink({walkPages:async()=>[photos]},message),null);
 });
 
+test('the dating profile shortcut uses the current Wingman page id',async()=>{
+  const page={id:'way',title:'Your way',parts:[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}]};
+  const addons={walkPages:async()=>[{addon:'wingman',page}]};
+  assert.deepEqual(await guideLink(addons,'help me with my dating profile'),
+    {url:'/dashboard/addons/wingman/way?guide=1',title:'Your way'});
+});
+
 test('the walk link does not swallow ordinary requests',async()=>{
   const page={id:'your-way',title:'Your way',intro:'Nine steps from what you want to a first date.',parts:[{kind:'text',id:'bio',label:'About you',guide:'Write your profile text.',aiEligible:true,bind:{note:'a.md',section:'Bio'}}]};
   const addons={walkPages:async()=>[{addon:'wingman',page}]};
