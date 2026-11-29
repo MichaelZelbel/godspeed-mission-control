@@ -116,7 +116,7 @@ test('checks apply to linked fields and revised values, with one model redraft',
   assert.deepEqual(reasons,[undefined,'Use a complete sentence.']);
   const {proposal}=await f.draft('Good.');
   assert.deepEqual(proposal.fields.map(p=>[p.id,p.value,p.explicit]),[['about','Good.',true],['alias','Good.',false]]);
-  assert.equal((await f.prepare(proposal,{about:'Bad'})).state,'rejected');
+  assert.deepEqual(await f.prepare(proposal,{about:'Bad'}),{state:'rejected',error:'Use a complete sentence.'});
   const ready=await f.prepare(proposal,{about:'Better.'});
   assert.equal(ready.state,'ready');
   assert.equal((await f.accept(proposal)).state,'expired');
@@ -219,7 +219,7 @@ test('an expired preview can be checked again only against its original scoped b
     page:'profile',id:proposal.id,previous:proposal,values:{about:value}
   },session);
   assert.equal((await recover('other session','Revised words.')).state,'expired');
-  assert.equal((await recover('session','Bad')).state,'rejected');
+  assert.deepEqual(await recover('session','Bad'),{state:'rejected',error:'Use a complete sentence.'});
   const refreshed=await recover('session','Revised words.');
   assert.equal(refreshed.state,'ready');
   assert.notEqual(refreshed.proposal.token,proposal.token);
@@ -526,7 +526,7 @@ test('a guided question expires before reaching the model when visibility change
   assert.match(result.reply,/expired/);
 });
 
-test('guided edits require intent and an answer to a question still respects negation',async t=>{
+test('guided edits require resolved intent and answers require a scoped question',async t=>{
   const f=fixture(t);
   const scope={guided:true,field:'about'};
   const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),{...scope,draft:true});
@@ -607,4 +607,41 @@ test('a check refusal keeps its guided question even when its message matches a 
     assert.deepEqual(await f.answer(async()=>edit('Bad'),input),{reply:message});
     assert.ok((await f.answer(async()=>edit('I live in Riga.'),input)).proposal);
   }
+});
+
+test('a resolved typed edit requires the focused field and the exact source',async t=>{
+  const f=fixture(t);
+  const message='Could About use a rewrite?';
+  const input={guided:true,field:'about',message};
+  const edit=(field,source_quote)=>({reply:'Draft ready.',
+    edit_intent:{kind:'edit',fields:[field],source_quote},
+    field_changes:[{field,value:'Revised.',source_quote:message}]
+  });
+  assert.equal((await f.answer(async()=>edit('likes',message),input)).proposal,undefined);
+  assert.equal((await f.answer(async()=>edit('about','a rewrite'),input)).proposal,undefined);
+  assert.equal((await f.answer(async()=>edit('about',message),input)).proposal?.fields[0].value,'Revised.');
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('guided replies distinguish negative facts from resolved refusal and clarification',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Do you drink?',follow_up:'Do you drink?'}),{...scope,draft:true});
+  for(const [message,reply] of [
+    ['Do not change About.','I will leave it as is.'],
+    ['Never change About.','I will leave it as is.'],
+    ['Leave About unchanged.','I will leave it as is.'],
+    ['What belongs in About?','Use a sentence to introduce yourself.'],
+  ]){
+    assert.deepEqual(await f.answer(async()=>({reply,edit_intent:null,field_changes:[]}),
+      {...scope,message,walk_question:walkQuestion}),{reply});
+  }
+  const message="I don't drink.";
+  const result=await f.answer(async({contract})=>{
+    assert.match(contract,/negative fact/);
+    return {reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:message},
+      field_changes:[{field:'about',value:message,source_quote:message}]};
+  },{...scope,message,walk_question:walkQuestion});
+  assert.equal(result.proposal?.fields[0].value,message);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
 });
