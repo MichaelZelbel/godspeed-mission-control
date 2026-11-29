@@ -15,6 +15,7 @@ import type { DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
 import { MEDIA_UPLOAD_MAX_BYTES, MEDIA_UPLOAD_MAX_MB } from "../../../../shared/media-limits.mjs";
 import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
+import { addonPagePath } from "@/lib/addon-pages";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
@@ -166,7 +167,7 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
 
 function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
   if (help?.overlay) return <p className="text-sm font-medium">Godspeed’s draft</p>;
-  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Draft ${label}`} disabled={help.busy} onClick={help.request}>Draft</Button>;
+  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Ask Godspeed about ${label}`} disabled={help.busy} onClick={help.request}>Ask Godspeed</Button>;
 }
 
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
@@ -179,8 +180,7 @@ function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
     <div className="space-y-2" onFocus={help?.focus}>
       <Label className="break-words" htmlFor={inputId}>{label}</Label>
       <DraftControl help={help} label={label} />
-      <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
-      {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
+      <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -230,8 +230,8 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
       <DraftControl help={help} label={label} />
       <ul className="space-y-2">
         {rows.map((item, i) => (
-          <li key={item.id} className="flex items-center gap-2">
-            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
+          <li key={item.id} className="flex items-start gap-2">
+            <Textarea rows={1} className="min-h-9 resize-none break-words py-2 [field-sizing:content]" aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
               onChange={(e) => {
                 const text = e.target.value;
                 if (aiItems) overlay?.edit(aiItems.map((x, j) => j === i ? text : x));
@@ -245,10 +245,9 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
         ))}
       </ul>
       {(!overlay || overlay.editable) && <div className="flex gap-2">
-        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+        <Input id={inputId} value={fresh} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
         <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
       </div>}
-      {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -419,7 +418,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     }
   };
   const answer = jobAnswer === null ? lostJob
-    : !active && immediate && immediate.job === job ? immediate.answer : paused ? waitExpired : jobAnswer;
+    : !active && immediate && immediate.job === job ? immediate.answer : paused ? waitExpired : sending ? working : jobAnswer;
   return {
     answer: answer ?? null,
     running: sending || active || (job !== undefined && observedAnswer === null),
@@ -489,13 +488,16 @@ function ChoicePart({ part, api, listing }: { part: Part; api: Api; listing: Job
   );
 }
 
-function StepsPart({ part }: { part: Part }) {
+function StepsPart({ part, addon }: { part: Part; addon: string }) {
   return (
     <ol className="space-y-1">
       {part.steps?.map((s: any, i: number) => (
         <li key={i} className="flex items-center gap-2" aria-current={s.state === "current" ? "step" : undefined}>
           {s.state === "done" ? <Check className="h-4 w-4 text-primary" /> : <Circle className={`h-4 w-4 ${s.state === "current" ? "text-primary" : "text-muted-foreground"}`} />}
-          <span className={s.state === "todo" ? "text-muted-foreground" : ""}>{s.title}</span>
+          {s.page && s.part
+            ? <Link className={`underline underline-offset-2 ${s.state === "todo" ? "text-muted-foreground" : ""}`}
+                to={`${addonPagePath(addon, s.page)}#addon-part-${s.part}`}>{s.title}</Link>
+            : <span className={s.state === "todo" ? "text-muted-foreground" : ""}>{s.title}</span>}
           {s.state === "current" && <Badge variant="secondary">Now</Badge>}
         </li>
       ))}
@@ -593,26 +595,26 @@ function FilesPart({ part, api, listing }: { part: Part; api: Api; listing: JobL
   );
 }
 
-function Body({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & DraftLocation) {
+function Body({ part, api, listing, addon, ...location }: { part: Part; api: Api; listing: JobListing; addon: string } & DraftLocation) {
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
     case "action": return <ActionPart part={part} api={api} listing={listing} />;
     case "files": return <FilesPart part={part} api={api} listing={listing} />;
     case "choice": return <ChoicePart part={part} api={api} listing={listing} />;
-    case "steps": return <StepsPart part={part} />;
+    case "steps": return <StepsPart part={part} addon={addon} />;
     case "people": return <PeoplePart part={part} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
     default: return <p className="text-sm text-muted-foreground">This part is not available in this version of the notebook.</p>;
   }
 }
 
-export function AddonPart({ part, api, hidden, listing, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing } & DraftLocation) {
+export function AddonPart({ part, api, hidden, listing, addon, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
-    <Card hidden={hidden} className="break-words">
+    <Card id={part.id ? `addon-part-${part.id}` : undefined} hidden={hidden} className="break-words scroll-mt-12">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} {...location} />
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} addon={addon} {...location} />
         {part.aiHookInvalid && <p className="text-sm text-muted-foreground">Godspeed’s draft is unavailable because the add-on declared an invalid AI action.</p>}
       </CardContent>
     </Card>

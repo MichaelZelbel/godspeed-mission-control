@@ -828,7 +828,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
-          return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,...(page.jobs?{jobs:page.jobs}:{})});
+          return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,
+            ...(page.chat?{chat:page.chat}:{}),...(page.jobs?{jobs:page.jobs}:{})});
         }
         if(what==='field-proposal'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),session=addonSession(req);

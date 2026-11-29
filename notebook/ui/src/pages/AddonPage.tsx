@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type AddonEditor, type Api, type ListedJob, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts, useAddonProposalState } from "@/components/addons/AddonDrafts";
-import { AddonChatDock } from "@/components/addons/AddonChatDock";
+import { AddonChatDock, openAddonChat } from "@/components/addons/AddonChatDock";
 import { Button } from "@/components/ui/button";
 import { askAddon, fieldProposal, type AddonFieldValue, type AddonProposal, type ProposalFailure } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
@@ -14,7 +14,7 @@ import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
 import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
 // The add-on declares the page as data. The notebook draws it with its own components.
-type Page = { id: string; title: string; intro?: string; parts: Part[]; jobs?: ListedJob[] };
+type Page = { id: string; title: string; intro?: string; chat?: { label: string; prompt?: string }; parts: Part[]; jobs?: ListedJob[] };
 const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
 const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
 const toApi = (id: string) => `/api/addons/${id}`;
@@ -36,6 +36,7 @@ export default function AddonPage() {
 }
 
 function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
+  const location = useLocation();
   const catalog = useAddonCatalog(true);
   const addonDrafts = useAddonDrafts(id);
   const [drafts] = useState(() => {
@@ -151,6 +152,11 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     refresh();
   }, [id, pageId, refresh, showPage]);
   const help = usePageHelp(id, pageId ?? "", !removed && !error ? page : null, reloadSaved);
+  useEffect(() => {
+    if (!page || !location.hash.startsWith("#addon-part-")) return;
+    const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
+  }, [page, location.hash]);
   // ?guide=1 on the page address starts the walk once, when the page has shown.
   const [query] = useSearchParams();
   const wantsGuide = query.get("guide") === "1";
@@ -182,10 +188,13 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
         : (<>
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
+          {!error && page.chat && <Button type="button" variant="outline" onClick={() => openAddonChat(id, pageId!, {
+            label: page.chat!.label.replace(/^Talk to Godspeed about\s+/i, ""), prompt: page.chat!.prompt,
+          })}>{page.chat.label}</Button>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
-            : <AddonPart key={key} part={part} listing={page} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
+            : <AddonPart key={key} part={part} listing={page} api={api} addon={id} hidden={omitted.has(key)} drafts={drafts} draftKey={key} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
           {help.controls}
         </>)}
     </div>
@@ -402,7 +411,14 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     return {
       focus: () => { active.current = id; },
       register: registers.current.get(id)!,
-      request: eligible.has(id) ? () => void requestDraft(id) : undefined,
+      request: eligible.has(id) ? () => {
+        active.current = id;
+        const label = labelOf(partOf(id) ?? { kind: "text", id, label: id });
+        openAddonChat(addon, pageId, {
+          field: id, label,
+          prompt: `Draft ${label} with me. Ask me what you need, then show one result I can save here.`,
+        });
+      } : undefined,
       busy: busy || requesting,
       overlay: part && draft ? {
         value: part.explicit ? draft.values[id] : part.value,
@@ -413,7 +429,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   };
 
   return {
-    field, visibility, chat: { addon, page: pageId, prepare }, startWalk, walk: <>
+    field, visibility, chat: { addon, page: pageId, prepare, focus: (field?: string) => { active.current = field; } }, startWalk, walk: <>
       {!walk && fieldParts.length > 0 && <Button type="button" variant="outline" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
       {walkPanel}
     </>,
@@ -427,6 +443,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         proposals.reviewWaiting(waiting); setProblem(""); setExpired(false);
       }}>Review later draft</Button>}
       {draft && <section aria-label="Review Godspeed’s draft" className="space-y-2 rounded border p-3">
+        <p>{draft.proposal.fields.length === 1
+          ? `Godspeed’s result for ${draft.proposal.fields[0].label}. It is not saved yet.`
+          : "Godspeed’s result is not saved yet."}</p>
         {draft.proposal.fields.length > 1 && <><p>Saving changes these fields together.</p>
           <dl className="space-y-2">{draft.proposal.fields.map(part => <div key={part.id}>
             <dt className="font-medium">{part.label}</dt>

@@ -77,6 +77,7 @@ type PageContext={page:string;label:string;toggleEvent?:string;changedEvent?:str
 export type AddonChatContext = {
   addon: string;
   page: string;
+  focus?: (field?: string) => void;
   prepare: () => Promise<{
     field?: string;
     proposal_id?: string;
@@ -92,7 +93,7 @@ class Resend{constructor(readonly index:number){}}
 // Opens the floating chat when one is on the page, and sends `message` there when one is given (the
 // dashboard's "Tell Godspeed about you" sends "context"); returns false when no floating chat answered.
 export function openFloatingChat(message?:string){const event=new CustomEvent(OPEN_CHAT_EVENT,{cancelable:true,detail:{message}});window.dispatchEvent(event);return event.defaultPrevented;}
-export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,initiallyOpen=false}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;initiallyOpen?:boolean}) {
+export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,initiallyOpen=false,starter}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;initiallyOpen?:boolean;starter?:{id:string;message:string}}) {
   const { user, session } = useAuth();
   const location = useLocation();
   const talkId=page?new URLSearchParams(location.search).get('talk'):null;
@@ -326,7 +327,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     [setState],
   );
 
-  const sendMessage = useCallback(async (override?: unknown) => {
+  const sendMessage = useCallback(async (override?: unknown, accepted?: () => void) => {
     const resend = override instanceof Resend;
     // A message handed in (openFloatingChat) is sent as if typed; a click or key event is not one.
     const text = (typeof override === "string" ? override : input).trim();
@@ -352,6 +353,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     followRef.current=true;setState(nextState);
     if (!resend) {setInput("");setFiles([]);}
     setIsLoading(true);setSendingAt(at);stoppedRef.current=false;requestRef.current=crypto.randomUUID();
+    accepted?.();
 
     try {
       if (addonChat) {
@@ -539,6 +541,12 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       setIsLoading(false);setSendingAt(null);requestRef.current=null;
     }
   }, [input, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
+
+  const usedStarter = useRef("");
+  useEffect(() => {
+    if (!open || !session || !starter?.message || usedStarter.current === starter.id) return;
+    void sendMessage(starter.message, () => { usedStarter.current = starter.id; });
+  }, [open, session, starter, sendMessage]);
 
   // A message handed in with openFloatingChat goes out once the panel is open and free; after a
   // moment, so the conversation the panel just loaded is the one it is added to.

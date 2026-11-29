@@ -153,6 +153,24 @@ test('menu titles stay complete and malformed known parts fall back to unsupport
   }finally{await w.close();}
 });
 
+test('step destinations and a page conversation survive validation while invalid destinations do not',async()=>{
+  const declaration=model({note:'Dating Profile.md',section:'About'});
+  declaration.pages[0].chat={label:'Talk to Godspeed about a date',prompt:'I want help with a person or date.'};
+  declaration.pages[0].parts.push({kind:'steps',id:'way',steps:[
+    {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
+    {title:'Broken target',state:'todo',page:'../outside',part:'x'},
+  ]});
+  const w=await world(declaration);
+  try{
+    const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.deepEqual(page.chat,declaration.pages[0].chat);
+    assert.deepEqual(page.parts.at(-1).steps,[
+      {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
+      {title:'Broken target',state:'todo'},
+    ]);
+  }finally{await w.close();}
+});
+
 test('pages read fresh state and the menu refreshes after a saved field, action or finished job',async()=>{
   const w=await world();
   const menu=async()=> (await w.get('/api/addons')).body.addons.find(a=>a.id==='teston').pages.title;
