@@ -166,7 +166,7 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
 
 function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
   if (help?.overlay) return <p className="text-sm font-medium">Godspeed’s draft</p>;
-  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Draft ${label}`} disabled={help.busy} onClick={help.request}>Draft</Button>;
+  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Ask Godspeed about ${label}`} disabled={help.busy} onClick={help.request}>Ask Godspeed</Button>;
 }
 
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
@@ -229,8 +229,8 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
       <DraftControl help={help} label={label} />
       <ul className="space-y-2">
         {rows.map((item, i) => (
-          <li key={item.id} className="flex items-center gap-2">
-            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
+          <li key={item.id} className="flex items-start gap-2">
+            <Textarea rows={1} className="min-h-9 resize-none break-words py-2 [field-sizing:content]" aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
               onChange={(e) => {
                 const text = e.target.value;
                 if (aiItems) overlay?.edit(aiItems.map((x, j) => j === i ? text : x));
