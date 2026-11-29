@@ -515,3 +515,60 @@ test('a guided draft previews linked fields and accepts them together',async t=>
   }),{guided:true,field:'about',message:'Change Likes.'});
   assert.equal(offStep.proposal,undefined);
 });
+
+test('a guided question expires before reaching the model when visibility changes',async t=>{
+  const f=fixture(t,{crossNote:true});
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),{...scope,draft:true});
+  f.store.save('notes',{id:f.likes.id,ai_visibility:'hidden'});
+  const result=await f.answer(()=>assert.fail('Obsolete question reached the model'),{...scope,walk_question:walkQuestion,message:'Riga'});
+  assert.equal(result.walkQuestionClosed,true);
+  assert.match(result.reply,/expired/);
+});
+
+test('guided edits require intent and an answer to a question still respects negation',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),{...scope,draft:true});
+  for(const [message,intent,question] of [
+    ['Riga',true,undefined],
+    ['Riga',false,walkQuestion],
+    ['Do not change About.',true,walkQuestion],
+    ['Change Likes.',true,walkQuestion],
+  ]){
+    const result=await f.answer(async()=>({reply:'Draft ready.',edit_intent:intent?{fields:['about'],source_quote:message}:null,
+      field_changes:[{field:'about',value:'I live in Riga.',source_quote:message}]
+    }),{...scope,message,walk_question:question});
+    assert.equal(result.proposal,undefined);
+    assert.doesNotMatch(result.reply,/draft ready/i);
+  }
+});
+
+test('a custom Dating Profile page remains eligible for the guided shortcut',async()=>{
+  const page={id:'profile',title:'Dating Profile',parts:[{kind:'text',bind:{note:'Profile.md',section:'About'}}]};
+  assert.deepEqual(await guideLink({walkPages:async()=>[{addon:'custom',page}]},'help me with my dating profile'),
+    {url:'/dashboard/addons/custom/profile?guide=1',title:'Dating Profile'});
+});
+
+test('typed guided questions stay out of unrelated chat and survive a rejected edit',async t=>{
+  const f=fixture(t,{checked:true});
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),
+    {...scope,message:'Draft About.'});
+  await f.answer(async({context})=>{
+    assert.ok(!context.messages.some(turn=>turn.content==='Where do you live?'));
+    return {reply:'Ordinary chat.'};
+  },{message:'Hello.'});
+  const input={...scope,message:'Riga',walk_question:walkQuestion};
+  const edit=value=>({reply:'Draft ready.',edit_intent:{fields:['about'],source_quote:'Riga'},
+    field_changes:[{field:'about',value,source_quote:'Riga'}]});
+  const rejected=await f.answer(async()=>edit('Bad'),input);
+  assert.deepEqual(rejected,{reply:'Use a complete sentence.'});
+  const completed=await f.answer(async({input})=>{
+    assert.equal(input.walk_question,'Where do you live?');
+    return edit('I live in Riga.');
+  },input);
+  assert.ok(completed.proposal);
+  const expired=await f.answer(()=>assert.fail('Closed question reached the model'),input);
+  assert.equal(expired.walkQuestionClosed,true);
+});

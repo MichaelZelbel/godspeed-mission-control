@@ -350,8 +350,13 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    if(['conversation-chat','note-chat','collection-chat'].includes(name)&&this.addonChat&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
-      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
+      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
+        input.signal?.throwIfAborted();
+        if(error?.name==='AbortError')throw error;
+        return null;
+      });
+      input.signal?.throwIfAborted();
       if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
     }
     if(name==='draft-event')return draftEvent(this.provider,input);

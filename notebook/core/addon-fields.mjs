@@ -35,7 +35,8 @@ function scanSections(lines){
 
 function sectionRange(lines,title,includeNested){
   const {headings,fence}=scanSections(lines),exact=headings.findIndex(h=>h.title===title);
-  const at=exact>=0?exact:headings.findIndex(h=>h.title.toLowerCase()===title.toLowerCase());
+  const folded=exact<0&&new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
+  const at=exact>=0?exact:headings.findIndex(h=>folded.test(h.title));
   const heading=headings[at];
   const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
   const ancestors=[];
@@ -194,7 +195,12 @@ export function normalizeFieldValue(value,list){
 
 function editText(content,section,field,value){
   validateSection(field.range,scanSections(value.split('\n')),field.range.level);
-  return field.value===value?content:writeSection(content,section,value);
+  if(field.value===value)return content;
+  const replacement=writeSection(content,section,value);
+  if(field.range.start!==undefined&&sectionRange(replacement.split('\n'),section,true).start!==field.range.start){
+    throw plain('A heading in this text would change which section the field uses.',{status:400});
+  }
+  return replacement;
 }
 
 function editList(content,section,field,value,base,indices){
