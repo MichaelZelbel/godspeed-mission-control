@@ -249,14 +249,9 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     assert.equal((await w.get('/api/addons/teston/pages/profile')).body.intro,'Done');
     assert.equal(await menu(),'Done');
     setModel('After action');
-    assert.equal((await w.post('/api/addons/teston/action',{page:'profile',part:'go',action:'refresh',input:{}})).body.state,'done');
+    assert.equal((await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}})).body.state,'done');
     assert.equal(await menu(),'After action');
-    for(const [part,input] of [['go',{answer:'Monday'}],['pick',{choice:'tea',answer:'Monday'}]]){
-      const stale=await w.post('/api/addons/teston/action',{page:'profile',part,action:'old-command',input});
-      assert.equal(stale.status,409);
-      assert.match(stale.body.error,/changed this action/);
-    }
-    const choose=choice=>w.post('/api/addons/teston/action',{page:'profile',part:'pick',action:'pick',input:{choice}});
+    const choose=choice=>w.post('/api/addons/teston/action',{page:'profile',part:'pick',input:{choice}});
     assert.equal((await choose('coffee')).status,400);
     assert.match((await choose('tea')).body.message,/Did pick/);
     assert.equal(await menu(),'After action');
@@ -267,6 +262,21 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     fs.writeFileSync(programPath,program.replace("state:'working',message:'Halfway'","state:'done',message:'Done'"));
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'done');
     assert.equal(await menu(),'After job');
+  }finally{await w.close();}
+});
+
+test('tagged actions validate choices and reject a stale action tag',async()=>{
+  const w=await world();
+  try{
+    const action=(part,action,input)=>w.post('/api/addons/teston/action',{page:'profile',part,action,input});
+    assert.equal((await action('go','refresh',{})).body.state,'done');
+    assert.equal((await action('pick','pick',{choice:'coffee'})).status,400);
+    assert.match((await action('pick','pick',{choice:'tea'})).body.message,/Did pick/);
+    for(const [part,input] of [['go',{answer:'Monday'}],['pick',{choice:'tea',answer:'Monday'}]]){
+      const stale=await action(part,'old-command',input);
+      assert.equal(stale.status,409);
+      assert.match(stale.body.error,/changed this action/);
+    }
   }finally{await w.close();}
 });
 

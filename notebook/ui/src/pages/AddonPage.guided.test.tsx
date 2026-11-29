@@ -302,6 +302,24 @@ it.each([false, true])("retains and closes a guided question on return (typed qu
   await waitFor(() => expect(asked().at(-1)).toMatchObject({ message: "Riga", walk_question: undefined, guided: undefined }), WAIT);
 });
 
+it("keeps a resolved question without restart advice on return", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Where do you live?", walkQuestion: "question-id" } });
+  const writes = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByText("Where do you live?", undefined, WAIT);
+  await chat("Riga");
+  await screen.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
+  expect(screen.queryByText(/This guided question is closed/)).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  expect(await screen.findByText("Where do you live?", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("Here is a draft.")).toBeVisible();
+  expect(screen.queryByText(/This guided question is closed/)).toBeNull();
+  expect(writes.filter(write => write.operation === "accept" || write.part)).toEqual([]);
+});
+
 it("keeps a guided continuation through retryable replies and clears it on expiry", async () => {
   for (const data of [
     { reply: "Where do you live?", walkQuestion: "question-id" },

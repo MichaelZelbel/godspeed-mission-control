@@ -116,7 +116,7 @@ test('checks apply to linked fields and revised values, with one model redraft',
   assert.deepEqual(reasons,[undefined,'Use a complete sentence.']);
   const {proposal}=await f.draft('Good.');
   assert.deepEqual(proposal.fields.map(p=>[p.id,p.value,p.explicit]),[['about','Good.',true],['alias','Good.',false]]);
-  assert.deepEqual(await f.prepare(proposal,{about:'Bad'}),{state:'rejected',error:'Use a complete sentence.'});
+  assert.equal((await f.prepare(proposal,{about:'Bad'})).state,'rejected');
   const ready=await f.prepare(proposal,{about:'Better.'});
   assert.equal(ready.state,'ready');
   assert.equal((await f.accept(proposal)).state,'expired');
@@ -219,7 +219,7 @@ test('an expired preview can be checked again only against its original scoped b
     page:'profile',id:proposal.id,previous:proposal,values:{about:value}
   },session);
   assert.equal((await recover('other session','Revised words.')).state,'expired');
-  assert.deepEqual(await recover('session','Bad'),{state:'rejected',error:'Use a complete sentence.'});
+  assert.equal((await recover('session','Bad')).state,'rejected');
   const refreshed=await recover('session','Revised words.');
   assert.equal(refreshed.state,'ready');
   assert.notEqual(refreshed.proposal.token,proposal.token);
@@ -227,6 +227,18 @@ test('an expired preview can be checked again only against its original scoped b
   f.edit(f.contents().replace('Original.','Newer manual words.'));
   assert.equal((await recover('session','Revised words.')).state,'expired');
   assert.match(f.contents(),/Newer manual words/);
+});
+
+test('a rejected revision keeps the check reason with or without a cached preview',async t=>{
+  const f=fixture(t,{checked:true,linked:true});
+  const {proposal}=await f.draft('New words.');
+  const rejected={state:'rejected',error:'Use a complete sentence.'};
+  assert.deepEqual(await f.prepare(proposal,{about:'Bad'}),rejected);
+  f.chat.drafts.clear();
+  f.chat.previews.clear();
+  assert.deepEqual(await f.chat.prepare('teston',{
+    page:'profile',id:proposal.id,previous:proposal,values:{about:'Bad'}
+  },'session'),rejected);
 });
 
 for(const companion of [false,true]){

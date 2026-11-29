@@ -318,8 +318,10 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       onReply: (result: AddonReply) => {
         if (!step || !inStep()) return;
         if (result.walkQuestion || result.walkQuestionClosed || result.proposal) {
+          const previousQuestion = step.question;
           step.question = result.walkQuestion;
           setActiveQuestion(step.question);
+          if (previousQuestion !== step.question) return previousQuestion;
         }
       },
       onDraftUnavailable: () => {

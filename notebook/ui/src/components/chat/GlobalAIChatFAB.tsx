@@ -80,7 +80,7 @@ export type AddonChatContext = {
   prepare: () => Promise<{
     request: AddonTurnContext;
     isCurrent?: () => boolean;
-    onReply?: (reply: AddonReply) => void;
+    onReply?: (reply: AddonReply) => string | undefined;
     receive: (proposal: AddonProposal) => void;
     onDraftUnavailable?: () => void;
   }>;
@@ -92,6 +92,12 @@ export type AddonChatContext = {
   activeQuestion?: string;
   notice?: { id: string; message: PersistedChatMessage };
 };
+// Keep resolved questions in the transcript without marking them as abandoned on return.
+function resolveWalkQuestion(messages: PersistedChatMessage[], question?: string): PersistedChatMessage[] {
+  if (!question) return messages;
+  return messages.map(message => message.walkQuestion === question ? { ...message, walkQuestion: undefined } : message);
+}
+
 // The same conversation opened in its own window (/dashboard/chat?page=identity).
 const PAGE_CHATS:Record<string,PageContext>={identity:{page:'identity',label:BRAIN_PAGE.label}};
 export const OPEN_CHAT_EVENT="godspeed:open-chat";
@@ -410,13 +416,15 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
           if (!request.guided && response.proposal) receive(response.proposal);
           return;
         }
-        onReply?.(response);
+        const resolvedQuestion = onReply?.(response);
         if (response.draftUnavailable) onDraftUnavailable?.();
         if (response.proposal) receive(response.proposal);
         setState(previous => ({
           ...previous,
-          messages: [...previous.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
-            { role: "assistant", content: response.reply, walkQuestion: response.walkQuestion }, ...previous.messages.slice(at + 1)],
+          messages: resolveWalkQuestion([
+            ...previous.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
+            { role: "assistant", content: response.reply, walkQuestion: response.walkQuestion }, ...previous.messages.slice(at + 1),
+          ], resolvedQuestion),
         }));
         triggerCreditsRefresh();
         return;
