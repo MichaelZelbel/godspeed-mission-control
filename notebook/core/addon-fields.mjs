@@ -195,8 +195,12 @@ export async function writeField(store,bind,{value,base,list=false,indices}){
 
 const cleanText=value=>value.replace(/\r\n/g,'\n').trim();
 
+export const OPEN_SOURCE_FENCE='OPEN_SOURCE_FENCE';
+const closeFence='Close the code block with a matching fence before saving this section.';
+
 function validateSection(range,draft,maxLevel){
-  if(draft.fence||range.openFence)throw plain('Close the code block with a matching fence before saving this section.',{status:400});
+  if(range.openFence)throw plain(closeFence,{status:400,code:OPEN_SOURCE_FENCE});
+  if(draft.fence)throw plain(closeFence,{status:400});
   if(draft.headings.some(h=>h.level<=maxLevel))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
 }
 

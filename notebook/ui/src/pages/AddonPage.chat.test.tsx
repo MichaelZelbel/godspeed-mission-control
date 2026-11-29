@@ -8,6 +8,7 @@ import { AddonChatDock } from "@/components/addons/AddonChatDock";
 import AddonPage from "./AddonPage";
 import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
 import { WAIT } from "@/test/wait-limits";
+import type { AddonReply } from "../../../shared/addon-proposal";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, session: {} }) }));
@@ -398,6 +399,33 @@ it("offers to prepare an unavailable chat draft again without dropping its local
   await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
   expect(about).toHaveValue("My words ");
   expect(writes.at(-1)).toMatchObject({ operation: "prepare", values: { about: "My words " }, previous: { baseline: "original" } });
+});
+
+it("keeps Save enabled after an old chat reply arrives for a rechecked draft", async () => {
+  let finishReply!: (result: { data: AddonReply; error: null }) => void;
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
+    .mockImplementationOnce(() => new Promise(resolve => { finishReply = resolve; }));
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Ask Godspeed about About" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "What does this say?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
+  expect(invoke.mock.calls[1][1].body.proposal_id).toBe(preview.id);
+
+  fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "My revised draft" } });
+  await waitFor(() => {
+    expect(writes).toContainEqual({ operation: "prepare", page: "profile", id: preview.id, values: { about: "My revised draft" } });
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  }, WAIT);
+  const reply = "This draft is no longer available in chat.";
+  await act(async () => finishReply({ data: { reply, draftUnavailable: true }, error: null }));
+  expect(await screen.findByText(reply, undefined, WAIT)).toBeVisible();
+  const save = screen.getByRole("button", { name: "Save draft" });
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await screen.findByText("Draft saved.", undefined, WAIT);
+  expect(writes.at(-1)).toEqual({ operation: "accept", page: "profile", token: "checked" });
 });
 
 it("restores a page's chat, draft and action question after visiting another add-on page", async () => {

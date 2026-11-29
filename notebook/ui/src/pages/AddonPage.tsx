@@ -378,7 +378,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         }
       },
       onDraftUnavailable: () => {
-        if (live.current && proposal_id && proposals.getSnapshot().draft?.proposal.id === proposal_id) setExpired(true);
+        const currentProposal = proposals.getSnapshot().draft?.proposal;
+        if (live.current && proposal_id && currentProposal?.id === proposal_id &&
+            currentProposal.token === pending?.proposal.token) setExpired(true);
       },
       receive: (proposal: AddonProposal) => {
         if (current.current.visibility !== scope || (step && !inStep())) return;

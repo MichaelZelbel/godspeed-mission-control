@@ -227,8 +227,10 @@ test('missing facts ask a question without generating a preview',async t=>{
 test('a focused edit starter can ask, then turn a natural answer into only that field\'s proposal',async t=>{
   const starter='Draft About with me. Ask me what you need, then show one result I can save here.';
   const answer='I do not want casual dates; I want something steady, close to home.';
-  const factQuestion=({input})=>{
-    assert.equal(input.may_ask_for_edit_fact,true);
+  const factQuestion=({contract,input})=>{
+    const key=/only when input\.(\w+) is true/.exec(contract)?.[1];
+    assert.equal(key,'may_ask_for_edit_fact');
+    assert.equal(input[key],true);
     return {...approved,asks_for_edit_fact:true};
   };
   const f=fixture(t);
@@ -969,6 +971,8 @@ test('approved advice and final check refusals cannot start a focused edit conti
 test('focused proposal review blocks private matches in explicit and linked text and lists',async t=>{
   for(const {field,value,hidden,nested} of [
     {field:'about',value:'HIDDEN-VALUE',hidden:'HIDDEN-VALUE'},
+    {field:'about',value:'[hidden field]',hidden:'[hidden field]'},
+    {field:'likes',value:['[hidden field]'],hidden:'[hidden field]'},
     {field:'likes',value:['HIDDEN-VALUE'],hidden:'HIDDEN-VALUE'},
     {field:'about',value:'Original.\n\n### Likes\n- tea\n- coffee',hidden:'tea coffee',nested:true},
     {field:'likes',value:['coffee'],hidden:'Original.',nested:true}
@@ -1002,6 +1006,33 @@ test('focused proposal review and preview share the same redacted labels and pro
     return approved;
   });
   assert.deepEqual(proposal.fields,checkedFields);
+  const checkActive=async draft=>f.answer(({context})=>{
+    assert.deepEqual(context.active_draft,draft.fields);
+    assert.equal(context.active_draft[1].label,checkedFields[1].label);
+    return {reply:'The draft mentions pottery.'};
+  },{field:'about',proposal_id:draft.id,message:'What does this say?'});
+  await checkActive(proposal);
+  const prepared=await f.prepare(proposal,{about:'Revised pottery.'});
+  assert.equal(prepared.state,'ready');
+  await checkActive(prepared.proposal);
+  f.chat.drafts.clear();
+  f.chat.previews.clear();
+  const recovered=await f.chat.prepare('teston',{page:'profile',id:prepared.proposal.id,
+    previous:prepared.proposal,values:{about:'Recovered pottery.'}},'session');
+  assert.equal(recovered.state,'ready');
+  await checkActive(recovered.proposal);
+
+  f.store.save('notes',{id:f.secret.id,content:'## Private\n\nRecovered pottery.\n'});
+  assert.equal((await f.answer(()=>assert.fail('A private draft must not reach the provider'),{
+    field:'about',proposal_id:recovered.proposal.id,message:'What does this say?'
+  })).reply,'This draft includes text that also appears in a private field.');
+  assert.equal((await f.prepare(recovered.proposal,{about:'Recovered pottery.'})).state,'private');
+  assert.equal(f.chat.drafts.get(recovered.proposal.id).token,recovered.proposal.token);
+  f.chat.drafts.clear();
+  f.chat.previews.clear();
+  assert.equal((await f.chat.prepare('teston',{page:'profile',id:recovered.proposal.id,
+    previous:recovered.proposal,values:{about:'Recovered pottery.'}},'session')).state,'private');
+  assert.equal(f.chat.previews.size,0);
 });
 
 test('structural preview failures take the localized path without exposing repair prose',async t=>{
@@ -1050,15 +1081,22 @@ test('a rejected final check refusal keeps the check outcome in the expected lan
   }
 });
 
-test('withdrawn notebook visibility during review prevents delivery',async t=>{
-  const f=fixture(t);
-  await assert.rejects(f.answer(()=>({reply:'You could describe pottery.'}),{message:'What could I write?',field:'about'},
-    async()=>{
+test('withdrawn notebook visibility during either kind of review prevents delivery',async t=>{
+  for(const propose of [false,true]){
+    const f=fixture(t);
+    const field='about',message=propose?'Change About.':'What could I write?';
+    await assert.rejects(f.answer(()=>({
+      reply:'You could describe pottery.',
+      ...(propose?{edit_intent:{fields:[field],source_quote:message},
+        field_changes:[{field,value:'Pottery.',source_quote:message}]}:{})
+    }),{message,field},({input})=>{
+      assert.equal(Boolean(input.proposal),propose);
       f.store.save('notes',{id:f.profile.id,ai_visibility:'hidden'});
       return approved;
     }),/Notebook visibility changed/);
-  assert.equal(f.chat.turns.size,0);
-  assert.equal(f.chat.previews.size,0);
+    assert.equal(f.chat.turns.size,0);
+    assert.equal(f.chat.previews.size,0);
+  }
 });
 
 test('review cannot return discussion or a revision based on an unavailable source draft',async t=>{
@@ -1089,12 +1127,104 @@ test('review cannot return discussion or a revision based on an unavailable sour
           field_changes:[{field,value:'Clay.',source_quote:message}]}:{reply:'The draft says pottery.'};
       },{proposal_id:proposal.id,message,field},async()=>{
         await invalidate(f,proposal);
-        return approved;
+        return {...approved,language:'DE-de'};
       });
-      assert.equal(result.draftUnavailable,true,transition);
+      assert.deepEqual(result,{draftUnavailable:true,reply:'Dieser Entwurf ist im Chat nicht mehr verfügbar.'},transition);
       assert.equal(result.proposal,undefined);
       assert.equal(f.chat.turns.size,0);
       assert.ok(f.chat.previews.size<=1);
     }
+  }
+});
+
+test('a newly private match invalidates reviewed prose, values and labels before release',async t=>{
+  for(const {field,value,hidden,prose,label} of [
+    {hidden:'Pottery classes',prose:true},
+    {field:'about',value:'Pottery classes.',hidden:'Pottery classes'},
+    {field:'likes',value:['Pottery classes.'],hidden:'Pottery classes'},
+    {field:'likes',value:['coffee'],hidden:'Original.'},
+    {field:'about',value:'Original.\n\n### Likes\n- tea\n- coffee',hidden:'tea coffee'},
+    {field:'about',value:'Pottery classes.',hidden:'Ceramics summary',label:true}
+  ]){
+    const f=fixture(t,{linked:label});
+    if(label)f.page.parts.at(-1).label=hidden;
+    if(field)f.edit(f.contents().replace('## Likes','### Likes'));
+    const message=prose?'What should I include?':field==='about'?'Change About.':'Change Likes.';
+    const result=await f.answer(()=>({
+      reply:prose?'Explain what you like about Pottery classes.':'I suggest this update.',
+      ...(!prose?{edit_intent:{fields:[field],source_quote:message},
+        field_changes:[{field,value,source_quote:message}]}:{})
+    }),{field:field??'about',message},({input})=>{
+      assert.equal(Boolean(input.proposal),!prose);
+      f.store.save('notes',{id:f.secret.id,content:'## Private\n\n'+hidden+'\n'});
+      return approved;
+    });
+    assert.deepEqual(result,{reply:retry},hidden);
+    assert.equal(f.chat.previews.size,0,hidden);
+    assert.equal([...f.chat.turns.values()][0].messages.at(-1).content,retry,hidden);
+  }
+});
+
+test('focused text and list edits explain how to repair an open fence in the stored note',async t=>{
+  for(const [field,section,value] of [['about','About','Updated.'],['likes','Likes',['coffee']]]){
+    const f=fixture(t);
+    const source='## '+section+'\n\nOld words.\n\n```\nExample\n';
+    f.edit(source);
+    const message='Ändere '+section+'.';
+    const generate=()=>({reply:'Ein Vorschlag.',edit_intent:{fields:[field],source_quote:message},
+      field_changes:[{field,value,source_quote:message}]});
+    assert.deepEqual(await f.answer(generate,{field,message},({input})=>{
+      assert.equal(input.candidate,null);
+      return {...rejected,language:'de'};
+    }),{reply:'Schließe den offenen Codeblock in der Notiz mit einer passenden Zeile aus Backticks oder Tilden und versuche es erneut.'});
+    assert.equal(f.chat.previews.size,0);
+    f.edit(source+'```\n');
+    const result=await f.answer(generate,{field,message});
+    assert.deepEqual(result.proposal.fields[0].value,value);
+  }
+});
+
+test('a rejected but fact-positive verdict cannot authorize the next turn',async t=>{
+  const f=fixture(t),field='about';
+  await assert.rejects(f.answer(()=>({reply:'What hobbies should I mention?'}),
+    {field,message:'Draft About with me.'},({input})=>{
+      assert.equal(input.may_ask_for_edit_fact,true);
+      return {...rejected,asks_for_edit_fact:true};
+    }),{aiCause:'unusable'});
+  const message='Weekly pottery classes.';
+  assert.deepEqual(await f.answer(({input})=>{
+    assert.equal(input.continuing,undefined);
+    return {reply:'I suggest mentioning pottery.',edit_intent:{fields:[field],source_quote:message},
+      field_changes:[{field,value:message,source_quote:message}]};
+  },{field,message}),{reply:retry});
+  assert.equal(f.chat.previews.size,0);
+});
+
+test('a stale approved turn retires only its own edit continuation',async t=>{
+  for(const mode of ['cancel','revise','newer continuation']){
+    const f=fixture(t),field='about';
+    const {proposal}=await f.draft('Pottery.');
+    const ask=()=>f.answer(()=>({reply:'What hobby do you want to mention?'}),
+      {field,message:'Draft About with me.'},()=>({...approved,asks_for_edit_fact:true}));
+    await ask();
+    const revise=mode==='revise',message=revise?'Make it shorter.':'Cancel.';
+    const result=await f.answer(({input})=>{
+      assert.equal(input.continuing,true);
+      return revise?{reply:'I suggest clay.',edit_intent:{fields:[field],source_quote:message},
+        field_changes:[{field,value:'Clay.',source_quote:message}]}:{reply:'I will leave it unchanged.'};
+    },{message,field,proposal_id:proposal.id},async()=>{
+      if(mode==='newer continuation')await ask();
+      assert.equal((await f.prepare(proposal,{about:'Painting.'})).state,'ready');
+      return approved;
+    });
+    assert.equal(result.draftUnavailable,true);
+    const fact='Weekly pottery classes.';
+    const newer=mode==='newer continuation';
+    const next=await f.answer(({input})=>{
+      assert.equal(input.continuing,newer?true:undefined);
+      return {reply:'I suggest mentioning pottery.',edit_intent:{fields:[field],source_quote:fact},
+        field_changes:[{field,value:fact,source_quote:fact}]};
+    },{field,message:fact});
+    assert.equal(Boolean(next.proposal),newer);
   }
 });
