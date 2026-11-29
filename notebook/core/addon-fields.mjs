@@ -33,8 +33,28 @@ function scanSections(lines){
   return {headings:found,fence};
 }
 
+function expandUppercase(title){
+  return Array.from(title,letter=>{
+    const upper=letter.toUpperCase();
+    return [...upper].length>1?upper:letter;
+  }).join('');
+}
+
+function headingMatcher(title){
+  const expanded=expandUppercase(title.toLowerCase().normalize('NFC')).normalize('NFD');
+  const lower=expanded.toLowerCase();
+  const folded=new RegExp('^'+expanded.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
+  return name=>{
+    const expandedName=expandUppercase(name.toLowerCase().normalize('NFC')).normalize('NFD');
+    return expandedName.toLowerCase()===lower||folded.test(expandedName);
+  };
+}
+
 function sectionRange(lines,title,includeNested){
-  const {headings,fence}=scanSections(lines),at=headings.findIndex(h=>h.title===title);
+  const {headings,fence}=scanSections(lines);
+  const matches=headingMatcher(title);
+  const exact=headings.findIndex(h=>h.title===title);
+  const at=exact>=0?exact:headings.findIndex(h=>matches(h.title));
   const heading=headings[at];
   const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
   const ancestors=[];
@@ -47,7 +67,7 @@ function sectionRange(lines,title,includeNested){
       level=parent.level;
     }
   }
-  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,openFence:!next&&Boolean(fence)};
+  return {start:heading?.start,body:heading?.body,end:next?.start??lines.length,level:heading?.level??2,ancestors,matching:headings.filter(h=>matches(h.title)).length,openFence:!next&&Boolean(fence)};
 }
 
 export function readSection(content,title,includeNested=true){
@@ -193,7 +213,16 @@ export function normalizeFieldValue(value,list){
 
 function editText(content,section,field,value){
   validateSection(field.range,scanSections(value.split('\n')),field.range.level);
-  return field.value===value?content:writeSection(content,section,value);
+  if(field.value===value)return content;
+  const replacement=writeSection(content,section,value);
+  const after=sectionRange(replacement.split('\n'),section,true);
+  if(field.range.start!==undefined&&after.start!==field.range.start){
+    throw plain('A heading in this text would change which section the field uses.',{status:400});
+  }
+  if(after.matching>Math.max(1,field.range.matching)){
+    throw plain('This text would add a duplicate heading for the field.',{status:400});
+  }
+  return replacement;
 }
 
 function editList(content,section,field,value,base,indices){

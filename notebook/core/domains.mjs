@@ -341,7 +341,7 @@ export class Domains {
     if(name===ADDON_CHAT_FUNCTION){
       if(!session)throw Error('Sign in to use add-on chat.');
       if(input.mode==='summarize')return this.summarizeChat(input);
-      if(!input.draft){
+      if(!input.draft&&input.guided!==true){
         const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
         const saved=savedBriefAnswer(this.store,message);
         if(saved)return {reply:String(saved.content||'')};
@@ -350,8 +350,16 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    if(name==='conversation-chat'&&this.addonChat&&!input.note_id&&!input.contact_id&&!input.person_id&&!input.page&&!input.collection_id&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
-      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
+    const contact_id=input.contact_id||input.person_id||input.personId;
+    const scopedConversation=name==='conversation-chat'&&(input.note_id||contact_id||input.page||input.collection_id);
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&
+       !scopedConversation&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
+      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
+        input.signal?.throwIfAborted();
+        if(error?.name==='AbortError')throw error;
+        return null;
+      });
+      input.signal?.throwIfAborted();
       if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
     }
     if(name==='draft-event')return draftEvent(this.provider,input);
@@ -366,7 +374,6 @@ export class Domains {
     }
     await this.store.waitForWriter({signal:input.signal});
     if(name==='conversation-chat'){
-      const contact_id=input.contact_id||input.person_id||input.personId;
       if(contact_id)input={...input,contact_id,person_id:contact_id,conversation_id:'notebook:person:'+contact_id};
     }
     if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)){

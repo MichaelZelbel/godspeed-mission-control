@@ -1,3 +1,5 @@
+import type { PersistedChatState } from "@/lib/chat-history";
+import type { ActionReply } from "./AddonParts";
 import { AddonProposalState } from "./AddonProposalState";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
@@ -24,14 +26,28 @@ export type PageDrafts = Map<string, DraftEntry<any>>;
 type AddonDrafts = Map<string | undefined, PageDrafts>;
 type ProposalPages = Map<string, AddonProposalState>;
 const ProposalsContext = createContext<ProposalPages | null>(null);
+export type ActionExchange = { reply: ActionReply; input: Record<string, string>; previous?: string | null; confirmed?: boolean; poll?: { job: string; deadline: number } };
+export type ActionSlot = {
+  command: string;
+  exchange?: ActionExchange;
+  pending?: symbol;
+  form?: Record<string, string>;
+  listeners: Set<() => void>;
+};
+type Presentation = {
+  chats: Map<string, PersistedChatState>;
+  actions: Map<string, ActionSlot>;
+};
+const PresentationContext = createContext<Map<string, Map<string, Presentation>> | null>(null);
 const DraftsContext = createContext<Map<string, AddonDrafts> | null>(null);
 
 export function AddonDraftsProvider({ children }: { children: ReactNode }) {
   const [addons] = useState(() => new Map<string, AddonDrafts>());
   const [proposals] = useState<ProposalPages>(() => new Map());
-  return <DraftsContext.Provider value={addons}>
+  const [presentation] = useState(() => new Map<string, Map<string, Presentation>>());
+  return <PresentationContext.Provider value={presentation}><DraftsContext.Provider value={addons}>
     <ProposalsContext.Provider value={proposals}>{children}</ProposalsContext.Provider>
-  </DraftsContext.Provider>;
+  </DraftsContext.Provider></PresentationContext.Provider>;
 }
 
 export function useAddonDrafts(id: string) {
@@ -53,4 +69,18 @@ export function useAddonProposalState(addon: string, page: string) {
   if (current) return current;
   pages.set(key, local);
   return local;
+}
+
+
+export function useAddonPresentation(addon: string, page: string) {
+  const presentation = useContext(PresentationContext);
+  const [local] = useState(() => new Map<string, Presentation>());
+  const pages = presentation?.get(addon) ?? local;
+  if (presentation && !presentation.has(addon)) presentation.set(addon, pages);
+  let state = pages.get(page);
+  if (!state) {
+    state = { chats: new Map(), actions: new Map() };
+    pages.set(page, state);
+  }
+  return { state, pages };
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Link, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
@@ -25,7 +25,7 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   const proposal = { id: "next", token: "preview", baseline: "original", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
   invoke.mockResolvedValue({ data: { reply: "Review the About draft.", proposal }, error: null });
   const receive = vi.fn();
-  const prepare = vi.fn(async () => ({ field: "about", proposal_id: "previous", receive }));
+  const prepare = vi.fn(async () => ({ request: { field: "about", proposal_id: "previous" }, receive }));
   const chat = { addon: "wingman", page: "profile", prepare };
   const client = new QueryClient();
   const view = (visibility: string) => <QueryClientProvider client={client}><MemoryRouter>
@@ -59,20 +59,30 @@ const preview = {
   ],
 };
 
-function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
+function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false } = {}) {
+  let command = "plan-trip";
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
   let accepted = false;
+  const actions: Record<string, unknown>[] = [];
   let pendingManual: string | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : null;
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+    if (url.endsWith("/pages/other")) return json({ id: "other", title: "Other page", parts: [] });
+    if (url.endsWith("/action")) {
+      actions.push(body);
+      return json(body.input.answer === "Monday" ? { state: "done", message: "Follow-up received." } : { state: "ask", message: "Which day?" });
+    }
     if (url.endsWith("/pages/profile") && accepted && refreshFails) return new Response(null, { status: 503 });
     if (url.endsWith("/pages/profile")) return json({
       id: "profile", title: "Profile", chat: { label: "Talk to Godspeed about a date", prompt: "I want help with a person or date." }, parts: [
         { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
         { id: "summary", kind: "text", label: "Summary", binding: "same", aiEligible: true, value },
         { id: "likes", kind: "list", title: "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
+        choice
+          ? { id: "plan", kind: "choice", title: "Plan", action: command, value: "", choices: [{ id: "riga", title: "Riga" }] }
+          : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: answerInput ? "answer" : "city", label: "City" }] },
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -102,12 +112,13 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
   render(<QueryClientProvider client={client}><AddonDraftsProvider>
     <MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}>
       <Link to="/">Leave page</Link>
+      <Link to="/dashboard/addons/wingman/other">Other add-on page</Link>
       <Link to="/dashboard/addons/wingman/profile">Return to page</Link>
       <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} />
         <Route path="/" element={<p>Notebook home</p>} /></Routes>
     </MemoryRouter>
   </AddonDraftsProvider></QueryClientProvider>);
-  return { writes, manual: () => pendingManual };
+  return { writes, actions, manual: () => pendingManual, changeCommand: () => { command = "new-plan"; } };
 }
 
 it("opens the page conversation about one declared topic and sends its starting message", async () => {
@@ -387,4 +398,282 @@ it("offers to prepare an unavailable chat draft again without dropping its local
   await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
   expect(about).toHaveValue("My words ");
   expect(writes.at(-1)).toMatchObject({ operation: "prepare", values: { about: "My words " }, previous: { baseline: "original" } });
+});
+
+it("restores a page's chat, draft and action question after visiting another add-on page", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review your draft.", proposal: preview }, error: null });
+  const { actions, writes } = showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Review your draft.", undefined, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "City" }), { target: { value: "Riga" } });
+  fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+  await screen.findByText("Which day?", undefined, WAIT);
+
+  fireEvent.click(screen.getByRole("link", { name: "Other add-on page" }));
+  await screen.findByRole("heading", { name: "Other page" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  expect(screen.queryByText("Review your draft.")).toBeNull();
+  expect(screen.queryByText("Which day?")).toBeNull();
+
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Draft text");
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  expect(await screen.findByText("Review your draft.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("Which day?")).toBeVisible();
+  expect(actions).toEqual([{ page: "profile", part: "plan", action: "plan-trip", input: { city: "Riga" } }]);
+  const city = screen.getByRole("textbox", { name: "City" });
+  expect(city).toHaveValue("Riga");
+  fireEvent.change(city, { target: { value: "Berlin" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await screen.findByText("Follow-up received.", undefined, WAIT);
+  expect(actions).toEqual([
+    { page: "profile", part: "plan", action: "plan-trip", input: { city: "Riga" } },
+    { page: "profile", part: "plan", action: "plan-trip", input: { city: "Berlin", answer: "Monday" } },
+  ]);
+  expect(writes).toEqual([]);
+});
+
+it.each(["field", "dock"])("queues a late ordinary %s preview after leaving its page", async source => {
+  let finish!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  if (source === "field") fireEvent.click(screen.getByRole("button", { name: "Ask Godspeed about About" }));
+  else {
+    fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  }
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  await act(async () => finish({ data: { reply: "A late preview", proposal: preview } }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Original");
+  fireEvent.click(await screen.findByRole("button", { name: "Review later draft" }, WAIT));
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft text");
+});
+
+function startAction(choice: boolean) {
+  fireEvent.click(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" }));
+}
+
+it.each([false, true])("invalidates a retained question when its command changes (choice: %s)", async choice => {
+  const { changeCommand, actions } = showPage({ choice });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Which day?", undefined, WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  changeCommand();
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByText("Which day?")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  expect(actions).toHaveLength(1);
+});
+
+it.each([
+  [false, "done"], [false, "ask"], [false, "failed"], [true, "done"], [true, "ask"], [true, "failed"], [false, "working"], [true, "working"],
+] as const)("settles a %s choice action after departure with result %s", async (choice, state) => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  let jobCalls = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/job/trip-1")) {
+      jobCalls++;
+      return new Response(JSON.stringify(jobCalls === 1
+        ? { state: "working", message: "Halfway there." }
+        : { state: "done", message: "Job completed." }));
+    }
+    if (String(url).endsWith("/action") && JSON.parse(String(options?.body)).input.answer) {
+      return new Promise(resolve => { finish = resolve; });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Which day?", undefined, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByText("Which day?")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  const message = "Settled after leaving.";
+  await act(async () => finish(new Response(JSON.stringify(state === "failed" ? { error: message } : { state, message, ...(state === "working" ? { job: "trip-1" } : {}) }),
+    { status: state === "failed" ? 503 : 200 })));
+  expect(await screen.findByText(message, undefined, WAIT)).toBeVisible();
+  if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  if (state === "working") {
+    expect(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" })).toBeDisabled();
+    await screen.findByText("Halfway there.", undefined, WAIT);
+    await screen.findByText("Job completed.", undefined, WAIT);
+    expect(jobCalls).toBe(2);
+  }
+});
+
+it("keeps the newer action result when an earlier visit settles late", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/action")) return normalFetch(url, options);
+    const { input } = JSON.parse(String(options?.body));
+    if (input.city === "Riga") return new Promise(resolve => { finish = resolve; });
+    return new Response(JSON.stringify({ state: "done", message: "Berlin is ready." }));
+  });
+  const city = await screen.findByRole("textbox", { name: "City" }, WAIT);
+  fireEvent.change(city, { target: { value: "Riga" } });
+  startAction(false);
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  const restored = await screen.findByRole("textbox", { name: "City" }, WAIT);
+  expect(restored).toHaveValue("Riga");
+  fireEvent.change(restored, { target: { value: "Berlin" } });
+  startAction(false);
+  await screen.findByText("Berlin is ready.", undefined, WAIT);
+  await act(async () => finish(new Response(JSON.stringify({ state: "ask", message: "Which day in Riga?" }))));
+  expect(screen.getByText("Berlin is ready.")).toBeVisible();
+  expect(screen.queryByText("Which day in Riga?")).toBeNull();
+});
+
+
+it("restores a declared answer input after the action and its follow-up", async () => {
+  const { actions } = showPage({ answerInput: true });
+  async function returnToPage() {
+    fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+    fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+    expect(await screen.findByRole("textbox", { name: "City" }, WAIT)).toHaveValue("Riga");
+  }
+  fireEvent.change(await screen.findByRole("textbox", { name: "City" }, WAIT), { target: { value: "Riga" } });
+  startAction(false);
+  await screen.findByText("Which day?", undefined, WAIT);
+  await returnToPage();
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await screen.findByText("Follow-up received.", undefined, WAIT);
+  await returnToPage();
+  expect(screen.getByText("Follow-up received.")).toBeVisible();
+  expect(actions.map(action => action.input)).toEqual([{ answer: "Riga" }, { answer: "Monday" }]);
+});
+
+
+it("keeps the last progress message without restarting polling from a departed page", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", message: "Planning the trip.", job: "trip-1" }));
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(false);
+  await screen.findByText("Planning the trip.", undefined, WAIT);
+  expect(screen.getByRole("button", { name: "Plan" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByText("Planning the trip.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Plan" })).toBeEnabled();
+});
+
+
+it.each([false, true])("retains a completed reply during a rerun and return (choice: %s)", async choice => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish: ((response: Response) => void) | undefined;
+  let launches = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/action")) return normalFetch(url, options);
+    if (++launches === 1) return new Response(JSON.stringify({ state: "done", message: "Previous trip." }));
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Previous trip.", undefined, WAIT);
+  startAction(choice);
+  await waitFor(() => expect(finish).toBeDefined(), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByText("Previous trip.", undefined, WAIT)).toBeVisible();
+  await act(async () => finish!(new Response(JSON.stringify({ state: "done", message: "Latest trip." }))));
+  expect(screen.getByText("Latest trip.")).toBeVisible();
+  expect(screen.queryByText("Previous trip.")).toBeNull();
+  expect(launches).toBe(2);
+});
+
+it.each([
+  [false, "done"], [true, "ask"], [false, "failed"], [true, "working"],
+] as const)("keeps an issued job through temporary discovery failure (choice: %s, reply: %s)", async (choice, state) => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let settle: (() => void) | undefined;
+  let unavailable = false;
+  let jobs = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", job: "trip-1", message: "Planning." }));
+    }
+    if (String(url).endsWith("/job/trip-1")) {
+      if (++jobs > 1) return new Response(JSON.stringify({ state: "done", message: "Completed after progress." }));
+      return new Promise((resolve, reject) => {
+        settle = () => state === "failed"
+          ? reject(new Error("Job response."))
+          : resolve(new Response(JSON.stringify({ state, message: "Job response." })));
+      });
+    }
+    if (unavailable && String(url).endsWith("/pages/profile")) {
+      return new Response(JSON.stringify({ error: "Discovery unavailable." }), { status: 503 });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await waitFor(() => expect(settle).toBeDefined(), WAIT);
+  unavailable = true;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Discovery unavailable.", undefined, WAIT)).toBeVisible();
+  await act(async () => settle!());
+  unavailable = false;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Job response.", undefined, WAIT)).toBeVisible();
+  if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  if (state === "working") await screen.findByText("Completed after progress.", undefined, WAIT);
+  expect(jobs).toBe(state === "working" ? 2 : 1);
+});
+
+it.each([false, true])("restores a timed-out action without asking the person to reopen the page (choice: %s)", async choice => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  const jobReads = vi.fn();
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/job/trip-1")) jobReads();
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", message: "Planning the trip.", job: "trip-1" }));
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Planning the trip.", undefined, WAIT);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+  const timeout = "The add-on did not report a result in time.";
+  try {
+    await screen.findByText(timeout, undefined, WAIT);
+  } finally {
+    clock.mockRestore();
+  }
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.getByText(timeout)).toBeVisible();
+  expect(jobReads).not.toHaveBeenCalled();
 });

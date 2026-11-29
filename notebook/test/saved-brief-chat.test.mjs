@@ -175,3 +175,33 @@ test('with the AI connected only to the notebook, the chat asked twice shows the
  assert.equal(aiRequests,before);
  assert.equal(service.query.rows('notes').filter(note=>note.source_app==='morning-brief').length,1);
 });
+
+test('retained chat summarizes guide requests and tolerates an unavailable add-on registry',async t=>{
+ const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-guide-chat-'))),query=new QueryService(store);
+ t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
+ let lookups=0;
+ const unavailable=Object.assign(new Error('Registry unavailable'),{code:'EISDIR'});
+ const addonNotebook={walkPages:async()=>{lookups++;throw unavailable;}};
+ const domains=new Domains(query,{addonNotebook,provider:async({kind})=>kind==='chat-summary'
+  ? {summary:'A guide was requested.'} : {reply:'Ordinary chat reply.'}});
+ const message='Help me with my dating profile.';
+ const messages=[{role:'user',content:message}];
+ const surfaces=chatInputs(store).filter(([name])=>name!=='addon-chat');
+ for(const [name,input] of surfaces){
+  assert.deepEqual(await domains.invoke(name,{...input,mode:'summarize',messages},session),{summary:'A guide was requested.'});
+ }
+ const {id:contact}=store.save('contacts',{name:'Visible contact'});
+ const scoped=[{page:'identity'},{contact_id:contact},{person_id:contact},{personId:contact},...surfaces.slice(1).map(([,input])=>input)];
+ for(const scope of scoped){
+  assert.equal((await domains.invoke('conversation-chat',{...scope,message},session)).reply,'Ordinary chat reply.');
+ }
+ assert.equal(lookups,0);
+ for(const [name,input] of surfaces){
+  assert.equal((await domains.invoke(name,{...input,message},session)).reply,'Ordinary chat reply.');
+ }
+ assert.equal(lookups,3);
+ const cancellation=new DOMException('Cancelled','AbortError');
+ const controller=new AbortController();
+ addonNotebook.walkPages=async signal=>{assert.equal(signal,controller.signal);controller.abort(cancellation);throw unavailable;};
+ await assert.rejects(domains.invoke('note-chat',{message,signal:controller.signal},session),error=>error===cancellation);
+});

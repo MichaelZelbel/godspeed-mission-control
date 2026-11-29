@@ -265,6 +265,18 @@ test('an expired preview can be checked again only against its original scoped b
   assert.match(f.contents(),/Newer manual words/);
 });
 
+test('a rejected revision keeps the check reason with or without a cached preview',async t=>{
+  const f=fixture(t,{checked:true,linked:true});
+  const {proposal}=await f.draft('New words.');
+  const rejected={state:'rejected',error:'Use a complete sentence.'};
+  assert.deepEqual(await f.prepare(proposal,{about:'Bad'}),rejected);
+  f.chat.drafts.clear();
+  f.chat.previews.clear();
+  assert.deepEqual(await f.chat.prepare('teston',{
+    page:'profile',id:proposal.id,previous:proposal,values:{about:'Bad'}
+  },'session'),rejected);
+});
+
 for(const companion of [false,true]){
   test('a stale explicit no-op retains the approved footprint'+(companion?' and its companion':''),async t=>{
     const f=fixture(t,{crossNote:true});
@@ -484,6 +496,30 @@ test('"help me with my dating profile" answers with the page link when such a pa
   assert.equal(await guideLink({},'help me with my dating profile'),null);
 });
 
+test('the dating profile shortcut picks Your way even when Photos comes first',async()=>{
+  const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
+  const photos={addon:'wingman',page:{id:'photos',title:'Photos',intro:'Your dating profile',parts}};
+  const yourWay={addon:'wingman',page:{id:'your-way',title:'Your way',parts}};
+  const message='help me with my dating profile';
+  assert.deepEqual(await guideLink({walkPages:async()=>[photos,yourWay]},message),
+    {url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.equal(await guideLink({walkPages:async()=>[photos]},message),null);
+});
+
+test('the dating profile shortcut uses the current Wingman page id',async()=>{
+  const page={id:'want',title:'What you want',parts:[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}]};
+  const addons={walkPages:async()=>[{addon:'wingman',page}]};
+  assert.deepEqual(await guideLink(addons,'help me with my dating profile'),
+    {url:'/dashboard/addons/wingman/want?guide=1',title:'What you want'});
+});
+
+test('the current Wingman journey wins over legacy and photo pages',async()=>{
+  const parts=[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}];
+  const pages=['photos','your-way','want'].map(id=>({addon:'wingman',page:{id,title:id,parts}}));
+  assert.deepEqual(await guideLink({walkPages:async()=>pages},'help me with my dating profile'),
+    {url:'/dashboard/addons/wingman/want?guide=1',title:'want'});
+});
+
 test('the walk link does not swallow ordinary requests',async()=>{
   const page={id:'your-way',title:'Your way',intro:'Nine steps from what you want to a first date.',parts:[{kind:'text',id:'bio',label:'About you',guide:'Write your profile text.',aiEligible:true,bind:{note:'a.md',section:'Bio'}}]};
   const addons={walkPages:async()=>[{addon:'wingman',page}]};
@@ -494,3 +530,179 @@ test('the walk link does not swallow ordinary requests',async()=>{
   assert.equal(await guideLink(hidden,'lead me through Your way'),null);
 });
 
+
+test('a bare answer to a guided question can only draft its field and requires explicit acceptance',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const question=await f.answer(async({contract})=>{
+    assert.match(contract,/follow_up\?:string/);
+    return {reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]};
+  },{...scope,draft:true});
+  assert.equal(question.proposal,undefined);
+  const answer=field=>({reply:'Here is a draft.',edit_intent:{kind:'answer',fields:[field],source_quote:'Riga'},
+    field_changes:[{field,value:field==='about'?'I live in Riga.':['Riga'],source_quote:'Riga'}]});
+  assert.equal((await f.answer(async()=>answer('about'),{field:'about',message:'Riga'})).proposal,undefined);
+  assert.equal((await f.answer(async()=>answer('about'),{...scope,message:'Riga'})).proposal,undefined);
+  const response={...scope,message:'Riga',walk_question:question.walkQuestion};
+  assert.deepEqual(await f.answer(async()=>({reply:'Draft ready.',edit_intent:null,field_changes:[]}),response),
+    {reply:'I could not prepare a draft for this field. Try answering again or choose Draft.'});
+  assert.equal((await f.answer(async()=>answer('likes'),response)).proposal,undefined);
+  assert.equal((await f.answer(()=>assert.fail('Question used for a different field'),{...response,field:'likes'})).proposal,undefined);
+  const {proposal}=await f.answer(async({input})=>{
+    assert.equal(input.walk_question,'Where do you live?');
+    return answer('about');
+  },response);
+  assert.deepEqual(proposal.fields.map(field=>[field.id,field.value]),[['about','I live in Riga.']]);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),'I live in Riga.');
+});
+
+
+test('a guided draft previews linked fields and accepts them together',async t=>{
+  const f=fixture(t,{linked:true,checked:true});
+  const {proposal}=await f.answer(async()=>({
+    reply:'Draft',field_changes:[{field:'about',value:'New words.'}]
+  }),{guided:true,draft:true,field:'about'});
+  assert.deepEqual(proposal?.fields.map(({id,value,explicit})=>[id,value,explicit]),[
+    ['about','New words.',true],['alias','New words.',false]
+  ]);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),'New words.');
+  const offStep=await f.answer(async()=>({
+    reply:'Draft',edit_intent:{source_quote:'Change Likes.',fields:['likes']},
+    field_changes:[{field:'likes',value:['clay'],source_quote:'Change Likes.'}]
+  }),{guided:true,field:'about',message:'Change Likes.'});
+  assert.equal(offStep.proposal,undefined);
+});
+
+test('a guided question expires before reaching the model when visibility changes',async t=>{
+  const f=fixture(t,{crossNote:true});
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),{...scope,draft:true});
+  f.store.save('notes',{id:f.likes.id,ai_visibility:'hidden'});
+  const result=await f.answer(()=>assert.fail('Obsolete question reached the model'),{...scope,walk_question:walkQuestion,message:'Riga'});
+  assert.equal(result.walkQuestionClosed,true);
+  assert.match(result.reply,/expired/);
+});
+
+test('guided edits require resolved intent and answers require a scoped question',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),{...scope,draft:true});
+  for(const [message,intent,question] of [
+    ['Riga',true,undefined],
+    ['Riga',false,walkQuestion],
+    ['Do not change About.',true,walkQuestion],
+    ['Change Likes.',true,walkQuestion],
+    ['Never change About.',true,walkQuestion],
+    ['Leave About unchanged.',true,walkQuestion],
+  ]){
+    const result=await f.answer(async()=>({reply:'Draft ready.',edit_intent:intent?{fields:['about'],source_quote:message}:null,
+      field_changes:[{field:'about',value:'I live in Riga.',source_quote:message}]
+    }),{...scope,message,walk_question:question});
+    assert.equal(result.proposal,undefined);
+    assert.doesNotMatch(result.reply,/draft ready/i);
+  }
+});
+
+test('a custom Dating Profile page remains eligible for the guided shortcut',async()=>{
+  const page={id:'profile',title:'Dating Profile',parts:[{kind:'text',bind:{note:'Profile.md',section:'About'}}]};
+  assert.deepEqual(await guideLink({walkPages:async()=>[{addon:'custom',page}]},'help me with my dating profile'),
+    {url:'/dashboard/addons/custom/profile?guide=1',title:'Dating Profile'});
+});
+
+test('typed guided questions stay out of unrelated chat and survive a rejected edit',async t=>{
+  const f=fixture(t,{checked:true});
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?'}),
+    {...scope,message:'Draft About.'});
+  await f.answer(async({context})=>{
+    assert.ok(!context.messages.some(turn=>turn.content==='Where do you live?'));
+    return {reply:'Ordinary chat.'};
+  },{message:'Hello.'});
+  const input={...scope,message:'Riga',walk_question:walkQuestion};
+  const edit=value=>({reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:'Riga'},
+    field_changes:[{field:'about',value,source_quote:'Riga'}]});
+  const rejected=await f.answer(async()=>edit('Bad'),input);
+  assert.deepEqual(rejected,{reply:'Use a complete sentence.'});
+  const completed=await f.answer(async({input})=>{
+    assert.equal(input.walk_question,'Where do you live?');
+    return edit('I live in Riga.');
+  },input);
+  assert.ok(completed.proposal);
+  const expired=await f.answer(()=>assert.fail('Closed question reached the model'),input);
+  assert.equal(expired.walkQuestionClosed,true);
+});
+
+
+test('required guided turns cannot announce a draft without a preview',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  for(const fields of [undefined,[]]){
+    const model=async()=>({reply:'Draft ready.',field_changes:fields});
+    const automatic=await f.answer(model,{...scope,draft:true});
+    assert.match(automatic.reply,/could not prepare a draft/);
+    assert.equal(automatic.proposal,undefined);
+    const {walkQuestion}=await f.answer(async()=>({reply:'Where?',follow_up:'Where?'}),{...scope,draft:true});
+    const input={...scope,message:'Riga',walk_question:walkQuestion};
+    const typed=await f.answer(model,input);
+    assert.deepEqual(typed,automatic);
+    const retry=await f.answer(async()=>({reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:'Riga'},
+      field_changes:[{field:'about',value:'I live in Riga.',source_quote:'Riga'}]}),input);
+    assert.ok(retry.proposal);
+  }
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('a check refusal keeps its guided question even when its message matches a terminal error',async t=>{
+  const f=fixture(t,{checked:true});
+  const scope={guided:true,field:'about'};
+  for(const message of ['This field is private and can only be edited by hand.', 'Godspeed cannot draft this field because the add-on declared an invalid AI action.']){
+    f.hookText.refusal=message;
+    const {walkQuestion}=await f.answer(async()=>({reply:'Where?',follow_up:'Where?'}),{...scope,draft:true});
+    const input={...scope,message:'Riga',walk_question:walkQuestion};
+    const edit=value=>({reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:'Riga'},
+      field_changes:[{field:'about',value,source_quote:'Riga'}]});
+    assert.deepEqual(await f.answer(async()=>edit('Bad'),input),{reply:message});
+    assert.ok((await f.answer(async()=>edit('I live in Riga.'),input)).proposal);
+  }
+});
+
+test('a resolved typed edit requires the focused field and the exact source',async t=>{
+  const f=fixture(t);
+  const message='Could About use a rewrite?';
+  const input={guided:true,field:'about',message};
+  const edit=(field,source_quote)=>({reply:'Draft ready.',
+    edit_intent:{kind:'edit',fields:[field],source_quote},
+    field_changes:[{field,value:'Revised.',source_quote:message}]
+  });
+  assert.equal((await f.answer(async()=>edit('likes',message),input)).proposal,undefined);
+  assert.equal((await f.answer(async()=>edit('about','a rewrite'),input)).proposal,undefined);
+  assert.equal((await f.answer(async()=>edit('about',message),input)).proposal?.fields[0].value,'Revised.');
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('guided replies distinguish negative facts from resolved refusal and clarification',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const {walkQuestion}=await f.answer(async()=>({reply:'Do you drink?',follow_up:'Do you drink?'}),{...scope,draft:true});
+  for(const [message,reply] of [
+    ['Do not change About.','I will leave it as is.'],
+    ['Never change About.','I will leave it as is.'],
+    ['Leave About unchanged.','I will leave it as is.'],
+    ['What belongs in About?','Use a sentence to introduce yourself.'],
+  ]){
+    assert.deepEqual(await f.answer(async()=>({reply,edit_intent:null,field_changes:[]}),
+      {...scope,message}),{reply});
+  }
+  const message="I don't drink.";
+  const result=await f.answer(async({contract})=>{
+    assert.match(contract,/negative fact/);
+    return {reply:'Draft ready.',edit_intent:{kind:'answer',fields:['about'],source_quote:message},
+      field_changes:[{field:'about',value:message,source_quote:message}]};
+  },{...scope,message,walk_question:walkQuestion});
+  assert.equal(result.proposal?.fields[0].value,message);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
