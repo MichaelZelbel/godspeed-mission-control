@@ -287,6 +287,33 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal(w.read('job.json').count,3);
 });
 
+test('an open client can start again after a restart loses its unlisted acknowledgement',async t=>{
+  const w=await world(t);
+  w.write('job-listing.json','omitted');
+  const start=()=>w.request(api+'/action',{body:{page:'photos',part:'suggest',previous:null}});
+  const initial=await start();
+  assert.equal(initial.status,200);
+  const {job}=await initial.json();
+  assert.equal(job,'attempt-1');
+  const status=api+'/job/'+job+'?page=photos&part=suggest';
+  assert.equal((await w.request(status)).status,200);
+
+  // The add-on finishes while the notebook is down. The original session stays open.
+  w.write('job.json',{...w.read('job.json'),state:'done'});
+  await w.restart();
+  assert.equal((await w.request(status)).status,404);
+  const listing=await w.request(page);
+  assert.equal(listing.status,200);
+  const model=await listing.json();
+  assert.equal(model.jobs,undefined);
+  assert.ok(model.parts.some(part=>part.id==='suggest'));
+
+  const retry=await start();
+  assert.equal(retry.status,200);
+  assert.equal((await retry.json()).job,'attempt-2');
+  assert.equal(w.read('job.json').count,2);
+});
+
 test('a reload and start again before acknowledgement invokes an unlisted action once',async t=>{
   const w=await world(t);
   w.write('job-listing.json','omitted');

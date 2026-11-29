@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import { toast } from "sonner";
+import { ADDON_REFRESH_MS } from "@/lib/addon-pages";
 import AddonPage from "./AddonPage";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -156,7 +157,9 @@ it.each([false, true])("reconciles a lost job after restart (replacement listed:
     if (url === job + scope) return restarted
       ? { status: 404, data: { error: "That job is no longer listed." } }
       : { data: { state: "working", message: "Looking at photos." } };
-    if (url === replacementJob) return { data: { state: "done", message: "Suggestions ready." } };
+    if (url === replacementJob) return { data: replacement
+      ? { state: "working", message: "Following the new attempt." }
+      : { state: "done", message: "Suggestions ready." } };
   }, () => refreshed && replacement ? "attempt-2" : undefined);
   await show();
   await click("Suggest");
@@ -168,14 +171,15 @@ it.each([false, true])("reconciles a lost job after restart (replacement listed:
   expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
 
   refreshed = true;
-  window.dispatchEvent(new Event("focus"));
-  await tick();
-  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+  await tick(ADDON_REFRESH_MS);
   if (replacement) {
-    expect(screen.getByText("Suggestions ready.")).toBeVisible();
+    expect(screen.getByText("Following the new attempt.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
     expect(calls.filter(c => c.url === api + "/action")).toHaveLength(1);
   } else {
     expect(screen.getByText("The notebook can no longer follow this job.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
     await click("Suggest");
     expect(calls.filter(c => c.url === api + "/action").at(-1)?.body).toMatchObject({ previous: null });
     expect(screen.getByText("Suggestions ready.")).toBeVisible();
