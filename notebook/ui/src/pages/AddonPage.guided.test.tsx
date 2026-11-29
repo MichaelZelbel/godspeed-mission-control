@@ -214,7 +214,7 @@ it("blocks button and typed movement while accepting a draft", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
   fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
   for (const command of ["Next", "Skip", "Back", "Stop"]) {
-    expect(screen.getByRole("button", { name: command, exact: true })).toBeDisabled();
+    expect(screen.getByRole("button", { name: command })).toBeDisabled();
     await chat(command.toLowerCase());
   }
   expect(screen.getByRole("region", { name: "Guided walk" })).toHaveTextContent("Step 2 of 2: Likes");
