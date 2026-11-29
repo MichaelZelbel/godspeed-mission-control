@@ -2,11 +2,11 @@
 # The gate for the proving scenarios (scenarios/README.md).
 #
 # A scenario's acting part needs a throwaway machine, a stage to install and, for two of them, a key
-# of its own; its CHECKING part needs nothing but files, and that is where its judgement lives. So
-# every case here builds a folder standing in for what one scenario saw on a machine - one that
+# of its own; its CHECKING part needs nothing but files, and that is where its judgement lives. Most
+# cases here build a folder standing in for what one scenario saw on a machine - one that
 # should pass, and one per failure the scenario names - and asks the scenario itself what it makes
-# of it, by the one line it prints and the code it leaves. What this proves is therefore what the
-# scenarios do, and not what some machine happened to be like on the day.
+# of it, by the one line it prints and the code it leaves. Checkout isolation cases also exercise
+# the acting part with disposable local fixtures.
 #
 # The last section holds them all to the same shape: bash reads them, a folder that is not there is
 # one FAIL line, and no stage ref at all says how they are called instead of pretending to run.
@@ -1442,6 +1442,18 @@ E=$TMP/closed-elsewhere
 closed_elsewhere_good "$E/good"
 passes "a reminder closed on the other computer, both ways of syncing, and no git of the scenario's own" \
   reminder-closed-elsewhere "$E/good" "is closed on the first"
+
+for mode in connected folder; do
+  copy "$E/good" "$E/$mode-only"
+  case $mode in connected) other=folder ;; folder) other=connected ;; esac
+  rm "$E/$mode-only/$other-"*
+  case $mode in
+    connected) wording='Checked pairs joined the way Settings connects a repository.';;
+    folder) wording='Checked pairs joined in folder mode with notebook/ only through git@github.com:';;
+  esac
+  GODSPEED_SCENARIO_MODES=$mode passes "$mode-only evidence has a verdict for the pair it checked" \
+    reminder-closed-elsewhere "$E/$mode-only" "$wording"
+done
 
 refuses "a run that kept nothing at all" reminder-closed-elsewhere "$E/never-written" \
   "there is nothing at"
@@ -3205,6 +3217,7 @@ EOF_PRODUCT
 checkout_scenario() { # [environment overrides...] bash <actor> local
   env HOME="$ISO/home" GIT_CONFIG_GLOBAL="$ISO/user.gitconfig" \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=true \
+    GIT_CONFIG_PARAMETERS="'commit.gpgsign'='true' 'gpg.program'='/nonexistent-signing-program'" \
     GIT_DIR="$ISO/home/godspeed-v2/.git" GIT_INDEX_FILE="$ISO/developer-index" \
     GIT_AUTHOR_NAME=Developer GIT_COMMITTER_EMAIL=developer@example.invalid \
     GODSPEED_SCENARIO_WORK="$ISO/work" GODSPEED_SCENARIO_PRODUCT="$ISO/product" "$@"
@@ -3248,9 +3261,9 @@ checkout_refuses_before_evidence() { # <actor> <diagnostic> [environment overrid
   out=$(checkout_scenario "$@" bash "$HERE/$actor.sh" local 2>"$ISO/actor.log") || code=$?
   if [ "$code" = 1 ] && [[ $out == "FAIL $actor: "*"$diagnostic" ]] &&
       ! grep -q '^Local scenario run directory:' "$ISO/actor.log"; then
-    ok "$actor refuses $* before fixture setup"
+    ok "$actor refuses $(printf '%q ' "$@")before fixture setup"
   else
-    bad "$actor did not refuse $* before fixture setup: $out"
+    bad "$actor did not refuse $(printf '%q ' "$@")before fixture setup: $out"
   fi
 }
 for target in home/godspeed-v2 empty workspace-link dangling file; do
@@ -3267,6 +3280,52 @@ for alias in workspace-link product-link; do
 done
 checkout_refuses_before_evidence reminder-closed-elsewhere 'must be a new directory' \
   GODSPEED_SCENARIO_MODES=connected GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
+checkout_refuses_before_evidence reminder-closed-elsewhere 'must be a new directory' \
+  GODSPEED_SCENARIO_MODES=$'folder\tconnected' GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
+checkout_refuses_before_evidence reminder-closed-elsewhere 'unknown reminder mode: invalid' \
+  GODSPEED_SCENARIO_MODES='connected invalid'
+checkout_refuses_before_evidence reminder-closed-elsewhere 'repeated reminder mode: folder' \
+  GODSPEED_SCENARIO_MODES='folder folder'
+checkout_refuses_before_evidence reminder-closed-elsewhere 'select at least one reminder mode' \
+  GODSPEED_SCENARIO_MODES=$' \t\n'
+
+# A stripped final newline would select the sibling symlink or claim the wrong target.
+mkdir -p "$ISO/"$'redirect\n' "$ISO/"$'occupied\n' "$ISO/"$'home\n'
+ln -s "$ISO/home/godspeed-v2" "$ISO/redirect"
+ln -s "$ISO/"$'redirect\n' "$ISO/newline-alias"
+for assignment in \
+  "HOME=$ISO/"$'home\n' \
+  "GODSPEED_SCENARIO_PRODUCT=$ISO/newline-alias" \
+  "GODSPEED_SCENARIO_WORK=$ISO/newline-alias" \
+  "GODSPEED_SCENARIO_ROOT=$ISO/newline-alias/new" \
+  "GODSPEED_SCENARIO_ROOT=$ISO/"$'occupied\n'; do
+  checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must not contain control characters' "$assignment"
+done
+mkdir "$ISO/other-home"
+ln -s "$ISO/"$'redirect\n' "$ISO/other-home/godspeed-v2"
+checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must not contain control characters' HOME="$ISO/other-home"
+if [ -e "$ISO/occupied" ] || [ -e "$ISO/"$'redirect\n/new' ]; then
+  bad 'checkout setup substituted a different path'
+fi
+
+for failure in allocation identity announcement; do
+  CODE=0
+  OUT=$(checkout_scenario SCENARIO=held-by-a-claim bash -c '
+    . "$1"
+    case $3 in
+      allocation) mktemp() { return 1; } ;;
+      identity) git() { return 1; } ;;
+      announcement) exec 2>&- ;;
+    esac
+    prepare_local_scenario "$2"
+  ' _ "$HERE/scenario-lib.sh" "$ISO/retry" "$failure" 2>"$ISO/actor.log") || CODE=$?
+  if [ "$CODE" = 1 ] && [[ $OUT == 'FAIL held-by-a-claim: '* ]] && [ ! -e "$ISO/retry" ]; then
+    ok "checkout setup reports $failure failure and leaves the explicit workspace available"
+  else
+    bad "checkout setup consumed the explicit workspace or missed the $failure failure: $OUT"
+  fi
+done
+
 checkout_refuses_before_evidence telegram-language 'inside the developer workspace or product checkout' \
   GODSPEED_SCENARIO_WORK="$ISO/workspace-link"
 if diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
@@ -3275,6 +3334,31 @@ if diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
   ok 'checkout setup preserved the developer workspace, Git config and earlier evidence'
 else
   bad 'checkout setup changed a developer sentinel or earlier evidence'
+fi
+
+# Exercise both real clones and the two transports through a work alias with a spaced target.
+mkdir -p "$ISO/spaced work/computer-b" "$ISO/spaced work/computer-d"
+ln -s "$ISO/spaced work" "$ISO/work-alias"
+for computer in b d; do
+  printf 'caller-owned computer %s\n' "$computer" >"$ISO/spaced work/computer-$computer/sentinel"
+  cp -a "$ISO/spaced work/computer-$computer" "$ISO/saved-computer-$computer"
+done
+CODE=0
+OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/work-alias" \
+  GODSPEED_SCENARIO_MODES=$'connected\tfolder' bash "$HERE/reminder-closed-elsewhere.sh" local \
+  2>"$ISO/reminder.log") || CODE=$?
+ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/reminder.log")
+if [ "$CODE" = 0 ] && [[ $OUT == 'PASS reminder-closed-elsewhere: '* ]] &&
+    [[ $ISO_RUN == "$ISO/spaced work/reminder-closed-elsewhere."* ]] &&
+    [ -d "$ISO_RUN/computer-b/.git" ] && [ -d "$ISO_RUN/computer-d/.git" ] &&
+    diff -r "$ISO/saved-computer-b" "$ISO/spaced work/computer-b" &&
+    diff -r "$ISO/saved-computer-d" "$ISO/spaced work/computer-d" &&
+    diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
+    cmp "$ISO/saved-config" "$ISO/user.gitconfig"; then
+  ok 'both reminder clones stay in the private run behind a work alias, with all sentinels intact'
+else
+  bad "reminder checkout did not complete both private clones: $OUT"
+  cat "$ISO/reminder.log" >&2
 fi
 
 # =========================================== the stand-in for the private GitHub repository (issue #125)

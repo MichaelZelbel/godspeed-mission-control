@@ -117,32 +117,53 @@ fresh_evidence() {
   mkdir -p "$EVIDENCE" || fail "the evidence folder $EVIDENCE could not be made"
 }
 
+scenario_physical_directory() {
+  # Keep control bytes until the caller can reject them, including a final newline.
+  local directory=$1
+  [[ $directory == /* ]] || directory=./$directory
+  CDPATH= cd -P -- "$directory" && printf '%s.' "$PWD"
+}
+
 prepare_local_scenario() { # [explicit workspace]
-  local requested=${1:-} work parent developer product home root
-  home=$(CDPATH= cd -- "$HOME" && pwd -P) || fail "the home folder $HOME could not be resolved"
-  developer=$home/godspeed-v2
+  local requested=${1:-} work parent developer product home root='' path
+  home=$(scenario_physical_directory "$HOME") || fail "the home folder $HOME could not be resolved"
+  home=${home%.}
+  developer=${home%/}/godspeed-v2
   if [ -d "$developer" ]; then
-    developer=$(CDPATH= cd -- "$developer" && pwd -P) || fail "the default workspace could not be resolved"
+    developer=$(scenario_physical_directory "$developer") || fail "the default workspace could not be resolved"
+    developer=${developer%.}
   fi
-  product=$(CDPATH= cd -- "$GODSPEED_SCENARIO_PRODUCT" && pwd -P) ||
+  product=$(scenario_physical_directory "$GODSPEED_SCENARIO_PRODUCT") ||
     fail "the product checkout $GODSPEED_SCENARIO_PRODUCT could not be resolved"
+  product=${product%.}
   work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
-  work=$(CDPATH= cd -- "$work" && pwd -P) || fail "the local scenario work parent could not be resolved"
-  case "$work/" in
-    "$home/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local scenario work parent $work is inside the developer workspace or product checkout" ;;
-  esac
+  work=$(scenario_physical_directory "$work") || fail "the local scenario work parent could not be resolved"
+  work=${work%.}
   if [ -n "$requested" ]; then
-    parent=$(CDPATH= cd -- "$(dirname -- "$requested")" && pwd -P) ||
+    while [[ $requested == ?*/ ]]; do requested=${requested%/}; done
+    parent=.
+    if [[ $requested == */* ]]; then parent=${requested%/*}; fi
+    parent=$(scenario_physical_directory "${parent:-/}") ||
       fail "the parent of local workspace $requested could not be resolved"
-    root=${parent%/}/$(basename -- "$requested")
+    parent=${parent%.}
+    root=${parent%/}/${requested##*/}
+  fi
+  for path in "$home" "$developer" "$product" "$work" "$root"; do
+    [[ $path != *[[:cntrl:]]* ]] || fail "local scenario paths must not contain control characters"
+  done
+  case "$work/" in
+    "${home%/}/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local scenario work parent $work is inside the developer workspace or product checkout" ;;
+  esac
+  if [ -n "$root" ]; then
     case "$root/" in
-      "$home/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local workspace $root is inside the developer workspace or product checkout" ;;
+      "${home%/}/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local workspace $root is inside the developer workspace or product checkout" ;;
     esac
-    mkdir -- "$root" || fail "the local workspace $root must be a new directory"
+    if [ -e "$root" ] || [ -L "$root" ]; then
+      fail "the local workspace $root must be a new directory"
+    fi
   fi
   GODSPEED_SCENARIO_WORK=$(mktemp -d "${work%/}/$SCENARIO.XXXXXX") ||
     fail "a private run directory could not be made in $work"
-  say "Local scenario run directory: $GODSPEED_SCENARIO_WORK"
   GODSPEED_SCENARIO_ROOT=${root:-$GODSPEED_SCENARIO_WORK/workspace}
   GODSPEED_SCENARIO_PRODUCT=$product
   EVIDENCE=$GODSPEED_SCENARIO_WORK/$SCENARIO
@@ -153,7 +174,12 @@ prepare_local_scenario() { # [explicit workspace]
     GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_SSH_VARIANT \
     GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   export GIT_CONFIG_GLOBAL="$GODSPEED_SCENARIO_WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  say "Local scenario run directory: $GODSPEED_SCENARIO_WORK" ||
+    fail "the local scenario run directory could not be reported"
   scenario_git_identity
+  if [ -n "$root" ]; then
+    mkdir -- "$root" || fail "the local workspace $root must be a new directory"
+  fi
 }
 
 scenario_git_identity() {
@@ -782,7 +808,10 @@ local_install_into() { # <root> <port> <trace file>
 # the product's own check still runs, and still reads the repository with git afterwards.
 stand_in_answers_privacy() {
   local folder=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/stand-in-privacy
-  local import="--import=file://$folder/github-404.mjs"
+  local node import
+  node=$(node_bin) || fail "node is needed to load GitHub's stand-in answer"
+  import=$(NODE_OPTIONS= "$node" -p '"--import=" + require("node:url").pathToFileURL(process.argv[1]).href' -- "$folder/github-404.mjs") ||
+    fail "the address for GitHub's stand-in answer could not be made"
   case " ${NODE_OPTIONS:-} " in *" $import "*) return 0 ;; esac
   mkdir -p "$folder" || fail "the folder for GitHub's stand-in answer ($folder) could not be made"
   cat >"$folder/github-404.mjs" <<'STUB' || fail "GitHub's stand-in answer could not be written into $folder"
@@ -893,12 +922,9 @@ exit 1
 STAND_IN_SSH
     chmod +x "$stand_in/ssh" || fail "this scenario's own ssh could not be made runnable"
   fi
-  # IN THIS SHELL'S ENVIRONMENT, AND NOWHERE ELSE. GIT_SSH_COMMAND is the first thing git reads for
-  # how to reach a server, and every program the scenario starts after this inherits it, the
-  # product's own sync among them. Nothing is written into this machine's Git settings: a
-  # core.sshCommand left behind there would send every later git over SSH, on any repository, to a
-  # program in a folder this run deletes.
-  GIT_SSH_COMMAND=$stand_in/ssh
+  # Git passes this command through a shell and prefers it to core.sshCommand.
+  GIT_SSH_COMMAND=$(git rev-parse --sq-quote "$stand_in/ssh") ||
+    fail "the command for this scenario's own ssh could not be made"
   export GIT_SSH_COMMAND
   stand_in_answers_privacy
   # So it cannot be read inside a command substitution, which would throw that environment away

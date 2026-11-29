@@ -21,8 +21,17 @@ import asyncio
 import importlib
 import json
 import os
+import re
 import sys
 import types
+
+
+def delivered_text(message):
+    text = message.get("text", "")
+    if message.get("parse_mode") == "MarkdownV2":
+        # These cases send plain text. Telegram renders escaped ASCII as literal characters.
+        return re.sub(r"\\([\x01-\x7e])", r"\1", text)
+    return text
 
 
 def drive(args):
@@ -78,7 +87,8 @@ def drive(args):
         result = asyncio.run(adapter.send(str(case.get("chat", "31415")), text))
         results[case["name"]] = {"user": case.get("user", ""), "draft": case["draft"], "platform": case.get("platform", "telegram"),
                                  "hook_text": text, "delivered": bool(getattr(result, "success", False)),
-                                 "sent": "\n".join(str(c.get("text", "")) for c in sent[before:])}
+                                 "sent": "\n".join(delivered_text(c) for c in sent[before:]),
+                                 "wire": [{"text": c.get("text", ""), "parse_mode": c.get("parse_mode")} for c in sent[before:]]}
     results["_plugins"] = loaded
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=1)
