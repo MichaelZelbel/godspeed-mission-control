@@ -1066,7 +1066,8 @@ test('focused proposal review and preview share the same redacted labels and pro
   assert.deepEqual(await f.answer(()=>({reply:'The draft describes clay.'}),
     {...source,field:'likes',message:'What does the About draft say?'},({input,contract})=>{
       assert.equal(input.draft_omitted,true);
-      assert.match(contract,/reject replies that need the attached draft/);
+      const key=/When input\.(\w+) is true, reject replies that need the attached draft/.exec(contract)?.[1];
+      assert.equal(input[key],true);
       return rejected;
     }),{reply:'This draft includes text that also appears in a private field.'});
   const edit='Change About.';
@@ -1106,12 +1107,12 @@ test('local rechecks and Save still work when text in a visible draft matches a 
   }
 });
 
-test('structural preview failures take the localized path without exposing repair prose',async t=>{
-  for(const {base,changes} of [
-    {changes:{about:'```\nunclosed'}},
-    {changes:{about:'## Split'}},
-    {base:'## ABOUT\nOld words.',changes:{about:'### About\nNew words.'}},
-    {base:'',changes:{about:'### About\nNew words.'}},
+test('structural preview failures return a localized repair for invalid headings and fences',async t=>{
+  for(const {base,changes,expected=germanRetry} of [
+    {changes:{about:'```\nunclosed'},expected:/Schließe den Codeblock im Entwurf/},
+    {changes:{about:'## Split'},expected:/niedrigere Überschrift/},
+    {base:'## ABOUT\nOld words.',changes:{about:'### About\nNew words.'},expected:/einem anderen Abschnitt/},
+    {base:'',changes:{about:'### About\nNew words.'},expected:/doppelt anlegen/},
     {base:'## About\nOld words.\n\n### Likes\n- tea',changes:{about:'New words.\n\n### Likes\n- tea',likes:['coffee']}}
   ]){
     const f=fixture(t);
@@ -1125,7 +1126,8 @@ test('structural preview failures take the localized path without exposing repai
       assert.equal(input.proposal,undefined);
       return {...rejected,language:'de'};
     });
-    assert.deepEqual(result,{reply:germanRetry});
+    if(typeof expected==='string')assert.equal(result.reply,expected);
+    else assert.match(result.reply,expected);
     assert.equal(f.chat.previews.size,0);
   }
 });
@@ -1201,7 +1203,7 @@ test('review cannot return discussion or a revision based on an unavailable sour
         return {...approved,language:transition==='baseline'?'fr-FR':'DE-de'};
       });
       assert.deepEqual(result,{draftUnavailable:true,reply:transition==='baseline'
-        ?'This draft is no longer available in chat.':'Dieser Entwurf ist im Chat nicht mehr verfügbar.'},transition);
+        ?'Ce brouillon n’est plus disponible dans le chat.':'Dieser Entwurf ist im Chat nicht mehr verfügbar.'},transition);
       assert.equal(result.proposal,undefined);
       assert.equal(f.chat.turns.size,0);
       assert.ok(f.chat.previews.size<=1);
@@ -1251,7 +1253,7 @@ test('focused text and list edits explain how to repair an open fence in the sto
       return {...rejected,language:'de'};
     }),{reply:'Schließe den offenen Codeblock in der Notiz mit einer passenden Zeile aus Backticks oder Tilden und versuche es erneut.'});
     assert.deepEqual(await f.answer(generate,{field,message},()=>({...rejected,language:'fr-FR'})),
-      {reply:'Close the open code block in the note with a matching fence, then try again.'});
+      {reply:'Fermez le bloc de code ouvert dans la note avec le même délimiteur, puis réessayez.'});
     assert.equal(f.chat.previews.size,0);
     f.edit(source+'```\n');
     const result=await f.answer(generate,{field,message});
@@ -1320,5 +1322,106 @@ test('a stale approved turn retires only its own edit continuation',async t=>{
         field_changes:[{field,value:fact,source_quote:fact}]};
     },{field,message:fact});
     assert.equal(Boolean(next.proposal),newer);
+  }
+});
+
+test('a fresh German replacement authorizes only the exactly quoted field change',async t=>{
+  const f=fixture(t);
+  f.page.parts[0].label='Über mich';
+  const message='Ersetze „Über mich“ durch „Ich töpfere gern.“';
+  const value='Ich töpfere gern.';
+  const reply='Ich schlage vor, dass du schreibst, dass du gern töpferst.';
+  const generate=({input})=>{
+    assert.equal(input.continuing,undefined);
+    return {reply,edit_intent:{fields:['about'],source_quote:message},
+      field_changes:[{field:'about',value,source_quote:message}]};
+  };
+  const {proposal}=await f.answer(generate,{field:'about',message},({input})=>{
+    assert.deepEqual(input.proposal.map(({id,value})=>({id,value})),[{id:'about',value}]);
+    return {...approved,language:'de'};
+  });
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),value);
+});
+
+test('a stale queued token gets localized recovery before generation',async t=>{
+  const f=fixture(t);
+  const {proposal}=await f.draft('Pottery.');
+  await f.prepare(proposal,{about:'Painting.'});
+  const message='Was steht im Entwurf? Antworte auf Deutsch.';
+  const result=await f.answer(()=>assert.fail('A stale token must not reach generation'),{
+    field:'about',message,proposal_id:proposal.id,proposal_token:proposal.token
+  },({input})=>{
+    assert.equal(input.message,message);
+    assert.equal(input.candidate,null);
+    assert.equal(input.proposal,undefined);
+    assert.doesNotMatch(JSON.stringify(input),/Pottery\.|Painting\./);
+    return {...rejected,language:'de'};
+  });
+  assert.deepEqual(result,{draftUnavailable:true,reply:'Dieser Entwurf ist im Chat nicht mehr verfügbar.'});
+  const spanish='Este borrador ya no está disponible en el chat.';
+  const translated=await f.answer(()=>assert.fail('A stale token must not reach generation'),{
+    field:'about',message:'Responde en español.',proposal_id:proposal.id,proposal_token:proposal.token
+  },({contract})=>{
+    assert.match(contract,/recovery_messages/);
+    return {...rejected,language:'es',recovery_messages:{stale:spanish}};
+  });
+  assert.deepEqual(translated,{draftUnavailable:true,reply:spanish});
+});
+
+test('independent advice and edits survive rechecking or editing an omitted draft',async t=>{
+  for(const transition of ['prepare','manual']){
+    for(const edit of [false,true]){
+      const f=fixture(t,{crossNote:true});
+      const {proposal}=await f.draft('HIDDEN-VALUE');
+      const message=edit?'Replace Likes with coffee.':'How should I organize Likes?';
+      const reply=edit?'I suggest listing coffee.':'Use one bullet for each interest.';
+      const result=await f.answer(({context})=>{
+        assert.equal(context.active_draft,undefined);
+        return edit?{reply,edit_intent:{fields:['likes'],source_quote:message},
+          field_changes:[{field:'likes',value:['coffee'],source_quote:message}]}:{reply};
+      },{field:'likes',message,proposal_id:proposal.id,proposal_token:proposal.token},async({input})=>{
+        assert.equal(input.draft_omitted,true);
+        if(transition==='prepare')assert.equal((await f.prepare(proposal,{about:'Pottery.'})).state,'ready');
+        else f.edit(f.contents().replace('Original.','Newer manual words.'));
+        return approved;
+      });
+      assert.equal(result.reply,reply);
+      assert.equal(result.draftUnavailable,undefined);
+      if(edit){
+        assert.deepEqual(result.proposal.fields.map(part=>part.id),['likes']);
+        assert.equal((await f.accept(result.proposal)).state,'saved');
+      }
+    }
+  }
+});
+
+test('linked labels stay screened when the alias leaves and rejoins the draft projection',async t=>{
+  for(const evict of [false,true]){
+    const f=fixture(t,{linked:true});
+    f.page.parts.at(-1).label='Linked HIDDEN-VALUE summary';
+    const {proposal}=await f.draft('Pottery.');
+    const {proposal:reduced}=await f.prepare(proposal,{about:'Original.'});
+    assert.deepEqual(reduced.fields.map(part=>part.id),['about']);
+    f.store.save('notes',{id:f.secret.id,content:'## Private\n\nRotated private value.\n'});
+    if(evict){
+      f.chat.drafts.clear();
+      f.chat.previews.clear();
+    }
+    const {proposal:prepared}=await f.chat.prepare('teston',{page:'profile',id:reduced.id,
+      previous:reduced,values:{about:'Original.'}},'session');
+    const screened=evict?'':'Linked [hidden field] summary';
+    const message='Make About shorter.';
+    const request={message,field:'about',proposal_id:prepared.id,proposal_token:prepared.token};
+    const {proposal:revised}=await f.answer(({context})=>{
+      assert.equal(context.addon_page.parts.find(part=>part.id==='alias').label,screened);
+      return {reply:'I suggest mentioning clay.',edit_intent:{fields:['about'],source_quote:message},
+        field_changes:[{field:'about',value:'Clay.',source_quote:message}]};
+    },request,({input})=>{
+      assert.equal(input.proposal.find(part=>part.id==='alias').label,screened);
+      return approved;
+    });
+    assert.equal(revised.fields.find(part=>part.id==='alias').label,screened);
   }
 });

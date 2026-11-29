@@ -8,7 +8,7 @@ import { AddonChatDock } from "@/components/addons/AddonChatDock";
 import AddonPage from "./AddonPage";
 import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
 import { WAIT } from "@/test/wait-limits";
-import type { AddonReply } from "../../../shared/addon-proposal";
+import type { AddonReply } from "@/lib/addon-chat";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, session: {} }) }));

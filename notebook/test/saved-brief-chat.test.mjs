@@ -266,3 +266,12 @@ test('an ordinary focused add-on turn reaches generation and reply review',async
  assert.deepEqual(calls,['addon-chat','addon-field-reply-review']);
  assert.equal(lookups(),0);
 });
+
+test('ordinary add-on dispatch rejects partial draft references before generation',async t=>{
+ const {domains,inputs,calls}=guideChatFixture(t);
+ for(const partial of [{proposal_token:'token'},{proposal_id:'draft'},{proposal_id:'draft',proposal_token:''}]){
+  await assert.rejects(domains.invoke('addon-chat',{...inputs['addon-chat'],field:'body',message:'Explain this.',...partial},session),
+   {status:400,message:'Send both the draft ID and its current token.'});
+ }
+ assert.deepEqual(calls,[]);
+});

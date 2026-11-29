@@ -195,13 +195,16 @@ export async function writeField(store,bind,{value,base,list=false,indices}){
 
 const cleanText=value=>value.replace(/\r\n/g,'\n').trim();
 
-export const OPEN_SOURCE_FENCE='OPEN_SOURCE_FENCE';
+export const SECTION_REPAIR=Object.freeze({
+  OPEN_SOURCE_FENCE:'fence',OPEN_DRAFT_FENCE:'closeDraftFence',SPLIT_SECTION:'splitHeading',
+  REDIRECT_SECTION:'redirectHeading',DUPLICATE_SECTION:'duplicateHeading'
+});
 const closeFence='Close the code block with a matching fence before saving this section.';
 
 function validateSection(range,draft,maxLevel){
-  if(range.openFence)throw plain(closeFence,{status:400,code:OPEN_SOURCE_FENCE});
-  if(draft.fence)throw plain(closeFence,{status:400});
-  if(draft.headings.some(h=>h.level<=maxLevel))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400});
+  if(range.openFence)throw plain(closeFence,{status:400,code:'OPEN_SOURCE_FENCE'});
+  if(draft.fence)throw plain(closeFence,{status:400,code:'OPEN_DRAFT_FENCE'});
+  if(draft.headings.some(h=>h.level<=maxLevel))throw plain('A heading at this level would split the section. Use a smaller heading or plain text.',{status:400,code:'SPLIT_SECTION'});
 }
 
 export function projectField(content,section,list){
@@ -221,10 +224,10 @@ function editText(content,section,field,value){
   const replacement=writeSection(content,section,value);
   const after=sectionRange(replacement.split('\n'),section,true);
   if(field.range.start!==undefined&&after.start!==field.range.start){
-    throw plain('A heading in this text would change which section the field uses.',{status:400});
+    throw plain('A heading in this text would change which section the field uses.',{status:400,code:'REDIRECT_SECTION'});
   }
   if(field.range.start===undefined&&after.matching>1){
-    throw plain('This text would add a duplicate heading for the field.',{status:400});
+    throw plain('This text would add a duplicate heading for the field.',{status:400,code:'DUPLICATE_SECTION'});
   }
   return replacement;
 }

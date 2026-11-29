@@ -359,6 +359,11 @@ export class Domains {
         const guide=await walkthrough();
         if(guide)return guide;
       }
+      const {proposal_id,proposal_token}=input;
+      if((proposal_id!==undefined||proposal_token!==undefined)&&
+         !(typeof proposal_id==='string'&&proposal_id.trim()&&typeof proposal_token==='string'&&proposal_token.trim())){
+        throw Object.assign(new Error('Send both the draft ID and its current token.'),{status:400});
+      }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
     const contact_id=input.contact_id||input.person_id||input.personId;
