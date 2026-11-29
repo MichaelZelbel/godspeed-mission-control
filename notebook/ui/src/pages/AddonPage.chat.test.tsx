@@ -855,22 +855,26 @@ it("keeps Use unavailable after remount and a failed recovery of an expired draf
   expect(writes.map(write => write.operation)).toEqual(["accept", "prepare"]);
 });
 
-it("shows a failed focused turn beside its original field and retries with the same target", async () => {
-  let fail!: (error: Error) => void;
-  invoke.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+it.each(["composer", "transcript"])("shows a focused failure in its field and retries through the %s with the same target", async method => {
+  let fail!: () => void;
+  invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    fail = method === "composer"
+      ? () => reject(new Error("About did not answer."))
+      : () => resolve({ data: null, error: null });
+  }));
   invoke.mockResolvedValueOnce({ data: { reply: "Likes discussion." }, error: null });
   invoke.mockResolvedValueOnce({ data: { reply: "About retry." }, error: null });
   const { writes } = showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
   await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
-  await act(async () => fail(new Error("About did not answer.")));
+  await act(async () => fail());
   await screen.findByText("Likes discussion.", undefined, WAIT);
   const about = within(document.getElementById("addon-part-about")!);
   const likes = within(document.getElementById("addon-part-likes")!);
-  expect(about.getByRole("alert")).toHaveTextContent("About did not answer.");
+  expect(about.getByRole("alert")).toHaveTextContent(method === "composer" ? "About did not answer." : "its answer could not be used");
   expect(likes.queryByRole("alert")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
   await screen.findByText("About retry.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: expect.stringContaining("Discuss About") });
   expect(writes).toEqual([]);

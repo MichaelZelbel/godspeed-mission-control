@@ -269,6 +269,8 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     : content;
 }
 
+type TurnFeedback = { attempt: symbol; scope: string; waiting?: boolean; error?: string; visit?: object };
+
 function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSaved: () => Promise<void>, wantsGuide: boolean, suspended: boolean) {
   const proposals = useAddonProposalState(addon, pageId);
   const snapshot = useSyncExternalStore(proposals.subscribe, proposals.getSnapshot);
@@ -294,21 +296,21 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const active = useRef<string>();
   const discussion = useRef<{ field?: string; visibility: string }>();
   const discussionField = () => discussion.current?.visibility === current.current.visibility ? discussion.current?.field : undefined;
-  const [turnFeedback, setTurnFeedback] = useState<Record<string, { attempt: symbol; scope: string; waiting?: boolean; error?: string }>>({});
-  const [stepFeedback, setStepFeedback] = useState<Record<string, { attempt: symbol; scope: string; waiting?: boolean; error?: string }>>({});
-  const startTurn = (field?: string, guided = false) => {
-    const update = guided ? setStepFeedback : setTurnFeedback;
+  const [turnFeedback, setTurnFeedback] = useState<Record<string, TurnFeedback>>({});
+  const [stepFeedback, setStepFeedback] = useState<Record<string, TurnFeedback>>({});
+  const startTurn = (field?: string, automatic = false, visit?: object) => {
+    const update = automatic ? setStepFeedback : setTurnFeedback;
     if (!field || !current.current.eligible.has(field)) return;
     const attempt = Symbol();
     const scope = current.current.visibility;
-    update(previous => ({ ...previous, [field]: { attempt, scope, waiting: true } }));
+    update(previous => ({ ...previous, [field]: { attempt, scope, visit, waiting: true } }));
     setConfirmed(previous => previous?.field === field ? undefined : previous);
     let finished = false;
     return (error?: string) => {
       if (finished || !live.current) return;
       finished = true;
       update(previous => previous[field]?.attempt === attempt ? {
-        ...previous, [field]: { attempt, scope, error },
+        ...previous, [field]: { attempt, scope, visit, error },
       } : previous);
     };
   };
@@ -437,7 +439,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         }
       },
       onDraftUnavailable: () => {
-        if (pending && proposal_id && proposals.getSnapshot().draft?.proposal.id === proposal_id) {
+        if (pending && proposal_id) {
           showProblem(pending, new ProposalError("expired", ""));
         }
       },
@@ -673,7 +675,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       return () => { if (editors.current.get(id) === editor) editors.current.delete(id); };
     });
     const part = eligible.has(id) ? draft?.proposal.fields.find(item => item.id === id) : undefined;
-    const feedback = turnFeedback[id]?.scope === visibility ? turnFeedback[id] : undefined;
+    const lastTurn = turnFeedback[id];
+    const feedback = lastTurn?.scope === visibility && (!lastTurn.visit || lastTurn.visit === walkStep.current) ? lastTurn : undefined;
     const guideFeedback = stepFeedback[id]?.scope === visibility ? stepFeedback[id] : undefined;
     return {
       focus: () => { active.current = id; },
@@ -726,7 +729,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         return prepare(target.field, false, target.visit ? step : undefined, target.focused);
       },
       startTurn: (target?: AddonChatTarget) => target?.visibility === current.current.visibility
-        ? startTurn(target?.field) : undefined,
+        ? startTurn(target?.field, false, target?.visit) : undefined,
       notice: notice?.visibility === visibility ? notice : undefined,
       focus: (field?: string) => { discussion.current = { field, visibility }; if (!field) active.current = undefined; },
       visit: walkStep.current,

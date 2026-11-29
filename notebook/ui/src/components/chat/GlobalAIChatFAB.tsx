@@ -76,6 +76,7 @@ function loadSizeMode(): SizeMode {
 type PageContext={page:string;label:string;toggleEvent?:string;changedEvent?:string};
 export type AddonChatTarget = { field?: string; focused?: boolean; visit?: object; visibility: string };
 type AddonStarter = { id: string; message: string; target?: AddonChatTarget };
+const unansweredAddonTargets = new WeakMap<ChatMessage, AddonChatTarget>();
 
 export type AddonChatContext = {
   addon: string;
@@ -372,7 +373,6 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     [setState],
   );
 
-  const addonTargets = useRef(new WeakMap<ChatMessage, AddonChatTarget>());
   const composerRetry = useRef<{ text: string; target: AddonChatTarget }>();
 
   const sendMessage = useCallback(async (override?: unknown, accepted?: () => void, starterTarget?: AddonChatTarget) => {
@@ -404,7 +404,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     const sentUserId = user?.id;
     const sentContext = contextKey;
     const retry = !resend && !accepted && composerRetry.current?.text === text ? composerRetry.current.target : undefined;
-    const target = failed ? addonTargets.current.get(failed) : starterTarget ?? retry ?? addonChat?.target?.();
+    const target = failed ? unansweredAddonTargets.get(failed) : starterTarget ?? retry ?? addonChat?.target?.();
     if (resend && addonChat?.target && !target) {
       setError("Open the field discussion again to send a new message.");
       return;
@@ -611,7 +611,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       const noAI = !stoppedRef.current && noAiAnswer(reason);
       if ((down || noAI || (!stoppedRef.current && unusableAnswer(reason))) && !cleared) {
         const unanswered = { ...userMsg, lastFailure: reason };
-        if (target) addonTargets.current.set(unanswered, target);
+        if (target) unansweredAddonTargets.set(unanswered, target);
         deliver(sentKey, sentUserId, sentContext, {
           ...nextState,
           messages: nextState.messages.map((m, i) => i === at ? unanswered : m),
