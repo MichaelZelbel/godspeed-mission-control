@@ -137,7 +137,7 @@ scenario_inside_protected_tree() { # <destination> <protected trees...>
 }
 
 prepare_local_scenario() { # [explicit workspace]
-  local requested=${1:-} work parent developer product home root='' path
+  local requested=${1:-} work parent developer product home root='' path node
   home=$(scenario_physical_directory "$HOME") || fail "the home folder $HOME could not be resolved"
   home=${home%.}
   developer=${home%/}/godspeed-v2
@@ -174,6 +174,12 @@ prepare_local_scenario() { # [explicit workspace]
     if [ -e "$root" ] || [ -L "$root" ]; then
       fail "the local workspace $root must be a new directory"
     fi
+  fi
+  node=$(node_bin) || fail "node is needed for a local scenario"
+  # Node receives these paths as strings and replaces invalid UTF-8 bytes.
+  if ! printf '%s\0' "$HOME" "$home" "$product" "$work" "$root" |
+      NODE_OPTIONS= "$node" -e 'process.exitCode = Number(!require("node:buffer").isUtf8(require("node:fs").readFileSync(0)))'; then
+    fail "local scenario paths must be valid UTF-8"
   fi
   GODSPEED_SCENARIO_WORK=$(mktemp -d "${work%/}/$SCENARIO.XXXXXX") ||
     fail "a private run directory could not be made in $work"
@@ -820,27 +826,17 @@ local_install_into() { # <root> <port> <trace file>
 # answers 404 for the stand-in owner's repositories and hands every other request to the real fetch:
 # the product's own check still runs, and still reads the repository with git afterwards.
 stand_in_answers_privacy() {
-  local folder=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/stand-in-privacy
-  local node import
-  node=$(node_bin) || fail "node is needed to load GitHub's stand-in answer"
-  # Node rejects encoded backslashes in file module URLs. CommonJS accepts the filesystem path.
-  import=$(NODE_OPTIONS= "$node" -p '
-    const path = require("node:path").resolve(process.argv[1]);
-    const source = "import {createRequire} from \"node:module\"; createRequire(\"/scenario.cjs\")(" + JSON.stringify(path) + ")";
-    "--import=data:text/javascript;base64," + Buffer.from(source).toString("base64")
-  ' -- "$folder/github-404.cjs") ||
-    fail "the address for GitHub's stand-in answer could not be made"
-  case " ${NODE_OPTIONS:-} " in *" $import "*) return 0 ;; esac
-  mkdir -p "$folder" || fail "the folder for GitHub's stand-in answer ($folder) could not be made"
-  cat >"$folder/github-404.cjs" <<'STUB' || fail "GitHub's stand-in answer could not be written into $folder"
-// Written by scenarios/scenario-lib.sh (stand_in_answers_privacy): api.github.com answers 404 for the
-// stand-in owner's repositories, which is what it answers for a private one asked without a key.
+  local source import
+  source=$(base64 <<'STUB'
 const real = globalThis.fetch;
 globalThis.fetch = (url, ...rest) =>
   String(url).startsWith('https://api.github.com/repos/godspeed-scenario-stand-in/')
     ? Promise.resolve(new Response('{"message":"Not Found"}', { status: 404 }))
     : real(url, ...rest);
 STUB
+  ) || fail "GitHub's stand-in answer could not be encoded"
+  import="--import=data:text/javascript;base64,${source//$'\n'/}"
+  case " ${NODE_OPTIONS:-} " in *" $import "*) return 0 ;; esac
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }$import"
   export NODE_OPTIONS
 }
@@ -870,7 +866,7 @@ live_github_privacy() { # <root> <file for what it said>
 # sends here. NEVER CALLED INSIDE A COMMAND SUBSTITUTION: it fills STAND_IN_ADDRESS, because the
 # answer about privacy lives in this shell's environment and a subshell would throw it away.
 stand_in_github() { # <folder>
-  local folder=$1 owner=godspeed-scenario-stand-in name node url
+  local folder=$1 owner=godspeed-scenario-stand-in name node location url
   name=stand-in-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
   mkdir -p "$folder" || fail "the folder for the stand-in repository ($folder) could not be made"
   git init -q --bare --initial-branch=main "$folder/$name.git" >&2 ||
@@ -879,7 +875,14 @@ stand_in_github() { # <folder>
   # does not list NOTEBOOK.md and assistant-state/ (issue #125).
   stand_in_ignore_file "$folder/$name.git" || fail "the stand-in repository could not be given its ignore file"
   node=$(node_bin) || fail "node is needed to make the stand-in repository address"
-  url=$(NODE_OPTIONS= "$node" -p 'require("node:url").pathToFileURL(process.argv[1] + "/").href' -- "$folder") ||
+  location=$(scenario_physical_directory "$folder") ||
+    fail "the stand-in repository folder could not be resolved"
+  # Git percent-decodes file URLs. Read path bytes from stdin before Node can decode them as UTF-8.
+  url=$(printf '%s/' "${location%.}" | NODE_OPTIONS= "$node" -e '
+    const path = require("node:fs").readFileSync(0);
+    const encode = byte => byte === 47 ? "/" : "%" + byte.toString(16).padStart(2, "0");
+    process.stdout.write("file://" + Array.from(path, encode).join(""));
+  ') ||
     fail "the stand-in repository address could not be made"
   git config --global "url.$url.insteadOf" "https://github.com/$owner/" ||
     fail "git could not be told that https://github.com/$owner/ leads to $folder"

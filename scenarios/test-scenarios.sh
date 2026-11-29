@@ -3318,6 +3318,23 @@ for assignment in \
   checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must not contain control characters' "$assignment"
 done
 
+# Node must not receive a different path after decoding argv or the environment.
+byte_path="$ISO/"$'invalid\xff'
+mkdir "$byte_path"
+ln -s "$byte_path" "$ISO/byte-alias"
+ln -s "$ISO/home" "$byte_path/home-alias"
+for assignment in HOME="$byte_path/home-alias" HOME="$ISO/byte-alias" \
+    GODSPEED_SCENARIO_PRODUCT="$ISO/byte-alias" GODSPEED_SCENARIO_WORK="$ISO/byte-alias" \
+    GODSPEED_SCENARIO_ROOT="$ISO/byte-alias/new" GODSPEED_SCENARIO_ROOT="$byte_path-new"; do
+  checkout_refuses_before_evidence held-by-a-claim 'local scenario paths must be valid UTF-8' "$assignment"
+done
+if [ ! -e "$byte_path/new" ] && [ ! -e "$byte_path-new" ] &&
+    [ "$(ls -A "$byte_path")" = home-alias ]; then
+  ok 'invalid UTF-8 paths leave the work parent untouched and the explicit root unclaimed'
+else
+  bad 'invalid UTF-8 path refusal left fixture state'
+fi
+
 mkdir "$ISO/saved-contender"
 printf 'another owner\n' >"$ISO/saved-contender/sentinel"
 CODE=0
@@ -3375,22 +3392,22 @@ else
 fi
 
 # Exercise both real clones and the two transports through a work alias with a spaced target.
-mkdir -p "$ISO/spaced work/computer-b" "$ISO/spaced work/computer-d"
-ln -s "$ISO/spaced work" "$ISO/work-alias"
+mkdir -p "$ISO/home/godspeed-v2-runs spaced/computer-b" "$ISO/home/godspeed-v2-runs spaced/computer-d"
+ln -s "$ISO/home/godspeed-v2-runs spaced" "$ISO/work-alias"
 for computer in b d; do
-  printf 'caller-owned computer %s\n' "$computer" >"$ISO/spaced work/computer-$computer/sentinel"
-  cp -a "$ISO/spaced work/computer-$computer" "$ISO/saved-computer-$computer"
+  printf 'caller-owned computer %s\n' "$computer" >"$ISO/home/godspeed-v2-runs spaced/computer-$computer/sentinel"
+  cp -a "$ISO/home/godspeed-v2-runs spaced/computer-$computer" "$ISO/saved-computer-$computer"
 done
 CODE=0
 OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/work-alias" \
-  GODSPEED_SCENARIO_MODES=$'connected\tfolder' bash "$HERE/reminder-closed-elsewhere.sh" local \
+  GODSPEED_SCENARIO_ROOT="$ISO/home/godspeed-v2-fixture" GODSPEED_SCENARIO_MODES=$'connected\tfolder' bash "$HERE/reminder-closed-elsewhere.sh" local \
   2>"$ISO/reminder.log") || CODE=$?
 ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/reminder.log")
 if [ "$CODE" = 0 ] && [[ $OUT == 'PASS reminder-closed-elsewhere: '* ]] &&
-    [[ $ISO_RUN == "$ISO/spaced work/reminder-closed-elsewhere."* ]] &&
-    [ -d "$ISO_RUN/computer-b/.git" ] && [ -d "$ISO_RUN/computer-d/.git" ] &&
-    diff -r "$ISO/saved-computer-b" "$ISO/spaced work/computer-b" &&
-    diff -r "$ISO/saved-computer-d" "$ISO/spaced work/computer-d" &&
+    [[ $ISO_RUN == "$ISO/home/godspeed-v2-runs spaced/reminder-closed-elsewhere."* ]] &&
+    [ -d "$ISO/home/godspeed-v2-fixture/.git" ] && [ -d "$ISO_RUN/computer-b/.git" ] && [ -d "$ISO_RUN/computer-d/.git" ] &&
+    diff -r "$ISO/saved-computer-b" "$ISO/home/godspeed-v2-runs spaced/computer-b" &&
+    diff -r "$ISO/saved-computer-d" "$ISO/home/godspeed-v2-runs spaced/computer-d" &&
     diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
     cmp "$ISO/saved-config" "$ISO/user.gitconfig"; then
   ok 'both reminder clones stay in the private run behind a work alias, with all sentinels intact'
@@ -3461,21 +3478,16 @@ fi
 # computer of two-machines-move-at-once on a night it was rate-limited (issue #557).
 for shape in stand_in_github stand_in_github_over_ssh; do
   SI_ANSWER=$(HOME="$SI_HOME" GIT_CONFIG_GLOBAL="$SI_HOME/gitconfig-$shape" SCENARIO=stand-in-test \
-    GODSPEED_SCENARIO_WORK="$TMP/"'si privacy\literal%20' bash -c '
+    GODSPEED_SCENARIO_WORK="$TMP/"$'si privacy\\literal%20\xff' bash -c '
     . "$1/scenarios/scenario-lib.sh"; "$2" "$3" >/dev/null 2>&1
     git ls-remote "$STAND_IN_ADDRESS" >/dev/null || exit
+    original_options=$NODE_OPTIONS
     stand_in_answers_privacy
+    [ "$NODE_OPTIONS" = "$original_options" ] || exit 1
     owner=${STAND_IN_ADDRESS#*github.com[:/]}; owner=${owner%%/*}
-    NODE_OPTIONS_SAVED=$NODE_OPTIONS NODE_OPTIONS= node -e '\''
-      const options = process.env.NODE_OPTIONS_SAVED.split(" ");
-      const prefix = "--import=data:text/javascript;base64,";
-      const path = JSON.stringify(process.argv[1]);
-      if (options.length !== 1 || !options[0].startsWith(prefix) ||
-          !Buffer.from(options[0].slice(prefix.length), "base64").toString().endsWith("(" + path + ")")) process.exit(1);
-    '\'' "$GODSPEED_SCENARIO_WORK/stand-in-privacy/github-404.cjs" || exit
     node -e "const real=globalThis.fetch.toString();
       fetch(\"https://api.github.com/repos/$owner/x\").then(r=>console.log(r.status+\"|\"+(real.includes(\"api.github.com\")?\"wrapped\":\"plain\")))"
-    ' _ "$ROOT" "$shape" "$TMP/$shape "'remote\literal%20' 2>&1)
+    ' _ "$ROOT" "$shape" "$TMP/$shape "$' remote\\literal%20\xff' 2>&1)
   if [ "$SI_ANSWER" = "404|wrapped" ]; then
     ok "$shape has the stand-in owner's repositories answered 404 here, once, for every Node it starts"
   else
@@ -3685,6 +3697,19 @@ from types import SimpleNamespace
 class BadRequest(Exception):
     pass
 
+FORMATTED = (
+    "*Heading*\n*bold _nested_* ~strike~ ||spoiler||\n"
+    r"[Nice work](https://example.org/ist(a\))" "\n"
+    "`x.!\\`y`\n```py\nprint(1)\n```\n"
+    "> Quote\n**> Expandable\n> Last line||"
+)
+FORMATTED_TEXT = (
+    "Heading\nbold nested strike spoiler\nNice work\n"
+    "x.!`y\nprint(1)\n\n Quote\n Expandable\n Last line"
+)
+REJECTED = ("Hello!", "*unclosed _nested*_", "[label](https://example.org", "`unclosed",
+            "```py\nunclosed", "> ||unclosed")
+
 class Adapter:
     def __init__(self, config):
         pass
@@ -3695,11 +3720,13 @@ class Adapter:
                 await self._bot.send_message(text=r"\Changed.", parse_mode="MarkdownV2")
             except BadRequest:
                 await self._bot.send_message(text=r"\Changed.", parse_mode=None)
-        elif text == "reject":
+        elif text.startswith("reject"):
             try:
-                await self._bot.send_message(text="Hello!", parse_mode="MarkdownV2")
+                await self._bot.send_message(text=REJECTED[int(text[6:])], parse_mode="MarkdownV2")
             except BadRequest:
                 return SimpleNamespace(success=False)
+        elif text == "formatted":
+            await self._bot.send_message(text=FORMATTED, parse_mode="MarkdownV2")
         else:
             await self._bot.send_message(text=r"\Different\.", parse_mode="MarkdownV2")
         return SimpleNamespace(success=True)
@@ -3720,14 +3747,15 @@ cases = Path(folder) / "producer-cases.json"
 out = Path(folder) / "producer-turns.json"
 cases.write_text(json.dumps([
     {"name": name, "session": "chat", "draft": "The draft."}
-    for name in ("valid", "reject", "fallback")
+    for name in ("valid", "formatted", "fallback", *(f"reject{i}" for i in range(len(REJECTED))))
 ]))
 sys.argv = [driver, "drive", "--home", folder, "--cases", str(cases), "--out", str(out)]
 runpy.run_path(driver, run_name="__main__")
 turns = json.loads(out.read_text())
 for name, delivered, sent, wire in (
     ("valid", True, "Different.", [{"text": r"\Different\.", "parse_mode": "MarkdownV2"}]),
-    ("reject", False, "", []),
+    ("formatted", True, FORMATTED_TEXT, [{"text": FORMATTED, "parse_mode": "MarkdownV2"}]),
+    *((f"reject{i}", False, "", []) for i in range(len(REJECTED))),
     ("fallback", True, r"\Changed.", [{"text": r"\Changed.", "parse_mode": None}]),
 ):
     turn = turns[name]

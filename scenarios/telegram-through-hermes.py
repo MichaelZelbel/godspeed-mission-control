@@ -26,16 +26,73 @@ import sys
 import types
 
 
-def render_plain_markdown_v2(text):
+ASCII_ESCAPE = r"\\([\x01-\x7e])"
+MARKDOWN_TOKEN = re.compile(
+    ASCII_ESCAPE + r"|(?m:^(?:\*\*)?>{1,3})|__|\|\||[*_~\[\]]|[\r\n]|[^\\_*\[\]()~`>#+=|{}.!\r\n-]+"
+)
+INLINE_CODE = re.compile(r"`((?:" + ASCII_ESCAPE + r"|[^\\`])*)`")
+FENCED_CODE = re.compile(r"`{3}[^`\r\n]*\r?\n((?:" + ASCII_ESCAPE + r"|[^\\`])*)`{3}")
+LINK_TARGET = re.compile(r"\((?:\\[\x01-\x7e]|[^\\)])*\)")
+STYLES = {"*", "_", "__", "~", "||"}
+
+
+def render_markdown_v2(text):
     from telegram.error import BadRequest
 
-    def literal(match):
-        if match[1] is not None:
-            return match[1]
-        raise BadRequest(f"Can't parse entities: unescaped {match[0]!r} in plain MarkdownV2")
+    # Parse the formatter's entities in context so link targets stay out of delivered prose.
+    visible = []
+    entities = []
+    quoted = False
+    pos = 0
+    while pos < len(text):
+        if text[pos] == "`":
+            pattern = FENCED_CODE if text.startswith("`" * 3, pos) else INLINE_CODE
+            code = pattern.match(text, pos)
+            if code is None:
+                raise BadRequest("Can't parse entities: unclosed code")
+            visible.append(re.sub(ASCII_ESCAPE, r"\1", code[1]))
+            pos = code.end()
+            continue
 
-    # This stand-in handles the scenario's plain text and escaped ASCII, without formatting entities.
-    return re.sub(r"\\([\x01-\x7e])|[\\_*\[\]()~`>#+=|{}.!-]", literal, text)
+        token = MARKDOWN_TOKEN.match(text, pos)
+        if token is None:
+            raise BadRequest(f"Can't parse entities: unescaped {text[pos]!r}")
+        mark = token[0]
+        pos = token.end()
+        if token[1] is not None:
+            visible.append(token[1])
+        elif mark.endswith(">"):
+            quoted = True
+        elif mark == "\n":
+            if quoted and not text.startswith(">", pos):
+                if entities:
+                    raise BadRequest("Can't parse entities: unclosed formatting in a quote")
+                quoted = False
+            visible.append(mark)
+        elif mark == "]":
+            if entities[-1:] != ["["]:
+                raise BadRequest("Can't parse entities: unmatched link delimiter")
+            entities.pop()
+            if text.startswith("(", pos):
+                target = LINK_TARGET.match(text, pos)
+                if target is None:
+                    raise BadRequest("Can't parse entities: unclosed link target")
+                pos = target.end()
+        elif mark in STYLES or mark == "[":
+            if entities[-1:] == [mark] and mark != "[":
+                entities.pop()
+            elif mark == "||" and quoted and not entities and (
+                pos == len(text) or (text.startswith("\n", pos) and not text.startswith("\n>", pos))
+            ):
+                # A final spoiler delimiter marks an expandable quote.
+                continue
+            else:
+                entities.append(mark)
+        elif mark != "\r":
+            visible.append(mark)
+    if entities:
+        raise BadRequest(f"Can't parse entities: unclosed {entities[-1]!r}")
+    return "".join(visible)
 
 
 def drive(args):
@@ -67,7 +124,7 @@ def drive(args):
         async def send_message(self, **kw):
             text = kw["text"]
             mode = kw.get("parse_mode")
-            rendered = render_plain_markdown_v2(text) if mode == "MarkdownV2" else text
+            rendered = render_markdown_v2(text) if mode == "MarkdownV2" else text
             sent.append((rendered, {"text": text, "parse_mode": mode}))
             return types.SimpleNamespace(message_id=len(sent))
 
