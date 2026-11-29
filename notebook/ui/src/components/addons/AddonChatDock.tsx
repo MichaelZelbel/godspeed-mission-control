@@ -39,7 +39,7 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
       setTopic(detail.label);
       setStarted(page);
       setOpen(true);
-      if (detail.prompt?.trim()) setStarter({ id: crypto.randomUUID(), message: detail.prompt.trim() });
+      setStarter(detail.prompt?.trim() ? { id: crypto.randomUUID(), message: detail.prompt.trim() } : undefined);
     };
     const name = focusEvent(chat.addon, chat.page);
     window.addEventListener(name, focus);
@@ -56,15 +56,15 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   }, [openRequest, page]);
   const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";
   return (
-    <div className={cn("flex", mobile && active && open ? "flex-col" : "h-[calc(100dvh-6.5rem)] overflow-hidden")}>
+    <div className={cn("flex h-[calc(100dvh-6.5rem)] overflow-hidden", mobile && "flex-col")}>
       {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen} />}
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      <div data-addon-page-pane className="min-h-0 min-w-0 flex-1 overflow-y-auto [overflow-anchor:none]">
         <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background px-2 py-1">
-          <Button type="button" size="icon" title={action} aria-label={action} aria-expanded={active && open}
+          <Button type="button" size="icon" className="size-11 shrink-0" title={action} aria-label={action} aria-expanded={active && open}
             onClick={() => active ? window.dispatchEvent(new Event(toggleEvent)) : setStarted(page)}>
             <MessageSquare className="h-4 w-4" aria-hidden="true" />
           </Button>
-          {active && topic && <p className="min-w-0 truncate text-sm" role="status">Talking with Godspeed about {topic}.</p>}
+          {active && topic && <p className="min-w-0 break-words text-sm" role="status">Talking with Godspeed about {topic}.</p>}
         </div>
         {children}
       </div>

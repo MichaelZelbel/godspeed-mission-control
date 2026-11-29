@@ -78,6 +78,7 @@ export type AddonChatContext = {
   addon: string;
   page: string;
   focus?: (field?: string) => void;
+  startTurn?: () => ((error?: string) => void) | undefined;
   prepare: () => Promise<{
     request: AddonTurnContext;
     isCurrent?: () => boolean;
@@ -144,9 +145,12 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   const [files,setFiles]=useState<ChatFile[]>([]),[model,setModel]=useState(''),[effort,setEffort]=useState('');
   const requestRef=useRef<string|null>(null),stoppedRef=useRef(false);
   const sendingVisit=useRef<object>();
+  const finishAddonTurn = useRef<(error?: string) => void>();
+  useEffect(() => () => { finishAddonTurn.current?.(); }, []);
   const visit=addonChat?.visit;
   useEffect(() => {
     if (!sendingVisit.current || sendingVisit.current === visit) return;
+    finishAddonTurn.current?.();
     sendingVisit.current = undefined;
     requestRef.current = null;
     setIsLoading(false);
@@ -156,7 +160,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   // conversation): a "No answer" note shows only while its failure still applies (#790). Read from
   // the shared answer only, so a closed floating chat asks the server nothing.
   const aiState=useSyncExternalStore(useCallback((changed:()=>void)=>queryClient.getQueryCache().subscribe(changed),[queryClient]),()=>chatAIState(queryClient.getQueryData(['chat-options'])));
-  const stopReply=async()=>{if(requestRef.current){stoppedRef.current=true;await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:requestRef.current})});}};
+  const stopReply=async()=>{if(requestRef.current){stoppedRef.current=true;finishAddonTurn.current?.();await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:requestRef.current})});}};
 
   const setSizeMode = useCallback((m: SizeMode) => {
     setSizeModeState(m);
@@ -406,6 +410,15 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     setIsLoading(true);setSendingAt(at);stoppedRef.current=false;
     accepted?.();
 
+    const notify = addonChat?.startTurn?.();
+    let finished = false;
+    const finish = (error?: string) => {
+      if (finished) return;
+      finished = true;
+      if (finishAddonTurn.current === finish) finishAddonTurn.current = undefined;
+      notify?.(error);
+    };
+    if (notify) finishAddonTurn.current = finish;
     let isCurrent: (() => boolean) | undefined;
     try {
       if (addonChat) {
@@ -577,6 +590,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       // a conversation cleared meanwhile has no such message left to mark. Any other failure (no
       // credits, a stop) is said as before: on the line under the conversation, with the words back
       // in the composer.
+      finish(stoppedRef.current ? undefined : reason);
       const said = stoppedRef.current ? null : stateSaid(reason);
       const cleared = !scopedAddon && (loadChatState(sentUserId, sentContext).session_id || "") !== (nextState.session_id || "");
       const down = said === "refused" || said === "unreachable";
@@ -599,6 +613,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
         }
       }
     } finally {
+      finish();
       if (requestRef.current === requestId) {
         sendingVisit.current = undefined;
         setIsLoading(false);setSendingAt(null);requestRef.current=null;
@@ -668,7 +683,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   // Dimensions per mode
   const isLarge = page || embedded || effectiveMode !== "docked";
   const panelStyle: React.CSSProperties =
-    embedded ? {height:isMobile?Math.max(290,Math.round(visibleHeight)-104):"100%",width:isMobile?"100%":effectiveMode==="docked"?"clamp(320px, 35vw, 480px)":"clamp(360px, 42vw, 620px)",maxWidth:isMobile?"100%":"50%",flexShrink:0} : page ? {height:"calc(100dvh - 104px)",minHeight:400,width:"100%"} : effectiveMode === "fullscreen"
+    embedded ? {height:isMobile?addonChat?"clamp(200px, 44dvh, 360px)":Math.max(290,Math.round(visibleHeight)-104):"100%",width:isMobile?"100%":effectiveMode==="docked"?"clamp(320px, 35vw, 480px)":"clamp(360px, 42vw, 620px)",maxWidth:isMobile?"100%":"50%",flexShrink:0} : page ? {height:"calc(100dvh - 104px)",minHeight:400,width:"100%"} : effectiveMode === "fullscreen"
       ? {
           top: 16,
           right: 16,
@@ -759,7 +774,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-11 w-11 sm:h-7 sm:w-7"
+                    className={addonChat ? "size-11" : "h-11 w-11 sm:h-7 sm:w-7"}
                     onClick={() => setSizeMode(effectiveMode === "docked" ? "expanded" : "docked")}
                     title={effectiveMode === "docked" ? "Expand" : "Collapse"}
                   >
@@ -789,7 +804,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
                   )}
                 </Button>
                 </>}
-                <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-7 sm:w-7" onClick={() => setOpen(false)} title="Close">
+                <Button variant="ghost" size="icon" className={addonChat ? "size-11" : "h-11 w-11 sm:h-7 sm:w-7"} onClick={() => setOpen(false)} title="Close">
                   <X className="h-3.5 w-3.5" />
                 </Button>
               </div>}

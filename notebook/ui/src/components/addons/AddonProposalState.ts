@@ -1,6 +1,7 @@
 import type { AddonFieldValue, AddonProposal } from "@/lib/addon-chat";
 
-type Draft = {
+export type Draft = {
+  identity: symbol;
   proposal: AddonProposal;
   values: Record<string, AddonFieldValue>;
   checked: boolean;
@@ -10,6 +11,7 @@ type Snapshot = {
   draft?: Draft;
   waiting?: Draft[];
   operation?: "checking" | "saving";
+  operationOwner?: symbol;
 };
 
 const explicitValues = (proposal: AddonProposal) => Object.fromEntries(
@@ -35,7 +37,7 @@ export class AddonProposalState {
     const replacesDraft = draft && revises === draft.proposal.id &&
       proposal.fields.filter(field => field.explicit).length === Object.keys(draft.values).length &&
       proposal.fields.every(field => !field.explicit || Object.hasOwn(draft.values, field.id));
-    const next = { proposal, values: explicitValues(proposal), checked: true };
+    const next = { identity: Symbol(), proposal, values: explicitValues(proposal), checked: true };
     if (canOverlay && (!draft || replacesDraft || prioritize)) {
       this.publish({ ...this.snapshot, draft: next, waiting: draft && !replacesDraft ? [draft, ...waiting] : waiting });
     } else {
@@ -58,7 +60,7 @@ export class AddonProposalState {
 
   checked(sent: Draft, proposal: AddonProposal) {
     const { draft } = this.snapshot;
-    if (draft?.proposal.id !== sent.proposal.id) return;
+    if (draft?.identity !== sent.identity || draft.proposal !== sent.proposal) return;
     this.publish({ ...this.snapshot, draft: { ...draft, proposal, checked: draft === sent } });
   }
 
@@ -67,20 +69,20 @@ export class AddonProposalState {
     if (this.snapshot.operation === "saving") return Promise.resolve();
     this.checking = Promise.resolve().then(work).finally(() => {
       this.checking = undefined;
-      this.publish({ ...this.snapshot, operation: undefined });
+      this.publish({ ...this.snapshot, operation: undefined, operationOwner: undefined });
     });
-    this.publish({ ...this.snapshot, operation: "checking" });
+    this.publish({ ...this.snapshot, operation: "checking", operationOwner: this.snapshot.draft?.identity });
     return this.checking;
   }
 
   beginSave() {
     if (this.snapshot.operation) return false;
-    this.publish({ ...this.snapshot, operation: "saving" });
+    this.publish({ ...this.snapshot, operation: "saving", operationOwner: this.snapshot.draft?.identity });
     return true;
   }
 
   endSave() {
-    this.publish({ ...this.snapshot, operation: undefined });
+    this.publish({ ...this.snapshot, operation: undefined, operationOwner: undefined });
   }
 
   needsCheck() {
@@ -99,10 +101,10 @@ export class AddonProposalState {
     const { draft, waiting, operation } = this.snapshot;
     const next = waiting?.filter(item => !ids.has(item.proposal.id));
     const remaining = draft && ids.has(draft.proposal.id) && operation !== "saving" ? undefined : draft;
-    if (remaining !== draft || next?.length !== waiting?.length) this.publish({ draft: remaining, waiting: next, operation });
+    if (remaining !== draft || next?.length !== waiting?.length) this.publish({ ...this.snapshot, draft: remaining, waiting: next });
   }
 
   undo() {
-    this.publish({ waiting: this.snapshot.waiting, operation: this.snapshot.operation });
+    this.publish({ ...this.snapshot, draft: undefined });
   }
 }

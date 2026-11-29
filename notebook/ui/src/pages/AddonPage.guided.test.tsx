@@ -81,7 +81,7 @@ it("starts at the first field that is not done when earlier fields are filled", 
 it("Skip leaves a field untouched, moves on, and Stop ends the walk without writing", async () => {
   const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
   fireEvent.click(screen.getByRole("button", { name: "Skip" }));
   expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
@@ -97,14 +97,14 @@ it("keeps a guided list draft reviewable after Stop until explicitly saved", asy
   invoke.mockResolvedValueOnce({ data: { reply: "Here is a draft.", proposal: proposalFor("likes", "Likes", true) } });
   const writes = show({ about: "Already written.", steps: true, listLikes: true });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
   expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
   expect(screen.getByDisplayValue("Draft for Likes")).toBeVisible();
   expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 
-  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use this list" }));
   await waitFor(() => expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([
     { page: "profile", operation: "accept", token: "preview" },
   ]), WAIT);
@@ -113,7 +113,7 @@ it("keeps a guided list draft reviewable after Stop until explicitly saved", asy
 it("keeps a ready guided draft when leaving and returning without saving", async () => {
   const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  expect(await screen.findByRole("button", { name: "Save draft and next" }, WAIT)).toBeEnabled();
+  expect(await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT)).toBeEnabled();
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
 
   fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
@@ -122,14 +122,14 @@ it("keeps a ready guided draft when leaving and returning without saving", async
 
   expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Draft for about");
   expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled();
   expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });
 
-it("Save draft and next saves only that draft, then moves to the next field", async () => {
+it("Use and next saves only that draft, then moves to the next field", async () => {
   const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  const next = await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  const next = await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   await waitFor(() => expect(next).toBeEnabled(), WAIT);
   fireEvent.click(next);
   expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
@@ -193,7 +193,7 @@ it("takes a bare answer into a field preview and navigates through chat without 
   await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about"), WAIT);
   await chat("next");
   expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   await chat("stop");
   expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
   expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
@@ -208,7 +208,7 @@ it("ignores a walkthrough response from an earlier visit to the same field", asy
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
   await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Skip" }));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about"), WAIT);
   await act(async () => complete({ data: { reply: "Late", proposal: proposalFor("about", "About") } }));
@@ -220,7 +220,7 @@ it("ignores a walkthrough response from an earlier visit to the same field", asy
 it("keeps the person's changes to a walkthrough draft after Stop", async () => {
   const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "My wording." } });
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -237,11 +237,11 @@ it("shows the linked effect and saves the whole guided draft with one confirmati
   const writes = show({ linked: true });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
   const review = await screen.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
-  expect(review).toHaveTextContent("Saving changes these fields together.");
+  expect(review).toHaveTextContent("Use saves these changes together.");
   expect(review).toHaveTextContent("Linked summary");
   expect(screen.getByRole("textbox", { name: "Linked summary" })).toHaveValue("Draft for About");
   expect(writes).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use this text" }));
   await waitFor(() => expect(review).not.toBeInTheDocument(), WAIT);
   expect(writes).toEqual([{ page: "profile", operation: "accept", token: "preview" }]);
 });
@@ -249,7 +249,7 @@ it("shows the linked effect and saves the whole guided draft with one confirmati
 it("shares Back, Next and Skip with chat and never approves a draft through movement", async () => {
   const writes = show({ listLikes: true });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
   await chat("back");
   await screen.findByText("This is the first field.", undefined, WAIT);
@@ -265,7 +265,7 @@ it("shares Back, Next and Skip with chat and never approves a draft through move
   await waitFor(() => expect(asked().map(turn => turn.field)).toEqual(["about", "likes", "about", "likes", "about"]), WAIT);
   expect(writes).toEqual([]);
 
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT));
   await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
   expect(writes).toEqual([{ page: "profile", operation: "accept", token: "preview" }]);
 });
@@ -281,7 +281,7 @@ it("blocks button and typed movement while accepting a draft", async () => {
     return normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT));
   for (const command of ["Next", "Skip", "Back", "Stop"]) {
     expect(screen.getByRole("button", { name: command })).toBeDisabled();
     await chat(command.toLowerCase());
@@ -333,18 +333,18 @@ it.each([false, true])("keeps edited words while the next field gets a preview (
   }
   show({ listLikes: true });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "Keep my edits." } });
   fireEvent.click(screen.getByRole("button", { name: "Next" }));
   if (typed) {
     await screen.findByText("What do you enjoy?", undefined, WAIT);
     await chat("Ceramics");
   }
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("Draft for likes");
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("Draft for likes");
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
   fireEvent.click(screen.getByRole("button", { name: "Review later draft" }));
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Keep my edits.");
 });
@@ -414,7 +414,7 @@ it("suspends and restores a walk and its draft across a failed page refresh", as
   vi.mocked(fetch).mockImplementation(async (url, options) => failed && String(url).endsWith("/pages/profile")
     ? new Response(JSON.stringify({ error: "Temporarily unavailable" }), { status: 503 }) : normalFetch(url, options));
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   failed = true;
   fireEvent.focus(window);
   await screen.findByText("Temporarily unavailable", undefined, WAIT);
@@ -435,7 +435,7 @@ it.each([false, true])("keeps the post-save refresh warning after moving (last s
     return failed && String(url).endsWith("/pages/profile") ? new Response(null, { status: 503 }) : normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT));
   const warning = await screen.findByText("Saved. Reload this page to see the new values.", undefined, WAIT);
   expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
   failed = false;
@@ -482,7 +482,7 @@ it.each([false, true])("shows notification failure after saving and moving (last
     return normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT));
   if (last) await screen.findByText(/That was the last field/, undefined, WAIT);
   else await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
   expect(screen.getByText("The add-on did not refresh.")).toBeVisible();
@@ -503,7 +503,7 @@ it("removes the guided editor when a successful declaration confirms the page di
     return normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   missing = true;
   fireEvent.focus(window);
   expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent("That page is not there.");
@@ -543,7 +543,7 @@ it.each(["save", "focus", "uninstall"])("retires the editor and keeps the commit
     return normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  const save = await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  const save = await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   await waitFor(() => expect(save).toBeEnabled(), WAIT);
   fireEvent.click(save);
   if (source !== "save") {
@@ -577,9 +577,9 @@ it.each([503, 404])("retries a temporary %s after Save and drafts the next step"
     return normalFetch(url, options);
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT));
   await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   expect(asked().map(turn => turn.field)).toEqual(["about", "likes"]);
   expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
   expect(detailReads).toBeGreaterThanOrEqual(2);
@@ -592,7 +592,7 @@ it.each([200, 503])("orders a late confirmed removal against a newer %s detail r
   let finishRemoval!: (response: Response) => void;
   const removal = new Promise<Response>(resolve => { finishRemoval = resolve; });
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await screen.findByRole("button", { name: /Use this (text|list) and next/ }, WAIT);
   vi.mocked(fetch).mockImplementation(async (url, options) => {
     if (!String(url).endsWith("/pages/profile")) return normalFetch(url, options);
     if (++reads === 1) return removal;

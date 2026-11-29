@@ -4,6 +4,7 @@ import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, type AddonEditor, type Api, type ListedJob, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts, useAddonPresentation, useAddonProposalState } from "@/components/addons/AddonDrafts";
+import type { Draft } from "@/components/addons/AddonProposalState";
 import type { AddonChatContext } from "@/components/chat/GlobalAIChatFAB";
 import { AddonChatDock, openAddonChat } from "@/components/addons/AddonChatDock";
 import { Button } from "@/components/ui/button";
@@ -206,12 +207,19 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const [query] = useSearchParams();
   const wantsGuide = query.get("guide") === "1";
   const help = usePageHelp(id, pageId ?? "", removed || missingPage ? null : page, reloadSaved, wantsGuide, !!error);
+  const anchor = useRef<string>();
+  const navigation = JSON.stringify([location.key, location.hash]);
+  useEffect(() => { anchor.current = undefined; }, [navigation]);
   useEffect(() => {
-    if (!page || !location.hash.startsWith("#addon-part-")) return;
+    if (!page || anchor.current === navigation || !location.hash.startsWith("#addon-part-")) return;
     const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
-    if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
-  }, [page, location.hash]);
-  // ?guide=1 on the page address starts the walk once, when the page has shown.
+    if (!target || target.hidden) return;
+    const frame = requestAnimationFrame(() => {
+      anchor.current = navigation;
+      target.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [page, navigation, location.hash]);
 
   if (removed || (!pageId && catalog?.menus && !menu)) return (
     <div className="mx-auto max-w-3xl space-y-2 p-4 sm:p-6">
@@ -277,7 +285,25 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const waiting = snapshot.waiting?.map(item => item.proposal).find(allowed);
   const editors = useRef(new Map<string, AddonEditor>());
   const registers = useRef(new Map<string, (editor: AddonEditor) => () => void>());
-  const active = useRef<string>(undefined);
+  const active = useRef<string>();
+  const discussion = useRef<{ field?: string; visibility: string }>();
+  const discussionField = () => discussion.current?.visibility === current.current.visibility ? discussion.current?.field : undefined;
+  const [turnFeedback, setTurnFeedback] = useState<Record<string, { attempt: symbol; scope: string; waiting?: boolean; error?: string }>>({});
+  const startTurn = (field?: string) => {
+    if (!field || !current.current.eligible.has(field)) return;
+    const attempt = Symbol();
+    const scope = current.current.visibility;
+    setTurnFeedback(previous => ({ ...previous, [field]: { attempt, scope, waiting: true } }));
+    setConfirmed(previous => previous?.field === field ? undefined : previous);
+    let finished = false;
+    return (error?: string) => {
+      if (finished || !live.current) return;
+      finished = true;
+      setTurnFeedback(previous => previous[field]?.attempt === attempt ? {
+        ...previous, [field]: { attempt, scope, error },
+      } : previous);
+    };
+  };
   const live = useRef(false);
   const turn = useRef(0);
   const busy = !!snapshot.operation;
@@ -291,8 +317,22 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     setNotice({ id: crypto.randomUUID(), message: { role: "assistant", content: text, walkQuestion }, visibility: current.current.visibility });
   const [status, setStatus] = useState("");
   const [saveWarning, setSaveWarning] = useState("");
-  const [problem, setProblem] = useState("");
-  const [expired, setExpired] = useState(false);
+  const [failure, setFailure] = useState<{ identity: symbol; message: string; expired: boolean }>();
+  const [confirmed, setConfirmed] = useState<{ field?: string; message: string }>();
+  const expiry = failure?.identity === draft?.identity && !!failure?.expired;
+  const ownerOf = (item: Draft) => {
+    const explicit = item.proposal.fields.filter(field => field.explicit);
+    return explicit.length === 1 && eligible.has(explicit[0].id) ? explicit[0].id : undefined;
+  };
+  const owner = draft && ownerOf(draft);
+  const showProblem = useCallback((sent: Draft, error: unknown) => {
+    if (!live.current || proposals.getSnapshot().draft?.identity !== sent.identity) return;
+    const expired = error instanceof ProposalError && error.state === "expired";
+    setFailure({
+      identity: sent.identity, expired,
+      message: expired ? "This suggestion expired." : error instanceof Error ? error.message : "That did not work. Please try again.",
+    });
+  }, [proposals]);
 
   const discardStep = useCallback((step: NonNullable<typeof walkStep.current>) => {
     proposals.discard(new Set([...step.proposals].filter(id => !step.edited.has(id))));
@@ -306,37 +346,37 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     };
   }, []);
 
-  const check = useCallback((recover = false) => {
-    const sent = proposals.getSnapshot().draft;
-    if (!sent || (sent.checked && !recover) ||
+  const check = useCallback((sent: Draft, recover = false) => {
+    if (sent !== proposals.getSnapshot().draft || (sent.checked && !recover) ||
         !sent.proposal.fields.every(field => current.current.eligible.has(field.id))) return Promise.resolve();
     return proposals.runCheck(async () => {
-      setProblem("");
-      setExpired(false);
-      const result = await fieldProposal(addon, pageId, {
-        operation: "prepare", id: sent.proposal.id, values: sent.values,
-        ...(recover ? { previous: sent.proposal } : {}),
-      });
-      if (result.state === "ready") proposals.checked(sent, result.proposal);
-      else throw new ProposalError(result.state, result.error);
+      setFailure(previous => previous?.identity === sent.identity ? undefined : previous);
+      try {
+        const result = await fieldProposal(addon, pageId, {
+          operation: "prepare", id: sent.proposal.id, values: sent.values,
+          ...(recover ? { previous: sent.proposal } : {}),
+        });
+        if (result.state !== "ready") throw new ProposalError(result.state, result.error);
+        proposals.checked(sent, result.proposal);
+        const step = walkStep.current;
+        if (step?.proposals.has(sent.proposal.id)) {
+          step.proposals.add(result.proposal.id);
+          if (step.edited.has(sent.proposal.id)) step.edited.add(result.proposal.id);
+        }
+      } catch (error) {
+        showProblem(sent, error);
+        throw error;
+      }
     });
-  }, [addon, pageId, proposals]);
-
-  const showProblem = useCallback((error: unknown) => {
-    setProblem(error instanceof Error ? error.message : "That did not work. Please try again.");
-    setExpired(error instanceof ProposalError && error.state === "expired");
-  }, []);
+  }, [addon, pageId, proposals, showProblem]);
 
   useEffect(() => {
-    if (!draft || draft.checked) return;
-    const step = walkStep.current;
-    const timer = window.setTimeout(() => void check().catch(error => {
-      if (live.current && walkStep.current === step) showProblem(error);
-    }), NOTE_AUTOSAVE_MS);
+    if (!draft || draft.checked || expiry) return;
+    const timer = window.setTimeout(() => void check(draft).catch(() => {}), NOTE_AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
-  }, [draft, check, showProblem]);
+  }, [draft, check, expiry]);
 
-  const prepare = async (field = active.current, drafting = false, step: typeof walkStep.current | null = walkStep.current) => {
+  const prepare = async (field = active.current, drafting = false, step: typeof walkStep.current = walkStep.current, focused = false) => {
     if (suspended) throw new Error("Wait for this page to reload.");
     if (step) field = step.field;
     const scope = current.current.visibility;
@@ -351,18 +391,26 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       if (!inStep()) throw new DOMException("The page or field changed.", "AbortError");
       throw error;
     }
-    const discussing = !drafting && draft && (!step || step.proposals.has(draft.proposal.id));
-    if (discussing && inStep()) await check().catch(error => {
+    const matchesField = (proposal: AddonProposal) => {
+      const fields = proposal.fields.filter(item => item.explicit);
+      return fields.length === 1 && fields[0].id === field;
+    };
+    const candidate = proposals.getSnapshot().draft;
+    const discussing = !drafting && candidate && allowed(candidate.proposal) &&
+      (step ? step.proposals.has(candidate.proposal.id) : !focused || matchesField(candidate.proposal));
+    if (discussing && inStep() && failure?.identity === candidate.identity && failure.expired) {
+      throw new Error("Prepare your current suggestion before discussing it.");
+    }
+    if (discussing && inStep()) await check(candidate).catch(error => {
       if (!inStep()) throw new DOMException("The page or field changed.", "AbortError");
-      showProblem(error);
       throw error;
     });
     const before = proposals.getSnapshot();
     const pending = before.draft;
-    if (inStep() && discussing && (!pending?.checked || !allowed(pending.proposal))) {
-      throw new Error("Prepare your current draft before discussing it.");
+    if (inStep() && discussing && (pending?.identity !== candidate.identity || !pending.checked || !allowed(pending.proposal))) {
+      throw new Error("Prepare your current suggestion before discussing it.");
     }
-    const proposal_id = discussing && pending?.checked && allowed(pending.proposal) ? pending.proposal.id : undefined;
+    const proposal_id = discussing && pending?.identity === candidate.identity ? pending.proposal.id : undefined;
     return {
       request: {
         field: current.current.bound.has(field) ? field : undefined, proposal_id,
@@ -379,7 +427,9 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         }
       },
       onDraftUnavailable: () => {
-        if (live.current && proposal_id && proposals.getSnapshot().draft?.proposal.id === proposal_id) setExpired(true);
+        if (pending && proposal_id && proposals.getSnapshot().draft?.proposal.id === proposal_id) {
+          showProblem(pending, new ProposalError("expired", ""));
+        }
       },
       receive: (proposal: AddonProposal) => {
         if (current.current.visibility !== scope || (step && !inStep())) return;
@@ -389,62 +439,64 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
           if (proposal_id && step.edited.has(proposal_id)) step.edited.add(proposal.id);
         }
         if (!allowed(proposal)) return;
-        proposals.receive(proposal, live.current && proposals.getSnapshot().operation !== "saving" && turn.current === request &&
+        proposals.receive(proposal, (!focused || matchesField(proposal)) && live.current && proposals.getSnapshot().operation !== "saving" && turn.current === request &&
           (step ? proposals.getSnapshot().draft === before.draft : proposals.getSnapshot() === before) && seen.every(({ editor, version }) => editor.version() === version), proposal_id,
           !!step && !!before.draft && !step.proposals.has(before.draft.proposal.id));
       },
     };
   };
 
-  const requestDraft = async (field: string, step?: NonNullable<typeof walkStep.current>) => {
+  const requestStepDraft = async (step: NonNullable<typeof walkStep.current>) => {
+    const { field } = step;
     if (!current.current.eligible.has(field)) return;
     const scope = current.current.visibility;
-    const stillHere = () => live.current && current.current.visibility === scope && (!step || (current.current.walkEnabled && walkStep.current === step));
+    const stillHere = () => live.current && current.current.visibility === scope &&
+      current.current.walkEnabled && walkStep.current === step;
     active.current = field;
     setRequesting(true);
-    setProblem("");
-    setStatus("");
+    const finish = startTurn(field);
     try {
-      const context = await prepare(field, true, step ?? null);
+      const context = await prepare(field, true, step);
       if (!context.isCurrent()) return;
       const result = await askAddon({ addon, page: pageId, ...context.request, draft: true }, crypto.randomUUID());
       if (result.proposal) context.receive(result.proposal);
       if (!context.isCurrent()) return;
       context.onReply(result);
-      if (step) say(result.reply, result.walkQuestion);
-      else setStatus(result.reply);
+      say(result.reply, result.walkQuestion);
     } catch (error) {
-      if (stillHere()) showProblem(error);
+      if (stillHere()) finish?.(error instanceof Error ? error.message : "Godspeed could not answer.");
     } finally {
-      if (live.current && (!step || walkStep.current === step)) setRequesting(false);
+      finish?.();
+      if (live.current && walkStep.current === step) setRequesting(false);
     }
   };
 
-  const save = async (): Promise<boolean> => {
-    if (!draft?.checked || !proposals.beginSave()) return false;
-    setProblem("");
+  const save = async (shown: Draft): Promise<boolean> => {
+    const currentDraft = proposals.getSnapshot().draft;
+    if (suspended || currentDraft !== shown || !currentDraft.checked || !allowed(currentDraft.proposal) ||
+        (failure?.identity === currentDraft.identity && failure.expired) || !proposals.beginSave()) return false;
+    setFailure(undefined);
     setStatus("");
+    setConfirmed(undefined);
     try {
-      const result = await fieldProposal(addon, pageId, { operation: "accept", token: draft.proposal.token });
+      const result = await fieldProposal(addon, pageId, { operation: "accept", token: currentDraft.proposal.token });
       if (result.state !== "saved") {
         if (result.state === "prepare") proposals.needsCheck();
         throw new ProposalError(result.state, result.error);
       }
       setSaveWarning(result.warnings.join(" "));
-      setStatus("Draft saved.");
+      setConfirmed({ field: ownerOf(currentDraft), message: "Suggestion saved." });
       proposals.undo();
       await reloadSaved();
       return true;
     } catch (error) {
-      showProblem(error);
+      showProblem(currentDraft, error);
       return false;
     } finally {
       proposals.endSave();
     }
   };
 
-  // The guided walk: one field at a time, in page order. Nothing here writes a field;
-  // a draft is saved only by "Save draft and next" or "Save draft", which the person presses.
   const [walk, setWalk] = useState<{ order: string[]; index: number; run: number } | null>(null);
   const walked = useRef("");
   const fieldParts = page?.parts.filter(part => isBound(part) && part.id && part.aiEligible) ?? [];
@@ -487,21 +539,25 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     const step = { field: walkField!, proposals: new Set<string>(), edited: new Set<string>() };
     walkStep.current = step;
     say([labelOf(part) + ".", guideOf(part)].filter(Boolean).join(" "));
-    void requestDraft(step.field, step);
+    void requestStepDraft(step);
   });
   const guideOf = (part?: Part) => String(part?.guide ?? "").split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
   const leaveStep = (transition: "move" | "stop" | "invalidate" = "invalidate") => {
     const step = walkStep.current;
     walkStep.current = undefined;
     setActiveQuestion(undefined);
+    if (step) setTurnFeedback(previous => {
+      const next = { ...previous };
+      delete next[step.field];
+      return next;
+    });
     if (step && transition !== "stop") {
       discardStep(step);
       if (transition === "move") proposals.park(step.edited);
     }
     setRequesting(false);
     setStatus("");
-    setProblem("");
-    setExpired(false);
+
   };
   const stop = (transition: "stop" | "invalidate" | "move" = "stop") => {
     leaveStep(transition);
@@ -547,23 +603,57 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         <p>{guide || "Let's fill in " + labelOf(part) + "."}</p>
         <p className="text-sm text-muted-foreground">You can also type Next, Back, Skip or Stop in chat.</p>
         <div className="flex flex-wrap gap-2">
-          {stepDraft && <Button type="button" disabled={busy || requesting || !stepDraft.checked} onClick={() => {
+          {stepDraft?.checked && !expiry && <Button type="button" className="min-h-11 whitespace-normal" disabled={busy || requesting || !allowed(stepDraft.proposal)} onClick={() => {
             const step = walkStep.current;
-            void save().then(saved => { if (saved && walkStep.current === step) advance(); });
-          }}>Save draft and next</Button>}
-          <Button type="button" variant="outline" disabled={saving} onClick={() => navigateWalk("next")}>Next</Button>
-          <Button type="button" variant="outline" disabled={saving || walk.index === 0} onClick={() => navigateWalk("back")}>Back</Button>
-          <Button type="button" variant="outline" disabled={saving} onClick={() => navigateWalk("skip")}>Skip</Button>
-          <Button type="button" variant="outline" disabled={saving} onClick={() => navigateWalk("stop")}>Stop</Button>
+            void save(stepDraft).then(saved => { if (saved && walkStep.current === step) advance(); });
+          }}>{part.kind === "list" ? "Use this list and next" : "Use this text and next"}</Button>}
+          <Button type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={saving} onClick={() => navigateWalk("next")}>Next</Button>
+          <Button type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={saving || walk.index === 0} onClick={() => navigateWalk("back")}>Back</Button>
+          <Button type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={saving} onClick={() => navigateWalk("skip")}>Skip</Button>
+          <Button type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={saving} onClick={() => navigateWalk("stop")}>Stop</Button>
         </div></>
         : <>
           <p>Everything here is filled in. Pick a field to improve.</p>
           <div className="flex flex-wrap gap-2">
-            {fieldParts.map(item => <Button key={item.id} type="button" variant="outline" disabled={saving} onClick={() => moveWalk(walk.order.indexOf(item.id!))}>{labelOf(item)}</Button>)}
-            <Button type="button" variant="outline" disabled={saving} onClick={() => navigateWalk("stop")}>Stop</Button>
+            {fieldParts.map(item => <Button key={item.id} type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={saving} onClick={() => moveWalk(walk.order.indexOf(item.id!))}>{labelOf(item)}</Button>)}
+            <Button type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={saving} onClick={() => navigateWalk("stop")}>Stop</Button>
           </div></>}
     </section>;
   })() : null;
+
+  const draftProblem = draft && failure?.identity === draft.identity ? failure.message : undefined;
+  const draftStatus = draft && snapshot.operationOwner === draft.identity
+    ? saving ? "Saving suggestion…" : "Checking suggestion…"
+    : undefined;
+  const review = (item: Draft, field?: string) => {
+    const effects = item.proposal.fields.filter(part => part.id !== field);
+    const part = field ? partOf(field) : undefined;
+    const useLabel = part ? part.kind === "list" ? "Use this list" : "Use this text" : "Use these changes";
+    return <section aria-label="Review Godspeed’s draft" className="space-y-2 text-sm">
+      <p>{part ? `Godspeed suggests this for ${labelOf(part)}. Your page has not changed.`
+        : "Godspeed suggests these changes. Your page has not changed."}</p>
+      {effects.length > 0 && <>
+        {item.proposal.fields.length > 1 && <p>Use saves these changes together.</p>}
+        <dl className="space-y-2">{effects.map(effect => <div key={effect.id}>
+          <dt className="font-medium">{effect.label}</dt>
+          <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{eligible.has(effect.id)
+            ? formatValue(effect.explicit && !item.checked ? item.values[effect.id] : effect.value)
+            : "This field is no longer available."}</dd>
+        </div>)}</dl>
+      </>}
+      <div className="flex flex-wrap gap-2">
+        {expiry ? <Button type="button" className="min-h-11" disabled={busy || suspended || !allowed(item.proposal)}
+          onClick={() => void check(item, true).catch(() => {})}>Prepare again</Button>
+          : <Button type="button" className="min-h-11" disabled={busy || suspended || !item.checked || !allowed(item.proposal)}
+            onClick={() => void save(item)}>{useLabel}</Button>}
+        <Button type="button" variant="outline" className="min-h-11" disabled={saving} onClick={() => {
+          const currentDraft = proposals.getSnapshot().draft;
+          if (currentDraft !== item || proposals.getSnapshot().operation === "saving") return;
+          proposals.discard(new Set([item.proposal.id]));
+        }}>Keep what I have</Button>
+      </div>
+    </section>;
+  };
 
   const field = (id: string) => {
     if (!registers.current.has(id)) registers.current.set(id, editor => {
@@ -571,6 +661,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       return () => { if (editors.current.get(id) === editor) editors.current.delete(id); };
     });
     const part = eligible.has(id) ? draft?.proposal.fields.find(item => item.id === id) : undefined;
+    const feedback = turnFeedback[id]?.scope === visibility ? turnFeedback[id] : undefined;
     return {
       focus: () => { active.current = id; },
       register: registers.current.get(id)!,
@@ -579,10 +670,14 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         const label = labelOf(partOf(id) ?? { kind: "text", id, label: id });
         openAddonChat(addon, pageId, {
           field: id, label,
-          prompt: `Draft ${label} with me. Ask me what you need, then show one result I can save here.`,
+          prompt: `Discuss ${label} with me. Ask me what you need, then offer one unsaved suggestion.`,
         });
       } : undefined,
-      busy: busy || requesting || suspended,
+      busy: saving || suspended || (requesting && walkStep.current?.field === id),
+      review: draft && owner === id ? review(draft, id) : undefined,
+      status: (owner === id ? draftStatus : undefined) ??
+        (feedback?.waiting ? "Waiting for Godspeed…" : owner !== id && confirmed?.field === id ? confirmed.message : undefined),
+      problem: (owner === id ? draftProblem : undefined) ?? feedback?.error,
       overlay: part && draft ? {
         value: part.explicit ? draft.values[id] : part.value,
         editable: part.explicit && !saving,
@@ -597,8 +692,14 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
 
   return {
     field, visibility, openRequest, chat: {
-      addon, page: pageId, prepare: () => prepare(), notice: notice?.visibility === visibility ? notice : undefined,
-      focus: (field?: string) => { active.current = field; },
+      addon, page: pageId,
+      prepare: () => {
+        const field = discussionField();
+        return prepare(field ?? active.current, false, walkStep.current, field !== undefined);
+      },
+      startTurn: () => startTurn(walkStep.current?.field ?? discussionField() ?? active.current),
+      notice: notice?.visibility === visibility ? notice : undefined,
+      focus: (field?: string) => { discussion.current = { field, visibility }; if (!field) active.current = undefined; },
       visit: walkStep.current,
       activeQuestion,
       isCommand: walkEnabled && walk ? (text: string) => walkCommand(text) !== undefined : undefined,
@@ -607,39 +708,21 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         return action && navigateWalk(action);
       },
     }, walk: <>
-      {!walk && walkEnabled && <Button type="button" variant="outline" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
+      {!walk && walkEnabled && <Button type="button" variant="outline" className="min-h-11 whitespace-normal" disabled={busy || requesting} onClick={startWalk}>Lead me through</Button>}
       {walkPanel}
     </>,
     saveFeedback: saveWarning && <p role="alert">{saveWarning}</p>,
     controls: <>
       {status && <p role="status">{status}</p>}
-      {problem && <p role="alert">{problem}</p>}
-      {waiting && draft && <p>Another draft is ready. Save or undo the current draft to review it.</p>}
-      {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" disabled={busy}
+      {!owner && draftStatus && <p role="status">{draftStatus}</p>}
+      {!owner && draftProblem && <p role="alert">{draftProblem}</p>}
+      {confirmed && !confirmed.field && <p role="status">{confirmed.message}</p>}
+      {waiting && draft && <p>Another suggestion is ready. Use or keep the current one to review it.</p>}
+      {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" className="min-h-11" disabled={busy}
         onClick={() => proposals.undo()}>Discard unavailable draft</Button>}
-      {waiting && !snapshot.draft && <Button type="button" variant="outline" disabled={busy} onClick={() => {
-        proposals.reviewWaiting(waiting); setProblem(""); setExpired(false);
-      }}>Review later draft</Button>}
-      {draft && <section aria-label="Review Godspeed’s draft" className="space-y-2 rounded border p-3">
-        <p>{draft.proposal.fields.length === 1
-          ? `Godspeed’s result for ${draft.proposal.fields[0].label}. It is not saved yet.`
-          : "Godspeed’s result is not saved yet."}</p>
-        {draft.proposal.fields.length > 1 && <><p>Saving changes these fields together.</p>
-          <dl className="space-y-2">{draft.proposal.fields.map(part => <div key={part.id}>
-            <dt className="font-medium">{part.label}</dt>
-            <dd className="whitespace-pre-wrap">{eligible.has(part.id)
-              ? formatValue(part.explicit && !draft.checked ? draft.values[part.id] : part.value)
-              : "This field is no longer available."}</dd>
-          </div>)}</dl></>}
-        {busy && <p role="status">{saving ? "Saving draft…" : "Checking draft…"}</p>}
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={saving} onClick={() => {
-            proposals.undo(); setProblem(""); setStatus(""); setExpired(false);
-          }}>Undo</Button>
-          {expired ? <Button type="button" disabled={busy} onClick={() => void check(true).catch(showProblem)}>Prepare again</Button>
-            : <Button type="button" disabled={busy || !draft.checked} onClick={() => void save()}>Save draft</Button>}
-        </div>
-      </section>}
+      {waiting && !snapshot.draft && <Button type="button" variant="outline" className="min-h-11" disabled={busy}
+        onClick={() => proposals.reviewWaiting(waiting)}>Review later draft</Button>}
+      {draft && !owner && review(draft)}
     </>,
   };
 }
