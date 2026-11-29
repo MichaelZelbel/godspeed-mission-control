@@ -336,13 +336,22 @@ setInterval(() => {}, 1000);`);
 for (const selection of ['file', 'flags only']) {
   test(`wrapper-only Ctrl+C stops a live CLI test selected by ${selection}`, {skip: process.platform === 'win32'}, async t => {
     const box = defaultSandbox(t);
-    fs.writeFileSync(box.peer, "import fs from 'node:fs'; fs.writeFileSync(process.env.REPORT, String(process.pid)); setInterval(() => {}, 1000);");
+    fs.writeFileSync(box.peer, `import fs from 'node:fs';
+const {REPORT} = process.env;
+process.on('SIGTERM', () => {
+  fs.writeFileSync(REPORT + '.stopped', '');
+  process.exit(0);
+});
+fs.writeFileSync(REPORT, String(process.pid));
+setInterval(() => {}, 1000);`);
     const args = selection === 'file' ? [box.peer] : ['--test-concurrency=1'];
     const {child, ended} = startRunner(t, box, args);
     await waitForFile(box.report);
-    trackFixture(t, box);
+    const fixture = trackFixture(t, box);
     assert.ok(child.kill('SIGINT'));
     assert.deepEqual(await ended, [130, null]);
+    await waitForFile(box.report + '.stopped');
+    fixture.finished();
     assert.deepEqual(fs.readdirSync(box.outer), []);
   });
 }

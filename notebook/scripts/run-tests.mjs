@@ -58,22 +58,22 @@ export function sweepRuns(outer) {
 }
 
 const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
+const testPattern = '*.test.mjs';
 export const PROVIDER_TEST = 'stalled-provider.test.mjs';
 const nativeTestOptions = /(?:^|[\s"])--test[-_](?:shard|only|reporter(?:[-_]destination)?)(?=[\s"=]|$)/;
 
 function cliArgs(argv) {
-  const pattern = path.relative(process.cwd(), path.join(testDirectory, '*.test.mjs')).split(path.sep).join('/');
+  const pattern = path.relative(process.cwd(), path.join(testDirectory, testPattern)).split(path.sep).join('/');
   return argv.some(arg => !arg.startsWith('-')) ? argv : [...argv, pattern];
 }
 
-async function* defaultEvents(peers, signal, fail) {
+async function* defaultEvents(phases, signal, fail) {
   // The provider checks measure real HTTP deadlines and need the CPU and disk before the suite starts.
   const counts = {tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0};
   const started = performance.now();
   let topLevel = 0;
-  for (const names of [[PROVIDER_TEST], peers]) {
-    if (signal.aborted || !names.length) break;
-    const files = names.map(name => path.join(testDirectory, name));
+  for (const files of phases) {
+    if (signal.aborted || !files.length) break;
     let summarizing = false;
     for await (const event of run({files, concurrency: true, signal})) {
       const {type, data} = event;
@@ -115,20 +115,24 @@ function applyEnvironment(env, entries) {
 
 async function runDefault(peers, overrides, cancellation, workers) {
   const saved = overrides.map(([key]) => [key, process.env[key]]);
-  const files = new Set([PROVIDER_TEST, ...peers].map(name => path.join(testDirectory, name)));
+  const phases = [[PROVIDER_TEST], peers].map(names => names.map(name => path.join(testDirectory, name)));
+  const files = new Set(phases.flat());
   const trackWorker = ({process: worker}) => {
-    if (worker.spawnfile !== process.execPath || !files.has(worker.spawnargs.at(-1))) return;
-    const closed = new Promise(resolve => worker.once('close', () => {
-      workers.delete(worker);
-      resolve();
-    }));
-    workers.set(worker, closed);
+    // Node publishes the handle before setting its executable and arguments.
+    queueMicrotask(() => {
+      if (worker.spawnfile !== process.execPath || !files.has(worker.spawnargs.at(-1))) return;
+      const closed = new Promise(resolve => worker.once('close', () => {
+        workers.delete(worker);
+        resolve();
+      }));
+      workers.set(worker, closed);
+    });
   };
   workerSpawns.subscribe(trackWorker);
   try {
     applyEnvironment(process.env, overrides);
     let status = 0;
-    const events = Readable.from(defaultEvents(peers, cancellation.signal, () => { status = 1; }));
+    const events = Readable.from(defaultEvents(phases, cancellation.signal, () => { status = 1; }));
     await pipeline(events.compose(process.stdout.isTTY ? spec : tap), process.stdout, {end: false});
     return status;
   } finally {
@@ -152,7 +156,7 @@ export async function main(argv = process.argv.slice(2)) {
   const cancellation = new AbortController();
   const workers = new Map();
   // Ctrl+C can reach both the wrapper and its workers through the process group.
-  // Node owns cancellation for the default run. Explicit runs forward the signal to the CLI child.
+  // Node owns cancellation for the scheduled phases. CLI runs forward the signal to their child.
   const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => {
     const stop = () => {
       child?.kill(stoppedBy ? 'SIGKILL' : signal);
@@ -166,7 +170,7 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     if (!argv.length) {
       const peers = fs.readdirSync(testDirectory).filter(name =>
-        !name.startsWith('.') && name.endsWith('.test.mjs') && name !== PROVIDER_TEST).sort();
+        name !== PROVIDER_TEST && path.matchesGlob(name, testPattern)).sort();
       // These inherited options configure a native CLI run, including its selection and output.
       if (!nativeTestOptions.test(process.env.NODE_OPTIONS ?? '')) {
         const status = await runDefault(peers, overrides, cancellation, workers);
