@@ -299,6 +299,11 @@ const working: ActionReply = { state: "working", message: "Working…" };
 const reconnecting: ActionReply = { state: "working", message: "Reconnecting to the add-on…" };
 
 const lostJob: ActionReply = { state: "failed", message: "The notebook can no longer follow this job." };
+const jobWaitLimit = 10 * 60_000;
+const waitExpired: ActionReply = {
+  state: "failed",
+  message: "The add-on is still working. Use the button again to check its latest state.",
+};
 
 type JobListing = { jobs?: ListedJob[] };
 
@@ -310,6 +315,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   const settledStop = useRef<string>();
   const [start, setStart] = useState<{ previous?: string; job: string; reply: ActionReply }>();
   const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null; missingFrom?: JobListing }>();
+  const [timedOutJob, setTimedOutJob] = useState<string>();
   const [immediate, setImmediate] = useState<{ job?: string; answer: ActionReply }>();
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState<string>();
@@ -319,7 +325,8 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   const job = start && start.previous === listedJob ? start.job : listedJob;
   const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
   const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
-  const active = jobAnswer?.state === "working";
+  const paused = job !== undefined && timedOutJob === job && job !== listedJob && jobAnswer?.state === "working";
+  const active = jobAnswer?.state === "working" && !paused;
   const showStop = active && job === listedJob;
   const current = useRef(job);
   useEffect(() => { current.current = job; }, [job]);
@@ -335,9 +342,10 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   }, [listing, listedJob, observed]);
 
   useEffect(() => {
-    if (!job) return;
+    if (!job || paused) return;
     let live = true;
     let timer: number | undefined;
+    const deadline = window.setTimeout(() => setTimedOutJob(job), jobWaitLimit);
     const poll = async () => {
       if (settledStop.current === job) return;
       try {
@@ -345,6 +353,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
         if (!live || settledStop.current === job) return;
         setObserved({ job, answer: next, missingFrom: next === null ? currentListing.current : undefined });
         if (next?.state !== "working") {
+          window.clearTimeout(deadline);
           api.refresh();
           return;
         }
@@ -355,11 +364,19 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       timer = window.setTimeout(poll, 2000);
     };
     void poll();
-    return () => { live = false; window.clearTimeout(timer); };
-  }, [api, scope, job]);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      window.clearTimeout(deadline);
+    };
+  }, [api, scope, job, paused]);
 
   const run = async (inputs: Record<string, string>, response?: string, confirmed?: boolean) => {
     if (busy.current || active || (job && observedAnswer === null)) return;
+    if (paused) {
+      setTimedOutJob(undefined);
+      return;
+    }
     const request = response === undefined ? { inputs, previous: job ?? null, confirmed } : question.current;
     if (!request) return;
     busy.current = true;
@@ -402,7 +419,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     }
   };
   const answer = jobAnswer === null ? lostJob
-    : !active && immediate && immediate.job === job ? immediate.answer : jobAnswer;
+    : !active && immediate && immediate.job === job ? immediate.answer : paused ? waitExpired : jobAnswer;
   return {
     answer: answer ?? null,
     running: sending || active || (job !== undefined && observedAnswer === null),

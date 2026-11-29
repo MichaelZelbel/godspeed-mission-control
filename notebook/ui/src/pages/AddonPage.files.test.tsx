@@ -178,6 +178,38 @@ it("shows the acknowledged job result while the page listing fails", async () =>
   expect(calls.filter(({ url }) => url === api + "/action")).toHaveLength(1);
 });
 
+it("re-enables a stalled unlisted job's button and retries with the same job ID", async () => {
+  vi.useFakeTimers();
+  let finished = false;
+  let polls = 0;
+  const calls = stub(({ url }) => {
+    if (url === api + "/action") return { data: { state: "working", job: "attempt-1", message: "" } };
+    if (url === job + scope) {
+      polls++;
+      return { data: finished
+        ? { state: "done", message: "Suggestions ready." }
+        : { state: "working", message: "Still processing." } };
+    }
+  });
+  await show();
+  await click("Suggest");
+  await tick(10 * 60_000 - 1);
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  await tick(1);
+  expect(screen.getByText("The add-on is still working. Use the button again to check its latest state.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+  const pollsAtTimeout = polls;
+  await tick(4000);
+  expect(polls).toBe(pollsAtTimeout);
+
+  finished = true;
+  await click("Suggest");
+  expect(calls.filter(({ url }) => url === api + "/action")).toHaveLength(1);
+  expect(screen.getByText("Suggestions ready.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+});
+
 it("shows a recovered job's result and releases its button during a listing outage", async () => {
   vi.useFakeTimers();
   let unavailable = false;
