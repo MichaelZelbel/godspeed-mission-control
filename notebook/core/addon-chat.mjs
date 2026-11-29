@@ -102,7 +102,7 @@ function proposedChanges(answer,input,state,active,question){
   const rows=answer.field_changes??[];
   if(!Array.isArray(rows))throw unreadableReply(new Error('Expected field_changes to be a list'));
   const intent=answer.edit_intent;
-  if(!rows.length)return new Map();
+  if(input.guided&&!rows.length)return new Map();
   if(!input.draft&&intent==null)return input.guided?null:new Map();
   const requested=input.draft?[input.field]:editTargets(input,state,active);
   if(question&&!requested.length&&!negatesEdit(input.message))requested.push(input.field);

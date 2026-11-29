@@ -350,7 +350,9 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
+    const scopedConversation=name==='conversation-chat'&&(input.note_id||input.contact_id||input.person_id||input.page||input.collection_id);
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&
+       !scopedConversation&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
       const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
         input.signal?.throwIfAborted();
         if(error?.name==='AbortError')throw error;

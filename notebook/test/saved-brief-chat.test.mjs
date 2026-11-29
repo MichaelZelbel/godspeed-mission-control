@@ -189,6 +189,9 @@ test('retained chat summarizes guide requests and tolerates an unavailable add-o
  for(const [name,input] of chatInputs(store).filter(([name])=>name!=='addon-chat')){
   assert.deepEqual(await domains.invoke(name,{...input,mode:'summarize',messages},session),{summary:'A guide was requested.'});
  }
+ for(const scope of [{page:'identity'},{contact_id:'contact'},{person_id:'person'},{note_id:'note'},{collection_id:'collection'}]){
+  assert.equal((await domains.invoke('conversation-chat',{...scope,message},session)).reply,'Ordinary chat reply.');
+ }
  assert.equal(lookups,0);
  for(const [name,input] of chatInputs(store).filter(([name])=>name!=='addon-chat')){
   assert.equal((await domains.invoke(name,{...input,message},session)).reply,'Ordinary chat reply.');
