@@ -434,16 +434,33 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     return {form,file};
   }
 
+  // Unlisted jobs can be followed by the button that started them until the notebook restarts.
+  const acknowledgedJobs=new Map();
+  const jobKey=(addonId,pageId,{part,file,fileAction})=>JSON.stringify([addonId,pageId,part,file,fileAction]);
+  const listedJob=(page,scope)=>page?.jobs?.find(entry=>sameJobScope(entry,scope))?.job;
   async function scopedJob(res,addonId,pageId,scope,jobId,stop,missing){
     if(!validJobId(jobId)||!validJobScope(scope))return missing();
     const page=await addonNotebook.page(addonId,pageId,{strict:true});
-    // An add-on whose page lists no jobs (one written before job listings) still has its job
-    // read while the page is open, as before; Stop and recovery stay with listed jobs.
-    if(!stop&&page&&!page.jobs&&page.parts.some(p=>p.id===scope.part)){const answer=await addonNotebook.job(addonId,jobId);return answer?send(res,200,answer):missing();}
-    if(!page?.jobs?.some(entry=>sameJobScope(entry,scope)&&entry.job===jobId))return missing();
+    const installed=addonNotebook.installed(addonId);
+    if(!page||!installed)return missing();
+    const key=jobKey(addonId,pageId,scope), current=listedJob(page,scope);
+    const acknowledged=acknowledgedJobs.get(key);
+    if(current){
+      acknowledgedJobs.delete(key);
+      if(current!==jobId)return missing();
+    }else{
+      if(stop||acknowledged?.job!==jobId||acknowledged.revision!==addonNotebook.revision(installed)
+        ||page.jobs?.some(entry=>entry.job===jobId))return missing();
+      const part=page.parts.find(part=>part.id===scope.part);
+      const command=part?.kind==='files'
+        ?part.files.find(file=>file.id===scope.file)?.actions.find(action=>action.id===scope.fileAction)?.action
+        :scope.file===undefined?part?.action:undefined;
+      if(command!==acknowledged.command)return missing();
+    }
     const answer=await addonNotebook.job(addonId,jobId,{managed:true,stop});
     if(!addonNotebook.installed(addonId))return missing();
     if(!answer||answer.job&&answer.job!==jobId)return send(res,503,{error:'The add-on could not report this job yet.'});
+    if(!current&&acknowledged.state==='working')acknowledged.state=answer.state;
     return send(res,200,answer);
   }
   uiRoot = path.resolve(uiRoot || fileURLToPath(new URL('../ui/dist', import.meta.url)));
@@ -826,22 +843,36 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           }else if(scope.file!==undefined||scope.fileAction!==undefined)return missing();
           if(!command)return missing();
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===values?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
-          const listedJob=page=>page?.jobs?.find(entry=>sameJobScope(entry,scope))?.job;
-          const current=listedJob(page)??null;
-          if(input.previous===undefined&&!part.jobBacked&&!current)return send(res,200,await addonNotebook.action(addonId,command,values));
+          const current=listedJob(page,scope)??null;
+          const key=jobKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);
+          if(!installed)return missing();
+          const revision=addonNotebook.revision(installed), acknowledged=acknowledgedJobs.get(key);
+          const reply=answer=>{
+            if(answer?.state==='working'&&answer.job)acknowledgedJobs.set(key,{job:answer.job,state:'working',revision,command});
+            return send(res,200,answer);
+          };
+          if(input.previous===undefined&&!part.jobBacked&&!current)return reply(await addonNotebook.action(addonId,command,values));
           if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
           const acknowledge=job=>send(res,200,{state:'working',job,message:''});
-          if(input.previous!==current){
-            if(!current)return send(res,409,{error:'Reload this page before starting the job.'});
-            return acknowledge(current);
+          if(current&&input.previous!==current)return acknowledge(current);
+          const unlisted=!current&&acknowledged?.revision===revision&&acknowledged.command===command?acknowledged:undefined;
+          if(unlisted?.state==='working')return acknowledge(unlisted.job);
+          if(!current&&input.previous!==null&&input.previous!==unlisted?.job){
+            return send(res,409,{error:'Reload this page before starting the job.'});
           }
-          const answer=await addonNotebook.action(addonId,command,{
-            ...values,notebookJob:{page:page.id,...scope,previous:current},
-          },{managed:true});
-          if(answer)return send(res,200,answer);
-          const recorded=listedJob(await addonNotebook.page(addonId,page.id,{strict:true}));
-          if(recorded&&(recorded!==current||(await addonNotebook.job(addonId,recorded,{managed:true}))?.state==='working'))return acknowledge(recorded);
-          return send(res,503,{error:'The add-on could not confirm that the job started.'});
+          if(unlisted?.starting)return send(res,409,{error:'This job is already starting.'});
+          if(unlisted)unlisted.starting=true;
+          try{
+            const answer=await addonNotebook.action(addonId,command,{
+              ...values,notebookJob:{page:page.id,...scope,previous:current},
+            },{managed:true});
+            if(answer)return reply(answer);
+            const recorded=listedJob(await addonNotebook.page(addonId,page.id,{strict:true}),scope);
+            if(recorded&&(recorded!==current||(await addonNotebook.job(addonId,recorded,{managed:true}))?.state==='working'))return acknowledge(recorded);
+            return send(res,503,{error:'The add-on could not confirm that the job started.'});
+          }finally{
+            if(unlisted)unlisted.starting=false;
+          }
         }
         if(what==='job'&&req.method==='GET'&&rest){
           const scope=Object.fromEntries(url.searchParams);

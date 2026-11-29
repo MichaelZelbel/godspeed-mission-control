@@ -117,22 +117,29 @@ it("uses listed pictures, confirms removal, and retains a failed upload selectio
   }
 });
 
-it("follows a job from an add-on that lists no jobs while the page is open, without a Stop", async () => {
+it.each([{ jobs: [] }, { jobs: [{ part: "other", job: "other-attempt" }] }])("follows and retries an unlisted job with jobs $jobs", async ({ jobs }) => {
   vi.useFakeTimers();
+  let starts = 0;
   let current = { state: "working", message: "Looking at photos.", progress: 0.25 };
   const calls = stub(({ url }) => {
-    if (url === page) return { data: { id: "photos", title: "Your photos", parts } };
-    if (url === api + "/action") return { data: { state: "working", job: "attempt-1", message: "" } };
+    if (url === page) return { data: { id: "photos", title: "Your photos", parts, jobs } };
+    if (url === api + "/action") return { data: { state: "working", job: "attempt-" + ++starts, message: "" } };
     if (url === job + scope) return { data: current };
+    if (url === api + "/job/attempt-2" + scope) return { data: { state: "done", message: "Suggestions ready." } };
+    if (url === api + "/job/other-attempt?page=photos&part=other") return { data: { state: "working", message: "Other work in progress." } };
   });
   await show();
   await click("Suggest");
   expect(screen.getByText("Looking at photos.")).toBeVisible();
   expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
   expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
-  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-  current = { state: "done", message: "Suggestions ready.", progress: 1 };
+  expect(screen.queryAllByRole("button", { name: "Stop" })).toHaveLength(jobs.length);
+  current = { state: "failed", message: "Could not suggest photos.", progress: 0.25 };
   await tick(2000);
+  expect(screen.getByText("Could not suggest photos.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
+  await click("Suggest");
+  expect(calls.filter(c => c.url === api + "/action").at(-1)?.body).toMatchObject({ previous: "attempt-1" });
   expect(screen.getByText("Suggestions ready.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Suggest" })).toBeEnabled();
   expect(calls.filter(c => c.url === job + scope).length).toBeGreaterThanOrEqual(2);
@@ -233,10 +240,12 @@ it("shows a replacement job's result after a previous immediate reply", async ()
 
 it("keeps a per-file acknowledgement during a page outage and applies the terminal Stop reply", async () => {
   vi.useFakeTimers();
-  let started = false, stopped = false, actions = 0;
+  let started = false, listingBack = false, stopped = false, actions = 0;
   const fileScope = { part: "set", file: "one", fileAction: "keep" };
   const calls = stub(({ url, body }) => {
-    if (url === page && started) return { status: 503, data: { error: "Page unavailable" } };
+    if (url === page && started) return listingBack
+      ? { data: { id: "photos", title: "Your photos", parts, jobs: [{ ...fileScope, job: "attempt-1" }] } }
+      : { status: 503, data: { error: "Page unavailable" } };
     if (url === api + "/action") {
       if (++actions === 1) return { data: { state: "ask", message: "Which reason?" } };
       expect(body).toMatchObject({ ...fileScope, input: { answer: "Good light" }, previous: null });
@@ -260,6 +269,10 @@ it("keeps a per-file acknowledgement during a page outage and applies the termin
   await click("Answer");
   expect(screen.getByText("Page unavailable")).toBeVisible();
   expect(screen.getByText("Half scanned.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  listingBack = true;
+  fireEvent.focus(window);
+  await tick();
   await click("Stop");
   expect(screen.getByText("Scan stopped.")).toBeVisible();
   const observations = calls.filter(({ url }) => url.startsWith(job + "?")).length;

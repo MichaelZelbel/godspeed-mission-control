@@ -23,6 +23,7 @@ const write=(name,value)=>{
 };
 const response=value=>console.log(JSON.stringify(value));
 const slot=()=>read('job.json',null);
+const listing=read('job-listing.json','listed');
 async function claim(update){
   const lock=path.join(own,'lock');
   for(;;){
@@ -39,10 +40,12 @@ if(verb==='pages'){
     write('listing-held.json',true);
     for(let i=0;i<500&&!read('release-listing.json',false);i++)await new Promise(resolve=>setTimeout(resolve,10));
   }
-  response({format:1,pages:[{id:'photos',title:'Your photos',...(read('unlisted.json',false)?{}:{jobs:slot()?[{...slot().scope,job:slot().job}]:[]}),parts:[
+  const jobs=listing==='other'?[{part:'other',job:'other-attempt'}]:listing==='listed'&&slot()?[{...slot().scope,job:slot().job}]:[];
+  response({format:1,pages:[{id:'photos',title:'Your photos',...(listing==='omitted'?{}:{jobs}),parts:[
     {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest'},
+    {kind:'action',id:'other',action:'other',label:'Other action'},
   ]}]});
 }else if(verb==='action'){
   const input=JSON.parse(fs.readFileSync(0,'utf8'));
@@ -60,7 +63,7 @@ if(verb==='pages'){
     if(input.failBeforeClaim)process.exit(2);
     const result=await claim(()=>{
       const current=slot();
-      if(current?.state==='working'||(current?.job??null)!==input.notebookJob.previous)return current;
+      if(current?.state==='working'||listing==='listed'&&(current?.job??null)!==input.notebookJob.previous)return current;
       const {part,file,fileAction}=input.notebookJob;
       const next={scope:{part,file,fileAction},job:'attempt-'+((current?.count??0)+1),count:(current?.count??0)+1,state:'working',message:'Looking at photos.'};
       write('job.json',next);
@@ -259,6 +262,7 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal(next.job,'attempt-2');
   const stop=(cookie,url,part='suggest')=>w.web(url+'/stop',{cookie,body:{page:'photos',part}});
   assert.equal((await stop(first,job)).status,404);
+  assert.equal((await w.web(job+scope,{cookie:first})).status,404);
   const nextJob=api+'/job/attempt-2';
   assert.equal((await stop(first,nextJob,'set')).status,404);
   assert.equal((await stop(undefined,nextJob)).status,401);
@@ -269,25 +273,37 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal(w.read('job.json').count,3);
 });
 
-test('an add-on that lists no jobs still shows a slow button\'s progress and result while the page is open',async t=>{
-  const w=await world(t);
-  w.write('unlisted.json',true);
-  const started=await (await w.request(api+'/action',{body:{page:'photos',part:'suggest',previous:null}})).json();
-  assert.equal(started.state,'working');
-  assert.equal(started.job,'attempt-1');
-  assert.equal((await (await w.request(page)).json()).jobs,undefined);
-  const job=api+'/job/attempt-1',scope='?page=photos&part=suggest';
-  const observed=await w.request(job+scope);
-  assert.equal(observed.status,200);
-  assert.deepEqual(readActionReply(await observed.json(),{observation:true}).message,'Looking at photos.');
-  assert.equal((await w.request(job+'?page=photos&part=missing')).status,404);
-  assert.equal((await w.web(job+scope)).status,401);
-  w.write('job.json',{...w.read('job.json'),state:'done',message:'Suggestions ready.'});
-  const finished=await (await w.request(job+scope)).json();
-  assert.equal(finished.state,'done');
-  assert.equal(finished.message,'Suggestions ready.');
-  assert.equal((await w.request(job+'/stop',{body:{page:'photos',part:'suggest'}})).status,404);
-});
+for(const listing of ['omitted','empty','other']){
+  test(`an acknowledged job reports progress and can retry with an ${listing} job listing`,async t=>{
+    const w=await world(t);
+    w.write('job-listing.json',listing);
+    const start=previous=>w.request(api+'/action',{body:{page:'photos',part:'suggest',previous}});
+    const initial=await start(null);
+    assert.equal(initial.status,200);
+    assert.equal((await initial.json()).job,'attempt-1');
+    const jobs=await (await w.request(page)).json();
+    assert.deepEqual(jobs.jobs,{omitted:undefined,empty:[],other:[{part:'other',job:'other-attempt'}]}[listing]);
+    const job=api+'/job/attempt-1',scope='?page=photos&part=suggest';
+    const observed=await w.request(job+scope);
+    assert.equal(observed.status,200);
+    assert.equal(readActionReply(await observed.json(),{observation:true}).message,'Looking at photos.');
+    assert.equal((await w.request(job+'?page=photos&part=other')).status,404);
+    assert.equal((await w.web(job+scope)).status,401);
+    assert.equal((await w.request(job+'/stop',{body:{page:'photos',part:'suggest'}})).status,404);
+    w.write('job.json',{...w.read('job.json'),state:'failed',message:'Could not suggest photos.'});
+    assert.equal((await (await w.request(job+scope)).json()).message,'Could not suggest photos.');
+    assert.equal((await start('unknown-attempt')).status,409);
+    const retried=await start('attempt-1');
+    assert.equal(retried.status,200);
+    assert.equal((await retried.json()).job,'attempt-2');
+    assert.equal((await w.request(job+scope)).status,404);
+    w.write('job.json',{...w.read('job.json'),state:'done',message:'Suggestions ready.'});
+    const result=await w.request(api+'/job/attempt-2'+scope);
+    assert.equal(result.status,200);
+    assert.equal((await result.json()).message,'Suggestions ready.');
+    assert.equal(w.read('job.json').count,2);
+  });
+}
 
 test('a per-file job recovers and stops only under its original file and action',async t=>{
   const w=await world(t);

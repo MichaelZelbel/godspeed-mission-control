@@ -241,9 +241,7 @@ function useUpload() {
 const working: ActionReply = { state: "working", message: "Working…" };
 const reconnecting: ActionReply = { state: "working", message: "Reconnecting to the add-on…" };
 
-// `listed` is false for an add-on whose page lists no jobs: its job is followed while the page is
-// open, but only a listed job can be stopped.
-function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob?: string, listed = true) {
+function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob?: string) {
   const scope = useMemo(() => ({ part, file, fileAction }), [part, file, fileAction]);
   const settledStop = useRef<string>();
   const [start, setStart] = useState<{ previous?: string; job: string; reply: ActionReply }>();
@@ -258,6 +256,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
   const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
   const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
   const active = jobAnswer?.state === "working";
+  const showStop = active && job === listedJob;
   const current = useRef(job);
   useEffect(() => { current.current = job; }, [job]);
   useEffect(() => {
@@ -313,7 +312,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
     }
   };
   const stop = async () => {
-    if (!job || stopBusy.current) return;
+    if (!job || !showStop || stopBusy.current) return;
     stopBusy.current = true;
     setStopping(job);
     try {
@@ -334,8 +333,8 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listedJob
   return {
     answer: (!active && immediate && immediate.job === job ? immediate.answer : jobAnswer) ?? null,
     running: sending || active || (job !== undefined && observedAnswer === null),
-    canStop: listed && active && stopping === undefined,
-    showStop: listed && active,
+    canStop: showStop && stopping === undefined,
+    showStop,
     active, run, stop,
   };
 }
@@ -371,9 +370,9 @@ function ActionFields({ part, inputs, change }: { part: Part; inputs: Record<str
   ));
 }
 
-function ActionPart({ part, api, listedJob, listed }: { part: Part; api: Api; listedJob?: string; listed: boolean }) {
+function ActionPart({ part, api, listedJob }: { part: Part; api: Api; listedJob?: string }) {
   const [inputs, setInputs] = useState<Record<string, string>>({});
-  const r = useManagedRun(api, { part: part.id! }, listedJob, listed);
+  const r = useManagedRun(api, { part: part.id! }, listedJob);
   return (
     <div className="space-y-2">
       <ActionFields part={part} inputs={inputs} change={setInputs} />
@@ -386,8 +385,8 @@ function ActionPart({ part, api, listedJob, listed }: { part: Part; api: Api; li
   );
 }
 
-function ChoicePart({ part, api, listedJob, listed }: { part: Part; api: Api; listedJob?: string; listed: boolean }) {
-  const r = useManagedRun(api, { part: part.id! }, listedJob, listed);
+function ChoicePart({ part, api, listedJob }: { part: Part; api: Api; listedJob?: string }) {
+  const r = useManagedRun(api, { part: part.id! }, listedJob);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
@@ -454,10 +453,10 @@ function UploadFile({ upload, api }: { upload: Upload; api: Api }) {
   );
 }
 
-function FileAction({ file, partId, action, api, listedJob, listed }: {
-  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listedJob?: string; listed: boolean;
+function FileAction({ file, partId, action, api, listedJob }: {
+  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listedJob?: string;
 }) {
-  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listedJob, listed);
+  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listedJob);
   const label = `${action.title} ${file.title}`;
   return (
     <div className="space-y-2">
@@ -482,7 +481,7 @@ function FileCard({ file, partId, api, jobs }: { file: FileItem; partId: string;
         {file.state && <p className="text-sm text-muted-foreground">{file.state}</p>}
         <div className="flex flex-wrap items-start gap-2">
           {file.actions.map((action) => <FileAction key={action.id} file={file} partId={partId} action={action} api={api}
-            listedJob={jobs?.find((entry) => entry.file === file.id && entry.fileAction === action.id)?.job} listed={jobs !== undefined} />)}
+            listedJob={jobs?.find((entry) => entry.file === file.id && entry.fileAction === action.id)?.job} />)}
           <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>
         </div>
       </CardContent>
@@ -505,13 +504,13 @@ function FilesPart({ part, api, jobs }: { part: Part; api: Api; jobs?: ListedJob
 }
 
 function Body({ part, api, jobs, ...location }: { part: Part; api: Api; jobs?: ListedJob[] } & DraftLocation) {
-  const listedJob = jobs?.find((entry) => entry.file === undefined)?.job, listed = jobs !== undefined;
+  const listedJob = jobs?.find((entry) => entry.file === undefined)?.job;
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return <ActionPart part={part} api={api} listedJob={listedJob} listed={listed} />;
+    case "action": return <ActionPart part={part} api={api} listedJob={listedJob} />;
     case "files": return <FilesPart part={part} api={api} jobs={jobs} />;
-    case "choice": return <ChoicePart part={part} api={api} listedJob={listedJob} listed={listed} />;
+    case "choice": return <ChoicePart part={part} api={api} listedJob={listedJob} />;
     case "steps": return <StepsPart part={part} />;
     case "people": return <PeoplePart part={part} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
