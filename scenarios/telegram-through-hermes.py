@@ -67,6 +67,13 @@ def drive(args):
     db = SessionDB()
     results = {}
     for case in json.load(open(args.cases, encoding="utf-8")):
+        if case["name"] == "cron":
+            chat = case.get("chat")
+            if type(chat) not in (int, float) or not 0 < abs(chat) < 2**52 or chat % 1:
+                raise SystemExit("the scheduled case needs a valid numeric chat ID")
+            chat = int(chat)
+        else:
+            chat = case.get("chat", "31415")
         session = case["session"]
         if db.get_session(session) is None:
             db.create_session(session, case.get("source", "telegram"))
@@ -76,7 +83,7 @@ def drive(args):
         replacements = invoke_hook("transform_llm_output", response_text=case["draft"], session_id=session,
                                    model="scenario", platform=case.get("platform", "telegram"), turn_id=case["name"])
         text = next((r for r in replacements if isinstance(r, str) and r), case["draft"])
-        result = asyncio.run(adapter.send(str(case.get("chat", "31415")), text))
+        result = asyncio.run(adapter.send(str(chat), text))
         requests = sent[before:]
         results[case["name"]] = {"user": case.get("user", ""), "draft": case["draft"], "platform": case.get("platform", "telegram"),
                                  "hook_text": text, "delivered": bool(getattr(result, "success", False)),

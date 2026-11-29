@@ -173,13 +173,16 @@ check_scheduled_delivery() { # <turns.json>
   reason=$("$NODE" - "$1" "$CASES" <<'JS'
 const fs = require("node:fs");
 const { cron } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const { chat } = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).find(c => c.name === "cron");
+const chat = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).find(c => c.name === "cron")?.chat;
 
 function reject(reason) {
   console.log(reason);
   process.exit(1);
 }
 
+if (!Number.isInteger(chat) || chat === 0 || Math.abs(chat) >= 2 ** 52) {
+  reject("the scheduled case needs a valid numeric chat ID");
+}
 if (cron.delivered !== true) reject("the scheduled delivery did not report success");
 if (!Array.isArray(cron.requests)) {
   reject("the scheduled delivery lacks its raw requests; recapture with the updated scenario");
@@ -195,7 +198,8 @@ const { request, parse_mode: mode } = record;
 
 function ordinaryRequest(request) {
   if (!request || typeof request.text !== "string" || !request.text ||
-      ![chat, String(chat)].includes(request.chat_id) ||
+      Buffer.byteLength(request.text, "utf8") > 32768 ||
+      (request.chat_id !== chat && request.chat_id !== String(chat)) ||
       (request.parse_mode ?? null) !== mode || ![null, "MarkdownV2"].includes(mode)) return false;
 
   // SDK api_kwargs can override the checked fields, and reply and topic arguments can prevent delivery.
