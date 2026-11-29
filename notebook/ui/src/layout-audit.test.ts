@@ -61,6 +61,7 @@ type RouteCheck = {
 
 const MISSING = "missing";
 const ADDON_PAGE = "/dashboard/addons/wingman/layout";
+const ADDON_FIELD_PAGE = "/dashboard/addons/wingman/field-layout";
 const ROUTES: RouteCheck[] = [
   { pattern: "/setup", urls: () => ["/setup"] },
   { pattern: "/shared/:token", urls: (s) => (s ? [`/shared/${s.sharedToken}`] : [`/shared/${MISSING}`]) },
@@ -211,11 +212,16 @@ async function seed(notebook: RealNotebook): Promise<Seeded> {
   mkdirSync(bin, { recursive: true });
   const addon = {
     format: 1, menu: { title: "Layout add-on", icon: "heart" },
-    pages: [{ id: "layout", title: "Layout add-on page", walk: false, intro: SPACED, parts: [
-      { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
-      { kind: "list", id: "packing", title: "Packing list", bind: { note: "Trip to Lisbon.md", section: "Packing" } },
-      { kind: "choice", id: "city", title: "Pick a city", action: "pick", value: "lisbon", choices: [{ id: "lisbon", title: "Lisbon" }, { id: "porto", title: "Porto" }] },
-    ] }],
+    pages: [
+      { id: "layout", title: "Layout add-on page", intro: SPACED, parts: [
+        { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
+        { kind: "choice", id: "city", title: "Pick a city", action: "pick", value: "lisbon", choices: [{ id: "lisbon", title: "Lisbon" }, { id: "porto", title: "Porto" }] },
+      ] },
+      { id: "field-layout", title: "Wingman field layout", walk: false, intro: SPACED, parts: [
+        { kind: "text", id: "plans", label: "Travel plans", guide: SPACED, bind: { note: "Trip to Lisbon.md", section: "Plans" } },
+        { kind: "list", id: "packing", title: "Packing list", bind: { note: "Trip to Lisbon.md", section: "Packing" } },
+      ] },
+    ],
   };
   writeFileSync(join(bin, "godspeed-wingman.mjs"), `console.log(${JSON.stringify(JSON.stringify(addon))});\n`);
   writeFileSync(join(addons, "added.json"), JSON.stringify({ wingman: { commit: "layout-fixture", checked_at: "2026-11-28T00:00:00Z" } }));
@@ -597,7 +603,7 @@ describe("every page at a phone's and a desktop's width", () => {
           [`/trackers/habits/${seeded.habit}`, SPACED],
           [`/trackers/habits/${seeded.habitUnbroken}`, UNBROKEN],
           [`/shared/${seeded.sharedToken}`, UNBROKEN],
-          [ADDON_PAGE, "Layout add-on page", "Travel plans", "Packing list", "Pick a city"],
+          [ADDON_PAGE, "Layout add-on page", "Travel plans", "Pick a city"],
           ["/collections", COLLECTION_SPACED],
           ["/dashboard/media", `${UNBROKEN}.png`],
         ]) {
@@ -1300,8 +1306,8 @@ describe("every page at a phone's and a desktop's width", () => {
           if (operation === "accept") accepts.push(token);
           await route.fulfill({ json: { state: "saved", warnings: [] } });
         });
-        await page.goto(seededNotebook.base + ADDON_PAGE + "?guide=1");
-        await page.getByRole("heading", { name: "Layout add-on page" }).waitFor(WAIT);
+        await page.goto(seededNotebook.base + ADDON_FIELD_PAGE + "?guide=1");
+        await page.getByRole("heading", { name: "Wingman field layout" }).waitFor(WAIT);
         expect(await page.getByRole("button", { name: "Lead me through" }).count()).toBe(0);
         const pane = page.locator("[data-addon-page-pane]");
         const sampleScroll = async () => {
@@ -1355,7 +1361,7 @@ describe("every page at a phone's and a desktop's width", () => {
           if (field === "plans") {
             await useButton.evaluate(el => el.scrollIntoView({ block: "center" }));
             const endSaveSample = await sampleScroll();
-            const refreshed = page.waitForResponse(response => response.url().endsWith("/pages/layout") && response.ok());
+            const refreshed = page.waitForResponse(response => response.url().endsWith("/pages/field-layout") && response.ok());
             await useButton.click();
             await refreshed;
             await card.getByText("Suggestion saved.").waitFor(WAIT);
