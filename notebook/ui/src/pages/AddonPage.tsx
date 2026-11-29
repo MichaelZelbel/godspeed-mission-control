@@ -11,7 +11,7 @@ import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type Ad
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
-import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
+import { answerUrl, jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
 import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
 // The add-on declares the page as data. The notebook draws it with its own components.
@@ -182,8 +182,13 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       if (!r.ok) throw new Error(r.data.error || "The job could not be read.");
       return readActionReply(r.data, { observation: true });
     },
-    stop: async (scope, job) => {
-      const r = await send(stopUrl(id, job), { page: pageId, ...scope });
+    answer: async (scope, job, phase, answer) => {
+      const r = await send(answerUrl(id, job), { page: pageId, ...scope, phase, answer });
+      if (!r.ok) throw new Error(r.data.error || "The answer could not be saved.");
+      return readActionReply(r.data, { observation: true });
+    },
+    stop: async (scope, job, phase) => {
+      const r = await send(stopUrl(id, job), { page: pageId, ...scope, phase });
       if (!r.ok) throw new Error(r.data.error || "The job could not be stopped.");
       return readActionReply(r.data, { observation: true });
     },

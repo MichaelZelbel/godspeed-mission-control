@@ -32,6 +32,7 @@ function filesPart(raw){
       actions:uniqueEntries(file.actions,'id').filter(item=>validId(item.action)).map(item=>({
         id:item.id,title:line(item.title,120)||item.id,action:item.action,
         confirm:item.confirm===true||item.id==='drop'||item.action==='drop',
+        ...(item.continuable===true?{continuable:true}:{}),
       })),
     })),
     uploads:uniqueEntries(raw.uploads,'kind').filter(item=>validId(item.action)).map(item=>({
@@ -79,6 +80,7 @@ function part(raw,seen){
   }
   if(kind==='action'){out.action=idPattern.test(raw.action||'')?raw.action:'';out.label=line(raw.label,80)||out.title;out.inputs=list(raw.inputs).slice(0,8).map(i=>({id:line(i?.id,80),label:line(i?.label,120)})).filter(i=>i.id);}
   if(kind==='action'&&out.action&&raw.jobBacked===true)out.jobBacked=true;
+  if(out.action&&raw.continuable===true)out.continuable=true;
   if(kind==='files')Object.assign(out,filesPart(raw));
   return out;
 }
@@ -227,25 +229,25 @@ export class AddonNotebook{
     return r.code===0?{changed:true}:{changed:false,message:'Saved. The add-on could not be told about it yet.'};
   }
   // `action <id>` with the person's inputs on stdin; the reply is {state,message,refresh}.
-  async action(id,actionId,input,{managed=false,signal}={}){
+  async action(id,actionId,input,{managed=false,expectedJob,revision,signal}={}){
     const found=this.installed(id);
-    if(!found?.entry.pages||!idPattern.test(actionId||''))return null;
+    if(!found?.entry.pages||!idPattern.test(actionId||'')||revision!==undefined&&this.revision(found)!==revision)return null;
     const r=await this.run(found,[found.entry.pages[0],'action',actionId],{input:JSON.stringify(input??{}),timeoutMs:120000,signal});
     signal?.throwIfAborted();
     this.cache.delete(id);
-    return reply(r,{managed,start:true});
+    return reply(r,{managed,start:true,expectedJob});
   }
-  async job(id,jobId,{managed=false,stop=false}={}){
+  async job(id,jobId,{managed=false,stop=false,operation,expectedJob,revision}={}){
     const found=this.installed(id);
-    if(!found?.entry.pages||!jobPattern.test(jobId||''))return null;
-    const answer=reply(await this.run(found,[found.entry.pages[0],'job',jobId,...(stop?['--stop']:[])],{timeoutMs:20000}),{managed,observation:managed});
+    if(!found?.entry.pages||!jobPattern.test(jobId||'')||revision!==undefined&&this.revision(found)!==revision)return null;
+    const answer=reply(await this.run(found,[found.entry.pages[0],'job',jobId,...(stop?['--stop']:[])],{timeoutMs:20000,input:operation?JSON.stringify({operation}):undefined}),{managed,observation:managed,expectedJob});
     if(answer&&answer.state!=='working')this.cache.delete(id);
     return answer;
   }
 }
 
 const failed={state:'failed',message:'The add-on did not answer.',refresh:false};
-function reply(r,{managed=false,observation=false,start=false}={}){
+function reply(r,{managed=false,observation=false,start=false,expectedJob}={}){
   const invalid=managed?null:failed;
   if(r.code!==0)return invalid;
   try{
@@ -253,7 +255,9 @@ function reply(r,{managed=false,observation=false,start=false}={}){
     const job=(managed||start?validJobId(v?.job):jobPattern.test(v?.job||''))?v.job:undefined;
     const state=start&&v?.state===undefined&&job?'working':v?.state;
     if(!['done','failed','working','ask'].includes(state))return invalid;
-    if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
+    if(expectedJob){
+      if((state==='working'||state==='ask')&&job!==expectedJob||v.job!==undefined&&job!==expectedJob)return invalid;
+    }else if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
     const choices=v.choices===undefined?undefined:readChoices(v.choices);
     if(choices&&state!=='ask')return invalid;
     return {

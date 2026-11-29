@@ -398,6 +398,57 @@ Ordinary, choice and per-file actions can recover jobs after reload or on anothe
 - The notebook polls `GET /api/addons/<addon>/job/<job>?page=<page>&part=<part>` immediately and two seconds after each reply while working. Per-file observations also send `file` and `fileAction` as query parameters. The underlying `job <id>` command reports `working`, `done` or `failed`, with a plain message and optional progress from 0 to 1. Give a failed job a single sentence explaining why. Keep the state and result readable across notebook restarts. The notebook retries temporary status failures and reads the page again when the listed attempt changes.
 - The Stop button posts `{page,part}` (also `file` and `fileAction` for a per-file button) to `/api/addons/<addon>/job/<job>/stop`. The notebook checks that the attempt is still listed and calls `job <id> --stop`. Stop the named attempt durably, accept repeated stops, and return the actual state. Use `failed` with a short stopped reason if cancellation won. If completion won, return that result. Keep reporting `working` until cancellation settles.
 
+#### Jobs that wait for an answer
+
+Set `"continuable": true` on an action part, choice part or individual file action to use
+this protocol. Continue to list the current attempt, including while it waits for an answer.
+Each attempt can accept one answer. A reply with `choices` offers buttons, and an empty or
+absent list offers a text field. Keep a waiting question and its choices stable until the
+attempt leaves `ask`.
+
+- The notebook reserves the attempt ID and saves the original inputs and verified
+  confirmation in its private, device-local state. The same person can recover it in
+  any browser signed in to that notebook. On stdin, the add-on receives the original
+  inputs and the notebook's `confirmed` boolean and job context. For example:
+
+  ```json
+  {"query":"Beach","confirmed":false,"notebookJob":{"page":"lookup","part":"search","previous":null,"attempt":"45a66751-4649-498f-b171-e35e12867394"}}
+  ```
+
+  Atomically compare `previous` and claim the slot with the supplied `attempt` before
+  starting work. If the slot already holds that ID, reply with its current state. A
+  stale predecessor returns the actual current job. Use the reserved ID in the listing
+  and replies. A definitive rejection can reply `failed` without creating a job. If the
+  command fails without a definitive reply, a retry can carry the same ID and original
+  inputs.
+
+- `job <id>` can return
+  `{"state":"ask","job":"45a66751-4649-498f-b171-e35e12867394","message":"What next?","choices":[{"id":"keep","title":"Keep this result"}]}`.
+  The add-on supplies the exact job ID for working and waiting replies. The notebook
+  adds a phase to live scoped replies. The browser posts `{page,part,phase,answer}`
+  to `/api/addons/<addon>/job/<job>/answer`, including `file` and `fileAction` for a
+  per-file button. Stop includes the phase too. The notebook accepts one Answer or
+  Stop in that phase. Status can briefly return 503 if the add-on cannot confirm the
+  result. A losing or stale request on a live job gets 409, and an obsolete scope gets
+  404. A repeat on an attempt that already settled gets its current listed result.
+
+- An accepted answer invokes the same action with the original inputs, original
+  verified `confirmed` value, the answer, and the exact scope and operation. For
+  example, a confirmed file action receives:
+
+  ```json
+  {"file":"beach","confirmed":true,"answer":"keep","notebookJob":{"page":"lookup","part":"photos","file":"beach","fileAction":"scan","resume":{"job":"45a66751-4649-498f-b171-e35e12867394","operation":"aa21a413-b839-4cc3-a026-2db343819951"}}}
+  ```
+
+  A winning Stop invokes `job <id> --stop` with `{"operation":"<uuid>"}` on stdin.
+  Atomically record the operation ID with the state transition on the exact attempt
+  before resuming or cancelling. If the same operation arrives again after a lost
+  reply, return that attempt's current state without applying it again. A resume
+  returns `working`, `done` or `failed`. If it returns `working`, the notebook issues a
+  new phase and only that phase can Stop the resumed work. Keep the terminal result
+  listed until a successor replaces it. The notebook deletes the saved inputs and
+  intent once it verifies settlement or retirement.
+
 ## Adding and removing an add-on
 
 Godspeed adds an add-on when asked (a chat, Settings > Add-ons, or `godspeed addon add <name|repository>`; removed the same three ways, with `godspeed addon remove <name> [--keep|--delete]`),

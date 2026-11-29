@@ -24,14 +24,15 @@ export type Part = { kind: string; id?: string; title?: string; binding?: string
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type JobScope = { part: string; file?: string; fileAction?: string };
 export type ListedJob = JobScope & { job: string };
-export type ActionReply = { state: string; message: string; job?: string; progress?: number; choices?: { id: string; title: string }[] };
+export type ActionReply = { state: string; message: string; job?: string; phase?: string; progress?: number; choices?: { id: string; title: string }[] };
 export type Api = {
   save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   actLegacy: (part: string, command: string, input: Record<string, string>) => Promise<ActionReply>;
   job: (job: string) => Promise<ActionReply>;
   act: (scope: JobScope, input: Record<string, string>, previous: string | null, confirmed?: boolean, command?: string) => Promise<ActionReply>;
   observe: (scope: JobScope, job: string) => Promise<ActionReply | null>;
-  stop: (scope: JobScope, job: string) => Promise<ActionReply>;
+  answer: (scope: JobScope, job: string, phase: string, answer: string) => Promise<ActionReply>;
+  stop: (scope: JobScope, job: string, phase?: string) => Promise<ActionReply>;
   upload: (url: string, file: File) => Promise<ActionReply>;
   refresh: () => void;
 };
@@ -388,7 +389,7 @@ const waitExpired: ActionReply = {
 
 type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
 
-function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}) {
+function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}, continuable = false) {
   const { slot, exchange, ownsSlot, publish } = useActionSlot(command ?? "", location);
   const scope = useMemo(() => ({ part, file, fileAction }), [part, file, fileAction]);
   const listedJob = listing.jobs?.find((entry) => entry.part === part && entry.file === file && entry.fileAction === fileAction)?.job;
@@ -399,15 +400,18 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null; missingFrom?: JobListing }>();
   const [timedOutJob, setTimedOutJob] = useState<string>();
   const [sending, setSending] = useState(false);
-  const [stopping, setStopping] = useState<string>();
+  const [changingJob, setChangingJob] = useState(false);
+  const pollGeneration = useRef(0);
   const busy = useRef(false);
-  const stopBusy = useRef(false);
+  const changing = useRef(false);
   const job = start && start.previous === listedJob ? start.job : listedJob;
   const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
   const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
   const paused = job !== undefined && timedOutJob === job && job !== listedJob && jobAnswer?.state === "working";
   const active = jobAnswer?.state === "working" && !paused;
-  const showStop = active && job === listedJob;
+  const waiting = jobAnswer?.state === "ask" && !!jobAnswer.phase;
+  const phase = observedAnswer?.phase;
+  const showStop = (active || waiting) && job === listedJob && (!continuable || !!phase);
   const current = useRef(job);
   useEffect(() => { current.current = job; }, [job]);
   useEffect(() => {
@@ -422,7 +426,8 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   }, [listing, listedJob, observed, publish]);
 
   useEffect(() => {
-    if (!job || paused) return;
+    if (!job || paused || changingJob) return;
+    const generation = pollGeneration.current;
     let live = true;
     let timer: number | undefined;
     const deadline = window.setTimeout(() => setTimedOutJob(job), jobWaitLimit);
@@ -430,15 +435,15 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       if (settledStop.current === job) return;
       try {
         const next = await api.observe(scope, job);
-        if (!live || settledStop.current === job) return;
+        if (!live || !ownsSlot() || generation !== pollGeneration.current || settledStop.current === job) return;
         setObserved({ job, answer: next, missingFrom: next === null ? currentListing.current : undefined });
-        if (next?.state !== "working") {
+        if (next?.state !== "working" && next?.state !== "ask") {
           window.clearTimeout(deadline);
           api.refresh();
           return;
         }
       } catch {
-        if (!live || settledStop.current === job) return;
+        if (!live || !ownsSlot() || generation !== pollGeneration.current || settledStop.current === job) return;
         setObserved({ job, answer: reconnecting });
       }
       timer = window.setTimeout(poll, 2000);
@@ -449,10 +454,10 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       window.clearTimeout(timer);
       window.clearTimeout(deadline);
     };
-  }, [api, scope, job, paused]);
+  }, [api, scope, job, paused, changingJob, ownsSlot]);
 
   const run = async (inputs: Record<string, string>, response?: string, confirmed?: boolean) => {
-    if (busy.current || active || (job && observedAnswer === null)) return;
+    if (busy.current || changing.current || active || waiting || (job && observedAnswer === null)) return;
     if (paused) {
       setTimedOutJob(undefined);
       return;
@@ -472,7 +477,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       const values = response === undefined ? request.input : { ...request.input, answer: response };
       const next = await api.act(scope, values, request.previous ?? null, request.confirmed, command);
       if (!ownsRequest()) return;
-      if (next.state === "working" && next.job) {
+      if ((next.state === "working" || next.phase) && next.job) {
         publish(undefined);
         setStart({ previous: listedJob, job: next.job, reply: next });
       } else {
@@ -490,33 +495,40 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       setSending(false);
     }
   };
-  const stop = async () => {
-    if (!job || !showStop || stopBusy.current) return;
-    stopBusy.current = true;
-    setStopping(job);
+  const changeJob = async (response?: string) => {
+    if (!job || changing.current) return;
+    const operation = response === undefined
+      ? showStop && (() => api.stop(scope, job, phase))
+      : waiting && phase && (() => api.answer(scope, job, phase, response));
+    if (!operation) return;
+    changing.current = true;
+    pollGeneration.current++;
+    setChangingJob(true);
     try {
-      const next = await api.stop(scope, job);
-      if (current.current === job && next.state !== "working") {
+      const next = await operation();
+      if (!ownsSlot() || current.current !== job) return;
+      setObserved({ job, answer: next });
+      if (next.state === "done" || next.state === "failed") {
         settledStop.current = job;
-        setObserved({ job, answer: next });
         api.refresh();
       }
-    }
-    catch {
-      if (current.current === job) toast.error("The stop could not be confirmed. The notebook is still checking this job.");
+    } catch (error) {
+      if (ownsSlot() && current.current === job) toast.error(failedAction(error).message);
     } finally {
-      stopBusy.current = false;
-      setStopping(undefined);
+      changing.current = false;
+      setChangingJob(false);
     }
   };
   const answer = jobAnswer === null ? lostJob
-    : sending ? working : !active && exchange && exchange.previous === (job ?? null) ? exchange.reply : paused ? waitExpired : jobAnswer;
+    : sending || changingJob ? working : !active && !waiting && exchange && exchange.previous === (job ?? null)
+      ? exchange.reply : paused ? waitExpired : jobAnswer;
   return {
     answer: answer ?? null,
-    running: sending || active || (job !== undefined && observedAnswer === null),
-    canStop: showStop && stopping === undefined,
+    running: sending || changingJob || active || waiting || (job !== undefined && observedAnswer === null),
+    canStop: showStop && !changingJob,
     showStop,
-    active, run, stop, form: slot.form,
+    run, stop: () => changeJob(), form: slot.form,
+    submit: (response: string) => waiting ? changeJob(response) : run({}, response),
   };
 }
 
@@ -571,7 +583,7 @@ function ActionFields({ part, inputs, change }: { part: Part; inputs: Record<str
 }
 
 function ActionPart({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
-  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location);
+  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location, part.continuable === true);
   const [inputs, setInputs] = useState(() => r.form ?? {});
   return (
     <div className="space-y-2">
@@ -580,7 +592,7 @@ function ActionPart({ part, api, listing, ...location }: { part: Part; api: Api;
         <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
         {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run(inputs, answer)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
     </div>
   );
 }
@@ -599,7 +611,7 @@ function LegacyChoicePart({ part, api, ...location }: { part: Part; api: Api } &
 }
 
 function ChoicePart({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
-  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location);
+  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location, part.continuable === true);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
@@ -607,7 +619,7 @@ function ChoicePart({ part, api, listing, ...location }: { part: Part; api: Api;
         {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
       </RadioGroup>
       {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({}, answer)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
     </div>
   );
 }
@@ -649,7 +661,7 @@ function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: s
 
 type FileItem = {
   id: string; title: string; state: string; preview?: string; download: string;
-  actions: { id: string; title: string; confirm: boolean }[];
+  actions: { id: string; title: string; confirm: boolean; continuable?: boolean }[];
 };
 type Upload = { kind: string; title: string; url: string };
 
@@ -684,7 +696,7 @@ function UploadFile({ upload, api }: { upload: Upload; api: Api }) {
 function FileAction({ file, partId, action, api, listing }: {
   file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listing: JobListing;
 }) {
-  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listing);
+  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listing, undefined, {}, action.continuable);
   const label = `${action.title} ${file.title}`;
   return (
     <div className="space-y-2">
@@ -695,7 +707,7 @@ function FileAction({ file, partId, action, api, listing }: {
         }}>{action.title}</Button>
         {r.showStop && <Button size="sm" variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({}, answer)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
     </div>
   );
 }
@@ -737,10 +749,10 @@ function Body({ part, api, listing, addon, page, ...location }: { part: Part; ap
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return managed ? <ActionPart key={part.action} part={part} api={api} listing={listing} {...location} />
+    case "action": return managed || part.continuable ? <ActionPart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyActionPart key={part.action} part={part} api={api} {...location} />;
     case "files": return <FilesPart part={part} api={api} listing={listing} />;
-    case "choice": return managed ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
+    case "choice": return managed || part.continuable ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyChoicePart key={part.action} part={part} api={api} {...location} />;
     case "steps": return <StepsPart part={part} addon={addon} />;
     case "people": return <PeoplePart part={part} addon={addon} page={page} />;

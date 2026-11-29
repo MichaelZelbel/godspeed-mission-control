@@ -34,3 +34,12 @@ test('projected people rows validate declared discussions',()=>{
   assert.equal(readAddonPage(page),page);
   assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,discussions:[{id:'prepare'}]}]}]}));
 });
+
+test('an observed question belongs to a valid job and a notebook phase',()=>{
+  const question={state:'ask',message:'Choose',job:'attempt-1',phase:'9be9daa9-45dd-4662-afe7-f2fc9bab0646',choices:[{id:'keep',title:'Keep'}]};
+  assert.equal(readActionReply(question,{observation:true}),question);
+  for(const invalid of [{phase:undefined},{phase:'from-the-addon'},{job:undefined},{job:'..'},{choices:[{id:'keep'}]}]){
+    assert.throws(()=>readActionReply({...question,...invalid},{observation:true}));
+  }
+  assert.throws(()=>readActionReply(question,{terminal:true}));
+});

@@ -60,10 +60,10 @@ export function syncFolder(dir){
 }
 // `sync: false` leaves the folder to the caller, who syncs each folder once
 // after many writes (a transaction) instead of once per file.
-export function atomic(file, text, { sync = true } = {}) {
+export function atomic(file, text, { sync = true, mode } = {}) {
   const dir = path.dirname(file); fs.mkdirSync(dir, { recursive: true });
   const tmp = file + '.' + randomUUID() + '.tmp';
-  const fd = fs.openSync(tmp, 'wx');
+  const fd = fs.openSync(tmp, 'wx', mode);
   try {
     try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     retrying(()=>fs.renameSync(tmp,file));

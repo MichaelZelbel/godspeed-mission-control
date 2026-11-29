@@ -24,6 +24,8 @@ export const readDiscussions = value => readOptions(value, true);
 
 export const validJobId = value => text(value) && value !== '.' && value !== '..' && addonJobPattern.test(value);
 
+export const validJobPhase = value => text(value) && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+
 export function validJobScope(value) {
   return id(value?.part) && (
     (value.file === undefined && value.fileAction === undefined) ||
@@ -35,6 +37,7 @@ export function readAddonPage(value) {
   if (id(value?.id) && text(value.title) &&
       (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
       entries(value.parts, part => text(part?.kind) &&
+        (part.continuable === undefined || typeof part.continuable === 'boolean') &&
         (part.kind !== 'files' || validFilesPart(part)) &&
         (part.kind !== 'steps' || validStepsPart(part)) &&
         (part.kind !== 'people' || entries(part.people, person =>
@@ -52,15 +55,18 @@ function validStepsPart(part) {
 function validFilesPart(part) {
   return id(part.id) && entries(part.files, file => id(file?.id) && text(file.title) && text(file.state) &&
     text(file.download) && (file.preview === undefined || text(file.preview)) &&
-    entries(file.actions, action => id(action?.id) && text(action.title) && typeof action.confirm === 'boolean')) &&
+    entries(file.actions, action => id(action?.id) && text(action.title) && typeof action.confirm === 'boolean' &&
+      (action.continuable === undefined || typeof action.continuable === 'boolean'))) &&
     entries(part.uploads, upload => id(upload?.kind) && text(upload.title) && text(upload.url)) &&
     (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url)));
 }
 
 export function readActionReply(value, {terminal = false, observation = false} = {}) {
-  const states = terminal ? ['done','failed'] : observation ? ['done','failed','working'] : ['done','failed','working','ask'];
+  const states = terminal ? ['done','failed'] : ['done','failed','working','ask'];
   if (states.includes(value?.state) && text(value.message) &&
       (value.job === undefined || validJobId(value.job)) &&
+      (value.phase === undefined || validJobPhase(value.phase) && validJobId(value.job)) &&
+      (!observation || value.state !== 'ask' || validJobPhase(value.phase)) &&
       (value.progress === undefined || Number.isFinite(value.progress))) {
     if (value.choices !== undefined) {
       if (value.state !== 'ask') throw new Error('The add-on returned choices without a question.');

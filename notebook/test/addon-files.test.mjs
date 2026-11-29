@@ -44,7 +44,7 @@ if(verb==='pages'){
   response({format:1,pages:[{id:'photos',title:'Your photos',...(listing==='omitted'?{}:{jobs}),parts:[
     {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
-    {kind:'action',id:'suggest',action:'suggest',label:'Suggest'},
+    {kind:'action',id:'suggest',action:'suggest',label:'Suggest',continuable:read('continuable.json',false)},
     {kind:'action',id:'other',action:'other',label:'Other action'},
   ]}]});
 }else if(verb==='action'){
@@ -59,6 +59,37 @@ if(verb==='pages'){
       write('files.json',[...photos,{id:'adopted',title:'Adopted',state:'New',path:adopted,mediaType:'image/png'}]);
       response({state:'done',message:'Photo kept.'});
     }
+  }else if(input.notebookJob?.attempt||input.notebookJob?.resume){
+    const envelope=input.notebookJob;
+    if(!envelope.resume&&read('reject-start.json',false)) {
+      write('start.json',input);
+      process.exit(2);
+    }
+    const result=await claim(()=>{
+      const current=slot();
+      const {part,file,fileAction}=envelope;
+      if(envelope.resume){
+        const {job,operation}=envelope.resume;
+        if(current?.job!==job||JSON.stringify(current.scope)!==JSON.stringify({part,file,fileAction}))return null;
+        write('resume-calls.json',read('resume-calls.json',0)+1);
+        if(current.operation===operation)return current;
+        if(current.state!=='ask')return null;
+        const next={...current,operation,state:'working',message:'Resumed.'};
+        delete next.choices;
+        write('resume.json',input);
+        write('answers.json',read('answers.json',0)+1);
+        write('job.json',next);
+        return next;
+      }
+      write('start.json',input);
+      if(current?.job===envelope.attempt)return current;
+      if((current?.job??null)!==envelope.previous||['working','ask'].includes(current?.state))return current;
+      const next={scope:{part,file,fileAction},job:envelope.attempt,count:(current?.count??0)+1,state:'working',message:'Looking.'};
+      write('job.json',next);
+      return next;
+    });
+    if(!result||read(envelope.resume?'lose-resume.json':'lose-start.json',false))process.exit(2);
+    response(result);
   }else if(id==='suggest'||id==='analyze'){
     if(read('hold-action.json',false)){
       const count=read('action-calls.json',0)+1;
@@ -93,7 +124,16 @@ if(verb==='pages'){
   const result=await claim(()=>{
     const current=slot();
     if(current?.job!==id)process.exitCode=2;
-    else if(flag==='--stop'&&current.state==='working'){
+    else if(flag==='--stop'&&read('continuable.json',false)){
+      const {operation}=JSON.parse(fs.readFileSync(0,'utf8'));
+      if(!operation)process.exit(2);
+      if(current.operation!==operation&&['working','ask'].includes(current.state)){
+        write('stops.json',read('stops.json',0)+1);
+        delete current.choices;
+        Object.assign(current,{operation,state:read('keep-stopping.json',false)?'working':'failed',message:'Stopped.'});
+        write('job.json',current);
+      }
+    }else if(flag==='--stop'&&current.state==='working'){
       Object.assign(current,{state:'failed',message:'Stopped.'});
       write('job.json',current);
     }
@@ -315,6 +355,109 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await observe(first,nextJob)).message,'Stopped.');
   assert.equal((await (await start('attempt-2')).json()).job,'attempt-3');
   assert.equal(w.read('job.json').count,3);
+});
+
+test('a recovered continuation reserves the original request and applies only the phase winner',async t=>{
+  const w=await world(t);
+  const dir=path.join(w.root,'.godspeed','addon-continuations');
+  const jobScope={page:'photos',part:'suggest'};
+  const start=(input,previous=null)=>w.request(api+'/action',{body:{...jobScope,previous,input}});
+  const json=async(p,status=200)=>{
+    const response=await p, data=await response.json();
+    assert.equal(response.status,status,JSON.stringify(data));
+    return data;
+  };
+  w.write('continuable.json',true);
+  w.write('reject-start.json',true);
+  await json(start({query:'Original',notebookJob:{attempt:'fake'},confirmed:true}),503);
+  const [record]=fs.readdirSync(dir);
+  const job=w.read('start.json').notebookJob.attempt;
+  assert.ok(job);
+  if(process.platform!=='win32')assert.equal(fs.statSync(path.join(dir,record)).mode&0o777,0o600);
+  await w.restart();
+  w.write('reject-start.json',false);
+  w.write('lose-start.json',true);
+  assert.equal((await json(start({query:'Replacement'}))).job,job);
+  assert.equal(w.read('start.json').query,'Original');
+  const route=api+'/job/'+job;
+  const first=await w.login(), second=await w.login();
+  const observe=(cookie,id=job)=>w.web(api+'/job/'+id+'?'+new URLSearchParams(jobScope),{cookie});
+  const mutate=(cookie,operation,fields={},id=job)=>w.web(api+'/job/'+id+'/'+operation,{cookie,body:{...jobScope,...fields}});
+  const working=await json(observe(first));
+  assert.equal(working.state,'working');
+  const wait=(choices)=>w.write('job.json',{...w.read('job.json'),state:'ask',message:'What next?',...(choices?{choices}:{})});
+  wait([{id:'keep',title:'Keep <this>'},{id:'skip',title:'Skip'}]);
+  await w.restart();
+  const waiting=await json(observe(second));
+  assert.equal(waiting.state,'ask');
+  assert.equal(waiting.phase,working.phase);
+  readActionReply(waiting,{observation:true});
+  await json(mutate(second,'answer',{phase:waiting.phase,answer:'fake'}),400);
+  await json(mutate(second,'answer',{phase:waiting.phase,answer:'keep',input:{query:'Injected'}}),400);
+  await json(mutate(second,'answer',{phase:waiting.phase,answer:'keep',part:'other'}),404);
+  await json(mutate(second,'stop'),409);
+  w.write('lose-resume.json',true);
+  // Both commands can start at the same phase, including after the winning reply is lost.
+  const [a,b]=await Promise.all([
+    mutate(second,'answer',{phase:waiting.phase,answer:'keep'}),
+    mutate(first,'answer',{phase:waiting.phase,answer:'skip'}),
+  ]);
+  assert.deepEqual([a.status,b.status].sort(),[409,503]);
+  const applied=w.read('resume.json');
+  assert.deepEqual(applied,{query:'Original',confirmed:false,answer:a.status===503?'keep':'skip',
+    notebookJob:{...jobScope,resume:{job,operation:applied.notebookJob.resume.operation}}});
+  await json(mutate(first,'stop',{phase:waiting.phase}),409);
+  await w.restart();
+  w.write('lose-resume.json',false);
+  const resumed=await json(observe(first));
+  assert.equal(resumed.state,'working');
+  assert.notEqual(resumed.phase,waiting.phase);
+  assert.equal(w.read('answers.json'),1);
+  assert.equal(w.read('resume-calls.json'),2);
+  await json(mutate(second,'answer',{phase:waiting.phase,answer:applied.answer}));
+  await json(mutate(second,'stop',{phase:waiting.phase}),409);
+  const stopped=await json(mutate(second,'stop',{phase:resumed.phase}));
+  assert.equal(stopped.state,'failed');
+  assert.deepEqual(fs.readdirSync(dir),[]);
+  assert.equal((await json(mutate(first,'answer',{phase:waiting.phase,answer:applied.answer}))).state,'failed');
+
+  const successor=(await json(start({query:'Successor'},job))).job;
+  assert.notEqual(successor,job);
+  assert.equal(w.read('job.json').count,2);
+  wait();
+  const next=await json(observe(first,successor));
+  await json(mutate(first,'answer',{phase:next.phase,answer:'   '},successor),400);
+  w.write('keep-stopping.json',true);
+  assert.equal((await json(mutate(first,'stop',{phase:next.phase},successor))).state,'working');
+  await json(mutate(second,'answer',{phase:next.phase,answer:'A free-text answer'},successor),409);
+  assert.equal(w.read('answers.json'),1);
+  assert.equal(w.read('stops.json'),2);
+  w.write('job.json',{...w.read('job.json'),state:'failed'});
+  await json(observe(second,successor));
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+
+test('a recovered file action uses its notebook-verified confirmation and exact file selectors',async t=>{
+  const w=await world(t);
+  const photo=path.join(w.own,'photo.png');
+  fs.writeFileSync(photo,'photo');
+  w.write('files.json',[{id:'one',title:'One',path:photo,actions:[{id:'drop',action:'drop',continuable:true}]}]);
+  const scope={page:'photos',part:'set',file:'one',fileAction:'drop'};
+  const start=confirmed=>w.request(api+'/action',{body:{...scope,previous:null,confirmed,input:{file:'other'}}});
+  assert.equal((await start(false)).status,400);
+  assert.equal((await (await w.request(page)).json()).parts[0].files[0].actions[0].continuable,true);
+  const started=await start(true);
+  assert.equal(started.status,200);
+  const {job,phase}=await started.json();
+  w.write('job.json',{...w.read('job.json'),state:'ask'});
+  await w.restart();
+  const cookie=await w.login();
+  const answer=body=>w.web(api+'/job/'+job+'/answer',{cookie,body});
+  assert.equal((await answer({...scope,file:'other',phase,answer:'Yes'})).status,404);
+  assert.equal((await answer({...scope,phase,answer:'Yes',confirmed:true})).status,400);
+  assert.equal((await answer({...scope,phase,answer:'Yes'})).status,200);
+  const input=w.read('resume.json');
+  assert.deepEqual(input,{file:'one',confirmed:true,answer:'Yes',notebookJob:{...scope,resume:{job,operation:input.notebookJob.resume.operation}}});
 });
 
 test('a job observed after restart returns its result during a listing outage',async t=>{

@@ -21,6 +21,7 @@ function showQuestion(managed: boolean, options?: typeof choices) {
     job: vi.fn(),
     observe: vi.fn(),
     stop: vi.fn(),
+    answer: vi.fn(),
     upload: vi.fn(),
     save: vi.fn(),
     refresh: vi.fn(),

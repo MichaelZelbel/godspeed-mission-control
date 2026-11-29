@@ -1,4 +1,5 @@
-import {addonIdPattern,addonRoute,fileRoute,stopRoute,fileBase,downloadParam,jobScope,sameJobScope} from '../shared/addon-routes.mjs';
+import {AddonContinuations,listedJob,scopedAction} from './addon-continuations.mjs';
+import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -440,9 +441,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   const acknowledgedJobs=new Map();
   const startingJobs=new Map();
   const jobKey=(addonId,pageId,{part,file,fileAction})=>JSON.stringify([addonId,pageId,part,file,fileAction]);
-  const listedJob=(page,scope)=>page?.jobs?.find(entry=>sameJobScope(entry,scope))?.job;
-  async function scopedJob(res,addonId,pageId,scope,jobId,stop,missing){
+  const continuations=new AddonContinuations(store,addonNotebook);
+  await continuations.retireInstallations();
+  async function scopedJob(res,addonId,pageId,scope,jobId,request,missing){
     if(typeof pageId!=='string'||!addonIdPattern.test(pageId)||!validJobId(jobId)||!validJobScope(scope))return missing();
+    const stop=request?.kind==='stop';
+    const observeContinuation=()=>continuations.observe(addonId,pageId,scope,jobId,request).then(reply=>send(res,200,reply));
+    if(request?.kind==='answer'||request?.phase!==undefined||continuations.read(continuations.file(addonId,pageId,scope))||
+       scopedAction(addonNotebook.latestPage(addonId,pageId),scope)?.continuable)return observeContinuation();
     const installed=addonNotebook.installed(addonId);
     if(!installed)return missing();
     const revision=addonNotebook.revision(installed);
@@ -452,6 +458,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     };
     if(stop){
       const fresh=await addonNotebook.page(addonId,pageId,{strict:true});
+      if(scopedAction(fresh,scope)?.continuable)return observeContinuation();
       if(listedJob(fresh,scope)!==jobId||!sameInstallation())return missing();
     }
     // Poll the installed add-on directly. A listing already accepted by the
@@ -802,17 +809,24 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             });
         }
       }
-      const stopMatch=stopRoute.exec(route);
-      if(stopMatch&&req.method==='POST'){
+      const answerMatch=answerRoute.exec(route),stopMatch=stopRoute.exec(route);
+      const jobMutation=answerMatch??stopMatch;
+      if(jobMutation&&req.method==='POST'){
         const input=JSON.parse(await body(req,65536));
-        return await scopedJob(res,stopMatch[1],input.page,jobScope(input),stopMatch[2],true,()=>send(res,404,{error:'That job is no longer listed.'}));
+        const request=answerMatch?{kind:'answer',phase:input.phase,answer:input.answer}:{kind:'stop',phase:input.phase};
+        if(answerMatch&&Object.keys(input).some(key=>!['page','part','file','fileAction','phase','answer'].includes(key))){
+          return send(res,400,{error:'Send only the job scope, phase and answer.'});
+        }
+        return await scopedJob(res,jobMutation[1],input.page,jobScope(input),jobMutation[2],request,()=>send(res,404,{error:'That job is no longer listed.'}));
       }
       const addonMatch=addonRoute.exec(route);
       if(addonMatch){
         const [,addonId,what,rest]=addonMatch,missing=()=>send(res,404,{error:'That page is not there.'});
         const bindingOf=({note,section})=>hash([note,section]);
         if(what==='pages'&&req.method==='GET'&&rest){
+          const saved=continuations.records(addonId,rest);
           const page=await addonNotebook.page(addonId,rest,{detail:true});
+          await continuations.retireScopes(saved,page?.pageRemoved?null:page,continuations.revision(addonId));
           if(!page)return missing();
           if(page.pageRemoved)return send(res,404,{error:'That page is not there.',pageRemoved:true});
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
@@ -868,18 +882,19 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!validJobScope(scope))return missing();
           const page=await addonNotebook.page(addonId,input.page,{strict:scope.file!==undefined});
           const part=page?.parts.find(p=>p.id===scope.part);
-          let command=part?.action, values=input.input;
-          if(part?.kind==='files'){
-            const action=part.files.find(f=>f.id===scope.file)?.actions.find(a=>a.id===scope.fileAction);
-            if(!action)return missing();
-            if(action.confirm&&input.confirmed!==true)return send(res,400,{error:'Confirm this action first.'});
-            command=action.action;
-            values={file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})};
-          }else if(scope.file!==undefined||scope.fileAction!==undefined)return missing();
+          const action=scopedAction(page,scope),command=action?.action;
+          const values=part?.kind==='files'
+            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
+            :input.input;
           if(!command)return missing();
+          if(action.confirm&&input.confirmed!==true)return send(res,400,{error:'Confirm this action first.'});
           if(input.action!==undefined&&input.action!==command)return send(res,409,{error:'The add-on changed this action. Reload the page and try again.'});
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===values?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
-          const current=listedJob(page,scope)??null;
+          if(action.continuable){
+            if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
+            return send(res,200,await continuations.start(addonId,page.id,scope,input,values));
+          }
+          const current=listedJob(page,scope);
           const key=jobKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);
           if(!installed)return missing();
           const revision=addonNotebook.revision(installed);
@@ -936,13 +951,21 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         }
         if(what==='job'&&req.method==='GET'&&rest){
           const scope=Object.fromEntries(url.searchParams);
-          if(['page','part','file','fileAction'].some(key=>url.searchParams.has(key)))return await scopedJob(res,addonId,scope.page,jobScope(scope),rest,false,missing);
+          if(['page','part','file','fileAction'].some(key=>url.searchParams.has(key)))return await scopedJob(res,addonId,scope.page,jobScope(scope),rest,undefined,missing);
           const answer=await addonNotebook.job(addonId,rest);
           return answer?send(res,200,answer):missing();
         }
       }
-      if(route==='/api/addons/remove'&&req.method==='POST'){const input=JSON.parse(await body(req));return send(res,200,await addons.remove(input.addon,{data:input.data}));}
-      if(route==='/api/addons/add'&&req.method==='POST'){const input=JSON.parse(await body(req));return send(res,200,await addons.add(input.addon,{confirmed:input.confirmed===true}));}
+      if(route==='/api/addons/remove'&&req.method==='POST'){
+        const input=JSON.parse(await body(req)),result=await addons.remove(input.addon,{data:input.data});
+        if(result.state==='removed')await continuations.retireInstallations(result.id);
+        return send(res,200,result);
+      }
+      if(route==='/api/addons/add'&&req.method==='POST'){
+        const input=JSON.parse(await body(req)),result=await addons.add(input.addon,{confirmed:input.confirmed===true});
+        if(result.id)await continuations.retireInstallations(result.id);
+        return send(res,200,result);
+      }
       if(route==='/api/sync/sign-in'&&req.method==='GET')return send(res,200,{signIn:githubSignIn.status()});
       if(route==='/api/sync/run'&&req.method==='POST'){
         // A notebook that never connected sync is told so, instead of running git and showing its error.
