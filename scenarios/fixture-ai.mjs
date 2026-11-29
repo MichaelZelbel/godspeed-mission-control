@@ -137,9 +137,20 @@ const server = createServer(async (request, response) => {
     return sendJson(response, 401, { error: { message: 'Fixture credentials required' } });
   }
   if (request.headers.authorization !== 'Bearer ' + key) return reject();
+  const modelRecord = { id: model, object: 'model', context_length: 65536 };
   if (models) {
     log('models discovery');
-    return sendJson(response, 200, { object: 'list', data: [{ id: model, object: 'model' }] });
+    return sendJson(response, 200, { object: 'list', data: [modelRecord] });
+  }
+  if (request.method === 'GET' && request.url === '/v1/models/' + model) {
+    log('models detail');
+    return sendJson(response, 200, modelRecord);
+  }
+  // Hermes checks optional LM Studio and Ollama metadata when it opens a custom connection.
+  if ((request.method === 'GET' && request.url === '/api/v1/models') ||
+      (request.method === 'POST' && request.url === '/api/show')) {
+    log('models custom-provider-probe');
+    return sendJson(response, 404, { error: { message: 'OpenAI-compatible fixture' } });
   }
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return reject();
   let body = '';
