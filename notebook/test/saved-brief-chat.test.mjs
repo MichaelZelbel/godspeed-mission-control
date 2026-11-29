@@ -209,21 +209,29 @@ test('retained chat summarizes guide requests and tolerates an unavailable add-o
 function guideChatFixture(t){
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-guide-scopes-'))),query=new QueryService(store);
  t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
- const page={id:'profile',title:'Profile',parts:[]};
+ const body=store.save('notes',{title:'Profile',content:'## Body\n\nI enjoy pottery.'});
+ const bind={note:path.relative(store.recordsRoot,store.fileOf.get('notes/'+body.id)),section:'Body'};
+ const page={id:'profile',title:'Profile',parts:[{kind:'text',id:'body',label:'Body',guide:'Use a short example.',bind}]};
  const notes={addon:'fixture',page:{id:'notes',title:'Notes',parts:[{kind:'text',id:'body',label:'Body',aiEligible:true,bind:{note:'current.md',section:'Body'}}]}};
- let lookups=0,providerCalls=0;
+ let lookups=0;
+ const calls=[];
  const addonNotebook={
   walkPages:async()=>{lookups++;return [notes];},
   installed:()=>({record:{commit:'fixture',checked_at:'now'}}),
   page:async()=>page,
  };
- const domains=new Domains(query,{addonNotebook,provider:async({kind})=>{
-  providerCalls++;
+ const domains=new Domains(query,{addonNotebook,provider:async({kind,input})=>{
+  calls.push(kind);
+  if(kind==='addon-field-reply-review'){
+   assert.equal(input.candidate,'Ordinary add-on reply.');
+   assert.equal(input.focus.value,'I enjoy pottery.');
+   return {accepted:true,scope:'focus',language:'en',request_quote:null};
+  }
   return kind==='addon-chat'
    ? {reply:'Ordinary add-on reply.',edit_intent:null,field_changes:[]}
    : {reply:'Ordinary scoped reply.'};
  }});
- return {domains,inputs:Object.fromEntries(chatInputs(store)),lookups:()=>lookups,providerCalls:()=>providerCalls};
+ return {domains,inputs:Object.fromEntries(chatInputs(store)),lookups:()=>lookups,calls,providerCalls:()=>calls.length};
 }
 
 test('ordinary help stays in its scoped note or collection chat',async t=>{
@@ -249,4 +257,12 @@ test('an unmatched add-on walkthrough request keeps the ordinary dock reply',asy
  assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message:'Help me with taxes.'},session)).reply,'Ordinary add-on reply.');
  assert.equal(providerCalls(),1);
  assert.equal(lookups(),1);
+});
+
+test('an ordinary focused add-on turn reaches generation and reply review',async t=>{
+ const {domains,inputs,lookups,calls}=guideChatFixture(t);
+ const input={...inputs['addon-chat'],field:'body',message:'How can I make this more specific?'};
+ assert.deepEqual(await domains.invoke('addon-chat',input,session),{reply:'Ordinary add-on reply.'});
+ assert.deepEqual(calls,['addon-chat','addon-field-reply-review']);
+ assert.equal(lookups(),0);
 });
