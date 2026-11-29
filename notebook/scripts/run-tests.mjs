@@ -73,6 +73,7 @@ async function* defaultEvents(signal, fail) {
   for (const names of [[PROVIDER_TEST], peers]) {
     if (signal.aborted || !names.length) break;
     const files = names.map(name => path.join(testDirectory, name));
+    let summarizing = false;
     for await (const event of run({files, concurrency: true, signal})) {
       const {type, data} = event;
       if (type === 'test:summary' && data.file === undefined) {
@@ -87,8 +88,10 @@ async function* defaultEvents(signal, fail) {
         if (!data.success) fail();
       } else if (data.nesting === 0 && (type === 'test:pass' || type === 'test:fail')) {
         yield {type, data: {...data, testNumber: ++topLevel}};
-      } else if (!(data.nesting === 0 && (type === 'test:plan' ||
-        (type === 'test:diagnostic' && /^(tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) \d/.test(data.message))))) {
+      } else if (type === 'test:plan' && data.nesting === 0) {
+        // Node emits the run's counters between its root plan and root summary.
+        summarizing = true;
+      } else if (!(summarizing && type === 'test:diagnostic' && data.nesting === 0)) {
         yield event;
       }
     }

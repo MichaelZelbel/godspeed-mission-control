@@ -70,7 +70,7 @@ test('the default run finishes the provider phase before the other tests, even o
 import fs from 'node:fs';
 test('${name}', async t => {
   ${action}
-  t.diagnostic('${name} diagnostic');
+  t.diagnostic('tests 99 from ${name}');
   fs.appendFileSync(process.env.REPORT, JSON.stringify({name: '${name}', tmp:process.env.TMPDIR}) + '\\n');
   if (process.env.FAIL_PHASE === '${name}') throw Error('intentional failure');
 });
@@ -89,13 +89,13 @@ test('${name}', async t => {
     assert.equal(entries[0].tmp, entries[1].tmp);
     assert.deepEqual(fs.readdirSync(box.outer), []);
     const tap = result.stdout.split(/\r?\n/);
-    assert.deepEqual(tap.filter(line => /^(TAP version|(?:not )?ok |1\.\.|# (?:tests|pass|fail) )/.test(line)), [
+    assert.deepEqual(tap.filter(line => /^(TAP version|(?:not )?ok |1\.\.|# (?:tests|pass|fail) \d+$)/.test(line)), [
       'TAP version 13', `${failure === 'provider' ? 'not ok' : 'ok'} 1 - provider`,
       `${failure === 'peer' ? 'not ok' : 'ok'} 2 - peer`, '1..2', '# tests 2',
       `# pass ${failure ? 1 : 2}`, `# fail ${failure ? 1 : 0}`,
     ]);
-    assert.match(result.stdout, /^ *# provider diagnostic$/m);
-    assert.match(result.stdout, /^ *# peer diagnostic$/m);
+    assert.match(result.stdout, /^ *# tests 99 from provider\r?$/m);
+    assert.match(result.stdout, /^ *# tests 99 from peer\r?$/m);
     if (failure) assert.match(result.stdout, /intentional failure/);
   }
 
