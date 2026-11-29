@@ -332,7 +332,9 @@ test('a job observed after restart returns its result during a listing outage',a
   assert.equal((await working.json()).message,'Looking at photos.');
 
   w.write('pages-off.json',true);
-  assert.equal((await w.request(page)).status,404);
+  const unavailable=await w.request(page);
+  assert.equal(unavailable.status,503);
+  assert.equal((await unavailable.json()).pageRemoved,undefined);
   w.write('job.json',{...w.read('job.json'),state:'done',message:'Suggestions ready.'});
   const result=await w.request(status);
   assert.equal(result.status,200);

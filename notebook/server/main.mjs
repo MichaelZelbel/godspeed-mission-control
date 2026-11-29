@@ -812,7 +812,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const [,addonId,what,rest]=addonMatch,missing=()=>send(res,404,{error:'That page is not there.'});
         const bindingOf=({note,section})=>hash([note,section]);
         if(what==='pages'&&req.method==='GET'&&rest){
-          const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
+          const page=await addonNotebook.page(addonId,rest,{detail:true});
+          if(!page)return missing();
+          if(page.pageRemoved)return send(res,404,{error:'That page is not there.',pageRemoved:true});
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
           const visible=addonFieldAccess(query,page);
           const parts=page.parts.map(p=>{
@@ -828,8 +830,11 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
+          // A page with buttons can start a scoped job before it lists an attempt.
+          // File declarations already advertise the scoped protocol.
+          const jobs=page.jobs??(parts.some(p=>p.kind==='action'||p.kind==='choice')&&!parts.some(p=>p.kind==='files')?[]:undefined);
           return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,
-            ...(page.chat?{chat:page.chat}:{}),...(page.jobs?{jobs:page.jobs}:{})});
+            ...(page.chat?{chat:page.chat}:{}),...(jobs?{jobs}:{})});
         }
         if(what==='field-proposal'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),session=addonSession(req);
@@ -872,6 +877,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             values={file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})};
           }else if(scope.file!==undefined||scope.fileAction!==undefined)return missing();
           if(!command)return missing();
+          if(input.action!==undefined&&input.action!==command)return send(res,409,{error:'The add-on changed this action. Reload the page and try again.'});
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===values?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
           const current=listedJob(page,scope)??null;
           const key=jobKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);

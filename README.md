@@ -30,6 +30,16 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.37
+
+Add-ons inside the notebook.
+
+- **An add-on with pages gets its own entry in the notebook's menu.**
+- **Every field on those pages has Godspeed's help, the way a note has.**
+- **Godspeed leads you through a page.**
+- **Pictures and slow work run smoothly on those pages:** upload, see and keep pictures, and buttons that take minutes show their progress and keep their result after a reload.
+- **The new pages work the way items 1 to 3 promise** (added 2026-11-29 by Mission Control as a bug item inside the approved scope): the factory's checks found six faults in them on main, among them a guided walk that sometimes writes no draft and a phone menu that stays over the page; they are fixed before the release reaches Michael's server.
+
 ## New in 2.0.0-beta.36
 
 Add-ons on request.

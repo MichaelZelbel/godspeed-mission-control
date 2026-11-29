@@ -5,7 +5,8 @@ import {syncBuiltinESMExports} from 'node:module';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
-import {readSection,writeSection} from '../core/addon-fields.mjs';
+import {previewFields} from '../core/addon-field-preview.mjs';
+import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const sampledStage='pages';
 const stopFiles={setting:'stop-stage',marker:'stop-pid',observation:'stop-pid-observation'};
@@ -94,6 +95,94 @@ test('bound saves preserve nested text, neighboring sections and note history ac
     assert.equal((await save(second,await read())).status,200);
     assert.equal(w.service.store.get('notes',note.id).content,original.replace(nested,second));
     assert.ok(w.service.store.list('record_history').length>=2);
+  }finally{await w.close();}
+});
+
+test('text saves and AI previews allow nested matches only when the original binding stays put',async()=>{
+  const w=await world();
+  try{
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
+    const original=NOTE;
+    for(const nested of ['about','ABOUT']){
+      w.service.store.save('notes',{id:note.id,content:original});
+      const value='New words.\n\n### '+nested+'\n\nNested.';
+      const result=await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base:'Old words.'
+      });
+      assert.equal(result.status,200,nested);
+      assert.equal(w.service.store.get('notes',note.id).content,original.replace('Old words.',value));
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'About'),value);
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'Other'),'Keep me.');
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.doesNotThrow(()=>previewFields(fields,new Map([['about',value]])));
+    }
+    const invalid=[
+      {original:NOTE.replace('## About\n\nOld words.\n\n',''),base:'',value:'New words.\n\n### About\n\nNested.'},
+      {original:NOTE,base:'Old words.',value:'New words.\n\n## About\n\nSplit.'},
+      {original:NOTE.replace('## About','## about'),base:'Old words.',value:'New words.\n\n### About\n\nRedirect.'},
+    ];
+    for(const {original,base,value} of invalid){
+      w.service.store.save('notes',{id:note.id,content:original});
+      assert.equal((await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base
+      })).status,400);
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.throws(()=>previewFields(fields,new Map([['about',value]])),{status:400});
+      assert.equal(w.service.store.get('notes',note.id).content,original);
+    }
+    assert.match(applyField(NOTE,'Likes',true,['### Likes']),/^- ### Likes$/m);
+  }finally{await w.close();}
+});
+
+test('case matching includes Greek final sigma and treats punctuation literally',()=>{
+  for(const [stored,binding] of [['ς (a+b)','Σ (A+B)'],['İ','i\u0307']]){
+    const note='## '+stored+'\n\nExisting.\n';
+    assert.equal(readSection(note,binding),'Existing.');
+    assert.equal(applyField(note,binding,false,'Updated.'),note.replace('Existing.','Updated.'));
+    assert.throws(()=>applyField(note,binding,false,'Updated.\n\n### '+binding),{status:400});
+  }
+  assert.equal(readSection('## σ (a+b)\nFirst.\n## Σ (A+B)\nExact.','Σ (A+B)'),'Exact.');
+});
+
+test('bound text and lists match uppercase expansions in both directions',()=>{
+  for(const [left,right] of [['Straße','STRASSE'],['ﬃ','FFI'],['ΐ','Ϊ́'],['ΐ','Ϊ́'],['ΰ','Ϋ́'],['ῒ','Ϊ̀'],['ΐ','Ϊ́'],['ῗ','Ϊ͂'],['ῢ','Ϋ̀'],['ΰ','Ϋ́'],['ῧ','Ϋ͂'],['և','ԵՒ']]){
+    for(const [stored,section] of [[left,right],[right,left]]){
+      const bind={...about,section};
+      for(const list of [false,true]){
+        const original='## '+stored+'\n\n'+(list?'- ':'')+'Old.\n\n## Other\n\nKeep.\n';
+        const value=list?['New.']:'New.';
+        const updated=original.replace('Old.','New.');
+        assert.deepEqual(projectField(original,section,list).value,list?['Old.']:'Old.');
+        assert.equal(applyField(original,section,list,value),updated);
+        assert.deepEqual(previewFields(
+          new Map([['field',{part:{bind,kind:list?'list':'text'},note:{uid:'note',content:original}}]]),
+          new Map([['field',value]])
+        ).affected.get('field').value,value);
+      }
+    }
+  }
+});
+
+test('bound text and list save in place through case variants and prefer an exact heading',async()=>{
+  const w=await world();
+  try{
+    const original=NOTE.replace('## About','## about').replace('## Likes','## likes');
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const read=async()=>(await w.get('/api/addons/teston/pages/profile')).body.parts;
+    const save=(part,binding,value,base)=>w.post('/api/addons/teston/field',{page:'profile',part,binding,value,base});
+    const [text,list]=await read();
+    assert.equal(text.value,'Old words.');
+    assert.deepEqual(list.items,['tea']);
+    assert.equal((await save('about',ABOUT,'New words.',text.value)).status,200);
+    assert.equal((await save('likes',LIKES,['coffee'],list.base)).status,200);
+    const updated=original.replace('Old words.','New words.').replace('- tea','- coffee');
+    assert.equal(w.service.store.get('notes',note.id).content,updated);
+
+    const withExact=updated+'\n## About\n\nExact text.\n';
+    w.service.store.save('notes',{...w.service.store.get('notes',note.id),content:withExact});
+    assert.equal((await read())[0].value,'Exact text.');
+    assert.equal((await save('about',ABOUT,'New exact text.','Exact text.')).status,200);
+    assert.equal(w.service.store.get('notes',note.id).content,withExact.replace('Exact text.','New exact text.'));
   }finally{await w.close();}
 });
 
@@ -224,6 +313,21 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     fs.writeFileSync(w.entrypoint,program.replace("state:'working',message:'Halfway'","state:'done',message:'Done'"));
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'done');
     assert.equal(await menu(),'After job');
+  }finally{await w.close();}
+});
+
+test('tagged actions validate choices and reject a stale action tag',async()=>{
+  const w=await world();
+  try{
+    const action=(part,action,input)=>w.post('/api/addons/teston/action',{page:'profile',part,action,input});
+    assert.equal((await action('go','refresh',{})).body.state,'done');
+    assert.equal((await action('pick','pick',{choice:'coffee'})).status,400);
+    assert.match((await action('pick','pick',{choice:'tea'})).body.message,/Did pick/);
+    for(const [part,input] of [['go',{answer:'Monday'}],['pick',{choice:'tea',answer:'Monday'}]]){
+      const stale=await action(part,'old-command',input);
+      assert.equal(stale.status,409);
+      assert.match(stale.body.error,/changed this action/);
+    }
   }finally{await w.close();}
 });
 
@@ -359,10 +463,27 @@ test('an add-on whose pages fail has no entry and one plain line',async()=>{
     try{
       const listed=(await w.get('/api/addons')).body.addons.find(a=>a.id==='teston');
       assert.equal(listed.pages,undefined);assert.match(listed.pagesError,/did not say what its pages are/);
+      const detail=await w.get('/api/addons/teston/pages/profile');
+      assert.equal(detail.status,503);
+      assert.equal(detail.body.pageRemoved,undefined);
+      for(const operation of ['field','action']){
+        assert.equal((await w.post('/api/addons/teston/'+operation,{page:'profile'})).status,404);
+      }
     }finally{await w.close();}
   }
 });
 
+
+test('only a successful declaration confirms a missing page on a detail read',async()=>{
+  const w=await world();
+  try{
+    const route='/api/addons/teston/pages/profile';
+    assert.equal((await w.get(route)).status,200);
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify({format:1,pages:[{id:'other'}]}));
+    assert.deepEqual(await w.get(route),{status:404,body:{error:'That page is not there.',pageRemoved:true}});
+    assert.deepEqual(await w.get('/api/addons/unknown/pages/profile'),{status:404,body:{error:'That page is not there.'}});
+  }finally{await w.close();}
+});
 
 test('list add, edit and remove preserve untouched Markdown, even when item labels match',async()=>{
   const w=await world();

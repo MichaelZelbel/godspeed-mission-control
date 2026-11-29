@@ -152,23 +152,31 @@ export class AddonNotebook{
     const m=await cached.result;
     if(!this.installed(id))return {};
     if(this.cache.get(id)!==cached)return this.summary(id);
-    return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
+    return !m.pages?.length?{pagesError:PAGES_FAILED}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
   // Every page of every installed add-on, for the notebook chat to find "lead me through <page>".
-  async walkPages(){
+  async walkPages(signal){
+    signal?.throwIfAborted();
     const out=[];
     for(const a of this.addons.list()){
       if(!a.installed)continue;
-      const found=this.installed(a.id),m=found?await this.model(a.id,found):null;
+      const found=this.installed(a.id),m=found?await this.model(a.id,found,signal):null;
       for(const page of m?.pages??[])out.push({addon:a.id,page});
     }
     return out;
   }
-  async page(id,pageId,{strict=false,signal}={}){
-    const m=await this.model(id,this.installed(id),signal);
-    if(!this.installed(id))return null;
-    if(strict&&m?.error)throw Object.assign(new Error(m.error),{status:503});
-    return m?.pages?.find(p=>p.id===pageId)||null;
+  async page(id,pageId,{detail=false,strict=false,signal}={}){
+    const found=this.installed(id);
+    const model=await this.model(id,found,signal);
+    const current=this.installed(id);
+    if(!current)return null;
+    if((strict||detail)&&(model?.error||addonRevision(found?.record)!==addonRevision(current.record))){
+      throw Object.assign(new Error(PAGES_FAILED),{status:503});
+    }
+    if(!model?.pages)return null;
+    const page=model.pages.find(p=>p.id===pageId);
+    if(detail&&!page)return {pageRemoved:true};
+    return page??null;
   }
   async changed(id,partId){
     const found=this.installed(id);
