@@ -76,6 +76,29 @@ test('bound saves preserve nested text, neighboring sections and note history ac
   }finally{await w.close();}
 });
 
+test('bound text and list save in place through case variants and prefer an exact heading',async()=>{
+  const w=await world();
+  try{
+    const original=NOTE.replace('## About','## about').replace('## Likes','## likes');
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const read=async()=>(await w.get('/api/addons/teston/pages/profile')).body.parts;
+    const save=(part,binding,value,base)=>w.post('/api/addons/teston/field',{page:'profile',part,binding,value,base});
+    const [text,list]=await read();
+    assert.equal(text.value,'Old words.');
+    assert.deepEqual(list.items,['tea']);
+    assert.equal((await save('about',ABOUT,'New words.',text.value)).status,200);
+    assert.equal((await save('likes',LIKES,['coffee'],list.base)).status,200);
+    const updated=original.replace('Old words.','New words.').replace('- tea','- coffee');
+    assert.equal(w.service.store.get('notes',note.id).content,updated);
+
+    const withExact=updated+'\n## About\n\nExact text.\n';
+    w.service.store.save('notes',{...w.service.store.get('notes',note.id),content:withExact});
+    assert.equal((await read())[0].value,'Exact text.');
+    assert.equal((await save('about',ABOUT,'New exact text.','Exact text.')).status,200);
+    assert.equal(w.service.store.get('notes',note.id).content,withExact.replace('Exact text.','New exact text.'));
+  }finally{await w.close();}
+});
+
 test('reserved notebook notes cannot be linked or written to',async()=>{
   const reserved='./_system/Reserved.md';
   const declaration=model({note:reserved,section:'About'});

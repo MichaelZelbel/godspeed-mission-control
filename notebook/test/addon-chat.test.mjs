@@ -448,6 +448,23 @@ test('"help me with my dating profile" answers with the page link when such a pa
   assert.equal(await guideLink({},'help me with my dating profile'),null);
 });
 
+test('the dating profile shortcut picks Your way even when Photos comes first',async()=>{
+  const parts=[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}];
+  const photos={addon:'wingman',page:{id:'photos',title:'Photos',intro:'Your dating profile',parts}};
+  const yourWay={addon:'wingman',page:{id:'your-way',title:'Your way',parts}};
+  const message='help me with my dating profile';
+  assert.deepEqual(await guideLink({walkPages:async()=>[photos,yourWay]},message),
+    {url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.equal(await guideLink({walkPages:async()=>[photos]},message),null);
+});
+
+test('the dating profile shortcut uses the current Wingman page id',async()=>{
+  const page={id:'way',title:'Your way',parts:[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}]};
+  const addons={walkPages:async()=>[{addon:'wingman',page}]};
+  assert.deepEqual(await guideLink(addons,'help me with my dating profile'),
+    {url:'/dashboard/addons/wingman/way?guide=1',title:'Your way'});
+});
+
 test('the walk link does not swallow ordinary requests',async()=>{
   const page={id:'your-way',title:'Your way',intro:'Nine steps from what you want to a first date.',parts:[{kind:'text',id:'bio',label:'About you',guide:'Write your profile text.',aiEligible:true,bind:{note:'a.md',section:'Bio'}}]};
   const addons={walkPages:async()=>[{addon:'wingman',page}]};
@@ -458,3 +475,43 @@ test('the walk link does not swallow ordinary requests',async()=>{
   assert.equal(await guideLink(hidden,'lead me through Your way'),null);
 });
 
+
+test('a bare answer to a guided question can only draft its field and requires explicit acceptance',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const question=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]}),{...scope,draft:true});
+  assert.equal(question.proposal,undefined);
+  const answer=field=>({reply:'Here is a draft.',edit_intent:{fields:[field],source_quote:'Riga'},
+    field_changes:[{field,value:field==='about'?'I live in Riga.':['Riga'],source_quote:'Riga'}]});
+  assert.equal((await f.answer(async()=>answer('about'),{field:'about',message:'Riga'})).proposal,undefined);
+  const response={...scope,message:'Riga',walk_question:question.walkQuestion};
+  assert.equal((await f.answer(async()=>answer('likes'),response)).proposal,undefined);
+  assert.equal((await f.answer(()=>assert.fail('Question used for a different field'),{...response,field:'likes'})).proposal,undefined);
+  const {proposal}=await f.answer(async({input})=>{
+    assert.equal(input.walk_question,'Where do you live?');
+    return answer('about');
+  },response);
+  assert.deepEqual(proposal.fields.map(field=>[field.id,field.value]),[['about','I live in Riga.']]);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),'I live in Riga.');
+});
+
+
+test('a guided draft previews linked fields and accepts them together',async t=>{
+  const f=fixture(t,{linked:true,checked:true});
+  const {proposal}=await f.answer(async()=>({
+    reply:'Draft',field_changes:[{field:'about',value:'New words.'}]
+  }),{guided:true,draft:true,field:'about'});
+  assert.deepEqual(proposal?.fields.map(({id,value,explicit})=>[id,value,explicit]),[
+    ['about','New words.',true],['alias','New words.',false]
+  ]);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),'New words.');
+  const offStep=await f.answer(async()=>({
+    reply:'Draft',edit_intent:{source_quote:'Change Likes.',fields:['likes']},
+    field_changes:[{field:'likes',value:['clay'],source_quote:'Change Likes.'}]
+  }),{guided:true,field:'about',message:'Change Likes.'});
+  assert.equal(offStep.proposal,undefined);
+});

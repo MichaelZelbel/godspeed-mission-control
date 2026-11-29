@@ -63,16 +63,23 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
   let accepted = false;
+  const actions: Record<string, unknown>[] = [];
   let pendingManual: string | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : null;
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+    if (url.endsWith("/pages/other")) return json({ id: "other", title: "Other page", parts: [] });
+    if (url.endsWith("/action")) {
+      actions.push(body.input);
+      return json(body.input.answer ? { state: "done", message: "Follow-up received." } : { state: "ask", message: "Which day?" });
+    }
     if (url.endsWith("/pages/profile") && accepted && refreshFails) return new Response(null, { status: 503 });
     if (url.endsWith("/pages/profile")) return json({
       id: "profile", title: "Profile", parts: [
         { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
         { id: "summary", kind: "text", label: "Summary", binding: "same", aiEligible: true, value },
         { id: "likes", kind: "list", title: "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
+        { id: "plan", kind: "action", label: "Plan", inputs: [{ id: "city", label: "City" }] },
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -102,12 +109,13 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
   render(<QueryClientProvider client={client}><AddonDraftsProvider>
     <MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}>
       <Link to="/">Leave page</Link>
+      <Link to="/dashboard/addons/wingman/other">Other add-on page</Link>
       <Link to="/dashboard/addons/wingman/profile">Return to page</Link>
       <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} />
         <Route path="/" element={<p>Notebook home</p>} /></Routes>
     </MemoryRouter>
   </AddonDraftsProvider></QueryClientProvider>);
-  return { writes, manual: () => pendingManual };
+  return { writes, actions, manual: () => pendingManual };
 }
 
 it("edits, undoes and remounts a linked draft before saving the checked group once", async () => {
@@ -357,4 +365,36 @@ it("offers to prepare an unavailable chat draft again without dropping its local
   await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
   expect(about).toHaveValue("My words ");
   expect(writes.at(-1)).toMatchObject({ operation: "prepare", values: { about: "My words " }, previous: { baseline: "original" } });
+});
+
+it("restores a page's chat, draft and action question after visiting another add-on page", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review your draft.", proposal: preview }, error: null });
+  const { actions, writes } = showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Review your draft.", undefined, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "City" }), { target: { value: "Riga" } });
+  fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+  await screen.findByText("Which day?", undefined, WAIT);
+
+  fireEvent.click(screen.getByRole("link", { name: "Other add-on page" }));
+  await screen.findByRole("heading", { name: "Other page" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  expect(screen.queryByText("Review your draft.")).toBeNull();
+  expect(screen.queryByText("Which day?")).toBeNull();
+
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Draft text");
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  expect(await screen.findByText("Review your draft.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("Which day?")).toBeVisible();
+  expect(actions).toEqual([{ city: "Riga" }]);
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await screen.findByText("Follow-up received.", undefined, WAIT);
+  expect(actions).toEqual([{ city: "Riga" }, { city: "Riga", answer: "Monday" }]);
+  expect(writes).toEqual([]);
 });

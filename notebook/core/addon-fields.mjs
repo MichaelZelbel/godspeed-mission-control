@@ -34,7 +34,8 @@ function scanSections(lines){
 }
 
 function sectionRange(lines,title,includeNested){
-  const {headings,fence}=scanSections(lines),at=headings.findIndex(h=>h.title===title);
+  const {headings,fence}=scanSections(lines),exact=headings.findIndex(h=>h.title===title);
+  const at=exact>=0?exact:headings.findIndex(h=>h.title.toLowerCase()===title.toLowerCase());
   const heading=headings[at];
   const next=heading&&headings.slice(at+1).find(h=>!includeNested||h.level<=heading.level);
   const ancestors=[];

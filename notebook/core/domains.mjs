@@ -341,7 +341,7 @@ export class Domains {
     if(name===ADDON_CHAT_FUNCTION){
       if(!session)throw Error('Sign in to use add-on chat.');
       if(input.mode==='summarize')return this.summarizeChat(input);
-      if(!input.draft){
+      if(!input.draft&&input.guided!==true){
         const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
         const saved=savedBriefAnswer(this.store,message);
         if(saved)return {reply:String(saved.content||'')};
@@ -350,7 +350,7 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    if(name==='conversation-chat'&&this.addonChat&&!input.note_id&&!input.contact_id&&!input.person_id&&!input.page&&!input.collection_id&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
+    if(['conversation-chat','note-chat','collection-chat'].includes(name)&&this.addonChat&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
       const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
       if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
     }

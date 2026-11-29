@@ -73,7 +73,8 @@ const BUILD_LABEL = (() => {
 })();
 
 export function DashboardSidebar() {
-  const { state } = useSidebar();
+  const { state, isMobile, setOpenMobile } = useSidebar();
+  const closeAddonMenu = () => { if (isMobile) setOpenMobile(false); };
   const collapsed = state === "collapsed";
   const location = useLocation();
   const { role, signOut, local } = useAuth();
@@ -237,7 +238,7 @@ export function DashboardSidebar() {
                     return (
                       <SidebarMenuItem key={menu.id}>
                         <SidebarMenuButton asChild isActive={isActive(`/dashboard/addons/${menu.id}`)} tooltip={menu.title} className="h-auto min-h-8 [&>span:last-child]:whitespace-normal">
-                          <NavLink to={first} title={menu.title}>
+                          <NavLink to={first} title={menu.title} onClick={closeAddonMenu}>
                             <Icon className="h-4 w-4" />
                             <span className="min-w-0 break-words">{menu.title}</span>
                           </NavLink>
@@ -247,7 +248,7 @@ export function DashboardSidebar() {
                             {menu.pages.map((page) => (
                               <SidebarMenuSubItem key={page.id}>
                                 <SidebarMenuSubButton asChild isActive={isActive(addonPagePath(menu.id, page.id))}>
-                                  <NavLink to={addonPagePath(menu.id, page.id)}><span>{page.title}</span></NavLink>
+                                  <NavLink to={addonPagePath(menu.id, page.id)} onClick={closeAddonMenu}><span>{page.title}</span></NavLink>
                                 </SidebarMenuSubButton>
                               </SidebarMenuSubItem>
                             ))}

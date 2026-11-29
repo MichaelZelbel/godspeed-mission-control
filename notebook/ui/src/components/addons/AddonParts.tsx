@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
-import type { DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
+import type { ActionExchange, DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
 import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 
@@ -17,7 +17,7 @@ import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
-type ActionReply = { state: string; message: string; job?: string; progress?: number };
+export type ActionReply = { state: string; message: string; job?: string; progress?: number };
 export type Api = {
   save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   act: (part: string, input?: Record<string, string>) => Promise<ActionReply>;
@@ -36,7 +36,8 @@ type FieldHelp = {
   busy: boolean;
   overlay?: { value: AddonFieldValue; editable: boolean; edit: (value: AddonFieldValue) => void };
 };
-type DraftLocation = { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
+type ActionLocation = { actions?: Map<string, ActionExchange>; draftKey?: string };
+type DraftLocation = ActionLocation & { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
 
 function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same) {
   const { drafts, draftKey, help } = location;
@@ -249,19 +250,28 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
 }
 
 // An action runs at the add-on and answers done, ask or failed; while it answers "working" the job is asked again.
-function useRun(api: Api) {
-  const [answer, setAnswer] = useState<ActionReply | null>(null);
+function useRun(api: Api, part: string, { actions, draftKey }: ActionLocation) {
+  const [exchange, setExchange] = useState(() => draftKey ? actions?.get(draftKey) : undefined);
+  const [answer, setAnswer] = useState<ActionReply | null>(exchange?.reply ?? null);
   const [running, setRunning] = useState(false);
   const gone = useRef(false);
   useEffect(() => {
     gone.current = false;
     return () => { gone.current = true; };
   }, []);
-  const run = async (start: () => Promise<ActionReply>) => {
+  const run = async (input: Record<string, string>) => {
+    const settle = (reply: ActionReply) => {
+      if (gone.current) return;
+      setAnswer(reply);
+      if (reply.state === "working") return;
+      const next = { reply, input };
+      setExchange(next);
+      if (draftKey) actions?.set(draftKey, next);
+    };
     setRunning(true);
     setAnswer(null);
     try {
-      let next = await start();
+      let next = await api.act(part, input);
       let job = next.job;
       const deadline = Date.now() + 10 * 60_000;
       while (next.state === "working" && job && !gone.current) {
@@ -272,14 +282,14 @@ function useRun(api: Api) {
         next = await api.job(job);
         job = next.job ?? job;
       }
-      if (!gone.current) setAnswer(next);
+      settle(next);
     } catch (e: any) {
-      if (!gone.current) setAnswer({ state: "failed", message: e.message || "That did not work." });
+      settle({ state: "failed", message: e.message || "That did not work." });
     } finally {
       if (!gone.current) setRunning(false);
     }
   };
-  return { answer, running, run };
+  return { answer, running, run, submitted: exchange?.input };
 }
 
 function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: (answer: string) => void }) {
@@ -301,30 +311,29 @@ function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: 
   );
 }
 
-function ActionPart({ part, api }: { part: Part; api: Api }) {
-  const [inputs, setInputs] = useState<Record<string, string>>({});
-  const r = useRun(api);
+function ActionPart({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
+  const r = useRun(api, part.id!, location);
+  const [inputs, setInputs] = useState(() => r.submitted ?? {});
   return (
     <div className="space-y-2">
       {part.inputs?.map((i: any) => (
         <div key={i.id} className="space-y-1"><Label htmlFor={`part-${part.id}-${i.id}`}>{i.label}</Label><Input id={`part-${part.id}-${i.id}`} value={inputs[i.id] ?? ""} onChange={(e) => setInputs({ ...inputs, [i.id]: e.target.value })} /></div>
       ))}
-      <Button disabled={r.running} onClick={() => void r.run(() => api.act(part.id!, inputs))}>{part.label || part.title}</Button>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run(() => api.act(part.id!, { ...inputs, answer }))} />
+      <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...r.submitted, answer })} />
     </div>
   );
 }
 
-function ChoicePart({ part, api }: { part: Part; api: Api }) {
-  const r = useRun(api);
-  const [choice, setChoice] = useState("");
+function ChoicePart({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
+  const r = useRun(api, part.id!, location);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
-      <RadioGroup value={part.value ?? ""} aria-label={part.title} disabled={r.running} onValueChange={(choice) => { setChoice(choice); void r.run(() => api.act(part.id!, { choice })); }}>
+      <RadioGroup value={part.value ?? ""} aria-label={part.title} disabled={r.running} onValueChange={(choice) => void r.run({ choice })}>
         {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
       </RadioGroup>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run(() => api.act(part.id!, { choice, answer }))} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...r.submitted, answer })} />
     </div>
   );
 }
@@ -353,8 +362,8 @@ function Body({ part, api, ...location }: { part: Part; api: Api } & DraftLocati
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return <ActionPart part={part} api={api} />;
-    case "choice": return <ChoicePart part={part} api={api} />;
+    case "action": return <ActionPart part={part} api={api} {...location} />;
+    case "choice": return <ChoicePart part={part} api={api} {...location} />;
     case "steps": return <StepsPart part={part} />;
     case "people": return <PeoplePart part={part} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;

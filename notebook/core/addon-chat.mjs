@@ -100,7 +100,7 @@ function proposedChanges(answer,input,state,active){
   if(!Array.isArray(rows))throw unreadableReply(new Error('Expected field_changes to be a list'));
   const intent=answer.edit_intent;
   if(!input.draft&&intent==null)return new Map();
-  const targets=input.draft?[input.field]:editTargets(input,state,active);
+  const targets=input.draft||input.guided?[input.field]:editTargets(input,state,active);
   if(!input.draft&&(intent.source_quote!==input.message||!Array.isArray(intent.fields)||
      intent.fields.some(id=>!targets.includes(id))))return targets.length?null:new Map();
   const authorized=new Set(input.draft?[input.field]:intent.fields);
@@ -152,10 +152,18 @@ export async function guideLink(addons,message){
   if(!topic||!addons?.walkPages)return null;
   const wanted=words(topic).filter(w=>!FILLER.has(w));
   if(!wanted.length)return null;
+  const pages=await addons.walkPages();
+  const datingProfile=wanted.join(' ')==='dating profile';
   let best=null;
-  for(const {addon,page} of await addons.walkPages()){
+  for(const {addon,page} of pages){
     const fields=(page.parts??[]).filter(part=>part.bind&&(part.kind==='text'||part.kind==='list')&&part.aiEligible!==false);
     if(!fields.length)continue;
+    if(datingProfile){
+      if(addon==='wingman'&&(page.id==='way'||page.id==='your-way')){
+        return {url:'/dashboard/addons/wingman/'+page.id+'?guide=1',title:page.title};
+      }
+      continue;
+    }
     const title=new Set(words(page.title).map(stem));
     const inTitle=wanted.every(w=>title.has(stem(w)));
     const all=new Set([...words(page.title),...words(page.intro),...words(addon),
@@ -174,6 +182,7 @@ export class AddonChat {
     this.drafts=new Map();
     this.previews=new Map();
     this.turns=new Map();
+    this.walkQuestions=new Map();
   }
 
   remember(cache,key,value){
@@ -230,13 +239,19 @@ export class AddonChat {
     const scope=this.scope(session,addon,input.page);
     const {page,revision}=await this.page(addon,input.page,signal);
     const state=snapshot(this.query,page);
+    const guided=input.guided===true&&!!field;
+    const question=guided?this.read(this.walkQuestions,input.walk_question,scope):null;
+    if(input.walk_question!==undefined&&(!question||question.field!==field||question.revision!==revision||
+       !equal(question.visibility,state.visibility))){
+      return {reply:'That question expired. Use Draft to start again.'};
+    }
     const message=draft?'Draft this field.':String(input.message??'');
     for(const id of state.privateFields){
       const {label}=state.fields.get(id).part;
       if(id===field||(!draft&&[id,label].some(value=>namesField(message,value))))return {reply:manual};
     }
     if((field&&!state.fields.has(field))||(draft&&!field))throw Error('Choose an available field.');
-    if(draft&&state.fields.get(field).part.aiHookInvalid)return {reply:'Godspeed cannot draft this field because the add-on declared an invalid AI action.'};
+    if((draft||guided)&&state.fields.get(field).part.aiHookInvalid)return {reply:'Godspeed cannot draft this field because the add-on declared an invalid AI action.'};
     if(!message.trim())throw Error('Enter a message for this page.');
     if(!provider)throw Error(NO_AI_CHAT);
 
@@ -281,6 +296,12 @@ export class AddonChat {
     if(draft&&failedBriefs.has(field))return {reply:briefFailure(field)};
     context.addon_page.briefs=briefs;
     let reason;
+    const askFact=text=>{
+      const walkQuestion=randomUUID();
+      const questionText=redactHidden(text,this.hidden(page,state),1000);
+      this.remember(this.walkQuestions,walkQuestion,{scope,revision,field,visibility:state.visibility,text:questionText});
+      return {reply:questionText,walkQuestion};
+    };
     const reply=data=>{
       const latest=this.read(this.turns,scope,scope);
       const messages=latest&&equal(latest.visibility,state.visibility)?latest.messages:[];
@@ -292,14 +313,18 @@ export class AddonChat {
     for(let attempt=0;attempt<2;attempt++){
       verify();
       const answer=readReply(await provider({
-        kind:ADDON_CHAT_FUNCTION,signal,contract,context,
-        input:{message,field,draft,...(reason?{check_reason:reason}:{})}
+        kind:ADDON_CHAT_FUNCTION,signal,context,
+        contract:contract+(guided?' This walkthrough step may draft only the focused field. When you need a fact, put one question in follow_up and leave field_changes empty. A reply to the supplied walkthrough question authorizes a draft for the focused field when the answer supplies the fact.': ''),
+        input:{message,field,draft,...(question?{walk_question:question.text}:{}),...(reason?{check_reason:reason}:{})}
       }));
       verify();
       if(typeof answer?.reply!=='string')throw unreadableReply(new Error('Expected a chat reply'));
-      const changes=proposedChanges(answer,{message,field,draft},state,active);
+      const changes=proposedChanges(answer,{message,field,draft,guided},state,active);
       if(!changes)return reply({reply:'Which visible field would you like to change?'});
-      if(!changes.size)return reply({reply:reason||answer.reply});
+      if(!changes.size){
+        if(guided&&!reason&&typeof answer.follow_up==='string'&&answer.follow_up.trim())return reply(askFact(answer.follow_up.trim()));
+        return reply({reply:reason||answer.reply});
+      }
       const failed=[...changes.keys()].find(id=>failedBriefs.has(id));
       if(failed)return reply({reply:briefFailure(failed)});
       let preview;

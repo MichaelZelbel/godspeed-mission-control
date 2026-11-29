@@ -4,13 +4,15 @@ import { ADDON_CHAT_FUNCTION } from "../../../core/notebook-chat.mjs";
 import { functionErrorMessage } from "@/lib/function-error";
 
 import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalRequest, type ProposalResult } from "../../../shared/addon-proposal.ts";
-export type { AddonFieldValue, AddonProposal, ProposalFailure } from "../../../shared/addon-proposal.ts";
+export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from "../../../shared/addon-proposal.ts";
 
 type AddonTurn = {
   addon: string;
   page: string;
   field?: string;
   proposal_id?: string;
+  guided?: boolean;
+  walk_question?: string;
 } & ({ message: string } | { draft: true });
 
 export async function askAddon(turn: AddonTurn, request_id: string): Promise<AddonReply> {
