@@ -1,3 +1,4 @@
+import {archiveUrl,downloadParam,itemUrl,uploadUrl} from '../shared/addon-routes.mjs';
 import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import os from 'node:os';
@@ -9,12 +10,12 @@ export function publicFiles(part,base){
   return {
     kind:part.kind,id:part.id,title:part.title,
     files:part.files.map(({id,title,state,mediaType,actions})=>{
-      const url=base+'/item/'+id;
-      return {id,title,state,download:url+'?download=1',...(previews.has(mediaType)?{preview:url}:{}),
+      const url=itemUrl(base,id);
+      return {id,title,state,download:url+'?'+downloadParam+'=1',...(previews.has(mediaType)?{preview:url}:{}),
         actions:actions.map(({id,title,confirm})=>({id,title,confirm}))};
     }),
-    uploads:part.uploads.map(({kind,title})=>({kind,title,url:base+'/upload/'+kind})),
-    ...(part.downloadAll?{downloadAll:{title:part.downloadAll.title,url:base+'/archive'}}:{}),
+    uploads:part.uploads.map(({kind,title})=>({kind,title,url:uploadUrl(base,kind)})),
+    ...(part.downloadAll?{downloadAll:{title:part.downloadAll.title,url:archiveUrl(base)}}:{}),
   };
 }
 
@@ -62,6 +63,8 @@ export async function handOffUpload(notebook,addonId,upload,file){
     }
     return {state:'failed',message:'The add-on did not accept the upload.',refresh:false};
   }finally{
-    await fs.promises.rm(temp,{recursive:true,force:true});
+    await fs.promises.rm(temp,{recursive:true,force:true}).catch(error=>{
+      console.error('Godspeed Mission Control: could not clean up an add-on upload:',error.code||'unknown error');
+    });
   }
 }

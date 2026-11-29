@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import { toast } from "sonner";
@@ -21,7 +21,7 @@ const parts = [
     ] },
   ], uploads: [{ kind: "photo", title: "Add a photo", url: files + "/upload/photo" }],
   downloadAll: { title: "photos.zip", url: files + "/archive" } },
-  { kind: "action", id: "suggest", label: "Suggest", jobBacked: true, inputs: [{ id: "theme", label: "Theme" }] },
+  { kind: "action", id: "suggest", label: "Suggest", inputs: [{ id: "theme", label: "Theme" }] },
   { kind: "action", id: "other", label: "Other action" },
 ];
 type Call = { url: string; body?: unknown };
@@ -63,11 +63,18 @@ afterEach(() => {
 it("uses listed pictures, confirms removal, and retains a failed upload selection for retry", async () => {
   vi.useFakeTimers();
   let uploads = 0;
-  const calls = stub(({ url }) => {
+  const calls = stub(({ url, body }) => {
+    if (url === page && uploads >= 2) {
+      const pictures = parts[0];
+      return { data: { id: "photos", title: "Your photos", parts: [
+        { ...pictures, files: [{ ...pictures.files![0], id: "new", title: "New portrait", state: "New" }, ...pictures.files!] },
+        ...parts.slice(1),
+      ] } };
+    }
     if (url === files + "/upload/photo") return { data: ++uploads === 1
       ? { state: "failed", message: "Could not keep the photo." }
       : { state: "done", message: "Photo uploaded." } };
-    if (url === api + "/action") return { data: { state: "done", message: "Photo updated." } };
+    if (url === api + "/action") return { data: { state: "done", message: (body as {fileAction: string}).fileAction === "keep" ? "Photo kept." : "Photo updated." } };
   });
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   await show();
@@ -82,8 +89,8 @@ it("uses listed pictures, confirms removal, and retains a failed upload selectio
   await click("Drop On the beach");
   expect(confirm).toHaveBeenCalledTimes(2);
   expect(calls.filter(c => c.url === api + "/action").map(c => c.body)).toEqual([
-    { page: "photos", part: "set", file: "one", fileAction: "keep", confirmed: false },
-    { page: "photos", part: "set", file: "one", fileAction: "drop", confirmed: true },
+    { page: "photos", part: "set", file: "one", fileAction: "keep", confirmed: false, input: {}, previous: null },
+    { page: "photos", part: "set", file: "one", fileAction: "drop", confirmed: true, input: {}, previous: null },
   ]);
   expect(screen.getByText("Photo updated.")).toBeVisible();
   expect(toast.success).toHaveBeenCalledWith("Photo updated.");
@@ -97,6 +104,10 @@ it("uses listed pictures, confirms removal, and retains a failed upload selectio
   expect(uploads).toBe(1);
   await click("Upload");
   expect(screen.getByText("Photo uploaded.")).toBeVisible();
+  const oldCard = screen.getByRole("heading", { name: "On the beach" }).parentElement!.parentElement!;
+  const newCard = screen.getByRole("heading", { name: "New portrait" }).parentElement!.parentElement!;
+  expect(within(oldCard).getByText("Photo kept.")).toBeVisible();
+  expect(within(newCard).queryByText("Photo kept.")).toBeNull();
   expect(screen.getByRole("button", { name: "Upload" })).toBeDisabled();
   const bodies = calls.filter(c => c.url === files + "/upload/photo").map(c => c.body);
   expect(bodies).toHaveLength(2);
@@ -197,4 +208,41 @@ it("shows a replacement job's result after a previous immediate reply", async ()
   await tick();
   expect(screen.getByText("New job result.")).toBeVisible();
   expect(screen.queryByText("Immediate reply.")).toBeNull();
+});
+
+it("keeps a per-file acknowledgement during a page outage and applies the terminal Stop reply", async () => {
+  vi.useFakeTimers();
+  let started = false, stopped = false, actions = 0;
+  const fileScope = { part: "set", file: "one", fileAction: "keep" };
+  const calls = stub(({ url, body }) => {
+    if (url === page && started) return { status: 503, data: { error: "Page unavailable" } };
+    if (url === api + "/action") {
+      if (++actions === 1) return { data: { state: "ask", message: "Which reason?" } };
+      expect(body).toMatchObject({ ...fileScope, input: { answer: "Good light" }, previous: null });
+      started = true;
+      return { data: { state: "working", job: "attempt-1", message: "Scanning photo." } };
+    }
+    if (url === job + "?" + new URLSearchParams({ page: "photos", ...fileScope })) {
+      return stopped ? { status: 503, data: {} } : { data: { state: "working", message: "Half scanned.", progress: 0.5 } };
+    }
+    if (url === job + "/stop") {
+      expect(body).toEqual({ page: "photos", ...fileScope });
+      stopped = true;
+      return { data: { state: "failed", message: "Scan stopped." } };
+    }
+  });
+
+  await show();
+  await click("Keep On the beach");
+  expect(screen.getByText("Which reason?")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Good light" } });
+  await click("Answer");
+  expect(screen.getByText("Page unavailable")).toBeVisible();
+  expect(screen.getByText("Half scanned.")).toBeVisible();
+  await click("Stop");
+  expect(screen.getByText("Scan stopped.")).toBeVisible();
+  const observations = calls.filter(({ url }) => url.startsWith(job + "?")).length;
+  await tick(4000);
+  expect(screen.getByText("Scan stopped.")).toBeVisible();
+  expect(calls.filter(({ url }) => url.startsWith(job + "?"))).toHaveLength(observations);
 });

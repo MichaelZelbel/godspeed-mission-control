@@ -1,3 +1,5 @@
+import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
+import {validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {folderOf,readAdded,runStep} from './addons-install.mjs';
@@ -8,9 +10,7 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 // runs after a bound field was written. Only plain data reaches the screen: the add-on never
 // supplies HTML or script, and the notebook decides which note a field is written to.
 export const PART_KINDS=['steps','text','list','choice','note','people','action','files'];
-const idPattern=/^[a-z0-9-]{1,60}$/,jobPattern=/^[A-Za-z0-9._-]{1,80}$/;
 const validId=value=>typeof value==='string'&&idPattern.test(value);
-export const validJobId=value=>typeof value==='string'&&value!=='.'&&value!=='..'&&jobPattern.test(value);
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
@@ -68,17 +68,29 @@ export function validatePages(raw){
     if(!validId(p?.id)||ids.has(p.id))continue;
     ids.add(p.id);const seen=new Set();
     const parts=list(p.parts).slice(0,60).map(x=>part(x,seen));
-    const managed=new Set(parts.filter(item=>item.jobBacked).map(item=>item.id));
-    const jobs=uniqueEntries(p.jobs,'part').filter(entry=>managed.has(entry.part)&&validJobId(entry.job))
-      .map(({part,job})=>({part,job}));
-    pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts,...(managed.size?{jobs}:{})});
+    const candidates=list(p.jobs).filter(entry=>{
+      if(!validJobScope(entry)||!validJobId(entry.job))return false;
+      const owner=parts.find(part=>part.id===entry.part);
+      if(owner?.kind==='files'){
+        return owner.files.find(file=>file.id===entry.file)?.actions.some(action=>action.id===entry.fileAction);
+      }
+      return !!owner?.action&&entry.file===undefined&&entry.fileAction===undefined;
+    });
+    const byScope=new Map();
+    for(const entry of candidates){
+      const scope=jobScope(entry),key=JSON.stringify(scope);
+      byScope.set(key,byScope.has(key)?null:{...scope,job:entry.job});
+    }
+    const jobs=[...byScope.values()].filter(Boolean);
+    pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts,
+      ...(Array.isArray(p.jobs)||parts.some(item=>item.jobBacked)?{jobs}:{})});
   }
   if(!pages.length)throw new Error(PAGES_FAILED);
   return {menu:{title:line(raw.menu?.title,Infinity)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
 }
 
 export class AddonNotebook{
-  constructor({addons,timeoutMs=20000}){Object.assign(this,{addons,timeoutMs});this.cache=new Map();}
+  constructor({addons,timeoutMs=20000}){Object.assign(this,{addons,timeoutMs});this.cache=new Map();this.listings=new Map();this.sequence=0;}
   // The installed, fetched add-on with this id and its catalog entry; null otherwise.
   installed(id){
     const {root}=this.addons,record=readAdded(root)[id],entry=this.addons.catalog.find(e=>e.id===id),dir=path.join(folderOf(root),String(id));
@@ -88,23 +100,37 @@ export class AddonNotebook{
     const {root,env,run}=this.addons;
     return runStep(args,{dir:found.dir,root,env,run:(exe,a,o)=>run(exe,a,{...o,input,timeoutMs:timeoutMs??o.timeoutMs})}).catch(error=>({code:null,stdout:'',stderr:'',error}));
   }
-  async model(found){
+  async model(id,found){
     if(!found?.entry.pages)return null;
+    const sequence=++this.sequence;
+    const revision=this.revision(found);
     try{
       const r=await this.run(found,found.entry.pages,{timeoutMs:this.timeoutMs});
       if(r.code!==0)throw new Error(PAGES_FAILED);
-      return validatePages(JSON.parse(r.stdout));
+      const model=validatePages(JSON.parse(r.stdout));
+      const installed=this.installed(id);
+      if(!installed||this.revision(installed)!==revision)return {error:PAGES_FAILED};
+      const accepted=this.listings.get(id);
+      // A slow command can answer with a snapshot taken before a newer command's answer.
+      if(accepted?.revision===revision&&accepted.sequence>sequence)return accepted.model;
+      this.listings.set(id,{sequence,revision,model});
+      return model;
     }catch{return {error:PAGES_FAILED};}
+  }
+  revision({record}){return JSON.stringify([record.commit,record.checked_at]);}
+  latestPage(id,pageId){
+    const found=this.installed(id),listing=this.listings.get(id);
+    if(found&&listing?.revision===this.revision(found))return listing.model.pages.find(p=>p.id===pageId);
   }
   // Menu polls share a single command while it runs and for a minute after it answers.
   async summary(id){
     const found=this.installed(id);
-    if(!found?.entry.pages){this.cache.delete(id);return {};}
-    const revision=JSON.stringify([found.record.commit,found.record.checked_at]);
+    if(!found?.entry.pages){this.cache.delete(id);this.listings.delete(id);return {};}
+    const revision=this.revision(found);
     let cached=this.cache.get(id);
     if(cached?.revision!==revision||cached.until<=Date.now()){
       cached={revision,until:Infinity};
-      cached.result=this.model(found).then(model=>{
+      cached.result=this.model(id,found).then(model=>{
         cached.until=Date.now()+60000;
         return model;
       });
@@ -116,7 +142,7 @@ export class AddonNotebook{
     return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
   async page(id,pageId,{strict=false}={}){
-    const m=await this.model(this.installed(id));
+    const m=await this.model(id,this.installed(id));
     if(!this.installed(id))return null;
     if(strict&&m?.error)throw Object.assign(new Error(m.error),{status:503});
     return m?.pages?.find(p=>p.id===pageId)||null;
@@ -134,7 +160,7 @@ export class AddonNotebook{
     if(!found?.entry.pages||!idPattern.test(actionId||''))return null;
     const r=await this.run(found,[found.entry.pages[0],'action',actionId],{input:JSON.stringify(input??{}),timeoutMs:120000});
     this.cache.delete(id);
-    return reply(r,{managed});
+    return reply(r,{managed,start:true});
   }
   async job(id,jobId,{managed=false,stop=false}={}){
     const found=this.installed(id);
@@ -146,13 +172,13 @@ export class AddonNotebook{
 }
 
 const failed={state:'failed',message:'The add-on did not answer.',refresh:false};
-function reply(r,{managed=false,observation=false}={}){
+function reply(r,{managed=false,observation=false,start=false}={}){
   const invalid=managed?null:failed;
   if(r.code!==0)return invalid;
   try{
     const v=JSON.parse(r.stdout);
-    const job=(managed?validJobId(v?.job):jobPattern.test(v?.job||''))?v.job:undefined;
-    const state=managed&&!observation&&v?.state===undefined&&job?'working':v?.state;
+    const job=(managed||start?validJobId(v?.job):jobPattern.test(v?.job||''))?v.job:undefined;
+    const state=start&&v?.state===undefined&&job?'working':v?.state;
     if(!['done','failed','working','ask'].includes(state))return invalid;
     if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
     return {

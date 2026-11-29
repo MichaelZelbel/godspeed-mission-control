@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createService} from '../server/main.mjs';
+import {readAddonPage,readActionReply} from '../shared/addon-wire.mjs';
 import {MEDIA_UPLOAD_MAX_BYTES} from '../shared/media-limits.mjs';
 
 const program=String.raw`
@@ -32,11 +33,16 @@ async function claim(update){
 }
 if(verb==='pages'){
   if(read('pages-off.json',false))process.exit(2);
-  const files=read('files.json',[]);
-  response({format:1,pages:[{id:'photos',title:'Your photos',jobs:slot()?[{part:'suggest',job:slot().job}]:[],parts:[
+  const files=read('files.json',[]), hasArchive=!read('no-archive.json',false);
+  if(read('hold-next.json',false)){
+    fs.unlinkSync(path.join(own,'hold-next.json'));
+    write('listing-held.json',true);
+    for(let i=0;i<500&&!read('release-listing.json',false);i++)await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  response({format:1,pages:[{id:'photos',title:'Your photos',jobs:slot()?[{...slot().scope,job:slot().job}]:[],parts:[
     {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
-      downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}},
-    {kind:'action',id:'suggest',action:'suggest',label:'Suggest',jobBacked:true},
+      ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
+    {kind:'action',id:'suggest',action:'suggest',label:'Suggest'},
   ]}]});
 }else if(verb==='action'){
   const input=JSON.parse(fs.readFileSync(0,'utf8'));
@@ -50,16 +56,20 @@ if(verb==='pages'){
       write('files.json',[...photos,{id:'adopted',title:'Adopted',state:'New',path:adopted,mediaType:'image/png'}]);
       response({state:'done',message:'Photo kept.'});
     }
-  }else if(id==='suggest'){
+  }else if(id==='suggest'||id==='analyze'){
+    if(input.failBeforeClaim)process.exit(2);
     const result=await claim(()=>{
       const current=slot();
       if(current?.state==='working'||(current?.job??null)!==input.notebookJob.previous)return current;
-      const next={job:'attempt-'+((current?.count??0)+1),count:(current?.count??0)+1,state:'working',message:'Looking at photos.'};
+      const {part,file,fileAction}=input.notebookJob;
+      const next={scope:{part,file,fileAction},job:'attempt-'+((current?.count??0)+1),count:(current?.count??0)+1,state:'working',message:'Looking at photos.'};
       write('job.json',next);
       return next;
     });
     if(input.loseReply)process.exit(2);
-    response({job:result.job});
+    response(id==='suggest'?{job:result.job}:{state:'working',job:result.job});
+  }else if(id==='save-photo'){
+    response(input.answer?{state:'done',message:'Kept '+input.file+': '+input.answer}:{state:'ask',message:'Why keep '+input.file+'?'});
   }else response({state:'done',message:id+' '+input.file});
 }else if(verb==='job'){
   if(read('jobs-off.json',false))process.exit(2);
@@ -117,7 +127,7 @@ async function world(t){
     return cookieOf(res);
   };
   return {
-    root,own,copy,web,login,request:(route,options)=>web(route,{cookie,...options}),
+    root,own,copy,web,login,cookie,local:(route,headers)=>fetch('http://127.0.0.1:'+service.address.port+route,{headers}),request:(route,options)=>web(route,{cookie,...options}),
     restart:async()=>{await service.close();await open();},
     read:name=>JSON.parse(fs.readFileSync(path.join(own,name))),
     write:(name,value)=>fs.writeFileSync(path.join(own,name),JSON.stringify(value)),
@@ -129,14 +139,20 @@ test('only current listed files are served and selectors cannot dispatch obsolet
   const photo=path.join(w.own,'image.png');
   fs.writeFileSync(photo,'picture');fs.writeFileSync(path.join(w.own,'photos.zip'),'archive');
   const entry={id:'one',title:'On the beach',state:'Kept',path:photo,mediaType:'image/png',actions:[
-    {id:'keep',title:'Keep',action:'save-photo'},{id:'drop',title:'Drop',action:'erase-photo'},
+    {id:'keep',title:'Keep',action:'save-photo',confirm:true},{id:'drop',title:'Drop',action:'erase-photo'},
   ]};
   const link=path.join(w.own,'link.png');fs.symlinkSync(photo,link);
   w.write('files.json',[entry,{...entry,id:'ambiguous'},{...entry,id:'ambiguous'},{...entry,id:'link',path:link},
     {...entry,id:'svg',mediaType:'image/svg+xml'}]);
-  assert.equal((await w.web(files+'/item/one')).status,401);
+  for(const suffix of ['/item/one','/archive']){
+    assert.equal((await w.web(files+suffix)).status,401);
+    assert.equal((await w.local(files+suffix,{Range:'bytes=0-2'})).status,401);
+    const signedIn=await w.local(files+suffix,{Cookie:w.cookie});
+    assert.equal(signedIn.status,200);
+    await signedIn.arrayBuffer();
+  }
   assert.equal((await w.web(files+'/item/one',{headers:{'x-godspeed-pair-key':'unused'}})).status,401);
-  const model=await (await w.request(page)).json(), listing=model.parts[0];
+  const model=readAddonPage(await (await w.request(page)).json()), listing=model.parts[0];
   assert.equal(listing.files[0].preview,files+'/item/one');
   assert.equal(listing.files.find(f=>f.id==='svg').preview,undefined);
   assert.ok(!JSON.stringify(model).includes(w.own));
@@ -155,12 +171,25 @@ test('only current listed files are served and selectors cannot dispatch obsolet
   assert.equal(archive.headers.get('content-disposition'),'attachment; filename="photos.zip"');
   assert.equal(await archive.text(),'archive');
   for(const id of ['missing','ambiguous','link'])assert.equal((await w.request(files+'/item/'+id)).status,404);
-  const act=(fileAction,confirmed)=>w.request(api+'/action',{body:{page:'photos',part:'set',file:'one',fileAction,confirmed}});
-  assert.equal((await (await act('keep')).json()).message,'save-photo one');
+  const act=(fileAction,confirmed,input)=>w.request(api+'/action',{body:{page:'photos',part:'set',file:'one',fileAction,confirmed,input,previous:null}});
+  assert.equal(listing.files[0].actions.find(action=>action.id==='keep').confirm,true);
+  assert.equal((await act('keep')).status,400);
+  assert.equal((await (await act('keep',true)).json()).state,'ask');
+  assert.equal((await (await act('keep',true,{answer:'Good light'})).json()).message,'Kept one: Good light');
   assert.equal((await act('drop')).status,400);
   assert.equal((await (await act('drop',true)).json()).message,'erase-photo one');
-  w.write('files.json',[]);
-  assert.equal((await w.request(listing.files[0].preview)).status,404);
+  for(const [url,withdraw] of [[listing.files[0].preview,()=>w.write('files.json',[])],[listing.downloadAll.url,()=>w.write('no-archive.json',true)]]){
+    w.write('hold-next.json',true);
+    w.write('listing-held.json',false);
+    w.write('release-listing.json',false);
+    const oldDownload=w.request(url);
+    for(let i=0;i<200&&!w.read('listing-held.json');i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(w.read('listing-held.json'),true);
+    withdraw();
+    assert.equal((await w.request(url)).status,404);
+    w.write('release-listing.json',true);
+    assert.equal((await oldDownload).status,404);
+  }
   assert.equal((await act('keep')).status,404);
   fs.rmSync(w.copy,{recursive:true,force:true});
   assert.equal((await w.request(files+'/archive')).status,404);
@@ -168,12 +197,15 @@ test('only current listed files are served and selectors cannot dispatch obsolet
 
 test('bounded upload hands off a private local file, preserves adopted bytes and always cleans staging',async t=>{
   const w=await world(t);
-  const upload=files+'/upload/photo';
+  const upload=(await (await w.request(page)).json()).parts[0].uploads[0].url;
   const form=(name,data)=>{const form=new FormData();form.set('file',new Blob([data],{type:'image/png'}),name);return form;};
   assert.equal((await w.web(upload,{body:form('unsigned.png','x')})).status,401);
   assert.equal((await w.request(upload,{body:{}})).status,400);
   assert.equal((await w.request(upload,{body:new FormData()})).status,400);
   assert.equal((await w.request(files+'/upload/obsolete',{body:form('old.png','x')})).status,404);
+  w.write('pages-off.json',true);
+  assert.equal((await w.request(upload,{body:form('old.png','x')})).status,503);
+  w.write('pages-off.json',false);
   const tooBig=await w.request(upload,{body:form('big.png',new Uint8Array(MEDIA_UPLOAD_MAX_BYTES+1))});
   assert.equal(tooBig.status,413);
   assert.ok(!fs.existsSync(path.join(w.own,'handoff.json')));
@@ -185,7 +217,7 @@ test('bounded upload hands off a private local file, preserves adopted bytes and
     return fs.readdirSync(w.root,{recursive:true}).filter(name=>name.endsWith('.mapping.json'));
   }
   const before=mappings();
-  const success=await (await w.request(upload,{body:form('photo.png','user photo')})).json();
+  const success=readActionReply(await (await w.request(upload,{body:form('photo.png','user photo')})).json(),{terminal:true});
   assert.equal(success.state,'done');
   const handed=w.read('handoff.json');
   assert.equal(handed.kind,'photo');assert.equal(handed.name,'photo.png');assert.equal(handed.mediaType,'image/png');
@@ -198,7 +230,7 @@ test('bounded upload hands off a private local file, preserves adopted bytes and
 test('a restart and two signed-in clients observe one job, and stop and retry target its exact attempt',async t=>{
   const w=await world(t);
   const start=(previous,input)=>w.request(api+'/action',{body:{page:'photos',part:'suggest',previous,input}});
-  assert.equal((await start(undefined)).status,400);
+
   const replies=await Promise.all([start(null),start(null)].map(async p=>(await p).json()));
   assert.deepEqual(replies.map(r=>r.job),['attempt-1','attempt-1']);
   await w.restart();
@@ -221,6 +253,8 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await observe(second)).state,'done');
   assert.equal((await (await start(null)).json()).job,'attempt-1');
   assert.equal(w.read('job.json').count,1);
+  assert.equal((await start('attempt-1',{failBeforeClaim:true})).status,503);
+  assert.equal(w.read('job.json').count,1);
   const next=await (await start('attempt-1',{loseReply:true,notebookJob:{previous:null}})).json();
   assert.equal(next.job,'attempt-2');
   const stop=(cookie,url,part='suggest')=>w.web(url+'/stop',{cookie,body:{page:'photos',part}});
@@ -233,4 +267,76 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await observe(first,nextJob)).message,'Stopped.');
   assert.equal((await (await start('attempt-2')).json()).job,'attempt-3');
   assert.equal(w.read('job.json').count,3);
+});
+
+test('a per-file job recovers and stops only under its original file and action',async t=>{
+  const w=await world(t);
+  const file=path.join(w.own,'image.png');fs.writeFileSync(file,'picture');
+  const entry={id:'one',title:'Picture',path:file,actions:[{id:'scan',action:'analyze'}]};
+  w.write('files.json',[entry,{...entry,id:'two'}]);
+  const scope={part:'set',file:'one',fileAction:'scan'};
+  const start=()=>w.request(api+'/action',{body:{page:'photos',...scope,previous:null}});
+  const replies=await Promise.all([start(),start()].map(async res=>(await res).json()));
+  assert.deepEqual(replies.map(reply=>reply.job),['attempt-1','attempt-1']);
+  await w.restart();
+  const cookie=await w.login();
+  const model=readAddonPage(await (await w.web(page,{cookie})).json());
+  assert.deepEqual(model.jobs,[{...scope,job:'attempt-1'}]);
+  const route=api+'/job/attempt-1';
+  const stop=selection=>w.web(route+'/stop',{cookie,body:{page:'photos',...selection}});
+  assert.equal((await stop({...scope,file:'two'})).status,404);
+  assert.equal((await (await w.web(route+'?'+new URLSearchParams({page:'photos',...scope}),{cookie})).json()).state,'working');
+  assert.equal(readActionReply(await (await stop(scope)).json(),{observation:true}).message,'Stopped.');
+  assert.equal(w.read('job.json').count,1);
+});
+
+test('an upload that settled keeps its result if temporary cleanup fails',async t=>{
+  const w=await world(t);
+  const rm=fs.promises.rm;
+  const staging=[];
+  const cleanup=t.mock.method(fs.promises,'rm',async(file,...args)=>{
+    if(!path.basename(file).startsWith('godspeed-addon-upload-'))return rm(file,...args);
+    staging.push(file);
+    throw Object.assign(new Error('Staging cleanup failed.'),{code:'EIO'});
+  });
+  try{
+    for(const [name,state] of [['fail.png','failed'],['photo.png','done']]){
+      const form=new FormData();form.set('file',new Blob(['picture']),name);
+      const response=await w.request(files+'/upload/photo',{body:form});
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).state,state);
+    }
+    assert.equal(staging.length,2);
+    assert.equal(await (await w.request(files+'/item/adopted')).text(),'picture');
+  }finally{
+    cleanup.mock.restore();
+    await Promise.all(staging.map(dir=>rm(dir,{recursive:true,force:true})));
+  }
+});
+
+test('a stat failure after opening a listed file ends the request and leaves the service running',async t=>{
+  const w=await world(t);
+  const archive=path.join(w.own,'photos.zip');
+  fs.writeFileSync(archive,'archive');
+  const open=fs.promises.open;
+  const opened=t.mock.method(fs.promises,'open',async(file,...args)=>{
+    const handle=await open(file,...args);
+    if(file===archive){
+      const stat=handle.stat.bind(handle);
+      let calls=0;
+      handle.stat=()=>{
+        if(++calls===1)return stat();
+        throw Object.assign(new Error('Cannot stat file.'),{code:'EIO'});
+      };
+    }
+    return handle;
+  });
+  try{
+    const response=await w.request(files+'/archive');
+    assert.equal(response.status,400);
+    await response.json();
+  }finally{
+    opened.mock.restore();
+  }
+  assert.equal(await (await w.request(files+'/archive')).text(),'archive');
 });

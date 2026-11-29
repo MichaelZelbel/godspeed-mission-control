@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AddonPart, type Api, type Part } from "@/components/addons/AddonParts";
+import { AddonPart, type Api, type ListedJob, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts } from "@/components/addons/AddonDrafts";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
-// An add-on's page in the notebook (/dashboard/addons/<id>/<page>; core/addon-notebook.mjs, #1182).
-// The add-on says what is on it as data; the notebook draws it with its own components.
-type Page = { id: string; title: string; intro?: string; parts: Part[]; jobs?: { part: string; job: string }[] };
+import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
+import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
+
+// The add-on declares the page as data. The notebook draws it with its own components.
+type Page = { id: string; title: string; intro?: string; parts: Part[]; jobs?: ListedJob[] };
 const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
 const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
 const toApi = (id: string) => `/api/addons/${id}`;
@@ -68,7 +70,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     void send(`${toApi(id)}/pages/${pageId}`).then((r) => {
       if (!live) return;
       if (r.ok) {
-        const next: Page = r.data;
+        const next: Page = readAddonPage(r.data);
         setBoundParts((previous) => {
           const parts = new Map(previous);
           next.parts.forEach((part, index) => {
@@ -100,45 +102,37 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       refresh();
       return { state: "saved", value: r.data.value, base: r.data.base, warning: r.data.changed === false ? r.data.message : undefined };
     },
-    act: async (part, input, previous) => {
+    act: async (scope, input, previous, confirmed) => {
       try {
-        const r = await send(`${toApi(id)}/action`, { page: pageId, part, input, previous });
+        const r = await send(`${toApi(id)}/action`, { page: pageId, ...scope, input, previous, confirmed });
         if (!r.ok) throw new Error(r.data.error || "That did not work.");
-        return r.data;
+        return readActionReply(r.data);
       } finally {
         refresh();
       }
     },
-    job: async (job) => {
-      const r = await send(`${toApi(id)}/job/${encodeURIComponent(job)}`);
-      if (!r.ok) throw new Error(r.data.error || "That did not work.");
-      if (r.data.state !== "working") refresh();
-      return r.data;
-    },
-    observe: async (part, job) => {
+    observe: async ({ part, file, fileAction }, job) => {
       const scope = new URLSearchParams({ page: pageId!, part });
-      const r = await send(`${toApi(id)}/job/${encodeURIComponent(job)}?${scope}`);
+      if (file !== undefined) scope.set("file", file);
+      if (fileAction !== undefined) scope.set("fileAction", fileAction);
+      const r = await send(`${jobUrl(id, job)}?${scope}`);
       if (r.status === 404) return null;
       if (!r.ok) throw new Error(r.data.error || "The job could not be read.");
-      return r.data;
+      return readActionReply(r.data, { observation: true });
     },
-    stop: async (part, job) => {
-      const r = await send(`${toApi(id)}/job/${encodeURIComponent(job)}/stop`, { page: pageId, part });
+    stop: async (scope, job) => {
+      const r = await send(stopUrl(id, job), { page: pageId, ...scope });
       if (!r.ok) throw new Error(r.data.error || "The job could not be stopped.");
-    },
-    fileAction: async (part, file, fileAction, confirmed) => {
-      const r = await send(`${toApi(id)}/action`, { page: pageId, part, file, fileAction, confirmed });
-      if (!r.ok) throw new Error(r.data.error || "That did not work.");
-      refresh();
-      return r.data;
+      return readActionReply(r.data, { observation: true });
     },
     upload: async (url, file) => {
       const form = new FormData();
       form.set("file", file);
       const r = await send(url, form);
       if (!r.ok) throw new Error(r.data.error || "That upload did not work.");
-      if (r.data.state === "done") refresh();
-      return r.data;
+      const reply = readActionReply(r.data, { terminal: true });
+      if (reply.state === "done") refresh();
+      return reply;
     },
     refresh,
   }), [id, pageId, refresh]);
@@ -163,8 +157,8 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           <h1 className="break-words font-display text-2xl">{page.title}</h1>
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
-          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !part.jobBacked && part.kind !== "files" ? null
-            : <AddonPart key={key} part={part} listedJob={page.jobs?.find((entry) => entry.part === part.id)?.job} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} />)}
+          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
+            : <AddonPart key={key} part={part} jobs={page.jobs?.filter((entry) => entry.part === part.id) ?? []} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} />)}
         </>)}
     </div>
   );
