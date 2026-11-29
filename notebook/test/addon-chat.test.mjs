@@ -360,7 +360,7 @@ test('focused edit prose describes the checked proposal, and review cannot autho
   assert.equal(proposal.fields[0].value,'I enjoy pottery.');
 
   const inconsistent='Draft ready. Save it to say you like tea.';
-  assert.deepEqual(await f.answer(()=>({...edit,reply:inconsistent}),{...input,proposal_id:proposal.id},
+  assert.deepEqual(await f.answer(()=>({...edit,reply:inconsistent}),{...input,proposal_id:proposal.id,proposal_token:proposal.token},
     ({input})=>{assert.equal(input.candidate,inconsistent);return rejected;}),{reply:retry});
   const abort=new AbortController();
   await assert.rejects(f.answer(({context})=>{
@@ -533,16 +533,25 @@ test('checked revisions reach the model and unusable draft references stop the t
   const {proposal}=await f.draft('New.');
   const {proposal:ready}=await f.prepare(proposal,{about:'My revision.'});
   const message='Shorter please.';
+  const mustNotGenerate=()=>assert.fail('A queued turn must not switch draft versions');
+  for(const field of ['about',undefined]){
+    for(const proposal_token of [proposal.token,undefined]){
+      const result=await f.answer(mustNotGenerate,{message,field,proposal_id:proposal.id,proposal_token});
+      assert.equal(result.draftUnavailable,true);
+      assert.equal(f.chat.turns.size,0);
+      assert.equal(f.chat.drafts.get(ready.id).token,ready.token);
+    }
+  }
   const followup=await f.answer(async({context})=>{
     assert.equal(context.active_draft.find(item=>item.id==='about').value,'My revision.');
     return {reply:'I suggest shortening About to “Short.”',edit_intent:{fields:['about'],source_quote:message},
       field_changes:[{field:'about',value:'Short.',source_quote:message}]};
-  },{message,field:'about',proposal_id:ready.id});
+  },{message,field:'about',proposal_id:ready.id,proposal_token:ready.token});
   assert.ok(followup.proposal);
-  const unavailable=provider=>f.answer(provider,{message,field:'about',proposal_id:ready.id});
+  const unavailable=provider=>f.answer(provider,{message,field:'about',proposal_id:ready.id,proposal_token:ready.token});
   const unreachable=()=>assert.fail('An unusable draft must not reach the provider');
   assert.equal((await f.accept(followup.proposal)).state,'saved');
-  assert.equal((await f.answer(unreachable,{message,proposal_id:followup.proposal.id})).draftUnavailable,true);
+  assert.equal((await f.answer(unreachable,{message,proposal_id:followup.proposal.id,proposal_token:followup.proposal.token})).draftUnavailable,true);
   assert.equal((await unavailable(unreachable)).draftUnavailable,true);
   f.store.save('notes',{id:f.secret.id,ai_visibility:'visible'});
   assert.equal((await unavailable(unreachable)).draftUnavailable,true);
@@ -599,7 +608,7 @@ test('cached recovery refreshes unrelated visibility but refuses a changed basel
   await f.answer(async({context})=>{
     assert.equal(context.active_draft[0].value,'Edited draft.');
     return {reply:'The draft says “Edited draft.”'};
-  },{message:'What is in the draft?',field:'about',proposal_id:ready.proposal.id});
+  },{message:'What is in the draft?',field:'about',proposal_id:ready.proposal.id,proposal_token:ready.proposal.token});
   f.edit(f.contents().replace('Original.','Newer manual words.'));
   assert.equal((await recover()).state,'expired');
 });
@@ -1010,29 +1019,91 @@ test('focused proposal review and preview share the same redacted labels and pro
     assert.deepEqual(context.active_draft,draft.fields);
     assert.equal(context.active_draft[1].label,checkedFields[1].label);
     return {reply:'The draft mentions pottery.'};
-  },{field:'about',proposal_id:draft.id,message:'What does this say?'});
+  },{field:'about',proposal_id:draft.id,proposal_token:draft.token,message:'What does this say?'});
   await checkActive(proposal);
   const prepared=await f.prepare(proposal,{about:'Revised pottery.'});
   assert.equal(prepared.state,'ready');
   await checkActive(prepared.proposal);
+  f.store.save('notes',{id:f.secret.id,content:'## Private\n\nDifferent hidden words.\n'});
+  const cached=await f.chat.prepare('teston',{page:'profile',id:prepared.proposal.id,
+    previous:prepared.proposal,values:{about:'Cached pottery.'}},'session');
+  assert.equal(cached.state,'ready');
+  await checkActive(cached.proposal);
+
   f.chat.drafts.clear();
   f.chat.previews.clear();
-  const recovered=await f.chat.prepare('teston',{page:'profile',id:prepared.proposal.id,
-    previous:prepared.proposal,values:{about:'Recovered pottery.'}},'session');
+  const recovered=await f.chat.prepare('teston',{page:'profile',id:cached.proposal.id,
+    previous:cached.proposal,values:{about:'Recovered pottery.'}},'session');
   assert.equal(recovered.state,'ready');
-  await checkActive(recovered.proposal);
+  assert.ok(recovered.proposal.fields.every(part=>part.label===''));
+  const source={proposal_id:recovered.proposal.id,proposal_token:recovered.proposal.token};
+  const recoveredAdvice=await f.answer(({context})=>{
+    assert.deepEqual(context.active_draft,recovered.proposal.fields);
+    assert.equal(context.addon_page.parts.find(part=>part.id==='alias').label,'');
+    return {reply:'The draft mentions pottery.'};
+  },{...source,field:'about',message:'What does this say?'});
+  assert.equal(recoveredAdvice.reply,'The draft mentions pottery.');
 
   f.store.save('notes',{id:f.secret.id,content:'## Private\n\nRecovered pottery.\n'});
-  assert.equal((await f.answer(()=>assert.fail('A private draft must not reach the provider'),{
-    field:'about',proposal_id:recovered.proposal.id,message:'What does this say?'
-  })).reply,'This draft includes text that also appears in a private field.');
-  assert.equal((await f.prepare(recovered.proposal,{about:'Recovered pottery.'})).state,'private');
+  const denied=await f.answer(()=>assert.fail('A private draft must not reach generation'),{
+    ...source,field:'about',message:'Was steht im Entwurf?'
+  },({input})=>{
+    assert.equal(input.candidate,null);
+    assert.equal(input.proposal,undefined);
+    assert.doesNotMatch(JSON.stringify(input),/Recovered pottery/);
+    return {...rejected,language:'de'};
+  });
+  assert.equal(denied.reply,'Dieser Entwurf enthält Text, der auch in einem privaten Feld steht.');
+  const advice=await f.answer(({context})=>{
+    assert.equal(context.active_draft,undefined);
+    return {reply:'Use one bullet for each interest.'};
+  },{...source,field:'likes',message:'How should I organize Likes?'},({input})=>{
+    assert.equal(input.draft_omitted,true);
+    assert.doesNotMatch(JSON.stringify(input),/Recovered pottery/);
+    return approved;
+  });
+  assert.deepEqual(advice,{reply:'Use one bullet for each interest.'});
+  assert.deepEqual(await f.answer(()=>({reply:'The draft describes clay.'}),
+    {...source,field:'likes',message:'What does the About draft say?'},({input,contract})=>{
+      assert.equal(input.draft_omitted,true);
+      assert.match(contract,/reject replies that need the attached draft/);
+      return rejected;
+    }),{reply:'This draft includes text that also appears in a private field.'});
+  const edit='Change About.';
+  assert.deepEqual(await f.answer(()=>({
+    reply:'I suggest painting.',edit_intent:{fields:['about'],source_quote:edit},
+    field_changes:[{field:'about',value:'Painting.',source_quote:edit}]
+  }),{...source,field:'likes',message:edit}),{reply:'This draft includes text that also appears in a private field.'});
   assert.equal(f.chat.drafts.get(recovered.proposal.id).token,recovered.proposal.token);
-  f.chat.drafts.clear();
-  f.chat.previews.clear();
-  assert.equal((await f.chat.prepare('teston',{page:'profile',id:recovered.proposal.id,
-    previous:recovered.proposal,values:{about:'Recovered pottery.'}},'session')).state,'private');
-  assert.equal(f.chat.previews.size,0);
+});
+
+test('local rechecks and Save still work when text in a visible draft matches a hidden value',async t=>{
+  for(const [field,section,value] of [['about','About','HIDDEN-VALUE'],['likes','Likes',['HIDDEN-VALUE']]]){
+    for(const origin of ['draft','guided','page-wide']){
+      for(const recovery of ['prepare','cached recovery','cache miss']){
+        const f=fixture(t);
+        f.page.parts.push(f.part('alias',section,f.profile,{kind:field==='likes'?'list':'text'}));
+        const message='Change '+section+'.';
+        const {proposal}=origin==='draft'?await f.answer(()=>({
+          reply:'Draft',field_changes:[{field,value}]
+        }),{draft:true,field}):await f.answer(()=>({
+          reply:'Suggested update.',edit_intent:{fields:[field],source_quote:message,kind:'edit'},
+          field_changes:[{field,value,source_quote:message}]
+        }),{message,...(origin==='guided'?{field,guided:true}:{})});
+        if(recovery==='cache miss'){
+          f.chat.drafts.clear();
+          f.chat.previews.clear();
+        }
+        const result=await f.chat.prepare('teston',{
+          page:'profile',id:proposal.id,values:{[field]:value},
+          ...(recovery==='prepare'?{}:{previous:proposal})
+        },'session');
+        assert.equal(result.state,'ready',field+' '+origin+' '+recovery);
+        assert.deepEqual(result.proposal.fields.map(part=>[part.explicit,part.value]),[[true,value],[false,value]]);
+        assert.equal((await f.accept(result.proposal)).state,'saved');
+      }
+    }
+  }
 });
 
 test('structural preview failures take the localized path without exposing repair prose',async t=>{
@@ -1125,11 +1196,12 @@ test('review cannot return discussion or a revision based on an unavailable sour
         assert.equal(context.active_draft[0].value,'Pottery.');
         return revise?{reply:'I suggest saying clay.',edit_intent:{fields:[field],source_quote:message},
           field_changes:[{field,value:'Clay.',source_quote:message}]}:{reply:'The draft says pottery.'};
-      },{proposal_id:proposal.id,message,field},async()=>{
+      },{proposal_id:proposal.id,proposal_token:proposal.token,message,field},async()=>{
         await invalidate(f,proposal);
-        return {...approved,language:'DE-de'};
+        return {...approved,language:transition==='baseline'?'fr-FR':'DE-de'};
       });
-      assert.deepEqual(result,{draftUnavailable:true,reply:'Dieser Entwurf ist im Chat nicht mehr verfügbar.'},transition);
+      assert.deepEqual(result,{draftUnavailable:true,reply:transition==='baseline'
+        ?'This draft is no longer available in chat.':'Dieser Entwurf ist im Chat nicht mehr verfügbar.'},transition);
       assert.equal(result.proposal,undefined);
       assert.equal(f.chat.turns.size,0);
       assert.ok(f.chat.previews.size<=1);
@@ -1138,8 +1210,9 @@ test('review cannot return discussion or a revision based on an unavailable sour
 });
 
 test('a newly private match invalidates reviewed prose, values and labels before release',async t=>{
-  for(const {field,value,hidden,prose,label} of [
+  for(const {field,value,hidden,prose,label,proposalProse} of [
     {hidden:'Pottery classes',prose:true},
+    {field:'about',value:'Clay lessons.',hidden:'Pottery classes',proposalProse:true},
     {field:'about',value:'Pottery classes.',hidden:'Pottery classes'},
     {field:'likes',value:['Pottery classes.'],hidden:'Pottery classes'},
     {field:'likes',value:['coffee'],hidden:'Original.'},
@@ -1151,7 +1224,7 @@ test('a newly private match invalidates reviewed prose, values and labels before
     if(field)f.edit(f.contents().replace('## Likes','### Likes'));
     const message=prose?'What should I include?':field==='about'?'Change About.':'Change Likes.';
     const result=await f.answer(()=>({
-      reply:prose?'Explain what you like about Pottery classes.':'I suggest this update.',
+      reply:prose||proposalProse?'Explain what you like about Pottery classes.':'I suggest this update.',
       ...(!prose?{edit_intent:{fields:[field],source_quote:message},
         field_changes:[{field,value,source_quote:message}]}:{})
     }),{field:field??'about',message},({input})=>{
@@ -1177,11 +1250,32 @@ test('focused text and list edits explain how to repair an open fence in the sto
       assert.equal(input.candidate,null);
       return {...rejected,language:'de'};
     }),{reply:'Schließe den offenen Codeblock in der Notiz mit einer passenden Zeile aus Backticks oder Tilden und versuche es erneut.'});
+    assert.deepEqual(await f.answer(generate,{field,message},()=>({...rejected,language:'fr-FR'})),
+      {reply:'Close the open code block in the note with a matching fence, then try again.'});
     assert.equal(f.chat.previews.size,0);
     f.edit(source+'```\n');
     const result=await f.answer(generate,{field,message});
     assert.deepEqual(result.proposal.fields[0].value,value);
   }
+});
+
+test('a fact question withheld after a private value changes grants no edit continuation',async t=>{
+  const f=fixture(t),field='about';
+  const question='What hobby should I mention?';
+  assert.deepEqual(await f.answer(()=>({reply:question}),{field,message:'Draft About with me.'},({input})=>{
+    assert.equal(input.candidate,question);
+    assert.equal(input.may_ask_for_edit_fact,true);
+    f.store.save('notes',{id:f.secret.id,content:'## Private\n\n'+question+'\n'});
+    return {...approved,asks_for_edit_fact:true};
+  }),{reply:retry});
+  assert.equal([...f.chat.turns.values()][0].messages.at(-1).content,retry);
+  const message='Weekly pottery classes.';
+  assert.deepEqual(await f.answer(({input})=>{
+    assert.equal(input.continuing,undefined);
+    return {reply:'I suggest mentioning pottery.',edit_intent:{fields:[field],source_quote:message},
+      field_changes:[{field,value:message,source_quote:message}]};
+  },{field,message}),{reply:retry});
+  assert.equal(f.chat.previews.size,0);
 });
 
 test('a rejected but fact-positive verdict cannot authorize the next turn',async t=>{
@@ -1212,7 +1306,7 @@ test('a stale approved turn retires only its own edit continuation',async t=>{
       assert.equal(input.continuing,true);
       return revise?{reply:'I suggest clay.',edit_intent:{fields:[field],source_quote:message},
         field_changes:[{field,value:'Clay.',source_quote:message}]}:{reply:'I will leave it unchanged.'};
-    },{message,field,proposal_id:proposal.id},async()=>{
+    },{message,field,proposal_id:proposal.id,proposal_token:proposal.token},async()=>{
       if(mode==='newer continuation')await ask();
       assert.equal((await f.prepare(proposal,{about:'Painting.'})).state,'ready');
       return approved;

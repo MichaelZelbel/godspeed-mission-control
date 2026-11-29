@@ -26,7 +26,7 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   const proposal = { id: "next", token: "preview", baseline: "original", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
   invoke.mockResolvedValue({ data: { reply: "Review the About draft.", proposal }, error: null });
   const receive = vi.fn();
-  const prepare = vi.fn(async () => ({ request: { field: "about", proposal_id: "previous" }, receive }));
+  const prepare = vi.fn(async () => ({ request: { field: "about", proposal_id: "previous", proposal_token: "previous-version" }, receive }));
   const chat = { addon: "wingman", page: "profile", prepare };
   const client = new QueryClient();
   const view = (visibility: string) => <QueryClientProvider client={client}><MemoryRouter>
@@ -42,7 +42,7 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   expect(prepare).toHaveBeenCalledOnce();
   expect(receive).toHaveBeenCalledWith(proposal);
   expect(invoke).toHaveBeenCalledExactlyOnceWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: "previous",
+    addon: "wingman", page: "profile", field: "about", proposal_id: "previous", proposal_token: "previous-version",
     message: "Make this shorter", request_id: expect.any(String),
   } });
   expect(vi.mocked(fetch).mock.calls.every(([url]) => url !== "/api/chat-state")).toBe(true);
@@ -229,7 +229,7 @@ it.each(["undo", "save", "late typing"])("handles a docked revision with %s", as
   fireEvent.change(message, { target: { value: "Shorter" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: "draft",
+    addon: "wingman", page: "profile", field: "about", proposal_id: "draft", proposal_token: preview.token,
     message: "Shorter", request_id: expect.any(String),
   } }), WAIT);
   if (outcome === "late typing") fireEvent.change(about, { target: { value: "My newer words" } });
@@ -411,7 +411,7 @@ it("keeps Save enabled after an old chat reply arrives for a rechecked draft", a
   fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "What does this say?" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
-  expect(invoke.mock.calls[1][1].body.proposal_id).toBe(preview.id);
+  expect(invoke.mock.calls[1][1].body).toMatchObject({ proposal_id: preview.id, proposal_token: preview.token });
 
   fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "My revised draft" } });
   await waitFor(() => {

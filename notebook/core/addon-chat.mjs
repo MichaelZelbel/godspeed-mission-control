@@ -28,6 +28,7 @@ const replyReviewContract='Review the exact candidate reply to the latest messag
   'Reject a candidate that changes its primary subject or recommends working on another field or page unless the latest message explicitly asks about every outside subject it takes up. Related examples and comparisons that answer the question are in scope. '+
   `For an explicitly requested outside topic, set ${verdictKeys.scope} to "${reviewScope.requested}" and put an exact span of the latest message that asks about every such subject in ${verdictKeys.quote}. Negation, quotations and incidental mentions do not count as requests. Otherwise use "${reviewScope.focus}" and a null quote. `+
   'Reject a reply in the wrong language, a question about structure the guide already answers, or a reply that invents personal facts. '+
+  'When draft_omitted is true, reject replies that need the attached draft to answer or make a revision. Independent advice about the focused field can still be accepted. '+
   'When a proposal is supplied, require a plain description of the actual proposed change without unsupported claims, save status or save instructions. '+
   `Set ${verdictKeys.fact} to true only when input.${mayAskForEditFactKey} is true and the accepted reply asks for a missing personal fact needed to draft the focused field as requested. Use false for advice, clarification of intent, or any other reply. `+
   `For a null candidate, return ${verdictKeys.accepted} false, ${verdictKeys.scope} "${reviewScope.focus}", a null quote and ${verdictKeys.fact} false, and still determine the expected language.`;
@@ -35,12 +36,14 @@ const fieldMessages=new Map([
   ['en',{
     retry:'Could you ask that again about this field?',
     check:'The add-on check did not approve this draft.',
+    private:'This draft includes text that also appears in a private field.',
     fence:'Close the open code block in the note with a matching fence, then try again.',
     stale:'This draft is no longer available in chat.'
   }],
   ['de',{
     retry:'Kannst du deine Frage zu diesem Feld noch einmal stellen?',
     check:'Die Add-on-Prüfung hat diesen Entwurf nicht freigegeben.',
+    private:'Dieser Entwurf enthält Text, der auch in einem privaten Feld steht.',
     fence:'Schließe den offenen Codeblock in der Notiz mit einer passenden Zeile aus Backticks oder Tilden und versuche es erneut.',
     stale:'Dieser Entwurf ist im Chat nicht mehr verfügbar.'
   }]
@@ -56,16 +59,23 @@ function redactFieldValue(value,pattern){
   return includesHidden(redacted,pattern)?(Array.isArray(value)?[]:''):redacted;
 }
 
-function safeProjection(state,preview,pattern){
-  const fields=projectedFields(state,preview);
-  for(const part of fields){
-    if(includesHidden(part.value,pattern))return null;
-    part.label=redactFieldValue(part.label,pattern);
-  }
-  return fields;
+function draftFields(state,preview,pattern,screenedLabels=new Map()){
+  return projectedFields(state,preview).map(part=>({
+    ...part,label:redactFieldValue(screenedLabels.get(part.id)??part.label,pattern)
+  }));
 }
 
-async function reviewFieldReply(provider,{message,focus,page,candidate,proposal,mayAskForEditFact,signal,verify,pattern}){
+function safeProjection(fields,pattern){
+  return fields.some(part=>includesHidden(part.value,pattern))?null:fields;
+}
+
+function rememberScreenedLabels(entry,fields){
+  entry.screenedLabels=new Map(fields.filter(({id,label})=>
+    entry.screenedLabels?.has(id)||label!==(entry.state.fields.get(id).part.label||id)
+  ).map(({id,label})=>[id,label]));
+}
+
+async function reviewFieldReply(provider,{message,focus,page,candidate,proposal,mayAskForEditFact,signal,verify,pattern,draftOmitted}){
   const redact=value=>redactFieldValue(value,pattern);
   const reviewedCandidate=redact(candidate)||null;
   verify();
@@ -73,10 +83,10 @@ async function reviewFieldReply(provider,{message,focus,page,candidate,proposal,
     kind:ADDON_FIELD_REPLY_REVIEW,signal,contract:replyReviewContract,
     input:{
       message,
-      focus:{label:redact(focus.label||focus.id),guide:redact(focus.guide),value:redact(focus.value)},
+      focus:{label:redact(focus.label??focus.id),guide:redact(focus.guide),value:redact(focus.value)},
       page:{title:redact(page.title),intro:redact(page.intro)},
       candidate:reviewedCandidate,[mayAskForEditFactKey]:mayAskForEditFact,
-      ...(proposal?{proposal}:{})
+      ...(proposal?{proposal}:{}),...(draftOmitted?{draft_omitted:true}:{})
     }
   });
   verify();
@@ -96,13 +106,13 @@ async function reviewFieldReply(provider,{message,focus,page,candidate,proposal,
 }
 
 function fieldMessage(language,kind){
-  const reply=fieldMessages.get(language)?.[kind];
+  const fallback=['stale','fence','private'].includes(kind)?fieldMessages.get('en')[kind]:undefined;
+  const reply=fieldMessages.get(language)?.[kind]??fallback;
   if(!reply)throw unreadableReply(new Error('No field reply fallback in the expected language'));
   return reply;
 }
 
-const draftUnavailable={draftUnavailable:true,reply:'This draft is no longer available in chat. Your edits are still on the page. Choose Prepare again to check them or Undo to start a new draft.'};
-const privateDraft='This draft includes text that also appears in a private field.';
+const draftUnavailable={draftUnavailable:true,reply:fieldMessage('en','stale')};
 const invalidHook='Godspeed cannot draft this field because the add-on declared an invalid AI action.';
 const manual='This field is private and can only be edited by hand.';
 const expired='This draft preview expired. Keep your edits and prepare it again.';
@@ -238,16 +248,16 @@ function projectedFields(state,preview){
 }
 
 /** @returns {import("../shared/addon-proposal.ts").AddonProposal} */
-function publicPreview(entry,fields=projectedFields(entry.state,entry.preview)){
+function publicPreview(entry,fields){
   return {
     id:entry.id,token:entry.token,baseline:baseline(entry.scope,entry.preview),
     fields
   };
 }
 
-function describe(entry){
-  const fields=publicPreview(entry).fields.map(f=>f.label);
-  return 'Draft ready for '+fields.join(', ')+'. Review it before saving.';
+function describe(fields){
+  const subject=fields.every(part=>part.label)?' for '+fields.map(part=>part.label).join(', '):'';
+  return 'Draft ready'+subject+'. Review it before saving.';
 }
 
 const GUIDE_ASK=/^\s*(?:(?:please|can you|could you|will you)\s+)?(?:help me with|help me fill in|help me fill out|lead me through|guide me through|walk me through)\s+(.+?)\s*[.!?]*\s*$/i;
@@ -384,7 +394,8 @@ export class AddonChat {
     const activeToken=active?.token;
     const available=current=>active&&!active.saved&&!active.accepting&&active.revision===revision&&
       equal(active.state.visibility,current.visibility)&&this.matches(current,active);
-    if(input.proposal_id!==undefined&&!available(state))return {...draftUnavailable};
+    if(input.proposal_id!==undefined&&(!available(state)||input.proposal_token!==activeToken||
+       this.read(this.previews,activeToken,scope)?.entry!==active))return {...draftUnavailable};
     const sourceStillAvailable=()=>!active||(
       this.read(this.drafts,active.id,scope)===active&&active.token===activeToken&&
       this.read(this.previews,activeToken,scope)?.entry===active&&available(snapshot(this.query,page))
@@ -432,13 +443,17 @@ export class AddonChat {
     };
     const focus=focused?state.parts.find(part=>part.id===field):null;
     const currentPattern=()=>hiddenPattern(this.hidden(page,state));
+    let draftOmitted=false;
     const reviewReply=(candidate,{proposal,mayAskForEditFact=false,pattern=currentPattern()}={})=>
-      reviewFieldReply(provider,{message,focus,page,candidate,proposal,mayAskForEditFact,signal,verify,pattern});
+      reviewFieldReply(provider,{
+        message,focus:{...focus,label:active?.screenedLabels?.get(field)??focus.label},
+        page,candidate,proposal,mayAskForEditFact,signal,verify,pattern,draftOmitted
+      });
     const stale=checked=>{
       if(continuing&&this.read(this.turns,scope,scope)===history)delete history.pendingField;
       return {draftUnavailable:true,reply:fieldMessage(checked.language,'stale')};
     };
-    const discussion=async(candidate,{mayAskForEditFact=false,fallback=reason?'check':'retry'}={})=>{
+    const discussion=async(candidate,{mayAskForEditFact=false,fallback=reason?'check':draftOmitted?'private':'retry'}={})=>{
       const checked=await reviewReply(candidate,{mayAskForEditFact});
       if(checked.accepted&&!sourceStillAvailable())return stale(checked);
       const safe=checked.accepted&&!includesHidden(checked.reply,currentPattern());
@@ -447,17 +462,27 @@ export class AddonChat {
     for(let attempt=0;attempt<2;attempt++){
       verify();
       if(active){
-        context.active_draft=safeProjection(active.state,active.preview,hiddenPattern([...active.state.hiddenValues,...this.hidden(page,state)]));
-        if(!context.active_draft)return reply({reply:privateDraft});
+        const pattern=hiddenPattern([...active.state.hiddenValues,...this.hidden(page,state)]);
+        const fields=draftFields(active.state,active.preview,pattern,active.screenedLabels);
+        const safe=safeProjection(fields,pattern);
+        const labels=new Map(fields.map(({id,label})=>[id,label]));
+        context.addon_page.parts=state.parts.map(part=>labels.has(part.id)?{...part,label:labels.get(part.id)}:part);
+        if(!safe&&(!focused||active.preview.affected.has(field))){
+          return focused?discussion(null,{fallback:'private'}):reply({reply:fieldMessage('en','private')});
+        }
+        draftOmitted=!safe;
+        if(safe)context.active_draft=safe;
+        else delete context.active_draft;
       }
       const answer=readReply(await provider({
         kind:ADDON_CHAT_FUNCTION,signal,context,
-        contract:contract(guided)+(guided?` This walkthrough step may draft only the focused field. When you need a fact, put one question in follow_up and leave field_changes empty. Set edit_intent.kind to "${guidedIntent.edit}" for a direct request to edit the focused field, or "${guidedIntent.answer}" only when the current message supplies the fact asked for in the supplied walkthrough question. A negative fact (such as "I do not drink") can answer a question. A refusal, request to leave the field unchanged, or request for clarification is discussion. Return null edit_intent and empty field_changes for discussion.`:focused?focusedContract:''),
+        contract:contract(guided)+(guided?` This walkthrough step may draft only the focused field. When you need a fact, put one question in follow_up and leave field_changes empty. Set edit_intent.kind to "${guidedIntent.edit}" for a direct request to edit the focused field, or "${guidedIntent.answer}" only when the current message supplies the fact asked for in the supplied walkthrough question. A negative fact (such as "I do not drink") can answer a question. A refusal, request to leave the field unchanged, or request for clarification is discussion. Return null edit_intent and empty field_changes for discussion.`:focused?focusedContract+(draftOmitted?' The attached draft is unavailable. Answer independent field questions without guessing its contents or proposing a revision to it.':''):''),
         input:{message,field,draft,...(question?{walk_question:question.text}:{}),...(continuing?{continuing:true}:{}),...(reason?{check_reason:reason.message}:{})}
       }));
       verify();
       if(typeof answer?.reply!=='string')throw unreadableReply(new Error('Expected a chat reply'));
-      const changes=proposedChanges(answer,{message,field,draft,guided,continuing,focused},state,active,question);
+      const usableDraft=draftOmitted?null:active;
+      const changes=proposedChanges(answer,{message,field,draft,guided,continuing,focused},state,usableDraft,question);
       if(!changes&&focused)return discussion(null);
       if(!changes)return reply({reply:'Which visible field would you like to change?'});
       if(!changes.size){
@@ -466,7 +491,7 @@ export class AddonChat {
           const discussion=!draft&&answer.edit_intent===null;
           return reply({reply:reason?.message||(!discussion||question?'I could not prepare a draft for this field. Try answering again or choose Draft.':answer.reply)});
         }
-        const targets=draft?[]:editTargets({message,field,continuing},state,active);
+        const targets=draft?[]:editTargets({message,field,continuing},state,usableDraft);
         const waiting=field&&targets.length===1&&targets[0]===field?field:undefined;
         const candidate=reason?.message||answer.reply;
         return focused?discussion(candidate,{mayAskForEditFact:!reason&&waiting===field}):reply({reply:candidate},waiting);
@@ -478,6 +503,7 @@ export class AddonChat {
         if(!error.status&&error.code!=='INCOMPATIBLE_FIELDS')throw error;
         return focused?discussion(null,error.code===OPEN_SOURCE_FENCE?{fallback:'fence'}:undefined):reply({reply:error.message});
       }
+      if(draftOmitted&&[...preview.affected.keys()].some(id=>active.preview.affected.has(id)))return discussion(null);
       for(const id of preview.affected.keys()){
         if(state.privateFields.has(id))return reply({reply:manual,...(guided?{walkQuestionClosed:true}:{})});
         await readBrief(id);
@@ -488,18 +514,22 @@ export class AddonChat {
       if(!reason){
         const entry={id:randomUUID(),scope,state,revision,page,changes,preview};
         if(!focused){
+          const fields=active?.screenedLabels?.size
+            ?draftFields(state,preview,currentPattern(),active.screenedLabels):projectedFields(state,preview);
+          rememberScreenedLabels(entry,fields);
           this.issue(entry);
-          return reply({reply:describe(entry),proposal:publicPreview(entry)});
+          return reply({reply:describe(fields),proposal:publicPreview(entry,fields)});
         }
         const pattern=currentPattern();
-        const fields=safeProjection(state,preview,pattern);
+        const fields=safeProjection(draftFields(state,preview,pattern,active?.screenedLabels),pattern);
         if(!fields)return discussion(null);
         const checked=await reviewReply(answer.reply,{proposal:fields,pattern});
         if(checked.accepted&&!sourceStillAvailable())return stale(checked);
         const latestPattern=currentPattern();
-        if(!checked.accepted||includesHidden(checked.reply,latestPattern)||!equal(fields,safeProjection(state,preview,latestPattern))){
+        if(!checked.accepted||includesHidden(checked.reply,latestPattern)||!equal(fields,safeProjection(draftFields(state,preview,latestPattern,active?.screenedLabels),latestPattern))){
           return reply({reply:fieldMessage(checked.language,'retry')});
         }
+        rememberScreenedLabels(entry,fields);
         this.issue(entry);
         return reply({reply:checked.reply,proposal:publicPreview(entry,fields)});
       }
@@ -543,8 +573,8 @@ export class AddonChat {
     if(latest?.token!==version||latest.accepting||latest.saved)return {state:'expired',error:expired};
     if(reason)return {state:'rejected',error:reason.message};
     const next={...latest,changes,preview,revision,page,...(input.previous?{state:current}:{})};
-    const fields=safeProjection(next.state,preview,hiddenPattern([...entry.state.hiddenValues,...this.hidden(page,current)]));
-    if(!fields)return {state:'private',error:privateDraft};
+    const fields=draftFields(next.state,preview,hiddenPattern([...entry.state.hiddenValues,...this.hidden(page,current)]),entry.screenedLabels);
+    rememberScreenedLabels(next,fields);
     this.issue(next);
     return {state:'ready',proposal:publicPreview(next,fields)};
   }
@@ -573,9 +603,10 @@ export class AddonChat {
     const reason=await this.check(addon,page,state,preview,verify);
     verify();
     if(reason)return {state:'rejected',error:reason.message};
-    const fields=safeProjection(state,preview,hiddenPattern(this.hidden(page,state)));
-    if(!fields)return {state:'private',error:privateDraft};
     const entry={id:randomUUID(),scope,state,revision,page,changes,preview};
+    // An evicted draft has no server-side record of which labels were screened.
+    const fields=projectedFields(state,preview).map(part=>({...part,label:''}));
+    rememberScreenedLabels(entry,fields);
     this.issue(entry);
     return {state:'ready',proposal:publicPreview(entry,fields)};
   }

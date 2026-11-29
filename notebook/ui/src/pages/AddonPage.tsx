@@ -7,7 +7,7 @@ import { type PageDrafts, useAddonDrafts, useAddonPresentation, useAddonProposal
 import type { AddonChatContext } from "@/components/chat/GlobalAIChatFAB";
 import { AddonChatDock, openAddonChat } from "@/components/addons/AddonChatDock";
 import { Button } from "@/components/ui/button";
-import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type AddonProposal, type ProposalFailure } from "@/lib/addon-chat";
+import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type AddonProposal, type AddonTurnContext, type ProposalFailure } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
@@ -361,12 +361,14 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     if (inStep() && discussing && (!pending?.checked || !allowed(pending.proposal))) {
       throw new Error("Prepare your current draft before discussing it.");
     }
-    const proposal_id = discussing && pending?.checked && allowed(pending.proposal) ? pending.proposal.id : undefined;
+    const source = discussing && pending?.checked && allowed(pending.proposal) ? pending.proposal : undefined;
+    const proposal_id = source?.id;
+    const context: AddonTurnContext = {
+      field: current.current.bound.has(field) ? field : undefined,
+      guided: step ? true : undefined, walk_question: drafting ? undefined : step?.question,
+    };
     return {
-      request: {
-        field: current.current.bound.has(field) ? field : undefined, proposal_id,
-        guided: step ? true : undefined, walk_question: drafting ? undefined : step?.question,
-      },
+      request: source ? { ...context, proposal_id: source.id, proposal_token: source.token } : context,
       isCurrent: inStep,
       onReply: (result: AddonReply) => {
         if (!step || !inStep()) return;
@@ -379,8 +381,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       },
       onDraftUnavailable: () => {
         const currentProposal = proposals.getSnapshot().draft?.proposal;
-        if (live.current && proposal_id && currentProposal?.id === proposal_id &&
-            currentProposal.token === pending?.proposal.token) setExpired(true);
+        if (live.current && source && currentProposal?.id === source.id && currentProposal.token === source.token) setExpired(true);
       },
       receive: (proposal: AddonProposal) => {
         if (current.current.visibility !== scope || (step && !inStep())) return;
@@ -618,12 +619,12 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         proposals.reviewWaiting(waiting); setProblem(""); setExpired(false);
       }}>Review later draft</Button>}
       {draft && <section aria-label="Review Godspeed’s draft" className="space-y-2 rounded border p-3">
-        <p>{draft.proposal.fields.length === 1
+        <p>{draft.proposal.fields.length === 1 && draft.proposal.fields[0].label
           ? `Godspeed’s result for ${draft.proposal.fields[0].label}. It is not saved yet.`
           : "Godspeed’s result is not saved yet."}</p>
         {draft.proposal.fields.length > 1 && <><p>Saving changes these fields together.</p>
           <dl className="space-y-2">{draft.proposal.fields.map(part => <div key={part.id}>
-            <dt className="font-medium">{part.label}</dt>
+            <dt className="font-medium">{part.label || part.id}</dt>
             <dd className="whitespace-pre-wrap">{eligible.has(part.id)
               ? formatValue(part.explicit && !draft.checked ? draft.values[part.id] : part.value)
               : "This field is no longer available."}</dd>
