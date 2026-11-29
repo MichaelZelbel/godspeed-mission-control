@@ -178,3 +178,44 @@ test('report follow-up needs the report and its kept facts in the new conversati
     user(question.content + '\n\n[godspeed-reports]\n' + report.about + '\nFacts: ' + facts.join('; ')),
   ])), report.text);
 });
+
+test('first-day answers only after successful routine tools and checks the actual briefing sources', async t => {
+  const fixture = await start(t, 'first-day');
+  const root = '/opt/data/full-candidate/workspace';
+  const goal = 'Prepare a practical household emergency-kit checklist by Sunday.';
+  const goalId = 'prepare-a-practical-household-emergency-kit-checklist-by-sun';
+  const date = '2026-11-29';
+  const tools = [{ type: 'function', function: { name: 'terminal' } }];
+  const request = user(`Today is ${date} (UTC). Goal: ${goalId}. Mode: founding. Follow the goal-research recipe exactly for this one goal.
+
+Working directory: ${root}. Godspeed: ${root}. Assistant: hermes.`);
+  const response = await fixture.send([request], { tools });
+  assert.equal(response.status, 200);
+  const message = (await response.json()).choices[0].message;
+  const [call] = message.tool_calls;
+  assert.match(JSON.parse(call.function.arguments).command, /check-research\.js.*--fetch/);
+  const tool = (output, exit_code) => ({ role: 'tool', tool_call_id: call.id,
+    content: [{ type: 'text', text: JSON.stringify({ output, exit_code }) }] });
+  assert.equal((await fixture.send([request, message, tool('', 1)], { tools })).status, 422);
+  assert.equal((await fixture.send([request, message, tool('No research verified', 0)], { tools })).status, 422);
+  assert.match(await reply(await fixture.send([request, message, tool(`OK ${goalId} ${date}`, 0)], { tools })),
+    /counting what is already at home/);
+
+  assert.deepEqual(JSON.parse(await reply(await fixture.send([
+    { role: 'system', content: "You name chat sessions. Given the user's opening message, write a title.\n" +
+      'Reply with JSON only: {"title": "..."}' },
+    user('Write the checklist'),
+  ]))), { title: 'Scenario assistant session' });
+
+  const post = data => fixture.send([user(JSON.stringify(data))]);
+  const done = 'Finished and checked: Write a practical household emergency-kit checklist.';
+  const sources = { goals: [{ title: goal }], done_line: done, contribution: null,
+    health_freshness: { has_fresh_measurements: false } };
+  const draft = await reply(await post({ kind: 'morning-brief', phase: 'write', context: sources }));
+  assert.ok(!draft.includes(done));
+  const verify = draft => post({ kind: 'brief-verification', check: 'source-facts', context: { sources, draft } });
+  assert.equal((await verify(draft)).status, 422);
+  assert.equal(JSON.parse(await reply(await verify(done + '\n\n' + draft))).passed, true);
+  assert.equal((await post({ kind: 'morning-brief', phase: 'write',
+    context: { ...sources, done_line: null } })).status, 422);
+});

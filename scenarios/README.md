@@ -164,7 +164,7 @@ Named by the job, never in a file here (for the scenarios above that await their
 
 Set `GODSPEED_SCENARIO_AI_FIXTURE=1` with the usual stage argument for
 `update-keeps-everything`, `briefing-breaks-a-rule`, `brief-asked-in-chat`,
-`talk-prep-honest`, `telegram-language`, `plain-yes` or `what-was-that`. Start each on a clean, disposable
+`talk-prep-honest`, `telegram-language`, `plain-yes` `what-was-that` or `first-day`. Start each on a clean, disposable
 runner with no real model credentials or existing assistant state. Invoke the
 scenario directly.
 

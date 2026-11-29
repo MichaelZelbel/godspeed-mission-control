@@ -83,10 +83,12 @@ first_day_phase() { # <step name>
 act() {
   local reason
   fresh_evidence
+  fixture_ai_clear_inputs
   install_paths
   need_node
   first_day_phase 'fresh Docker server installed the frozen stage'
   server_install
+  server_fixture_prepare
   step_passed 'fresh Docker server installed the frozen stage'
   server_connects_the_model
   step_passed 'dedicated test AI connected through Settings'
@@ -130,6 +132,8 @@ act() {
   server_copy_evidence /opt/data/full-candidate/workspace/work "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/goals "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/ideas "$EVIDENCE"
+  server_fixture_matches research research-answer choice choice-answer work work-answer work-review-answer \
+    first-day-brief first-day-source-facts first-day-plain-words-and-delivery
   server_manifest
   step_passed 'morning brief was saved, delivered, and read back through Telegram'
   rm -f "$EVIDENCE"/.[a-z]*

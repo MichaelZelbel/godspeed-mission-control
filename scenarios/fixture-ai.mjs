@@ -2,6 +2,8 @@ import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
+import { firstDayReply, researchPath, researchSource } from './fixture-first-day.mjs';
+
 const [scenario, readyFile, logFile] = process.argv.slice(2);
 const { key, model, tls } = JSON.parse(readFileSync(0, 'utf8'));
 const briefScenarios = new Set(['briefing-breaks-a-rule', 'brief-asked-in-chat']);
@@ -122,11 +124,17 @@ function stepReply(user, context) {
 function completion(input) {
   if (!Array.isArray(input.messages) || input.model !== model) return;
   const content = input.messages.findLast(message => message.role === 'user')?.content;
-  const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that';
+  const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that' || scenario === 'first-day';
   const user = dockerJourney && Array.isArray(content) && content.every(part =>
     part.type === 'text' && typeof part.text === 'string')
     ? content.map(part => part.text).join('\n\n')
     : content;
+  if (typeof user === 'string' && user && input.messages.length === 2 && !input.tools?.length &&
+      input.messages[0].role === 'system' && typeof input.messages[0].content === 'string' &&
+      input.messages[0].content.startsWith('You name chat sessions. Given the user\'s opening message,') &&
+      input.messages[0].content.endsWith('Reply with JSON only: {"title": "..."}')) {
+    return ['session-title', '{"title":"Scenario assistant session"}'];
+  }
   const data = typeof user === 'string' ? structured(user) : null;
   if (data?.kind === 'connection-test' && data.contract === 'Reply with the single word Connected.') {
     return ['routine-connect', 'Connected'];
@@ -142,6 +150,7 @@ function completion(input) {
     if (scenario === 'plain-yes') return stepReply(question, context);
     if (scenario === 'what-was-that') return reportReply(data, question, context);
   }
+  if (scenario === 'first-day') return firstDayReply(input, data, user);
   if (scenario === 'update-keeps-everything' && user === 'Reply with the single word Hello.') return ['update-greeting', 'Hello'];
   if (briefScenarios.has(scenario)) return briefReply(data);
   if (scenario === 'talk-prep-honest') {
@@ -181,6 +190,11 @@ async function handle(request, response) {
     log('unmatched');
     sendJson(response, 422, { error: { message: 'No matching scenario AI request' } });
   };
+  if (scenario === 'first-day' && request.method === 'GET' && route === researchPath) {
+    log('source emergency-kit');
+    response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return response.end(researchSource);
+  }
   const models = request.method === 'GET' && route === '/v1/models';
   const accountKey = tls && request.method === 'GET' && route === '/v1/key';
   if ((models || accountKey) && !request.headers.authorization) {

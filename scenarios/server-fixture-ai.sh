@@ -48,6 +48,7 @@ server_fixture_start() {
   SERVER_FIXTURE_CONTAINER=$container
   sudo docker exec "$container" mkdir -m 700 /tmp/scenario-ai &&
     sudo docker cp "$HERE/fixture-ai.mjs" "$container:/tmp/scenario-ai/fixture-ai.mjs" &&
+    sudo docker cp "$HERE/fixture-first-day.mjs" "$container:/tmp/scenario-ai/fixture-first-day.mjs" &&
     sudo docker cp "$dir/key.pem" "$container:/tmp/scenario-ai/key.pem" &&
     sudo docker exec -i "$container" sh -c '
       cd /tmp/scenario-ai || exit 1
