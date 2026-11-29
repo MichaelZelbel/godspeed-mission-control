@@ -90,15 +90,13 @@ export class AddonNotebook{
     if(this.cache.get(id)!==cached)return this.summary(id);
     return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
-  // Every installed add-on's pages, and whether each has a field Godspeed can lead through (#1184).
-  async guidedPages(signal){
+  // Every page of every installed add-on, for the notebook chat to find "lead me through <page>".
+  async walkPages(){
     const out=[];
-    for(const entry of this.addons.catalog){
-      const found=this.installed(entry.id);
-      if(!found?.entry.pages)continue;
-      const m=await this.model(found,signal);
-      if(!m||m.error||!this.installed(entry.id))continue;
-      out.push({id:entry.id,menu:m.menu.title,pages:m.pages.map(p=>({id:p.id,title:p.title,walk:p.parts.some(x=>x.kind==='text'||x.kind==='list')}))});
+    for(const a of this.addons.list()){
+      if(!a.installed)continue;
+      const found=this.installed(a.id),m=found?await this.model(found):null;
+      for(const page of m?.pages??[])out.push({addon:a.id,page});
     }
     return out;
   }

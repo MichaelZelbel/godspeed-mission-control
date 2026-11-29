@@ -19,9 +19,16 @@ export function AddonChatDock({ chat, title, visibility, openRequest = 0, childr
   const [started, setStarted] = useState<string>();
   const [open, setOpen] = useState(false);
   const active = started === page;
-  useEffect(() => { setStarted(openRequest ? page : undefined); }, [page, openRequest]);
+
   const mobile = useIsMobile();
   const toggleEvent = "godspeed:toggle-addon-chat:" + page;
+  useEffect(() => {
+    if (!openRequest) return;
+    if (!active) setStarted(page);
+    else if (!open) window.dispatchEvent(new Event(toggleEvent));
+    // Reopen only on a new request from the walk.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest, page]);
   const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";
   return (
     <div className={cn("flex", mobile && active && open ? "flex-col" : "h-[calc(100dvh-6.5rem)] overflow-hidden")}>

@@ -57,7 +57,7 @@ import {ChatConnectionEmptyState,chatAIState,stateSaid} from "./ChatConnectionEm
 import {isCurrentAIError,listenForChatOptions} from "@/local/chat-options.mjs";
 import { useChatEntryInView } from "./chat-entry";
 import { BRAIN_PAGE } from "@/lib/brain-page";
-import { askAddon, type AddonProposal } from "@/lib/addon-chat";
+import { askAddon, type AddonReply, type AddonProposal } from "@/lib/addon-chat";
 import { personLabel } from "@/components/timeline/people";
 type ChatMessage = PersistedChatMessage;
 type SizeMode = "docked" | "expanded" | "fullscreen";
@@ -80,6 +80,10 @@ export type AddonChatContext = {
   prepare: () => Promise<{
     field?: string;
     proposal_id?: string;
+    guided?: boolean;
+    walk_question?: string;
+    isCurrent?: () => boolean;
+    onReply?: (reply: AddonReply) => void;
     receive: (proposal: AddonProposal) => void;
     onDraftUnavailable?: () => void;
   }>;
@@ -375,10 +379,11 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
           });
           return;
         }
-        const { field, proposal_id, receive, onDraftUnavailable } = await addonChat.prepare();
-        if (stoppedRef.current) return;
-        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: userMsg.content }, requestRef.current);
-        if (stoppedRef.current) return;
+        const { field, proposal_id, guided, walk_question, receive, onDraftUnavailable, isCurrent, onReply } = await addonChat.prepare();
+        if (stoppedRef.current || isCurrent?.() === false) return;
+        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, guided, walk_question, message: userMsg.content }, requestRef.current);
+        if (stoppedRef.current || isCurrent?.() === false) return;
+        onReply?.(response);
         if (response.draftUnavailable) onDraftUnavailable?.();
         if (response.proposal) receive(response.proposal);
         setState({

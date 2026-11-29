@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {AddonChat,addonFieldAccess,redactHidden} from '../core/addon-chat.mjs';
+import {AddonChat,addonFieldAccess,redactHidden,guideLink} from '../core/addon-chat.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';
 import {readSection} from '../core/addon-fields.mjs';
 import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
-import {Domains} from '../core/domains.mjs';
-import {walkPath} from '../core/addon-walk.mjs';
 
 function fixture(t,{linked=false,checked=false,crossNote=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'addon-chat-'));
@@ -414,57 +412,72 @@ test('redaction handles overlapping hidden values and cuts only after redacting'
   assert.doesNotMatch(redactHidden(long,['secret words here'],4000),/secret|words/);
 });
 
-// The guided walk (#1184) asks for each field's draft in the page's order, through the same field help.
-test('guided walk: each step drafts only its own field and a missing fact asks before any draft',async t=>{
+// The guided walk asks one Draft turn per field, so each step follows the field help's rules.
+test('guided walk: a step with a missing fact asks one question first and saves nothing',async t=>{
   const f=fixture(t,{checked:true});
-  const order=f.page.parts.filter(part=>part.kind==='text'||part.kind==='list').map(part=>part.id);
-  assert.deepEqual(order,['about','likes','private']);
-  const seen=[];
-  const step=(field,value,extra=[])=>async({context})=>{
-    seen.push(context.addon_page.parts.map(part=>part.id));
-    return {reply:'Draft',field_changes:[{field,value},...extra]};
-  };
-  // A step's draft that also changes another field is refused whole; nothing is proposed or written.
-  const greedy=await f.answer(step('about','Walked about.',[{field:'likes',value:['walking']}]),{draft:true,field:'about'});
-  assert.equal(greedy.proposal,undefined);
-  const first=await f.answer(step('about','Walked about.'),{draft:true,field:'about'});
-  assert.deepEqual(first.proposal.fields.map(field=>field.id),['about']);
-  const second=await f.answer(step('likes',['walking']),{draft:true,field:'likes'});
-  assert.deepEqual(second.proposal.fields.map(field=>field.id),['likes']);
-  // A hidden field is never drafted, and its value never reaches the model on any step.
-  assert.equal((await f.answer(step('private','Invented.'),{draft:true,field:'private'})).proposal,undefined);
-  assert.ok(seen.every(ids=>!ids.includes('private')));
+  const result=await f.answer(async()=>({reply:'What do you enjoy about ceramics?',field_changes:[]}),{draft:true,field:'about'});
+  assert.equal(result.reply,'What do you enjoy about ceramics?');
+  assert.equal(result.proposal,undefined);
   assert.equal(readSection(f.contents(),'About'),'Original.');
-  assert.equal(readSection(f.contents(),'Likes'),'- tea');
-  const question=await f.answer(async()=>({reply:'What is the class called?',field_changes:[]}),{draft:true,field:'about'});
-  assert.deepEqual(question,{reply:'What is the class called?'});
 });
 
-test('guided walk: asked in words, any notebook chat answers with the page link that starts the walk',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'addon-walk-'));
-  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const store=new Store(root),query=new QueryService(store);
-  let installed=[{id:'godspeed-wingman',menu:'Dating',pages:[
-    {id:'overview',title:'Overview',walk:false},{id:'your-way',title:'Your way',walk:true},{id:'photos',title:'Photos',walk:true},
-  ]}];
-  const addonNotebook={guidedPages:async()=>structuredClone(installed)};
-  const calls=[];
-  const domains=new Domains(query,{provider:async input=>{calls.push(input.kind);return {reply:'The ordinary chat answer'};},addonNotebook});
-  const ask=(message,extra={conversation_id:'notebook:walk'})=>domains.invoke('conversation-chat',{...extra,message},{session:'local'});
-  const yourWay=walkPath('godspeed-wingman','your-way');
-  assert.equal(yourWay,'/dashboard/addons/godspeed-wingman/your-way?guide=1');
-  assert.ok((await ask('help me with my dating profile')).reply.includes('('+yourWay+')'));
-  assert.ok((await ask('Lead me through Photos, please')).reply.includes('('+walkPath('godspeed-wingman','photos')+')'));
-  assert.ok((await ask('Hilf mir bei meinem Dating-Profil')).reply.includes('('+yourWay+')'));
-  const note=store.save('notes',{title:'Current note',content:'Current'});
-  assert.ok((await domains.invoke('note-chat',{note_id:note.id,message:'walk me through your way'},{session:'local'})).reply.includes('('+yourWay+')'));
-  assert.deepEqual(calls,[]);
-  assert.equal(store.list('conversation_messages').filter(m=>m.source_app==='addon-walk').length,4);
-  // Without such a page, or for anything else, it is an ordinary chat turn.
-  assert.equal((await ask('help me with my taxes')).reply,'The ordinary chat answer');
-  assert.equal((await ask('what is on my dating calendar?')).reply,'The ordinary chat answer');
-  assert.equal((await ask('lead me through Overview')).reply,'The ordinary chat answer');
-  installed=[];
-  assert.equal((await ask('help me with my dating profile')).reply,'The ordinary chat answer');
-  assert.equal(calls.filter(kind=>kind==='conversation-chat').length,4);
+test('guided walk: each step drafts only its own field and a hidden field is never a step',async t=>{
+  const f=fixture(t);
+  const seen=[];
+  for(const field of ['about','likes']){
+    const {proposal}=await f.answer(async({input})=>{
+      seen.push(input.field);
+      return {reply:'Draft',field_changes:[{field,value:field==='likes'?['clay']:'Words.'}]};
+    },{draft:true,field});
+    assert.deepEqual(proposal.fields.filter(p=>p.explicit).map(p=>p.id),[field]);
+  }
+  assert.deepEqual(seen,['about','likes']);
+  assert.match((await f.answer(()=>assert.fail('reached provider'),{draft:true,field:'private'})).reply,/by hand/);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('"help me with my dating profile" answers with the page link when such a page exists',async()=>{
+  const page={id:'your-way',title:'Your way',parts:[{kind:'text',id:'bio',bind:{note:'a.md',section:'Bio'}}]};
+  const steps={id:'start',title:'Start',parts:[{kind:'steps',steps:[]}]};
+  const photos={...page,id:'photos',title:'Photos',intro:'Your dating profile'};
+  const addons={walkPages:async()=>[steps,photos,page].map(page=>({addon:'wingman',page}))};
+  assert.equal(await guideLink({walkPages:async()=>[{addon:'wingman',page:photos}]},'help me with my dating profile'),null);
+  assert.deepEqual(await guideLink(addons,'help me with my dating profile'),{url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.deepEqual(await guideLink(addons,'Please lead me through Your way.'),{url:'/dashboard/addons/wingman/your-way?guide=1',title:'Your way'});
+  assert.equal(await guideLink(addons,'help me with my tax return'),null);
+  assert.equal(await guideLink(addons,'what is a dating profile?'),null);
+  assert.equal(await guideLink({walkPages:async()=>[]},'help me with my dating profile'),null);
+  assert.equal(await guideLink({},'help me with my dating profile'),null);
+});
+
+test('the walk link does not swallow ordinary requests',async()=>{
+  const page={id:'your-way',title:'Your way',intro:'Nine steps from what you want to a first date.',parts:[{kind:'text',id:'bio',label:'About you',guide:'Write your profile text.',aiEligible:true,bind:{note:'a.md',section:'Bio'}}]};
+  const addons={walkPages:async()=>[{addon:'wingman',page}]};
+  for(const message of ['Can you help me with that?','help me with the next step','walk me through the steps','help me with what you want'])
+    assert.equal(await guideLink(addons,message),null,message);
+  assert.equal((await guideLink(addons,'help me with my dating profile'))?.title,'Your way');
+  const hidden={walkPages:async()=>[{addon:'wingman',page:{...page,parts:[{...page.parts[0],aiEligible:false}]}}]};
+  assert.equal(await guideLink(hidden,'lead me through Your way'),null);
+});
+
+
+test('a bare answer to a guided question can only draft its field and requires explicit acceptance',async t=>{
+  const f=fixture(t);
+  const scope={guided:true,field:'about'};
+  const question=await f.answer(async()=>({reply:'Where do you live?',field_changes:[]}),{...scope,draft:true});
+  assert.equal(question.proposal,undefined);
+  const answer=field=>({reply:'Here is a draft.',edit_intent:{fields:[field],source_quote:'Riga'},
+    field_changes:[{field,value:field==='about'?'I live in Riga.':['Riga'],source_quote:'Riga'}]});
+  assert.equal((await f.answer(async()=>answer('about'),{field:'about',message:'Riga'})).proposal,undefined);
+  const response={...scope,message:'Riga',walk_question:question.walkQuestion};
+  assert.equal((await f.answer(async()=>answer('likes'),response)).proposal,undefined);
+  assert.equal((await f.answer(()=>assert.fail('Question used for a different field'),{...response,field:'likes'})).proposal,undefined);
+  const {proposal}=await f.answer(async({input})=>{
+    assert.equal(input.walk_question,'Where do you live?');
+    return answer('about');
+  },response);
+  assert.deepEqual(proposal.fields.map(field=>[field.id,field.value]),[['about','I live in Riga.']]);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal((await f.accept(proposal)).state,'saved');
+  assert.equal(readSection(f.contents(),'About'),'I live in Riga.');
 });

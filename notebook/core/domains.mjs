@@ -6,8 +6,7 @@ import {conversationRuntimeId,bindConversationSession} from './conversation-stat
 import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
 import {savedBriefAnswer,missingBriefAnswer} from './briefing.mjs';
-import {AddonChat} from './addon-chat.mjs';
-import {walkLink} from './addon-walk.mjs';
+import {AddonChat,guideLink} from './addon-chat.mjs';
 import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
 
 const STEP_RETRY='I could not check your waiting questions just now. Please send your answer again in a moment.';
@@ -189,7 +188,7 @@ export const AI_FUNCTIONS=Object.freeze(Object.keys(AI_DISPATCH).filter(name=>AI
 publishAIFunctions(AI_FUNCTIONS);
 
 export class Domains {
-  constructor(query, { provider = null, addonNotebook } = {}) { this.query = query; this.store = query.store; this.provider = provider; if(addonNotebook){this.addonNotebook=addonNotebook;this.addonChat=new AddonChat(query,addonNotebook);} }
+  constructor(query, { provider = null, addonNotebook } = {}) { this.query = query; this.store = query.store; this.provider = provider; if(addonNotebook)this.addonChat=new AddonChat(query,addonNotebook); }
   // A saved picture or PDF, read where it is kept (media-store.mjs). A call that names none, such as
   // Analyze media on a note without one, is told so; it was a server error until #808.
   media(original){
@@ -351,6 +350,10 @@ export class Domains {
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
+    if(['conversation-chat','note-chat','collection-chat'].includes(name)&&this.addonChat&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
+      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
+      if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
+    }
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);
     if(name==='retrieve-memory')return retrieveNoteWindows(this.query,input.query||input.message||'');
@@ -382,12 +385,6 @@ export class Domains {
       if(missing){
         await this.store.saveAsync('conversation_messages',{role:'assistant',content:missing,conversation_id:input.conversation_id||null,contact_id:input.contact_id||null,source_app:'morning-brief-missing'},undefined,{signal:input.signal});
         return {reply:missing};
-      }
-      // "Lead me through <page>" answers with the link that starts the walk on that add-on page (#1184).
-      const walk=String(input.message||'').startsWith('/')?null:await walkLink(this.addonNotebook,input.message,{signal:input.signal});
-      if(walk){
-        await this.store.saveAsync('conversation_messages',{role:'assistant',content:walk.reply,conversation_id:input.conversation_id||null,contact_id:input.contact_id||null,source_app:'addon-walk'},undefined,{signal:input.signal});
-        return walk;
       }
     }
     if(name==='conversation-chat'&&chatOf(input.conversation_id)&&!String(input.message||'').startsWith('/')){

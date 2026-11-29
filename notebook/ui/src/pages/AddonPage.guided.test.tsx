@@ -1,146 +1,154 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
 import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
-import { walkFields, walkStart } from "@/components/addons/AddonWalk";
 import { WAIT } from "@/test/wait-limits";
 
-// Godspeed leads the person through an add-on page, field by field (#1184).
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, session: {} }) }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { functions: { invoke } } }));
 vi.mock("@/components/chat/ChatMarkdown", () => ({ default: ({ children }: { children: string }) => <p>{children}</p> }));
 
-type Steps = { title: string; state: string }[];
-const fieldsPage = (steps: Steps, values: { about?: string; likes?: string[]; summary?: string; contact?: string } = {}) => [
-  { kind: "steps", id: "progress", steps },
-  { id: "about", kind: "text", label: "About", guide: "A few lines about you.", binding: "about", aiEligible: true, value: values.about ?? "I like walks." },
-  { id: "likes", kind: "list", title: "Likes", label: "Likes", guide: "What you enjoy.", binding: "likes", aiEligible: true, base: "", items: values.likes ?? ["tea"] },
-  { id: "summary", kind: "text", label: "Summary", guide: "One sentence.", binding: "summary", aiEligible: true, value: values.summary ?? "" },
-  { id: "contact", kind: "text", label: "Contact", binding: "contact", aiEligible: false, value: values.contact ?? "" },
-];
+const proposalFor = (id: string, label: string) => ({
+  id: "draft-" + id, token: "preview", baseline: "original",
+  fields: [{ id, label, value: id === "likes" ? ["Draft for " + label] : "Draft for " + label, explicit: true }],
+});
 
-function showPage(parts: unknown[], path = "/dashboard/addons/wingman/profile") {
-  const writes: { url: string; body: unknown }[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+function show({ about = "", url = "/dashboard/addons/guided/profile", steps = false } = {}) {
+  const writes: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (route: string, options?: RequestInit) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null;
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
-    if (url.endsWith("/pages/profile")) return json({ id: "profile", title: "Profile", parts });
-    if (options?.method === "POST" && url.startsWith("/api/addons/")) {
-      writes.push({ url, body: JSON.parse(String(options.body)) });
-      return json({ state: "saved", warnings: [], value: "" });
+    if (route.endsWith("/pages/profile")) return json({
+      id: "profile", title: "Profile", parts: [
+        ...(steps ? [{ kind: "steps", steps: [{ title: "About", state: "done" }, { title: "Likes", state: "current" }] }] : []),
+        { id: "about", kind: "text", label: "About", guide: "Say who you are. Keep it warm. Never invent anything.", binding: "a", aiEligible: true, value: about },
+        { id: "likes", kind: "list", title: "Likes", guide: "List what you enjoy.", binding: "l", aiEligible: true, items: ["tea"] },
+        { id: "private", kind: "text", label: "Contact", binding: "p", aiEligible: false, value: "" },
+      ],
+    });
+    if (route.endsWith("/field") || route.endsWith("/field-proposal")) {
+      writes.push(body);
+      if (body.operation === "prepare") return json({ state: "ready", proposal: { ...proposalFor(body.id.replace("draft-", ""), "x"), id: body.id, token: "checked" } });
+      return json({ state: "saved", warnings: [] });
     }
     return json({ connected: true, usable: true, models: [] });
   }));
   render(<QueryClientProvider client={new QueryClient()}><AddonDraftsProvider>
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[url]}>
       <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} /></Routes>
     </MemoryRouter>
   </AddonDraftsProvider></QueryClientProvider>);
   return writes;
 }
 
-const drafted = () => invoke.mock.calls.map(([, { body }]) => body).filter((body) => body.draft).map((body) => body.field);
-const walkPanel = () => screen.findByRole("region", { name: "Lead me through" }, WAIT);
-
 beforeEach(() => {
   invoke.mockReset();
-  invoke.mockImplementation(async (_name: string, { body }: { body: { field?: string; draft?: boolean } }) =>
-    ({ data: { reply: body.draft ? `What should ${body.field} say?` : "Ordinary answer" }, error: null }));
+  invoke.mockImplementation(async (_name: string, { body }: { body: { field: string } }) =>
+    ({ data: { reply: "Here is a draft.", proposal: proposalFor(body.field, body.field) }, error: null }));
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-it("works out where to start from the page: the first field whose step is not done, or that is empty", () => {
-  const parts = fieldsPage([{ title: "About", state: "done" }, { title: "Likes", state: "current" }]);
-  expect(walkStart(walkFields(parts))).toBe(1);
-  expect(walkStart(walkFields(fieldsPage([{ title: "Likes", state: "done" }])))).toBe(2);
-  expect(walkStart(walkFields(fieldsPage([], { likes: [] })))).toBe(1);
-  expect(walkStart(walkFields(fieldsPage([], { summary: "Done.", contact: "me@example.org" })))).toBe(-1);
+const asked = () => invoke.mock.calls.map(([, { body }]) => body);
+
+it("starts at the first empty field, shows its guide, drafts there, and writes nothing", async () => {
+  const writes = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  const panel = await screen.findByRole("region", { name: "Guided walk" }, WAIT);
+  expect(panel).toHaveTextContent("Step 1 of 2: About");
+  expect(panel).toHaveTextContent("Say who you are. Keep it warm.");
+  expect(panel).not.toHaveTextContent("Never invent");
+  await waitFor(() => expect(asked()).toEqual([expect.objectContaining({ field: "about", draft: true })]), WAIT);
+  expect(writes.filter(w => w.operation === "accept")).toEqual([]);
 });
 
-it("?guide=1 starts the walk at the first not-done field, moves on with Next, leaves a skipped field and ends cleanly", async () => {
-  const writes = showPage(fieldsPage([{ title: "About", state: "done" }, { title: "Likes", state: "current" }]), "/dashboard/addons/wingman/profile?guide=1");
-  const panel = await walkPanel();
-  expect(within(panel).getByText("Field 2 of 4: Likes")).toBeVisible();
-  await waitFor(() => expect(drafted()).toEqual(["likes"]), WAIT);
-  expect(await screen.findByText("What should likes say?", { selector: "p" }, WAIT)).toBeInTheDocument();
-  expect(screen.getByRole("textbox", { name: "Message" })).toBeInTheDocument();
+it("starts at the first field that is not done when earlier fields are filled", async () => {
+  show({ about: "Already written.", steps: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  expect(await screen.findByRole("region", { name: "Guided walk" }, WAIT)).toHaveTextContent("Step 2 of 2: Likes");
+  await waitFor(() => expect(asked()).toEqual([expect.objectContaining({ field: "likes", draft: true })]), WAIT);
+});
 
-  fireEvent.click(within(panel).getByRole("button", { name: "Next" }));
-  expect(within(panel).getByText("Field 3 of 4: Summary")).toBeVisible();
-  await waitFor(() => expect(drafted()).toEqual(["likes", "summary"]), WAIT);
-
-  fireEvent.click(within(panel).getByRole("button", { name: "Skip" }));
-  expect(within(panel).getByText("Field 4 of 4: Contact")).toBeVisible();
-  expect(await screen.findByText(/Godspeed does not see this field/, undefined, WAIT)).toBeInTheDocument();
-
-  fireEvent.click(within(panel).getByRole("button", { name: "Next" }));
-  expect(within(panel).getByText("That was the last field.")).toBeVisible();
-  fireEvent.click(within(panel).getByRole("button", { name: "Done" }));
-  expect(screen.queryByRole("region", { name: "Lead me through" })).toBeNull();
+it("Skip leaves a field untouched, moves on, and Stop ends the walk without writing", async () => {
+  const writes = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("");
+  await waitFor(() => expect(asked().map(b => b.field)).toEqual(["about", "likes"]), WAIT);
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
   expect(screen.getByRole("button", { name: "Lead me through" })).toBeVisible();
-  // Nothing was written: no field, no draft accepted, and the private field was never drafted.
-  expect(drafted()).toEqual(["likes", "summary"]);
-  expect(writes).toEqual([]);
-  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("");
+  expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });
 
-it("a skipped field keeps Godspeed's unsaved draft for review and nothing is written", async () => {
-  const proposal = { id: "draft", token: "t", baseline: "b", fields: [{ id: "summary", label: "Summary", value: "Drafted summary.", explicit: true }] };
-  invoke.mockImplementation(async (_name: string, { body }: { body: { field?: string } }) =>
-    ({ data: { reply: "Here is a draft.", ...(body.field === "summary" ? { proposal } : {}) }, error: null }));
-  const writes = showPage(fieldsPage([{ title: "About", state: "done" }, { title: "Likes", state: "done" }]));
+it("Save draft and next saves only that draft, then moves to the next field", async () => {
+  const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  const panel = await walkPanel();
-  expect(within(panel).getByText("Field 3 of 4: Summary")).toBeVisible();
-  await waitFor(() => expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Drafted summary."), WAIT);
-  fireEvent.click(within(panel).getByRole("button", { name: "Skip" }));
-  expect(within(panel).getByText("Field 4 of 4: Contact")).toBeVisible();
-  expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
-  expect(writes.filter((write) => !String(write.url).endsWith("/field-proposal") || (write.body as { operation?: string }).operation === "accept")).toEqual([]);
+  const next = await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await waitFor(() => expect(next).toBeEnabled(), WAIT);
+  fireEvent.click(next);
+  expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
+  expect(writes.filter(w => w.operation === "accept")).toHaveLength(1);
 });
 
-it("stops cleanly from the panel or with a word in the chat, and moves on when told so in the chat", async () => {
-  const writes = showPage(fieldsPage([], { likes: [] }));
-  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  const panel = await walkPanel();
-  expect(within(panel).getByText("Field 2 of 4: Likes")).toBeVisible();
+it("?guide=1 starts the walk by itself", async () => {
+  show({ url: "/dashboard/addons/guided/profile?guide=1" });
+  expect(await screen.findByRole("region", { name: "Guided walk" }, WAIT)).toHaveTextContent("Step 1 of 2: About");
+});
+
+async function chat(text: string) {
   const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
-  fireEvent.change(message, { target: { value: "weiter" } });
+  fireEvent.change(message, { target: { value: text } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(within(panel).getByText("Field 3 of 4: Summary")).toBeVisible(), WAIT);
-  expect(invoke.mock.calls.some(([, { body }]) => body.message !== undefined)).toBe(false);
+}
 
-  fireEvent.click(within(panel).getByRole("button", { name: "Stop" }));
-  expect(screen.queryByRole("region", { name: "Lead me through" })).toBeNull();
-  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("I like walks.");
-
-  fireEvent.click(screen.getByRole("button", { name: "Lead me through" }));
-  await walkPanel();
-  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "stop" } });
-  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(screen.queryByRole("region", { name: "Lead me through" })).toBeNull(), WAIT);
-  expect(writes).toEqual([]);
-});
-
-it("a finished page offers to improve the field the person picks", async () => {
-  showPage(fieldsPage([], { summary: "Done.", contact: "me@example.org" }));
+it("takes a bare answer into a field preview and navigates through chat without saving", async () => {
+  invoke.mockImplementationOnce(async () => ({ data: { reply: "Where do you live?", walkQuestion: "question-id" } }));
+  const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
-  const panel = await walkPanel();
-  expect(within(panel).getByText("Every field has something in it. Pick one to improve:")).toBeVisible();
-  expect(drafted()).toEqual([]);
-  fireEvent.click(within(panel).getByRole("button", { name: "Improve About" }));
-  expect(within(panel).getByText("Field 1 of 1: About")).toBeVisible();
-  await waitFor(() => expect(drafted()).toEqual(["about"]), WAIT);
+  await screen.findByText("Where do you live?", undefined, WAIT);
+  await chat("Riga");
+  await waitFor(() => expect(asked()[1]).toMatchObject({ message: "Riga", guided: true, field: "about", walk_question: "question-id" }), WAIT);
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about"), WAIT);
+  await chat("next");
+  expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await chat("stop");
+  expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
+  expect(asked()).toHaveLength(3);
+  expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });
 
-it("a page without a text or list field shows no Lead me through", async () => {
-  showPage([{ kind: "steps", id: "progress", steps: [{ title: "Start", state: "todo" }] }, { kind: "action", id: "go", label: "Go", action: "go", inputs: [] }], "/dashboard/addons/wingman/profile?guide=1");
-  expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Lead me through" })).toBeNull();
-  expect(screen.queryByRole("region", { name: "Lead me through" })).toBeNull();
+it("ignores a walkthrough response that arrives after Skip", async () => {
+  let complete!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  await act(async () => complete({ data: { reply: "Late", proposal: proposalFor("about", "About") } }));
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("");
+  expect(screen.queryByText(/Another draft is ready/)).toBeNull();
+});
+
+it("keeps the person's changes to a walkthrough draft after Stop", async () => {
+  const writes = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  const about = screen.getByRole("textbox", { name: "About" });
+  fireEvent.change(about, { target: { value: "My wording." } });
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(about).toHaveValue("My wording.");
+  expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });

@@ -87,6 +87,13 @@ export class AddonProposalState {
     if (draft?.checked) this.publish({ ...this.snapshot, draft: { ...draft, checked: false } });
   }
 
+  discard(ids: ReadonlySet<string>) {
+    const { draft, waiting, operation } = this.snapshot;
+    const next = waiting?.filter(proposal => !ids.has(proposal.id));
+    const remaining = draft && ids.has(draft.proposal.id) && operation !== "saving" ? undefined : draft;
+    if (remaining !== draft || next?.length !== waiting?.length) this.publish({ draft: remaining, waiting: next, operation });
+  }
+
   undo() {
     this.publish({ waiting: this.snapshot.waiting, operation: this.snapshot.operation });
   }

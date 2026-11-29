@@ -100,7 +100,7 @@ function proposedChanges(answer,input,state,active){
   if(!Array.isArray(rows))throw unreadableReply(new Error('Expected field_changes to be a list'));
   const intent=answer.edit_intent;
   if(!input.draft&&intent==null)return new Map();
-  const targets=input.draft?[input.field]:editTargets(input,state,active);
+  const targets=input.draft||input.question?[input.field]:editTargets(input,state,active);
   if(!input.draft&&(intent.source_quote!==input.message||!Array.isArray(intent.fields)||
      intent.fields.some(id=>!targets.includes(id))))return targets.length?null:new Map();
   const authorized=new Set(input.draft?[input.field]:intent.fields);
@@ -139,6 +139,40 @@ function describe(entry){
   return 'Draft ready for '+fields.join(', ')+'. Review it before saving.';
 }
 
+const GUIDE_ASK=/^\s*(?:(?:please|can you|could you|will you)\s+)?(?:help me with|help me fill in|help me fill out|lead me through|guide me through|walk me through)\s+(.+?)\s*[.!?]*\s*$/i;
+const words=text=>String(text??'').toLowerCase().match(/[a-z0-9]+/g)??[];
+const stem=w=>w.replace(/(ing|es|s|e)$/,'');
+const FILLER=new Set(['my','the','our','a','an','of','page','section','please','me','through','that','this','these','those','it','them','what','want','you','your','with','from','into','about','next','step','steps','thing','things','some','more','stuff','all','everything','here','there','now','first','one']);
+// "help me with my dating profile" / "lead me through <page title>": the link that opens that page with
+// the walk started, or null when no add-on page fits (the message then goes to the chat as usual).
+// A page matches when the topic is in its title, or when at least two meaningful words of the topic all
+// occur in its title, add-on id, field labels, guides or intro.
+export async function guideLink(addons,message){
+  const topic=GUIDE_ASK.exec(String(message??''))?.[1];
+  if(!topic||!addons?.walkPages)return null;
+  const wanted=words(topic).filter(w=>!FILLER.has(w));
+  if(!wanted.length)return null;
+  const pages=await addons.walkPages();
+  const datingProfile=wanted.join(' ')==='dating profile';
+  let best=null;
+  for(const {addon,page} of pages){
+    const fields=(page.parts??[]).filter(part=>part.bind&&(part.kind==='text'||part.kind==='list')&&part.aiEligible!==false);
+    if(!fields.length)continue;
+    if(datingProfile){
+      if(addon==='wingman'&&page.id==='your-way')return {url:'/dashboard/addons/wingman/your-way?guide=1',title:page.title};
+      continue;
+    }
+    const title=new Set(words(page.title).map(stem));
+    const inTitle=wanted.every(w=>title.has(stem(w)));
+    const all=new Set([...words(page.title),...words(page.intro),...words(addon),
+      ...fields.flatMap(part=>[...words(part.label),...words(part.title),...words(part.guide)])].map(stem));
+    if(!inTitle&&!(wanted.length>=2&&wanted.every(w=>all.has(stem(w)))))continue;
+    const score=(inTitle?10:0)+wanted.filter(w=>title.has(stem(w))).length;
+    if(!best||score>best.score)best={addon,page,score};
+  }
+  return best?{url:'/dashboard/addons/'+best.addon+'/'+best.page.id+'?guide=1',title:best.page.title}:null;
+}
+
 export class AddonChat {
   constructor(query,addons){
     this.query=query;
@@ -146,6 +180,7 @@ export class AddonChat {
     this.drafts=new Map();
     this.previews=new Map();
     this.turns=new Map();
+    this.walkQuestions=new Map();
   }
 
   remember(cache,key,value){
@@ -202,6 +237,12 @@ export class AddonChat {
     const scope=this.scope(session,addon,input.page);
     const {page,revision}=await this.page(addon,input.page,signal);
     const state=snapshot(this.query,page);
+    const guided=input.guided===true&&!!field;
+    const question=guided?this.read(this.walkQuestions,input.walk_question,scope):null;
+    if(input.walk_question!==undefined&&(!question||question.field!==field||question.revision!==revision||
+       !equal(question.visibility,state.visibility))){
+      return {reply:'That question expired. Use Draft to start again.'};
+    }
     const message=draft?'Draft this field.':String(input.message??'');
     for(const id of state.privateFields){
       const {label}=state.fields.get(id).part;
@@ -253,6 +294,12 @@ export class AddonChat {
     if(draft&&failedBriefs.has(field))return {reply:briefFailure(field)};
     context.addon_page.briefs=briefs;
     let reason;
+    const askFact=text=>{
+      const walkQuestion=randomUUID();
+      const questionText=redactHidden(text,this.hidden(page,state),1000);
+      this.remember(this.walkQuestions,walkQuestion,{scope,revision,field,visibility:state.visibility,text:questionText});
+      return {reply:questionText,walkQuestion};
+    };
     const reply=data=>{
       const latest=this.read(this.turns,scope,scope);
       const messages=latest&&equal(latest.visibility,state.visibility)?latest.messages:[];
@@ -264,20 +311,27 @@ export class AddonChat {
     for(let attempt=0;attempt<2;attempt++){
       verify();
       const answer=readReply(await provider({
-        kind:ADDON_CHAT_FUNCTION,signal,contract,context,
-        input:{message,field,draft,...(reason?{check_reason:reason}:{})}
+        kind:ADDON_CHAT_FUNCTION,signal,context,
+        contract:contract+(question?' The user is answering the supplied walkthrough question. Use their answer to propose a draft for the focused field alone. Ask one follow-up if a fact is still missing.':guided?' This walkthrough step may draft only the focused field.': ''),
+        input:{message,field,draft,...(question?{walk_question:question.text}:{}),...(reason?{check_reason:reason}:{})}
       }));
       verify();
       if(typeof answer?.reply!=='string')throw unreadableReply(new Error('Expected a chat reply'));
-      const changes=proposedChanges(answer,{message,field,draft},state,active);
+      const changes=proposedChanges(answer,{message,field,draft,question},state,active);
       if(!changes)return reply({reply:'Which visible field would you like to change?'});
-      if(!changes.size)return reply({reply:reason||answer.reply});
+      if(!changes.size){
+        if(guided&&(draft||question)&&!reason&&answer.reply.trim().endsWith('?'))return reply(askFact(answer.reply));
+        return reply({reply:reason||answer.reply});
+      }
       const failed=[...changes.keys()].find(id=>failedBriefs.has(id));
       if(failed)return reply({reply:briefFailure(failed)});
       let preview;
       try{preview=previewFields(state.fields,changes);}catch(error){
         if(!error.status&&error.code!=='INCOMPATIBLE_FIELDS')throw error;
         return reply({reply:error.message});
+      }
+      if(guided&&[...preview.affected.keys()].some(id=>id!==field)){
+        return reply({reply:'This step can draft only its own field. Edit linked fields directly on the page.'});
       }
       for(const id of preview.affected.keys()){
         if(state.privateFields.has(id))return reply({reply:manual});
