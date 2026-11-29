@@ -691,7 +691,7 @@ it("keeps two person discussions and ordinary page chat separate across late rep
   });
   showPage({ discussions: true });
   fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
-  expect(await screen.findByText("Page reply", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Page reply")).toBeVisible(), WAIT);
   for (const [name, id] of [["Ada", "ada"], ["Bea", "bea"], ["Cam", "cam"]]) {
     expect(screen.getByRole("link", { name })).toHaveAttribute("href", `/dashboard/people/${id}`);
   }
@@ -700,7 +700,7 @@ it("keeps two person discussions and ordinary page chat separate across late rep
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
   expect(screen.getByRole("status")).toHaveTextContent("Ada · <b>Prepare</b>");
   fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
-  expect(await screen.findByText("Bea reply", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Bea reply")).toBeVisible(), WAIT);
   expect(screen.queryByText("Page reply")).toBeNull();
   const scopedCalls = invoke.mock.calls.slice(1);
   expect(scopedCalls).toEqual(["ada", "bea"].map(person => ["addon-chat", { body: {
@@ -711,19 +711,19 @@ it("keeps two person discussions and ordinary page chat separate across late rep
   await openAda();
   expect(screen.queryByText("Bea reply")).toBeNull();
   await act(async () => finishAda({ data: { reply: "Late Ada reply" }, error: null }));
-  expect(await screen.findByText("Late Ada reply", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
-  expect(await screen.findByText("Bea reply", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Bea reply")).toBeVisible(), WAIT);
   expect(screen.queryByText("Late Ada reply")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
-  expect(await screen.findByText("Page reply", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Page reply")).toBeVisible(), WAIT);
   expect(screen.queryByText("Bea reply")).toBeNull();
 
   fireEvent.click(screen.getByRole("link", { name: "Other add-on page" }));
-  expect(await screen.findByText("Other page", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Other page")).toBeVisible(), WAIT);
   fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
   await openAda();
-  expect(await screen.findByText("Late Ada reply", undefined, WAIT)).toBeVisible();
+  await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
   expect(invoke).toHaveBeenCalledTimes(3);
 });
