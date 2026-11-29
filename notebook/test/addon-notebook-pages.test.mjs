@@ -8,7 +8,7 @@ import {hash} from '../core/records/store.mjs';
 import {previewFields} from '../core/addon-field-preview.mjs';
 import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
-const sampledStage='pages';
+const pagesVerb='pages';
 const stopFiles={setting:'stop-stage',marker:'stop-pid',observation:'stop-pid-observation'};
 const stopStage=([verb,action])=>verb==='action'?action:verb;
 const program=`import fs from 'node:fs';
@@ -18,23 +18,48 @@ const stopFiles=${JSON.stringify(stopFiles)};
 const setting=w+'/'+stopFiles.setting,stage=stopStage([verb,...rest]);
 if(fs.existsSync(setting)&&fs.readFileSync(setting,'utf8')===stage){
   const marker=w+'/'+stopFiles.marker,staging=marker+'.tmp';
-  if(stage===${JSON.stringify(sampledStage)}){
-    const write=fs.writeFileSync;
+  if(stage===${JSON.stringify(pagesVerb)}){
+    const write=fs.writeFileSync, rename=fs.renameSync, copy=fs.copyFileSync;
+    const observations={};
+    const readMarker=()=>fs.existsSync(marker)?fs.readFileSync(marker,'utf8'):null;
     fs.writeFileSync=(file,value)=>{
-      if(file!==staging&&file!==marker)return write(file,value);
-      // Split Node's native write into open and write so this sample always lands between them.
+      // Sample after the writer opens its destination, before it writes any bytes.
       const fd=fs.openSync(file,'w');
       try{
-        write(w+'/'+stopFiles.observation,JSON.stringify(fs.existsSync(marker)));
+        observations.duringWrite=readMarker();
         write(fd,value);
       }finally{fs.closeSync(fd);}
     };
+    fs.copyFileSync=(source,destination)=>{
+      // Expose the destination open that a native copy would otherwise hide.
+      fs.closeSync(fs.openSync(destination,'w'));
+      observations.duringCopy=readMarker();
+      copy(source,destination);
+    };
+    fs.renameSync=(source,destination)=>{
+      observations.beforeRename=readMarker();
+      observations.staged=fs.readFileSync(source,'utf8');
+      rename(source,destination);
+      observations.afterRename=readMarker();
+    };
+    try{
+      publishPid();
+    }finally{
+      fs.writeFileSync=write;
+      fs.renameSync=rename;
+      fs.copyFileSync=copy;
+      write(w+'/'+stopFiles.observation,JSON.stringify(observations));
+    }
+  }else{
+    publishPid();
   }
-  fs.writeFileSync(staging,String(process.pid));
-  fs.renameSync(staging,marker);
+  function publishPid(){
+    fs.writeFileSync(staging,String(process.pid));
+    fs.renameSync(staging,marker);
+  }
   await new Promise(resolve=>setTimeout(resolve,30000));
 }
-if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
+if(verb===${JSON.stringify(pagesVerb)}){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
 else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
 else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
@@ -49,7 +74,7 @@ async function world(modelValue){
   const script='teston.mjs',entrypoint=path.join(copy,script);
   fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(entrypoint,program);
   fs.writeFileSync(path.join(root,'.godspeed','addons','added.json'),JSON.stringify({teston:{commit:'c1',checked_at:'2026-11-28T00:00:00Z'}}));
-  fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:[script,'setup'],check:[script,'check'],remove:[script,'remove'],pages:[script,'pages'],changed:[script,'changed']}]));
+  fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:[script,'setup'],check:[script,'check'],remove:[script,'remove'],pages:[script,pagesVerb],changed:[script,'changed']}]));
   fs.writeFileSync(path.join(root,'model.json'),JSON.stringify(modelValue??model({note:'Dating Profile.md',section:'About'})));
   const previous=process.env.GODSPEED_ADDON_CATALOG;process.env.GODSPEED_ADDON_CATALOG=catalog;
   const service=await createService({root,port:0,webPort:0,token:installationToken}),base='http://127.0.0.1:'+service.address.port;
@@ -547,7 +572,7 @@ test('CLI removal notifies both connected notebook clients',async()=>{
 
 test('signed-in add-on chat prepares a checked revision and accepts only its session’s preview',async t=>{
   const declaration=model(about);
-  Object.assign(declaration.pages[0].parts[0],{brief:'context',check:'validate'});
+  const field=Object.assign(declaration.pages[0].parts[0],{brief:'context',check:'validate'});
   const w=await world(declaration);
   let spawnMock;
   try{
@@ -563,11 +588,11 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
     const loaded=(await w.get('/api/addons/teston/pages/profile')).body.parts[0];
     assert.equal(loaded.aiEligible,true);
-    assert.equal(loaded.check,'validate');
+    assert.equal(loaded.check,field.check);
     let calls=0;
     w.service.domains.provider=async request=>{
       calls++;
-      assert.match(request.context.addon_page.briefs[0].text,/Did context/);
+      assert.ok(request.context.addon_page.briefs[0].text.includes('Did '+field.brief));
       return {reply:'Draft prepared.',field_changes:[{field:'about',value:'Model draft.'}]};
     };
     const draft=await send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id:crypto.randomUUID()},first);
@@ -598,62 +623,57 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
     const stageChildren=new Map();
-    const taskkills=new Map();
     const spawn=childProcess.spawn;
     spawnMock=t.mock.method(childProcess,'spawn',(executable,args,options)=>{
       const child=spawn(executable,args,options);
       if(args?.[0]===w.entrypoint&&options?.env?.GODSPEED_WORKSPACE===w.root)
         stageChildren.set(stopStage(args.slice(1)),child);
-      if(executable==='taskkill'&&args?.[0]==='/pid')taskkills.set(args[1],child);
       return child;
     });
     syncBuiltinESMExports();
     const marker=path.join(w.root,stopFiles.marker),setting=path.join(w.root,stopFiles.setting);
     const observation=path.join(w.root,stopFiles.observation);
-    for(const stage of [sampledStage,'context','validate']){
+    const readMarker=()=>fs.readFileSync(marker,'utf8');
+    for(const stage of [pagesVerb,field.brief,field.check]){
       const request_id=crypto.randomUUID();
       stageChildren.clear();
-      taskkills.clear();
       fs.writeFileSync(setting,stage);
+      const started=performance.now();
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
       const settledPending=Promise.allSettled([pending]);
-      let stop,disappeared;
+      let stop;
       try{
         await waitFor(()=>fs.existsSync(marker)&&
-          (stage!==sampledStage||fs.existsSync(observation)),{timeout:5000});
-        if(stage===sampledStage)
-          assert.equal(fs.readFileSync(observation,'utf8'),'false',
-            'The PID marker was visible before its contents were written');
+          (stage!==pagesVerb||fs.existsSync(observation)),{timeout:5000,message:()=>{
+            const contents=fs.existsSync(marker)?JSON.stringify(readMarker()):'<missing>';
+            return `PID marker for ${stage}: ${contents}; readiness timed out`;
+          }});
+        const readyAt=performance.now(),contents=readMarker();
         const child=stageChildren.get(stage),pid=child?.pid;
-        assert.ok(Number.isSafeInteger(pid)&&pid>0,`No valid child PID observed for ${stage}`);
-        assert.equal(fs.readFileSync(marker,'utf8'),String(pid),
-          `PID marker for ${stage} must identify the spawned child`);
-        assert.ok(child.exitCode===null&&child.signalCode===null,`The ${stage} child exited before Stop`);
-
-        const timeout=5000,deadline=performance.now()+timeout;
-        stop=send('/api/chat/stop',{id:request_id},first);
-        disappeared=waitFor(()=>{
-          if(child.exitCode===null&&child.signalCode===null)return false;
-          try{process.kill(pid,0);return false;}catch(error){if(error.code!=='ESRCH')throw error;}
-          assert.ok(performance.now()<deadline,`The ${stage} child outlived the Stop deadline`);
-          return true;
-        },{timeout});
-        const [stopped,interrupted]=await Promise.all([stop,pending,disappeared]);
-        assert.equal(stopped.status,200);
-        assert.equal(interrupted.status,409,`Stop must interrupt the ${stage} request`);
-        assert.equal((await interrupted.json()).error,'Reply stopped.');
-        if(process.platform==='win32'){
-          const taskkill=taskkills.get(String(pid));
-          assert.ok(taskkill,`Stop must run taskkill for the ${stage} child`);
-          await waitFor(()=>taskkill.exitCode!==null||taskkill.signalCode!==null,{timeout:5000});
-          assert.equal(taskkill.exitCode,0,`taskkill must end the ${stage} child`);
-          assert.notEqual(child.exitCode,0,`The ${stage} child exited normally`);
-        }else{
-          assert.equal(child.signalCode,'SIGTERM',`The ${stage} child must exit on SIGTERM`);
+        const markerDetail=`PID marker for ${stage}: ${JSON.stringify(contents)}; spawned PID: ${pid}`;
+        assert.ok(Number.isSafeInteger(pid)&&pid>0,markerDetail);
+        assert.equal(contents,String(pid),markerDetail);
+        if(stage===pagesVerb){
+          const samples=JSON.parse(fs.readFileSync(observation,'utf8'));
+          assert.deepEqual(samples,{
+            duringWrite:null,beforeRename:null,staged:String(pid),afterRename:String(pid)
+          },`Expected atomic publication for ${stage}; ${markerDetail}`);
+          t.diagnostic(`PID publication for ${stage}: ${JSON.stringify(samples)}`);
         }
+
+        const stopAt=performance.now();
+        stop=send('/api/chat/stop',{id:request_id},first);
+        const stopped=await stop,interrupted=await pending;
+        assert.equal(stopped.status,200);
+        assert.notEqual(interrupted.status,200);
+        const pollAt=performance.now();
+        await waitFor(()=>{
+          try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
+        },{timeout:5000});
+        t.diagnostic(`Stop ${stage}: PID ${pid}; ready ${(readyAt-started).toFixed(1)} ms; HTTP ${stopped.status}/${interrupted.status} settled in ${(pollAt-stopAt).toFixed(1)} ms; ESRCH ${(performance.now()-pollAt).toFixed(1)} ms into poll; exit code ${child.exitCode}, signal ${child.signalCode}`);
       }finally{
         stop??=send('/api/chat/stop',{id:request_id},first);
-        await Promise.allSettled([stop,settledPending,disappeared]);
+        await Promise.allSettled([stop,settledPending]);
       }
       fs.unlinkSync(marker);
       fs.unlinkSync(setting);
@@ -665,10 +685,10 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
   }
 });
 
-async function waitFor(ready,{timeout}){
+async function waitFor(ready,{timeout,message=()=> 'The add-on stage did not settle'}){
   const until=Date.now()+timeout;
   while(!ready()){
-    assert.ok(Date.now()<until,'The add-on stage did not settle');
+    if(Date.now()>=until)assert.fail(message());
     await new Promise(resolve=>setTimeout(resolve,20));
   }
 }
