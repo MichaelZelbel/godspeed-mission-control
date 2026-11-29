@@ -93,7 +93,7 @@ it("leaves persistent connections closed when coordination is unavailable", asyn
 });
 
 it("hands off a closed stream while preserving native reconnection and reconciling on restore", async () => {
-  const { first, second, streams, fetch } = await tabs();
+  const { first, second, streams, channels, fetch } = await tabs();
   renderHook(() => first.useAddonCatalog());
   renderHook(() => second.useAddonCatalog());
   await vi.waitFor(() => expect(streams).toHaveLength(1));
@@ -105,6 +105,7 @@ it("hands off a closed stream while preserving native reconnection and reconcili
   });
   expect(streams[0].close).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(streams).toHaveLength(2));
+  expect(channels.size).toBe(2);
 
   window.dispatchEvent(new Event("pagehide"));
   fetch.mockClear();

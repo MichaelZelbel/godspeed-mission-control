@@ -33,6 +33,7 @@ export const ADDON_REFRESH_MS = 15_000;
 
 let subscribers = 0;
 let leaveUpdates: (() => void) | undefined;
+let streamFailed = false;
 
 function joinUpdates() {
   if (leaveUpdates || typeof BroadcastChannel === "undefined" ||
@@ -45,17 +46,23 @@ function joinUpdates() {
   } catch {
     return;
   }
+  streamFailed = false;
   channel.onmessage = ({ data }) => {
     if (data === ADDONS_CHANGED) window.dispatchEvent(new Event(ADDONS_CHANGED));
   };
   let stream: EventSource | undefined;
   let release: (() => void) | undefined;
+  const closeStream = () => {
+    stream?.close();
+    stream = undefined;
+    release?.();
+    release = undefined;
+  };
   const leave = () => {
     leaveUpdates = undefined;
     controller.abort();
-    stream?.close();
+    closeStream();
     channel.close();
-    release?.();
   };
   leaveUpdates = leave;
 
@@ -72,8 +79,9 @@ function joinUpdates() {
         await new Promise<void>(resolve => {
           release = resolve;
           source.onerror = () => {
-            if (!controller.signal.aborted && source.readyState === EventSource.CLOSED) {
-              leave();
+            if (stream === source && source.readyState === EventSource.CLOSED) {
+              streamFailed = true;
+              closeStream();
               window.dispatchEvent(new Event(ADDONS_CHANGED));
             }
           };
@@ -142,7 +150,7 @@ export function useAddonCatalog(keepFresh = false) {
       if (event.key === ADDONS_CHANGED && event.newValue === "changed") void load();
     };
     window.addEventListener("storage", onStorage);
-    const reconcile = () => { if (keepFresh || !leaveUpdates) void load(); };
+    const reconcile = () => { if (keepFresh || !leaveUpdates || streamFailed) void load(); };
     const interval = window.setInterval(reconcile, ADDON_REFRESH_MS);
     window.addEventListener("focus", load);
     window.addEventListener("pageshow", load);
