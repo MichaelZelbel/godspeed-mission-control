@@ -53,6 +53,44 @@ test('a failing run is cleaned up too, and still fails', t => {
   assert.deepEqual(fs.readdirSync(box.outer), []);
 });
 
+test('the default run finishes the provider phase before the other tests, even on failure', t => {
+  const box = sandbox(t);
+  const scripts = path.join(box.files, 'scripts'), tests = path.join(box.files, 'test');
+  fs.mkdirSync(scripts);
+  fs.mkdirSync(tests);
+  const copiedRunner = path.join(scripts, 'run-tests.mjs');
+  fs.copyFileSync(runner, copiedRunner);
+  const provider = path.join(tests, 'stalled-provider.test.mjs');
+  const peer = path.join(tests, 'peer.test.mjs');
+  const worker = name => `import fs from 'node:fs';
+fs.appendFileSync(process.env.REPORT, JSON.stringify({name: '${name}', parent:process.ppid, tmp:process.env.TMPDIR}) + '\\n');
+if (process.env.FAIL_PHASE === '${name}') throw Error('intentional failure');
+`;
+  fs.writeFileSync(provider, worker('provider'));
+  fs.writeFileSync(peer, worker('peer'));
+
+  for (const failure of ['', 'provider', 'peer']) {
+    fs.writeFileSync(box.report, '');
+    const result = spawnSync(process.execPath, [copiedRunner], {
+      cwd: box.files, env: envFor(box, {FAIL_PHASE: failure}), encoding: 'utf8', timeout: 120000,
+    });
+    assert.equal(result.status, failure ? 1 : 0, result.stdout + result.stderr);
+    const entries = fs.readFileSync(box.report, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(entries.map(entry => entry.name), ['provider', 'peer']);
+    assert.notEqual(entries[0].parent, entries[1].parent, 'each phase has its own runner process');
+    assert.equal(entries[0].tmp, entries[1].tmp);
+    assert.deepEqual(fs.readdirSync(box.outer), []);
+  }
+
+  fs.writeFileSync(box.report, '');
+  const selected = spawnSync(process.execPath, [copiedRunner, peer], {
+    cwd: box.files, env: envFor(box), encoding: 'utf8', timeout: 120000,
+  });
+  assert.equal(selected.status, 0, selected.stdout + selected.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(box.report, 'utf8')).name, 'peer');
+  assert.deepEqual(fs.readdirSync(box.outer), []);
+});
+
 test('GODSPEED_KEEP_TEST_TMP keeps the folder and says where it is', t => {
   const box = sandbox(t), file = path.join(box.files, 'leaky.test.mjs');
   fs.writeFileSync(file, leaky());
