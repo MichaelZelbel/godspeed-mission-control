@@ -88,7 +88,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       if (r.ok) {
         showPage(r.data);
       } else {
-        // The last declaration keeps bound editors and their pending saves mounted.
+        // Keep bound editors mounted while recovering from a temporary load failure.
         if (r.status === 404) setMissingPage(true);
         setError(r.data.error || "That page is not there.");
       }

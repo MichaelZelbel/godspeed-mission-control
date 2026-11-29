@@ -299,7 +299,7 @@ function useRun(api: Api, part: Part, { actions, draftKey }: ActionLocation) {
     slot.form = form;
     const ownsRequest = () => slot.pending === request && ownsSlot();
     setRunning(true);
-    publish(undefined);
+    if (slot.exchange?.reply.state === "ask") publish(undefined);
     try {
       const reply = await api.act(part.id!, command, input);
       if (ownsRequest()) {
@@ -315,7 +315,7 @@ function useRun(api: Api, part: Part, { actions, draftKey }: ActionLocation) {
       }
     }
   };
-  return { answer: exchange?.reply ?? null, running: running || Boolean(exchange?.poll), run, submitted: exchange?.input, form: slot.form };
+  return { answer: running ? null : exchange?.reply ?? null, running: running || Boolean(exchange?.poll), run, submitted: exchange?.input, form: slot.form };
 }
 
 function failedAction(error: unknown): ActionReply {
