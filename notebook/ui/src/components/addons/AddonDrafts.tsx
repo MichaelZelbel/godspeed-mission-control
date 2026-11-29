@@ -1,3 +1,4 @@
+import { AddonProposalState } from "./AddonProposalState";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
 export type FieldDraft<T> = {
@@ -20,11 +21,16 @@ export type DraftEntry<T> = {
 // The field kind is part of the key, so each entry is read by the same editor type.
 export type PageDrafts = Map<string, DraftEntry<any>>;
 type AddonDrafts = Map<string | undefined, PageDrafts>;
+type ProposalPages = Map<string, AddonProposalState>;
+const ProposalsContext = createContext<ProposalPages | null>(null);
 const DraftsContext = createContext<Map<string, AddonDrafts> | null>(null);
 
 export function AddonDraftsProvider({ children }: { children: ReactNode }) {
   const [addons] = useState(() => new Map<string, AddonDrafts>());
-  return <DraftsContext.Provider value={addons}>{children}</DraftsContext.Provider>;
+  const [proposals] = useState<ProposalPages>(() => new Map());
+  return <DraftsContext.Provider value={addons}>
+    <ProposalsContext.Provider value={proposals}>{children}</ProposalsContext.Provider>
+  </DraftsContext.Provider>;
 }
 
 export function useAddonDrafts(id: string) {
@@ -34,5 +40,16 @@ export function useAddonDrafts(id: string) {
   const existing = addons.get(id);
   if (existing) return existing;
   addons.set(id, local);
+  return local;
+}
+
+export function useAddonProposalState(addon: string, page: string) {
+  const pages = useContext(ProposalsContext);
+  const [local] = useState(() => new AddonProposalState());
+  if (!pages) return local;
+  const key = JSON.stringify([addon, page]);
+  const current = pages.get(key);
+  if (current) return current;
+  pages.set(key, local);
   return local;
 }

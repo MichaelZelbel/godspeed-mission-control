@@ -21,3 +21,23 @@ export async function askAddon(turn: AddonTurn, request_id: string): Promise<{re
   if (error) throw new Error(await functionErrorMessage(error, "The assistant could not answer. Please try again."));
   return data;
 }
+
+export type ProposalResult =
+  | { state: "ready"; proposal: AddonProposal }
+  | { state: "saved"; warnings: string[] }
+  | { state: string; error: string };
+
+type ProposalOperation =
+  | { operation: "prepare"; id: string; values: Record<string, AddonFieldValue> }
+  | { operation: "accept"; token: string };
+
+export async function fieldProposal(addon: string, page: string, operation: ProposalOperation): Promise<ProposalResult> {
+  const response = await fetch("/api/addons/" + encodeURIComponent(addon) + "/field-proposal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ page, ...operation }),
+  });
+  const result = await response.json();
+  if (!response.ok && !result.state) throw new Error(result.error || "The draft could not be checked.");
+  return result;
+}
