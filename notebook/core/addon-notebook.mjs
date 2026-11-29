@@ -90,6 +90,16 @@ export class AddonNotebook{
     if(this.cache.get(id)!==cached)return this.summary(id);
     return m.error?{pagesError:m.error}:{pages:{title:m.menu.title,icon:m.menu.icon,pages:m.pages.map(p=>({id:p.id,title:p.title}))},pagesRevision:revision};
   }
+  // Every page of every installed add-on, for the notebook chat to find "lead me through <page>".
+  async walkPages(){
+    const out=[];
+    for(const a of this.addons.list()){
+      if(!a.installed)continue;
+      const found=this.installed(a.id),m=found?await this.model(found):null;
+      for(const page of m?.pages??[])out.push({addon:a.id,page});
+    }
+    return out;
+  }
   async page(id,pageId,signal){
     const m=await this.model(this.installed(id),signal);
     return this.installed(id)?m?.pages?.find(p=>p.id===pageId)||null:null;
