@@ -712,7 +712,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const [,addonId,what,rest]=addonRoute,missing=()=>send(res,404,{error:'That page is not there.'});
         const bindingOf=({note,section})=>hash([note,section]);
         if(what==='pages'&&req.method==='GET'&&rest){
-          const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
+          const page=await addonNotebook.page(addonId,rest,undefined,{detail:true});
+          if(!page)return missing();
+          if(page.pageRemoved)return send(res,404,{error:'That page is not there.',pageRemoved:true});
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
           const visible=addonFieldAccess(query,page);
           const parts=page.parts.map(p=>{

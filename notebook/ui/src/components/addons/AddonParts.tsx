@@ -281,7 +281,7 @@ function useRun(api: Api, part: Part, { actions, draftKey }: ActionLocation) {
     const timer = window.setTimeout(async () => {
       if (!ownsSlot() || slot.exchange !== exchange) return;
       try {
-        if (Date.now() >= deadline) throw new Error("The add-on is still working. Open this page again to see its latest state.");
+        if (Date.now() >= deadline) throw new Error("The add-on did not report a result in time.");
         const reply = await api.job(job);
         if (live && ownsSlot() && slot.exchange === exchange) {
           publish({ reply, input, poll: reply.state === "working" ? { job: reply.job ?? job, deadline } : undefined });

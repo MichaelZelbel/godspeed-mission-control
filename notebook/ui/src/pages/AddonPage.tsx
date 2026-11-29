@@ -46,6 +46,8 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   const error = failure?.message;
   const missingPage = failure?.missing;
   const detailRequest = useRef(0);
+  const conclusiveDetail = useRef(0);
+  const temporaryDetail = useRef(0);
   const canReadDetail = useRef(false);
   const savedRefreshPending = useRef(false);
   const [refreshWarning, setRefreshWarning] = useState(false);
@@ -84,7 +86,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     }
     return () => {
       canReadDetail.current = false;
-      detailRequest.current++;
+      conclusiveDetail.current = ++detailRequest.current;
     };
   }, [removed, addonDrafts, presentations]);
 
@@ -92,15 +94,27 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     if (!pageId || !canReadDetail.current) return;
     const request = ++detailRequest.current;
     const response = await send(`${toApi(id)}/pages/${pageId}`).catch(() => undefined);
-    if (request !== detailRequest.current) return;
-    if (response?.ok) {
-      showPage(response.data);
-    } else {
-      const missing = response?.status === 404;
-      const message = response?.data.error || "That page could not be loaded.";
-      setFailure(previous => previous?.missing && !missing ? previous : { message, missing });
-      if (savedRefreshPending.current && !missing) setRefreshWarning(true);
+    if (request <= conclusiveDetail.current) return;
+    const missing = response?.status === 404 && response.data?.pageRemoved === true;
+    if (response?.ok || missing) {
+      conclusiveDetail.current = request;
+      if (missing) {
+        savedRefreshPending.current = false;
+        setRefreshWarning(false);
+        setFailure({ message: response.data.error || "That page is not there.", missing: true });
+      } else {
+        showPage(response.data);
+      }
+      return;
     }
+    // A failed read cannot outrank a successful declaration or confirmed removal.
+    if (request > temporaryDetail.current) {
+      temporaryDetail.current = request;
+      const message = response?.data?.error || "That page could not be loaded.";
+      setFailure(previous => previous?.missing ? previous : { message, missing: false });
+      if (savedRefreshPending.current) setRefreshWarning(true);
+    }
+    return "temporary";
   }, [id, pageId, showPage]);
 
   useEffect(() => {
@@ -137,7 +151,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
 
   const reloadSaved = useCallback(async () => {
     savedRefreshPending.current = true;
-    await readDetail();
+    if (await readDetail() === "temporary" && savedRefreshPending.current) await readDetail();
     window.dispatchEvent(new Event(ADDONS_CHANGED));
   }, [readDetail]);
 

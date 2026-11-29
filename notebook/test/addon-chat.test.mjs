@@ -479,12 +479,18 @@ test('the walk link does not swallow ordinary requests',async()=>{
 test('a bare answer to a guided question can only draft its field and requires explicit acceptance',async t=>{
   const f=fixture(t);
   const scope={guided:true,field:'about'};
-  const question=await f.answer(async()=>({reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]}),{...scope,draft:true});
+  const question=await f.answer(async({contract})=>{
+    assert.match(contract,/follow_up\?:string/);
+    return {reply:'Where do you live?',follow_up:'Where do you live?',field_changes:[]};
+  },{...scope,draft:true});
   assert.equal(question.proposal,undefined);
   const answer=field=>({reply:'Here is a draft.',edit_intent:{kind:'answer',fields:[field],source_quote:'Riga'},
     field_changes:[{field,value:field==='about'?'I live in Riga.':['Riga'],source_quote:'Riga'}]});
   assert.equal((await f.answer(async()=>answer('about'),{field:'about',message:'Riga'})).proposal,undefined);
+  assert.equal((await f.answer(async()=>answer('about'),{...scope,message:'Riga'})).proposal,undefined);
   const response={...scope,message:'Riga',walk_question:question.walkQuestion};
+  assert.deepEqual(await f.answer(async()=>({reply:'Draft ready.',edit_intent:null,field_changes:[]}),response),
+    {reply:'I could not prepare a draft for this field. Try answering again or choose Draft.'});
   assert.equal((await f.answer(async()=>answer('likes'),response)).proposal,undefined);
   assert.equal((await f.answer(()=>assert.fail('Question used for a different field'),{...response,field:'likes'})).proposal,undefined);
   const {proposal}=await f.answer(async({input})=>{
@@ -634,7 +640,7 @@ test('guided replies distinguish negative facts from resolved refusal and clarif
     ['What belongs in About?','Use a sentence to introduce yourself.'],
   ]){
     assert.deepEqual(await f.answer(async()=>({reply,edit_intent:null,field_changes:[]}),
-      {...scope,message,walk_question:walkQuestion}),{reply});
+      {...scope,message}),{reply});
   }
   const message="I don't drink.";
   const result=await f.answer(async({contract})=>{

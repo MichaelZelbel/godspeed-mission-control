@@ -111,7 +111,7 @@ test('case matching includes Greek final sigma and treats punctuation literally'
 });
 
 test('bound text and lists match uppercase expansions in both directions',()=>{
-  for(const [left,right] of [['Straße','STRASSE'],['ﬃ','FFI'],['ΐ','Ϊ́'],['և','ԵՒ']]){
+  for(const [left,right] of [['Straße','STRASSE'],['ﬃ','FFI'],['ΐ','Ϊ́'],['ΐ','Ϊ́'],['ΰ','Ϋ́'],['ῒ','Ϊ̀'],['ΐ','Ϊ́'],['ῗ','Ϊ͂'],['ῢ','Ϋ̀'],['ΰ','Ϋ́'],['ῧ','Ϋ͂'],['և','ԵՒ']]){
     for(const [stored,section] of [[left,right],[right,left]]){
       const bind={...about,section};
       for(const list of [false,true]){
@@ -402,15 +402,27 @@ test('an add-on whose pages fail has no entry and one plain line',async()=>{
     try{
       const listed=(await w.get('/api/addons')).body.addons.find(a=>a.id==='teston');
       assert.equal(listed.pages,undefined);assert.match(listed.pagesError,/did not say what its pages are/);
-      const expected=typeof bad==='string'?503:404;
-      assert.equal((await w.get('/api/addons/teston/pages/profile')).status,expected);
+      const detail=await w.get('/api/addons/teston/pages/profile');
+      assert.equal(detail.status,503);
+      assert.equal(detail.body.pageRemoved,undefined);
       for(const operation of ['field','action']){
-        assert.equal((await w.post('/api/addons/teston/'+operation,{page:'profile'})).status,expected);
+        assert.equal((await w.post('/api/addons/teston/'+operation,{page:'profile'})).status,404);
       }
     }finally{await w.close();}
   }
 });
 
+
+test('only a successful declaration confirms a missing page on a detail read',async()=>{
+  const w=await world();
+  try{
+    const route='/api/addons/teston/pages/profile';
+    assert.equal((await w.get(route)).status,200);
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify({format:1,pages:[{id:'other'}]}));
+    assert.deepEqual(await w.get(route),{status:404,body:{error:'That page is not there.',pageRemoved:true}});
+    assert.deepEqual(await w.get('/api/addons/unknown/pages/profile'),{status:404,body:{error:'That page is not there.'}});
+  }finally{await w.close();}
+});
 
 test('list add, edit and remove preserve untouched Markdown, even when item labels match',async()=>{
   const w=await world();

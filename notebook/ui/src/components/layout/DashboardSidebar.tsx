@@ -74,9 +74,10 @@ const BUILD_LABEL = (() => {
 
 export function DashboardSidebar() {
   const { state, isMobile, setOpenMobile } = useSidebar();
-  const closeAddonMenu = () => { if (isMobile) setOpenMobile(false); };
+  const closeMobileMenu = () => { if (isMobile) setOpenMobile(false); };
   const collapsed = state === "collapsed";
   const location = useLocation();
+  useEffect(() => { if (isMobile) setOpenMobile(false); }, [location.key, isMobile, setOpenMobile]);
   const { role, signOut, local } = useAuth();
   const navigate = useNavigate();
   const isPremium = role === "premium" || role === "premium_gift" || role === "admin";
@@ -170,7 +171,7 @@ export function DashboardSidebar() {
                   {group.items.map((item) => (
                     <SidebarMenuItem key={item.title}>
                       <SidebarMenuButton asChild isActive={isActive(item.url)} tooltip={item.title}>
-                        <NavLink to={item.url} end={item.url === "/dashboard"}>
+                        <NavLink to={item.url} end={item.url === "/dashboard"} onClick={closeMobileMenu}>
                           <item.icon className="h-4 w-4" />
                           <span>{item.title}</span>
                           {item.title === "Review Queue" && !collapsed && pendingCount > 0 && (
@@ -197,7 +198,7 @@ export function DashboardSidebar() {
               {systemItems.map((item) => (
                 <SidebarMenuItem key={item.title}>
                   <SidebarMenuButton asChild isActive={isActive(item.url)} tooltip={item.title}>
-                    <NavLink to={item.url} {...newTab(item.url)}>
+                    <NavLink to={item.url} {...newTab(item.url)} onClick={closeMobileMenu}>
                       <item.icon className="h-4 w-4" />
                       <span>{item.title}</span>
                       {item.title === "My Profile" && !collapsed && (
@@ -210,7 +211,7 @@ export function DashboardSidebar() {
               {role === "admin" && (
                 <SidebarMenuItem>
                   <SidebarMenuButton asChild isActive={isActive("/dashboard/admin")} tooltip="Admin">
-                    <NavLink to="/dashboard/admin">
+                    <NavLink to="/dashboard/admin" onClick={closeMobileMenu}>
                       <ShieldCheck className="h-4 w-4" />
                       <span>Admin</span>
                       {!collapsed && (
@@ -238,7 +239,7 @@ export function DashboardSidebar() {
                     return (
                       <SidebarMenuItem key={menu.id}>
                         <SidebarMenuButton asChild isActive={isActive(`/dashboard/addons/${menu.id}`)} tooltip={menu.title} className="h-auto min-h-8 [&>span:last-child]:whitespace-normal">
-                          <NavLink to={first} title={menu.title} onClick={closeAddonMenu}>
+                          <NavLink to={first} title={menu.title} onClick={closeMobileMenu}>
                             <Icon className="h-4 w-4" />
                             <span className="min-w-0 break-words">{menu.title}</span>
                           </NavLink>
@@ -248,7 +249,7 @@ export function DashboardSidebar() {
                             {menu.pages.map((page) => (
                               <SidebarMenuSubItem key={page.id}>
                                 <SidebarMenuSubButton asChild isActive={isActive(addonPagePath(menu.id, page.id))}>
-                                  <NavLink to={addonPagePath(menu.id, page.id)} onClick={closeAddonMenu}><span>{page.title}</span></NavLink>
+                                  <NavLink to={addonPagePath(menu.id, page.id)} onClick={closeMobileMenu}><span>{page.title}</span></NavLink>
                                 </SidebarMenuSubButton>
                               </SidebarMenuSubItem>
                             ))}

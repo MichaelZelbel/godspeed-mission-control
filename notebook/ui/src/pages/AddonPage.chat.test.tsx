@@ -619,3 +619,31 @@ it.each([
   if (state === "working") await screen.findByText("Completed after progress.", undefined, WAIT);
   expect(jobs).toBe(state === "working" ? 2 : 1);
 });
+
+it.each([false, true])("restores a timed-out action without asking the person to reopen the page (choice: %s)", async choice => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  const jobReads = vi.fn();
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/job/trip-1")) jobReads();
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", message: "Planning the trip.", job: "trip-1" }));
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Planning the trip.", undefined, WAIT);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+  const timeout = "The add-on did not report a result in time.";
+  try {
+    await screen.findByText(timeout, undefined, WAIT);
+  } finally {
+    clock.mockRestore();
+  }
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.getByText(timeout)).toBeVisible();
+  expect(jobReads).not.toHaveBeenCalled();
+});

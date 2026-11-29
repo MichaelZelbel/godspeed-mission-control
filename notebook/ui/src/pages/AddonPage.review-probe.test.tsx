@@ -39,7 +39,7 @@ const show = () => render(
 );
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-it("preserves a draft through a transient page declaration failure", async () => {
+it.each([503, 404])("preserves a draft through an unconfirmed detail %s", async status => {
   let unavailable = false;
   let current = page;
   const calls = stub((c) => {
@@ -54,7 +54,7 @@ it("preserves a draft through a transient page declaration failure", async () =>
         ? { status: 404, data: { error: "That page is not there." } }
         : { status: 409, data: { error: "The add-on changed where this field is saved. Your draft is still here." } };
     }
-    if (c.url.includes("/pages/") && unavailable) return { status: 503, data: { error: "That page is not there." } };
+    if (c.url.includes("/pages/") && unavailable) return { status, data: { error: "That page is not there." } };
     return { data: current };
   });
   show();

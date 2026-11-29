@@ -403,16 +403,16 @@ it.each([false, true])("shows notification failure after saving and moving (last
   expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
 });
 
-it("removes the guided editor when the installed add-on confirms its only page disappeared", async () => {
+it("removes the guided editor when a successful declaration confirms the page disappeared", async () => {
   const writes = show();
   const normalFetch = vi.mocked(fetch).getMockImplementation()!;
   let missing = false;
   vi.mocked(fetch).mockImplementation(async (url, options) => {
     if (url === "/api/addons") return new Response(JSON.stringify({
-      addons: [{ id: "guided", installed: true, ...(missing ? {} : { pages: { pages: [{ id: "profile" }] } }) }],
+      addons: [{ id: "guided", installed: true, pages: { pages: [{ id: missing ? "other" : "profile" }] } }],
     }));
     if (missing && String(url).endsWith("/pages/profile")) {
-      return new Response(JSON.stringify({ error: "That page is not there." }), { status: 404 });
+      return new Response(JSON.stringify({ error: "That page is not there.", pageRemoved: true }), { status: 404 });
     }
     return normalFetch(url, options);
   });
@@ -452,7 +452,7 @@ it.each(["save", "focus", "uninstall"])("retires the editor and keeps the commit
         const stale = await normalFetch(url, options);
         return new Promise(resolve => { finishStale = () => resolve(stale); });
       }
-      return new Response(JSON.stringify({ error: "That page is not there." }), { status: 404 });
+      return new Response(JSON.stringify({ error: "That page is not there.", pageRemoved: true }), { status: 404 });
     }
     return normalFetch(url, options);
   });
@@ -476,4 +476,56 @@ it.each(["save", "focus", "uninstall"])("retires the editor and keeps the commit
   expect(screen.queryByRole("textbox", { name: "About" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
   expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
+});
+
+it.each([503, 404])("retries a temporary %s after Save and drafts the next step", async status => {
+  const writes = show({ listLikes: true });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let saved = false;
+  let detailReads = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "accept") saved = true;
+    if (saved && String(url).endsWith("/pages/profile") && ++detailReads === 1) {
+      return new Response(JSON.stringify({ error: "Temporarily unavailable" }), { status });
+    }
+    return normalFetch(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  expect(asked().map(turn => turn.field)).toEqual(["about", "likes"]);
+  expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
+  expect(detailReads).toBeGreaterThanOrEqual(2);
+});
+
+it.each([200, 503])("orders a late confirmed removal against a newer %s detail reply", async status => {
+  show();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let reads = 0;
+  let finishRemoval!: (response: Response) => void;
+  const removal = new Promise<Response>(resolve => { finishRemoval = resolve; });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/pages/profile")) return normalFetch(url, options);
+    if (++reads === 1) return removal;
+    if (status === 503) return new Response(JSON.stringify({ error: "Discovery failed." }), { status });
+    const response = await normalFetch(url, options);
+    return new Response(JSON.stringify({ ...await response.json(), title: "New profile" }));
+  });
+  fireEvent.focus(window);
+  await waitFor(() => expect(reads).toBe(1), WAIT);
+  fireEvent.focus(window);
+  await screen.findByText(status === 503 ? "Discovery failed." : "New profile", undefined, WAIT);
+  await act(async () => finishRemoval(new Response(
+    JSON.stringify({ error: "That page is not there.", pageRemoved: true }), { status: 404 },
+  )));
+  if (status === 503) {
+    expect(screen.getByRole("alert")).toHaveTextContent("That page is not there.");
+    expect(screen.queryByRole("textbox", { name: "About" })).toBeNull();
+  } else {
+    expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
 });

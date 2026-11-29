@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import { WAIT } from "@/test/wait-limits";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -14,7 +14,8 @@ vi.mock("@/components/settings/CreditsDisplay", () => ({ CreditsDisplay: () => n
 vi.mock("@/components/subscription/PremiumBadge", () => ({ PremiumBadge: () => null }));
 
 function CurrentRoute() {
-  return <output>{useLocation().pathname}</output>;
+  const navigate = useNavigate();
+  return <><output>{useLocation().pathname}</output><button onClick={() => navigate(-1)}>Browser Back</button></>;
 }
 
 async function renderSidebar(addons: unknown[], mobile = false) {
@@ -66,4 +67,18 @@ it("closes the phone sidebar on parent, child and same-page navigation", async (
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("/dashboard/addons/wingman/" + path)).toBeVisible();
   }
+});
+
+it("clears the phone sidebar on Notes navigation and browser Back", async () => {
+  await renderSidebar([], true);
+  const back = screen.getByRole("button", { name: "Browser Back" });
+  fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Notes" }, WAIT));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("/dashboard/notes")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  fireEvent.click(back);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("/dashboard")).toBeVisible();
 });

@@ -41,11 +41,11 @@ function expandUppercase(title){
 }
 
 function headingMatcher(title){
-  const expanded=expandUppercase(title.toLowerCase());
+  const expanded=expandUppercase(title.toLowerCase().normalize('NFC')).normalize('NFD');
   const lower=expanded.toLowerCase();
   const folded=new RegExp('^'+expanded.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','iu');
   return name=>{
-    const expandedName=expandUppercase(name.toLowerCase());
+    const expandedName=expandUppercase(name.toLowerCase().normalize('NFC')).normalize('NFD');
     return expandedName.toLowerCase()===lower||folded.test(expandedName);
   };
 }

@@ -46,8 +46,8 @@ export function validatePages(raw){
     ids.add(p.id);const seen=new Set();
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts:list(p.parts).slice(0,60).map(x=>part(x,seen))});
   }
-  if(!pages.length&&raw.pages.length)throw new Error(PAGES_FAILED);
-  return {menu:{title:line(raw.menu?.title,Infinity)||pages[0]?.title||'',icon:line(raw.menu?.icon,40)},pages};
+  if(!pages.length)throw new Error(PAGES_FAILED);
+  return {menu:{title:line(raw.menu?.title,Infinity)||pages[0].title,icon:line(raw.menu?.icon,40)},pages};
 }
 
 export class AddonNotebook{
@@ -101,11 +101,18 @@ export class AddonNotebook{
     }
     return out;
   }
-  async page(id,pageId,signal){
-    const m=await this.model(this.installed(id),signal);
-    if(!this.installed(id))return null;
-    if(m?.error)throw Object.assign(new Error(m.error),{status:503});
-    return m?.pages.find(p=>p.id===pageId)??null;
+  async page(id,pageId,signal,{detail=false}={}){
+    const found=this.installed(id);
+    const model=await this.model(found,signal);
+    const current=this.installed(id);
+    if(!current)return null;
+    if(detail&&(model?.error||addonRevision(found?.record)!==addonRevision(current.record))){
+      throw Object.assign(new Error(PAGES_FAILED),{status:503});
+    }
+    if(!model?.pages)return null;
+    const page=model.pages.find(p=>p.id===pageId);
+    if(detail&&!page)return {pageRemoved:true};
+    return page??null;
   }
   async changed(id,partId){
     const found=this.installed(id);
