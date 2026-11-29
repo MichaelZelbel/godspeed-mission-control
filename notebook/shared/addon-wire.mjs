@@ -15,9 +15,17 @@ export function validJobScope(value) {
 
 export function readAddonPage(value) {
   if (id(value?.id) && text(value.title) &&
-      entries(value.parts, part => text(part?.kind) && (part.kind !== 'files' || validFilesPart(part))) &&
+      (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
+      entries(value.parts, part => text(part?.kind) &&
+        (part.kind !== 'files' || validFilesPart(part)) &&
+        (part.kind !== 'steps' || validStepsPart(part))) &&
       (value.jobs === undefined || entries(value.jobs, job => validJobScope(job) && validJobId(job.job)))) return value;
   throw new Error('The add-on returned a page the notebook could not read.');
+}
+
+function validStepsPart(part) {
+  return id(part.id) && entries(part.steps, step => text(step?.title) && text(step.state) &&
+    ((step.page === undefined && step.part === undefined) || (id(step.page) && id(step.part))));
 }
 
 function validFilesPart(part) {

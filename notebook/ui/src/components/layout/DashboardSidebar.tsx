@@ -26,7 +26,7 @@ import {
   Target,
   ChevronDown,
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
 import { watchSidebarFit } from "@/lib/sidebar-fit";
 import { NavLink } from "@/components/NavLink";
 import { BRAIN_PAGE } from "@/lib/brain-page";
@@ -52,9 +52,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
   SidebarFooter,
   SidebarSeparator,
   useSidebar,
@@ -199,25 +196,23 @@ export function DashboardSidebar() {
                     const Icon = addonIcon(menu.icon);
                     const first = addonPagePath(menu.id, menu.pages[0].id);
                     return (
-                      <SidebarMenuItem key={menu.id}>
-                        <SidebarMenuButton asChild isActive={isActive(`/dashboard/addons/${menu.id}`)} tooltip={menu.title} className="h-auto min-h-8 [&>span:last-child]:whitespace-normal">
-                          <NavLink to={first} title={menu.title} onClick={closeMobileMenu}>
-                            <Icon className="h-4 w-4" />
-                            <span className="min-w-0 break-words">{menu.title}</span>
-                          </NavLink>
-                        </SidebarMenuButton>
-                        {menu.pages.length > 1 && !collapsed && (
-                          <SidebarMenuSub>
-                            {menu.pages.map((page) => (
-                              <SidebarMenuSubItem key={page.id}>
-                                <SidebarMenuSubButton asChild isActive={isActive(addonPagePath(menu.id, page.id))}>
-                                  <NavLink to={addonPagePath(menu.id, page.id)} onClick={closeMobileMenu}><span>{page.title}</span></NavLink>
-                                </SidebarMenuSubButton>
-                              </SidebarMenuSubItem>
-                            ))}
-                          </SidebarMenuSub>
-                        )}
-                      </SidebarMenuItem>
+                      <Fragment key={menu.id}>
+                        <SidebarMenuItem>
+                          <SidebarMenuButton asChild isActive={isActive(`/dashboard/addons/${menu.id}`)} tooltip={menu.title} className="h-auto min-h-8 [&>span:last-child]:whitespace-normal">
+                            <NavLink to={first} title={menu.title} onClick={closeMobileMenu}>
+                              <Icon className="h-4 w-4" />
+                              <span className="min-w-0 break-words">{menu.title}</span>
+                            </NavLink>
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                        {menu.pages.length > 1 && !collapsed && menu.pages.map((page, index) => (
+                          <SidebarMenuItem key={page.id}>
+                            <SidebarMenuButton asChild isActive={isActive(addonPagePath(menu.id, page.id))} className="pl-8">
+                              <NavLink to={addonPagePath(menu.id, page.id)} onClick={closeMobileMenu}><span>{index + 1}. {page.title}</span></NavLink>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        ))}
+                      </Fragment>
                     );
                   })}
                 </SidebarMenu>

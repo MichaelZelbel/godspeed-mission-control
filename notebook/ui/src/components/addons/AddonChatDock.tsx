@@ -16,12 +16,35 @@ type Props = {
   children: ReactNode;
 };
 
+type ChatStart = { field?: string; label: string; prompt?: string };
+const focusEvent = (addon: string, page: string) => `godspeed:focus-addon-chat:${addon}:${page}`;
+
+export function openAddonChat(addon: string, page: string, start: ChatStart) {
+  window.dispatchEvent(new CustomEvent(focusEvent(addon, page), { detail: start }));
+}
+
 export function AddonChatDock({ chat, title, visibility, transcripts, openRequest = 0, children }: Props) {
   const page = JSON.stringify([chat.addon, chat.page, visibility]);
   const [started, setStarted] = useState<string>();
   const [open, setOpen] = useState(false);
+  const [topic, setTopic] = useState("");
+  const [starter, setStarter] = useState<{ id: string; message: string }>();
   const active = started === page;
-
+  useEffect(() => { setStarted(undefined); }, [page]);
+  useEffect(() => {
+    const focus = (event: Event) => {
+      const detail = (event as CustomEvent<ChatStart>).detail;
+      if (!detail || typeof detail.label !== "string") return;
+      chat.focus?.(detail.field);
+      setTopic(detail.label);
+      setStarted(page);
+      setOpen(true);
+      if (detail.prompt?.trim()) setStarter({ id: crypto.randomUUID(), message: detail.prompt.trim() });
+    };
+    const name = focusEvent(chat.addon, chat.page);
+    window.addEventListener(name, focus);
+    return () => window.removeEventListener(name, focus);
+  }, [chat, page]);
   const mobile = useIsMobile();
   const toggleEvent = "godspeed:toggle-addon-chat:" + page;
   useEffect(() => {
@@ -34,13 +57,14 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";
   return (
     <div className={cn("flex", mobile && active && open ? "flex-col" : "h-[calc(100dvh-6.5rem)] overflow-hidden")}>
-      {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} onOpenChange={setOpen} />}
+      {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen} />}
       <div className="min-w-0 flex-1 overflow-y-auto">
-        <div className="sticky top-0 z-10 border-b bg-background px-2 py-1">
+        <div className="sticky top-0 z-10 flex items-center gap-2 border-b bg-background px-2 py-1">
           <Button type="button" size="icon" title={action} aria-label={action} aria-expanded={active && open}
             onClick={() => active ? window.dispatchEvent(new Event(toggleEvent)) : setStarted(page)}>
             <MessageSquare className="h-4 w-4" aria-hidden="true" />
           </Button>
+          {active && topic && <p className="min-w-0 truncate text-sm" role="status">Talking with Godspeed about {topic}.</p>}
         </div>
         {children}
       </div>

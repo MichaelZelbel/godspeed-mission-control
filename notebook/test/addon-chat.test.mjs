@@ -189,6 +189,42 @@ test('missing facts ask a question without generating a preview',async t=>{
   assert.deepEqual(reply,{reply:'When did that happen?'});
 });
 
+test('a focused edit starter can ask, then turn a natural answer into only that field\'s proposal',async t=>{
+  const starter='Draft About with me. Ask me what you need, then show one result I can save here.';
+  const answer='I do not want casual dates; I want something steady, close to home.';
+  const f=fixture(t);
+  assert.deepEqual(await f.answer(async({input})=>{
+    assert.equal(input.continuing,undefined);
+    return {reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]};
+  },{message:starter,field:'about'}),{reply:'Tell me what kind of relationship you want.'});
+  const result=await f.answer(async({input})=>{
+    assert.equal(input.continuing,true);
+    return {reply:'Here is the result.',edit_intent:{fields:['about'],source_quote:answer},field_changes:[
+      {field:'about',value:'I want something steady, close to home.',source_quote:answer}
+    ]};
+  },{message:answer,field:'about'});
+  assert.equal(result.proposal.fields.find(field=>field.id==='about').value,'I want something steady, close to home.');
+
+  const other=fixture(t);
+  await other.answer(async()=>({reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]}),{message:starter,field:'about'});
+  const refused=await other.answer(async({input})=>{
+    assert.equal(input.continuing,true);
+    return {reply:'Changed Likes.',edit_intent:{fields:['likes'],source_quote:answer},field_changes:[
+      {field:'likes',value:['coffee'],source_quote:answer}
+    ]};
+  },{message:answer,field:'about'});
+  assert.equal(refused.proposal,undefined);
+  assert.equal(refused.reply,'Which visible field would you like to change?');
+
+  const cancelled=fixture(t);
+  await cancelled.answer(async()=>({reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]}),{message:starter,field:'about'});
+  const stop='Do not change it.';
+  const stopped=await cancelled.answer(async()=>({reply:'Changed.',edit_intent:{fields:['about'],source_quote:stop},field_changes:[
+    {field:'about',value:'A change that was not authorized.',source_quote:stop}
+  ]}),{message:stop,field:'about'});
+  assert.equal(stopped.proposal,undefined);
+});
+
 test('a removed original note still has a review copy and is never recreated',async t=>{
   const f=fixture(t);
   const {proposal}=await f.draft('New.');
@@ -471,10 +507,17 @@ test('the dating profile shortcut picks Your way even when Photos comes first',a
 });
 
 test('the dating profile shortcut uses the current Wingman page id',async()=>{
-  const page={id:'way',title:'Your way',parts:[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}]};
+  const page={id:'want',title:'What you want',parts:[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}]};
   const addons={walkPages:async()=>[{addon:'wingman',page}]};
   assert.deepEqual(await guideLink(addons,'help me with my dating profile'),
-    {url:'/dashboard/addons/wingman/way?guide=1',title:'Your way'});
+    {url:'/dashboard/addons/wingman/want?guide=1',title:'What you want'});
+});
+
+test('the current Wingman journey wins over legacy and photo pages',async()=>{
+  const parts=[{kind:'text',id:'want',bind:{note:'a.md',section:'What you want'}}];
+  const pages=['photos','your-way','want'].map(id=>({addon:'wingman',page:{id,title:id,parts}}));
+  assert.deepEqual(await guideLink({walkPages:async()=>pages},'help me with my dating profile'),
+    {url:'/dashboard/addons/wingman/want?guide=1',title:'want'});
 });
 
 test('the walk link does not swallow ordinary requests',async()=>{

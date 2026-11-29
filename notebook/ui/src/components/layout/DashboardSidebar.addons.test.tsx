@@ -41,11 +41,13 @@ describe("An add-on's menu entry", () => {
     const entry = await screen.findByRole("link", { name: "Dating" }, WAIT);
     expect(entry).toHaveAttribute("href", "/dashboard/addons/wingman/profile");
     expect(entry).toHaveAttribute("title", "Dating");
-    expect(screen.getByRole("link", { name: "Dates" })).toHaveAttribute("href", "/dashboard/addons/wingman/dates");
+    expect(screen.getByText("System").compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByRole("link", { name: /My Profile/ }).compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByRole("link", { name: "2. Dates" })).toHaveAttribute("href", "/dashboard/addons/wingman/dates");
     addons.length = 0;
     fireEvent.focus(window);
     await waitFor(() => expect(screen.queryByRole("link", { name: "Dating" })).toBeNull(), WAIT);
-    expect(screen.queryByRole("link", { name: "Dates" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "2. Dates" })).toBeNull();
   });
   it("shows Dating after Weekly Review and above System without scrolling at 1440 × 900", async () => {
     vi.stubGlobal("innerWidth", 1440);
@@ -111,7 +113,7 @@ it("closes the phone sidebar on parent, child and same-page navigation", async (
   await renderSidebar([{ id: "wingman", pages: { title: "Dating", pages: [
     { id: "profile", title: "Profile" }, { id: "dates", title: "Dates" },
   ] } }], true);
-  for (const [name, path] of [["Dating", "profile"], ["Dates", "dates"], ["Dates", "dates"]]) {
+  for (const [name, path] of [["Dating", "profile"], ["2. Dates", "dates"], ["2. Dates", "dates"]]) {
     fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
     fireEvent.click(await screen.findByRole("link", { name }, WAIT));
     expect(screen.queryByRole("dialog")).toBeNull();

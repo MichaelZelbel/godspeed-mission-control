@@ -57,7 +57,10 @@ function part(raw,seen){
       else out.aiHookInvalid=true;
     }
   }
-  if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo'}));
+  if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({
+    title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo',
+    ...(validId(s?.page)&&validId(s?.part)?{page:s.page,part:s.part}:{}),
+  }));
   if(kind==='choice'){out.text=line(raw.text,1000);out.choices=list(raw.choices).slice(0,12).map(c=>({id:line(c?.id,80),title:line(c?.title,120)})).filter(c=>c.id);out.value=line(raw.value,80);out.action=idPattern.test(raw.action||'')?raw.action:'';}
   if(kind==='note')out.note=typeof raw.note==='string'?raw.note:'';
   if(kind==='people')out.filter={property:line(raw.filter?.property,80),value:line(raw.filter?.value,200)};
@@ -88,7 +91,9 @@ export function validatePages(raw){
       byScope.set(key,byScope.has(key)?null:{...scope,job:entry.job});
     }
     const jobs=[...byScope.values()].filter(Boolean);
+    const chatLabel=line(p.chat?.label,120),chatPrompt=line(p.chat?.prompt,500);
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts,
+      ...(chatLabel?{chat:{label:chatLabel,...(chatPrompt?{prompt:chatPrompt}:{})}}:{}),
       ...(Array.isArray(p.jobs)||parts.some(item=>item.jobBacked)?{jobs}:{})});
   }
   if(!pages.length)throw new Error(PAGES_FAILED);

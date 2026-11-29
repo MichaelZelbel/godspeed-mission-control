@@ -25,7 +25,7 @@ function show({ about = "", url = "/dashboard/addons/guided/profile", steps = fa
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
     if (route.endsWith("/pages/profile")) return json({
       id: "profile", title: "Profile", parts: [
-        ...(steps ? [{ kind: "steps", steps: [{ title: "About", state: "done" }, { title: "Likes", state: "current" }] }] : []),
+        ...(steps ? [{ kind: "steps", id: "progress", steps: [{ title: "About", state: "done" }, { title: "Likes", state: "current" }] }] : []),
         { id: "about", kind: "text", label: "About", guide: "Say who you are. Keep it warm. Never invent anything.", binding: "a", aiEligible: true, value: about },
         ...(linked ? [{ id: "alias", kind: "text", label: "Linked summary", binding: "alias", aiEligible: true, value: about }] : []),
         { id: "likes", kind: "list", title: "Likes", guide: "List what you enjoy.", binding: "l", aiEligible: true, items: ["tea"] },
