@@ -225,7 +225,7 @@ function guideChatFixture(t){
   if(kind==='addon-field-reply-review'){
    assert.equal(input.candidate,'Ordinary add-on reply.');
    assert.equal(input.focus.value,'I enjoy pottery.');
-   return {accepted:true,scope:'focus',language:'en',request_quote:null};
+   return {accepted:true,scope:'focus',language:'en',request_quote:null,asks_for_edit_fact:false};
   }
   return kind==='addon-chat'
    ? {reply:'Ordinary add-on reply.',edit_intent:null,field_changes:[]}

@@ -55,7 +55,7 @@ function fixture(t,{linked=false,checked=false,crossNote=false}={}){
   return {hookText,chat,addons,store,profile,likes,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
 }
 
-const approved={accepted:true,language:'en',scope:'focus',request_quote:null};
+const approved={accepted:true,language:'en',scope:'focus',request_quote:null,asks_for_edit_fact:false};
 const rejected={...approved,accepted:false};
 const retry='Could you ask that again about this field?';
 const germanRetry='Kannst du deine Frage zu diesem Feld noch einmal stellen?';
@@ -227,11 +227,15 @@ test('missing facts ask a question without generating a preview',async t=>{
 test('a focused edit starter can ask, then turn a natural answer into only that field\'s proposal',async t=>{
   const starter='Draft About with me. Ask me what you need, then show one result I can save here.';
   const answer='I do not want casual dates; I want something steady, close to home.';
+  const factQuestion=({input})=>{
+    assert.equal(input.may_ask_for_edit_fact,true);
+    return {...approved,asks_for_edit_fact:true};
+  };
   const f=fixture(t);
   assert.deepEqual(await f.answer(async({input})=>{
     assert.equal(input.continuing,undefined);
     return {reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]};
-  },{message:starter,field:'about'}),{reply:'Tell me what kind of relationship you want.'});
+  },{message:starter,field:'about'},factQuestion),{reply:'Tell me what kind of relationship you want.'});
   const result=await f.answer(async({input})=>{
     assert.equal(input.continuing,true);
     return {reply:'I suggest saying you want a steady relationship close to home.',edit_intent:{fields:['about'],source_quote:answer},field_changes:[
@@ -241,7 +245,7 @@ test('a focused edit starter can ask, then turn a natural answer into only that 
   assert.equal(result.proposal.fields.find(field=>field.id==='about').value,'I want something steady, close to home.');
 
   const other=fixture(t);
-  await other.answer(async()=>({reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]}),{message:starter,field:'about'});
+  await other.answer(async()=>({reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]}),{message:starter,field:'about'},factQuestion);
   const refused=await other.answer(async({input})=>{
     assert.equal(input.continuing,true);
     return {reply:'Changed Likes.',edit_intent:{fields:['likes'],source_quote:answer},field_changes:[
@@ -252,7 +256,7 @@ test('a focused edit starter can ask, then turn a natural answer into only that 
   assert.equal(refused.reply,retry);
 
   const cancelled=fixture(t);
-  await cancelled.answer(async()=>({reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]}),{message:starter,field:'about'});
+  await cancelled.answer(async()=>({reply:'Tell me what kind of relationship you want.',edit_intent:null,field_changes:[]}),{message:starter,field:'about'},factQuestion);
   const stop='Do not change it.';
   const stopped=await cancelled.answer(async()=>({reply:'Changed.',edit_intent:{fields:['about'],source_quote:stop},field_changes:[
     {field:'about',value:'A change that was not authorized.',source_quote:stop}
@@ -411,7 +415,7 @@ test('a rejected focused fact question leaves no pending edit and hides its priv
 test('focused chat rejects malformed verdicts and unsupported retry languages',async t=>{
   const f=fixture(t);
   for(const verdict of [null,{...approved,accepted:'true'},{...approved,language:'German'},
-    {...approved,scope:'other'},{...approved,request_quote:'About'},{...rejected,language:'fr'}]){
+    {...approved,asks_for_edit_fact:undefined},{...approved,asks_for_edit_fact:true},{...approved,scope:'other'},{...approved,request_quote:'About'},{...rejected,language:'fr'}]){
     await assert.rejects(f.answer(()=>({reply:'Consider an example.'}),{field:'about',message:'What now?'},()=>verdict),
       {aiCause:'unusable'});
   }
@@ -898,4 +902,199 @@ test('guided replies distinguish negative facts from resolved refusal and clarif
   },{...scope,message,walk_question:walkQuestion});
   assert.equal(result.proposal?.fields[0].value,message);
   assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('the advertised reply verdict round-trips through the focused reply parser',async t=>{
+  const f=fixture(t);
+  const reply='Describe a piece you enjoyed making.';
+  const result=await f.answer(()=>({reply}),{field:'about',message:'What could I write?'},({contract})=>{
+    const example=contract.match(/Return only JSON of this shape: (\{[^\n]+?\})\./)[1];
+    return JSON.stringify(JSON.parse(example));
+  });
+  assert.deepEqual(result,{reply});
+});
+
+test('outside-topic approval cannot start a focused edit continuation',async t=>{
+  const f=fixture(t);
+  const quote='what should I put in the next field?';
+  const message='Draft About later, but '+quote;
+  const reply='List hobbies you enjoy in your preferences.';
+  const outside={...approved,scope:'requested_topic',request_quote:quote};
+  await assert.rejects(f.answer(()=>({reply}),{message,field:'about'},()=>({...outside,asks_for_edit_fact:true})),
+    {aiCause:'unusable'});
+  const result=await f.answer(()=>({reply}),{message,field:'about'},({input})=>{
+    assert.equal(input.may_ask_for_edit_fact,true);
+    return outside;
+  });
+  assert.deepEqual(result,{reply});
+  const followUp='Weekly pottery classes.';
+  const next=await f.answer(({input})=>{
+    assert.equal(input.continuing,undefined);
+    return {reply:'I suggest weekly pottery classes.',edit_intent:{fields:['about'],source_quote:followUp},
+      field_changes:[{field:'about',value:followUp,source_quote:followUp}]};
+  },{message:followUp,field:'about'});
+  assert.deepEqual(next,{reply:retry});
+});
+
+test('outside-topic proof comes from the original message even when it matches hidden text',async t=>{
+  const f=fixture(t);
+  f.store.save('notes',{id:f.secret.id,content:'## Private\n\nLikes\n'});
+  const message='What could I put in Likes?';
+  const reply='List hobbies you enjoy in your preferences.';
+  assert.deepEqual(await f.answer(()=>({reply}),{message,field:'about'},({input})=>{
+    assert.equal(input.message,message);
+    return {...approved,scope:'requested_topic',request_quote:message};
+  }),{reply});
+});
+
+test('approved advice and final check refusals cannot start a focused edit continuation',async t=>{
+  for(const check of [false,true]){
+    const f=fixture(t,{checked:check});
+    const message='Change About.';
+    const field='about';
+    let generations=0;
+    const result=await f.answer(()=>({
+      reply:'A short first-person sentence works well.',
+      edit_intent:{fields:[field],source_quote:message},
+      field_changes:check&&generations++===0?[{field,value:'Bad',source_quote:message}]:[]
+    }),{message,field},({input})=>{
+      assert.equal(input.may_ask_for_edit_fact,!check);
+      return approved;
+    });
+    assert.equal(result.reply,check?'Use a complete sentence.':'A short first-person sentence works well.');
+    assert.ok([...f.chat.turns.values()].every(turn=>turn.pendingField===undefined));
+  }
+});
+
+test('focused proposal review blocks private matches in explicit and linked text and lists',async t=>{
+  for(const {field,value,hidden,nested} of [
+    {field:'about',value:'HIDDEN-VALUE',hidden:'HIDDEN-VALUE'},
+    {field:'likes',value:['HIDDEN-VALUE'],hidden:'HIDDEN-VALUE'},
+    {field:'about',value:'Original.\n\n### Likes\n- tea\n- coffee',hidden:'tea coffee',nested:true},
+    {field:'likes',value:['coffee'],hidden:'Original.',nested:true}
+  ]){
+    const f=fixture(t);
+    if(nested)f.edit(f.contents().replace('## Likes','### Likes'));
+    f.store.save('notes',{id:f.secret.id,content:'## Private\n\n'+hidden+'\n'});
+    const message='Change '+(field==='about'?'About':'Likes')+'.';
+    const result=await f.answer(()=>({reply:'I suggest these words.',edit_intent:{fields:[field],source_quote:message},
+      field_changes:[{field,value,source_quote:message}]}),{message,field},({input})=>{
+      assert.equal(input.candidate,null);
+      assert.equal(input.proposal,undefined);
+      return rejected;
+    });
+    assert.deepEqual(result,{reply:retry});
+    assert.equal(f.chat.previews.size,0);
+  }
+});
+
+test('focused proposal review and preview share the same redacted labels and projected values',async t=>{
+  const f=fixture(t,{linked:true});
+  f.page.parts.at(-1).label='Linked HIDDEN-VALUE summary';
+  const message='Change About.';
+  let checkedFields;
+  const {proposal}=await f.answer(()=>({reply:'I suggest writing about pottery.',
+    edit_intent:{fields:['about'],source_quote:message},
+    field_changes:[{field:'about',value:'Pottery.',source_quote:message}]
+  }),{message,field:'about'},({input})=>{
+    checkedFields=structuredClone(input.proposal);
+    assert.equal(checkedFields[1].label,'Linked [hidden field] summary');
+    return approved;
+  });
+  assert.deepEqual(proposal.fields,checkedFields);
+});
+
+test('structural preview failures take the localized path without exposing repair prose',async t=>{
+  for(const {base,changes} of [
+    {changes:{about:'```\nunclosed'}},
+    {changes:{about:'## Split'}},
+    {base:'## ABOUT\nOld words.',changes:{about:'### About\nNew words.'}},
+    {base:'',changes:{about:'### About\nNew words.'}},
+    {base:'## About\nOld words.\n\n### Likes\n- tea',changes:{about:'New words.\n\n### Likes\n- tea',likes:['coffee']}}
+  ]){
+    const f=fixture(t);
+    if(base!==undefined)f.edit(base);
+    const fields=Object.keys(changes);
+    const message='Ändere '+fields.map(field=>field==='about'?'About':'Likes').join(' und ')+'.';
+    const result=await f.answer(()=>({reply:'Ein Vorschlag.',edit_intent:{fields,source_quote:message},
+      field_changes:fields.map(field=>({field,value:changes[field],source_quote:message}))
+    }),{message,field:'about'},({input})=>{
+      assert.equal(input.candidate,null);
+      assert.equal(input.proposal,undefined);
+      return {...rejected,language:'de'};
+    });
+    assert.deepEqual(result,{reply:germanRetry});
+    assert.equal(f.chat.previews.size,0);
+  }
+});
+
+test('a rejected final check refusal keeps the check outcome in the expected language',async t=>{
+  for(const redraft of ['no changes','repeat edit','unauthorized edit']){
+    const f=fixture(t,{checked:true});
+    f.hookText.refusal='The add-on did not answer';
+    const message='Ändere About.';
+    let generations=0,reviews=0;
+    const result=await f.answer(()=>{
+      const field=generations++>0&&redraft==='unauthorized edit'?'likes':'about';
+      const rows=generations===2&&redraft==='no changes'?[]:[{field,value:'Bad',source_quote:message}];
+      return {reply:'Ein Vorschlag.',edit_intent:{fields:[field],source_quote:message},field_changes:rows};
+    },{message,field:'about'},({input})=>{
+      reviews++;
+      assert.equal(input.candidate,redraft==='unauthorized edit'?null:f.hookText.refusal);
+      return {...rejected,language:'de'};
+    });
+    assert.deepEqual(result,{reply:'Die Add-on-Prüfung hat diesen Entwurf nicht freigegeben.'});
+    assert.equal(reviews,1);
+    assert.equal(generations,2);
+    assert.equal(f.chat.previews.size,0);
+  }
+});
+
+test('withdrawn notebook visibility during review prevents delivery',async t=>{
+  const f=fixture(t);
+  await assert.rejects(f.answer(()=>({reply:'You could describe pottery.'}),{message:'What could I write?',field:'about'},
+    async()=>{
+      f.store.save('notes',{id:f.profile.id,ai_visibility:'hidden'});
+      return approved;
+    }),/Notebook visibility changed/);
+  assert.equal(f.chat.turns.size,0);
+  assert.equal(f.chat.previews.size,0);
+});
+
+test('review cannot return discussion or a revision based on an unavailable source draft',async t=>{
+  const transitions={
+    reprepare:async(f,proposal)=>assert.equal((await f.prepare(proposal,{about:'Painting.'})).state,'ready'),
+    saved:async(f,proposal)=>assert.equal((await f.accept(proposal)).state,'saved'),
+    accepting:async(f,proposal)=>{
+      const entered=Promise.withResolvers();
+      const release=Promise.withResolvers();
+      f.addons.changed=()=>{entered.resolve();return release.promise;};
+      const saved=f.accept(proposal);
+      t.after(async()=>{release.resolve({changed:true});await saved;});
+      await entered.promise;
+    },
+    baseline:f=>f.edit(f.contents().replace('Original.','Newer manual words.')),
+    expired:(f,proposal)=>{f.chat.drafts.get(proposal.id).until=0;},
+    tokenUnavailable:f=>f.chat.previews.clear()
+  };
+  for(const [transition,invalidate] of Object.entries(transitions)){
+    for(const revise of [false,true]){
+      const f=fixture(t);
+      const {proposal}=await f.draft('Pottery.');
+      const message=revise?'Make it shorter.':'What does this draft say?';
+      const field='about';
+      const result=await f.answer(({context})=>{
+        assert.equal(context.active_draft[0].value,'Pottery.');
+        return revise?{reply:'I suggest saying clay.',edit_intent:{fields:[field],source_quote:message},
+          field_changes:[{field,value:'Clay.',source_quote:message}]}:{reply:'The draft says pottery.'};
+      },{proposal_id:proposal.id,message,field},async()=>{
+        await invalidate(f,proposal);
+        return approved;
+      });
+      assert.equal(result.draftUnavailable,true,transition);
+      assert.equal(result.proposal,undefined);
+      assert.equal(f.chat.turns.size,0);
+      assert.ok(f.chat.previews.size<=1);
+    }
+  }
 });
