@@ -121,7 +121,19 @@ scenario_physical_directory() {
   # Keep control bytes until the caller can reject them, including a final newline.
   local directory=$1
   [[ $directory == /* ]] || directory=./$directory
-  CDPATH= cd -P -- "$directory" && printf '%s.' "$PWD"
+  CDPATH= cd -P -- "$directory" || return
+  directory=$PWD
+  while [[ $directory == //* ]]; do directory=${directory#/}; done
+  printf '%s.' "$directory"
+}
+
+scenario_inside_protected_tree() { # <destination> <protected trees...>
+  local destination=$1 tree
+  shift
+  for tree in "$@"; do
+    [[ $destination/ == "${tree%/}/"* ]] && return 0
+  done
+  return 1
 }
 
 prepare_local_scenario() { # [explicit workspace]
@@ -151,13 +163,14 @@ prepare_local_scenario() { # [explicit workspace]
   for path in "$home" "$developer" "$product" "$work" "$root"; do
     [[ $path != *[[:cntrl:]]* ]] || fail "local scenario paths must not contain control characters"
   done
-  case "$work/" in
-    "${home%/}/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local scenario work parent $work is inside the developer workspace or product checkout" ;;
-  esac
+  local protected=("${home%/}/godspeed-v2" "$developer" "$product")
+  if scenario_inside_protected_tree "$work" "${protected[@]}"; then
+    fail "the local scenario work parent $work is inside the developer workspace or product checkout"
+  fi
   if [ -n "$root" ]; then
-    case "$root/" in
-      "${home%/}/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local workspace $root is inside the developer workspace or product checkout" ;;
-    esac
+    if scenario_inside_protected_tree "$root" "${protected[@]}"; then
+      fail "the local workspace $root is inside the developer workspace or product checkout"
+    fi
     if [ -e "$root" ] || [ -L "$root" ]; then
       fail "the local workspace $root must be a new directory"
     fi
@@ -810,11 +823,16 @@ stand_in_answers_privacy() {
   local folder=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/stand-in-privacy
   local node import
   node=$(node_bin) || fail "node is needed to load GitHub's stand-in answer"
-  import=$(NODE_OPTIONS= "$node" -p '"--import=" + require("node:url").pathToFileURL(process.argv[1]).href' -- "$folder/github-404.mjs") ||
+  # Node rejects encoded backslashes in file module URLs. CommonJS accepts the filesystem path.
+  import=$(NODE_OPTIONS= "$node" -p '
+    const path = require("node:path").resolve(process.argv[1]);
+    const source = "import {createRequire} from \"node:module\"; createRequire(\"/scenario.cjs\")(" + JSON.stringify(path) + ")";
+    "--import=data:text/javascript;base64," + Buffer.from(source).toString("base64")
+  ' -- "$folder/github-404.cjs") ||
     fail "the address for GitHub's stand-in answer could not be made"
   case " ${NODE_OPTIONS:-} " in *" $import "*) return 0 ;; esac
   mkdir -p "$folder" || fail "the folder for GitHub's stand-in answer ($folder) could not be made"
-  cat >"$folder/github-404.mjs" <<'STUB' || fail "GitHub's stand-in answer could not be written into $folder"
+  cat >"$folder/github-404.cjs" <<'STUB' || fail "GitHub's stand-in answer could not be written into $folder"
 // Written by scenarios/scenario-lib.sh (stand_in_answers_privacy): api.github.com answers 404 for the
 // stand-in owner's repositories, which is what it answers for a private one asked without a key.
 const real = globalThis.fetch;
@@ -852,7 +870,7 @@ live_github_privacy() { # <root> <file for what it said>
 # sends here. NEVER CALLED INSIDE A COMMAND SUBSTITUTION: it fills STAND_IN_ADDRESS, because the
 # answer about privacy lives in this shell's environment and a subshell would throw it away.
 stand_in_github() { # <folder>
-  local folder=$1 owner=godspeed-scenario-stand-in name
+  local folder=$1 owner=godspeed-scenario-stand-in name node url
   name=stand-in-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
   mkdir -p "$folder" || fail "the folder for the stand-in repository ($folder) could not be made"
   git init -q --bare --initial-branch=main "$folder/$name.git" >&2 ||
@@ -860,7 +878,10 @@ stand_in_github() { # <folder>
   # The ignore file a reader's own repository has: `godspeed sync folder notebook` refuses one that
   # does not list NOTEBOOK.md and assistant-state/ (issue #125).
   stand_in_ignore_file "$folder/$name.git" || fail "the stand-in repository could not be given its ignore file"
-  git config --global "url.file://$folder/.insteadOf" "https://github.com/$owner/" ||
+  node=$(node_bin) || fail "node is needed to make the stand-in repository address"
+  url=$(NODE_OPTIONS= "$node" -p 'require("node:url").pathToFileURL(process.argv[1] + "/").href' -- "$folder") ||
+    fail "the stand-in repository address could not be made"
+  git config --global "url.$url.insteadOf" "https://github.com/$owner/" ||
     fail "git could not be told that https://github.com/$owner/ leads to $folder"
   # A stranger's computer has a Git identity of its own; a commit without one fails.
   scenario_git_identity

@@ -48,18 +48,19 @@ SCENARIO=reminder-closed-elsewhere
 scenario_arguments "$@"
 
 # GODSPEED_SCENARIO_MODES chooses the halves (connected, folder); both by default, as the workflow runs it.
-selection=${GODSPEED_SCENARIO_MODES:-connected folder}
+REMINDER_MODES=(connected folder)
+selection=${GODSPEED_SCENARIO_MODES:-${REMINDER_MODES[*]}}
 [[ $selection == *[!$' \t\n']* ]] || fail "select at least one reminder mode"
-IFS=$' \t\n' read -r -d '' -a MODES <<< "$selection" || :
+IFS=$' \t\n' read -r -d '' -a requested_modes <<< "$selection" || :
 selected=''
-for mode in "${MODES[@]}"; do
-  case $mode in
-    connected | folder)
-      case " $selected " in *" $mode "*) fail "repeated reminder mode: $mode" ;; esac
-      selected="$selected $mode"
-      ;;
-    *) fail "unknown reminder mode: $mode" ;;
-  esac
+for mode in "${requested_modes[@]}"; do
+  [[ " ${REMINDER_MODES[*]} " == *" $mode "* ]] || fail "unknown reminder mode: $mode"
+  [[ " $selected " != *" $mode "* ]] || fail "repeated reminder mode: $mode"
+  selected="$selected $mode"
+done
+MODES=()
+for mode in "${REMINDER_MODES[@]}"; do
+  if [[ " $selected " == *" $mode "* ]]; then MODES+=("$mode"); fi
 done
 SLUG=passport-renewal
 TITLE='Renew my passport'

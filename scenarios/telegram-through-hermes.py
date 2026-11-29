@@ -26,12 +26,16 @@ import sys
 import types
 
 
-def delivered_text(message):
-    text = message.get("text", "")
-    if message.get("parse_mode") == "MarkdownV2":
-        # These cases send plain text. Telegram renders escaped ASCII as literal characters.
-        return re.sub(r"\\([\x01-\x7e])", r"\1", text)
-    return text
+def render_plain_markdown_v2(text):
+    from telegram.error import BadRequest
+
+    def literal(match):
+        if match[1] is not None:
+            return match[1]
+        raise BadRequest(f"Can't parse entities: unescaped {match[0]!r} in plain MarkdownV2")
+
+    # This stand-in handles the scenario's plain text and escaped ASCII, without formatting entities.
+    return re.sub(r"\\([\x01-\x7e])|[\\_*\[\]()~`>#+=|{}.!-]", literal, text)
 
 
 def drive(args):
@@ -61,7 +65,10 @@ def drive(args):
         id = 1
 
         async def send_message(self, **kw):
-            sent.append(kw)
+            text = kw["text"]
+            mode = kw.get("parse_mode")
+            rendered = render_plain_markdown_v2(text) if mode == "MarkdownV2" else text
+            sent.append((rendered, {"text": text, "parse_mode": mode}))
             return types.SimpleNamespace(message_id=len(sent))
 
     try:
@@ -85,10 +92,11 @@ def drive(args):
                                    model="scenario", platform=case.get("platform", "telegram"), turn_id=case["name"])
         text = next((r for r in replacements if isinstance(r, str) and r), case["draft"])
         result = asyncio.run(adapter.send(str(case.get("chat", "31415")), text))
+        accepted = sent[before:]
         results[case["name"]] = {"user": case.get("user", ""), "draft": case["draft"], "platform": case.get("platform", "telegram"),
                                  "hook_text": text, "delivered": bool(getattr(result, "success", False)),
-                                 "sent": "\n".join(delivered_text(c) for c in sent[before:]),
-                                 "wire": [{"text": c.get("text", ""), "parse_mode": c.get("parse_mode")} for c in sent[before:]]}
+                                 "sent": "\n".join(rendered for rendered, _ in accepted),
+                                 "wire": [wire for _, wire in accepted]}
     results["_plugins"] = loaded
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=1)

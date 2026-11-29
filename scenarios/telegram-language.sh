@@ -168,7 +168,7 @@ if(said.size)process.stdout.write("; the plugin logged: "+[...said].join("; "));
 }
 
 check() { # <evidence folder>
-  local folder=$1 name sent draft
+  local folder=$1 name sent
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a reply"
   need_node
   for file in turns.json config.yaml godspeed-reply.log ai.txt; do
@@ -196,9 +196,14 @@ check() { # <evidence folder>
   sent=$(json_value "$folder/turns.json" chat-en-2.sent)
   is_english "$sent" || fail "the English message after the German one was not answered in English: $sent$(plugin_said "$folder" chat-en-2)"
   # A scheduled delivery is exactly what was drafted.
-  sent=$(json_value "$folder/turns.json" cron.sent)
-  draft=$(json_value "$folder/turns.json" cron.draft)
-  [ "$sent" = "$draft" ] || fail "a scheduled delivery was changed: it was drafted as '$draft' and sent as '$sent'"
+  local changed
+  changed=$("$NODE" -e '
+const {draft, sent} = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).cron;
+if (typeof draft !== "string" || draft !== sent) {
+  console.log(`it was drafted as ${JSON.stringify(draft)} and sent as ${JSON.stringify(sent)}`);
+}
+' "$folder/turns.json") || fail "the scheduled delivery evidence could not be read"
+  [ -z "$changed" ] || fail "a scheduled delivery was changed: $changed"
   # The plugin's own log: six corrections, one scheduled, one line per reply.
   local corrected scheduled lines
   corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')
