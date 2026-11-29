@@ -53,17 +53,35 @@ YAML
     fail "could not replay the historical Hermes writer"
   cp "$historical/home/config.yaml" "$snapshots/historical-after.yaml"
   (cd "$source" && "$python" - "$snapshots" <<'PY'
+import json
 from pathlib import Path
 import sys
 import tempfile
 from pm.plugins_state import read_home_selection
+
+# Project only scenario choices and the expected product selections into the
+# Actions log. Positions come from the strict reader's full lists.
+proof_plugins = {"proof-owner-first", "proof-owner-second", "proof-owner-opt-out",
+                 "godspeed-headache", "godspeed-reply"}
+
+def print_selection(phase, plugins):
+    evidence = {"phase": phase, "strict_parse": "accepted"}
+    for selection in ("enabled", "disabled"):
+        evidence[selection] = [
+            {"plugin": plugin, "position": position}
+            for position, plugin in enumerate(plugins.get(selection, []), start=1)
+            if plugin in proof_plugins
+        ]
+    print("Hermes profile evidence " + json.dumps(evidence))
 
 snapshots = Path(sys.argv[1])
 with tempfile.TemporaryDirectory(dir=snapshots) as scratch:
     home = Path(scratch)
     profile = home / "config.yaml"
     profile.write_bytes((snapshots / "historical-before.yaml").read_bytes())
-    assert read_home_selection(home)["plugins"]["enabled"] == ["proof-owner-first", "proof-owner-second"]
+    plugins = read_home_selection(home)["plugins"]
+    assert plugins["enabled"] == ["proof-owner-first", "proof-owner-second"]
+    print_selection("historical-before", plugins)
     profile.write_bytes((snapshots / "historical-after.yaml").read_bytes())
     try:
         read_home_selection(home)
@@ -73,6 +91,11 @@ with tempfile.TemporaryDirectory(dir=snapshots) as scratch:
     else:
         raise AssertionError("the historical writer did not introduce duplicate enabled keys")
     print("Historical replay: strict-valid input, public wiring write, duplicate enabled key, strict reader rejection")
+    print("Hermes profile evidence " + json.dumps({
+        "phase": "historical-after",
+        "strict_parse": "rejected",
+        "reason": "duplicate enabled key",
+    }))
     for phase in ("before-repair", "before-speech", "after-speech", "after-wiring",
                   "merge-before", "merge-repaired", "merge-wired"):
         profile.write_bytes((snapshots / (phase + ".yaml")).read_bytes())
@@ -83,6 +106,7 @@ with tempfile.TemporaryDirectory(dir=snapshots) as scratch:
         if phase == "merge-wired":
             assert "godspeed-reply" in plugins["enabled"], phase
             assert "godspeed-headache" not in plugins["enabled"], phase
+        print_selection(phase, plugins)
 PY
   ) >&2 || fail "Hermes v0.23.5 did not preserve the explicit choices at every installer boundary"
 }

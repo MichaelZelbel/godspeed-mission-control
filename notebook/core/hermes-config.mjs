@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomic,withFileLockSoon} from './records/store.mjs';
-import {Document,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
+import {Document,isAlias,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
 
 // Hermes' own clock reads HERMES_TIMEZONE, then `timezone` in its config.yaml, then the machine's
 // zone (hermes_time.py). The notebook passes the installation's zone whenever it runs a Hermes
@@ -143,19 +143,21 @@ function pluginDocument(text) {
  const doc=parseDocument(text,{uniqueKeys:false,keepSourceTokens:true,merge:true});
  if(doc.errors.length||doc.contents&&!isMap(doc.contents)&&doc.contents.value!==null)throw invalid();
  const section=doc.contents?.items?.find(({key})=>key?.value==='plugins');
- const plugins=section?.value;
+ const pluginAlias=isAlias(section?.value)?section.value:null;
+ const plugins=pluginAlias?pluginAlias.resolve(doc):section?.value;
+ if(pluginAlias&&!isMap(plugins))throw invalid();
  if(plugins&&!isMap(plugins)&&!(isScalar(plugins)&&plugins.value===null))throw invalid();
  visit(doc,{Map(_,map){
   const keys=new Set();
   for(const {key} of map.items){
    const value=isScalar(key)?key.value:key;
-   if(keys.has(value)&&!(map===plugins&&value==='enabled'))throw invalid();
+   if(keys.has(value)&&!(map===plugins&&!pluginAlias&&value==='enabled'))throw invalid();
    keys.add(value);
   }
  },Alias(_,alias){
   if(!alias.resolve(doc))throw invalid();
  }});
- return {doc,section,plugins};
+ return {doc,section,plugins,pluginAlias};
 }
 
 function yamlComments(token,start,end) {
@@ -191,7 +193,7 @@ function preserveSelectionAnchors(text,doc,enabled) {
 }
 
 export function editPluginSelection(text, additionsForDisabled) {
- let {doc,section,plugins}=pluginDocument(text);
+ let {doc,section,plugins,pluginAlias}=pluginDocument(text);
  let pairs=isMap(plugins)?plugins.items:[];
  let enabled=pairs.filter(({key})=>key?.value==='enabled');
  const decode=(node,key)=>{
@@ -210,6 +212,15 @@ export function editPluginSelection(text, additionsForDisabled) {
  if(!additionsForDisabled&&enabled.length<2)return {text,names};
  if(enabled.length<2&&Array.isArray(inherited.enabled)&&JSON.stringify(pluginNames(inherited.enabled,'enabled'))===JSON.stringify(names))return {text,names};
 
+ const list='['+names.map(inlineYaml).join(', ')+']';
+ if(pluginAlias){
+  // Override this section's selection while keeping the shared anchor and its other users intact.
+  const [start,end]=pluginAlias.range;
+  text=text.slice(0,start)+'{<<: '+text.slice(start,end)+', enabled: '+list+'}'+text.slice(end);
+  pluginDocument(text);
+  return {text,names};
+ }
+
  const withAnchors=preserveSelectionAnchors(text,doc,enabled);
  if(withAnchors!==text){
   text=withAnchors;
@@ -217,7 +228,6 @@ export function editPluginSelection(text, additionsForDisabled) {
   pairs=plugins.items;
   enabled=pairs.filter(({key})=>key?.value==='enabled');
  }
- const list='['+names.map(inlineYaml).join(', ')+']';
  const eol=text.includes('\r\n')?'\r\n':'\n';
  const splice=(start,end,value)=>text=text.slice(0,start)+value+text.slice(end);
  const append=(end,value)=>splice(end,end,(end&&!text.slice(0,end).endsWith('\n')?eol:'')+value+eol);

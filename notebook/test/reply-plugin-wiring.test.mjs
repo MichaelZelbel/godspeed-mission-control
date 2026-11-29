@@ -240,6 +240,38 @@ test('healthy merge keys keep inherited opt-ins and opt-outs through repair and 
  assert.equal(config.model.provider,'owner-provider');
 });
 
+test('repair preserves an aliased plugin mapping and wiring overrides only its enabled list',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
+ const original=`defaults: &defaults
+  enabled: [owner-first, owner-second]
+  disabled: [godspeed-headache, owner-opt-out]
+owner_plugin_settings: &owner_plugin_settings
+  <<: *defaults
+  clone_timeout_seconds: 300
+plugins: *owner_plugin_settings # owner selection
+other_plugin_settings: *owner_plugin_settings
+`;
+ fs.writeFileSync(file,original);
+ const recovered=spawnSync(process.execPath,[repair,home],{encoding:'utf8'});
+ assert.equal(recovered.status,0,recovered.stderr);
+ assert.equal(fs.readFileSync(file,'utf8'),original);
+ const wired=wire(root,home);
+ assert.equal(wired.status,0,wired.stderr);
+ const text=fs.readFileSync(file,'utf8'),config=parseDocument(text,{merge:true}).toJS();
+ assert.match(text,/# owner selection/);
+ assert.deepEqual(config.plugins.enabled.slice(0,2),['owner-first','owner-second']);
+ assert.ok(config.plugins.enabled.includes('godspeed-reply'));
+ assert.ok(!config.plugins.enabled.includes('godspeed-headache'));
+ assert.deepEqual(config.plugins.disabled,['godspeed-headache','owner-opt-out']);
+ assert.equal(config.plugins.clone_timeout_seconds,300);
+ assert.deepEqual(config.other_plugin_settings.enabled,['owner-first','owner-second']);
+ assert.strictEqual(config.other_plugin_settings,config.owner_plugin_settings);
+ const rewired=wire(root,home);
+ assert.equal(rewired.status,0,rewired.stderr);
+ assert.equal(fs.readFileSync(file,'utf8'),text);
+});
+
 for(const timing of ['before the first comparison','before a rename retry']){
  test('repair and wiring preserve an independent save '+timing,t=>{
   const {root,home}=setup(t),file=path.join(home,'config.yaml'),hook=path.join(home,'save.mjs');
