@@ -47,7 +47,7 @@ function fixture(t,{linked=false,checked=false}={}){
   const contents=()=>store.get('notes',profile.id).content;
   const edit=content=>store.save('notes',{id:profile.id,content});
   const conflicts=()=>fs.readdirSync(path.join(root,'conflicts')).map(file=>JSON.parse(fs.readFileSync(path.join(root,'conflicts',file))));
-  return {store,profile,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
+  return {chat,store,profile,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
 }
 
 test('Draft includes visible fields, retrieval, guide and brief, and saves only on scoped acceptance',async t=>{
@@ -188,4 +188,23 @@ test('visibility withdrawn while the provider is answering prevents a preview',a
     return {reply:'Draft',field_changes:[{field:'about',value:'New.'}]};
   },{draft:true,field:'about'}),/Notebook visibility changed/);
   assert.equal(readSection(f.contents(),'About'),'Original.');
+});
+
+test('an expired preview can be checked again only against its original scoped baseline',async t=>{
+  const f=fixture(t,{checked:true,linked:true});
+  const {proposal}=await f.draft('New words.');
+  f.chat.drafts.clear();
+  f.chat.previews.clear();
+  const recover=(session,value)=>f.chat.prepare('teston',{
+    page:'profile',id:proposal.id,previous:proposal,values:{about:value}
+  },session);
+  assert.equal((await recover('other session','Revised words.')).state,'expired');
+  assert.equal((await recover('session','Bad')).state,'rejected');
+  const refreshed=await recover('session','Revised words.');
+  assert.equal(refreshed.state,'ready');
+  assert.notEqual(refreshed.proposal.token,proposal.token);
+  assert.deepEqual(refreshed.proposal.fields.map(field=>field.value),['Revised words.','Revised words.']);
+  f.edit(f.contents().replace('Original.','Newer manual words.'));
+  assert.equal((await recover('session','Revised words.')).state,'expired');
+  assert.match(f.contents(),/Newer manual words/);
 });

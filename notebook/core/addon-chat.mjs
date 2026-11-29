@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {noteOf,projectField} from './addon-fields.mjs';
 import {previewFields} from './addon-field-preview.mjs';
@@ -77,9 +77,14 @@ function installedRevision(addons,id){
   return row?JSON.stringify([row.commit,row.checked_at]):null;
 }
 
+function baseline(scope,preview){
+  const affected=[...preview.affected].map(([id,{previous}])=>[id,previous]);
+  return createHash('sha256').update(JSON.stringify([scope,affected])).digest('hex');
+}
+
 function publicPreview(entry){
   return {
-    id:entry.id,token:entry.token,
+    id:entry.id,token:entry.token,baseline:baseline(entry.scope,entry.preview),
     fields:[...entry.preview.affected].map(([id,item])=>({
       id,value:item.value,explicit:item.explicit,label:entry.state.fields.get(id).part.label||id
     }))
@@ -231,6 +236,7 @@ export class AddonChat {
   async prepare(addon,input,session){
     const scope=this.scope(session,addon,input.page);
     const entry=this.read(this.drafts,input.id,scope);
+    if(!entry&&input.previous)return this.recover(addon,input,scope);
     if(!entry||entry.accepting||entry.saved)return {state:'expired',error:expired};
     const version=entry.token;
     const {page,revision}=await this.page(addon,input.page);
@@ -254,6 +260,35 @@ export class AddonChat {
     const next={...latest,changes,preview,revision,page};
     this.issue(next);
     return {state:'ready',proposal:publicPreview(next)};
+  }
+
+  async recover(addon,input,scope){
+    const {page,revision}=await this.page(addon,input.page);
+    const state=snapshot(this.query,page);
+    const previous=input.previous;
+    const original=new Map(),changes=new Map();
+    for(const field of Array.isArray(previous.fields)?previous.fields:[]){
+      if(field?.explicit!==true)continue;
+      const part=state.fields.get(field.id)?.part;
+      if(!part||state.privateFields.has(field.id)||original.has(field.id)||
+         !validValue(field.value,part.kind)||!validValue(input.values?.[field.id],part.kind)){
+        return {state:'expired',error:'The original fields are no longer available. Keep your edits and start a new draft.'};
+      }
+      original.set(field.id,field.value);
+      changes.set(field.id,input.values[field.id]);
+    }
+    const before=this.projectCurrent(state.fields,original);
+    if(!original.size||!before||baseline(scope,before)!==previous.baseline){
+      return {state:'expired',error:'The original fields have changed. Keep your edits and start a new draft.'};
+    }
+    const preview=previewFields(state.fields,changes);
+    const verify=()=>this.stillVisible(addon,revision,page,state);
+    const reason=await this.check(addon,page,state,preview,verify);
+    verify();
+    if(reason)return {state:'rejected',error:reason};
+    const entry={id:randomUUID(),scope,state,revision,page,changes,preview};
+    this.issue(entry);
+    return {state:'ready',proposal:publicPreview(entry)};
   }
 
   async accept(addon,input,session){
