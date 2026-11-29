@@ -60,6 +60,13 @@ if(verb==='pages'){
       response({state:'done',message:'Photo kept.'});
     }
   }else if(id==='suggest'||id==='analyze'){
+    if(read('hold-action.json',false)){
+      const count=read('action-calls.json',0)+1;
+      write('action-calls.json',count);
+      for(let i=0;i<500&&!read('release-action.json',false);i++)await new Promise(resolve=>setTimeout(resolve,10));
+      response({job:'held-'+count});
+      process.exit(0);
+    }
     if(input.failBeforeClaim)process.exit(2);
     const result=await claim(()=>{
       const current=slot();
@@ -271,6 +278,30 @@ test('a restart and two signed-in clients observe one job, and stop and retry ta
   assert.equal((await observe(first,nextJob)).message,'Stopped.');
   assert.equal((await (await start('attempt-2')).json()).job,'attempt-3');
   assert.equal(w.read('job.json').count,3);
+});
+
+test('a reload and start again before acknowledgement invokes an unlisted action once',async t=>{
+  const w=await world(t);
+  w.write('job-listing.json','omitted');
+  w.write('hold-action.json',true);
+  w.write('action-calls.json',0);
+  const start=()=>w.request(api+'/action',{body:{page:'photos',part:'suggest',previous:null}});
+  const first=start();
+  let second;
+  try{
+    for(let i=0;i<200&&!w.read('action-calls.json');i++)await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(w.read('action-calls.json'),1);
+    assert.equal((await (await w.request(page)).json()).jobs,undefined);
+    second=start();
+    // Wait for the next page command to finish so the duplicate reaches the start guard.
+    const other=await w.request(api+'/action',{body:{page:'photos',part:'other',previous:null}});
+    assert.equal((await other.json()).state,'done');
+  }finally{
+    w.write('release-action.json',true);
+  }
+  const replies=await Promise.all([first,second].map(async request=>(await request).json()));
+  assert.equal(w.read('action-calls.json'),1);
+  assert.deepEqual(replies.map(reply=>reply.job),['held-1','held-1']);
 });
 
 for(const listing of ['omitted','empty','other']){

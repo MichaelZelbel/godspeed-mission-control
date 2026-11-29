@@ -436,6 +436,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
 
   // Unlisted jobs can be followed by the button that started them until the notebook restarts.
   const acknowledgedJobs=new Map();
+  const startingJobs=new Map();
   const jobKey=(addonId,pageId,{part,file,fileAction})=>JSON.stringify([addonId,pageId,part,file,fileAction]);
   const listedJob=(page,scope)=>page?.jobs?.find(entry=>sameJobScope(entry,scope))?.job;
   async function scopedJob(res,addonId,pageId,scope,jobId,stop,missing){
@@ -847,12 +848,19 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const key=jobKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);
           if(!installed)return missing();
           const revision=addonNotebook.revision(installed), acknowledged=acknowledgedJobs.get(key);
-          const reply=answer=>{
+          const remember=answer=>{
             if(answer?.state==='working'&&answer.job)acknowledgedJobs.set(key,{job:answer.job,state:'working',revision,command});
-            return send(res,200,answer);
+            return answer;
           };
-          if(input.previous===undefined&&!part.jobBacked&&!current)return reply(await addonNotebook.action(addonId,command,values));
+          if(input.previous===undefined&&!part.jobBacked&&!current)return send(res,200,remember(await addonNotebook.action(addonId,command,values)));
           if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
+          const startKey=JSON.stringify([key,revision,command]);
+          const pending=startingJobs.get(startKey);
+          if(pending){
+            const answer=await pending;
+            if(answer?.state==='working')return send(res,200,answer);
+            return send(res,409,{error:'Another request just ran this action. Try again.'});
+          }
           const acknowledge=job=>send(res,200,{state:'working',job,message:''});
           if(current&&input.previous!==current)return acknowledge(current);
           const unlisted=!current&&acknowledged?.revision===revision&&acknowledged.command===command?acknowledged:undefined;
@@ -860,18 +868,25 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!current&&input.previous!==null&&input.previous!==unlisted?.job){
             return send(res,409,{error:'Reload this page before starting the job.'});
           }
-          if(unlisted?.starting)return send(res,409,{error:'This job is already starting.'});
-          if(unlisted)unlisted.starting=true;
-          try{
+          // A reload can send a second start before the add-on has returned a job ID.
+          const starting=(async()=>{
             const answer=await addonNotebook.action(addonId,command,{
               ...values,notebookJob:{page:page.id,...scope,previous:current},
             },{managed:true});
-            if(answer)return reply(answer);
+            if(answer)return remember(answer);
             const recorded=listedJob(await addonNotebook.page(addonId,page.id,{strict:true}),scope);
-            if(recorded&&(recorded!==current||(await addonNotebook.job(addonId,recorded,{managed:true}))?.state==='working'))return acknowledge(recorded);
-            return send(res,503,{error:'The add-on could not confirm that the job started.'});
+            if(recorded&&(recorded!==current||(await addonNotebook.job(addonId,recorded,{managed:true}))?.state==='working')){
+              return {state:'working',job:recorded,message:''};
+            }
+          })();
+          startingJobs.set(startKey,starting);
+          try{
+            const answer=await starting;
+            return answer
+              ?send(res,200,answer)
+              :send(res,503,{error:'The add-on could not confirm that the job started.'});
           }finally{
-            if(unlisted)unlisted.starting=false;
+            startingJobs.delete(startKey);
           }
         }
         if(what==='job'&&req.method==='GET'&&rest){
