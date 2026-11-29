@@ -33,7 +33,15 @@ vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner"
 
 describe("AI collection name", () => {
   afterEach(() => {
-    cleanup();
+    // FocusScope restores focus on a timer after unmount. Run that callback
+    // while this test's DOM and Event constructor still belong to each other.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      cleanup();
+      vi.runOnlyPendingTimers();
+    } finally {
+      vi.useRealTimers();
+    }
     insert.mockClear();
     invoke.mockClear();
   });

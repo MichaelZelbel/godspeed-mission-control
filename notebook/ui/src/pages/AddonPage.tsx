@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AddonPart, type AddonEditor, type Api, type Part } from "@/components/addons/AddonParts";
+import { AddonPart, type AddonEditor, type Api, type ListedJob, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts, useAddonPresentation, useAddonProposalState } from "@/components/addons/AddonDrafts";
 import type { AddonChatContext } from "@/components/chat/GlobalAIChatFAB";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
@@ -11,15 +11,22 @@ import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type Ad
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
-// An add-on's page in the notebook (/dashboard/addons/<id>/<page>; core/addon-notebook.mjs, #1182).
-// The add-on says what is on it as data; the notebook draws it with its own components.
-type Page = { id: string; title: string; intro?: string; parts: Part[] };
+import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
+import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
+
+// The add-on declares the page as data. The notebook draws it with its own components.
+type Page = { id: string; title: string; intro?: string; parts: Part[]; jobs?: ListedJob[] };
 const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
 const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
 const toApi = (id: string) => `/api/addons/${id}`;
 
 async function send(route: string, body?: unknown) {
-  const r = await fetch(route, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const multipart = body instanceof FormData;
+  const r = await fetch(route, {
+    method: body === undefined ? "GET" : "POST",
+    headers: multipart ? undefined : { "Content-Type": "application/json" },
+    body: multipart ? body : body === undefined ? undefined : JSON.stringify(body),
+  });
   const data = await r.json().catch(() => ({}));
   return { status: r.status, ok: r.ok, data };
 }
@@ -96,14 +103,18 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     const response = await send(`${toApi(id)}/pages/${pageId}`).catch(() => undefined);
     if (request <= conclusiveDetail.current) return;
     const missing = response?.status === 404 && response.data?.pageRemoved === true;
-    if (response?.ok || missing) {
+    let next: Page | undefined;
+    if (response?.ok) {
+      try { next = readAddonPage(response.data); } catch { /* Keep the last good declaration. */ }
+    }
+    if (next || missing) {
       conclusiveDetail.current = request;
       if (missing) {
         savedRefreshPending.current = false;
         setRefreshWarning(false);
         setFailure({ message: response.data.error || "That page is not there.", missing: true });
-      } else {
-        showPage(response.data);
+      } else if (next) {
+        showPage(next);
       }
       return;
     }
@@ -140,13 +151,50 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       refresh();
       return { state: "saved", value: r.data.value, base: r.data.base, warning: r.data.changed === false ? r.data.message : undefined };
     },
-    act: async (part, action, input) => {
+    actLegacy: async (part, action, input) => {
       const r = await send(`${toApi(id)}/action`, { page: pageId, part, action, input });
       if (!r.ok) throw new Error(r.data.error || "That did not work.");
       refresh();
       return r.data;
     },
-    job: async (job) => { const r = await send(`${toApi(id)}/job/${encodeURIComponent(job)}`); if (!r.ok) throw new Error(r.data.error || "That did not work."); if (r.data.state !== "working") refresh(); return r.data; },
+    act: async (scope, input, previous, confirmed, action) => {
+      try {
+        const r = await send(`${toApi(id)}/action`, { page: pageId, ...scope, input, previous, confirmed, action });
+        if (!r.ok) throw new Error(r.data.error || "That did not work.");
+        return readActionReply(r.data);
+      } finally {
+        refresh();
+      }
+    },
+    job: async (job) => {
+      const r = await send(jobUrl(id, job));
+      if (!r.ok) throw new Error(r.data.error || "The job could not be read.");
+      return readActionReply(r.data);
+    },
+    observe: async ({ part, file, fileAction }, job) => {
+      const scope = new URLSearchParams({ page: pageId!, part });
+      if (file !== undefined) scope.set("file", file);
+      if (fileAction !== undefined) scope.set("fileAction", fileAction);
+      const r = await send(`${jobUrl(id, job)}?${scope}`);
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(r.data.error || "The job could not be read.");
+      return readActionReply(r.data, { observation: true });
+    },
+    stop: async (scope, job) => {
+      const r = await send(stopUrl(id, job), { page: pageId, ...scope });
+      if (!r.ok) throw new Error(r.data.error || "The job could not be stopped.");
+      return readActionReply(r.data, { observation: true });
+    },
+    upload: async (url, file) => {
+      const form = new FormData();
+      form.set("file", file);
+      const r = await send(url, form);
+      if (!r.ok) throw new Error(r.data.error || "That upload did not work.");
+      const reply = readActionReply(r.data, { terminal: true });
+      if (reply.state === "done") refresh();
+      return reply;
+    },
+    refresh,
   }), [id, pageId, refresh]);
 
   const reloadSaved = useCallback(async () => {
@@ -187,11 +235,8 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           {!error && page.intro && <p className="break-words text-muted-foreground">{page.intro}</p>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
-          {[...parts, ...omitted].map(([key, part]) => (
-            <AddonPart key={key} part={part} api={api} hidden={omitted.has(key) || (!!error && !isBound(part))}
-              drafts={drafts} draftKey={key} actions={presentation.actions}
-              help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />
-          ))}
+          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
+            : <AddonPart key={key} part={part} listing={page} api={api} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
           {help.saveFeedback}
           {help.controls}
         </>)}
@@ -436,33 +481,33 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     void requestDraft(step.field, step);
   });
   const guideOf = (part?: Part) => String(part?.guide ?? "").split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
-  const leaveStep = (continuing = false) => {
+  const leaveStep = (transition: "move" | "stop" | "invalidate" = "invalidate") => {
     const step = walkStep.current;
     walkStep.current = undefined;
     setActiveQuestion(undefined);
-    if (step) {
+    if (step && transition !== "stop") {
       discardStep(step);
-      if (continuing) proposals.park(step.edited);
+      if (transition === "move") proposals.park(step.edited);
     }
     setRequesting(false);
     setStatus("");
     setProblem("");
     setExpired(false);
   };
-  const stop = () => {
-    leaveStep();
+  const stop = (transition: "stop" | "invalidate" | "move" = "stop") => {
+    leaveStep(transition);
     walked.current = "";
     setWalk(null);
   };
-  useEffect(() => { if (walk && (!page || (walkField && !eligible.has(walkField)))) stop(); });
+  useEffect(() => { if (walk && (!page || (walkField && !eligible.has(walkField)))) stop("invalidate"); });
   const moveWalk = (to: number) => {
-    leaveStep(true);
+    leaveStep("move");
     walked.current = "";
     setWalk(previous => previous ? { ...previous, index: to } : previous);
   };
   const advance = () => {
     if (!walk) return;
-    if (walk.index + 1 >= walk.order.length) { stop(); setStatus("That was the last field. Your page is as you left it."); }
+    if (walk.index + 1 >= walk.order.length) { stop("move"); setStatus("That was the last field. Your page is as you left it."); }
     else moveWalk(walk.index + 1);
   };
   const navigateWalk = (action: "next" | "skip" | "back" | "stop") => {

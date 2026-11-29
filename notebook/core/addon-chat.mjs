@@ -208,7 +208,7 @@ export class AddonChat {
   async page(addon,pageId,signal){
     const revision=installedRevision(this.addons,addon);
     signal?.throwIfAborted();
-    const page=await this.addons.page(addon,pageId,signal);
+    const page=await this.addons.page(addon,pageId,{signal});
     signal?.throwIfAborted();
     if(!page||!revision||revision!==installedRevision(this.addons,addon))throw Error(changedPage);
     return {page,revision};

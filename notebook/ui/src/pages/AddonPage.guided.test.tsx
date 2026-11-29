@@ -78,10 +78,8 @@ it("starts at the first field that is not done when earlier fields are filled", 
   await waitFor(() => expect(asked()).toEqual([expect.objectContaining({ field: "likes", draft: true })]), WAIT);
 });
 
-it.each([false, true])("Skip and Stop leave fields untouched (list draft: %s)", async listLikes => {
-  invoke.mockImplementation(async (_name: string, { body }: { body: { field: string } }) =>
-    ({ data: { reply: "Here is a draft.", proposal: proposalFor(body.field, body.field, listLikes) } }));
-  const writes = show({ listLikes });
+it("Skip leaves a field untouched, moves on, and Stop ends the walk without writing", async () => {
+  const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
   await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
@@ -89,12 +87,27 @@ it.each([false, true])("Skip and Stop leave fields untouched (list draft: %s)", 
   expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("");
   await waitFor(() => expect(asked().map(b => b.field)).toEqual(["about", "likes"]), WAIT);
-  if (listLikes) await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-  if (listLikes) expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
   expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
   expect(screen.getByRole("button", { name: "Lead me through" })).toBeVisible();
   expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
+});
+
+it("keeps a guided list draft reviewable after Stop until explicitly saved", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Here is a draft.", proposal: proposalFor("likes", "Likes", true) } });
+  const writes = show({ about: "Already written.", steps: true, listLikes: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
+  expect(screen.getByDisplayValue("Draft for Likes")).toBeVisible();
+  expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([
+    { page: "profile", operation: "accept", token: "preview" },
+  ]), WAIT);
 });
 
 it("Save draft and next saves only that draft, then moves to the next field", async () => {
@@ -130,7 +143,8 @@ it("takes a bare answer into a field preview and navigates through chat without 
   expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
   await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
   await chat("stop");
-  expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+  expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
   expect(asked()).toHaveLength(3);
   expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
 });
@@ -277,6 +291,8 @@ it.each([false, true])("keeps edited words while the next field gets a preview (
   await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
   expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("Draft for likes");
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("Draft for likes");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   fireEvent.click(screen.getByRole("button", { name: "Review later draft" }));
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Keep my edits.");
 });
