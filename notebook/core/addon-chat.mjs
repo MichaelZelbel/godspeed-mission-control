@@ -139,6 +139,27 @@ function describe(entry){
   return 'Draft ready for '+fields.join(', ')+'. Review it before saving.';
 }
 
+const GUIDE_ASK=/^\s*(?:(?:please|can you|could you|will you)\s+)?(?:help me with|help me fill in|help me fill out|lead me through|guide me through|walk me through)\s+(.+?)\s*[.!?]*\s*$/i;
+const words=text=>String(text??'').toLowerCase().match(/[a-z0-9]+/g)??[];
+const FILLER=new Set(['my','the','our','a','an','of','page','section','please','me','through']);
+// "help me with my dating profile" / "lead me through <page title>": the link that opens that page with
+// the walk started, or null when no add-on page fits (the message then goes to the chat as usual).
+export async function guideLink(addons,message){
+  const topic=GUIDE_ASK.exec(String(message??''))?.[1];
+  if(!topic||!addons?.walkPages)return null;
+  const wanted=words(topic).filter(w=>!FILLER.has(w));
+  if(!wanted.length)return null;
+  let best=null;
+  for(const {addon,page} of await addons.walkPages()){
+    if(!page.parts?.some(part=>part.bind&&(part.kind==='text'||part.kind==='list')))continue;
+    const title=new Set(words(page.title)),all=new Set([...title,...words(page.intro),...words(addon)]);
+    if(!wanted.every(w=>all.has(w)||[...all].some(x=>x.length>3&&w.length>3&&(x.startsWith(w)||w.startsWith(x)))))continue;
+    const score=wanted.filter(w=>title.has(w)).length;
+    if(!best||score>best.score)best={addon,page,score};
+  }
+  return best?{url:'/dashboard/addons/'+best.addon+'/'+best.page.id+'?guide=1',title:best.page.title}:null;
+}
+
 export class AddonChat {
   constructor(query,addons){
     this.query=query;

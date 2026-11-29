@@ -6,7 +6,7 @@ import {conversationRuntimeId,bindConversationSession} from './conversation-stat
 import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
 import {savedBriefAnswer,missingBriefAnswer} from './briefing.mjs';
-import {AddonChat} from './addon-chat.mjs';
+import {AddonChat,guideLink} from './addon-chat.mjs';
 import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
 
 const STEP_RETRY='I could not check your waiting questions just now. Please send your answer again in a moment.';
@@ -349,6 +349,10 @@ export class Domains {
         if(missing)return {reply:missing};
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
+    }
+    if(name==='conversation-chat'&&this.addonChat&&!input.note_id&&!input.contact_id&&!input.person_id&&!input.page&&!input.collection_id){
+      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
+      if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
     }
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);
