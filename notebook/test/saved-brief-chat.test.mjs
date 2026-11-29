@@ -11,7 +11,7 @@ import {NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
 import {createService} from '../server/main.mjs';
 import {Telegram} from '../core/telegram.mjs';
 
-const CHAT_SURFACES=['conversation-chat','note-chat','collection-chat'];
+const CHAT_SURFACES=['conversation-chat','note-chat','collection-chat','addon-chat'];
 assert.deepEqual(new Set(CHAT_SURFACES),new Set(NOTEBOOK_CHAT_FUNCTIONS),'saved brief cases must cover every notebook chat surface');
 
 const saved='Saved filtered briefing.\n\nNext: exact allowed next step.\n\nCharm Challenge: exact line.';
@@ -25,9 +25,11 @@ const chatInputs=store=>{
   'conversation-chat':{conversation_id:'notebook:conversation'},
   'note-chat':{note_id:note.id},
   'collection-chat':{collection_id:collection.id},
+  'addon-chat':{addon:'fixture',page:'profile'},
  };
  return CHAT_SURFACES.map(name=>[name,inputByName[name]]);
 };
+const session={session:'local'};
 
 test('saved brief requests bypass provider and native agents word for word',async t=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-saved-brief-chat-'))),query=new QueryService(store);t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
@@ -35,7 +37,7 @@ test('saved brief requests bypass provider and native agents word for word',asyn
  let providerCalls=0,nativeCalls=0;
  const providerDomains=new Domains(query,{provider:async()=>{providerCalls++;return {reply:'Provider substitute'};}});
  const nativeDomains=new Domains(query,{provider:async()=>({reply:'unused'})});nativeDomains.nativeAgent=async()=>{nativeCalls++;return {reply:'Native substitute'};};
- for(const [name,input] of chatInputs(store))assert.equal((await providerDomains.invoke(name,{...input,message:"Please show me today's brief."})).reply,saved);
+ for(const [name,input] of chatInputs(store))assert.equal((await providerDomains.invoke(name,{...input,message:"Please show me today's brief."},session)).reply,saved);
  assert.equal((await nativeDomains.invoke('conversation-chat',{conversation_id:'notebook:native',message:'Zeig mir das heutige Briefing, bitte.'})).reply,saved);
  assert.equal((await providerDomains.invoke('conversation-chat',{conversation_id:'notebook:bare',message:'brief'})).reply,saved);
  assert.equal((await providerDomains.invoke('conversation-chat',{conversation_id:'notebook:saved',message:'show my saved morning brief again'})).reply,saved);
@@ -49,7 +51,7 @@ test('all chat surfaces preserve a saved brief without adding a Charm Challenge'
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-saved-brief-no-challenge-'))),query=new QueryService(store);t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
  saveBrief(store,savedWithoutChallenge);let calls=0;
  const domains=new Domains(query,{provider:async()=>{calls++;return {reply:'Substitute with a Charm Challenge'};}});
- for(const [name,input] of chatInputs(store))assert.equal((await domains.invoke(name,{...input,message:"today's brief"})).reply,savedWithoutChallenge);
+ for(const [name,input] of chatInputs(store))assert.equal((await domains.invoke(name,{...input,message:"today's brief"},session)).reply,savedWithoutChallenge);
  assert.equal(calls,0);
 });
 
@@ -59,7 +61,7 @@ test('a brief request without a saved briefing says plainly none is saved and of
  const domains=new Domains(query,{provider});
  for(const [name,input] of chatInputs(store)){
   for(const message of ["today's brief",'show me my morning briefing please','brief']){
-   const reply=(await domains.invoke(name,{...input,request_id:'brief-first-'+name+message,message})).reply;
+   const reply=(await domains.invoke(name,{...input,request_id:'brief-first-'+name+message,message},session)).reply;
    assert.match(reply,/No morning briefing has been saved yet this morning/);assert.match(reply,/make one/);
   }
  }

@@ -9,7 +9,9 @@ export type AddonMenu = { id: string; name: string; title: string; icon: string;
 const ICONS: Record<string, LucideIcon> = { "book-heart": BookHeart, briefcase: Briefcase, camera: Camera, heart: Heart, sparkles: Sparkles, star: Star, video: Video };
 export const addonIcon = (name: string): LucideIcon => Object.hasOwn(ICONS, name) ? ICONS[name] : Puzzle;
 
-export const addonPagePath = (id: string, page: string) => `/dashboard/addons/${id}/${page}`;
+export const ADDON_PAGE_PREFIX = "/dashboard/addons/";
+export const ADDON_PAGE_ROUTE = ADDON_PAGE_PREFIX + ":id/:page?";
+export const addonPagePath = (id: string, page: string) => `${ADDON_PAGE_PREFIX}${id}/${page}`;
 
 // Settings tells the menu when an add-on was added or removed.
 export const ADDONS_CHANGED = "godspeed:addons-changed";
