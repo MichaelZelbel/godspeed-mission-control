@@ -6,7 +6,7 @@ import { AddonPart, type AddonEditor, type Api, type Part } from "@/components/a
 import { type PageDrafts, useAddonDrafts, useAddonProposalState } from "@/components/addons/AddonDrafts";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
 import { Button } from "@/components/ui/button";
-import { askAddon, fieldProposal, type AddonFieldValue, type AddonProposal } from "@/lib/addon-chat";
+import { askAddon, fieldProposal, type AddonFieldValue, type AddonProposal, type ProposalFailure } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
@@ -156,8 +156,11 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
   const eligible = new Map(page?.parts.flatMap(part =>
     isBound(part) && part.id && part.aiEligible ? [[part.id, part.binding] as const] : [],
   ));
-  const visibility = JSON.stringify([...eligible].sort(([a], [b]) => a.localeCompare(b)));
   const bound = new Set(page?.parts.filter(isBound).map(part => part.id));
+  const visible = new Map(page?.parts.flatMap(part =>
+    isBound(part) && part.id && (part.aiVisible ?? part.aiEligible) ? [[part.id, part.binding] as const] : [],
+  ));
+  const visibility = JSON.stringify([...visible].sort(([a], [b]) => a.localeCompare(b)));
   const current = useRef({ eligible, visibility, bound });
   current.current = { eligible, visibility, bound };
   const allowed = (proposal: AddonProposal) => proposal.fields.every(field => current.current.eligible.has(field.id));
@@ -165,7 +168,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     !bound.has(field.id) || eligible.has(field.id),
   );
   const draft = snapshot.draft && canReview(snapshot.draft.proposal) ? snapshot.draft : undefined;
-  const waiting = snapshot.waiting && allowed(snapshot.waiting) ? snapshot.waiting : undefined;
+  const waiting = snapshot.waiting?.find(allowed);
   const editors = useRef(new Map<string, AddonEditor>());
   const registers = useRef(new Map<string, (editor: AddonEditor) => () => void>());
   const active = useRef<string>(undefined);
@@ -194,8 +197,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         operation: "prepare", id: sent.proposal.id, values: sent.values,
         ...(recover ? { previous: sent.proposal } : {}),
       });
-      if ("proposal" in result) proposals.checked(sent, result.proposal);
-      else throw new ProposalError(result.state, "error" in result ? result.error : "The draft could not be checked.");
+      if (result.state === "ready") proposals.checked(sent, result.proposal);
+      else throw new ProposalError(result.state, result.error);
     });
   }, [addon, pageId, proposals]);
 
@@ -210,17 +213,23 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     return () => window.clearTimeout(timer);
   }, [draft, check, showProblem]);
 
-  const prepare = async (field = active.current) => {
+  const prepare = async (field = active.current, drafting = false) => {
     if (proposals.getSnapshot().operation === "saving") throw new Error("Wait until the draft is saved.");
     const request = ++turn.current;
     const scope = current.current.visibility;
-    const seen = [...editors.current.values()].map(editor => ({ editor, version: editor.version() }));
+    const seen = [...editors.current].filter(([id]) => visible.has(id))
+      .map(([, editor]) => ({ editor, version: editor.version() }));
     await Promise.all(seen.map(({ editor }) => editor.settle()));
-    // A failed check leaves the local edits intact. The chat receives no unchecked values.
-    await check().catch(showProblem);
+    if (!drafting && draft) await check().catch(error => {
+      showProblem(error);
+      throw error;
+    });
     const before = proposals.getSnapshot();
     const pending = before.draft;
-    const proposal_id = pending?.checked && allowed(pending.proposal) ? pending.proposal.id : undefined;
+    if (!drafting && draft && (!pending?.checked || !allowed(pending.proposal))) {
+      throw new Error("Prepare your current draft before discussing it.");
+    }
+    const proposal_id = !drafting && pending?.checked && allowed(pending.proposal) ? pending.proposal.id : undefined;
     if (!live.current || current.current.visibility !== scope) throw new Error("The page changed. Please try again.");
     return {
       field: current.current.bound.has(field) ? field : undefined, proposal_id,
@@ -239,7 +248,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     setProblem("");
     setStatus("");
     try {
-      const context = await prepare(field);
+      const context = await prepare(field, true);
       const result = await askAddon({ addon, page: pageId, field, draft: true }, crypto.randomUUID());
       if (result.proposal) context.receive(result.proposal);
       setStatus(result.reply);
@@ -256,12 +265,12 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     setStatus("");
     try {
       const result = await fieldProposal(addon, pageId, { operation: "accept", token: draft.proposal.token });
-      if (!("warnings" in result)) {
+      if (result.state !== "saved") {
         if (result.state === "prepare") proposals.needsCheck();
-        throw new ProposalError(result.state, "error" in result ? result.error : "The draft could not be saved.");
+        throw new ProposalError(result.state, result.error);
       }
-      try { await reloadSaved(); } finally { proposals.undo(); }
       setStatus(result.warnings.join(" ") || "Draft saved.");
+      try { await reloadSaved(); } finally { proposals.undo(); }
     } catch (error) {
       showProblem(error);
     } finally {
@@ -293,15 +302,18 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     controls: <>
       {status && <p role="status">{status}</p>}
       {problem && <p role="alert">{problem}</p>}
-      {waiting && <Button type="button" variant="outline" disabled={busy} onClick={() => {
-        proposals.reviewWaiting(); setProblem(""); setExpired(false);
+      {waiting && draft && <p>Another draft is ready. Save or undo the current draft to review it.</p>}
+      {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" disabled={busy}
+        onClick={() => proposals.undo()}>Discard unavailable draft</Button>}
+      {waiting && !snapshot.draft && <Button type="button" variant="outline" disabled={busy} onClick={() => {
+        proposals.reviewWaiting(waiting); setProblem(""); setExpired(false);
       }}>Review later draft</Button>}
       {draft && <section aria-label="Review Godspeed’s draft" className="space-y-2 rounded border p-3">
         {draft.proposal.fields.length > 1 && <><p>Saving changes these fields together.</p>
           <dl className="space-y-2">{draft.proposal.fields.map(part => <div key={part.id}>
             <dt className="font-medium">{part.label}</dt>
             <dd className="whitespace-pre-wrap">{eligible.has(part.id)
-              ? formatValue(part.explicit ? draft.values[part.id] : part.value)
+              ? formatValue(part.explicit && !draft.checked ? draft.values[part.id] : part.value)
               : "This field is no longer available."}</dd>
           </div>)}</dl></>}
         {busy && <p role="status">{saving ? "Saving draft…" : "Checking draft…"}</p>}
@@ -322,5 +334,5 @@ function formatValue(value: AddonFieldValue) {
 }
 
 class ProposalError extends Error {
-  constructor(readonly state: string, message: string) { super(message); }
+  constructor(readonly state: ProposalFailure, message: string) { super(message); }
 }

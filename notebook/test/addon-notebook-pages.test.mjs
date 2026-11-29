@@ -8,6 +8,11 @@ import {readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
+const stopFile=w+'/stop-stage';
+if(fs.existsSync(stopFile)&&fs.readFileSync(stopFile,'utf8')===(verb==='action'?rest[0]:verb)){
+  fs.writeFileSync(w+'/stop-pid',String(process.pid));
+  await new Promise(resolve=>setTimeout(resolve,30000));
+}
 if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
 else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
 else if(verb==='check')process.exit(3);
@@ -414,6 +419,12 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal(w.service.store.list('command_receipts').length,0);
     assert.equal(w.service.store.list('conversation_messages').length,0);
     const post=async(data,session=first)=>(await send('/api/addons/teston/field-proposal',{page:'profile',...data},session)).json();
+    const {baseline,...invalidPrevious}=proposal;
+    assert.equal(typeof baseline,'string');
+    const malformed=await send('/api/addons/teston/field-proposal',{
+      page:'profile',operation:'prepare',id:proposal.id,values:{about:'My revision.'},previous:invalidPrevious
+    },first);
+    assert.equal(malformed.status,400);
     const revised=await post({operation:'prepare',id:proposal.id,values:{about:'My revision.'}});
     assert.equal(revised.state,'ready');
     const accept={operation:'accept',token:revised.proposal.token};
@@ -424,5 +435,47 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal((await post(accept)).state,'saved');
     assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
+    for(const stage of ['pages','context','validate']){
+      const marker=path.join(w.root,'stop-pid'),setting=path.join(w.root,'stop-stage');
+      const request_id=crypto.randomUUID();
+      fs.writeFileSync(setting,stage);
+      const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
+      await waitFor(()=>fs.existsSync(marker));
+      const pid=Number(fs.readFileSync(marker,'utf8'));
+      assert.equal((await send('/api/chat/stop',{id:request_id},first)).status,200);
+      assert.notEqual((await pending).status,200);
+      await waitFor(()=>{
+        try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
+      });
+      fs.unlinkSync(marker);
+      fs.unlinkSync(setting);
+    }
+  }finally{await w.close();}
+});
+
+async function waitFor(ready){
+  const until=Date.now()+5000;
+  while(!ready()){
+    assert.ok(Date.now()<until,'The add-on stage did not settle');
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+}
+
+test('malformed AI hooks disable help without removing manual text or list saves',async()=>{
+  const declaration=model(about);
+  declaration.pages[0].parts[0].brief=['invalid'];
+  declaration.pages[0].parts[1].check='not a valid id';
+  const w=await world(declaration);
+  try{
+    w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
+    const {body:page}=await w.get('/api/addons/teston/pages/profile');
+    for(const [part,base,value] of [[page.parts[0],page.parts[0].value,'Manual text.'],[page.parts[1],page.parts[1].base,['coffee']]]){
+      assert.equal(part.aiHookInvalid,true);
+      assert.equal(part.aiVisible,true);
+      assert.equal(part.aiEligible,false);
+      assert.equal((await w.post('/api/addons/teston/field',{
+        page:'profile',part:part.id,binding:part.binding,base,value
+      })).status,200);
+    }
   }finally{await w.close();}
 });

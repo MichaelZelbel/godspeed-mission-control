@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { onThisComputer } from '@/lib/on-this-computer';
 import { BrowserRouter, Routes, Route, Navigate, Link, Outlet, useLocation } from 'react-router-dom';
+import { ADDON_PAGE_ROUTE } from '@/lib/addon-pages';
 import { BRAIN_PAGE } from '@/lib/brain-page';
 import { ThemeProvider } from 'next-themes';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
@@ -85,6 +86,6 @@ export function AppRoutes(){return <Routes><Route path="/setup" element={<SetupR
   <Route path="/collections" element={<Collections/>}/><Route path="/collections/templates" element={<CollectionTemplates/>}/>
   <Route path="/collections/:slug/schema" element={<CollectionSchema/>}/><Route path="/collections/:slug/:itemId" element={<CollectionDetail/>}/><Route path="/collections/:slug" element={<CollectionDetail/>}/><Route path="/trackers/habits/:id" element={<HabitTracker/>}/>
   <Route path="/dashboard/graph" element={<KnowledgeGraph/>}/>
-  <Route path="/dashboard/addons/:id/:page?" element={<AddonPage/>}/><Route path="/:name/*" element={<ShortAddress/>}/><Route path="*" element={<Unavailable/>}/>
+  <Route path={ADDON_PAGE_ROUTE} element={<AddonPage/>}/><Route path="/:name/*" element={<ShortAddress/>}/><Route path="*" element={<Unavailable/>}/>
 </Route></Routes>;}
 export default function App(){return <ThemeProvider attribute="class" defaultTheme="dark"><TooltipProvider><Toaster/><Sonner/><BrowserRouter><AuthProvider><AppRoutes/></AuthProvider></BrowserRouter></TooltipProvider></ThemeProvider>;}

@@ -8,7 +8,7 @@ type Draft = {
 
 type Snapshot = {
   draft?: Draft;
-  waiting?: AddonProposal;
+  waiting?: AddonProposal[];
   operation?: "checking" | "saving";
 };
 
@@ -31,12 +31,19 @@ export class AddonProposalState {
   }
 
   receive(proposal: AddonProposal, canOverlay: boolean) {
-    if (canOverlay) this.publish({ operation: this.snapshot.operation, draft: { proposal, values: explicitValues(proposal), checked: true } });
-    else this.publish({ ...this.snapshot, waiting: proposal });
+    const { draft, waiting = [] } = this.snapshot;
+    if (canOverlay && !draft) this.install(proposal, waiting);
+    else this.publish({ ...this.snapshot, waiting: [...waiting, proposal] });
   }
 
-  reviewWaiting() {
-    if (this.snapshot.waiting) this.receive(this.snapshot.waiting, true);
+  private install(proposal: AddonProposal, waiting: AddonProposal[]) {
+    this.publish({ ...this.snapshot, waiting, draft: { proposal, values: explicitValues(proposal), checked: true } });
+  }
+
+  reviewWaiting(proposal: AddonProposal) {
+    const { draft, waiting } = this.snapshot;
+    if (draft || !waiting?.includes(proposal)) return;
+    this.install(proposal, waiting.filter(item => item !== proposal));
   }
 
   edit(id: string, value: AddonFieldValue) {
@@ -48,11 +55,7 @@ export class AddonProposalState {
   checked(sent: Draft, proposal: AddonProposal) {
     const { draft } = this.snapshot;
     if (draft?.proposal.id !== sent.proposal.id) return;
-    // A newer local edit keeps its values but must prepare against the rotated token.
-    const next = draft === sent
-      ? { proposal, values: explicitValues(proposal), checked: true }
-      : { ...draft, proposal, checked: false };
-    this.publish({ ...this.snapshot, draft: next });
+    this.publish({ ...this.snapshot, draft: { ...draft, proposal, checked: draft === sent } });
   }
 
   runCheck(work: () => Promise<void>) {

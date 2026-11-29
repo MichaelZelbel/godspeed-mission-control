@@ -39,8 +39,9 @@ import {notebookTotals} from './memory-tools.mjs';
 import { spawn } from 'node:child_process';
 import {ApiKeys,toolScope} from '../core/api-keys.mjs';
 import {Telegram} from '../core/telegram.mjs';
+import {isProposalOperation} from '../shared/addon-proposal.ts';
 import {addonFieldAccess} from '../core/addon-chat.mjs';
-import {NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
+import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
 import {savedBriefAnswer} from '../core/briefing.mjs';
 import {browserChat} from './browser-chat.mjs';
 import {KEPT_FILE} from '../core/ai-failures.mjs';
@@ -713,10 +714,15 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(what==='pages'&&req.method==='GET'&&rest){
           const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
-          const eligible=addonFieldAccess(query,page);
+          const visible=addonFieldAccess(query,page);
           const parts=page.parts.map(p=>{
-            if(p.kind==='text')return {...p,binding:bindingOf(p.bind),aiEligible:eligible.has(p.id),value:field(readField,p.bind)};
-            if(p.kind==='list'){const base=field(readListField,p.bind);return {...p,binding:bindingOf(p.bind),aiEligible:eligible.has(p.id),base,items:listItems(base)};}
+            if(p.bind){
+              const aiVisible=visible.has(p.id);
+              const bound={...p,binding:bindingOf(p.bind),aiVisible,aiEligible:aiVisible&&!p.aiHookInvalid};
+              if(p.kind==='text')return {...bound,value:field(readField,p.bind)};
+              const base=field(readListField,p.bind);
+              return {...bound,base,items:listItems(base)};
+            }
             if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>!c.is_trashed&&!c.merged_into&&p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
@@ -726,12 +732,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(what==='field-proposal'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,262144)),session=addonSession(req);
           if(typeof input.page!=='string')return missing();
-          if(input.operation==='prepare')return send(res,200,await domains.addonChat.prepare(addonId,input,session));
-          if(input.operation==='accept')return send(res,200,await domains.addonChat.accept(addonId,input,session));
-          return send(res,400,{error:'Choose whether to prepare or save the draft.'});
+          if(!isProposalOperation(input))return send(res,400,{error:'Send a valid draft to prepare or save.'});
+          const result=input.operation==='prepare'
+            ?await domains.addonChat.prepare(addonId,input,session)
+            :await domains.addonChat.accept(addonId,input,session);
+          return send(res,200,result);
         }
         if(what==='field'&&req.method==='POST'&&!rest){
-          const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));
+          const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&p.bind);
           if(!part)return missing();
           if((Object.hasOwn(input,'note')&&input.note!==part.bind.note)||
              (Object.hasOwn(input,'bind')&&input.bind?.note!==part.bind.note)){
@@ -972,9 +980,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if (route.startsWith('/api/functions/') && req.method === 'POST') {
         const name=route.slice('/api/functions/'.length),input=JSON.parse(await body(req));
         // A chat summary is read-only (Domains.summarizeChat): no message, receipt or retained conversation.
-        const isAddonChat=name==='addon-chat';
-        const isChat=NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&(isAddonChat||input.mode!=='summarize'),id=isChat?input.request_id:undefined;
-        const retainChat=isChat&&!isAddonChat;
+        const isAddonChat=name===ADDON_CHAT_FUNCTION;
+        const retainChat=RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize';
+        const isChat=isAddonChat||retainChat,id=isChat?input.request_id:undefined;
         // A saved connection the notebook can no longer read (#826): every chat function, a summary
         // included, says what Settings says and asks the provider loaded before the damage nothing.
         // Read before the settings-only check: with the file damaged, its advice cannot be followed.

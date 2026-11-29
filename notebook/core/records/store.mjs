@@ -740,7 +740,10 @@ export class Store {
       const result=work(view,changed,before,files);
       if(result&&typeof result.then==='function')throw Error('Record transactions must finish synchronously');
       // A record edited outside since the work read it is not overwritten unseen.
-      if(this.freshen([...changed.keys()].map(key=>this.fileOf.get(key))))for(const [key,record] of changed){const seen=before.get(key),now=this.records.get(key);if(seen&&now&&seen._hash!==now._hash)this.conflict(record.type,record,copy(now));}
+      if(this.freshen([...changed.keys()].map(key=>this.fileOf.get(key))))for(const [key,record] of changed){
+        const seen=before.get(key),now=this.records.get(key)||null;
+        if(seen&&seen._hash!==now?._hash)this.conflict(record.type,record,copy(now),copy(seen));
+      }
       this.commit([...changed.values()],{files:[...files.values()]});return result;
     });
   }
@@ -771,7 +774,7 @@ export class Store {
   conflict(type,value,old,base=null){
     const conflict = { id: randomUUID(), type, record_id: old?.id||value.id, kind:'stale-write',base,local:{...old,...value}, remote: old, at: new Date().toISOString() };
     atomic(path.join(this.root, 'conflicts', conflict.id + '.json'), JSON.stringify(conflict, null, 2));
-    const error = new Error('This record changed. Both versions were saved for review.'); error.code = 'CONFLICT'; throw error;
+    const error = new Error('This record changed. Both versions were saved for review.'); error.code = 'CONFLICT'; error.recordUid = value.uid; throw error;
   }
   // The file each of these records is written to, relative to notebook/. A
   // record keeps a file that still fits it; otherwise it goes to its folder

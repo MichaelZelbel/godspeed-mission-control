@@ -367,7 +367,9 @@ export function AddonPart({ part, api, hidden, ...location }: { part: Part; api:
   return (
     <Card hidden={hidden} className="break-words">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} {...location} /></CardContent>
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} {...location} />
+        {part.aiHookInvalid && <p className="text-sm text-muted-foreground">Godspeed’s draft is unavailable because the add-on declared an invalid AI action.</p>}
+      </CardContent>
     </Card>
   );
 }

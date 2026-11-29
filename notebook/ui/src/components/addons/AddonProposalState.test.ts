@@ -3,7 +3,7 @@ import { AddonProposalState } from "./AddonProposalState";
 
 const about = { id: "about", label: "About", value: "First draft", explicit: true };
 const summary = { id: "summary", label: "Summary", value: ["First draft"], explicit: false };
-const original = { id: "draft", token: "initial", fields: [about, summary] };
+const original = { id: "draft", token: "initial", baseline: "original", fields: [about, summary] };
 
 it("keeps new edits when a checked linked preview comes back", () => {
   const state = new AddonProposalState();
@@ -31,7 +31,10 @@ it("makes a late result available without replacing the overlay", () => {
   const late = { ...original, id: "late" };
   state.receive(late, false);
   expect(state.getSnapshot().draft?.values).toEqual({ about: "My revision" });
-  expect(state.getSnapshot().waiting).toBe(late);
-  state.reviewWaiting();
+  expect(state.getSnapshot().waiting).toEqual([late]);
+  state.reviewWaiting(late);
+  expect(state.getSnapshot().draft?.values).toEqual({ about: "My revision" });
+  state.undo();
+  state.reviewWaiting(late);
   expect(state.getSnapshot().draft?.proposal).toBe(late);
 });

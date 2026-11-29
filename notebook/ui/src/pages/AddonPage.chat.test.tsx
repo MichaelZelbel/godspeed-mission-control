@@ -22,7 +22,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("sends the focused page turn through the dock and hands the proposal to the page", async () => {
-  const proposal = { id: "next", token: "preview", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
+  const proposal = { id: "next", token: "preview", baseline: "original", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
   invoke.mockResolvedValue({ data: { reply: "Review the About draft.", proposal }, error: null });
   const receive = vi.fn();
   const prepare = vi.fn(async () => ({ field: "about", proposal_id: "previous", receive }));
@@ -53,19 +53,21 @@ it("sends the focused page turn through the dock and hands the proposal to the p
 });
 
 const preview = {
-  id: "draft", token: "initial", fields: [
+  id: "draft", token: "initial", baseline: "original", fields: [
     { id: "about", label: "About", value: "Draft text", explicit: true },
     { id: "summary", label: "Summary", value: "Draft text", explicit: false },
   ],
 };
 
-function showPage() {
+function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
+  let accepted = false;
   let pendingManual: string | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : null;
-    const json = (data: unknown) => new Response(JSON.stringify(data));
+    const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+    if (url.endsWith("/pages/profile") && accepted && refreshFails) return new Response(null, { status: 503 });
     if (url.endsWith("/pages/profile")) return json({
       id: "profile", title: "Profile", parts: [
         { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
@@ -76,6 +78,7 @@ function showPage() {
     });
     if (url.endsWith("/field")) {
       writes.push(body);
+      if (privateSaveFails && body.part === "private") return json({ state: "conflict", current: "Newer private words" }, 409);
       pendingManual = body.value;
       return json({ value: body.value });
     }
@@ -83,11 +86,15 @@ function showPage() {
       writes.push(body);
       if (body.operation === "prepare") {
         return json({ state: "ready", proposal: {
-          ...preview, token: "checked", fields: preview.fields.map(field => ({ ...field, value: body.values.about })),
+          ...(body.id === "list" ? listPreview : preview), token: "checked",
+          fields: body.id === "list"
+            ? [{ ...listPreview.fields[0], value: body.values.likes.filter(Boolean) }]
+            : preview.fields.map(field => ({ ...field, value: body.values.about.trim() })),
         } });
       }
       value = "My revised draft";
-      return json({ state: "saved", warnings: [] });
+      accepted = true;
+      return json({ state: "saved", warnings: refreshFails ? ["Saved. The add-on could not be told about it yet."] : [] });
     }
     return json({ connected: true, usable: true, models: [] });
   }));
@@ -165,10 +172,13 @@ it("sends the focused field from the production dock and holds a late draft for 
 });
 
 
+const listPreview = {
+  id: "list", token: "list-preview", baseline: "original",
+  fields: [{ id: "likes", label: "Likes", value: ["apples", "jam"], explicit: true }],
+};
+
 it("edits list draft rows in place and restores the original list on Undo", async () => {
-  invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: {
-    id: "list", token: "list-preview", fields: [{ id: "likes", label: "Likes", value: ["apples", "jam"], explicit: true }],
-  } }, error: null });
+  invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: listPreview }, error: null });
   const { writes } = showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Draft Likes" }, WAIT));
   await screen.findByRole("button", { name: "Save draft" }, WAIT);
@@ -183,4 +193,107 @@ it("edits list draft rows in place and restores the original list on Undo", asyn
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("tea");
   expect(writes).toEqual([]);
+});
+
+it("keeps unfinished text and blank rows after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Draft About" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  const about = screen.getByRole("textbox", { name: "About" });
+  fireEvent.change(about, { target: { value: "Unfinished " } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
+  expect(about).toHaveValue("Unfinished ");
+  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Unfinished");
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Draft Likes" }));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
+  expect(screen.getByRole("textbox", { name: "Likes 2" })).toHaveValue("");
+  expect(writes.map(write => write.values)).toEqual([{ about: "Unfinished " }, { likes: ["apples", ""] }]);
+});
+
+it("keeps the edited draft and queues independent drafts until explicitly reviewed", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "First Likes draft.", proposal: listPreview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "Second Likes draft.", proposal: {
+      ...listPreview, id: "second-list", fields: [{ ...listPreview.fields[0], value: ["pears"] }],
+    } }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Draft About" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  const about = screen.getByRole("textbox", { name: "About" });
+  fireEvent.change(about, { target: { value: "Keep my edits" } });
+  fireEvent.click(screen.getByRole("button", { name: "Draft Likes" }));
+  await screen.findByText("First Likes draft.", undefined, WAIT);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Draft Likes" })).toBeEnabled(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Draft Likes" }));
+  await screen.findByText("Second Likes draft.", undefined, WAIT);
+  expect(about).toHaveValue("Keep my edits");
+  expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
+
+  for (const value of ["apples", "pears"]) {
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review later draft" }, WAIT));
+    expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue(value);
+  }
+});
+
+it("keeps private conflicts local and reports a confirmed save when refresh fails", async () => {
+  invoke.mockResolvedValue({ data: { reply: "About draft.", proposal: preview }, error: null });
+  showPage({ privateSaveFails: true, refreshFails: true });
+  const contact = await screen.findByRole("textbox", { name: "Contact" }, WAIT);
+  fireEvent.change(contact, { target: { value: "My private edit" } });
+  fireEvent.blur(contact);
+  await screen.findByText("Newer private words", undefined, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft" }, WAIT));
+  await screen.findByText("Saved. Reload this page to see the new values.", undefined, WAIT);
+  expect(screen.getByText("Saved. The add-on could not be told about it yet.")).toBeVisible();
+  expect(contact).toHaveValue("My private edit");
+});
+
+it.each(["", "A different message"])("retries the selected turn with composer text %j", async replacement => {
+  invoke.mockResolvedValueOnce({ data: { reply: null }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "Retried." }, error: null });
+  showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "The failed request" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  const retry = await screen.findByRole("button", { name: "Send again" }, WAIT);
+  fireEvent.change(message, { target: { value: replacement } });
+  fireEvent.click(retry);
+  await screen.findByText("Retried.", undefined, WAIT);
+  expect(invoke.mock.calls.map(([, input]) => input.body.message)).toEqual(["The failed request", "The failed request"]);
+  expect(screen.getByText("The failed request")).toBeVisible();
+  expect(message).toHaveValue(replacement);
+});
+
+it("releases the composer when Stop cancels a pending add-on reply", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let settle!: (result: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (url === "/api/chat/stop") {
+      expect(JSON.parse(String(options.body)).id).toBe(invoke.mock.calls[0][1].body.request_id);
+      settle({ data: null, error: new Error("Stopped") });
+      return new Response(null, { status: 200 });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Draft About" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Stop reply" }));
+  await screen.findByRole("button", { name: "Send message" }, WAIT);
+  expect(message).toBeEnabled();
 });

@@ -11,6 +11,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { useProcessingSweep } from "@/hooks/useProcessingSweep";
 import { RouteErrorBoundary } from "@/components/ErrorBoundary";
 import { PageLoader } from "@/components/LoadingStates";
+import { ADDON_PAGE_PREFIX } from "@/lib/addon-pages";
 import { BRAIN_PAGE } from "@/lib/brain-page";
 import { tabOnlyStorage } from "@/lib/tab-storage";
 import { isCollectionPage, isCollectionItemPage } from "./collection-route";
@@ -55,7 +56,7 @@ export function DashboardLayout() {
   // A collection page (not templates or schema) reaches the window's bottom at phone widths: the
   // button floats over it, and its own card leaves room (#1045). Other pages keep the reserve.
   const isCollection=isCollectionPage(pathname),isCollectionItem=isCollectionItemPage(pathname);
-  const isAddon=pathname.startsWith("/dashboard/addons/");
+  const isAddon=pathname.startsWith(ADDON_PAGE_PREFIX);
   const floatingChat=!isChat&&!isNotes&&!isImport&&!isHabit&&!isBrain&&!isAddon;
 
   return (

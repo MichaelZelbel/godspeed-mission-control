@@ -8,12 +8,13 @@ import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';
 import {readSection} from '../core/addon-fields.mjs';
 
-function fixture(t,{linked=false,checked=false}={}){
+function fixture(t,{linked=false,checked=false,crossNote=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'addon-chat-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const store=new Store(root),query=new QueryService(store);
   const save=(title,content,meta={})=>store.save('notes',{title,content,...meta});
   const profile=save('Profile','## About\n\nOriginal.\n\n## Likes\n\n- tea\n\n## Other\n\nKeep.\n');
+  const likes=crossNote?save('Preferences','## Likes\n\n- tea\n'):profile;
   const secret=save('Personal','## Private\n\nHIDDEN-VALUE\n',{ai_visibility:'hidden'});
   save('Ceramics class','The ceramics course starts on Tuesday.');
   const part=(id,section,note=profile,extra={})=>({
@@ -22,7 +23,7 @@ function fixture(t,{linked=false,checked=false}={}){
   });
   const page={id:'profile',title:'Profile',parts:[
     part('about','About',profile,checked?{brief:'brief',check:'check'}:{}),
-    part('likes','Likes',profile,{kind:'list'}),
+    part('likes','Likes',likes,{kind:'list'}),
     part('private','Private',secret),
     ...(linked?[{...part('alias','About',profile,checked?{check:'check'}:{}),label:'Linked summary'}]:[])
   ]};
@@ -47,7 +48,7 @@ function fixture(t,{linked=false,checked=false}={}){
   const contents=()=>store.get('notes',profile.id).content;
   const edit=content=>store.save('notes',{id:profile.id,content});
   const conflicts=()=>fs.readdirSync(path.join(root,'conflicts')).map(file=>JSON.parse(fs.readFileSync(path.join(root,'conflicts',file))));
-  return {chat,store,profile,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
+  return {chat,addons,store,profile,likes,secret,query,page,part,calls,hooks,revision,answer,draft,accept,prepare,contents,edit,conflicts};
 }
 
 test('Draft includes visible fields, retrieval, guide and brief, and saves only on scoped acceptance',async t=>{
@@ -71,17 +72,28 @@ test('Draft includes visible fields, retrieval, guide and brief, and saves only 
   assert.deepEqual(f.hooks,[['teston','about']]);
 });
 
-test('chat previews two exact-message edits and ignores an ungrounded edit',async t=>{
-  const f=fixture(t);
+test('chat validates intent and saves two independently bound notes as one group',async t=>{
+  const f=fixture(t,{crossNote:true});
   const message='Change About and Likes.';
   const fields=[{field:'about',value:'Changed.',source_quote:message},{field:'likes',value:['coffee'],source_quote:message}];
-  assert.equal((await f.answer(async()=>({reply:'Draft',field_changes:fields}),{message:'What is in About?'})).proposal,undefined);
-  const {proposal,reply}=await f.answer(async()=>({reply:'Draft',field_changes:fields}),{message});
+  const question='What is in About?';
+  assert.deepEqual(await f.answer(async()=>({reply:'About',edit_intent:null,field_changes:[
+    {...fields[0],source_quote:question}
+  ]}),{message:question}),{reply:'About'});
+  const aboutOnly='Change About.';
+  assert.equal((await f.answer(async()=>({reply:'Draft',edit_intent:{fields:['about'],source_quote:aboutOnly},field_changes:[
+    {...fields[1],source_quote:aboutOnly}
+  ]}),{message:aboutOnly})).proposal,undefined);
+  const {proposal,reply}=await f.answer(async()=>({reply:'Draft',
+    edit_intent:{fields:['about','likes'],source_quote:message},field_changes:fields}),{message});
+  const likes=()=>readSection(f.store.get('notes',f.likes.id).content,'Likes');
   assert.match(reply,/About, Likes/);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  assert.equal(likes(),'- tea');
   f.edit(f.contents().replace('Keep.','Edited independently.'));
   assert.equal((await f.accept(proposal)).state,'saved');
   assert.equal(readSection(f.contents(),'About'),'Changed.');
-  assert.equal(readSection(f.contents(),'Likes'),'- coffee');
+  assert.equal(likes(),'- coffee');
   assert.equal(readSection(f.contents(),'Other'),'Edited independently.');
 });
 
@@ -115,7 +127,7 @@ test('a stale group saves nothing and records the model baseline for conflict re
   const reply=f.answer(async()=>{
     started();
     await pending;
-    return {reply:'Draft',field_changes:[
+    return {reply:'Draft',edit_intent:{fields:['about','likes'],source_quote:message},field_changes:[
       {field:'about',value:'New.',source_quote:message},{field:'likes',value:['coffee'],source_quote:message}
     ]};
   },{message});
@@ -207,4 +219,110 @@ test('an expired preview can be checked again only against its original scoped b
   f.edit(f.contents().replace('Original.','Newer manual words.'));
   assert.equal((await recover('session','Revised words.')).state,'expired');
   assert.match(f.contents(),/Newer manual words/);
+});
+
+for(const companion of [false,true]){
+  test('a stale explicit no-op retains the approved footprint'+(companion?' and its companion':''),async t=>{
+    const f=fixture(t,{crossNote:true});
+    const message=companion?'Update About and Likes.':'Update Likes.';
+    const changes={...(companion?{about:'New.'}:{}),likes:['tea']};
+    const {proposal}=await f.answer(async()=>({
+      reply:'Draft',edit_intent:{fields:Object.keys(changes),source_quote:message},
+      field_changes:Object.entries(changes).map(([field,value])=>({field,value,source_quote:message}))
+    }),{message});
+    f.store.save('notes',{id:f.likes.id,content:'## Likes\n\n- juice\n'});
+    assert.equal((await f.accept(proposal)).state,'conflict');
+    const byId=new Map(f.conflicts().map(item=>[item.record_id,item]));
+    assert.equal(readSection(byId.get(f.likes.id).local.content,'Likes'),'- tea');
+    if(companion)assert.equal(readSection(byId.get(f.profile.id).local.content,'About'),'New.');
+    assert.equal(byId.size,companion?2:1);
+    assert.equal(readSection(f.contents(),'About'),'Original.');
+    assert.deepEqual(f.hooks,[]);
+  });
+}
+
+test('deletion on the final transaction reread aborts the group and retains every draft',async t=>{
+  const f=fixture(t,{crossNote:true});
+  const message='Update About and Likes.';
+  const {proposal}=await f.answer(async()=>({
+    reply:'Draft',edit_intent:{fields:['about','likes'],source_quote:message},field_changes:[
+      {field:'about',value:'New.',source_quote:message},{field:'likes',value:['coffee'],source_quote:message},
+    ]
+  }),{message});
+  const file=f.store.fileOf.get('notes/'+f.likes.id);
+  const freshen=f.store.freshen.bind(f.store);
+  f.store.watch();
+  t.after(()=>f.store.unwatch());
+  f.store.freshen=files=>{
+    if(files.includes(file)&&fs.existsSync(file))fs.unlinkSync(file);
+    return freshen(files);
+  };
+  assert.equal((await f.accept(proposal)).state,'conflict');
+  assert.equal(fs.existsSync(file),false);
+  assert.equal(readSection(f.contents(),'About'),'Original.');
+  const byId=new Map(f.conflicts().map(item=>[item.record_id,item]));
+  assert.equal(byId.get(f.likes.id).remote,null);
+  assert.equal(readSection(byId.get(f.likes.id).base.content,'Likes'),'- tea');
+  assert.equal(readSection(byId.get(f.likes.id).local.content,'Likes'),'- coffee');
+  assert.equal(readSection(byId.get(f.profile.id).local.content,'About'),'New.');
+  assert.deepEqual(f.hooks,[]);
+});
+
+test('checked revisions reach the model and unusable draft references stop the turn',async t=>{
+  const f=fixture(t);
+  const {proposal}=await f.draft('New.');
+  const {proposal:ready}=await f.prepare(proposal,{about:'My revision.'});
+  const message='Shorter please.';
+  const followup=await f.answer(async({context})=>{
+    assert.equal(context.active_draft.find(item=>item.id==='about').value,'My revision.');
+    return {reply:'Draft',edit_intent:{fields:['about'],source_quote:message},
+      field_changes:[{field:'about',value:'Short.',source_quote:message}]};
+  },{message,field:'about',proposal_id:ready.id});
+  assert.ok(followup.proposal);
+  const unavailable=provider=>f.answer(provider,{message,field:'about',proposal_id:ready.id});
+  const unreachable=()=>assert.fail('An unusable draft must not reach the provider');
+  f.edit(f.contents().replace('Original.','New baseline.'));
+  assert.match((await unavailable(unreachable)).reply,/no longer available/);
+  f.chat.drafts.delete(ready.id);
+  assert.match((await unavailable(unreachable)).reply,/no longer available/);
+});
+
+test('a private name in the synthetic Draft message does not block another field',async t=>{
+  const f=fixture(t);
+  f.page.parts.find(part=>part.id==='private').label='Field';
+  assert.ok((await f.draft('New.')).proposal);
+  assert.match((await f.answer(()=>assert.fail(),{message:'What is in Field?'})).reply,/private/);
+});
+
+test('a declared brief failure blocks dependent drafts but empty guidance succeeds',async t=>{
+  const f=fixture(t,{checked:true});
+  const draft=()=>f.answer(()=>assert.fail('The brief failed'),{draft:true,field:'about'});
+  for(const result of [null,{state:'failed'},{state:'ask'},{state:'working'}]){
+    f.addons.action=async()=>result;
+    assert.match((await draft()).reply,/guidance for About/);
+  }
+  f.addons.action=async()=>({state:'done'});
+  assert.ok((await f.draft('New.')).proposal);
+});
+
+test('concurrent turns both remain in history until visibility changes',async t=>{
+  const f=fixture(t);
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const first=f.answer(async()=>{await pending;return {reply:'Original. quoted in the first turn'};},{message:'First question'});
+  await f.answer(async()=>({reply:'Second reply'}),{message:'Second question'});
+  release();
+  await first;
+  await f.answer(async({context})=>{
+    assert.deepEqual(context.messages.map(item=>item.content),[
+      'Second question','Second reply','First question','Original. quoted in the first turn',
+    ]);
+    return {reply:'Follow-up'};
+  },{message:'Check history'});
+  f.store.save('notes',{id:f.profile.id,ai_visibility:'hidden'});
+  await f.answer(async input=>{
+    assert.deepEqual(input.context.messages,[]);
+    assert.doesNotMatch(JSON.stringify(input),/Original\.|quoted in the first turn/);
+    return {reply:'Fresh turn'};
+  },{message:'Check again'});
 });

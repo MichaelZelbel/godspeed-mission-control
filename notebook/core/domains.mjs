@@ -7,7 +7,7 @@ import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
 import {savedBriefAnswer,missingBriefAnswer} from './briefing.mjs';
 import {AddonChat} from './addon-chat.mjs';
-import {RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
+import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
 
 const STEP_RETRY='I could not check your waiting questions just now. Please send your answer again in a moment.';
 import {draftEvent} from './draft-event.mjs';
@@ -161,7 +161,7 @@ export function weekNotes(notes){
 // test (test/ai-provider-outcomes.test.mjs) drives every declared name — the true ones through
 // every outcome, the false ones against the counting stub, which they must never reach.
 export const AI_DISPATCH=Object.freeze({
-  'conversation-chat':true,'note-chat':true,'collection-chat':true,'addon-chat':true,'draft-event':true,'draft-chat-moments':true,
+  ...Object.fromEntries(NOTEBOOK_CHAT_FUNCTIONS.map(name=>[name,true])),'draft-event':true,'draft-chat-moments':true,
   'process-note':true,'generate-profile-suggestions':true,'enrich-people':true,
   'extract-moment-profile':true,'analyze-media':true,'analyze-pdf':true,
   'classify-profile-fact':true,'generate_collection_schema':true,'weekly-review':true,
@@ -338,7 +338,7 @@ export class Domains {
     // table entry is unreachable, so a builder must declare it there, and its entry says whether
     // the AI is asked (#861).
     if(!(name in AI_DISPATCH))throw new Error('Processing function has not been ported: ' + name);
-    if(name==='addon-chat')return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
+    if(name===ADDON_CHAT_FUNCTION)return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);
     if(name==='retrieve-memory')return retrieveNoteWindows(this.query,input.query||input.message||'');

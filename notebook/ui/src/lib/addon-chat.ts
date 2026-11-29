@@ -1,14 +1,9 @@
 import { supabase } from "@/integrations/supabase/client";
+import { AI_UNREADABLE } from "../../../core/no-ai.mjs";
 import { functionErrorMessage } from "@/lib/function-error";
 
-export type AddonFieldValue = string | string[];
-
-export type AddonProposal = {
-  id: string;
-  token: string;
-  baseline?: string;
-  fields: { id: string; label: string; value: AddonFieldValue; explicit: boolean }[];
-};
+import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalResult } from "../../../shared/addon-proposal";
+export type { AddonFieldValue, AddonProposal, ProposalFailure } from "../../../shared/addon-proposal";
 
 type AddonTurn = {
   addon: string;
@@ -17,21 +12,15 @@ type AddonTurn = {
   proposal_id?: string;
 } & ({ message: string } | { draft: true });
 
-export async function askAddon(turn: AddonTurn, request_id: string): Promise<{reply: string; proposal?: AddonProposal}> {
+export async function askAddon(turn: AddonTurn, request_id: string): Promise<AddonReply> {
   const { data, error } = await supabase.functions.invoke("addon-chat", { body: { ...turn, request_id } });
   if (error) throw new Error(await functionErrorMessage(error, "The assistant could not answer. Please try again."));
+  if (!isAddonReply(data)) throw new Error(AI_UNREADABLE);
   return data;
 }
 
-export type ProposalResult =
-  | { state: "ready"; proposal: AddonProposal }
-  | { state: "saved"; warnings: string[] }
-  | { state: string; error: string };
-
-type ProposalOperation =
-  | { operation: "prepare"; id: string; previous?: AddonProposal; values: Record<string, AddonFieldValue> }
-  | { operation: "accept"; token: string };
-
+export function fieldProposal(addon: string, page: string, operation: Extract<ProposalOperation, { operation: "prepare" }>): Promise<PrepareResult>;
+export function fieldProposal(addon: string, page: string, operation: Extract<ProposalOperation, { operation: "accept" }>): Promise<AcceptResult>;
 export async function fieldProposal(addon: string, page: string, operation: ProposalOperation): Promise<ProposalResult> {
   const response = await fetch("/api/addons/" + encodeURIComponent(addon) + "/field-proposal", {
     method: "POST",
@@ -39,6 +28,10 @@ export async function fieldProposal(addon: string, page: string, operation: Prop
     body: JSON.stringify({ page, ...operation }),
   });
   const result = await response.json();
-  if (!response.ok && !result.state) throw new Error(result.error || "The draft could not be checked.");
+  if (!isProposalResult(result)) throw new Error(!response.ok && typeof result?.error === "string" ? result.error : "The draft could not be checked.");
+  if ((result.state === "ready" && operation.operation !== "prepare") ||
+      (result.state === "saved" && operation.operation !== "accept")) {
+    throw new Error("The draft request returned an unexpected result.");
+  }
   return result;
 }

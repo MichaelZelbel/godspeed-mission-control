@@ -356,12 +356,12 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       if (addonChat) {
         const { field, proposal_id, receive } = await addonChat.prepare();
         if (stoppedRef.current) return;
-        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: content }, requestRef.current);
+        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: userMsg.content }, requestRef.current);
         if (stoppedRef.current) return;
         if (response.proposal) receive(response.proposal);
         setState({
           ...nextState,
-          messages: [...nextState.messages.slice(0, at), { role: "user", content },
+          messages: [...nextState.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
             { role: "assistant", content: response.reply }, ...nextState.messages.slice(at + 1)],
         });
         triggerCreditsRefresh();
