@@ -6,6 +6,7 @@ export type Draft = {
   values: Record<string, AddonFieldValue>;
   checked: boolean;
   expired?: boolean;
+  checkFailure?: string;
 };
 
 type Snapshot = {
@@ -56,7 +57,7 @@ export class AddonProposalState {
   edit(id: string, value: AddonFieldValue) {
     const { draft } = this.snapshot;
     if (!draft || !Object.hasOwn(draft.values, id)) return;
-    this.publish({ ...this.snapshot, draft: { ...draft, values: { ...draft.values, [id]: value }, checked: false } });
+    this.publish({ ...this.snapshot, draft: { ...draft, values: { ...draft.values, [id]: value }, checked: false, checkFailure: undefined } });
   }
 
   private updateDraft(identity: symbol, update: (draft: Draft) => Draft) {
@@ -75,11 +76,16 @@ export class AddonProposalState {
       values: draft === sent ? explicitValues(proposal) : draft.values,
       checked: draft === sent,
       expired: false,
+      checkFailure: undefined,
     }));
   }
 
   expire(sent: Draft) {
-    this.updateDraft(sent.identity, draft => draft.proposal === sent.proposal ? { ...draft, expired: true } : draft);
+    this.updateDraft(sent.identity, draft => draft.proposal === sent.proposal ? { ...draft, expired: true, checkFailure: undefined } : draft);
+  }
+
+  checkFailed(sent: Draft, message: string) {
+    this.updateDraft(sent.identity, draft => draft === sent ? { ...draft, checkFailure: message } : draft);
   }
 
   runCheck(draft: Draft, work: () => Promise<void>): Promise<void> {

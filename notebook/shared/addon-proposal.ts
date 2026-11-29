@@ -1,3 +1,6 @@
+export const PREPARE_AGAIN = "Prepare again";
+export const KEEP_CURRENT = "Keep what I have";
+
 export type AddonFieldValue = string | string[];
 
 export type AddonProposal = {

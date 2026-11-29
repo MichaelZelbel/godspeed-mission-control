@@ -1,3 +1,4 @@
+import {KEEP_CURRENT, PREPARE_AGAIN} from '../shared/addon-proposal.ts';
 import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {ADDON_CHAT_FUNCTION} from './notebook-chat.mjs';
@@ -285,7 +286,7 @@ export class AddonChat {
     const active=this.read(this.drafts,input.proposal_id,scope);
     if(input.proposal_id!==undefined&&(!active||active.saved||active.accepting||active.revision!==revision||
        !equal(active.state.visibility,state.visibility)||!this.matches(state,active))){
-      return {draftUnavailable:true,reply:'This draft is no longer available in chat. Your edits are still on the page. Choose Prepare again to check them or Keep what I have to discard this suggestion.'};
+      return {draftUnavailable:true,reply:`This draft is no longer available in chat. Your edits are still on the page. Choose ${PREPARE_AGAIN} to check them or ${KEEP_CURRENT} to discard this suggestion.`};
     }
     const subject=state.fields.get(field)?.part;
     const terms=draft?[subject.label,subject.guide]:[message,subject?.label];

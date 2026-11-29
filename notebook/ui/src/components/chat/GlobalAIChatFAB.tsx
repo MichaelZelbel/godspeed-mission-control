@@ -75,14 +75,14 @@ function loadSizeMode(): SizeMode {
 // the page shows (core/domains.mjs), and an answer that changed it tells the page to show it.
 type PageContext={page:string;label:string;toggleEvent?:string;changedEvent?:string};
 export type AddonChatTarget = { field?: string; focused?: boolean; visit?: object; visibility: string };
-type AddonStarter = { id: string; message: string; target?: AddonChatTarget };
+export type AddonStarter = { id: string; message: string; target: AddonChatTarget };
 const unansweredAddonTargets = new WeakMap<ChatMessage, AddonChatTarget>();
 
 export type AddonChatContext = {
   addon: string;
   page: string;
-  focus?: (field?: string) => void;
-  target?: (explicit?: { field?: string }) => AddonChatTarget;
+  focus: (field?: string) => string | undefined;
+  target: (explicit?: { field?: string }) => AddonChatTarget;
   startTurn?: (target?: AddonChatTarget) => ((error?: string) => void) | undefined;
   prepare: (target?: AddonChatTarget) => Promise<{
     request: AddonTurnContext;
@@ -113,7 +113,7 @@ class Resend{constructor(readonly index:number){}}
 // Opens the floating chat when one is on the page, and sends `message` there when one is given (the
 // dashboard's "Tell Godspeed about you" sends "context"); returns false when no floating chat answered.
 export function openFloatingChat(message?:string){const event=new CustomEvent(OPEN_CHAT_EVENT,{cancelable:true,detail:{message}});window.dispatchEvent(event);return event.defaultPrevented;}
-export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,addonTranscripts,initiallyOpen=false,starter}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;addonTranscripts?:Map<string,PersistedChatState>;initiallyOpen?:boolean;starter?:AddonStarter}) {
+export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,addonTranscripts,initiallyOpen=false,starter,onAddonRetry}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;addonTranscripts?:Map<string,PersistedChatState>;initiallyOpen?:boolean;starter?:AddonStarter;onAddonRetry?:(target: AddonChatTarget)=>void}) {
   const { user, session } = useAuth();
   const location = useLocation();
   const talkId=page?new URLSearchParams(location.search).get('talk'):null;
@@ -135,7 +135,8 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   const [pendingMessage,setPendingMessage]=useState<string|null>(null);
   useEffect(()=>{if(page||embedded)return;const show=(event:Event)=>{event.preventDefault();setOpen(true);const message=(event as CustomEvent).detail?.message;if(typeof message==='string'&&message.trim())setPendingMessage(message);};window.addEventListener(OPEN_CHAT_EVENT,show);return()=>window.removeEventListener(OPEN_CHAT_EVENT,show);},[page,embedded]);
   const [confirm, confirmDialog] = useConfirmDialog();
-  const [input, setInput] = useState("");
+  const [composer, setComposer] = useState<{ text: string; target?: AddonChatTarget }>({ text: "" });
+  const { text: input, target: retryTarget } = composer;
   const [isLoading, setIsLoading] = useState(false);
   const [sendingAt, setSendingAt] = useState<number | null>(null);
   const [isClearing, setIsClearing] = useState(false);
@@ -373,17 +374,15 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     [setState],
   );
 
-  const composerRetry = useRef<{ text: string; target: AddonChatTarget }>();
-
   const sendMessage = useCallback(async (override?: unknown, accepted?: () => void, starterTarget?: AddonChatTarget) => {
     const resend = override instanceof Resend;
     // A message handed in (openFloatingChat) is sent as if typed; a click or key event is not one.
     const text = (typeof override === "string" ? override : input).trim();
     if (clearingRef.current || !session) return;
-    const walked = !resend && !starterTarget && composerRetry.current?.text !== text && !files.length ? addonChat?.command?.(text) : undefined;
+    const walked = !resend && !starterTarget && !retryTarget && !files.length ? addonChat?.command?.(text) : undefined;
     if (walked !== undefined) {
       setError(null);
-      setInput("");
+      setComposer({ text: "" });
       followRef.current = true;
       setState(previous => ({ ...previous, messages: [...previous.messages,
         { role: "user", content: text }, { role: "assistant", content: walked },
@@ -403,9 +402,9 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     const sentKey = chatKey;
     const sentUserId = user?.id;
     const sentContext = contextKey;
-    const retry = !resend && !accepted && composerRetry.current?.text === text ? composerRetry.current.target : undefined;
-    const target = failed ? unansweredAddonTargets.get(failed) : starterTarget ?? retry ?? addonChat?.target?.();
-    if (resend && addonChat?.target && !target) {
+    const retry = !resend && !accepted ? retryTarget : undefined;
+    const target = failed ? unansweredAddonTargets.get(failed) : starterTarget ?? retry ?? addonChat?.target();
+    if (resend && addonChat && !target) {
       setError("Open the field discussion again to send a new message.");
       return;
     }
@@ -416,11 +415,10 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     };
     const at = resend ? override.index : nextState.messages.length - 1;
     followRef.current=true;setState(nextState);
-    if (!resend && !starterTarget) {setInput("");setFiles([]);}
+    if (!resend && !starterTarget) {setComposer({ text: "" });setFiles([]);}
     const requestId = crypto.randomUUID();
     requestRef.current = requestId;
     sendingVisit.current = target?.visit;
-    if (!resend && !starterTarget) composerRetry.current = undefined;
     setIsLoading(true);setSendingAt(at);stoppedRef.current=false;
     accepted?.();
 
@@ -439,6 +437,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
         const { request, receive, onDraftUnavailable, isCurrent: currentVisit, onReply } = await addonChat.prepare(target);
         isCurrent = currentVisit;
         if (requestRef.current !== requestId || stoppedRef.current || isCurrent?.() === false) return;
+        if (target && (resend || retry)) onAddonRetry?.(target);
         const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, ...request, message: userMsg.content }, requestId);
         if (requestRef.current !== requestId || stoppedRef.current) return;
         if (isCurrent?.() === false) {
@@ -624,8 +623,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       } else if (shown) {
         setError(reason);
         if (!stoppedRef.current && !resend) {
-          if (target && (!starterTarget || !input)) composerRetry.current = { text, target };
-          setInput(prev => prev || text);
+          setComposer(previous => previous.text ? previous : { text, target });
           setFiles(prev => prev.length ? prev : userMsg.attachments ?? []);
         }
       }
@@ -636,7 +634,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
         setIsLoading(false);setSendingAt(null);requestRef.current=null;
       }
     }
-  }, [setState, input, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
+  }, [setState, input, retryTarget, onAddonRetry, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
 
   const usedStarter = useRef("");
   useEffect(() => {
@@ -668,7 +666,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     try {
       const cleared = scopedAddon ? { messages: [], summary: "", summarizedUpTo: 0 } : await clearChatState(user?.id, contextKey);
       deliver(clearedKey, user?.id, contextKey, cleared);
-      composerRetry.current = undefined;
+      setComposer(previous => previous.target ? { text: "" } : previous);
       setFiles([]);
       setError(null);
     } catch (error: any) {
@@ -963,7 +961,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
             </div>
 
             <div className="shrink-0 pt-3 pb-1 px-1">
-              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} onChange={value => { composerRetry.current = undefined; setInput(value); }} onSend={sendMessage} onStop={stopReply} sendWhileBusy={!isClearing && addonChat?.isCommand?.(input)} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
+              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} onChange={text => setComposer({ text })} onSend={sendMessage} onStop={stopReply} sendWhileBusy={!isClearing && addonChat?.isCommand?.(input)} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
               <p className="text-[11px] text-muted-foreground text-center pt-2 max-sm:hidden">Enter to send · Shift+Enter for a new line</p>
             </div>
           </div>

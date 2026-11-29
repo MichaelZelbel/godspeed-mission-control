@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { MessageSquare } from "lucide-react";
-import { GlobalAIChatFAB, type AddonChatContext, type AddonChatTarget } from "@/components/chat/GlobalAIChatFAB";
+import { GlobalAIChatFAB, type AddonChatContext, type AddonStarter } from "@/components/chat/GlobalAIChatFAB";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { PersistedChatState } from "@/lib/chat-history";
@@ -28,7 +28,7 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const [started, setStarted] = useState<string>();
   const [open, setOpen] = useState(false);
   const [topic, setTopic] = useState("");
-  const [starter, setStarter] = useState<{ id: string; message: string; target?: AddonChatTarget }>();
+  const [starter, setStarter] = useState<AddonStarter>();
   const active = started === page;
   const toggleEvent = "godspeed:toggle-addon-chat:" + page;
   useEffect(() => { setStarted(undefined); setOpen(false); setStarter(undefined); setTopic(""); }, [page]);
@@ -36,11 +36,11 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
     const focus = (event: Event) => {
       const detail = (event as CustomEvent<ChatStart>).detail;
       if (!detail || typeof detail.label !== "string") return;
-      chat.focus?.(detail.field);
+      chat.focus(detail.field);
       setTopic(detail.label);
       setStarted(page);
       if (active && !open) window.dispatchEvent(new Event(toggleEvent));
-      setStarter(detail.prompt?.trim() ? { id: crypto.randomUUID(), message: detail.prompt.trim(), target: chat.target?.(detail) } : undefined);
+      setStarter(detail.prompt?.trim() ? { id: crypto.randomUUID(), message: detail.prompt.trim(), target: chat.target(detail) } : undefined);
     };
     const name = focusEvent(chat.addon, chat.page);
     window.addEventListener(name, focus);
@@ -49,7 +49,7 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const mobile = useIsMobile();
   useEffect(() => {
     if (!openRequest) return;
-    chat.focus?.();
+    chat.focus();
     setTopic("");
     if (!active) setStarted(page);
     else if (!open) window.dispatchEvent(new Event(toggleEvent));
@@ -59,7 +59,8 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";
   return (
     <div className={cn("flex h-[calc(100dvh-6.5rem)] overflow-hidden", mobile && "flex-col")}>
-      {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen} />}
+      {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen}
+        onAddonRetry={target => setTopic(chat.focus(target.focused ? target.field : undefined) ?? title)} />}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b bg-background px-2 py-1">
           <Button type="button" size="icon" className="size-11 shrink-0" title={action} aria-label={action} aria-expanded={active && open}

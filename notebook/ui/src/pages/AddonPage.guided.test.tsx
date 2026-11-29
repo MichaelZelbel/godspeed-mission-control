@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
@@ -18,7 +18,7 @@ const proposalFor = (id: string, label: string, listLikes = false) => ({
   fields: [{ id, label, value: listLikes && id === "likes" ? ["Draft for " + label] : "Draft for " + label, explicit: true }],
 });
 
-function show({ about = "", url = "/dashboard/addons/guided/profile", steps = false, linked = false, listLikes = false, walk = undefined as boolean | undefined } = {}) {
+function show({ about = "", url = "/dashboard/addons/guided/profile", steps = false, linked = false, listLikes = false, walk = undefined as boolean | undefined, prepare = undefined as (() => Promise<Response>) | undefined } = {}) {
   const writes: Record<string, unknown>[] = [];
   vi.stubGlobal("fetch", vi.fn(async (route: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : null;
@@ -35,6 +35,7 @@ function show({ about = "", url = "/dashboard/addons/guided/profile", steps = fa
     if (route.endsWith("/field") || route.endsWith("/field-proposal")) {
       writes.push(body);
       if (body.operation === "prepare") {
+        if (prepare) return prepare();
         const field = body.id.replace("draft-", "");
         return json({ state: "ready", proposal: { id: body.id, token: "checked", baseline: "original",
           fields: [{ id: field, label: field, value: body.values[field], explicit: true }],
@@ -646,4 +647,37 @@ it("keeps a current automatic draft error after an overlapping discussion succee
   expect(screen.getByRole("alert")).toHaveTextContent("The automatic draft failed.");
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each([
+  ["expired", "This suggestion expired."],
+  ["conflict", "The source changed."],
+  ["offline", "Checking is offline."],
+])("keeps a parked draft’s %s check result with its edits", async (state, message) => {
+  let settle!: () => void;
+  const prepare = () => new Promise<Response>((resolve, reject) => {
+    settle = () => state === "offline" ? reject(new Error(message))
+      : resolve(new Response(JSON.stringify({ state, error: message }), { status: 409 }));
+  });
+  invoke.mockImplementation(async (_name: string, { body }: { body: { field: string } }) =>
+    ({ data: { reply: "Here is a draft.", proposal: proposalFor(body.field, body.field, true) }, error: null }));
+  const writes = show({ listLikes: true, prepare });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text and next" }, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "My retained edit" } });
+  await waitFor(() => expect(settle).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByDisplayValue("Draft for likes", undefined, WAIT);
+  await act(async () => settle());
+  expect(screen.getByText(/Another suggestion is waiting to be checked/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review later draft" }));
+  const about = within(document.getElementById("addon-part-about")!);
+  expect(about.getByRole("textbox", { name: "About" })).toHaveValue("My retained edit");
+  expect(about.getByRole("alert")).toHaveTextContent(message);
+  expect(about.getByRole("button", { name: "Prepare again" })).toBeEnabled();
+  expect(about.queryByRole("button", { name: "Use this text" })).toBeNull();
+  expect(writes.map(write => write.operation)).toEqual(["prepare"]);
 });

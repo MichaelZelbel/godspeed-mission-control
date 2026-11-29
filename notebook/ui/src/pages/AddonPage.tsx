@@ -13,6 +13,7 @@ import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
 import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
+import { KEEP_CURRENT, PREPARE_AGAIN } from "../../../shared/addon-proposal.ts";
 import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
 // The add-on declares the page as data. The notebook draws it with its own components.
@@ -290,7 +291,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     !bound.has(field.id) || eligible.has(field.id),
   );
   const draft = snapshot.draft && canReview(snapshot.draft.proposal) ? snapshot.draft : undefined;
-  const waiting = snapshot.waiting?.map(item => item.proposal).find(allowed);
+  const waiting = snapshot.waiting?.find(item => allowed(item.proposal));
   const editors = useRef(new Map<string, AddonEditor>());
   const registers = useRef(new Map<string, (editor: AddonEditor) => () => void>());
   const active = useRef<string>();
@@ -376,14 +377,15 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
           if (step.edited.has(sent.proposal.id)) step.edited.add(result.proposal.id);
         }
       } catch (error) {
-        showProblem(sent, error);
+        if (error instanceof ProposalError && error.state === "expired") proposals.expire(sent);
+        else proposals.checkFailed(sent, error instanceof Error ? error.message : "That did not work. Please try again.");
         throw error;
       }
     });
-  }, [addon, pageId, proposals, showProblem]);
+  }, [addon, pageId, proposals]);
 
   useEffect(() => {
-    if (!draft || draft.checked || expiry) return;
+    if (!draft || draft.checked || draft.checkFailure || expiry) return;
     const timer = window.setTimeout(() => void check(draft).catch(() => {}), NOTE_AUTOSAVE_MS);
     return () => window.clearTimeout(timer);
   }, [draft, check, expiry]);
@@ -634,6 +636,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
 
   const draftProblem = [
     expiry ? "This suggestion expired." : undefined,
+    draft?.checkFailure,
     draft && failure?.identity === draft.identity ? failure.message : undefined,
   ].filter(Boolean).join(" ") || undefined;
   const draftStatus = draft && snapshot.operationOwner === draft.identity
@@ -656,15 +659,15 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         </div>)}</dl>
       </>}
       <div className="flex flex-wrap gap-2">
-        {expiry ? <Button type="button" className="min-h-11" disabled={busy || suspended || !allowed(item.proposal)}
-          onClick={() => void check(item, true).catch(() => {})}>Prepare again</Button>
+        {expiry || item.checkFailure ? <Button type="button" className="min-h-11" disabled={busy || suspended || !allowed(item.proposal)}
+          onClick={() => void check(item, true).catch(() => {})}>{PREPARE_AGAIN}</Button>
           : <Button type="button" className="min-h-11" disabled={busy || suspended || !item.checked || !allowed(item.proposal)}
             onClick={() => void save(item)}>{useLabel}</Button>}
         <Button type="button" variant="outline" className="min-h-11" disabled={saving} onClick={() => {
           const currentDraft = proposals.getSnapshot().draft;
           if (currentDraft !== item || proposals.getSnapshot().operation === "saving") return;
           proposals.discard(new Set([item.proposal.id]));
-        }}>Keep what I have</Button>
+        }}>{KEEP_CURRENT}</Button>
       </div>
     </section>;
   };
@@ -731,7 +734,12 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       startTurn: (target?: AddonChatTarget) => target?.visibility === current.current.visibility
         ? startTurn(target?.field, false, target?.visit) : undefined,
       notice: notice?.visibility === visibility ? notice : undefined,
-      focus: (field?: string) => { discussion.current = { field, visibility }; if (!field) active.current = undefined; },
+      focus: (field?: string) => {
+        discussion.current = { field, visibility };
+        if (!field) active.current = undefined;
+        const part = field ? partOf(field) : undefined;
+        return part ? fieldLabel(part) : page?.chat?.label.replace(/^Talk to Godspeed about\s+/i, "");
+      },
       visit: walkStep.current,
       activeQuestion,
       isCommand: walkEnabled && walk ? (text: string) => walkCommand(text) !== undefined : undefined,
@@ -749,11 +757,13 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       {!owner && draftStatus && <p role="status">{draftStatus}</p>}
       {!owner && draftProblem && <p role="alert">{draftProblem}</p>}
       {confirmed && !confirmed.field && <p role="status">{confirmed.message}</p>}
-      {waiting && draft && <p>Another suggestion is ready. Use or keep the current one to review it.</p>}
+      {waiting && draft && <p>{waiting.checked && !waiting.expired && !waiting.checkFailure
+        ? "Another suggestion is ready."
+        : "Another suggestion is waiting to be checked."} Use or keep the current one to review it.</p>}
       {waiting && !draft && snapshot.draft && <Button type="button" variant="outline" className="min-h-11" disabled={busy}
         onClick={() => proposals.undo()}>Discard unavailable draft</Button>}
       {waiting && !snapshot.draft && <Button type="button" variant="outline" className="min-h-11" disabled={busy}
-        onClick={() => proposals.reviewWaiting(waiting)}>Review later draft</Button>}
+        onClick={() => proposals.reviewWaiting(waiting.proposal)}>Review later draft</Button>}
       {draft && !owner && review(draft)}
     </>,
   };

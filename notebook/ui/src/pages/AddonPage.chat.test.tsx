@@ -26,7 +26,7 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   invoke.mockResolvedValue({ data: { reply: "Review the About draft.", proposal }, error: null });
   const receive = vi.fn();
   const prepare = vi.fn(async () => ({ request: { field: "about", proposal_id: "previous" }, receive }));
-  const chat = { addon: "wingman", page: "profile", prepare };
+  const chat = { addon: "wingman", page: "profile", prepare, focus: () => "About", target: () => ({ field: "about", visibility: "about" }) };
   const client = new QueryClient();
   const view = (visibility: string) => <QueryClientProvider client={client}><MemoryRouter>
     <AddonChatDock chat={chat} title="Profile" visibility={visibility}><p>Profile fields</p></AddonChatDock>
@@ -864,6 +864,7 @@ it.each(["composer", "transcript"])("shows a focused failure in its field and re
   }));
   invoke.mockResolvedValueOnce({ data: { reply: "Likes discussion." }, error: null });
   invoke.mockResolvedValueOnce({ data: { reply: "About retry." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "About follow-up." }, error: null });
   const { writes } = showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
   await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
@@ -877,5 +878,35 @@ it.each(["composer", "transcript"])("shows a focused failure in its field and re
   fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
   await screen.findByText("About retry.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: expect.stringContaining("Discuss About") });
+  expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Try a warmer tone." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("About follow-up.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Try a warmer tone." });
   expect(writes).toEqual([]);
+});
+
+it.each([
+  ["Discuss with Godspeed about About", "about", "Discuss About with me."],
+  ["Talk to Godspeed about a date", undefined, "I want help with a person or date."],
+])("restores the text and target together when the %s starter fails after the composer is cleared", async (starter, field, prompt) => {
+  let rejectStarter!: (error: Error) => void;
+  invoke.mockImplementationOnce(() => new Promise((_, reject) => { rejectStarter = reject; }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes discussion." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Original discussion resumed." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(composer, { target: { value: "Unsent text" } });
+  fireEvent.click(screen.getByRole("button", { name: starter }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.change(composer, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await act(async () => rejectStarter(new Error("The discussion failed.")));
+  await screen.findByText("Likes discussion.", undefined, WAIT);
+  expect((composer as HTMLTextAreaElement).value).toContain(prompt);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Original discussion resumed.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body.field).toBe(field);
+  expect(invoke.mock.lastCall?.[1].body.message).toContain(prompt);
 });
