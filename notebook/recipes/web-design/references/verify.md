@@ -36,12 +36,17 @@ What it does, per viewport (desktop 1440x900, phone 390x844, small phone
   - requests to Google Fonts or other font CDNs
   - em dashes, en dashes and banned filler words in visible text
   - `<img>` without `alt`, or without width and height
-  - buttons and links with no accessible name; inputs with no label
+  - buttons, links and form controls with no browser-computed accessible name
   - text elements whose contrast against their resolved background is below
     4.5:1 (3:1 for large text). Backgrounds are resolved through ancestors;
     text over images or gradients is marked `UNCHECKED`, not passed.
   - `transition: all` in the stylesheets, and zoom disabled in the viewport
     meta.
+
+Inspect persistent form labels separately. A placeholder can provide an
+accessible name and still disappear when someone types. Review text under
+transformed clips in the screenshots when the collision check marks it
+`UNCHECKED`.
 
 A green run proves mechanics. It does not prove the page is good.
 

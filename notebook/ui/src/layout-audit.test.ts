@@ -393,12 +393,30 @@ it("uses painted text and browser-computed names in the installed web-design che
       <div class="next">No fixed collision</div></section>
     <section><div class="clipping"><div class="text" style="position:fixed;top:auto">Escaped fixed</div></div>
       <div class="next">Fixed collision</div></section>
+    <section><div class="clipping"><span style="transform:translateX(0)">
+      <span class="text">Ignored inline absolute</span></span></div>
+      <div class="next">Inline absolute collision</div></section>
+    <section><div class="clipping"><span style="transform:translateX(0)">
+      <span class="text" style="position:fixed;top:auto">Ignored inline fixed</span></span></div>
+      <div class="next">Inline fixed collision</div></section>
+    <section><div class="clipping" style="transform-style:preserve-3d">
+      <div class="text" style="position:fixed">Clipped preserve-3d</div></div>
+      <div class="next">No preserve-3d collision</div></section>
+    <section><div class="clipping" style="contain:paint;overflow:visible">
+      <div class="text" style="position:fixed">Clipped by containment</div></div>
+      <div class="next">No containment collision</div></section>
+    <section><div class="clipping" style="transform:rotate(2deg)">
+      <div class="text" style="position:fixed">Clipped by rotation</div></div>
+      <div class="next">Review rotated clip</div></section>
     <div><img id="save" width="24" height="24" alt="Save progress"
       src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
       <button aria-labelledby="save"></button><input aria-labelledby="save">
       <a href="#" aria-labelledby="save" style="display:inline-block;width:16px;height:16px"></a>
       <span role="button" aria-labelledby="save" style="display:inline-block;width:16px;height:16px"></span>
-      <label for="native">Native label</label><input id="native"></div>
+      <label for="native">Native label</label><input id="native"><input placeholder="Named by placeholder"></div>
+    <div inert><a href="#" style="display:inline-block;width:16px;height:16px"></a>
+      <button></button><span role="button" style="display:inline-block;width:16px;height:16px"></span>
+      <input><select><option>Choice</option></select><textarea></textarea></div>
     <div><a href="#" aria-labelledby="missing" id="bad-link" style="display:inline-block;width:16px;height:16px"></a>
       <button aria-labelledby="missing" id="bad-button"></button>
       <span role="button" aria-labelledby="missing" id="bad-role" style="display:inline-block;width:16px;height:16px"></span>
@@ -423,11 +441,45 @@ it("uses painted text and browser-computed names in the installed web-design che
       'text collision: "Margin text" and "Margin collision" overlap',
       'text collision: "Escaped absolute" and "Absolute collision" overlap',
       'text collision: "Escaped fixed" and "Fixed collision" overlap',
+      'text collision: "Ignored inline absolute" and "Inline absolute collisio" overlap',
+      'text collision: "Ignored inline fixed" and "Inline fixed collision" overlap',
     ]);
-    expect(failures.filter(msg => /no accessible name|no label/.test(msg))
+    expect(report.findings).toContainEqual(expect.objectContaining({
+      level: "WARN", msg: expect.stringContaining("collisions UNCHECKED"),
+    }));
+    expect(failures.filter(msg => msg.includes("no accessible name"))
       .map(msg => msg.match(/id="([^"]+)"/)?.[1])).toEqual([
       "bad-link", "bad-button", "bad-role", "bad-input", "bad-select", "bad-textarea",
     ]);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("reports interrupted accessible-name audits and still checks the next viewport", async () => {
+  const out = mkdtempSync(join(tmpdir(), "web-design-interrupted-"));
+  const scripts = join(UI_ROOT, "../recipes/web-design/scripts");
+  const checker = join(out, "check.mjs");
+  const executable = chromium.executablePath();
+  try {
+    writeFileSync(join(out, "serve-path.mjs"), readFileSync(join(scripts, "serve-path.mjs")));
+    writeFileSync(checker, readFileSync(join(scripts, "check.mjs"), "utf8").replace(
+      'for (const nodeId of nodeIds) {',
+      'if ((group === "unnamed" && page.viewportSize().width === 1440) || (group === "fields" && page.viewportSize().width === 390)) await page.reload();\n      for (const nodeId of nodeIds) {',
+    ));
+    const html = '<!doctype html><title>Audit</title><h1>Audit</h1><button id="missing-name"></button><input aria-label="Named">';
+    await expect(promisify(execFile)(process.execPath, [
+      checker, "--url", "data:text/html," + encodeURIComponent(html), "--only", "desktop,phone390,phone360", "--out", out,
+    ], {
+      cwd: UI_ROOT,
+      env: { ...process.env, WEBDESIGN_CHROME: process.env.WEBDESIGN_CHROME || (existsSync(executable) ? executable : "") },
+      timeout: 25_000,
+    })).rejects.toMatchObject({ code: 1 });
+    const { findings } = JSON.parse(readFileSync(join(out, "report.json"), "utf8"));
+    expect(findings).toEqual(expect.arrayContaining([
+      { level: "FAIL", viewports: ["desktop", "phone390"], msg: expect.stringContaining("accessible-name check interrupted") },
+      { level: "FAIL", viewports: ["phone360"], msg: expect.stringContaining('id="missing-name"') },
+    ]));
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
