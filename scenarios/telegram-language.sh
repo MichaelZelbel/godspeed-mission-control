@@ -170,9 +170,10 @@ if(said.size)process.stdout.write("; the plugin logged: "+[...said].join("; "));
 
 check_scheduled_delivery() { # <turns.json>
   local reason
-  reason=$("$NODE" - "$1" <<'JS'
+  reason=$("$NODE" - "$1" "$CASES" <<'JS'
 const fs = require("node:fs");
 const { cron } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const { chat } = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).find(c => c.name === "cron");
 
 function reject(reason) {
   console.log(reason);
@@ -191,10 +192,37 @@ if (!record || !Object.hasOwn(record, "parse_mode")) {
   reject("the scheduled delivery lacks its explicit parse mode; recapture with the updated scenario");
 }
 const { request, parse_mode: mode } = record;
-if (!request || typeof request.text !== "string" || !request.text ||
-    ![31415, "31415"].includes(request.chat_id) ||
-    (request.entities != null && !(Array.isArray(request.entities) && request.entities.length === 0)) ||
-    (request.parse_mode ?? null) !== mode || ![null, "MarkdownV2"].includes(mode)) {
+
+function ordinaryRequest(request) {
+  if (!request || typeof request.text !== "string" || !request.text ||
+      ![chat, String(chat)].includes(request.chat_id) ||
+      (request.parse_mode ?? null) !== mode || ![null, "MarkdownV2"].includes(mode)) return false;
+
+  // SDK api_kwargs can override the checked fields, and reply and topic arguments can prevent delivery.
+  return Object.entries(request).every(([field, value]) => {
+    switch (field) {
+      case "text":
+      case "chat_id":
+      case "parse_mode":
+        return true;
+      case "entities":
+        return value === null || (Array.isArray(value) && value.length === 0);
+      case "api_kwargs":
+        return value === null ||
+          (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+      case "reply_to_message_id":
+      case "reply_parameters":
+      case "message_thread_id":
+        return value === null;
+      case "disable_notification":
+        return value === null || typeof value === "boolean";
+      default:
+        return false;
+    }
+  });
+}
+
+if (!ordinaryRequest(request)) {
   reject("the scheduled delivery has a malformed or unsupported Telegram request");
 }
 
@@ -214,6 +242,11 @@ if (mode === "MarkdownV2") {
     }
   }
 }
+// TDLib cleans ordinary entity-free text after parsing and trims only spaces and line feeds.
+visible = visible.replace(/[\x00-\x09\x0b\x0c\x0e-\x1f]/g, " ")
+  .replace(/[\r\u2028-\u202e\u0333\u033f\u030a]/g, "")
+  .replace(/^[ \n]+|[ \n]+$/g, "");
+if (!visible) reject("the scheduled delivery has a malformed or unsupported Telegram request");
 if (visible !== cron.draft) {
   reject(`a scheduled delivery was changed: drafted as ${JSON.stringify(cron.draft)}, visible as ${JSON.stringify(visible)}`);
 }
