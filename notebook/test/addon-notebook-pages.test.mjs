@@ -81,21 +81,19 @@ test('text saves and AI previews allow nested matches only when the original bin
   const w=await world();
   try{
     const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
-    for(const heading of ['About']){
-      const original=NOTE.replace('## About','## '+heading);
-      for(const nested of ['about','ABOUT']){
-        w.service.store.save('notes',{id:note.id,content:original});
-        const value='New words.\n\n### '+nested+'\n\nNested.';
-        const result=await w.post('/api/addons/teston/field',{
-          page:'profile',part:'about',binding:ABOUT,value,base:'Old words.'
-        });
-        assert.equal(result.status,200,heading+' / '+nested);
-        assert.equal(w.service.store.get('notes',note.id).content,original.replace('Old words.',value));
-        assert.equal(readSection(w.service.store.get('notes',note.id).content,'About'),value);
-        assert.equal(readSection(w.service.store.get('notes',note.id).content,'Other'),'Keep me.');
-        const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
-        assert.doesNotThrow(()=>previewFields(fields,new Map([['about',value]])));
-      }
+    const original=NOTE;
+    for(const nested of ['about','ABOUT']){
+      w.service.store.save('notes',{id:note.id,content:original});
+      const value='New words.\n\n### '+nested+'\n\nNested.';
+      const result=await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base:'Old words.'
+      });
+      assert.equal(result.status,200,nested);
+      assert.equal(w.service.store.get('notes',note.id).content,original.replace('Old words.',value));
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'About'),value);
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'Other'),'Keep me.');
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.doesNotThrow(()=>previewFields(fields,new Map([['about',value]])));
     }
     const invalid=[
       {original:NOTE.replace('## About\n\nOld words.\n\n',''),base:'',value:'New words.\n\n### About\n\nNested.'},
