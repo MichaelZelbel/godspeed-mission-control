@@ -19,6 +19,7 @@ copy): an OpenAI-compatible endpoint that translates the few texts the scenario 
 import argparse
 import asyncio
 from copy import deepcopy
+from decimal import Decimal
 import importlib
 import json
 import os
@@ -28,13 +29,14 @@ import types
 
 def drive(args):
     with open(args.cases, encoding="utf-8") as f:
-        cases = json.load(f)
+        cases = json.load(f, parse_float=Decimal)
     for case in cases:
         if case["name"] != "cron":
             continue
         chat = case.get("chat")
         # The scheduled fixture models a private chat, whose ID is a Telegram UserId.
-        if type(chat) not in (int, float) or not 0 < chat < 2**40 or chat % 1:
+        if (type(chat) not in (int, Decimal) or not 0 < chat < 2**40
+                or (isinstance(chat, Decimal) and chat != chat.to_integral_value())):
             raise SystemExit("the scheduled case needs a valid numeric private chat ID")
         case["chat"] = int(chat)
 

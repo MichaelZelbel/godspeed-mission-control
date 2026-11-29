@@ -3439,6 +3439,7 @@ scheduled = {"name": "cron", "session": "s", "draft": "First."}
 cases.write_text(json.dumps([earlier, {**scheduled, "chat": 27182}]), encoding="utf-8")
 send_calls = []
 hook_calls = []
+store_calls = []
 
 
 class Adapter:
@@ -3461,7 +3462,7 @@ def stub(name, **attributes):
 stub("hermes_bootstrap")
 stub("hermes_cli.plugins", discover_plugins=lambda: None, invoke_hook=lambda *a, **kw: hook_calls.append(kw["turn_id"]) or [],
      get_plugin_manager=lambda: SimpleNamespace(_plugins={}))
-stub("hermes_state", SessionDB=lambda: SimpleNamespace(get_session=lambda session: True))
+stub("hermes_state", SessionDB=lambda: store_calls.append("open") or SimpleNamespace(get_session=lambda session: True))
 stub("gateway.config", PlatformConfig=SimpleNamespace)
 stub("plugins.platforms.telegram.adapter", TelegramAdapter=Adapter)
 sys.argv = [driver, "drive", "--home", str(folder), "--cases", str(cases), "--out", str(out)]
@@ -3490,7 +3491,12 @@ for row in Path(chat_cases).read_text(encoding="utf-8").splitlines():
     out.unlink(missing_ok=True)
     send_calls.clear()
     hook_calls.clear()
-    cases.write_text(json.dumps([earlier, {**scheduled, **chat_fields}]), encoding="utf-8")
+    store_calls.clear()
+    cases.write_text(
+        "[" + json.dumps(earlier) + "," + json.dumps(scheduled)[:-1]
+        + ("," + fields[1:] if fields != "{}" else "}") + "]",
+        encoding="utf-8",
+    )
     try:
         runpy.run_path(driver, run_name="__main__")
     except SystemExit as error:
@@ -3501,6 +3507,7 @@ for row in Path(chat_cases).read_text(encoding="utf-8").splitlines():
         if verdict == "refuses":
             raise SystemExit(f"the driver accepted {name}")
     if verdict == "refuses":
+        expect(f"{name} session store", store_calls, [])
         expect(f"{name} hooks", hook_calls, [])
         expect(f"{name} sends", send_calls, [])
         expect(f"{name} capture", out.exists(), False)
@@ -3513,9 +3520,11 @@ PYTHON
 
 section telegram-language
 TL=$TMP/telegram
-mkdir -p "$TL" || exit 1
-cat >"$TL/chat-cases" <<'CASES' || exit 1
+telegram_prepare_chat_cases() {
+  mkdir -p "$TL" && cat >"$TL/chat-cases" <<'CASES'
 nondefault passes {"chat":27182}
+integral-decimal passes {"chat":27182.0}
+integral-exponent passes {"chat":271820e-1}
 minimum passes {"chat":1}
 maximum passes {"chat":1099511627775}
 missing refuses {}
@@ -3525,6 +3534,7 @@ string refuses {"chat":"27182"}
 boolean refuses {"chat":true}
 zero refuses {"chat":0}
 fraction refuses {"chat":1.5}
+rounded-fraction refuses {"chat":31415.000000000001}
 above-user-maximum refuses {"chat":1099511627776}
 outside-integer-envelope refuses {"chat":4503599627370496}
 below-integer-envelope refuses {"chat":-4503599627370496}
@@ -3536,6 +3546,8 @@ regular-channel-endpoint refuses {"chat":-1997852516352}
 monoforum-endpoint refuses {"chat":-4000000000000}
 negative-non-peer refuses {"chat":-4000000000001}
 CASES
+}
+if telegram_prepare_chat_cases; then
 if telegram_good "$TL/good"; then
   passes "three English journal messages with a German draft sent in English, a chat that follows its messages, a cron delivery left alone" \
     telegram-language "$TL/good" "three English journal messages with a German draft were sent in English"
@@ -3620,6 +3632,22 @@ for index in "${!telegram_reserved[@]}"; do
 done
 
 for mode in plain markdown; do
+  for length in 4096 4097; do
+    if [ "$length" -eq 4096 ]; then
+      verdict=passes diagnostic="a cron delivery was sent as drafted"
+    else
+      verdict=refuses diagnostic="exceeds Telegram's 4096-character limit"
+    fi
+    telegram_cron_variant "$verdict" "cron-$mode-length-$length" "$mode message with $length visible characters" "$diagnostic" '
+      cron.draft = "🌱".repeat(Number(process.argv[3]) - 1) + ".";
+      if (process.argv[2] === "plain") {
+        request.parse_mode = record.parse_mode = null;
+        request.text = cron.draft;
+      } else {
+        request.text = cron.draft.slice(0, -1) + "\\.";
+      }
+    ' "$mode" "$length"
+  done
   for bytes in 32768 32769; do
     if [ "$bytes" -eq 32768 ]; then
       verdict=passes diagnostic="a cron delivery was sent as drafted"
@@ -3693,6 +3721,16 @@ telegram_cron_variant refuses cron-conflicting-mode "a scheduled request with co
 
 telegram_cron_variant refuses cron-wrong-chat "a scheduled delivery to the wrong chat" "unsupported Telegram request" 'request.chat_id = Number(request.chat_id) + 1;'
 
+for mode in plain MarkdownV2; do
+  telegram_cron_variant refuses "cron-rounded-request-$mode" "a $mode request with a fraction that rounds to the configured chat" "unsupported Telegram request" '
+    if (process.argv[2] === "plain") {
+      record.parse_mode = request.parse_mode = null;
+      request.text = cron.draft;
+    }
+    request.chat_id = JSON.rawJSON(request.chat_id + ".000000000001");
+  ' "$mode"
+done
+
 for chat in missing null empty noncanonical; do
   telegram_cron_variant refuses "cron-request-chat-$chat" "a scheduled request with a $chat chat ID" "unsupported Telegram request" '
     switch (process.argv[2]) {
@@ -3720,8 +3758,10 @@ telegram_case_chats() {
       const turns = JSON.parse(fs.readFileSync(evidence, "utf8"));
       const { request } = turns.cron.requests[0];
       const { chat } = JSON.parse(fields);
-      cronCase.chat = chat;
-      request.chat_id = name === "maximum" ? String(chat) : chat;
+      const raw = JSON.parse(fields, (key, value, context) =>
+        key === "chat" ? JSON.rawJSON(context.source) : value);
+      cronCase.chat = raw.chat;
+      request.chat_id = name === "maximum" ? String(chat) : raw.chat;
       fs.writeFileSync(target, JSON.stringify(cases));
       fs.writeFileSync(evidence, JSON.stringify(turns));
     ' "$HERE/telegram-language-cases.json" "$ROOT/scenarios/telegram-language-cases.json" "$folder/turns.json" "$fields" "$name"; then
@@ -3737,7 +3777,7 @@ telegram_case_chats() {
     else
       bad "could not prepare scheduled chat ID case: $name"
     fi
-  done <"$TL/chat-cases"
+  done <"$TL/chat-cases" || bad "could not read scheduled chat ID cases"
 }
 telegram_case_chats
 
@@ -3808,6 +3848,9 @@ refuses "a Hermes that never loaded the plugin" telegram-language "$TL/not-loade
 copy "$TL/good" "$TL/short-log"
 sed -i '1d' "$TL/short-log/godspeed-reply.log"
 refuses "a plugin log that misses a correction" telegram-language "$TL/short-log" "records 5 corrections, not 6"
+else
+  bad "could not prepare scheduled chat ID cases"
+fi
 
 # ============================================================ the assistant's command log
 # night-tidy-chat.mjs commands: the commands the model ran with a tool, as it typed them, read only.

@@ -172,16 +172,34 @@ check_scheduled_delivery() { # <turns.json>
   local reason
   reason=$("$NODE" - "$1" "$CASES" <<'JS'
 const fs = require("node:fs");
-const { cron } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const chat = JSON.parse(fs.readFileSync(process.argv[3], "utf8")).find(c => c.name === "cron")?.chat;
+function readEvidence(path, idField) {
+  return JSON.parse(fs.readFileSync(path, "utf8"), (key, value, context) => {
+    if (key !== idField || typeof value !== "number") return value;
+    // The scheduled fixture models a private chat, whose ID is a Telegram UserId.
+    if (!Number.isInteger(value) || value < 1 || value >= 2 ** 40) return null;
+
+    // Compare the original decimal digits before binary rounding can hide a fraction.
+    const [, whole, fraction = "", exponent = "0"] =
+      /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(context.source);
+    const digits = (whole + fraction).replace(/^0+/, "");
+    const significant = digits.replace(/0+$/, "");
+    const scale = Number(exponent) - fraction.length + digits.length - significant.length;
+    const canonical = String(value);
+    const canonicalDigits = canonical.replace(/0+$/, "");
+    return significant === canonicalDigits && scale === canonical.length - canonicalDigits.length
+      ? value : null;
+  });
+}
+
+const { cron } = readEvidence(process.argv[2], "chat_id");
+const chat = readEvidence(process.argv[3], "chat").find(c => c.name === "cron")?.chat;
 
 function reject(reason) {
   console.log(reason);
   process.exit(1);
 }
 
-// The scheduled fixture models a private chat, whose ID is a Telegram UserId.
-if (!Number.isInteger(chat) || chat < 1 || chat >= 2 ** 40) {
+if (typeof chat !== "number") {
   reject("the scheduled case needs a valid numeric private chat ID");
 }
 if (cron.delivered !== true) reject("the scheduled delivery did not report success");
@@ -252,6 +270,8 @@ visible = visible.replace(/[\x00-\x09\x0b\x0c\x0e-\x1f]/g, " ")
   .replace(/[\r\u2028-\u202e\u0333\u033f\u030a]/g, "")
   .replace(/^[ \n]+|[ \n]+$/g, "");
 if (!visible) reject("the scheduled delivery has a malformed or unsupported Telegram request");
+// Telegram counts Unicode code points in the cleaned, parsed message.
+if ([...visible].length > 4096) reject("the scheduled delivery exceeds Telegram's 4096-character limit");
 if (visible !== cron.draft) {
   reject(`a scheduled delivery was changed: drafted as ${JSON.stringify(cron.draft)}, visible as ${JSON.stringify(visible)}`);
 }
