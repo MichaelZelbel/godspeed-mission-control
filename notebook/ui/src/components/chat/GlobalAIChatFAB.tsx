@@ -57,6 +57,7 @@ import {ChatConnectionEmptyState,chatAIState,stateSaid} from "./ChatConnectionEm
 import {isCurrentAIError,listenForChatOptions} from "@/local/chat-options.mjs";
 import { useChatEntryInView } from "./chat-entry";
 import { BRAIN_PAGE } from "@/lib/brain-page";
+import { askAddon, type AddonProposal } from "@/lib/addon-chat";
 import { personLabel } from "@/components/timeline/people";
 type ChatMessage = PersistedChatMessage;
 type SizeMode = "docked" | "expanded" | "fullscreen";
@@ -73,6 +74,16 @@ function loadSizeMode(): SizeMode {
 // lib/brain-page.ts). Each message carries the page's name, the server tells the assistant what
 // the page shows (core/domains.mjs), and an answer that changed it tells the page to show it.
 type PageContext={page:string;label:string;toggleEvent?:string;changedEvent?:string};
+export type AddonChatContext = {
+  addon: string;
+  page: string;
+  prepare: () => Promise<{
+    field?: string;
+    proposal_id?: string;
+    receive: (proposal: AddonProposal) => void;
+    onDraftUnavailable?: () => void;
+  }>;
+};
 // The same conversation opened in its own window (/dashboard/chat?page=identity).
 const PAGE_CHATS:Record<string,PageContext>={identity:{page:'identity',label:BRAIN_PAGE.label}};
 export const OPEN_CHAT_EVENT="godspeed:open-chat";
@@ -81,7 +92,7 @@ class Resend{constructor(readonly index:number){}}
 // Opens the floating chat when one is on the page, and sends `message` there when one is given (the
 // dashboard's "Tell Godspeed about you" sends "context"); returns false when no floating chat answered.
 export function openFloatingChat(message?:string){const event=new CustomEvent(OPEN_CHAT_EVENT,{cancelable:true,detail:{message}});window.dispatchEvent(event);return event.defaultPrevented;}
-export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext}) {
+export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,initiallyOpen=false}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;initiallyOpen?:boolean}) {
   const { user, session } = useAuth();
   const location = useLocation();
   const talkId=page?new URLSearchParams(location.search).get('talk'):null;
@@ -93,7 +104,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   useEffect(()=>{const vv=window.visualViewport;const target:EventTarget=vv??window;const read=()=>setVisibleHeight(vv?.height??window.innerHeight);read();target.addEventListener("resize",read);return()=>target.removeEventListener("resize",read);},[]);
   // A narrow window shows one way into the chat at a time (chat-entry.ts, issue #530).
   const entryInView = useChatEntryInView();
-  const [open, setOpen] = useState(page);
+  const [open, setOpen] = useState(page || initiallyOpen);
   const openChangeRef=useRef(onOpenChange);openChangeRef.current=onOpenChange;
   useEffect(()=>{openChangeRef.current?.(open);},[open]);
   const toggleEvent=pageContext?.toggleEvent??"godspeed:toggle-note-chat";
@@ -220,8 +231,9 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
 
   // Persist on every change
   useEffect(() => {
+    if (addonChat) return;
     persistScopedChat(chatBinding,chatKey,(saved:PersistedChatState)=>saveChatState(user?.id,contextKey,saved));
-  }, [chatBinding,chatKey,contextKey,user?.id]);
+  }, [chatBinding,chatKey,contextKey,user?.id,addonChat]);
 
   // Keyboard shortcut: Cmd/Ctrl+Shift+K; Escape steps size down before closing
   useEffect(() => {
@@ -247,7 +259,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     return () => window.removeEventListener("keydown", handler);
   }, [page, embedded, open, effectiveMode, isMobile, setSizeMode]);
 
-  useEffect(()=>{if(open)setState(loadChatState(user?.id,contextKey));},[open]);
+  useEffect(()=>{if(open&&!addonChat)setState(loadChatState(user?.id,contextKey));},[open]);
   useEffect(()=>{const changed=(event:Event)=>{if((event as CustomEvent).detail?.key===contextKey)setState(loadChatState(user?.id,contextKey));};window.addEventListener('godspeed:chat-history-updated',changed);return()=>window.removeEventListener('godspeed:chat-history-updated',changed);},[contextKey,user?.id,setState]);
 
   // Focus textarea when opened
@@ -288,9 +300,9 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   const deliver = useCallback(
     (key: string, userId: string | undefined, ctx: string, next: PersistedChatState) => {
       if (chatKeyRef.current === key) setState(next);
-      else saveChatState(userId, ctx, next);
+      else if (!addonChat) saveChatState(userId, ctx, next);
     },
-    [setState],
+    [setState, addonChat],
   );
 
   /** Fold older turns into the summary after the reply is shown, without holding it back. */
@@ -342,6 +354,21 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     setIsLoading(true);setSendingAt(at);stoppedRef.current=false;requestRef.current=crypto.randomUUID();
 
     try {
+      if (addonChat) {
+        const { field, proposal_id, receive, onDraftUnavailable } = await addonChat.prepare();
+        if (stoppedRef.current) return;
+        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: userMsg.content }, requestRef.current);
+        if (stoppedRef.current) return;
+        if (response.draftUnavailable) onDraftUnavailable?.();
+        if (response.proposal) receive(response.proposal);
+        setState({
+          ...nextState,
+          messages: [...nextState.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
+            { role: "assistant", content: response.reply }, ...nextState.messages.slice(at + 1)],
+        });
+        triggerCreditsRefresh();
+        return;
+      }
       // The AI is asked an earlier message now, with everything said since as its context.
       const apiMessages = buildApiMessages(failed && at < nextState.messages.length - 1
         ? {
@@ -511,7 +538,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     } finally {
       setIsLoading(false);setSendingAt(null);requestRef.current=null;
     }
-  }, [input, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
+  }, [input, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
 
   // A message handed in with openFloatingChat goes out once the panel is open and free; after a
   // moment, so the conversation the panel just loaded is the one it is added to.
@@ -549,7 +576,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
 
   if (!user) return null;
 
-  const emptyText = pageChat
+  const emptyText = addonChat ? "Ask about this page or request a change to a field." : pageChat
     ? "Ask me to change any part of this page by its number, for example \"Change rule 3 so that it also covers bookings\"."
     : collectionId
     ? "Ask me to add, update, or search items in this collection."
@@ -642,9 +669,9 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
               </div>
               {page&&state.messages.length>0&&<Button variant="ghost" className="h-11 shrink-0 max-sm:w-11 max-sm:px-0" aria-label="Clear conversation" title="Clear conversation" onClick={handleClear} disabled={isLoading || isClearing}><Trash2 className="h-4 w-4 sm:hidden" aria-hidden="true"/><span className="max-sm:hidden">Clear conversation</span></Button>}
               {!page&&<div className="flex items-center gap-1 shrink-0">
-                <a className="inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded hover:bg-muted" href={popOutHref} target="_blank" rel="noreferrer" aria-label="Open chat in a new window" title="Open chat in a new window"><ExternalLink className="h-4 w-4"/></a>
+                {!addonChat && <a className="inline-flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded hover:bg-muted" href={popOutHref} target="_blank" rel="noreferrer" aria-label="Open chat in a new window" title="Open chat in a new window"><ExternalLink className="h-4 w-4"/></a>}
                 {!embedded&&<span className="text-[10px] text-muted-foreground hidden xl:inline mr-1">Ctrl+Shift+K</span>}
-                {state.messages.length > 0 && (
+                {!addonChat && state.messages.length > 0 && (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -827,7 +854,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
             </div>
 
             <div className="shrink-0 pt-3 pb-1 px-1">
-              <ChatComposer compact={embedded} value={input} onChange={setInput} onSend={sendMessage} onStop={stopReply} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
+              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} onChange={setInput} onSend={sendMessage} onStop={stopReply} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
               <p className="text-[11px] text-muted-foreground text-center pt-2 max-sm:hidden">Enter to send · Shift+Enter for a new line</p>
             </div>
           </div>

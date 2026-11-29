@@ -39,7 +39,9 @@ import {notebookTotals} from './memory-tools.mjs';
 import { spawn } from 'node:child_process';
 import {ApiKeys,toolScope} from '../core/api-keys.mjs';
 import {Telegram} from '../core/telegram.mjs';
-import {NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
+import {isProposalRequest} from '../shared/addon-proposal.ts';
+import {addonFieldAccess} from '../core/addon-chat.mjs';
+import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
 import {savedBriefAnswer} from '../core/briefing.mjs';
 import {browserChat} from './browser-chat.mjs';
 import {KEPT_FILE} from '../core/ai-failures.mjs';
@@ -249,7 +251,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // Every reader of the AI's state reads the newest provider result, refused or an outage (#590).
   provider=trackAIHealth(provider);
   const descriptor=originalRuntime?assistant.descriptor??null:null;
-  const lifecycle=originalRuntime?new HermesLifecycle():null,domains=new Domains(query,{provider}),recordRoutines=()=>new Scheduler(store,{device,executor:jobExecutor(provider,query),only:NativeScheduler.recordKinds,delivery:'notebook'}),scheduler=assistantMissing?recordRoutines():originalRuntime?new NativeScheduler(store,{...descriptor,device,lifecycle,records:recordRoutines()}):new Scheduler(store,{device,query,executor:jobExecutor(provider,query)});scheduler.onProgress=beat;scheduler.onFailure=error=>console.error('Godspeed Mission Control: a routine could not be created, the next tick tries again:',error.message);
+  const lifecycle=originalRuntime?new HermesLifecycle():null,domains=new Domains(query,{provider,addonNotebook}),recordRoutines=()=>new Scheduler(store,{device,executor:jobExecutor(provider,query),only:NativeScheduler.recordKinds,delivery:'notebook'}),scheduler=assistantMissing?recordRoutines():originalRuntime?new NativeScheduler(store,{...descriptor,device,lifecycle,records:recordRoutines()}):new Scheduler(store,{device,query,executor:jobExecutor(provider,query)});scheduler.onProgress=beat;scheduler.onFailure=error=>console.error('Godspeed Mission Control: a routine could not be created, the next tick tries again:',error.message);
   // The one AI-availability state lives in the provider itself (provider.health(),
   // core/ai-health.mjs), fed by every connection check and every chat or AI action. Nothing here
   // keeps a second answer to whether the AI can be used (#806). These two only pace and share the
@@ -425,6 +427,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   };
   // One handler for both doors; `remote` and `auth` are the door's own.
   const handle = (remote, auth, onWebDoor = false) => async (req, res) => {
+    const addonSession = req => auth.remote ? 'web:'+hash(auth.cookie(req)) : 'local';
     const authorized = (req, route) => auth.authorized(req) || pairedMedia(req, route);
     try {
       const url = new URL(req.url, 'http://localhost'), route = url.pathname;
@@ -704,24 +707,38 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if(route==='/api/addons'&&req.method==='GET'){const links=pages.list();return send(res,200,{addons:await Promise.all(addons.list().map(async a=>({...a,...(links[a.id]?{page:links[a.id]}:{}),...(a.installed?await addonNotebook.summary(a.id):{})})))});}
       // An add-on's pages in the notebook (core/addon-notebook.mjs): the page with its fields' current values, a field write, an action and a job. Each names an installed add-on and a part its own `pages` answered.
       if(route==='/api/addons/events'&&req.method==='GET')return streamAddons(res,()=>authorized(req,route));
-      const addonRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/(pages|field|action|job)(?:\/([A-Za-z0-9._-]{1,80}))?$/.exec(route);
+      const addonRoute=/^\/api\/addons\/([a-z0-9-]{1,60})\/(pages|field|field-proposal|action|job)(?:\/([A-Za-z0-9._-]{1,80}))?$/.exec(route);
       if(addonRoute){
         const [,addonId,what,rest]=addonRoute,missing=()=>send(res,404,{error:'That page is not there.'});
         const bindingOf=({note,section})=>hash([note,section]);
         if(what==='pages'&&req.method==='GET'&&rest){
           const page=await addonNotebook.page(addonId,rest);if(!page)return missing();
           const field=(read,bind)=>{try{return read(store,bind); }catch(error){if(error.status)return '';throw error;}};
+          const visible=addonFieldAccess(query,page);
           const parts=page.parts.map(p=>{
-            if(p.kind==='text')return {...p,binding:bindingOf(p.bind),value:field(readField,p.bind)};
-            if(p.kind==='list'){const base=field(readListField,p.bind);return {...p,binding:bindingOf(p.bind),base,items:listItems(base)};}
+            if(p.bind){
+              const aiVisible=visible.has(p.id);
+              const bound={...p,binding:bindingOf(p.bind),aiVisible,aiEligible:aiVisible&&!p.aiHookInvalid};
+              if(p.kind==='text')return {...bound,value:field(readField,p.bind)};
+              const base=field(readListField,p.bind);
+              return {...bound,base,items:listItems(base)};
+            }
             if(p.kind==='people')return {...p,people:store.list('contacts').filter(c=>!c.is_trashed&&!c.merged_into&&p.filter.property&&p.filter.value&&String(c.metadata?.[p.filter.property]??c[p.filter.property]??'')===p.filter.value).map(c=>({id:c.id,name:c.name}))};
             if(p.kind==='note'){let id='';try{id=noteOf(store,p.note).id;}catch{}return {...p,note:undefined,noteId:id};}
             return p;
           }).map(({bind,...p})=>p);
           return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts});
         }
+        if(what==='field-proposal'&&req.method==='POST'&&!rest){
+          const input=JSON.parse(await body(req,262144)),session=addonSession(req);
+          if(!isProposalRequest(input))return send(res,400,{error:'Send a valid draft to prepare or save.'});
+          const result=input.operation==='prepare'
+            ?await domains.addonChat.prepare(addonId,input,session)
+            :await domains.addonChat.accept(addonId,input,session);
+          return send(res,200,result);
+        }
         if(what==='field'&&req.method==='POST'&&!rest){
-          const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='text'||p.kind==='list'));
+          const input=JSON.parse(await body(req,262144)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&p.bind);
           if(!part)return missing();
           if((Object.hasOwn(input,'note')&&input.note!==part.bind.note)||
              (Object.hasOwn(input,'bind')&&input.bind?.note!==part.bind.note)){
@@ -962,20 +979,22 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if (route.startsWith('/api/functions/') && req.method === 'POST') {
         const name=route.slice('/api/functions/'.length),input=JSON.parse(await body(req));
         // A chat summary is read-only (Domains.summarizeChat): no message, receipt or retained conversation.
-        const isChat=NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize',id=isChat?input.request_id:undefined;
+        const isAddonChat=name===ADDON_CHAT_FUNCTION;
+        const retainChat=RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize';
+        const isChat=(isAddonChat&&input.mode!=='summarize')||retainChat,id=isChat?input.request_id:undefined;
         // A saved connection the notebook can no longer read (#826): every chat function, a summary
         // included, says what Settings says and asks the provider loaded before the damage nothing.
         // Read before the settings-only check: with the file damaged, its advice cannot be followed.
         if(NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&domains.provider&&!assistantMissing&&chatAIAvailability()==='unreadable')throw new Error(AI_CONNECTION_UNREADABLE_STATUS);
-        if(isChat&&domains.provider&&!assistantMissing&&settingsOnlyAI()&&!savedBriefAnswer(store,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||''))throw new Error(SETTINGS_ONLY_AI_STATUS+'. '+SETTINGS_ONLY_AI_HELP);
+        if(isChat&&domains.provider&&!assistantMissing&&settingsOnlyAI()&&((isAddonChat&&input.draft)||!savedBriefAnswer(store,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'')))throw new Error(SETTINGS_ONLY_AI_STATUS+'. '+SETTINGS_ONLY_AI_HELP);
         if(isChat&&id&&(!/^[a-f0-9-]{36}$/.test(id)||chatRequests.has(id)))throw new Error('Invalid chat request');
-        const receiptId=isChat&&id?'chat-request-'+id:null,requestHash=hash({name,input}),previous=receiptId?store.get('command_receipts',receiptId):null;
+        const receiptId=retainChat&&id?'chat-request-'+id:null,requestHash=hash({name,input}),previous=receiptId?store.get('command_receipts',receiptId):null;
         if(previous){if(previous.request_hash!==requestHash)throw Error('Chat retry differs from the retained request');if(previous.state==='verified')return send(res,200,{data:previous.result,error:null});throw Error('This interrupted chat request needs review before replay');}
         const controller=new AbortController();if(isChat&&id)chatRequests.set(id,controller);
         const isSearch=name==='search-notes-semantic',abortSearch=()=>{if(!res.writableEnded)controller.abort();};
         if(isSearch){req.once('aborted',abortSearch);res.once('close',abortSearch);}
         try{
-          if(isChat){
+          if(retainChat){
             const person=input.contact_id||input.person_id||input.personId;
             if(person){input.contact_id=person;input.person_id=person;input.conversation_id='notebook:person:'+person;}
             input.message||=input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
@@ -987,8 +1006,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             },{signal:controller.signal});
           }
           if(receiptId)await store.saveAsync('command_receipts',{id:receiptId,state:'attempted',request_hash:requestHash},undefined,{signal:controller.signal});
-          const data=name.startsWith('mc-api-keys')?apiKeys.invoke(name,input):await domains.invoke(name,{...input,...(isChat||isSearch?{signal:controller.signal}:{})});
-          if(isChat)await retainCompletedConversation(store,input,data,{asyncWriter:true,signal:controller.signal});
+          const data=name.startsWith('mc-api-keys')?apiKeys.invoke(name,input):await domains.invoke(name,{...input,...(isChat||isSearch?{signal:controller.signal}:{})},isAddonChat?{session:addonSession(req)}:undefined);
+          if(retainChat)await retainCompletedConversation(store,input,data,{asyncWriter:true,signal:controller.signal});
           if(receiptId)await store.saveAsync('command_receipts',{id:receiptId,state:'verified',result:data},undefined,{signal:controller.signal});
           return send(res,200,name==='backfill-media-analysis'?data:{data,error:null});
         }catch(raw){
