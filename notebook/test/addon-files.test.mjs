@@ -72,9 +72,9 @@ if(verb==='pages'){
         const {job,operation}=envelope.resume;
         if(current?.job!==job||JSON.stringify(current.scope)!==JSON.stringify({part,file,fileAction}))return null;
         write('resume-calls.json',read('resume-calls.json',0)+1);
-        if(current.operation===operation)return current;
+        if(current.operations?.includes(operation))return current;
         if(current.state!=='ask')return null;
-        const next={...current,operation,state:'working',message:'Resumed.'};
+        const next={...current,operations:[...(current.operations??[]),operation],state:'working',message:'Resumed.'};
         delete next.choices;
         write('resume.json',input);
         write('answers.json',read('answers.json',0)+1);
@@ -127,10 +127,10 @@ if(verb==='pages'){
     else if(flag==='--stop'&&read('continuable.json',false)){
       const {operation}=JSON.parse(fs.readFileSync(0,'utf8'));
       if(!operation)process.exit(2);
-      if(current.operation!==operation&&['working','ask'].includes(current.state)){
+      if(!current.operations?.includes(operation)&&['working','ask'].includes(current.state)){
         write('stops.json',read('stops.json',0)+1);
         delete current.choices;
-        Object.assign(current,{operation,state:read('keep-stopping.json',false)?'working':'failed',message:'Stopped.'});
+        Object.assign(current,{operations:[...(current.operations??[]),operation],state:read('keep-stopping.json',false)?'working':'failed',message:'Stopped.'});
         write('job.json',current);
       }
     }else if(flag==='--stop'&&current.state==='working'){
@@ -418,6 +418,7 @@ test('a recovered continuation reserves the original request and applies only th
   await json(mutate(second,'stop',{phase:waiting.phase}),409);
   const stopped=await json(mutate(second,'stop',{phase:resumed.phase}));
   assert.equal(stopped.state,'failed');
+  assert.equal(w.read('job.json').operations.length,2);
   assert.deepEqual(fs.readdirSync(dir),[]);
   assert.equal((await json(mutate(first,'answer',{phase:waiting.phase,answer:applied.answer}))).state,'failed');
 
