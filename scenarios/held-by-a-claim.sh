@@ -24,7 +24,7 @@
 #   bash scenarios/held-by-a-claim.sh --check <folder>
 #
 # What it keeps for its checking part:
-#   hold.txt                what mc-holds hold answered (the claim's file is its first word)
+#   hold.txt                what mc-holds hold answered (the claim ID before the colon)
 #   day1-holds.txt, day1-moves.md, day1-held.md, day1-decision.md, day1-decide.txt, day1-work.json
 #   day2-holds.txt, day2-moves.md, day2-decision.md, day2-decide.txt, day2-work.json
 #                           the run folder's files, what mc-decide printed, and `mc-work list --json`
@@ -36,6 +36,7 @@ scenario_arguments "$@"
 DAY0=2026-11-19
 DAY1=2026-11-20
 DAY2=2026-11-21
+EXPECTED_CLAIM="the-book--interview-stance--$DAY0"
 INTERVIEW="Answer Podcast X's interview invitation about the book"
 NOTE="Send the launch note to Jane Doe"
 
@@ -129,18 +130,20 @@ check() { # <evidence folder>
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a held step"
   kept_all "$folder" 'what the two decisions did' hold.txt day1-holds.txt day1-moves.md day1-decision.md day1-decide.txt day1-work.json \
     day2-holds.txt day2-moves.md day2-decision.md day2-decide.txt day2-work.json
-  claim=$(awk '{sub(/:$/,"",$1); print $1; exit}' "$folder/hold.txt")
-  case $claim in world/claims/*.md) ;; *) fail "mc-holds hold wrote no claim: $(tr '\n' ' ' <"$folder/hold.txt")" ;; esac
-  grep -qF "$claim: postponed" "$folder/day1-holds.txt" || fail "holds.txt on day 1 does not name the hold $claim: $(tr '\n' ' ' <"$folder/day1-holds.txt")"
+  claim=$(awk -F ': ' 'NR == 1 && NF > 1 { print $1; exit }' "$folder/hold.txt")
+  [ "$claim" = "$EXPECTED_CLAIM" ] ||
+    fail "mc-holds hold wrote no claim with ID $EXPECTED_CLAIM: $(tr '\n' ' ' <"$folder/hold.txt")"
+  # The daily decision runs mc-holds list separately, reading the hold back from the notebook.
+  grep -q "^$claim: postponed," "$folder/day1-holds.txt" || fail "holds.txt on day 1 does not name the hold $claim: $(tr '\n' ' ' <"$folder/day1-holds.txt")"
 
   # day 1: held off the moves, the card and the register, and the claim named for each.
   grep -q "^### [0-9]*\. $INTERVIEW" "$folder/day1-moves.md" && fail "day 1 still proposes the interview the person postponed"
   for_you "$folder/day1-decision.md" | grep -qF "Podcast X" &&
     fail "day 1's card still asks about the interview: $(for_you "$folder/day1-decision.md" | tr '\n' ' ' | cut -c1-200)"
-  grep -q "^held: move [0-9]* \"$INTERVIEW\" by $claim" "$folder/day1-decide.txt" ||
+  grep -q "^held: move [0-9]* \"$INTERVIEW\" by $claim$" "$folder/day1-decide.txt" ||
     fail "the decision's output on day 1 does not name the claim that held the interview move ($claim)"
   card=$(row_field "$folder/day1-work.json" apply-answer-interview id) || fail "day 1's register has no interview step"
-  grep -q "^held: $card \".*\" by $claim" "$folder/day1-decide.txt" ||
+  grep -q "^held: $card \".*\" by $claim$" "$folder/day1-decide.txt" ||
     fail "the decision's output on day 1 does not name the claim that held the carried step $card ($claim)"
   held=$(row_field "$folder/day1-work.json" apply-answer-interview held_by)
   [ "$held" = "$claim" ] || fail "on day 1 the register lists the interview step as held by [$held], not by $claim"
@@ -155,7 +158,7 @@ check() { # <evidence folder>
   grep -q "^### [0-9]*\. $INTERVIEW" "$folder/day2-moves.md" ||
     fail "day 2, after the book's beta claim ended, still holds the interview move back"
   grep -q '^held:' "$folder/day2-decide.txt" && fail "day 2 still holds a step: $(grep '^held:' "$folder/day2-decide.txt" | head -n 1)"
-  held=$(row_field "$folder/day2-work.json" apply-answer-interview held_by)
+  held=$(row_field "$folder/day2-work.json" apply-answer-interview held_by) || fail "day 2's register has no interview step"
   [ -z "$held" ] || fail "on day 2 the register still lists the interview step as held by $held"
   for_you "$folder/day2-decision.md" | grep -qi 'held back' && fail "day 2's card is still held back"
   grep -q "^decided $DAY2" "$folder/day2-decide.txt" || fail "the decision of $DAY2 did not end decided: $(tail -n 1 "$folder/day2-decide.txt")"
