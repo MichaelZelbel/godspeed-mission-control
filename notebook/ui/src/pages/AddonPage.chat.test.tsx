@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Link, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
@@ -25,7 +25,7 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   const proposal = { id: "next", token: "preview", baseline: "original", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
   invoke.mockResolvedValue({ data: { reply: "Review the About draft.", proposal }, error: null });
   const receive = vi.fn();
-  const prepare = vi.fn(async () => ({ field: "about", proposal_id: "previous", receive }));
+  const prepare = vi.fn(async () => ({ request: { field: "about", proposal_id: "previous" }, receive }));
   const chat = { addon: "wingman", page: "profile", prepare };
   const client = new QueryClient();
   const view = (visibility: string) => <QueryClientProvider client={client}><MemoryRouter>
@@ -59,7 +59,8 @@ const preview = {
   ],
 };
 
-function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
+function showPage({ privateSaveFails = false, refreshFails = false, choice = false } = {}) {
+  let command = "plan-trip";
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
   let accepted = false;
@@ -79,7 +80,9 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
         { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
         { id: "summary", kind: "text", label: "Summary", binding: "same", aiEligible: true, value },
         { id: "likes", kind: "list", title: "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
-        { id: "plan", kind: "action", label: "Plan", inputs: [{ id: "city", label: "City" }] },
+        choice
+          ? { id: "plan", kind: "choice", title: "Plan", action: command, value: "", choices: [{ id: "riga", title: "Riga" }] }
+          : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: "city", label: "City" }] },
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -115,7 +118,7 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
         <Route path="/" element={<p>Notebook home</p>} /></Routes>
     </MemoryRouter>
   </AddonDraftsProvider></QueryClientProvider>);
-  return { writes, actions, manual: () => pendingManual };
+  return { writes, actions, manual: () => pendingManual, changeCommand: () => { command = "new-plan"; } };
 }
 
 it("edits, undoes and remounts a linked draft before saving the checked group once", async () => {
@@ -392,9 +395,106 @@ it("restores a page's chat, draft and action question after visiting another add
   expect(await screen.findByText("Review your draft.", undefined, WAIT)).toBeVisible();
   expect(screen.getByText("Which day?")).toBeVisible();
   expect(actions).toEqual([{ city: "Riga" }]);
+  const city = screen.getByRole("textbox", { name: "City" });
+  expect(city).toHaveValue("Riga");
+  fireEvent.change(city, { target: { value: "Berlin" } });
   fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
   fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await screen.findByText("Follow-up received.", undefined, WAIT);
-  expect(actions).toEqual([{ city: "Riga" }, { city: "Riga", answer: "Monday" }]);
+  expect(actions).toEqual([{ city: "Riga" }, { city: "Berlin", answer: "Monday" }]);
   expect(writes).toEqual([]);
+});
+
+it.each(["draft", "dock"])("queues a late ordinary %s preview after leaving its page", async source => {
+  let finish!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  if (source === "draft") fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
+  else {
+    fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  }
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  await act(async () => finish({ data: { reply: "A late preview", proposal: preview } }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Original");
+  fireEvent.click(await screen.findByRole("button", { name: "Review later draft" }, WAIT));
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft text");
+});
+
+function startAction(choice: boolean) {
+  fireEvent.click(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" }));
+}
+
+it.each([false, true])("invalidates a retained question when its command changes (choice: %s)", async choice => {
+  const { changeCommand, actions } = showPage({ choice });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Which day?", undefined, WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  changeCommand();
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByText("Which day?")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  expect(actions).toHaveLength(1);
+});
+
+it.each([
+  [false, "done"], [false, "ask"], [false, "failed"], [true, "done"], [true, "ask"], [true, "failed"],
+] as const)("settles a %s choice action after departure with result %s", async (choice, state) => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action") && JSON.parse(String(options?.body)).input.answer) {
+      return new Promise(resolve => { finish = resolve; });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Which day?", undefined, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByText("Which day?")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  const message = "Settled after leaving.";
+  await act(async () => finish(new Response(JSON.stringify(state === "failed" ? { error: message } : { state, message }),
+    { status: state === "failed" ? 503 : 200 })));
+  expect(await screen.findByText(message, undefined, WAIT)).toBeVisible();
+  if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+});
+
+it("keeps the newer action result when an earlier visit settles late", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/action")) return normalFetch(url, options);
+    const { input } = JSON.parse(String(options?.body));
+    if (input.city === "Riga") return new Promise(resolve => { finish = resolve; });
+    return new Response(JSON.stringify({ state: "done", message: "Berlin is ready." }));
+  });
+  const city = await screen.findByRole("textbox", { name: "City" }, WAIT);
+  fireEvent.change(city, { target: { value: "Riga" } });
+  startAction(false);
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  const restored = await screen.findByRole("textbox", { name: "City" }, WAIT);
+  expect(restored).toHaveValue("Riga");
+  fireEvent.change(restored, { target: { value: "Berlin" } });
+  startAction(false);
+  await screen.findByText("Berlin is ready.", undefined, WAIT);
+  await act(async () => finish(new Response(JSON.stringify({ state: "ask", message: "Which day in Riga?" }))));
+  expect(screen.getByText("Berlin is ready.")).toBeVisible();
+  expect(screen.queryByText("Which day in Riga?")).toBeNull();
 });

@@ -759,6 +759,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(what==='action'&&req.method==='POST'&&!rest){
           const input=JSON.parse(await body(req,65536)),page=await addonNotebook.page(addonId,String(input.page)),part=page?.parts.find(p=>p.id===input.part&&(p.kind==='action'||p.kind==='choice'));
           if(!part?.action)return missing();
+          if(input.action!==undefined&&input.action!==part.action)return send(res,409,{error:'The add-on changed this action. Reload the page and try again.'});
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===input.input?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
           return send(res,200,await addonNotebook.action(addonId,part.action,input.input));
         }

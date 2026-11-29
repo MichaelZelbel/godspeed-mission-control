@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
@@ -41,7 +41,10 @@ function show({ about = "", url = "/dashboard/addons/guided/profile", steps = fa
   }));
   render(<QueryClientProvider client={new QueryClient()}><AddonDraftsProvider>
     <MemoryRouter initialEntries={[url]}>
-      <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} /></Routes>
+      <Link to="/">Leave page</Link>
+      <Link to="/dashboard/addons/guided/profile">Return to page</Link>
+      <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} />
+        <Route path="/" element={<p>Notebook home</p>} /></Routes>
     </MemoryRouter>
   </AddonDraftsProvider></QueryClientProvider>);
   return writes;
@@ -222,4 +225,136 @@ it("blocks button and typed movement while accepting a draft", async () => {
   expect(asked()).toHaveLength(1);
   await act(async () => finish(new Response(JSON.stringify({ state: "saved", warnings: [] }))));
   expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+});
+
+it.each([
+  ["next", false, /Step 2 of 2: Likes/],
+  ["skip", false, /Step 2 of 2: Likes/],
+  ["back", true, /Step 1 of 2: About/],
+  ["stop", false, null],
+] as const)("moves with typed %s while a dock answer is pending", async (command, second, destination) => {
+  let complete!: (value: unknown) => void;
+  const field = second ? "likes" : "about";
+  invoke.mockResolvedValueOnce({ data: { reply: "What should this say?", walkQuestion: "step-question" } });
+  invoke.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  const writes = show({ about: second ? "Written." : "", steps: second, listLikes: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByText("What should this say?", undefined, WAIT);
+  await chat("An answer");
+  await waitFor(() => expect(asked()[1]).toMatchObject({ field, walk_question: "step-question" }), WAIT);
+  const message = screen.getByRole("textbox", { name: "Message" });
+  fireEvent.change(message, { target: { value: command } });
+  if (command === "skip") fireEvent.keyDown(message, { key: "Enter" });
+  else fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  if (destination) await screen.findByText(destination, undefined, WAIT);
+  else expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Stop reply" })).toBeNull();
+  await act(async () => complete({ data: { reply: "Obsolete reply", proposal: {
+    ...proposalFor(field, field, true), fields: [{ id: field, label: field, value: field === "likes" ? ["Obsolete"] : "Obsolete", explicit: true }],
+  } } }));
+  expect(screen.queryByText("Obsolete reply")).toBeNull();
+  expect(screen.queryByDisplayValue("Obsolete")).toBeNull();
+  expect(screen.queryByText(/Another draft is ready/)).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+it.each([false, true])("keeps edited words while the next field gets a preview (typed answer: %s)", async typed => {
+  invoke.mockImplementation(async (_name: string, { body }: { body: { field: string } }) =>
+    ({ data: { reply: "Here is a draft.", proposal: proposalFor(body.field, body.field, true) } }));
+  if (typed) {
+    invoke.mockResolvedValueOnce({ data: { reply: "First draft.", proposal: proposalFor("about", "About") } });
+    invoke.mockResolvedValueOnce({ data: { reply: "What do you enjoy?", walkQuestion: "likes-question" } });
+  }
+  show({ listLikes: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "Keep my edits." } });
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  if (typed) {
+    await screen.findByText("What do you enjoy?", undefined, WAIT);
+    await chat("Ceramics");
+  }
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("Draft for likes");
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review later draft" }));
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Keep my edits.");
+});
+
+it.each([false, true])("retains and closes a guided question on return (typed question: %s)", async typed => {
+  if (typed) invoke.mockResolvedValueOnce({ data: { reply: "Tell me more." } });
+  invoke.mockResolvedValueOnce({ data: { reply: "Where do you live?", walkQuestion: "question-id" } });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  if (typed) {
+    await screen.findByText("Tell me more.", undefined, WAIT);
+    await chat("Draft About.");
+  }
+  await screen.findByText("Where do you live?", undefined, WAIT);
+  expect(screen.queryByText(/This guided question is closed/)).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  expect(await screen.findByText("Where do you live?", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText(/This guided question is closed/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Lead me through" })).toBeVisible();
+  await chat("Riga");
+  await waitFor(() => expect(asked().at(-1)).toMatchObject({ message: "Riga", walk_question: undefined, guided: undefined }), WAIT);
+});
+
+it("keeps a guided continuation through retryable replies and clears it on expiry", async () => {
+  for (const data of [
+    { reply: "Where do you live?", walkQuestion: "question-id" },
+    { reply: "The add-on could not provide guidance. Try again." },
+    { reply: "That question expired.", walkQuestionClosed: true },
+    { reply: "A fresh turn." },
+  ]) invoke.mockResolvedValueOnce({ data });
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByText("Where do you live?", undefined, WAIT);
+  await chat("Riga");
+  await screen.findByText(/could not provide guidance/, undefined, WAIT);
+  await chat("Riga");
+  await screen.findByText("That question expired.", undefined, WAIT);
+  await chat("Riga");
+  await screen.findByText("A fresh turn.", undefined, WAIT);
+  expect(asked().slice(1).map(turn => turn.walk_question)).toEqual(["question-id", "question-id", undefined]);
+});
+
+it("suspends and restores a walk and its draft across a failed page refresh", async () => {
+  show();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let failed = false;
+  vi.mocked(fetch).mockImplementation(async (url, options) => failed && String(url).endsWith("/pages/profile")
+    ? new Response(JSON.stringify({ error: "Temporarily unavailable" }), { status: 503 }) : normalFetch(url, options));
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Save draft and next" }, WAIT);
+  failed = true;
+  fireEvent.focus(window);
+  await screen.findByText("Temporarily unavailable", undefined, WAIT);
+  expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+  failed = false;
+  fireEvent.focus(window);
+  await screen.findByText(/Step 1 of 2: About/, undefined, WAIT);
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
+  expect(asked()).toHaveLength(1);
+});
+
+it.each([false, true])("keeps the post-save refresh warning after moving (last step: %s)", async last => {
+  const writes = show({ about: last ? "Written." : "", steps: last, listLikes: true });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let failed = false;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "accept") failed = true;
+    return failed && String(url).endsWith("/pages/profile") ? new Response(null, { status: 503 }) : normalFetch(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: "Save draft and next" }, WAIT));
+  const warning = await screen.findByText("Saved. Reload this page to see the new values.", undefined, WAIT);
+  expect(writes.filter(write => write.operation === "accept")).toHaveLength(1);
+  failed = false;
+  fireEvent.focus(window);
+  await waitFor(() => expect(warning).not.toBeInTheDocument(), WAIT);
+  if (last) expect(screen.queryByRole("region", { name: "Guided walk" })).toBeNull();
+  else await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT);
 });

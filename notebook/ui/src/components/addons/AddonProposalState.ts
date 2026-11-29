@@ -8,7 +8,7 @@ type Draft = {
 
 type Snapshot = {
   draft?: Draft;
-  waiting?: AddonProposal[];
+  waiting?: Draft[];
   operation?: "checking" | "saving";
 };
 
@@ -30,23 +30,24 @@ export class AddonProposalState {
     for (const listener of this.listeners) listener();
   }
 
-  receive(proposal: AddonProposal, canOverlay: boolean, revises?: string) {
+  receive(proposal: AddonProposal, canOverlay: boolean, revises?: string, prioritize = false) {
     const { draft, waiting = [] } = this.snapshot;
     const replacesDraft = draft && revises === draft.proposal.id &&
       proposal.fields.filter(field => field.explicit).length === Object.keys(draft.values).length &&
       proposal.fields.every(field => !field.explicit || Object.hasOwn(draft.values, field.id));
-    if (canOverlay && (!draft || replacesDraft)) this.install(proposal, waiting);
-    else this.publish({ ...this.snapshot, waiting: [...waiting, proposal] });
-  }
-
-  private install(proposal: AddonProposal, waiting: AddonProposal[]) {
-    this.publish({ ...this.snapshot, waiting, draft: { proposal, values: explicitValues(proposal), checked: true } });
+    const next = { proposal, values: explicitValues(proposal), checked: true };
+    if (canOverlay && (!draft || replacesDraft || prioritize)) {
+      this.publish({ ...this.snapshot, draft: next, waiting: draft && !replacesDraft ? [draft, ...waiting] : waiting });
+    } else {
+      this.publish({ ...this.snapshot, waiting: [...waiting, next] });
+    }
   }
 
   reviewWaiting(proposal: AddonProposal) {
     const { draft, waiting } = this.snapshot;
-    if (draft || !waiting?.includes(proposal)) return;
-    this.install(proposal, waiting.filter(item => item !== proposal));
+    const selected = waiting?.find(item => item.proposal === proposal);
+    if (draft || !selected) return;
+    this.publish({ ...this.snapshot, draft: selected, waiting: waiting?.filter(item => item !== selected) });
   }
 
   edit(id: string, value: AddonFieldValue) {
@@ -87,9 +88,16 @@ export class AddonProposalState {
     if (draft?.checked) this.publish({ ...this.snapshot, draft: { ...draft, checked: false } });
   }
 
+  park(ids: ReadonlySet<string>) {
+    const { draft, waiting = [] } = this.snapshot;
+    if (draft && ids.has(draft.proposal.id)) {
+      this.publish({ ...this.snapshot, draft: undefined, waiting: [draft, ...waiting] });
+    }
+  }
+
   discard(ids: ReadonlySet<string>) {
     const { draft, waiting, operation } = this.snapshot;
-    const next = waiting?.filter(proposal => !ids.has(proposal.id));
+    const next = waiting?.filter(item => !ids.has(item.proposal.id));
     const remaining = draft && ids.has(draft.proposal.id) && operation !== "saving" ? undefined : draft;
     if (remaining !== draft || next?.length !== waiting?.length) this.publish({ draft: remaining, waiting: next, operation });
   }

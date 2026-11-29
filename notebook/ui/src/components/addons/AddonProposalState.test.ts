@@ -31,7 +31,7 @@ it("makes a late result available without replacing the overlay", () => {
   const late = { ...original, id: "late" };
   state.receive(late, false);
   expect(state.getSnapshot().draft?.values).toEqual({ about: "My revision" });
-  expect(state.getSnapshot().waiting).toEqual([late]);
+  expect(state.getSnapshot().waiting?.map(item => item.proposal)).toEqual([late]);
   state.reviewWaiting(late);
   expect(state.getSnapshot().draft?.values).toEqual({ about: "My revision" });
   state.undo();

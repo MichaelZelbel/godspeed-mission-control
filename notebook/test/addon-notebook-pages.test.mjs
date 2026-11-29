@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
-import {readSection,writeSection} from '../core/addon-fields.mjs';
+import {applyField,readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
@@ -74,6 +74,25 @@ test('bound saves preserve nested text, neighboring sections and note history ac
     assert.equal(w.service.store.get('notes',note.id).content,original.replace(nested,second));
     assert.ok(w.service.store.list('record_history').length>=2);
   }finally{await w.close();}
+});
+
+test('a nested exact heading cannot retarget a folded text binding',async()=>{
+  const w=await world();
+  try{
+    const original=NOTE.replace('## About','## about');
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const result=await w.post('/api/addons/teston/field',{
+      page:'profile',part:'about',binding:ABOUT,value:'New words.\n\n### About\n\nNested.',base:'Old words.'
+    });
+    assert.equal(result.status,400);
+    assert.throws(()=>applyField(original,'About',false,'New words.\n\n### About\n\nNested.'),{status:400});
+    assert.equal(w.service.store.get('notes',note.id).content,original);
+  }finally{await w.close();}
+});
+
+test('case matching includes Greek final sigma and treats punctuation literally',()=>{
+  assert.equal(readSection('## ς (a+b)\nExisting.','Σ (A+B)'),'Existing.');
+  assert.equal(readSection('## σ (a+b)\nFirst.\n## Σ (A+B)\nExact.','Σ (A+B)'),'Exact.');
 });
 
 test('bound text and list save in place through case variants and prefer an exact heading',async()=>{
@@ -196,9 +215,14 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     assert.equal((await w.get('/api/addons/teston/pages/profile')).body.intro,'Done');
     assert.equal(await menu(),'Done');
     setModel('After action');
-    assert.equal((await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}})).body.state,'done');
+    assert.equal((await w.post('/api/addons/teston/action',{page:'profile',part:'go',action:'refresh',input:{}})).body.state,'done');
     assert.equal(await menu(),'After action');
-    const choose=choice=>w.post('/api/addons/teston/action',{page:'profile',part:'pick',input:{choice}});
+    for(const [part,input] of [['go',{answer:'Monday'}],['pick',{choice:'tea',answer:'Monday'}]]){
+      const stale=await w.post('/api/addons/teston/action',{page:'profile',part,action:'old-command',input});
+      assert.equal(stale.status,409);
+      assert.match(stale.body.error,/changed this action/);
+    }
+    const choose=choice=>w.post('/api/addons/teston/action',{page:'profile',part:'pick',action:'pick',input:{choice}});
     assert.equal((await choose('coffee')).status,400);
     assert.match((await choose('tea')).body.message,/Did pick/);
     assert.equal(await menu(),'After action');

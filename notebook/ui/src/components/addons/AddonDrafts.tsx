@@ -27,9 +27,16 @@ type AddonDrafts = Map<string | undefined, PageDrafts>;
 type ProposalPages = Map<string, AddonProposalState>;
 const ProposalsContext = createContext<ProposalPages | null>(null);
 export type ActionExchange = { reply: ActionReply; input: Record<string, string> };
+export type ActionSlot = {
+  command: string;
+  exchange?: ActionExchange;
+  pending?: symbol;
+  lastInput?: Record<string, string>;
+  listeners: Set<() => void>;
+};
 type Presentation = {
   chats: Map<string, PersistedChatState>;
-  actions: Map<string, ActionExchange>;
+  actions: Map<string, ActionSlot>;
 };
 const PresentationContext = createContext<Map<string, Map<string, Presentation>> | null>(null);
 const DraftsContext = createContext<Map<string, AddonDrafts> | null>(null);
