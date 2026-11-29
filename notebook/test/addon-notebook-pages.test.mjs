@@ -10,7 +10,9 @@ const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
 const stopFile=w+'/stop-stage';
 if(fs.existsSync(stopFile)&&fs.readFileSync(stopFile,'utf8')===(verb==='action'?rest[0]:verb)){
-  fs.writeFileSync(w+'/stop-pid',String(process.pid));
+  const marker=w+'/stop-pid';
+  fs.writeFileSync(marker+'.tmp',String(process.pid));
+  fs.renameSync(marker+'.tmp',marker);
   await new Promise(resolve=>setTimeout(resolve,30000));
 }
 if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
@@ -462,9 +464,10 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
       fs.writeFileSync(setting,stage);
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
       await waitFor(()=>fs.existsSync(marker),{timeout:5000});
-      const pid=Number(fs.readFileSync(marker,'utf8'));
+      const markerValue=fs.readFileSync(marker,'utf8'),pid=Number(markerValue);
       assert.equal((await send('/api/chat/stop',{id:request_id},first)).status,200);
       assert.notEqual((await pending).status,200);
+      assert.ok(Number.isSafeInteger(pid)&&pid>0,`Invalid PID marker for ${stage}: ${JSON.stringify(markerValue)}`);
       await waitFor(()=>{
         try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
       },{timeout:5000});
