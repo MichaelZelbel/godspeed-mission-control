@@ -100,6 +100,17 @@ installation steps are done by `local_install_into` in `scenario-lib.sh`. The wo
 either variable. A sync round that has to end
 synced (`sync_round`) is asked again until `GODSPEED_SCENARIO_ROUND_DEADLINE` seconds (180) have passed.
 
+Checkout runs of `reminder-closed-elsewhere`, `held-by-a-claim` and `telegram-language` make a
+fresh workspace and use their own Git configuration and fixture author. The run directory is
+created under `GODSPEED_SCENARIO_WORK`, `RUNNER_TEMP` or `/tmp`, in that order. The scenario
+prints its location to stderr and keeps it, with evidence in the subfolder named after the scenario.
+You can replay that subfolder with `--check` and remove the run directory when you are finished.
+
+`held-by-a-claim` and the connected pair of `reminder-closed-elsewhere` also accept
+`GODSPEED_SCENARIO_ROOT`. Give them a new path under an existing parent outside your
+`~/godspeed-v2` and the product checkout. An existing target, including an empty directory or
+symlink, is refused before initialization. The work parent must also be outside those trees.
+
 ## How one is run
 
 ```

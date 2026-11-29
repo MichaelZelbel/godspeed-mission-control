@@ -102,16 +102,16 @@ fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/st
 }
 
 act() {
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    prepare_local_scenario
+  fi
   fresh_evidence
   local python source
   if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
-    local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
-    GODSPEED_SCENARIO_ROOT=$work/telegram-language-mission-control
     install_paths
-    rm -rf "$ROOT" "$work/telegram-language-assistant"
     local_install_into "$ROOT" "$NOTEBOOK_PORT" "$EVIDENCE/install-trace.log"
     need_node
-    HERMES=$work/telegram-language-assistant
+    HERMES=$GODSPEED_SCENARIO_WORK/telegram-language-assistant
     mkdir -p "$HERMES"
     say "The assistant wired by the product's own wire-assistant.mjs into $HERMES"
     GODSPEED_WORKSPACE="$ROOT" GODSPEED_PORT="$NOTEBOOK_PORT" GODSPEED_DEVICE=local \

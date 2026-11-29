@@ -93,7 +93,9 @@ one_pair() { # <mode> <A root> <A port> <B root> <B port> <stand-in folder>
   local mode=$1 a=$2 a_port=$3 b=$4 b_port=$5 bare=$6 address
 
   phase "$mode-install-a"
-  rm -rf "$a" "$b"
+  if [ -z "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    rm -rf "$a" "$b"
+  fi
   install_the_stage_line_into "$a" "$a_port" "$EVIDENCE/$mode-install-a.log"
   # This installation's own Node, the one the product itself runs on.
   RUNTIME=$(runtime_of "$a")
@@ -166,6 +168,12 @@ one_pair() { # <mode> <A root> <A port> <B root> <B port> <stand-in folder>
 }
 
 act() {
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    case " $MODES " in
+      *" connected "*) prepare_local_scenario "${GODSPEED_SCENARIO_ROOT:-}" ;;
+      *) prepare_local_scenario ;;
+    esac
+  fi
   fresh_evidence
   install_paths
   git_calls_shim "$EVIDENCE/git-calls.txt"

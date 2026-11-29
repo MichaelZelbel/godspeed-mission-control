@@ -117,6 +117,50 @@ fresh_evidence() {
   mkdir -p "$EVIDENCE" || fail "the evidence folder $EVIDENCE could not be made"
 }
 
+prepare_local_scenario() { # [explicit workspace]
+  local requested=${1:-} work parent developer product home root
+  home=$(CDPATH= cd -- "$HOME" && pwd -P) || fail "the home folder $HOME could not be resolved"
+  developer=$home/godspeed-v2
+  if [ -d "$developer" ]; then
+    developer=$(CDPATH= cd -- "$developer" && pwd -P) || fail "the default workspace could not be resolved"
+  fi
+  product=$(CDPATH= cd -- "$GODSPEED_SCENARIO_PRODUCT" && pwd -P) ||
+    fail "the product checkout $GODSPEED_SCENARIO_PRODUCT could not be resolved"
+  work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
+  work=$(CDPATH= cd -- "$work" && pwd -P) || fail "the local scenario work parent could not be resolved"
+  case "$work/" in
+    "$home/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local scenario work parent $work is inside the developer workspace or product checkout" ;;
+  esac
+  if [ -n "$requested" ]; then
+    parent=$(CDPATH= cd -- "$(dirname -- "$requested")" && pwd -P) ||
+      fail "the parent of local workspace $requested could not be resolved"
+    root=${parent%/}/$(basename -- "$requested")
+    case "$root/" in
+      "$home/godspeed-v2/"* | "${developer%/}/"* | "${product%/}/"*) fail "the local workspace $root is inside the developer workspace or product checkout" ;;
+    esac
+    mkdir -- "$root" || fail "the local workspace $root must be a new directory"
+  fi
+  GODSPEED_SCENARIO_WORK=$(mktemp -d "${work%/}/$SCENARIO.XXXXXX") ||
+    fail "a private run directory could not be made in $work"
+  say "Local scenario run directory: $GODSPEED_SCENARIO_WORK"
+  GODSPEED_SCENARIO_ROOT=${root:-$GODSPEED_SCENARIO_WORK/workspace}
+  GODSPEED_SCENARIO_PRODUCT=$product
+  EVIDENCE=$GODSPEED_SCENARIO_WORK/$SCENARIO
+
+  unset GIT_CONFIG GIT_CONFIG_SYSTEM GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+    GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_NAMESPACE GIT_PREFIX \
+    GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH \
+    GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_SSH_VARIANT \
+    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  export GIT_CONFIG_GLOBAL="$GODSPEED_SCENARIO_WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  scenario_git_identity
+}
+
+scenario_git_identity() {
+  git config --global user.name "Godspeed Scenario" || fail "this machine's Git could not be given a name"
+  git config --global user.email "scenario@localhost" || fail "this machine's Git could not be given an address"
+}
+
 # ------------------------------------------------------------------------------- the install
 # THE INSTALL LINE. Character for character the one the linux-install job of
 # .github/workflows/scenarios.yml runs, because "it installs the way a stranger does" is only worth
@@ -790,8 +834,7 @@ stand_in_github() { # <folder>
   git config --global "url.file://$folder/.insteadOf" "https://github.com/$owner/" ||
     fail "git could not be told that https://github.com/$owner/ leads to $folder"
   # A stranger's computer has a Git identity of its own; a commit without one fails.
-  git config --global user.name "Godspeed Scenario" || fail "this machine's Git could not be given a name"
-  git config --global user.email "scenario@localhost" || fail "this machine's Git could not be given an address"
+  scenario_git_identity
   stand_in_answers_privacy
   say "The private GitHub repository is stood in for by $folder/$name.git"
   # shellcheck disable=SC2034  # the scenario that sourced this file is what reads it
@@ -820,8 +863,7 @@ stand_in_github_over_ssh() { # <folder>
   # The two ignore lines `godspeed sync folder notebook` asks the mission control's own repository
   # for are written by the product itself when they are missing (issue #125).
   # A stranger's computer has a Git identity of its own; a commit without one fails.
-  git config --global user.name "Godspeed Scenario" || fail "this machine's Git could not be given a name"
-  git config --global user.email "scenario@localhost" || fail "this machine's Git could not be given an address"
+  scenario_git_identity
   # Where each stood-in repository is, by the name in its address, so a run can have more than one.
   local stand_in=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/github-over-ssh-$SCENARIO
   mkdir -p "$stand_in" || fail "the folder for this scenario's own ssh ($stand_in) could not be made"

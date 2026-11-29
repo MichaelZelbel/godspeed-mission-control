@@ -71,6 +71,9 @@ decide_day() { # <day> <label>
 }
 
 act() {
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    prepare_local_scenario "${GODSPEED_SCENARIO_ROOT:-}"
+  fi
   fresh_evidence
   install_paths
   install_the_stage_line_into "$ROOT" "$NOTEBOOK_PORT" "$EVIDENCE/.install.log"
