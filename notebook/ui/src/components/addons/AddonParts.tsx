@@ -650,7 +650,7 @@ function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: s
       {people.map(person => <li key={person.id} className="flex flex-wrap items-center gap-2">
         <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}`}>{person.name}</Link>
         {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
-          className="h-auto min-h-10 whitespace-normal text-left"
+          className="h-auto min-h-10 max-w-full whitespace-normal break-all text-left"
           aria-label={`${title} for ${person.name}`}
           onClick={() => openAddonChat(addon, page, { label: `${person.name} · ${title}`, discussion: { person: person.id, id } })}
         >{title}</Button>)}
