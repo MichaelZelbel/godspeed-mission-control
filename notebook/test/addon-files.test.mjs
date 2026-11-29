@@ -104,7 +104,7 @@ if(verb==='pages'){
 `;
 
 const api='/api/addons/teston', page=api+'/pages/photos', files=page+'/files/set';
-async function world(t){
+async function world(t,{localOnly=false}={}){
   const home=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'notebook-addon-files-')));
   const root=path.join(home,'notebook'),own=path.join(home,'owner');
   const copy=path.join(root,'.godspeed','addons','teston'),catalog=path.join(home,'catalog.json');
@@ -123,8 +123,11 @@ async function world(t){
     if(original===undefined)delete process.env.GODSPEED_ADDON_CATALOG;
     else process.env.GODSPEED_ADDON_CATALOG=original;
   });
-  const open=async()=>{service=await createService({root,port:0,webPort:0});};
+  const open=async()=>{service=await createService({root,port:0,webPort:localOnly?undefined:0});};
   await open();
+  const local=route=>fetch('http://127.0.0.1:'+service.address.port+route);
+  const write=(name,value)=>fs.writeFileSync(path.join(own,name),JSON.stringify(value));
+  if(localOnly)return {own,local,write};
   const authBody={username:'addon-owner',password:'correct horse battery staple'};
   const origin=()=>'http://127.0.0.1:'+service.webAddress.port;
   const web=(route,{cookie,body,headers={},signal}={})=>fetch(origin()+route,{
@@ -145,12 +148,40 @@ async function world(t){
     return cookieOf(res);
   };
   return {
-    root,own,copy,web,login,cookie,local:(route,headers)=>fetch('http://127.0.0.1:'+service.address.port+route,{headers}),request:(route,options)=>web(route,{cookie,...options}),
+    root,own,copy,web,login,cookie,request:(route,options)=>web(route,{cookie,...options}),
     restart:async()=>{await service.close();await open();},
     read:name=>JSON.parse(fs.readFileSync(path.join(own,name))),
-    write:(name,value)=>fs.writeFileSync(path.join(own,name),JSON.stringify(value)),
+    write,
   };
 }
+
+test('the local notebook opens listed photos and archives without a web cookie',async t=>{
+  const w=await world(t,{localOnly:true});
+  const photo=path.join(w.own,'image.png');
+  fs.writeFileSync(photo,'picture');
+  fs.writeFileSync(path.join(w.own,'photos.zip'),'archive');
+  w.write('files.json',[{id:'one',title:'On the beach',path:photo,mediaType:'image/png'}]);
+
+  const health=await (await w.local('/health')).json();
+  assert.equal(health.ok,true);
+  const status=await (await w.local('/api/auth/status')).json();
+  assert.equal(status.local,true);
+  assert.equal(status.signed_in,true);
+  const response=await w.local(page);
+  assert.equal(response.status,200);
+  const listing=readAddonPage(await response.json()).parts[0];
+  const [picture]=listing.files;
+  const links=[[picture.preview,'picture'],[picture.download,'picture'],[listing.downloadAll.url,'archive']];
+  for(const [url,bytes] of links){
+    const file=await w.local(url);
+    assert.equal(file.status,200,url);
+    assert.equal(await file.text(),bytes);
+  }
+
+  w.write('files.json',[]);
+  w.write('no-archive.json',true);
+  for(const [url] of links)assert.equal((await w.local(url)).status,404,url);
+});
 
 test('only current listed files are served and selectors cannot dispatch obsolete actions',async t=>{
   const w=await world(t);
@@ -162,12 +193,8 @@ test('only current listed files are served and selectors cannot dispatch obsolet
   const link=path.join(w.own,'link.png');fs.symlinkSync(photo,link);
   w.write('files.json',[entry,{...entry,id:'ambiguous'},{...entry,id:'ambiguous'},{...entry,id:'link',path:link},
     {...entry,id:'svg',mediaType:'image/svg+xml'}]);
-  for(const suffix of ['/item/one','/archive']){
+  for(const suffix of ['/item/one','/item/one?download=1','/archive']){
     assert.equal((await w.web(files+suffix)).status,401);
-    assert.equal((await w.local(files+suffix,{Range:'bytes=0-2'})).status,401);
-    const signedIn=await w.local(files+suffix,{Cookie:w.cookie});
-    assert.equal(signedIn.status,200);
-    await signedIn.arrayBuffer();
   }
   assert.equal((await w.web(files+'/item/one',{headers:{'x-godspeed-pair-key':'unused'}})).status,401);
   const model=readAddonPage(await (await w.request(page)).json()), listing=model.parts[0];

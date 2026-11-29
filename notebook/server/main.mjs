@@ -786,7 +786,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file));
         }
         if(req.method==='GET'&&!kind){
-          const signedIn=()=>auth.session(req)?.expires>auth.now();
+          const signedIn=()=>auth.authorized(req);
           if(!signedIn())return send(res,401,{error:'Sign in to view or download add-on files.',code:auth.cookie(req)?'SESSION_EXPIRED':'SIGN_IN_REQUIRED'});
           const select=page=>{
             const part=page?.parts.find(p=>p.kind==='files'&&p.id===partId);
