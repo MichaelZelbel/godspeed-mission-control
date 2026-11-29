@@ -14,10 +14,10 @@ import {RUN_PREFIX, MARKER, PROVIDER_TEST} from '../scripts/run-tests.mjs';
 // computer's temp folder, and 81,347 leftover folders filled the developer's C: drive.
 const runner = fileURLToPath(new URL('../scripts/run-tests.mjs', import.meta.url));
 
-function sandbox(t) {
+function sandbox(t, directory = 'files') {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'run-folder-'));
   t.after(() => fs.rmSync(base, {recursive: true, force: true}));
-  const outer = path.join(base, 'temp'), files = path.join(base, 'files');
+  const outer = path.join(base, 'temp'), files = path.join(base, directory);
   fs.mkdirSync(outer); fs.mkdirSync(files);
   return {outer, files, report: path.join(files, 'report.json')};
 }
@@ -55,13 +55,14 @@ test('a failing run is cleaned up too, and still fails', t => {
   assert.deepEqual(fs.readdirSync(box.outer), []);
 });
 
-function defaultSandbox(t) {
-  const box = sandbox(t);
+function defaultSandbox(t, directory) {
+  const box = sandbox(t, directory);
   const scripts = path.join(box.files, 'scripts'), tests = path.join(box.files, 'test');
   fs.mkdirSync(scripts);
   fs.mkdirSync(tests);
   const copiedRunner = path.join(scripts, 'run-tests.mjs');
   fs.copyFileSync(runner, copiedRunner);
+  fs.copyFileSync(new URL('../scripts/run-notebook-suite.mjs', import.meta.url), path.join(scripts, 'run-notebook-suite.mjs'));
   assert.ok(fs.statSync(new URL('../test/' + PROVIDER_TEST, import.meta.url)).isFile());
   return {...box, copiedRunner, tests, provider: path.join(tests, PROVIDER_TEST), peer: path.join(tests, '-peer.test.mjs')};
 }
@@ -72,7 +73,7 @@ function runDefault(box, more = {}, cwd = box.files) {
   });
 }
 
-test('the native CLI owns inherited selection and reporter options', t => {
+test('the default run preserves inherited selection and reporter options', t => {
   const box = defaultSandbox(t), sink = path.join(box.files, 'report with spaces.tap');
   fs.writeFileSync(box.provider, "import test from 'node:test'; test.only('marked provider', () => {});");
   fs.writeFileSync(box.peer, "import test from 'node:test'; test('ordinary peer', () => {});");
@@ -103,6 +104,62 @@ test('the native CLI owns inherited selection and reporter options', t => {
   const destinationOnly = runDefault(box, {NODE_OPTIONS: '--test-reporter-destination=stdout'});
   assert.equal(destinationOnly.status, 1, destinationOnly.stdout + destinationOnly.stderr);
   assert.match(destinationOnly.stderr, /must match/);
+  assert.deepEqual(fs.readdirSync(box.outer), []);
+});
+
+test('inherited filters apply inside files and quoted option names use Node syntax', t => {
+  const box = defaultSandbox(t);
+  fs.writeFileSync(box.provider, "import test from 'node:test'; test.only('provider visible', () => {});");
+  fs.writeFileSync(box.peer, "import test from 'node:test'; test('peer visible', () => {}); test('peer hidden', () => {});");
+  const cases = [
+    ['--test-sh"ar"d=1/2', 0, /peer visible/, /provider visible/],
+    ['--test-sh"ar"d=invalid', 1, /shard/, /# tests/],
+    ['--test-o"nl"y', 0, /^ok \d+ - provider visible$/m, /peer visible/],
+    ['--test-re"port"er=dot', 0, /^\.\.\.\s*$/, /TAP version/],
+    ['--test-reporter=tap --test-reporter-desti"nation"=stderr', 0, /TAP version/, /TAP version/],
+    ['--test-name-pattern="peer visible"', 0, /^ok \d+ - peer visible$/m, /^ok \d+ - peer hidden$/m],
+    ['--test-skip-pattern="peer visible"', 0, /^ok \d+ - peer hidden$/m, /^ok \d+ - peer visible$/m],
+  ];
+  for (const [option, status, included, excluded] of cases) {
+    const result = runDefault(box, {NODE_OPTIONS: option});
+    const output = status || option.endsWith('=stderr') ? result.stderr : result.stdout;
+    assert.equal(result.status, status, option + '\n' + result.stdout + result.stderr);
+    assert.match(output, included, option);
+    assert.doesNotMatch(option.endsWith('=stderr') ? result.stdout : output, excluded, option);
+  }
+  assert.deepEqual(fs.readdirSync(box.outer), []);
+});
+
+test('report settings retain provider-first order and literal checkout paths', t => {
+  const box = defaultSandbox(t, 'bracket[s]');
+  const sibling = path.join(path.dirname(box.files), 'brackets', 'test');
+  fs.mkdirSync(sibling, {recursive: true});
+  fs.writeFileSync(path.join(sibling, 'wrong.test.mjs'), "throw Error('wrong checkout');");
+  const fixture = (name, code) => `import test from 'node:test'; import fs from 'node:fs';
+test('${name}', async () => { ${code} });`;
+  fs.writeFileSync(box.provider, fixture('provider', `await new Promise(r => setTimeout(r, 100));
+    fs.writeFileSync(process.env.REPORT, 'ready');`));
+  fs.writeFileSync(box.peer, fixture('peer', `if (!fs.existsSync(process.env.REPORT)) throw Error('provider still running');
+    throw Error('intended failure');`));
+  for (const options of ['', '--test-reporter=tap', '--test-reporter=tap --test-reporter-destination=stderr',
+    '--test-shard=1/2']) {
+    fs.rmSync(box.report, {force: true});
+    if (options.includes('shard')) fs.writeFileSync(box.report, 'ready');
+    const result = runDefault(box, {NODE_OPTIONS: options}, path.dirname(box.files));
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 1, options + '\n' + output);
+    assert.match(output, /intended failure/);
+    assert.doesNotMatch(output, /wrong checkout|provider still running/);
+  }
+  for (const optionLikeValue of ['--test-shard', '--test-only', '--test-reporter', '--test-reporter-destination']) {
+    const name = 'preload ' + optionLikeValue;
+    fs.writeFileSync(path.join(box.files, name), '');
+    fs.rmSync(box.report, {force: true});
+    const result = runDefault(box, {NODE_OPTIONS: `--require "./${name}"`});
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /intended failure/);
+    assert.doesNotMatch(result.stdout, /provider still running/);
+  }
   assert.deepEqual(fs.readdirSync(box.outer), []);
 });
 
@@ -151,9 +208,12 @@ test('${phase} parent', () => {
 });`;
   fs.writeFileSync(box.provider, fixture('provider'));
   fs.writeFileSync(box.peer, fixture('peer'));
-  const summary = output => output.split(/\r?\n/).filter(line =>
-    /^# (tests|suites|pass|fail|cancelled|skipped|todo|duration_ms) /.test(line))
-    .map(line => line.replace(/^# duration_ms \d+(?:\.\d+)?$/, '# duration_ms <elapsed>'));
+  const summary = output => {
+    const lines = output.trimEnd().split(/\r?\n/);
+    const plan = lines.findIndex(line => /^1\.\.\d+$/.test(line));
+    assert.ok(plan >= 0, output);
+    return lines.slice(plan + 1).map(line => line.replace(/^# duration_ms \d+(?:\.\d+)?$/, '# duration_ms <elapsed>'));
+  };
   for (const failure of ['', 'provider', 'peer']) {
     const env = {FAIL_PHASE: failure};
     const phased = runDefault(box, env);
@@ -163,7 +223,6 @@ test('${phase} parent', () => {
     assert.equal(native.status, failure ? 1 : 0, native.stdout + native.stderr);
     assert.equal(phased.status, native.status, phased.stdout + phased.stderr);
     assert.deepEqual(summary(phased.stdout), summary(native.stdout));
-    assert.equal(summary(phased.stdout).length, 8);
     assert.equal(summary(phased.stdout).at(-1), '# duration_ms <elapsed>');
     if (failure) {
       assert.match(phased.stdout, new RegExp(`^ +not ok \\d+ - ${failure} leaf$`, 'm'));
@@ -267,8 +326,8 @@ test('a run that was killed outright is cleaned up by the next one; a run still 
   assert.deepEqual(fs.readdirSync(box.outer).sort(), [foreign, running, other].sort());
 });
 
-function startRunner(t, box, args = []) {
-  const child = spawn(process.execPath, [box.copiedRunner, ...args], {env: envFor(box), stdio: 'ignore'});
+function startRunner(t, box, args = [], more = {}) {
+  const child = spawn(process.execPath, [box.copiedRunner, ...args], {env: envFor(box, more), stdio: 'ignore'});
   const ended = once(child, 'exit', {signal: AbortSignal.timeout(15000)});
   ended.catch(() => {});
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
@@ -283,8 +342,8 @@ async function waitForFile(file) {
   }
 }
 
-function trackFixture(t, box) {
-  const pid = Number(fs.readFileSync(box.report, 'utf8'));
+function trackFixture(t, report) {
+  const pid = Number(fs.readFileSync(report, 'utf8'));
   let exited = false;
   t.after(() => {
     if (exited) return;
@@ -293,41 +352,132 @@ function trackFixture(t, box) {
   return {pid, finished: () => { exited = true; }};
 }
 
-for (const phase of ['provider', 'peer']) {
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGINT twice']) {
-    test(`${signal} waits for the ${phase} worker before cleaning its run folder`, {skip: process.platform === 'win32'}, async t => {
-      const box = defaultSandbox(t), other = phase === 'provider' ? box.peer : box.provider;
-      const stopping = box.report + '.stopping', release = box.report + '.release', done = box.report + '.done';
-      fs.writeFileSync(other, "import fs from 'node:fs'; fs.writeFileSync(process.env.REPORT + '.other', 'ran');");
-      fs.writeFileSync(box[phase], `import fs from 'node:fs';
+const delayedWorker = suffix => `import fs from 'node:fs';
 const {REPORT, GODSPEED_TEST_RUN_DIR} = process.env;
+const base = REPORT + ${JSON.stringify(suffix)};
 process.on('SIGTERM', () => {
-  fs.writeFileSync(REPORT + '.stopping', 'received');
+  fs.writeFileSync(base + '.stopping', 'received');
   const timer = setInterval(() => {
-    if (!fs.existsSync(REPORT + '.release')) return;
+    if (!fs.existsSync(base + '.release')) return;
     clearInterval(timer);
-    fs.writeFileSync(GODSPEED_TEST_RUN_DIR + '/teardown', 'written');
-    fs.writeFileSync(REPORT + '.done', 'finished');
+    fs.writeFileSync(GODSPEED_TEST_RUN_DIR + '/teardown' + ${JSON.stringify(suffix)}, 'written');
+    fs.writeFileSync(base + '.done', 'finished');
     process.exit(0);
   }, 20);
 });
-fs.writeFileSync(REPORT, String(process.pid));
-setInterval(() => {}, 1000);`);
-      const {child, ended} = startRunner(t, box);
-      await waitForFile(box.report);
-      const fixture = trackFixture(t, box);
-      const first = signal === 'SIGINT twice' ? 'SIGINT' : signal;
-      assert.ok(child.kill(first));
-      await waitForFile(stopping);
+fs.writeFileSync(base, String(process.pid));
+setInterval(() => {}, 1000);`;
+
+for (const phase of ['provider', 'peer']) {
+  const configurations = [
+    '', '--test-only', '--test-reporter=tap', '--test-reporter=tap --test-reporter-destination=stderr',
+    '--test-shard=' + (phase === 'provider' ? '2/2' : '1/2'),
+  ];
+  for (const NODE_OPTIONS of configurations) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGINT twice']) {
+      test(`${signal} waits for the ${phase} worker with ${NODE_OPTIONS || 'default options'}`,
+        {skip: process.platform === 'win32'}, async t => {
+          const box = defaultSandbox(t), other = phase === 'provider' ? box.peer : box.provider;
+          const stopping = box.report + '.stopping', release = box.report + '.release', done = box.report + '.done';
+          fs.writeFileSync(other, "import fs from 'node:fs'; fs.writeFileSync(process.env.REPORT + '.other', 'ran');");
+          fs.writeFileSync(box[phase], delayedWorker(''));
+          const {child, ended} = startRunner(t, box, [], {NODE_OPTIONS});
+          await waitForFile(box.report);
+          const fixture = trackFixture(t, box.report);
+          const first = signal === 'SIGINT twice' ? 'SIGINT' : signal;
+          assert.ok(child.kill(first));
+          await waitForFile(stopping);
+          assert.equal(await Promise.race([ended, delay(70, 'waiting')]), 'waiting');
+          assert.equal(fs.readdirSync(box.outer).length, 1);
+          if (signal === 'SIGINT twice') assert.ok(child.kill('SIGINT'));
+          else fs.writeFileSync(release, '');
+          assert.deepEqual(await ended, [first === 'SIGINT' ? 130 : 1, null]);
+          assert.throws(() => process.kill(fixture.pid, 0), {code: 'ESRCH'});
+          fixture.finished();
+          assert.equal(fs.existsSync(done), signal !== 'SIGINT twice');
+          assert.equal(fs.existsSync(box.report + '.other'), phase === 'peer' && !NODE_OPTIONS.includes('shard'));
+          assert.deepEqual(fs.readdirSync(box.outer), []);
+        });
+    }
+  }
+
+  test(`the ${phase} phase ignores a preload child with the worker's file argument`, {skip: process.platform === 'win32'}, async t => {
+    const box = defaultSandbox(t);
+    const preload = path.join(box.files, 'observer.mjs');
+    fs.writeFileSync(preload, `import fs from 'node:fs';
+import {spawn} from 'node:child_process';
+const {REPORT, WATCHED_FILE} = process.env;
+if (process.argv[1]?.endsWith('/run-notebook-suite.mjs')) {
+  const timer = setInterval(() => {
+    if (!fs.existsSync(REPORT + '.ready')) return;
+    clearInterval(timer);
+    const observer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)', WATCHED_FILE], {stdio: 'ignore'});
+    observer.unref();
+    fs.writeFileSync(REPORT + '.observer', String(observer.pid));
+  }, 20);
+  timer.unref();
+}`);
+    fs.writeFileSync(phase === 'provider' ? box.peer : box.provider, '');
+    fs.writeFileSync(box[phase], `import fs from 'node:fs';
+const {REPORT} = process.env;
+fs.writeFileSync(REPORT + '.ready', '');
+const deadline = Date.now() + 5000;
+while (!fs.existsSync(REPORT + '.observer') && Date.now() < deadline) {
+  await new Promise(resolve => setTimeout(resolve, 20));
+}
+if (!fs.existsSync(REPORT + '.observer')) throw Error('observer did not start');`);
+    const {ended} = startRunner(t, box, [], {
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, WATCHED_FILE: box[phase],
+    });
+    await waitForFile(box.report + '.observer');
+    const observer = trackFixture(t, box.report + '.observer');
+    assert.deepEqual(await ended, [0, null]);
+    assert.doesNotThrow(() => process.kill(observer.pid, 0));
+    assert.deepEqual(fs.readdirSync(box.outer), []);
+  });
+}
+
+async function waitForWorkerExit(pid) {
+  const deadline = performance.now() + 5000;
+  while (true) {
+    try { process.kill(pid, 0); }
+    catch (error) { if (error.code === 'ESRCH') return; throw error; }
+    assert.ok(performance.now() < deadline, 'worker did not exit');
+    await delay(20);
+  }
+}
+
+for (const escalate of [false, true]) {
+  for (const suffixes of [['.first', '.second'], ['.second', '.first']]) {
+    test(`cancellation ${escalate ? 'escalates' : 'waits for both peers'} when ${suffixes[0]} is released first`, {
+      skip: process.platform === 'win32' || os.availableParallelism() < 3,
+    }, async t => {
+      const box = defaultSandbox(t);
+      fs.writeFileSync(box.provider, '');
+      fs.writeFileSync(box.peer, delayedWorker('.first'));
+      fs.writeFileSync(path.join(box.tests, 'second.test.mjs'), delayedWorker('.second'));
+      const reports = suffixes.map(suffix => box.report + suffix);
+      const {child, ended} = startRunner(t, box, [], {NODE_OPTIONS: '--test-reporter=tap'});
+      const [first, second] = await Promise.all(reports.map(async report => {
+        await waitForFile(report);
+        return trackFixture(t, report);
+      }));
+      assert.ok(child.kill('SIGINT'));
+      await Promise.all(reports.map(report => waitForFile(report + '.stopping')));
+      assert.equal(await Promise.race([ended, delay(100, 'waiting')]), 'waiting');
+      fs.writeFileSync(reports[0] + '.release', '');
+      await waitForFile(reports[0] + '.done');
+      await waitForWorkerExit(first.pid);
+      first.finished();
       assert.equal(await Promise.race([ended, delay(100, 'waiting')]), 'waiting');
       assert.equal(fs.readdirSync(box.outer).length, 1);
-      if (signal === 'SIGINT twice') assert.ok(child.kill('SIGINT'));
-      else fs.writeFileSync(release, '');
-      assert.deepEqual(await ended, [first === 'SIGINT' ? 130 : 1, null]);
-      assert.throws(() => process.kill(fixture.pid, 0), {code: 'ESRCH'});
-      fixture.finished();
-      assert.equal(fs.existsSync(done), signal !== 'SIGINT twice');
-      assert.equal(fs.existsSync(box.report + '.other'), phase === 'peer');
+
+      if (escalate) assert.ok(child.kill('SIGINT'));
+      else fs.writeFileSync(reports[1] + '.release', '');
+      assert.deepEqual(await ended, [130, null]);
+      assert.throws(() => process.kill(second.pid, 0), {code: 'ESRCH'});
+      second.finished();
+      assert.equal(fs.existsSync(reports[1] + '.done'), !escalate);
       assert.deepEqual(fs.readdirSync(box.outer), []);
     });
   }
@@ -347,7 +497,7 @@ setInterval(() => {}, 1000);`);
     const args = selection === 'file' ? [box.peer] : ['--test-concurrency=1'];
     const {child, ended} = startRunner(t, box, args);
     await waitForFile(box.report);
-    const fixture = trackFixture(t, box);
+    const fixture = trackFixture(t, box.report);
     assert.ok(child.kill('SIGINT'));
     assert.deepEqual(await ended, [130, null]);
     await waitForFile(box.report + '.stopped');

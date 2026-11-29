@@ -13,15 +13,10 @@
 //   node scripts/run-tests.mjs [node --test options] [files or patterns]
 //   GODSPEED_KEEP_TEST_TMP=1 keeps the folder for a look afterwards.
 import {spawn} from 'node:child_process';
-import {channel} from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {run} from 'node:test';
-import {spec, tap} from 'node:test/reporters';
-import {Readable} from 'node:stream';
-import {pipeline} from 'node:stream/promises';
 
 export const RUN_PREFIX = 'godspeed-test-run-';
 export const MARKER = '.godspeed-test-run.json';
@@ -60,88 +55,11 @@ export function sweepRuns(outer) {
 const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
 const testPattern = '*.test.mjs';
 export const PROVIDER_TEST = 'stalled-provider.test.mjs';
-const nativeTestOptions = /(?:^|[\s"])--test[-_](?:shard|only|reporter(?:[-_]destination)?)(?=[\s"=]|$)/;
+const suite = fileURLToPath(new URL('./run-notebook-suite.mjs', import.meta.url));
 
 function cliArgs(argv) {
   const pattern = path.relative(process.cwd(), path.join(testDirectory, testPattern)).split(path.sep).join('/');
   return argv.some(arg => !arg.startsWith('-')) ? argv : [...argv, pattern];
-}
-
-async function* defaultEvents(phases, signal, fail) {
-  // The provider checks measure real HTTP deadlines and need the CPU and disk before the suite starts.
-  const counts = {tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0};
-  const started = performance.now();
-  let topLevel = 0;
-  for (const files of phases) {
-    if (signal.aborted || !files.length) break;
-    let summarizing = false;
-    for await (const event of run({files, concurrency: true, signal})) {
-      const {type, data} = event;
-      if (type === 'test:summary' && data.file === undefined) {
-        const {tests, suites, passed, failed, cancelled, skipped, todo} = data.counts;
-        counts.tests += tests;
-        counts.suites += suites;
-        counts.pass += passed;
-        counts.fail += failed;
-        counts.cancelled += cancelled;
-        counts.skipped += skipped;
-        counts.todo += todo;
-        if (!data.success) fail();
-      } else if (data.nesting === 0 && (type === 'test:pass' || type === 'test:fail')) {
-        yield {type, data: {...data, testNumber: ++topLevel}};
-      } else if (type === 'test:plan' && data.nesting === 0) {
-        // Node emits the run's counters between its root plan and root summary.
-        summarizing = true;
-      } else if (!(summarizing && type === 'test:diagnostic' && data.nesting === 0)) {
-        yield event;
-      }
-    }
-  }
-  yield {type: 'test:plan', data: {nesting: 0, count: topLevel}};
-  for (const [name, count] of Object.entries({...counts, duration_ms: performance.now() - started})) {
-    yield {type: 'test:diagnostic', data: {nesting: 0, message: name + ' ' + count}};
-  }
-}
-
-const workerSpawns = channel('child_process');
-
-function applyEnvironment(env, entries) {
-  for (const [key, value] of entries) {
-    if (value === undefined) delete env[key];
-    else env[key] = value;
-  }
-  return env;
-}
-
-async function runDefault(peers, overrides, cancellation, workers) {
-  const saved = overrides.map(([key]) => [key, process.env[key]]);
-  const phases = [[PROVIDER_TEST], peers].map(names => names.map(name => path.join(testDirectory, name)));
-  const files = new Set(phases.flat());
-  const trackWorker = ({process: worker}) => {
-    // Node publishes the handle before setting its executable and arguments.
-    queueMicrotask(() => {
-      if (worker.spawnfile !== process.execPath || !files.has(worker.spawnargs.at(-1))) return;
-      const closed = new Promise(resolve => worker.once('close', () => {
-        workers.delete(worker);
-        resolve();
-      }));
-      workers.set(worker, closed);
-    });
-  };
-  workerSpawns.subscribe(trackWorker);
-  try {
-    applyEnvironment(process.env, overrides);
-    let status = 0;
-    const events = Readable.from(defaultEvents(phases, cancellation.signal, () => { status = 1; }));
-    await pipeline(events.compose(process.stdout.isTTY ? spec : tap), process.stdout, {end: false});
-    return status;
-  } finally {
-    // Aborting the test stream can finish reporting before its workers exit.
-    cancellation.abort();
-    await Promise.all(workers.values());
-    workerSpawns.unsubscribe(trackWorker);
-    applyEnvironment(process.env, saved);
-  }
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -150,36 +68,25 @@ export async function main(argv = process.argv.slice(2)) {
   const dir = fs.mkdtempSync(path.join(outer, RUN_PREFIX));
   fs.writeFileSync(path.join(dir, MARKER), JSON.stringify({pid: process.pid, started: new Date().toISOString(), keep}) + '\n');
   // Started from inside a test, node --test would otherwise report to that test's runner.
-  const overrides = Object.entries({TMPDIR: dir, TEMP: dir, TMP: dir, GODSPEED_TEST_RUN_DIR: dir, NODE_TEST_CONTEXT: undefined});
+  const env = {...process.env, TMPDIR: dir, TEMP: dir, TMP: dir, GODSPEED_TEST_RUN_DIR: dir};
+  delete env.NODE_TEST_CONTEXT;
 
+  const scheduled = argv.length === 0;
   let child, stoppedBy;
-  const cancellation = new AbortController();
-  const workers = new Map();
-  // Ctrl+C can reach both the wrapper and its workers through the process group.
-  // Node owns cancellation for the scheduled phases. CLI runs forward the signal to their child.
   const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => {
     const stop = () => {
-      child?.kill(stoppedBy ? 'SIGKILL' : signal);
-      if (stoppedBy) for (const worker of workers.keys()) worker.kill('SIGKILL');
+      child?.kill(!scheduled && stoppedBy ? 'SIGKILL' : signal);
       stoppedBy ??= signal;
-      cancellation.abort();
     };
     process.on(signal, stop);
     return [signal, stop];
   });
   try {
-    if (!argv.length) {
-      const peers = fs.readdirSync(testDirectory).filter(name =>
-        name !== PROVIDER_TEST && path.matchesGlob(name, testPattern)).sort();
-      // These inherited options configure a native CLI run, including its selection and output.
-      if (!nativeTestOptions.test(process.env.NODE_OPTIONS ?? '')) {
-        const status = await runDefault(peers, overrides, cancellation, workers);
-        return stoppedBy ? (stoppedBy === 'SIGINT' ? 130 : 1) : status;
-      }
-    }
     const {code, signal} = await new Promise((resolve, reject) => {
-      const env = applyEnvironment({...process.env}, overrides);
-      child = spawn(process.execPath, ['--test', ...cliArgs(argv)], {stdio: 'inherit', env});
+      const args = scheduled ? ['--expose-internals', suite] : ['--test', ...cliArgs(argv)];
+      // Terminal signals reach the coordinator through the wrapper only.
+      child = spawn(process.execPath, args, {stdio: 'inherit', env,
+        detached: scheduled && process.platform !== 'win32'});
       child.once('error', reject);
       child.once('exit', (code, signal) => resolve({code, signal}));
     });
