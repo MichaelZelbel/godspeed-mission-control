@@ -141,9 +141,12 @@ function describe(entry){
 
 const GUIDE_ASK=/^\s*(?:(?:please|can you|could you|will you)\s+)?(?:help me with|help me fill in|help me fill out|lead me through|guide me through|walk me through)\s+(.+?)\s*[.!?]*\s*$/i;
 const words=text=>String(text??'').toLowerCase().match(/[a-z0-9]+/g)??[];
-const FILLER=new Set(['my','the','our','a','an','of','page','section','please','me','through']);
+const stem=w=>w.replace(/(ing|es|s|e)$/,'');
+const FILLER=new Set(['my','the','our','a','an','of','page','section','please','me','through','that','this','these','those','it','them','what','want','you','your','with','from','into','about','next','step','steps','thing','things','some','more','stuff','all','everything','here','there','now','first','one']);
 // "help me with my dating profile" / "lead me through <page title>": the link that opens that page with
 // the walk started, or null when no add-on page fits (the message then goes to the chat as usual).
+// A page matches when the topic is in its title, or when at least two meaningful words of the topic all
+// occur in its title, add-on id, field labels, guides or intro.
 export async function guideLink(addons,message){
   const topic=GUIDE_ASK.exec(String(message??''))?.[1];
   if(!topic||!addons?.walkPages)return null;
@@ -151,10 +154,14 @@ export async function guideLink(addons,message){
   if(!wanted.length)return null;
   let best=null;
   for(const {addon,page} of await addons.walkPages()){
-    if(!page.parts?.some(part=>part.bind&&(part.kind==='text'||part.kind==='list')))continue;
-    const title=new Set(words(page.title)),all=new Set([...title,...words(page.intro),...words(addon)]);
-    if(!wanted.every(w=>all.has(w)||[...all].some(x=>x.length>3&&w.length>3&&(x.startsWith(w)||w.startsWith(x)))))continue;
-    const score=wanted.filter(w=>title.has(w)).length;
+    const fields=(page.parts??[]).filter(part=>part.bind&&(part.kind==='text'||part.kind==='list')&&part.aiEligible!==false);
+    if(!fields.length)continue;
+    const title=new Set(words(page.title).map(stem));
+    const inTitle=wanted.every(w=>title.has(stem(w)));
+    const all=new Set([...words(page.title),...words(page.intro),...words(addon),
+      ...fields.flatMap(part=>[...words(part.label),...words(part.title),...words(part.guide)])].map(stem));
+    if(!inTitle&&!(wanted.length>=2&&wanted.every(w=>all.has(stem(w)))))continue;
+    const score=(inTitle?10:0)+wanted.filter(w=>title.has(stem(w))).length;
     if(!best||score>best.score)best={addon,page,score};
   }
   return best?{url:'/dashboard/addons/'+best.addon+'/'+best.page.id+'?guide=1',title:best.page.title}:null;
