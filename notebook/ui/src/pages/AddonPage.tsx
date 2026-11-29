@@ -292,10 +292,10 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     live.current = true;
     return () => {
       live.current = false;
-      if (walkStep.current) discardStep(walkStep.current);
+      // End the visit's walk while leaving its drafts in the page's proposal state.
       walkStep.current = undefined;
     };
-  }, [discardStep]);
+  }, []);
 
   const check = useCallback((recover = false) => {
     const sent = proposals.getSnapshot().draft;

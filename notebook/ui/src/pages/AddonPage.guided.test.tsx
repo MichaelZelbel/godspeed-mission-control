@@ -110,6 +110,22 @@ it("keeps a guided list draft reviewable after Stop until explicitly saved", asy
   ]), WAIT);
 });
 
+it("keeps a ready guided draft when leaving and returning without saving", async () => {
+  const writes = show();
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  expect(await screen.findByRole("button", { name: "Save draft and next" }, WAIT)).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft for about");
+
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  expect(screen.getByText("Notebook home")).toBeVisible();
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Draft for about");
+  expect(screen.getByRole("region", { name: "Review Godspeed’s draft" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+  expect(writes.filter(w => w.operation === "accept" || w.part)).toEqual([]);
+});
+
 it("Save draft and next saves only that draft, then moves to the next field", async () => {
   const writes = show();
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
