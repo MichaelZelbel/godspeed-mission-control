@@ -350,11 +350,12 @@ The add-on's catalog entry (`third-party/addons/catalog.json`) names two optiona
   `"people": [{"id":"<contact id>","discussions":[{"id":"prepare","title":"Prepare for the date","prompt":"Help reflect on this person's interests."}]}]`.
   The filter still selects the contacts, and the notebook supplies their names and profile links.
   A contact hidden from Godspeed keeps its profile link and loses its discussion buttons.
-  Each association has exactly two keys, `id` and `discussions`. Put all of a contact's topics
-  in one row per people part.
-  Each list has up to five discussions. A row has exactly an add-on ID, a nonblank title of at
-  most 120 characters and a nonblank prompt of at most 500 characters. IDs are unique within a
-  list. A page can repeat a person and discussion pair only with the same title and prompt.
+  Each outer association row has exactly two keys, `id` and `discussions`, and each contact ID may
+  appear in only one row per `people` part. Put all of that contact's topics in that row. Each list
+  has up to five discussions. Each inner discussion object has exactly `id`, `title` and `prompt`:
+  a discussion ID, a nonblank title of at most 120 characters and a nonblank prompt of at most 500
+  characters. Discussion IDs are unique within a list. A page can repeat a person and discussion
+  pair only with the same title and prompt.
   Discussion buttons open a conversation for that person and topic. The local conversation identity
   includes the signed-in account, add-on, real page ID, current visibility scope, contact ID and
   discussion ID, so two topics for one person never share a transcript. Godspeed receives the
