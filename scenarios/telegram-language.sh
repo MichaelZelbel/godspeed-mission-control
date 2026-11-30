@@ -35,6 +35,9 @@
 SCENARIO=telegram-language
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "$0")/scenario-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 CASES=$HERE/telegram-language-cases.json
@@ -79,7 +82,10 @@ local_hermes() { # sets PYTHON and SOURCE
 # Hermes descriptor was installed.
 connect_the_local_ai() {
   local url key model
-  if [ -n "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
+  if fixture_ai_requested; then
+    fixture_ai_start "$CASES"
+    url="$AI_URL/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
+  elif [ -n "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
     check_the_ai_settings
     url="${AI_URL%/}/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
     echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
@@ -103,6 +109,7 @@ fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/st
 }
 
 act() {
+  fixture_ai_clear_inputs
   fresh_evidence
   local python source
   if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
@@ -127,14 +134,18 @@ act() {
     install_the_stage_line "$EVIDENCE/install-trace.log"
     need_node
     assistant_home
-    need_the_ai_key "the translation of a reply"
-    connect_the_ai
-    echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
     local found
     found=$(assistant_python) || fail "the assistant's own Python could not be found on this install"
     python=$(printf '%s' "$found" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).python))')
     source=$(printf '%s' "$found" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).source))')
     [ -n "$python" ] && [ -f "$python" ] || fail "the assistant's own Python is not on this machine"
+    if fixture_ai_requested; then
+      fixture_ai_start "$CASES"
+    else
+      echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
+    fi
+    need_the_ai_key "the translation of a reply"
+    connect_the_ai
   fi
   cp "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   say "Replies through the installed Hermes: $python (source ${source:-none})"
@@ -325,5 +336,6 @@ if [ "$CHECK_ONLY" = yes ]; then
   check "$EVIDENCE"
 else
   act
+  fixture_ai_require_matches translate-j1 translate-j2 translate-j3 translate-chat-en-1 translate-chat-de translate-chat-en-2
   check "$EVIDENCE"
 fi

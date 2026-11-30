@@ -137,9 +137,11 @@ Settings files are read by a small reader of these scripts' own (`config_value` 
 `scenario-lib.sh`), not by importing the product's own reader, so a scenario is never the change
 checking itself.
 
-## The keys three of them need
+## Credentials for live scenario routes
 
-Named by the job, never in a file here (for the scenarios above that await their jobs, set them by hand):
+These credentials apply to the live routes. The eight [deterministic AI
+journeys](#deterministic-ai-on-disposable-runners) use synthetic credentials.
+Set live credentials in the job environment.
 
 | scenario | environment | what it is |
 | --- | --- | --- |
@@ -159,6 +161,38 @@ Named by the job, never in a file here (for the scenarios above that await their
 | `connection-check` | none | it proves the installed daily connection routine and gateway with the setup's existing no-sign-in branch; it does not ask the assistant for a model answer. |
 | `chat-tidy-at-night`, `deadline-closes-itself` | `GODSPEED_SCENARIO_AI_KEY` | the tidied chat and the next message need a model; Settings' own replacement of a key tests the new key with one; the same two say which. `missed-routine` and `disk-filling` need none |
 | `day-becomes-facts` | `GODSPEED_SCENARIO_AI_KEY` | the installed remembered-facts routine extracts from the invented archive with the scenario AI; the same URL and model variables say which. The workouts and Hermes fixtures need no real account or key. |
+
+### Deterministic AI on disposable runners
+
+Set `GODSPEED_SCENARIO_AI_FIXTURE=1` with the usual stage argument for
+`update-keeps-everything`, `briefing-breaks-a-rule`, `brief-asked-in-chat`,
+`talk-prep-honest`, `telegram-language`, `plain-yes`, `what-was-that` or
+`first-day`. Invoke the scenario directly on a clean, disposable runner with
+no real model credentials or existing assistant state.
+
+```sh
+GODSPEED_SCENARIO_AI_FIXTURE=1 bash scenarios/briefing-breaks-a-rule.sh <stage-ref>
+```
+
+The acting part uses a fresh loopback provider and synthetic credentials.
+For the Docker journeys the provider listens inside the installed container
+on loopback TLS. The container is recreated in Docker’s loopback-only network mode with a
+private certificate. Each recreation is checked before credentials are handed
+over, and `fixture-network.txt` records that check.
+`ai.txt` labels the evidence as fixture-only and `fixture-ai.log` contains
+request classes and matched branches. The scenario fails if an expected
+match is missing or the fixture records an `unmatched` request. Expected
+account and model catalog reads have their own log entries. Pass the evidence
+folder to the same script with `--check` to replay the product judgment without
+starting a provider.
+
+The separate `node scenarios/ai-provider-prerequisite.mjs` command checks live
+completion on the designated OpenRouter `GODSPEED_SCENARIO_AI_FREE_MODEL`.
+Set `GODSPEED_SCENARIO_AI_URL` to `https://openrouter.ai/api/v1`,
+`GODSPEED_SCENARIO_AI_FREE_MODEL` to a concrete `author/model:free` ID, and
+`GODSPEED_SCENARIO_AI_KEY` to the scenario account key. Only the live probe
+needs these inputs. It verifies zero pricing before attempting a completion.
+The eight journeys select fixture mode automatically on pull requests.
 
 `GODSPEED_SCENARIO_AI_URL` and `GODSPEED_SCENARIO_AI_MODEL` have no default: a scenario that needs an AI fails with a plain sentence naming whichever is missing. The capped OpenRouter test account runs at `https://openrouter.ai/api/v1` with `anthropic/claude-haiku-5.5`, set as repository variables, and the key is the secret `GODSPEED_SCENARIO_AI_KEY`. The scenarios refuse a model that is not a small Claude Haiku model. Their Docker Telegram setup chooses OpenRouter for that URL (or Anthropic for `https://api.anthropic.com/v1`) and verifies that the installed assistant uses the configured model.
 
