@@ -8,7 +8,7 @@ import type { Draft } from "@/components/addons/AddonProposalState";
 import type { AddonChatContext, AddonChatTarget } from "@/components/chat/GlobalAIChatFAB";
 import { AddonChatDock, openAddonChat } from "@/components/addons/AddonChatDock";
 import { Button } from "@/components/ui/button";
-import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type AddonProposal, type ProposalFailure } from "@/lib/addon-chat";
+import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type AddonProposal, type AddonTurnContext, type ProposalFailure } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
@@ -429,12 +429,15 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     if (inStep() && discussing && (pending?.identity !== candidate.identity || !pending.checked || !allowed(pending.proposal))) {
       throw new Error("Prepare your current suggestion before discussing it.");
     }
-    const proposal_id = discussing && pending?.identity === candidate.identity ? pending.proposal.id : undefined;
+    const source = discussing && pending?.identity === candidate.identity && pending.checked && allowed(pending.proposal)
+      ? pending.proposal : undefined;
+    const proposal_id = source?.id;
+    const context: AddonTurnContext = {
+      field: field && current.current.bound.has(field) ? field : undefined,
+      guided: step ? true : undefined, walk_question: drafting ? undefined : step?.question,
+    };
     return {
-      request: {
-        field: field && current.current.bound.has(field) ? field : undefined, proposal_id,
-        guided: step ? true : undefined, walk_question: drafting ? undefined : step?.question,
-      },
+      request: source ? { ...context, proposal_id: source.id, proposal_token: source.token } : context,
       isCurrent: inStep,
       onReply: (result: AddonReply) => {
         if (!step || !inStep()) return;
@@ -446,7 +449,7 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
         }
       },
       onDraftUnavailable: () => {
-        if (pending && proposal_id) {
+        if (pending && source) {
           showProblem(pending, new ProposalError("expired", ""));
         }
       },

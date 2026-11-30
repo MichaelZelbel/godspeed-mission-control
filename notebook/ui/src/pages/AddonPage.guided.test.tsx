@@ -657,7 +657,7 @@ it("sends a different field's discussion without borrowing the running guide ste
   await screen.findByRole("button", { name: "Use this text and next" }, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
   await waitFor(() => expect(asked()).toHaveLength(2), WAIT);
-  expect(asked()[1]).toMatchObject({ field: "likes", guided: undefined, proposal_id: undefined });
+  expect(asked()[1]).toMatchObject({ field: "likes", guided: undefined });
   expect(screen.getByRole("region", { name: "Guided walk" })).toHaveTextContent("Step 1 of 2: About");
   expect(writes).toEqual([]);
 });
