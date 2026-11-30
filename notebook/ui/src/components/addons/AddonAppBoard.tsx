@@ -1,19 +1,25 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   PointerSensor,
   closestCenter,
+  pointerWithin,
   useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
+  type DragCancelEvent,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
 import {
   SortableContext,
-  rectSortingStrategy,
+  arrayMove,
   sortableKeyboardCoordinates,
   useSortable,
+  verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -105,6 +111,57 @@ const singleLineField = (field: AppField) => {
     /^(?:name|user ?name|display name|screen name|handle|nickname|vrchat name)$/.test(label);
 };
 
+const appCollisionDetection: CollisionDetection = args => {
+  if (args.pointerCoordinates) {
+    const collisions = pointerWithin(args);
+    const app = collisions.find(collision => !String(collision.id).startsWith("section:"));
+    if (app) return [app];
+    const section = collisions.find(collision => String(collision.id).startsWith("section:"));
+    if (section) return [section];
+    return [];
+  }
+  return closestCenter(args);
+};
+
+function AppRow({ app, assistantName, info, setInfo, edit, handle, overlay = false }: {
+  app: AppItem;
+  assistantName: string;
+  info?: string;
+  setInfo?: (id?: string) => void;
+  edit?: () => void;
+  handle?: ReactNode;
+  overlay?: boolean;
+}) {
+  const assessment = app.assessment;
+  return <article data-app-row={app.id} data-drag-overlay={overlay || undefined}
+    className={cn("w-full min-w-0 rounded-xl border bg-background p-3", overlay && "pointer-events-none shadow-xl ring-2 ring-primary/40")}>
+    <div className="flex min-w-0 items-center gap-2">
+      {handle ?? (overlay ? <div className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground" aria-hidden="true"><GripVertical className="h-5 w-5" /></div> : null)}
+      <div className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 font-display text-base font-semibold text-primary sm:flex" aria-hidden="true">
+        {app.name.trim().slice(0, 1).toLocaleUpperCase() || "A"}
+      </div>
+      <div className="min-w-0 flex-1">
+        <h3 className="truncate text-base font-semibold">{app.name}</h3>
+        {app.source && <p className="line-clamp-3 text-sm leading-5 text-muted-foreground sm:line-clamp-2">{app.source}</p>}
+      </div>
+      {!overlay && setInfo && edit ? <>
+        <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label={`${assistantName || "Add-on"} assessment of ${app.name}`}
+          aria-expanded={info === app.id} onClick={() => setInfo(info === app.id ? undefined : app.id)}>
+          <Info className="h-4 w-4" aria-hidden="true" />
+        </Button>
+        <Button type="button" variant="outline" size="icon" className="size-11 shrink-0" aria-label={`Edit ${app.name}`} onClick={edit}>
+          <Pencil className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </> : null}
+    </div>
+    {!overlay && info === app.id && <div className="mt-3 space-y-3 border-t pt-3 text-sm leading-6">
+      {assessment.why && <div><p className="font-semibold">Why {assistantName || "this add-on"} suggests it</p><p className="text-muted-foreground">{assessment.why}</p></div>}
+      {assessment.watch && <div><p className="font-semibold">What may not fit</p><p className="text-muted-foreground">{assessment.watch}</p></div>}
+      <p className="text-xs text-muted-foreground">{assessment.checked ? `Checked by ${assistantName || "the add-on"}` : "Not checked yet"}{assessment.source ? `, ${assessment.source}` : ""}</p>
+    </div>}
+  </article>;
+}
+
 function SortableApp({ app, section, index, info, setInfo, edit, assistantName }: {
   app: AppItem;
   section: string;
@@ -115,35 +172,14 @@ function SortableApp({ app, section, index, info, setInfo, edit, assistantName }
   assistantName: string;
 }) {
   const sortable = useSortable({ id: app.id, data: { section, index } });
-  const assessment = app.assessment;
-  return <article ref={sortable.setNodeRef} style={{ transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition }}
-    className={cn("w-full min-w-0 rounded-xl border bg-background p-3", sortable.isDragging && "z-20 opacity-70 shadow-lg")}>
-    <div className="flex min-w-0 items-center gap-2">
-      <button type="button" className="flex size-11 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
-        aria-label={`Drag ${app.name} to arrange it`} {...sortable.attributes} {...sortable.listeners}>
-        <GripVertical className="h-5 w-5" aria-hidden="true" />
-      </button>
-      <div className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 font-display text-base font-semibold text-primary sm:flex" aria-hidden="true">
-        {app.name.trim().slice(0, 1).toLocaleUpperCase() || "A"}
-      </div>
-      <div className="min-w-0 flex-1">
-        <h3 className="truncate text-base font-semibold">{app.name}</h3>
-        {app.source && <p className="line-clamp-3 text-sm leading-5 text-muted-foreground sm:line-clamp-2">{app.source}</p>}
-      </div>
-      <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label={`${assistantName || "Add-on"} assessment of ${app.name}`}
-        aria-expanded={info === app.id} onClick={() => setInfo(info === app.id ? undefined : app.id)}>
-        <Info className="h-4 w-4" aria-hidden="true" />
-      </Button>
-      <Button type="button" variant="outline" size="icon" className="size-11 shrink-0" aria-label={`Edit ${app.name}`} onClick={edit}>
-        <Pencil className="h-4 w-4" aria-hidden="true" />
-      </Button>
-    </div>
-    {info === app.id && <div className="mt-3 space-y-3 border-t pt-3 text-sm leading-6">
-      {assessment.why && <div><p className="font-semibold">Why {assistantName || "this add-on"} suggests it</p><p className="text-muted-foreground">{assessment.why}</p></div>}
-      {assessment.watch && <div><p className="font-semibold">What may not fit</p><p className="text-muted-foreground">{assessment.watch}</p></div>}
-      <p className="text-xs text-muted-foreground">{assessment.checked ? `Checked by ${assistantName || "the add-on"}` : "Not checked yet"}{assessment.source ? `, ${assessment.source}` : ""}</p>
-    </div>}
-  </article>;
+  const handle = <button type="button" className="flex size-11 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
+    aria-label={`Drag ${app.name} to arrange it`} {...sortable.attributes} {...sortable.listeners}>
+    <GripVertical className="h-5 w-5" aria-hidden="true" />
+  </button>;
+  return <div ref={sortable.setNodeRef} style={{ transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition }}
+    className={cn("w-full", sortable.isDragging && "opacity-25")}>
+    <AppRow app={app} assistantName={assistantName} info={info} setInfo={setInfo} edit={edit} handle={handle} />
+  </div>;
 }
 
 function Section({ section, info, setInfo, edit, assistantName }: {
@@ -154,13 +190,13 @@ function Section({ section, info, setInfo, edit, assistantName }: {
   assistantName: string;
 }) {
   const drop = useDroppable({ id: `section:${section.id}`, data: { section: section.id, index: section.apps.length } });
-  return <section ref={drop.setNodeRef} aria-labelledby={`app-section-${section.id}`} className={cn("space-y-3 rounded-xl border border-transparent bg-muted/30 p-3 sm:p-4", drop.isOver && "border-primary bg-primary/5")}>
+  return <section ref={drop.setNodeRef} data-drop-section={section.id} aria-labelledby={`app-section-${section.id}`} className={cn("space-y-3 rounded-xl border border-transparent bg-muted/30 p-3 sm:p-4", drop.isOver && "border-primary bg-primary/5")}>
     <div className="flex items-baseline justify-between gap-3">
       <h2 id={`app-section-${section.id}`} className="font-display text-lg font-semibold">{section.title}</h2>
       <span className="text-sm tabular-nums text-muted-foreground">{section.apps.length}</span>
     </div>
-    <SortableContext items={section.apps.map(app => app.id)} strategy={rectSortingStrategy}>
-      <div className="grid min-h-12 gap-3 sm:grid-cols-2">
+    <SortableContext items={section.apps.map(app => app.id)} strategy={verticalListSortingStrategy}>
+      <div className="min-h-12 space-y-3">
         {section.apps.map((app, index) => <SortableApp key={app.id} app={app} section={section.id} index={index} info={info} setInfo={setInfo} edit={() => edit(app.id)} assistantName={assistantName} />)}
         {!section.apps.length && <p className="self-center py-2 text-sm text-muted-foreground">{section.empty || "Drag an app here."}</p>}
       </div>
@@ -377,29 +413,46 @@ export function AddonAppBoard({ part: raw, api }: { part: Part; api: Api }) {
   const [url, setUrl] = useState("");
   const [adding, setAdding] = useState(false);
   const [problem, setProblem] = useState("");
+  const [activeId, setActiveId] = useState<string>();
+  const [overlayWidth, setOverlayWidth] = useState<number>();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const signature = JSON.stringify(part.sections);
   useEffect(() => setSections(part.sections), [signature]); // eslint-disable-line react-hooks/exhaustive-deps
   const app = useMemo(() => sections.flatMap(section => section.apps).find(item => item.id === editing), [editing, sections]);
+  const activeApp = useMemo(() => sections.flatMap(section => section.apps).find(item => item.id === activeId), [activeId, sections]);
+  const start = (event: DragStartEvent) => {
+    setActiveId(String(event.active.id));
+    setOverlayWidth(event.active.rect.current.initial?.width);
+    setProblem("");
+  };
+  const cancel = (_event?: DragCancelEvent) => { setActiveId(undefined); setOverlayWidth(undefined); };
   const move = async (event: DragEndEvent) => {
+    setActiveId(undefined); setOverlayWidth(undefined);
     const id = String(event.active.id), over = event.over;
     if (!over || !part.actions.move) return;
     const sourceSection = sections.find(section => section.apps.some(app => app.id === id));
     if (!sourceSection) return;
-    const targetApp = sections.flatMap(section => section.apps.map((app, index) => ({ app, section, index }))).find(row => row.app.id === String(over.id));
+    const targetApp = sections.flatMap(section => section.apps.map((app, index) => ({ app, section, index }))).find(row => row.app.id === String(over.id) && row.app.id !== id);
     const targetSection = targetApp?.section ?? sections.find(section => `section:${section.id}` === String(over.id));
     if (!targetSection) return;
-    let index = targetApp?.index ?? targetSection.apps.length;
-    if (sourceSection.id === targetSection.id && sourceSection.apps.findIndex(app => app.id === id) === index) return;
+    const sourceIndex = sourceSection.apps.findIndex(app => app.id === id);
+    const targetIndex = targetApp?.index ?? targetSection.apps.length;
+    if (sourceSection.id === targetSection.id && sourceIndex === targetIndex) return;
     const before = sections;
-    setSections(current => current.map(section => ({ ...section, apps: section.apps.filter(app => app.id !== id) })).map(section => {
-      if (section.id !== targetSection.id) return section;
-      const moved = sourceSection.apps.find(app => app.id === id)!;
-      const apps = [...section.apps]; apps.splice(Math.max(0, Math.min(index, apps.length)), 0, moved); return { ...section, apps };
-    }));
+    const moved = sourceSection.apps[sourceIndex];
+    const finalIndex = sourceSection.id === targetSection.id
+      ? Math.max(0, Math.min(targetIndex, sourceSection.apps.length - 1))
+      : Math.max(0, Math.min(targetIndex, targetSection.apps.length));
+    setSections(current => sourceSection.id === targetSection.id
+      ? current.map(section => section.id === sourceSection.id ? { ...section, apps: arrayMove(section.apps, sourceIndex, finalIndex) } : section)
+      : current.map(section => {
+        if (section.id === sourceSection.id) return { ...section, apps: section.apps.filter(item => item.id !== id) };
+        if (section.id !== targetSection.id) return section;
+        const apps = [...section.apps]; apps.splice(finalIndex, 0, moved); return { ...section, apps };
+      }));
     setProblem("");
     try {
-      const answer = await api.actLegacy(part.id!, part.actions.move, { app: id, section: targetSection.id, index: String(index) });
+      const answer = await api.actLegacy(part.id!, part.actions.move, { app: id, section: targetSection.id, index: String(finalIndex) });
       const failed = actionProblem(answer);
       if (failed) throw new Error(failed);
     } catch (error) { setSections(before); setProblem(error instanceof Error ? error.message : "That app could not be moved."); }
@@ -425,8 +478,11 @@ export function AddonAppBoard({ part: raw, api }: { part: Part; api: Api }) {
       <Button type="submit" className="min-h-11" disabled={!part.actions.add || adding}>{adding ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}Add app</Button>
     </form>
     {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => void move(event)}>
+    <DndContext sensors={sensors} collisionDetection={appCollisionDetection} onDragStart={start} onDragCancel={cancel} onDragEnd={event => void move(event)}>
       <div className="space-y-5">{sections.map(section => <Section key={section.id} section={section} info={info} setInfo={setInfo} edit={setEditing} assistantName={part.assistantName} />)}</div>
+      <DragOverlay dropAnimation={null} zIndex={60}>
+        {activeApp ? <div style={{ width: overlayWidth }} aria-hidden="true"><AppRow app={activeApp} assistantName={part.assistantName} overlay /></div> : null}
+      </DragOverlay>
     </DndContext>
     {app && <AppEditor key={app.id} app={app} part={part} api={api} open onOpenChange={open => { if (!open) setEditing(undefined); }} />}
   </div>;

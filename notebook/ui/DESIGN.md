@@ -137,6 +137,10 @@ Claims to confirm: none. All assessments, app names, profile text, photo labels 
 
 Follow-up after staging use: name, username and handle fields use compact single-line controls while profile copy stays multiline. Every photo has a direct Download action from the same authenticated file route as its preview. Moving and saving use the app board's declared actions, with errors beside the board or pinned save action.
 
+Drag follow-up (30 November 2026): Michael chose the proven Cherishly shape after the two-column tiles jumped between sections under a real pointer. Each section is now one wide vertical list. The original row keeps its place while a full-width preview follows the pointer. Pointer and touch sorting use the row or section directly under the pointer; keyboard sorting keeps the library's nearest-item fallback. A drop with no target changes nothing. The handle remains the only drag target, and assessment and Edit stay separate actions.
+
+Fresh-eyes drag review: the one-column order and dimmed source row are clear, and no text is covered at desktop or 390px. The reviewer asked for a separate insertion marker, stronger permanent handle chrome, a collapsed phone add form and fewer section surfaces. Those are not part of this repair: the preview demonstrably stays under the pointer, Michael already identified the six-dot handle as sufficient, and the form and section treatment belong to the approved existing page. The phone attribution remains readable, with its actions still at least 44px.
+
 Fresh-eyes follow-up: the repeated drag instruction was removed and narrow phone tiles gained enough source lines to show their attribution. The established flat Notebook styling, sheet, sticky Save action and separate interaction controls remain unchanged.
 
 Verification: focused desktop and 390px browser previews found and fixed phone overflow, over-strong section outlines, clipped source text and insufficient clearance above the sticky save area. The final component and contract checks pass, and the production UI builds successfully. Preview-only files are not part of the change.
