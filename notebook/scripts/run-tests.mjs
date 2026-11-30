@@ -52,42 +52,55 @@ export function sweepRuns(outer) {
   return removed;
 }
 
-export function main(argv = process.argv.slice(2)) {
+export const testDirectory = fileURLToPath(new URL('../test/', import.meta.url));
+export const testPattern = '*.test.mjs';
+export const PROVIDER_TEST = 'stalled-provider.test.mjs';
+const suite = fileURLToPath(new URL('./run-notebook-suite.mjs', import.meta.url));
+
+function cliArgs(argv) {
+  const pattern = path.relative(process.cwd(), path.join(testDirectory, testPattern)).split(path.sep).join('/');
+  return argv.some(arg => !arg.startsWith('-')) ? argv : [...argv, pattern];
+}
+
+export async function main(argv = process.argv.slice(2)) {
   const outer = os.tmpdir(), keep = /^(1|true|yes|on)$/i.test(process.env.GODSPEED_KEEP_TEST_TMP || '');
   sweepRuns(outer);
   const dir = fs.mkdtempSync(path.join(outer, RUN_PREFIX));
   fs.writeFileSync(path.join(dir, MARKER), JSON.stringify({pid: process.pid, started: new Date().toISOString(), keep}) + '\n');
-  // No file named: the whole notebook suite, wherever this is started from.
-  const suite = path.relative(process.cwd(), path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test', '*.test.mjs')).split(path.sep).join('/');
-  const args = argv.some(arg => !arg.startsWith('-')) ? argv : [...argv, suite];
-  const env = {...process.env, TMPDIR: dir, TEMP: dir, TMP: dir, GODSPEED_TEST_RUN_DIR: dir};
   // Started from inside a test, node --test would otherwise report to that test's runner.
+  const env = {...process.env, TMPDIR: dir, TEMP: dir, TMP: dir, GODSPEED_TEST_RUN_DIR: dir};
   delete env.NODE_TEST_CONTEXT;
-  const child = spawn(process.execPath, ['--test', ...args], {stdio: 'inherit', env});
 
-  let finished = false, stopping = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    if (keep) { process.stderr.write(`Test files kept in ${dir}\n`); return; }
-    if (!removeRun(dir)) process.stderr.write(`Some test files in ${dir} were still in use and stay until the next test run removes them.\n`);
-  };
-  // Ctrl+C reaches the tests too (one console, one process group); the runner
-  // waits for them to stop and then cleans up. A second Ctrl+C stops them hard.
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(signal, () => {
-      if (stopping) { child.kill('SIGKILL'); return; }
-      stopping = true;
-      child.kill(signal);
-    });
-  }
-  child.on('error', error => { process.stderr.write(`The tests could not start: ${error.message}\n`); finish(); process.exitCode = 1; });
-  child.on('exit', (code, signal) => {
-    finish();
-    process.exitCode = code ?? (signal === 'SIGINT' ? 130 : 1);
+  const scheduled = argv.length === 0;
+  let child, stoppedBy;
+  const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => {
+    const stop = () => {
+      child?.kill(!scheduled && stoppedBy ? 'SIGKILL' : signal);
+      stoppedBy ??= signal;
+    };
+    process.on(signal, stop);
+    return [signal, stop];
   });
-  process.on('exit', finish);
-  return child;
+  try {
+    const {code, signal} = await new Promise((resolve, reject) => {
+      const args = scheduled ? ['--expose-internals', suite] : ['--test', ...cliArgs(argv)];
+      // Terminal signals reach the coordinator through the wrapper only.
+      child = spawn(process.execPath, args, {stdio: 'inherit', env,
+        detached: scheduled && process.platform !== 'win32'});
+      child.once('error', reject);
+      child.once('exit', (code, signal) => resolve({code, signal}));
+    });
+    if (stoppedBy) return stoppedBy === 'SIGINT' ? 130 : 1;
+    if (signal) process.stderr.write(`The tests stopped on ${signal}.\n`);
+    return code ?? 1;
+  } catch (error) {
+    process.stderr.write(`The tests could not start: ${error.message}\n`);
+    return 1;
+  } finally {
+    for (const [signal, stop] of handlers) process.off(signal, stop);
+    if (keep) process.stderr.write(`Test files kept in ${dir}\n`);
+    else if (!removeRun(dir)) process.stderr.write(`Some test files in ${dir} were still in use and stay until the next test run removes them.\n`);
+  }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main();

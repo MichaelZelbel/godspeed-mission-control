@@ -9,7 +9,9 @@ export type AddonMenu = { id: string; name: string; title: string; icon: string;
 const ICONS: Record<string, LucideIcon> = { "book-heart": BookHeart, briefcase: Briefcase, camera: Camera, heart: Heart, sparkles: Sparkles, star: Star, video: Video };
 export const addonIcon = (name: string): LucideIcon => Object.hasOwn(ICONS, name) ? ICONS[name] : Puzzle;
 
-export const addonPagePath = (id: string, page: string) => `/dashboard/addons/${id}/${page}`;
+export const ADDON_PAGE_PREFIX = "/dashboard/addons/";
+export const ADDON_PAGE_ROUTE = ADDON_PAGE_PREFIX + ":id/:page?";
+export const addonPagePath = (id: string, page: string) => `${ADDON_PAGE_PREFIX}${id}/${page}`;
 
 // Settings tells the menu when an add-on was added or removed.
 export const ADDONS_CHANGED = "godspeed:addons-changed";
@@ -29,22 +31,81 @@ export function menusOf(addons: any[]): AddonMenu[] {
 
 export const ADDON_REFRESH_MS = 15_000;
 
-// Sidebar, palette and open pages share a single connection in each tab.
-let stream: EventSource | undefined;
 let subscribers = 0;
-function subscribeToAddonChanges() {
-  if (typeof EventSource === "undefined") return () => {};
-  if (!stream) {
-    stream = new EventSource("/api/addons/events");
-    stream.onmessage = (event) => {
-      window.dispatchEvent(new CustomEvent(ADDONS_CHANGED, { detail: JSON.parse(event.data) }));
-    };
+let leaveUpdates: (() => void) | undefined;
+let streamFailed = false;
+
+function joinUpdates() {
+  if (leaveUpdates || typeof BroadcastChannel === "undefined" ||
+      typeof EventSource === "undefined" || !navigator.locks?.request) return;
+
+  const controller = new AbortController();
+  let channel: BroadcastChannel;
+  try {
+    channel = new BroadcastChannel(ADDONS_CHANGED);
+  } catch {
+    return;
   }
-  subscribers++;
+  streamFailed = false;
+  channel.onmessage = ({ data }) => {
+    if (data === ADDONS_CHANGED) window.dispatchEvent(new Event(ADDONS_CHANGED));
+  };
+  let stream: EventSource | undefined;
+  let release: (() => void) | undefined;
+  const closeStream = () => {
+    stream?.close();
+    stream = undefined;
+    release?.();
+    release = undefined;
+  };
+  const leave = () => {
+    leaveUpdates = undefined;
+    controller.abort();
+    closeStream();
+    channel.close();
+  };
+  leaveUpdates = leave;
+
+  void (async () => {
+    try {
+      await navigator.locks.request(ADDONS_CHANGED, { signal: controller.signal }, async () => {
+        if (controller.signal.aborted) return;
+        const source = stream = new EventSource("/api/addons/events");
+        source.onmessage = (event) => {
+          if (controller.signal.aborted) return;
+          channel.postMessage(ADDONS_CHANGED);
+          window.dispatchEvent(new CustomEvent(ADDONS_CHANGED, { detail: JSON.parse(event.data) }));
+        };
+        await new Promise<void>(resolve => {
+          release = resolve;
+          source.onerror = () => {
+            if (stream === source && source.readyState === EventSource.CLOSED) {
+              streamFailed = true;
+              closeStream();
+              window.dispatchEvent(new Event(ADDONS_CHANGED));
+            }
+          };
+        });
+      });
+    } catch {
+      if (leaveUpdates === leave) leave();
+    }
+  })();
+}
+
+const suspendUpdates = () => leaveUpdates?.();
+
+function subscribeToAddonChanges() {
+  if (++subscribers === 1) {
+    window.addEventListener("pagehide", suspendUpdates);
+    window.addEventListener("pageshow", joinUpdates);
+    joinUpdates();
+  }
   return () => {
     if (--subscribers === 0) {
-      stream?.close();
-      stream = undefined;
+      window.removeEventListener("pagehide", suspendUpdates);
+      window.removeEventListener("pageshow", joinUpdates);
+      suspendUpdates();
     }
   };
 }
@@ -89,12 +150,15 @@ export function useAddonCatalog(keepFresh = false) {
       if (event.key === ADDONS_CHANGED && event.newValue === "changed") void load();
     };
     window.addEventListener("storage", onStorage);
-    const interval = keepFresh ? window.setInterval(load, ADDON_REFRESH_MS) : undefined;
-    if (keepFresh) window.addEventListener("focus", load);
+    const reconcile = () => { if (keepFresh || !leaveUpdates || streamFailed) void load(); };
+    const interval = window.setInterval(reconcile, ADDON_REFRESH_MS);
+    window.addEventListener("focus", load);
+    window.addEventListener("pageshow", load);
     return () => {
       live = false;
       window.clearInterval(interval);
       window.removeEventListener("focus", load);
+      window.removeEventListener("pageshow", load);
       window.removeEventListener(ADDONS_CHANGED, onChange);
       unsubscribe();
       window.removeEventListener("storage", onStorage);

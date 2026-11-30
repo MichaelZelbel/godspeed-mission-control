@@ -95,6 +95,10 @@ async function seeded(t){
   const picture=await upload('picture.png',Buffer.from('89504e470d0a1a0a','hex'),'image/png');
   const pdf=await upload('agreement.pdf',Buffer.from('%PDF-1.4 fictional agreement'),'application/pdf');
   store.save('note_attachments',{note_id:note.id,storage_path:picture,filename:'picture.png',file_type:'image/png'});
+  service.domains.addonChat.addons={
+    installed:()=>({record:{commit:'fixture'}}),
+    page:async()=>({id:'profile',title:'Profile',parts:[]}),
+  };
   const run=(route,body)=>nb.post(route,body);
   return {...nb,note,moment,person,group,picture,pdf,run};
 }
@@ -107,6 +111,7 @@ function fixturesFor(seeded){
     '/api/functions/conversation-chat':()=>[{request_id:uuid(),message:'Hello'},{mode:'summarize',messages:[{role:'user',content:'Hello'}]}],
     '/api/functions/note-chat':()=>[{note_id:note.id,message:'Hello'}],
     '/api/functions/collection-chat':()=>[{message:'Hello'}],
+    '/api/functions/addon-chat':()=>[{addon:'fixture',page:'profile',message:'Hello'}],
     '/api/functions/draft-event':()=>[{message:'Lunch with Ada yesterday'}],
     '/api/functions/draft-chat-moments':()=>[{month:'2025-03',person:{name:'Ada'},lines:['2025-03-02 Ada: I got the job in Lisbon!']}],
     '/api/functions/process-note':()=>[{note_id:note.id,reason:'manual'}],

@@ -11,7 +11,7 @@ import {NOTEBOOK_CHAT_FUNCTIONS} from '../core/notebook-chat.mjs';
 import {createService} from '../server/main.mjs';
 import {Telegram} from '../core/telegram.mjs';
 
-const CHAT_SURFACES=['conversation-chat','note-chat','collection-chat'];
+const CHAT_SURFACES=['conversation-chat','note-chat','collection-chat','addon-chat'];
 assert.deepEqual(new Set(CHAT_SURFACES),new Set(NOTEBOOK_CHAT_FUNCTIONS),'saved brief cases must cover every notebook chat surface');
 
 const saved='Saved filtered briefing.\n\nNext: exact allowed next step.\n\nCharm Challenge: exact line.';
@@ -25,9 +25,11 @@ const chatInputs=store=>{
   'conversation-chat':{conversation_id:'notebook:conversation'},
   'note-chat':{note_id:note.id},
   'collection-chat':{collection_id:collection.id},
+  'addon-chat':{addon:'fixture',page:'profile'},
  };
  return CHAT_SURFACES.map(name=>[name,inputByName[name]]);
 };
+const session={session:'local'};
 
 test('saved brief requests bypass provider and native agents word for word',async t=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-saved-brief-chat-'))),query=new QueryService(store);t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
@@ -35,7 +37,7 @@ test('saved brief requests bypass provider and native agents word for word',asyn
  let providerCalls=0,nativeCalls=0;
  const providerDomains=new Domains(query,{provider:async()=>{providerCalls++;return {reply:'Provider substitute'};}});
  const nativeDomains=new Domains(query,{provider:async()=>({reply:'unused'})});nativeDomains.nativeAgent=async()=>{nativeCalls++;return {reply:'Native substitute'};};
- for(const [name,input] of chatInputs(store))assert.equal((await providerDomains.invoke(name,{...input,message:"Please show me today's brief."})).reply,saved);
+ for(const [name,input] of chatInputs(store))assert.equal((await providerDomains.invoke(name,{...input,message:"Please show me today's brief."},session)).reply,saved);
  assert.equal((await nativeDomains.invoke('conversation-chat',{conversation_id:'notebook:native',message:'Zeig mir das heutige Briefing, bitte.'})).reply,saved);
  assert.equal((await providerDomains.invoke('conversation-chat',{conversation_id:'notebook:bare',message:'brief'})).reply,saved);
  assert.equal((await providerDomains.invoke('conversation-chat',{conversation_id:'notebook:saved',message:'show my saved morning brief again'})).reply,saved);
@@ -49,7 +51,7 @@ test('all chat surfaces preserve a saved brief without adding a Charm Challenge'
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-saved-brief-no-challenge-'))),query=new QueryService(store);t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
  saveBrief(store,savedWithoutChallenge);let calls=0;
  const domains=new Domains(query,{provider:async()=>{calls++;return {reply:'Substitute with a Charm Challenge'};}});
- for(const [name,input] of chatInputs(store))assert.equal((await domains.invoke(name,{...input,message:"today's brief"})).reply,savedWithoutChallenge);
+ for(const [name,input] of chatInputs(store))assert.equal((await domains.invoke(name,{...input,message:"today's brief"},session)).reply,savedWithoutChallenge);
  assert.equal(calls,0);
 });
 
@@ -59,7 +61,7 @@ test('a brief request without a saved briefing says plainly none is saved and of
  const domains=new Domains(query,{provider});
  for(const [name,input] of chatInputs(store)){
   for(const message of ["today's brief",'show me my morning briefing please','brief']){
-   const reply=(await domains.invoke(name,{...input,request_id:'brief-first-'+name+message,message})).reply;
+   const reply=(await domains.invoke(name,{...input,request_id:'brief-first-'+name+message,message},session)).reply;
    assert.match(reply,/No morning briefing has been saved yet this morning/);assert.match(reply,/make one/);
   }
  }
@@ -172,4 +174,113 @@ test('with the AI connected only to the notebook, the chat asked twice shows the
  assert.equal(panel.status,200);assert.equal((await panel.json()).data.reply,content);
  assert.equal(aiRequests,before);
  assert.equal(service.query.rows('notes').filter(note=>note.source_app==='morning-brief').length,1);
+});
+
+test('retained chat summarizes guide requests and tolerates an unavailable add-on registry',async t=>{
+ const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-guide-chat-'))),query=new QueryService(store);
+ t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
+ let lookups=0;
+ const unavailable=Object.assign(new Error('Registry unavailable'),{code:'EISDIR'});
+ const addonNotebook={walkPages:async()=>{lookups++;throw unavailable;}};
+ const domains=new Domains(query,{addonNotebook,provider:async({kind})=>kind==='chat-summary'
+  ? {summary:'A guide was requested.'} : {reply:'Ordinary chat reply.'}});
+ const message='Help me with my dating profile.';
+ const messages=[{role:'user',content:message}];
+ const surfaces=chatInputs(store).filter(([name])=>name!=='addon-chat');
+ for(const [name,input] of surfaces){
+  assert.deepEqual(await domains.invoke(name,{...input,mode:'summarize',messages},session),{summary:'A guide was requested.'});
+ }
+ const {id:contact}=store.save('contacts',{name:'Visible contact'});
+ const scoped=[{page:'identity'},{contact_id:contact},{person_id:contact},{personId:contact},...surfaces.slice(1).map(([,input])=>input)];
+ for(const scope of scoped){
+  assert.equal((await domains.invoke('conversation-chat',{...scope,message},session)).reply,'Ordinary chat reply.');
+ }
+ assert.equal(lookups,0);
+ for(const [name,input] of surfaces){
+  assert.equal((await domains.invoke(name,{...input,message},session)).reply,'Ordinary chat reply.');
+ }
+ assert.equal(lookups,1);
+ const cancellation=new DOMException('Cancelled','AbortError');
+ const controller=new AbortController();
+ addonNotebook.walkPages=async signal=>{assert.equal(signal,controller.signal);controller.abort(cancellation);throw unavailable;};
+ await assert.rejects(domains.invoke('note-chat',{message,signal:controller.signal},session),error=>error===cancellation);
+});
+
+function guideChatFixture(t,walk){
+ const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-guide-scopes-'))),query=new QueryService(store);
+ t.after(()=>fs.rmSync(store.root,{recursive:true,force:true}));
+ const body=store.save('notes',{title:'Profile',content:'## Body\n\nI enjoy pottery.'});
+ const bind={note:path.relative(store.recordsRoot,store.fileOf.get('notes/'+body.id)),section:'Body'};
+ const page={id:'profile',title:'Profile',parts:[{kind:'text',id:'body',label:'Body',guide:'Use a short example.',bind}]};
+ const notes={addon:'fixture',page:{id:'notes',title:'Notes',walk,parts:[{kind:'text',id:'body',label:'Body',aiEligible:true,bind:{note:'current.md',section:'Body'}}]}};
+ let lookups=0;
+ const calls=[];
+ const addonNotebook={
+  walkPages:async()=>{lookups++;return [notes];},
+  installed:()=>({record:{commit:'fixture',checked_at:'now'}}),
+  page:async()=>page,
+ };
+ const domains=new Domains(query,{addonNotebook,provider:async({kind,input})=>{
+  calls.push(kind);
+  if(kind==='addon-field-reply-review'){
+   assert.equal(input.candidate,'Ordinary add-on reply.');
+   assert.equal(input.focus.value,'I enjoy pottery.');
+   return {accepted:true,scope:'focus',language:'en',request_quote:null,asks_for_edit_fact:false};
+  }
+  return kind==='addon-chat'
+   ? {reply:'Ordinary add-on reply.',edit_intent:null,field_changes:[]}
+   : {reply:'Ordinary scoped reply.'};
+ }});
+ return {domains,inputs:Object.fromEntries(chatInputs(store)),lookups:()=>lookups,calls,providerCalls:()=>calls.length};
+}
+
+test('ordinary help stays in its scoped note or collection chat',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t);
+ for(const name of ['note-chat','collection-chat']){
+  assert.equal((await domains.invoke(name,{...inputs[name],message:'Help me with this note.'},session)).reply,'Ordinary scoped reply.');
+ }
+ assert.equal(lookups(),0);
+ assert.equal(providerCalls(),2);
+});
+
+test('an explicit walkthrough request links from general and add-on chat',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t);
+ const expected='Open [Notes](/dashboard/addons/fixture/notes?guide=1) and I will lead you through it, field by field.';
+ assert.equal((await domains.invoke('conversation-chat',{conversation_id:'notebook:general',message:'Lead me through Notes.'},session)).reply,expected);
+ assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message:'Lead me through Notes.'},session)).reply,expected);
+ assert.equal(providerCalls(),0);
+ assert.equal(lookups(),2);
+});
+
+test('an unmatched add-on walkthrough request keeps the ordinary dock reply',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t);
+ assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message:'Help me with taxes.'},session)).reply,'Ordinary add-on reply.');
+ assert.equal(providerCalls(),1);
+ assert.equal(lookups(),1);
+});
+
+test('an ordinary focused add-on turn reaches generation and reply review',async t=>{
+ const {domains,inputs,lookups,calls}=guideChatFixture(t);
+ const input={...inputs['addon-chat'],field:'body',message:'How can I make this more specific?'};
+ assert.deepEqual(await domains.invoke('addon-chat',input,session),{reply:'Ordinary add-on reply.'});
+ assert.deepEqual(calls,['addon-chat','addon-field-reply-review']);
+ assert.equal(lookups(),0);
+});
+
+test('ordinary add-on dispatch rejects partial draft references before generation',async t=>{
+ const {domains,inputs,calls}=guideChatFixture(t);
+ for(const partial of [{proposal_token:'token'},{proposal_id:'draft'},{proposal_id:'draft',proposal_token:''}]){
+  await assert.rejects(domains.invoke('addon-chat',{...inputs['addon-chat'],field:'body',message:'Explain this.',...partial},session),
+   {status:400,message:'Send both the draft ID and its current token.'});
+ }
+ assert.deepEqual(calls,[]);
+});
+
+test('a walkthrough request for an opted-out page keeps the ordinary chat replies',async t=>{
+ const {domains,inputs,lookups,providerCalls}=guideChatFixture(t,false);
+ const message='Lead me through Notes.';
+ assert.equal((await domains.invoke('conversation-chat',{conversation_id:'notebook:general',message},session)).reply,'Ordinary scoped reply.');
+ assert.equal((await domains.invoke('addon-chat',{...inputs['addon-chat'],message},session)).reply,'Ordinary add-on reply.');
+ assert.equal(providerCalls(),2);
+ assert.equal(lookups(),2);
 });
