@@ -75,11 +75,73 @@ test('a relationship is the same in either direction and under its everyday word
   assert.notEqual(relationKey({source_type: 'contact', source_id: 'a', target_type: 'self', label: 'friend'}), relationKey({source_type: 'contact', source_id: 'a', target_type: 'self', label: 'manager'}));
 });
 
-test('the lookups cost the same with 200 facts or 20,000', () => {
-  const claims = n => Array.from({length: n}, (_, i) => ({subject_type: 'self', attribute: 'fictional_kind_' + (i % 50), value: 'Fictional value number ' + i}));
-  const time = n => { const started = performance.now(), index = sameIndex({claims: claims(n)}); for (let i = 0; i < 2000; i++) index.match(fact('Fictional value number ' + (i * 7), 'Fictional kind ' + (i % 50))); return performance.now() - started; };
-  time(200);
-  assert.ok(time(20000) < 3000, 'building the index for 20,000 facts and 2,000 lookups take seconds at most');
+test('fact lookups stay bounded from 200 to 20,000 facts', t => {
+  const lookupCount = 2000;
+  const valueFor = number => 'Fictional value number ' + number;
+  const claims = n => Array.from({length: n}, (_, i) => ({subject_type: 'self', attribute: 'fictional_kind_' + (i % 50), value: valueFor(i)}));
+  const lookup = i => fact(valueFor(i * 7), 'Fictional kind ' + (i % 50));
+  const samples = [200, 20_000].map(size => {
+    const started = performance.now();
+    const cpuStart = process.cpuUsage();
+    const index = sameIndex({claims: claims(size)});
+    for (let i = 0; i < lookupCount; i++) index.match(lookup(i));
+    const cpu = process.cpuUsage(cpuStart);
+    const elapsedMs = performance.now() - started;
+    const cpuMs = (cpu.user + cpu.system) / 1000;
+    t.diagnostic(`${size} facts, ${lookupCount} lookups: ${cpuMs.toFixed(2)} ms CPU, ${elapsedMs.toFixed(2)} ms elapsed`);
+    return {size, index, cpuMs};
+  });
+  const [, large] = samples;
+  assert.ok(large.cpuMs < 3000, `Building the index for ${large.size} facts and running ${lookupCount} lookups used ${large.cpuMs} ms CPU (limit: under 3000 ms)`);
+
+  // Count keyed probes and candidates separately from the CPU sample.
+  const peaks = samples.map(({size, index}) => {
+    let work = 0;
+    let query = 0;
+    for (const shelf of [index.known, index.suggested]) {
+      for (const map of [shelf.facts, shelf.values, shelf.kinds]) {
+        const get = map.get;
+        t.mock.method(map, 'get', function (key) {
+          work++;
+          const entry = get.call(this, key);
+          if (!Array.isArray(entry)) return entry;
+          return new Proxy(entry, {
+            get(target, property, receiver) {
+              if (typeof property === 'string' && /^(0|[1-9][0-9]*)$/.test(property)) work++;
+              return Reflect.get(target, property, receiver);
+            },
+          });
+        });
+        for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) {
+          t.mock.method(map, method, () => assert.fail(`${size} facts, lookup ${query}: scanned a whole fact map via ${String(method)}`));
+        }
+      }
+    }
+
+    let peak = 0;
+    for (query = 0; query < lookupCount; query++) {
+      work = 0;
+      const match = index.match(lookup(query));
+      const number = query * 7;
+      const context = `${size} facts, lookup ${query} (${work} work units)`;
+      const hit = number < size;
+      const exact = number % 50 === query % 50;
+      if (hit) {
+        assert.equal(match?.reason, 'known_fact', context);
+        assert.equal(match.how, exact ? 'same' : 'related', context);
+        assert.equal(match.thing.record.value, valueFor(number), context);
+      } else {
+        assert.equal(match, null, context);
+      }
+      const limit = !hit ? 4 : exact ? 1 : 3;
+      assert.ok(work <= limit, `${context}: expected at most ${limit} work units`);
+      peak = Math.max(peak, work);
+    }
+    t.diagnostic(`${size} facts: peak lookup work ${peak}`);
+    return peak;
+  });
+  const [smallPeak, largePeak] = peaks;
+  assert.ok(largePeak <= smallPeak, `Peak lookup work grew from ${smallPeak} to ${largePeak}`);
 });
 
 test('the screen leaves out what was suggested before in any status, a second copy, and old words of an edited note', () => {
