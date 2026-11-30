@@ -2,9 +2,13 @@ import { supabase } from "@/integrations/supabase/client";
 import { AI_UNREADABLE } from "../../../core/no-ai.mjs";
 import { ADDON_CHAT_FUNCTION } from "../../../core/notebook-chat.mjs";
 import { functionErrorMessage } from "@/lib/function-error";
+import type { DiscussionSelector } from "../../../shared/addon-wire.mjs";
 
 import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalRequest, type ProposalResult } from "../../../shared/addon-proposal.ts";
 export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from "../../../shared/addon-proposal.ts";
+
+export type { DiscussionSelector } from "../../../shared/addon-wire.mjs";
+export const DISCUSSION_STARTER = "Help me think through this discussion.";
 
 export type AddonTurnContext = {
   field?: string;
@@ -12,7 +16,10 @@ export type AddonTurnContext = {
   walk_question?: string;
 } & ({ proposal_id: string; proposal_token: string } | { proposal_id?: undefined; proposal_token?: undefined });
 
-type AddonTurn = AddonTurnContext & { addon: string; page: string } & ({ message: string } | { draft: true });
+type AddonTurn = { addon: string; page: string } & (
+  | ({ discussion?: never } & AddonTurnContext & ({ message: string } | { draft: true }))
+  | { discussion: DiscussionSelector; message: string }
+);
 
 export async function askAddon(turn: AddonTurn, request_id: string): Promise<AddonReply> {
   const { data, error } = await supabase.functions.invoke(ADDON_CHAT_FUNCTION, { body: { ...turn, request_id } });

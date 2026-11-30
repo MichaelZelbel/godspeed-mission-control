@@ -367,6 +367,43 @@ it("answers a managed question using its original inputs and predecessor", async
   expect(screen.getByText("Photo chosen.")).toBeVisible();
 });
 
+it("answers a recovered waiting attempt and observes its new phase without changing job IDs", async () => {
+  vi.useFakeTimers();
+  const phase = "91e778c5-a8a3-4311-9c22-737d3d7e7343";
+  const resumedPhase = "90409d3c-6b55-4766-88cb-4343398ef983";
+  const waiting = { state: "ask", job: "attempt-1", phase, message: "Which photo?", choices: [{ id: "beach", title: "Keep <the beach>" }] };
+  const working = { state: "working", job: "attempt-1", phase: resumedPhase, message: "Resumed." };
+  let resumed = false, polls = 0;
+  let finishOldPoll: ((reply: Reply) => void) | undefined;
+  const calls = stub(({ url }) => {
+    if (url === job + scope) {
+      if (++polls === 2) return new Promise(resolve => { finishOldPoll = resolve; });
+      return { data: resumed ? working : waiting };
+    }
+    if (url === job + "/answer") {
+      resumed = true;
+      return { data: working };
+    }
+    if (url === job + "/stop") return { data: { state: "failed", message: "Stopped." } };
+  }, () => "attempt-1");
+  await show();
+  expect(screen.getByRole("button", { name: "Suggest" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  await tick(2000);
+  expect(finishOldPoll).toBeDefined();
+  await click("Keep <the beach>");
+  expect(calls.find(call => call.url === job + "/answer")?.body).toEqual({
+    page: "photos", part: "suggest", phase, answer: "beach",
+  });
+  expect(calls.some(call => call.url === api + "/action")).toBe(false);
+  expect(polls).toBe(3);
+  await act(async () => finishOldPoll?.({ data: waiting }));
+  expect(screen.queryByRole("button", { name: "Keep <the beach>" })).toBeNull();
+  await click("Stop");
+  expect(calls.find(call => call.url === job + "/stop")?.body).toEqual({ page: "photos", part: "suggest", phase: resumedPhase });
+  expect(screen.getByText("Stopped.")).toBeVisible();
+});
+
 it("shows a replacement job's result after a previous immediate reply", async () => {
   vi.useFakeTimers();
   let listed: string | undefined;
