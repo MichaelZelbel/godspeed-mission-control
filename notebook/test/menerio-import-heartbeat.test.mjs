@@ -16,6 +16,7 @@ import {MenerioImport} from '../server/menerio-import.mjs';
 const minimumBeats=5;
 const beatEvery=20;
 const progressBudget=5000;
+const insufficientBeatsMessage=observed=>`expected at least ${minimumBeats} beats before worker exit, saw ${observed}`;
 
 async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-import-beat-'));
@@ -73,7 +74,7 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
     clearTimeout(watchdog);
   }
   if(blocksEventLoop)assert.equal(blockingResult,'timed-out','the blocking wait ran to completion');
-  assert.ok(beatsBeforeExit>=minimumBeats,`expected at least ${minimumBeats} beats before worker exit, saw ${beatsBeforeExit}`);
+  assert.ok(beatsBeforeExit>=minimumBeats,insufficientBeatsMessage(beatsBeforeExit));
   assert.equal(beats,beatsBeforeExit+1,'worker exit sends a final heartbeat');
   await wait(5*beatEvery);
   assert.equal(beats,beatsBeforeExit+1,'the heartbeat stops when the import ends');
@@ -86,6 +87,6 @@ test('a running Menerio import keeps the heartbeat moving until it ends',async t
 test('the heartbeat check rejects an import that blocks the notebook event loop',async t=>{
   await assert.rejects(checkImportHeartbeat(t,{blocksEventLoop:true}),{
     code:'ERR_ASSERTION',
-    message:`expected at least ${minimumBeats} beats before worker exit, saw 1`
+    message:insufficientBeatsMessage(1)
   });
 });
