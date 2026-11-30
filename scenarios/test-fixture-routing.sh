@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+scenario_dir=$PWD/scenarios
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -69,6 +70,26 @@ status=0
 [[ $(cat docker-calls) == $'recreate 1\ninspect container-1\ncredentials container-1\nrecreate 2\ninspect container-2' ]]
 grep -Fxq 'the Docker AI fixture server has a network outside loopback' docker-error
 
+check_fixture_handoff() (
+  SCENARIO=update-keeps-everything
+  GITHUB_STEP_SUMMARY= GODSPEED_SCENARIO_RESULTS=
+  . "$scenario_dir/scenario-lib.sh"
+  . "$scenario_dir/fixture-ai.sh"
+  . "$scenario_dir/update-keeps-everything-release.sh"
+  EVIDENCE=$tmp/$1-handoff
+  mkdir "$EVIDENCE"
+  NODE=$(command -v node)
+  trap 'update_cleanup "$?"' EXIT
+  if [[ $1 == python ]]; then
+    fixture_ai_start "$HERE/telegram-language-cases.json"
+  else
+    fixture_ai_start
+  fi
+  local port
+  port=$(cat "$EVIDENCE/.fixture-port")
+  [[ $port =~ ^[0-9]+$ && $FIXTURE_AI_URL == "http://127.0.0.1:$port/v1" ]]
+)
+
 check_fixture_start() {
   local runtime=$1 case_name=$2 expected_status=$3 expected_output=$4 status=0 output
   local evidence=$runtime-$case_name
@@ -83,33 +104,20 @@ EVIDENCE=$1
 case_name=$3
 NODE=fixture_node
 elapsed=0
-trap 'status=$?; printf "after %s seconds\n" "$elapsed"; update_cleanup "$status"' EXIT
-
-mkfifo "$EVIDENCE/marker-argument"
-exec {marker_fd}<>"$EVIDENCE/marker-argument"
-
-fixture_writer() {
-  printf '%s\n' "$1" >&"$marker_fd"
-  exec sleep 20
-}
+trap 'status=$?; if [[ $BASHPID == $$ ]]; then printf "after %s seconds\n" "$elapsed"; update_cleanup "$status"; fi' EXIT
 
 fixture_node() {
   if [[ $1 == "$HERE/fixture-ai.mjs" ]]; then
-    fixture_writer "$3"
+    exec sleep 20
   fi
   node "$@"
 }
 
-python3() {
-  while [[ $1 != --ready ]]; do shift; done
-  fixture_writer "$2"
-}
+python3() { exec sleep 20; }
 
-# Publish on the virtual clock so the test exercises the real poll without a scheduling race.
+# Drive the deadline separately from the real writers' scheduling.
 sleep() {
-  if [[ $elapsed == 0 ]]; then
-    IFS= read -r -t 5 -u "$marker_fd" marker || exit 42
-  fi
+  local marker=$EVIDENCE/.fixture-port
   elapsed=$((elapsed + $1))
   case "$case_name:$elapsed" in
     early:5 | last-interval:10) printf '49152' >"$marker" ;;
@@ -135,6 +143,7 @@ STARTUP
 }
 
 for runtime in node python; do
+  check_fixture_handoff "$runtime"
   check_fixture_start "$runtime" early 0 $'http://127.0.0.1:49152/v1\nafter 5 seconds'
   check_fixture_start "$runtime" last-interval 0 $'http://127.0.0.1:49152/v1\nafter 10 seconds'
   for case_name in absent empty stopped; do
