@@ -7,6 +7,11 @@ SCENARIO=first-day
 . "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
 # shellcheck source=scenarios/server-lib.sh
 . "$HERE/server-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+# shellcheck source=scenarios/server-fixture-ai.sh disable=SC1091
+. "$HERE/server-fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 GOAL='Prepare a practical household emergency-kit checklist by Sunday.'
@@ -83,15 +88,17 @@ first_day_phase() { # <step name>
 act() {
   local reason
   fresh_evidence
+  fixture_ai_clear_inputs
   install_paths
   need_node
   first_day_phase 'fresh Docker server installed the frozen stage'
   server_install
+  server_fixture_prepare
   step_passed 'fresh Docker server installed the frozen stage'
   server_connects_the_model
   step_passed 'dedicated test AI connected through Settings'
   first_day_phase 'fictional bot connects through the installed Docker Telegram setup'
-  server_telegram_setup
+  if fixture_ai_requested; then server_fixture_telegram_setup; else server_telegram_setup; fi
   step_passed 'fictional bot reached the installed Telegram gateway'
   first_day_phase 'fictional emergency-kit goal is filed through the installed notebook'
   server_sparse_state
@@ -130,6 +137,8 @@ act() {
   server_copy_evidence /opt/data/full-candidate/workspace/work "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/goals "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/ideas "$EVIDENCE"
+  server_fixture_matches research research-answer choice choice-answer work work-answer work-review-answer \
+    first-day-brief first-day-source-facts first-day-plain-words-and-delivery
   server_manifest
   step_passed 'morning brief was saved, delivered, and read back through Telegram'
   rm -f "$EVIDENCE"/.[a-z]*

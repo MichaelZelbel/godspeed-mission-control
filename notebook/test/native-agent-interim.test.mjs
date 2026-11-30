@@ -52,5 +52,23 @@ test('an assistant that refuses --format is asked again for plain output',async(
   child.stdin.on('data',()=>queueMicrotask(()=>{if(args.includes('--format')){child.stderr.write('error: unrecognized arguments: --format stream-json');child.emit('close',2);}else{child.stdout.write('plain answer');child.emit('close',0);}}));return child;
  }});
  assert.deepEqual(await ask({message:'hi'}),{reply:'plain answer'});
- assert.equal(seen.length,2);assert.equal(seen[1].includes('--format'),false);
+ assert.equal(seen.length,2);
+ assert.equal(seen[1].includes('--format'),false);
+ assert.equal(seen[1].includes('--no-restore-cwd'),true);
+ assert.equal(seen[1][seen[1].indexOf('--in')+1],'w');
+});
+
+test('the gateway chat receives the workspace without the direct CLI flag',async()=>{
+ const {nativeAgent}=await import('../core/native-agent.mjs'),{EventEmitter}=await import('node:events'),{PassThrough}=await import('node:stream');
+ const seen=[];
+ const ask=nativeAgent({executable:'hermes',home:'h',cwd:'w',spawnProcess:(exe,args)=>{
+  seen.push(args);const child=new EventEmitter();child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();
+  child.stdin.on('data',()=>queueMicrotask(()=>{
+   if(args.includes('--no-restore-cwd')){child.stderr.write('Unsupported gateway CLI options: --no-restore-cwd');child.emit('close',2);return;}
+   child.stdout.write(line({type:'result',text:'gateway answer'}));child.emit('close',0);
+  }));return child;
+ }});
+ assert.deepEqual(await ask({message:'hi'}),{reply:'gateway answer'});
+ assert.equal(seen.length,1);
+ assert.equal(seen[0][seen[0].indexOf('--in')+1],'w');
 });
