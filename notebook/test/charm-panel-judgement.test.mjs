@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {EventEmitter} from 'node:events';
+import {EventEmitter,once} from 'node:events';
 import {spawnSync} from 'node:child_process';
 import {channel} from 'node:diagnostics_channel';
 import {PassThrough} from 'node:stream';
@@ -25,11 +25,10 @@ const START=Date.parse('2026-10-21T08:00:00Z');
 const VENT='This is useless, you are garbage and wrong again';
 const skip=process.platform==='win32';
 
-function setup(t,{judgeSeconds,model=true,holdVentModel=false,answer='Understood.',turn}={}){
+function setup(t,dir,{judgeSeconds,model=true,holdVentModel=false,answer='Understood.',turn}={}){
  process.env.GODSPEED_CHARM_NOW=new Date(START).toISOString();
  if(judgeSeconds)process.env.GODSPEED_CHARM_JUDGE_SECONDS=judgeSeconds;
  t.after(()=>{delete process.env.GODSPEED_CHARM_NOW;delete process.env.GODSPEED_CHARM_JUDGE_SECONDS;});
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-charm-panel-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const home=path.join(dir,'home'),root=path.join(dir,'root');fs.mkdirSync(path.join(home,'bin'),{recursive:true});fs.mkdirSync(root);
  const stub=path.join(home,'bin','godspeed-model');
  const release=holdVentModel?path.join(dir,'release-model'):null;
@@ -44,7 +43,8 @@ process.stdin.on('data',chunk=>input+=chunk).on('end',async()=>{
  const {prompt}=JSON.parse(input);
  let verdict=/useless/.test(prompt)?'slip':/hmm/.test(prompt)?'unsure':'not';
  if(pending&&!fs.existsSync(pending)){
-  fs.writeFileSync(pending,'');
+  fs.writeFileSync(pending+'.tmp',prompt);
+  fs.renameSync(pending+'.tmp',pending);
   while(!fs.existsSync(release)){
    if(!fs.existsSync(${JSON.stringify(dir)}))return;
    await delay(50);
@@ -64,18 +64,27 @@ process.stdin.on('data',chunk=>input+=chunk).on('end',async()=>{
  return {root,home,spawnProcess,pending,release};
 }
 async function panel(t,options){
- const {root,home,spawnProcess,pending,release}=setup(t,options),provider=path.join(root,'provider.json');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-charm-panel-'));
+ let s,keepWorkspace=false;
+ t.after(async()=>{
+  await s?.close();
+  if(!keepWorkspace)fs.rmSync(dir,{recursive:true,force:true});
+ });
+ const {root,home,spawnProcess,pending,release}=setup(t,dir,options),provider=path.join(root,'provider.json');
  fs.writeFileSync(provider,JSON.stringify({url:'https://openrouter.ai/api/v1/chat/completions',key:'fictional-key',model:'fictional/model'}));
  fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openai-codex\n  default: fictional-own\n');
  const {nativeAgent}=await import('../core/native-agent.mjs');
- const s=await createService({root,port:0}),base='http://127.0.0.1:'+s.address.port;t.after(()=>s.close());
+ s=await createService({root,port:0});const base='http://127.0.0.1:'+s.address.port;
  s.domains.nativeAgent=nativeAgent({executable:'hermes',home,cwd:root,providerFile:provider,spawnProcess});
  s.query.nativeHermesHome=home;
  // The record orders events by their moment, so each step is a minute after the one before.
  let minute=0;const tick=()=>{process.env.GODSPEED_CHARM_NOW=new Date(START+(++minute)*60000).toISOString();};
- const say=async (message,signal)=>{tick();const r=await fetch(base+'/api/browser-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message}),signal});assert.equal(r.status,200);return (await r.json()).reply;};
+ const post=(message,signal)=>{tick();return fetch(base+'/api/browser-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message}),signal});};
+ const readReply=async r=>{assert.equal(r.status,200);return (await r.json()).reply;};
+ const say=async message=>readReply(await post(message));
  const op=input=>{tick();return s.domains.invoke('personal-operation',{type:'charm',...input});};
- return {say,op,s,home,pending,release};
+ const preserveWorkspace=()=>{keepWorkspace=true;t.diagnostic('Browser request did not drain. Workspace retained at '+dir);};
+ return {say,post,readReply,op,s,home,pending,release,preserveWorkspace};
 }
 
 test('five vents in five new panel conversations each end with the question and record asked',{skip},async t=>{
@@ -156,43 +165,83 @@ test('a message the model is unsure about gets the question, as in the plugin',{
 });
 
 test('a model slower than the limit is not waited for: the word check answers',{skip},async t=>{
- const {say,op,home,pending,release}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
+ const watchdogMs=60_000;
+ const timeoutKey='GODSPEED_CHARM_JUDGE_TIMEOUT_MS';
+ const previousTimeout=process.env[timeoutKey];
+ process.env[timeoutKey]=String(watchdogMs*2);
+ t.after(()=>{if(previousTimeout===undefined)delete process.env[timeoutKey];else process.env[timeoutKey]=previousTimeout;});
+ const {say,post,readReply,op,home,pending,release,preserveWorkspace}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
  await op({action:'start',words:'start'});
  const spawns=channel('child_process');
+ const judgeClosures=[];
  let wordCheckStarted=false;
  const observe=({process:child})=>queueMicrotask(()=>{
   // Node publishes the child before filling in its spawn arguments.
-  if(child.pid&&child.spawnargs.includes('judge')&&child.spawnargs.includes('--no-model'))wordCheckStarted=true;
+  if(!child.pid||!child.spawnargs.includes('judge'))return;
+  judgeClosures.push(new Promise(resolve=>child.once('close',resolve)));
+  if(child.spawnargs.includes('--no-model'))wordCheckStarted=true;
  });
  const cancel=new AbortController();
- const signal=AbortSignal.any([cancel.signal,AbortSignal.timeout(60_000)]);
+ const watchdog=async ms=>{
+  await once(AbortSignal.timeout(ms),'abort',{signal:cancel.signal});
+  throw new Error('Charm browser test watchdog expired');
+ };
+ const deadline=watchdog(watchdogMs);
  // Child startup and HTTP use real time. Only advance the judge's clock once the model is pending.
  t.mock.timers.enable({apis:['setTimeout']});
  spawns.subscribe(observe);
- const reply=say(VENT,signal);
+ const response=post(VENT,cancel.signal);
+ const reply=response.then(readReply);
+ let assertionFailed=false;
  try{
   const modelPending=async()=>{
-   for await(const _ of poll(20,undefined,{signal})){
-    if(fs.existsSync(pending))return true;
+   for await(const _ of poll(20,undefined,{signal:cancel.signal})){
+    if(fs.existsSync(pending))return fs.readFileSync(pending,'utf8');
    }
   };
-  assert.equal(await Promise.race([modelPending(),reply.then(()=>false)]),true,'the model held the vent before the reply');
+  const prompt=await Promise.race([modelPending(),reply.then(()=>null),deadline]);
+  assert.ok(prompt,'the model held a message before the reply');
+  assert.equal(prompt.trimEnd().split('\n').at(-1),VENT,'the held model request contains the vent');
   t.mock.timers.tick(999);
   await nextTurn();
   assert.equal(wordCheckStarted,false,'the word check waits for the configured deadline');
   t.mock.timers.tick(1);
   await nextTurn();
   assert.equal(wordCheckStarted,true,'the word check starts at the configured deadline');
-  assert.match(await reply,/Back to 21\?/);
+  assert.match(await Promise.race([reply,deadline]),/Back to 21\?/);
   const entries=fs.readFileSync(path.join(home,auditLog),'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(entries.map(({verdict,source,why,did})=>({verdict,source,why,did})),[
    {verdict:'ask',source:'words',why:'no-model requested',did:'asked'},
   ]);
+ }catch(error){
+  assertionFailed=true;
+  throw error;
  }finally{
-  spawns.unsubscribe(observe);
-  t.mock.timers.reset();
-  cancel.abort();
-  await reply.catch(()=>{});
+  const cleanupDeadline=watchdog(15_000);
+  try{
+   if(assertionFailed){
+    try{fs.writeFileSync(release,'');}catch(error){t.diagnostic(String(error));}
+   }
+   // A response confirms the server has finished its writes, even if the reply assertions failed.
+   try{await Promise.race([response,cleanupDeadline]);}
+   catch(error){preserveWorkspace();throw error;}
+  }catch(error){
+   if(!assertionFailed)throw error;
+   t.diagnostic(String(error));
+  }finally{
+   try{
+    // Advance the child runner's SIGKILL grace timer before resetting the mock clock.
+    t.mock.timers.tick(5000);
+    await Promise.race([Promise.all(judgeClosures),cleanupDeadline]);
+   }catch(error){
+    if(!assertionFailed)throw error;
+    t.diagnostic(String(error));
+   }finally{
+    spawns.unsubscribe(observe);
+    t.mock.timers.reset();
+    cancel.abort();
+   }
+  }
  }
  fs.writeFileSync(release,'');
  assert.equal(await say('What is the weather like?'),'Understood.');
