@@ -349,6 +349,7 @@ export class Domains {
     };
     if(name===ADDON_CHAT_FUNCTION){
       if(!session)throw Error('Sign in to use add-on chat.');
+      if(input.discussion!==undefined)return this.addonChat.answer(input,{session,provider:this.provider});
       if(input.mode==='summarize')return this.summarizeChat(input);
       if(!input.draft&&input.guided!==true){
         const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';

@@ -4,19 +4,14 @@ import { GlobalAIChatFAB, type AddonChatContext, type AddonStarter } from "@/com
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { PersistedChatState } from "@/lib/chat-history";
+import { DISCUSSION_STARTER, type DiscussionSelector } from "@/lib/addon-chat";
 import { cn } from "@/lib/utils";
 
-type Props = {
-  chat: AddonChatContext;
-  title: string;
-  visibility: string;
-  transcripts?: Map<string, PersistedChatState>;
-  // Raised by the page's guided walk: opens the chat beside the page (#1184).
-  openRequest?: number;
-  children: ReactNode;
-};
-
-type ChatStart = { field?: string; label: string; prompt?: string };
+type Props = { chat: AddonChatContext; title: string; visibility: string; transcripts?: Map<string, PersistedChatState>; openRequest?: number; children: ReactNode };
+type ChatStart = { label: string } & (
+  | { discussion?: never; field?: string; prompt?: string }
+  | { discussion: DiscussionSelector; field?: never; prompt?: never }
+);
 const focusEvent = (addon: string, page: string) => `godspeed:focus-addon-chat:${addon}:${page}`;
 
 export function openAddonChat(addon: string, page: string, start: ChatStart) {
@@ -28,56 +23,67 @@ export function AddonChatDock({ chat, title, visibility, transcripts, openReques
   const [started, setStarted] = useState<string>();
   const [open, setOpen] = useState(false);
   const [topic, setTopic] = useState("");
+  const [discussion, setDiscussion] = useState<DiscussionSelector>();
   const [starter, setStarter] = useState<AddonStarter>();
   const selection = useRef(0);
   const active = started === page;
-  const toggleEvent = "godspeed:toggle-addon-chat:" + page;
-  useEffect(() => { setStarted(undefined); setOpen(false); setStarter(undefined); setTopic(""); }, [page]);
+  const scope = active && discussion ? JSON.stringify([chat.addon, chat.page, visibility, discussion.person, discussion.id]) : page;
+  const toggleEvent = "godspeed:toggle-addon-chat:" + scope;
+
+  useEffect(() => { setStarted(undefined); setOpen(false); setDiscussion(undefined); setTopic(""); setStarter(undefined); }, [page]);
   useEffect(() => {
     const focus = (event: Event) => {
       const detail = (event as CustomEvent<ChatStart>).detail;
       if (!detail || typeof detail.label !== "string") return;
       selection.current++;
-      chat.focus({ field: detail.field, focused: detail.field !== undefined });
+      if (!detail.discussion) chat.focus({ field: detail.field, focused: detail.field !== undefined });
+      const sameScope = active && detail.discussion?.person === discussion?.person && detail.discussion?.id === discussion?.id;
       setTopic(detail.label);
+      setDiscussion(detail.discussion);
       setStarted(page);
-      if (active && !open) window.dispatchEvent(new Event(toggleEvent));
-      setStarter(detail.prompt?.trim() ? { id: crypto.randomUUID(), message: detail.prompt.trim(), target: chat.target(detail) } : undefined);
+      if (sameScope && !open) window.dispatchEvent(new Event(toggleEvent));
+      setStarter(detail.discussion
+        ? { id: "discussion", message: DISCUSSION_STARTER }
+        : detail.prompt?.trim() ? { id: crypto.randomUUID(), message: detail.prompt.trim(), target: chat.target(detail) } : undefined);
     };
     const name = focusEvent(chat.addon, chat.page);
     window.addEventListener(name, focus);
     return () => window.removeEventListener(name, focus);
-  }, [active, chat, open, page, toggleEvent]);
+  }, [active, chat, discussion, open, page, toggleEvent]);
+
   const mobile = useIsMobile();
-  useEffect(() => {
-    if (!openRequest) return;
+  const openPageChat = (clearFocus = false) => {
     selection.current++;
-    chat.focus();
+    if (clearFocus) chat.focus();
+    setDiscussion(undefined);
     setTopic("");
-    if (!active) setStarted(page);
-    else if (!open) window.dispatchEvent(new Event(toggleEvent));
+    setStarter(undefined);
+    if (active && !discussion && !open) window.dispatchEvent(new Event(toggleEvent));
+    setStarted(page);
+  };
+  useEffect(() => {
+    if (openRequest) openPageChat(true);
     // Reopen only on a new request from the walk.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest, page]);
-  const action = active && open ? "Close the chat" : "Chat with Godspeed about this page";
+
+  const action = active && open && !discussion ? "Close the chat" : "Chat with Godspeed about this page";
   return (
     <div className={cn("flex h-[calc(100dvh-6.5rem)] overflow-hidden", mobile && "flex-col")}>
-      {active && <GlobalAIChatFAB key={page} initiallyOpen embedded pageContext={{ page, label: title, toggleEvent }} addonChat={chat} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen}
+      {active && <GlobalAIChatFAB key={scope} initiallyOpen embedded pageContext={{ page: scope, label: discussion ? topic : title, toggleEvent }}
+        addonChat={chat} discussion={discussion} addonTranscripts={transcripts} starter={starter} onOpenChange={setOpen}
         captureAddonRetryTopic={target => {
           const selected = selection.current;
           return () => {
-            if (selection.current !== selected) return;
-            // A retry keeps its captured target for that one request. It must not
-            // take ownership away from a walkthrough that is already asking a
-            // different question, and a guided retry already has the right owner.
+            if (selection.current !== selected || discussion) return;
             if (chat.visit || target.visit) return;
             setTopic(chat.focus(target) ?? title);
           };
         }} />}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b bg-background px-2 py-1">
-          <Button type="button" size="icon" className="size-11 shrink-0" title={action} aria-label={action} aria-expanded={active && open}
-            onClick={() => active ? window.dispatchEvent(new Event(toggleEvent)) : setStarted(page)}>
+          <Button type="button" size="icon" className="size-11 shrink-0" title={action} aria-label={action} aria-expanded={active && open && !discussion}
+            onClick={() => active && !discussion ? window.dispatchEvent(new Event(toggleEvent)) : openPageChat(!!discussion)}>
             <MessageSquare className="h-4 w-4" aria-hidden="true" />
           </Button>
           {active && topic && <p className="min-w-0 break-words text-sm" role="status">Talking with Godspeed about {topic}.</p>}

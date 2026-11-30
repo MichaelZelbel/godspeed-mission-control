@@ -15,23 +15,27 @@ import type { ActionSlot, DraftEntry, FieldDraft, PageDrafts } from "./AddonDraf
 import { MEDIA_UPLOAD_MAX_BYTES, MEDIA_UPLOAD_MAX_MB } from "../../../../shared/media-limits.mjs";
 import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
+import { openAddonChat } from "./AddonChatDock";
 import { addonPagePath } from "@/lib/addon-pages";
+import type { ActionReply, PublicFileAction } from "../../../../shared/addon-wire.mjs";
+import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
 export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
-export type JobScope = { part: string; file?: string; fileAction?: string };
+export type { JobScope } from "../../../../shared/addon-routes.mjs";
 export type ListedJob = JobScope & { job: string };
-export type ActionReply = { state: string; message: string; job?: string; progress?: number };
+export type { ActionReply } from "../../../../shared/addon-wire.mjs";
 export type Api = {
   save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   actLegacy: (part: string, command: string, input: Record<string, string>) => Promise<ActionReply>;
   job: (job: string) => Promise<ActionReply>;
   act: (scope: JobScope, input: Record<string, string>, previous: string | null, confirmed?: boolean, command?: string) => Promise<ActionReply>;
   observe: (scope: JobScope, job: string) => Promise<ActionReply | null>;
-  stop: (scope: JobScope, job: string) => Promise<ActionReply>;
+  answer: (scope: JobScope, job: string, phase: string, answer: string) => Promise<ActionReply>;
+  stop: (scope: JobScope, job: string, phase?: string) => Promise<ActionReply>;
   upload: (url: string, file: File) => Promise<ActionReply>;
   refresh: () => void;
 };
@@ -400,10 +404,10 @@ const waitExpired: ActionReply = {
 
 type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
 
-function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}) {
+function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}, continuable = false) {
   const { slot, exchange, ownsSlot, publish } = useActionSlot(command ?? "", location);
   const scope = useMemo(() => ({ part, file, fileAction }), [part, file, fileAction]);
-  const listedJob = listing.jobs?.find((entry) => entry.part === part && entry.file === file && entry.fileAction === fileAction)?.job;
+  const listedJob = listing.jobs?.find((entry) => sameJobScope(entry, scope))?.job;
   const currentListing = useRef(listing);
   useEffect(() => { currentListing.current = listing; }, [listing]);
   const settledStop = useRef<string>();
@@ -411,20 +415,28 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null; missingFrom?: JobListing }>();
   const [timedOutJob, setTimedOutJob] = useState<string>();
   const [sending, setSending] = useState(false);
-  const [stopping, setStopping] = useState<string>();
+  const [changingJob, setChangingJob] = useState(false);
+  const pollGeneration = useRef(0);
   const busy = useRef(false);
-  const stopBusy = useRef(false);
+  const changing = useRef(false);
   const job = start && start.previous === listedJob ? start.job : listedJob;
   const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
   const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
   const paused = job !== undefined && timedOutJob === job && job !== listedJob && jobAnswer?.state === "working";
   const active = jobAnswer?.state === "working" && !paused;
-  const showStop = active && job === listedJob;
+  const answerPhase = jobAnswer?.state === "ask" ? jobAnswer.phase : undefined;
+  const waiting = !!answerPhase;
+  const phase = observedAnswer?.phase;
+  const showStop = (active || waiting) && job === listedJob && (!continuable || !!observedAnswer && observedAnswer !== reconnecting);
   const current = useRef(job);
   useEffect(() => { current.current = job; }, [job]);
   useEffect(() => {
-    if (start && start.previous !== listedJob) setStart(undefined);
-  }, [start, listedJob]);
+    // The listing can catch up before the first status reply. Keep the
+    // acknowledged question visible until that job has been observed.
+    if (start && start.previous !== listedJob && (start.job !== listedJob || observed?.job === listedJob)) {
+      setStart(undefined);
+    }
+  }, [start, listedJob, observed]);
 
   useEffect(() => {
     if (!observed?.missingFrom || observed.missingFrom === listing || listedJob === observed.job) return;
@@ -434,7 +446,8 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   }, [listing, listedJob, observed, publish]);
 
   useEffect(() => {
-    if (!job || paused) return;
+    if (!job || paused || changingJob) return;
+    const generation = pollGeneration.current;
     let live = true;
     let timer: number | undefined;
     const deadline = window.setTimeout(() => setTimedOutJob(job), jobWaitLimit);
@@ -442,15 +455,15 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       if (settledStop.current === job) return;
       try {
         const next = await api.observe(scope, job);
-        if (!live || settledStop.current === job) return;
+        if (!live || !ownsSlot() || generation !== pollGeneration.current || settledStop.current === job) return;
         setObserved({ job, answer: next, missingFrom: next === null ? currentListing.current : undefined });
-        if (next?.state !== "working") {
+        if (next?.state !== "working" && next?.state !== "ask") {
           window.clearTimeout(deadline);
           api.refresh();
           return;
         }
       } catch {
-        if (!live || settledStop.current === job) return;
+        if (!live || !ownsSlot() || generation !== pollGeneration.current || settledStop.current === job) return;
         setObserved({ job, answer: reconnecting });
       }
       timer = window.setTimeout(poll, 2000);
@@ -461,10 +474,10 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       window.clearTimeout(timer);
       window.clearTimeout(deadline);
     };
-  }, [api, scope, job, paused]);
+  }, [api, scope, job, paused, changingJob, ownsSlot]);
 
   const run = async (inputs: Record<string, string>, response?: string, confirmed?: boolean) => {
-    if (busy.current || active || (job && observedAnswer === null)) return;
+    if (busy.current || changing.current || active || waiting || (job && observedAnswer === null)) return;
     if (paused) {
       setTimedOutJob(undefined);
       return;
@@ -484,7 +497,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       const values = response === undefined ? request.input : { ...request.input, answer: response };
       const next = await api.act(scope, values, request.previous ?? null, request.confirmed, command);
       if (!ownsRequest()) return;
-      if (next.state === "working" && next.job) {
+      if ((next.state === "working" || next.phase) && next.job) {
         publish(undefined);
         setStart({ previous: listedJob, job: next.job, reply: next });
       } else {
@@ -502,33 +515,40 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
       setSending(false);
     }
   };
-  const stop = async () => {
-    if (!job || !showStop || stopBusy.current) return;
-    stopBusy.current = true;
-    setStopping(job);
+  const changeJob = async (response?: string) => {
+    if (!job || changing.current) return;
+    const operation = response === undefined
+      ? showStop && (() => api.stop(scope, job, phase))
+      : waiting && answerPhase && (() => api.answer(scope, job, answerPhase, response));
+    if (!operation) return;
+    changing.current = true;
+    pollGeneration.current++;
+    setChangingJob(true);
     try {
-      const next = await api.stop(scope, job);
-      if (current.current === job && next.state !== "working") {
+      const next = await operation();
+      if (!ownsSlot() || current.current !== job) return;
+      setObserved({ job, answer: next });
+      if (next.state === "done" || next.state === "failed") {
         settledStop.current = job;
-        setObserved({ job, answer: next });
         api.refresh();
       }
-    }
-    catch {
-      if (current.current === job) toast.error("The stop could not be confirmed. The notebook is still checking this job.");
+    } catch (error) {
+      if (ownsSlot() && current.current === job) toast.error(failedAction(error).message);
     } finally {
-      stopBusy.current = false;
-      setStopping(undefined);
+      changing.current = false;
+      setChangingJob(false);
     }
   };
   const answer = jobAnswer === null ? lostJob
-    : sending ? working : !active && exchange && exchange.previous === (job ?? null) ? exchange.reply : paused ? waitExpired : jobAnswer;
+    : sending || changingJob ? working : !active && !waiting && exchange && exchange.previous === (job ?? null)
+      ? exchange.reply : paused ? waitExpired : jobAnswer;
   return {
     answer: answer ?? null,
-    running: sending || active || (job !== undefined && observedAnswer === null),
-    canStop: showStop && stopping === undefined,
+    running: sending || changingJob || active || waiting || (job !== undefined && observedAnswer === null),
+    canStop: showStop && !changingJob,
     showStop,
-    active, run, stop, form: slot.form,
+    run, stop: () => changeJob(), form: slot.form,
+    submit: (response: string) => waiting ? changeJob(response) : run({}, response),
   };
 }
 
@@ -542,12 +562,19 @@ function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: 
         <details><summary>More</summary><p className="whitespace-pre-wrap break-words">{answer.message}</p></details>
       ) : <p role="status" className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{answer.message || (answer.state === "working" ? working.message : "")}</p>}
       {answer.state === "working" && progress !== undefined && <Progress aria-label="Add-on progress" aria-valuenow={progress} value={progress} />}
-      {answer.state === "ask" && (
+      {answer.state === "ask" && (answer.choices?.length ? (
+        <div className="flex flex-wrap gap-2">
+          {answer.choices.map((choice) => (
+            <Button key={choice.id} type="button" className="h-auto min-h-9 max-w-full whitespace-normal break-all"
+              onClick={() => submit(choice.id)}>{choice.title}</Button>
+          ))}
+        </div>
+      ) : (
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (text.trim()) { submit(text.trim()); setText(""); } }}>
           <label className="block space-y-1"><span>Your answer</span><Input value={text} onChange={(event) => setText(event.target.value)} /></label>
           <Button type="submit" disabled={!text.trim()}>Answer</Button>
         </form>
-      )}
+      ))}
     </div>
   );
 }
@@ -559,7 +586,7 @@ function LegacyActionPart({ part, api, ...location }: { part: Part; api: Api } &
     <div className="space-y-2">
       <ActionFields part={part} inputs={inputs} change={setInputs} />
       <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...inputs, answer }, inputs)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...(r.answer?.choices?.length ? r.submitted : inputs), answer }, inputs)} />
     </div>
   );
 }
@@ -576,7 +603,7 @@ function ActionFields({ part, inputs, change }: { part: Part; inputs: Record<str
 }
 
 function ActionPart({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
-  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location);
+  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location, part.continuable === true);
   const [inputs, setInputs] = useState(() => r.form ?? {});
   return (
     <div className="space-y-2">
@@ -585,7 +612,7 @@ function ActionPart({ part, api, listing, ...location }: { part: Part; api: Api;
         <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
         {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run(inputs, answer)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
     </div>
   );
 }
@@ -604,7 +631,7 @@ function LegacyChoicePart({ part, api, ...location }: { part: Part; api: Api } &
 }
 
 function ChoicePart({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
-  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location);
+  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location, part.continuable === true);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
@@ -612,7 +639,7 @@ function ChoicePart({ part, api, listing, ...location }: { part: Part; api: Api;
         {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
       </RadioGroup>
       {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({}, answer)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
     </div>
   );
 }
@@ -634,15 +661,27 @@ function StepsPart({ part, addon }: { part: Part; addon: string }) {
   );
 }
 
-function PeoplePart({ part }: { part: Part }) {
-  return part.people?.length
-    ? <ul className="space-y-1">{part.people.map((p: any) => <li key={p.id}><Link className="underline" to={`/dashboard/people/${p.id}`}>{p.name}</Link></li>)}</ul>
-    : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
+type PersonRow = { id: string; name: string; discussions?: { id: string; title: string }[] };
+
+function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: string }) {
+  const people: PersonRow[] = part.people ?? [];
+  return people.length ? (
+    <ul className="space-y-2">
+      {people.map(person => <li key={person.id} className="flex flex-wrap items-center gap-2">
+        <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}`}>{person.name}</Link>
+        {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
+          className="h-auto min-h-10 max-w-full whitespace-normal break-all text-left"
+          aria-label={`${title} for ${person.name}`}
+          onClick={() => openAddonChat(addon, page, { label: `${person.name} · ${title}`, discussion: { person: person.id, id } })}
+        >{title}</Button>)}
+      </li>)}
+    </ul>
+  ) : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
 }
 
 type FileItem = {
   id: string; title: string; state: string; preview?: string; download: string;
-  actions: { id: string; title: string; confirm: boolean }[];
+  actions: PublicFileAction[];
 };
 type Upload = { kind: string; title: string; url: string };
 
@@ -677,7 +716,7 @@ function UploadFile({ upload, api }: { upload: Upload; api: Api }) {
 function FileAction({ file, partId, action, api, listing }: {
   file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listing: JobListing;
 }) {
-  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listing);
+  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listing, undefined, {}, action.continuable);
   const label = `${action.title} ${file.title}`;
   return (
     <div className="space-y-2">
@@ -688,7 +727,7 @@ function FileAction({ file, partId, action, api, listing }: {
         }}>{action.title}</Button>
         {r.showStop && <Button size="sm" variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({}, answer)} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
     </div>
   );
 }
@@ -724,30 +763,30 @@ function FilesPart({ part, api, listing }: { part: Part; api: Api; listing: JobL
   );
 }
 
-function Body({ part, api, listing, addon, ...location }: { part: Part; api: Api; listing: JobListing; addon: string } & DraftLocation) {
+function Body({ part, api, listing, addon, page, ...location }: { part: Part; api: Api; listing: JobListing; addon: string; page?: string } & DraftLocation) {
   // Files and declared job slots use scoped polling. Keep the legacy action protocol for earlier declarations.
   const managed = listing.jobs !== undefined || listing.parts?.some(item => item.kind === "files");
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return managed ? <ActionPart key={part.action} part={part} api={api} listing={listing} {...location} />
+    case "action": return managed || part.continuable ? <ActionPart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyActionPart key={part.action} part={part} api={api} {...location} />;
     case "files": return <FilesPart part={part} api={api} listing={listing} />;
-    case "choice": return managed ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
+    case "choice": return managed || part.continuable ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyChoicePart key={part.action} part={part} api={api} {...location} />;
     case "steps": return <StepsPart part={part} addon={addon} />;
-    case "people": return <PeoplePart part={part} />;
+    case "people": return <PeoplePart part={part} addon={addon} page={page} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
     default: return <p className="text-sm text-muted-foreground">This part is not available in this version of the notebook.</p>;
   }
 }
 
-export function AddonPart({ part, api, hidden, listing, addon, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string } & DraftLocation) {
+export function AddonPart({ part, api, hidden, listing, addon, page, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string; page?: string } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
     <Card id={part.id ? `addon-part-${part.id}` : undefined} hidden={hidden} className="break-words scroll-mt-12">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} addon={addon} {...location} />
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} addon={addon} page={page} {...location} />
         {part.aiHookInvalid && <p className="text-sm text-muted-foreground">Godspeed’s draft is unavailable because the add-on declared an invalid AI action.</p>}
       </CardContent>
     </Card>
