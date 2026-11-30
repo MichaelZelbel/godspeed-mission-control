@@ -12,6 +12,7 @@ import {createService} from '../server/main.mjs';
 import {JUDGE_PROTOCOL} from '../../third-party/addons/godspeed-charm/lib/judge.mjs';
 import {addonInvocation} from '../core/native-personal.mjs';
 import {wordCheckMs} from '../core/charm-judgement.mjs';
+import {stopTree} from '../core/child-process.mjs';
 
 const auditLog='logs/godspeed-charm.log';
 
@@ -173,13 +174,17 @@ test('a model slower than the limit is not waited for: the word check answers',{
  const {say,post,readReply,op,home,pending,release,preserveWorkspace}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
  await op({action:'start',words:'start'});
  const spawns=channel('child_process');
- const judgeClosures=[];
- let wordCheckStarted=false;
+ const liveJudges=new Map();
+ let wordCheckStarted=false,shuttingDown=false;
  const observe=({process:child})=>queueMicrotask(()=>{
   // Node publishes the child before filling in its spawn arguments.
   if(!child.pid||!child.spawnargs.includes('judge'))return;
-  judgeClosures.push(new Promise(resolve=>child.once('close',resolve)));
+  liveJudges.set(child,new Promise(resolve=>child.once('close',()=>{
+   liveJudges.delete(child);
+   resolve();
+  })));
   if(child.spawnargs.includes('--no-model'))wordCheckStarted=true;
+  if(shuttingDown)stopTree(child);
  });
  const cancel=new AbortController();
  const watchdog=async ms=>{
@@ -201,7 +206,9 @@ test('a model slower than the limit is not waited for: the word check answers',{
   };
   const prompt=await Promise.race([modelPending(),reply.then(()=>null),deadline]);
   assert.ok(prompt,'the model held a message before the reply');
-  assert.equal(prompt.trimEnd().split('\n').at(-1),VENT,'the held model request contains the vent');
+  const envelope=/^The message:\n\n?/;
+  assert.match(prompt,envelope);
+  assert.equal(prompt.replace(envelope,''),VENT.trim(),'the model held the complete vent');
   t.mock.timers.tick(999);
   await nextTurn();
   assert.equal(wordCheckStarted,false,'the word check waits for the configured deadline');
@@ -217,28 +224,31 @@ test('a model slower than the limit is not waited for: the word check answers',{
   assertionFailed=true;
   throw error;
  }finally{
-  const cleanupDeadline=watchdog(15_000);
+  // Discard the paused deadlines and give each live judge a real shutdown timer.
+  t.mock.timers.reset();
+  shuttingDown=true;
+  for(const child of liveJudges.keys())stopTree(child);
   try{
    if(assertionFailed){
     try{fs.writeFileSync(release,'');}catch(error){t.diagnostic(String(error));}
    }
    // A response confirms the server has finished its writes, even if the reply assertions failed.
-   try{await Promise.race([response,cleanupDeadline]);}
+   try{await Promise.race([response,watchdog(15_000)]);}
    catch(error){preserveWorkspace();throw error;}
   }catch(error){
    if(!assertionFailed)throw error;
    t.diagnostic(String(error));
   }finally{
    try{
-    // Advance the child runner's SIGKILL grace timer before resetting the mock clock.
-    t.mock.timers.tick(5000);
-    await Promise.race([Promise.all(judgeClosures),cleanupDeadline]);
+    const waitForJudges=async()=>{
+     while(liveJudges.size)await Promise.all(liveJudges.values());
+    };
+    await Promise.race([waitForJudges(),watchdog(15_000)]);
    }catch(error){
     if(!assertionFailed)throw error;
     t.diagnostic(String(error));
    }finally{
     spawns.unsubscribe(observe);
-    t.mock.timers.reset();
     cancel.abort();
    }
   }
