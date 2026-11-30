@@ -109,15 +109,18 @@ it("shows same-page progress, every item state, and inline review actions", asyn
   const client = api();
   render(<WingmanPhotos page={page([
     { kind: "steps", id: "photo-progress", steps: [
-      { title: "First photo: Ready", state: "done" },
-      { title: "Full-length: Making", state: "current" },
-      { title: "Dressed up: Waiting", state: "todo" },
+      { id: "lead", title: "First photo: Ready", status: "done", state: "done" },
+      { id: "full-length", title: "Full-length: Making", status: "making", state: "current" },
+      { id: "dressed-up", title: "Dressed up: Waiting", status: "waiting", state: "todo" },
     ] },
     { kind: "action", id: "photos-make", action: "photos-make", continuable: true },
-    { kind: "files", id: "photos", files: [{
-      id: "photo-1", title: "First photo", preview: "/result.jpg", state: "Ready",
-      actions: [{ id: "keep", title: "Keep", confirm: false }, { id: "remove", title: "Remove", confirm: true }],
-    }] },
+    { kind: "files", id: "photos", files: [
+      { id: "old-kept", title: "Older kept portrait", preview: "/old.jpg", state: "kept" },
+      {
+        id: "photo-1", title: "1. First photo", preview: "/result.jpg", state: "Ready",
+        actions: [{ id: "keep", title: "Keep", confirm: false }, { id: "remove", title: "Remove", confirm: true }],
+      },
+    ] },
   ], [{ part: "photos-make", job: "job-1" }])} api={client} />);
 
   expect(screen.getByRole("heading", { name: "Making your dating photos" })).toBeVisible();
@@ -125,12 +128,49 @@ it("shows same-page progress, every item state, and inline review actions", asyn
   expect(screen.getAllByText("Ready").length).toBeGreaterThan(0);
   expect(screen.getByText("making", { selector: "span.capitalize" })).toBeVisible();
   expect(screen.getByText("waiting", { selector: "span.capitalize" })).toBeVisible();
-  expect(screen.getByRole("img", { name: "First photo" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "Keep First photo" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "Remove First photo" })).toBeVisible();
+  expect(screen.getByRole("img", { name: "New first photo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Keep 1. First photo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove 1. First photo" })).toBeVisible();
+  expect(screen.queryByText("Older kept portrait")).not.toBeInTheDocument();
   expect(screen.getByText("You can leave this page. Your photos will stay here when they are ready.")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Keep First photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep 1. First photo" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photos", file: "photo-1", fileAction: "keep" }, {}, null, false, undefined,
+  ), WAIT);
+});
+
+it("shows every current-set result slot, the failure reason and its exact retry", async () => {
+  const client = api();
+  render(<WingmanPhotos page={page([
+    guide,
+    { kind: "steps", id: "photo-progress", steps: [
+      { id: "lead", title: "First photo: Ready", status: "done", state: "done" },
+      { id: "full-length", title: "Full-length: Ready", status: "done", state: "done" },
+      {
+        id: "dressed-up", title: "Dressed up: Could not make (The face did not match.)",
+        status: "failed", failure: "checks", reason: "The face did not match.", state: "todo",
+      },
+    ] },
+    { kind: "files", id: "photos", files: [
+      { id: "old-kept", title: "Older kept beach photo", preview: "/old.jpg", state: "kept" },
+      { id: "photo-1", title: "1. First photo", preview: "/first.jpg", state: "new" },
+      { id: "photo-2", title: "2. Full-length", preview: "/full.jpg", state: "new" },
+    ] },
+    {
+      kind: "action", id: "photos-redo-dressed-up", action: "photos-redo-dressed-up",
+      label: "Retry Dressed up", input: { scene: "dressed-up", app: "" }, jobBacked: true,
+    },
+  ])} api={client} />);
+
+  expect(screen.getByRole("heading", { name: "Pick your favorites" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "New first photo" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Full-length" })).toBeVisible();
+  expect(screen.getByRole("heading", { name: "Dressed up" })).toBeVisible();
+  expect(screen.getByText("The face did not match.")).toBeVisible();
+  expect(screen.queryByText("Older kept beach photo")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry Dressed up" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photos-redo-dressed-up" }, { scene: "dressed-up", app: "" }, null, undefined, "photos-redo-dressed-up",
   ), WAIT);
 });

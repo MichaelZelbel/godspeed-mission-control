@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  CircleAlert,
   Clock3,
   LoaderCircle,
   Plus,
@@ -32,10 +33,31 @@ type FileItem = {
   actions?: PublicFileAction[];
 };
 
+type PhotoStatus = "ready" | "making" | "waiting" | "failed";
+type ProgressRow = {
+  id: string;
+  title: string;
+  sourceTitle: string;
+  status: PhotoStatus;
+  reason?: string;
+};
+
 const find = (page: Page, id: string) => page.parts.find((part) => part.id === id);
 const findAll = (page: Page, prefix: string) => page.parts.filter((part) => part.id?.startsWith(prefix));
 const cleanStepTitle = (title: string) => title.replace(/^\s*\d+[.)]?\s*/, "");
 const activityTitle = (part: Part) => String(part.title || "Your activity").replace(/^Use\s+/i, "");
+const sceneTitle = (id: string, fallback: string) => ({
+  lead: "New first photo",
+  "full-length": "Full-length",
+  "dressed-up": "Dressed up",
+}[id] || fallback);
+const fileSceneTitle = (title: string) => title.replace(/^\s*\d+[.)]?\s*/, "").trim();
+const progressSceneTitle = (title: string) => {
+  const clean = fileSceneTitle(title);
+  const statusAt = clean.lastIndexOf(": ");
+  return statusAt < 0 ? clean : clean.slice(0, statusAt).trim();
+};
+const sceneKey = (title: string) => title.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 function StatusText({ answer }: { answer: ReturnType<typeof useAddonAction>["answer"] }) {
   if (!answer?.message) return null;
@@ -269,24 +291,40 @@ function SceneState({ page, api }: { page: Page; api: Api }) {
   </section>;
 }
 
-type ProgressRow = { title: string; state: "ready" | "making" | "waiting" };
 function progressRows(page: Page): ProgressRow[] {
   const steps = find(page, "photo-progress")?.steps ?? [];
   return steps.map((step: { title?: string; state?: string }) => {
     const text = String(step.title || "Photo");
-    const match = text.match(/^(.*?):\s*(Ready|Making|Waiting)\s*$/i);
-    const state = (match?.[2]?.toLowerCase() || (step.state === "done" ? "ready" : step.state === "current" ? "making" : "waiting")) as ProgressRow["state"];
-    return { title: match?.[1]?.trim() || text, state };
+    const id = String((step as any).id || "");
+    const declared = String((step as any).status || "").toLowerCase();
+    const status: PhotoStatus = declared === "done" ? "ready"
+      : declared === "failed" ? "failed"
+        : declared === "making" || declared === "checking" ? "making"
+          : declared === "waiting" ? "waiting"
+            : step.state === "done" ? "ready" : step.state === "current" ? "making" : "waiting";
+    const sourceTitle = progressSceneTitle(text);
+    return {
+      id,
+      title: sceneTitle(id, sourceTitle),
+      sourceTitle,
+      status,
+      ...((step as any).reason ? { reason: String((step as any).reason) } : {}),
+    };
   });
 }
 
-function ResultCard({ page, api, part, file }: { page: Page; api: Api; part: Part; file: FileItem }) {
+function fileForScene(files: FileItem[], row: ProgressRow) {
+  const wanted = sceneKey(row.sourceTitle);
+  return files.find((file) => sceneKey(fileSceneTitle(file.title)) === wanted);
+}
+
+function ResultCard({ page, api, part, file, title = file.title }: { page: Page; api: Api; part: Part; file: FileItem; title?: string }) {
   const actions = file.actions ?? [];
   return <article className="overflow-hidden rounded-xl border border-border bg-card/45">
-    {file.preview ? <img src={file.preview} alt={file.title} className="aspect-[4/5] w-full object-cover" />
+    {file.preview ? <img src={file.preview} alt={title} className="aspect-[4/5] w-full object-cover" />
       : <div className="flex aspect-[4/5] items-center justify-center bg-muted"><UserRound className="h-12 w-12 text-muted-foreground" /></div>}
     <div className="space-y-3 p-4">
-      <div><h3 className="font-display font-semibold">{file.title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
+      <div><h3 className="font-display font-semibold">{title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
       <div className="flex flex-wrap gap-2">
         {actions.map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
       </div>
@@ -294,22 +332,28 @@ function ResultCard({ page, api, part, file }: { page: Page; api: Api; part: Par
   </article>;
 }
 
-function ReadyResult({ page, api, part, file }: { page: Page; api: Api; part: Part; file: FileItem }) {
+function ReadyResult({ page, api, part, file, title }: { page: Page; api: Api; part: Part; file: FileItem; title: string }) {
   return <article className="flex flex-col gap-3 border-t border-border py-4 first:border-t-0 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
-    {file.preview ? <img src={file.preview} alt={file.title} className="h-28 w-24 rounded-lg object-cover" />
+    {file.preview ? <img src={file.preview} alt={title} className="h-28 w-24 rounded-lg object-cover" />
       : <div className="flex h-28 w-24 items-center justify-center rounded-lg bg-muted"><UserRound className="h-8 w-8 text-muted-foreground" /></div>}
-    <div className="min-w-0 flex-1"><h3 className="font-display font-semibold">{file.title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
+    <div className="min-w-0 flex-1"><h3 className="font-display font-semibold">{title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
     <div className="flex flex-wrap gap-2">{(file.actions ?? []).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}</div>
   </article>;
 }
 
 function MakingState({ page, api, results }: { page: Page; api: Api; results?: Part }) {
   const rows = progressRows(page);
+  const files: FileItem[] = results?.files ?? [];
   const make = find(page, "photos-make");
   const run = make ? <MakingAction page={page} api={api} part={make} /> : null;
-  const ready = rows.filter((row) => row.state === "ready").length;
+  const ready = rows.filter((row) => row.status === "ready").length;
   const current = Math.min(rows.length || 1, ready + 1);
-  const progress = rows.length ? Math.max(8, Math.round(((ready + (rows.some((row) => row.state === "making") ? .45 : 0)) / rows.length) * 100)) : 8;
+  const progress = rows.length ? Math.max(8, Math.round(((ready + (rows.some((row) => row.status === "making") ? .45 : 0)) / rows.length) * 100)) : 8;
+  const readyRows = rows.flatMap((row) => {
+    if (row.status !== "ready") return [];
+    const file = fileForScene(files, row);
+    return file ? [{ row, file }] : [];
+  });
   return <section aria-labelledby="wingman-photo-making" className="space-y-6">
     <div>
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Step 3 of 4</p>
@@ -327,19 +371,19 @@ function MakingState({ page, api, results }: { page: Page; api: Api; results?: P
         <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${progress}%` }} />
       </div>
       <ol className="mt-5 divide-y divide-border">
-        {rows.map((row, index) => <li key={`${row.title}-${index}`} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-          <span className={cn("flex h-8 w-8 items-center justify-center rounded-full", row.state === "ready" ? "bg-emerald-500/15 text-emerald-400" : row.state === "making" ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground") }>
-            {row.state === "ready" ? <CheckCircle2 className="h-4 w-4" /> : row.state === "making" ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Clock3 className="h-4 w-4" />}
+        {rows.map((row, index) => <li key={`${row.id || row.title}-${index}`} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+          <span className={cn("flex h-8 w-8 items-center justify-center rounded-full", row.status === "ready" ? "bg-emerald-500/15 text-emerald-400" : row.status === "making" ? "bg-primary/15 text-primary" : row.status === "failed" ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground") }>
+            {row.status === "ready" ? <CheckCircle2 className="h-4 w-4" /> : row.status === "making" ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : row.status === "failed" ? <CircleAlert className="h-4 w-4" /> : <Clock3 className="h-4 w-4" />}
           </span>
           <span className="min-w-0 flex-1 font-medium">{row.title}</span>
-          <span className="text-xs font-medium capitalize text-muted-foreground">{row.state}</span>
+          <span className="text-xs font-medium capitalize text-muted-foreground">{row.status}</span>
         </li>)}
       </ol>
       {run}
     </div>
-    {results?.files?.length > 0 && <div className="rounded-xl border border-border bg-card/45 p-4 sm:p-5">
-      <h2 className="mb-4 font-display text-xl font-semibold">Ready photos ({results.files.length})</h2>
-      <div>{(results.files as FileItem[]).map((file) => <ReadyResult key={file.id} page={page} api={api} part={results} file={file} />)}</div>
+    {results && readyRows.length > 0 && <div className="rounded-xl border border-border bg-card/45 p-4 sm:p-5">
+      <h2 className="mb-4 font-display text-xl font-semibold">Ready photos ({readyRows.length})</h2>
+      <div>{readyRows.map(({ row, file }) => <ReadyResult key={row.id || file.id} page={page} api={api} part={results} file={file} title={row.title} />)}</div>
     </div>}
   </section>;
 }
@@ -352,7 +396,31 @@ function MakingAction({ page, api, part }: { page: Page; api: Api; part: Part })
   </div>;
 }
 
-function ResultsState({ page, api, part }: { page: Page; api: Api; part: Part }) {
+function FailedResult({ page, api, row }: { page: Page; api: Api; row: ProgressRow }) {
+  const retry = find(page, `photos-redo-${row.id}`);
+  return <article className="overflow-hidden rounded-xl border border-destructive/35 bg-card/45">
+    <div className="flex aspect-[4/5] items-center justify-center bg-destructive/5">
+      <CircleAlert className="h-12 w-12 text-destructive" />
+    </div>
+    <div className="space-y-3 p-4">
+      <div>
+        <h3 className="font-display font-semibold">{row.title}</h3>
+        <p className="mt-1 text-xs font-medium text-destructive">Could not make</p>
+        {row.reason && <p className="mt-2 text-sm leading-5 text-muted-foreground">{row.reason}</p>}
+      </div>
+      {retry && <ActionButton page={page} api={api} part={retry}>{retry.label || `Retry ${row.title}`}</ActionButton>}
+    </div>
+  </article>;
+}
+
+function PendingResult({ row }: { row: ProgressRow }) {
+  return <article className="overflow-hidden rounded-xl border border-border bg-card/45">
+    <div className="flex aspect-[4/5] items-center justify-center bg-muted"><Clock3 className="h-12 w-12 text-muted-foreground" /></div>
+    <div className="space-y-1 p-4"><h3 className="font-display font-semibold">{row.title}</h3><p className="text-xs capitalize text-muted-foreground">{row.status}</p></div>
+  </article>;
+}
+
+function ResultsState({ page, api, part, rows }: { page: Page; api: Api; part: Part; rows: ProgressRow[] }) {
   const files: FileItem[] = part.files ?? [];
   return <section aria-labelledby="wingman-photo-results" className="space-y-6">
     <div>
@@ -361,7 +429,11 @@ function ResultsState({ page, api, part }: { page: Page; api: Api; part: Part })
       <p className="mt-2 text-sm leading-6 text-muted-foreground sm:text-base">Keep the photos you want to use. Remove the rest.</p>
     </div>
     <PhotoSteps page={page} active={4} />
-    <div className="grid gap-4 sm:grid-cols-3">{files.map((file) => <ResultCard key={file.id} page={page} api={api} part={part} file={file} />)}</div>
+    <div className="grid gap-4 sm:grid-cols-3">{rows.map((row) => {
+      if (row.status === "failed") return <FailedResult key={row.id} page={page} api={api} row={row} />;
+      const file = fileForScene(files, row);
+      return file ? <ResultCard key={row.id || file.id} page={page} api={api} part={part} file={file} title={row.title} /> : <PendingResult key={row.id || row.title} row={row} />;
+    })}</div>
   </section>;
 }
 
@@ -370,13 +442,15 @@ export function WingmanPhotos({ page, api }: { page: Page; api: Api }) {
   const scenes = find(page, "photo-scene-help") || findAll(page, "photo-idea-").length > 0;
   const progress = find(page, "photo-progress");
   const results = find(page, "photos");
-  const state = useMemo(() => progress ? "making" : references ? "references" : scenes ? "scenes" : results ? "results" : "unknown", [progress, references, scenes, results]);
+  const rows = useMemo(() => progressRows(page), [page]);
+  const stillMaking = rows.some((row) => row.status === "making" || row.status === "waiting");
+  const state = useMemo(() => progress ? (stillMaking ? "making" : "results") : references ? "references" : scenes ? "scenes" : results ? "results" : "unknown", [progress, stillMaking, references, scenes, results]);
   return <main className="mx-auto w-full max-w-[980px] p-4 pb-12 sm:p-6 lg:px-8">
     <div className="mb-6 text-xs font-medium text-muted-foreground"><span className="text-foreground">Wingman</span><span className="mx-2">/</span>Photos</div>
     {state === "references" && references && <ReferenceState page={page} api={api} part={references} />}
     {state === "scenes" && <SceneState page={page} api={api} />}
     {state === "making" && <MakingState page={page} api={api} results={results} />}
-    {state === "results" && results && <ResultsState page={page} api={api} part={results} />}
+    {state === "results" && results && <ResultsState page={page} api={api} part={results} rows={rows.length ? rows : (results.files ?? []).map((file: FileItem) => ({ id: file.id, title: file.title, sourceTitle: file.title, status: "ready" as const }))} />}
     {state === "unknown" && <div className="rounded-xl border border-border bg-card p-5"><p role="status">Photos are not ready to show yet.</p></div>}
   </main>;
 }
