@@ -23,25 +23,24 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
   const store=new Store(root);
   const exited=Promise.withResolvers();
   const waitCell=new Int32Array(new SharedArrayBuffer(4));
-  let worker,beatsBeforeExit,blockingResult;
+  let worker,blockingResult;
   let beats=0;
 
   class ImportWorker extends EventEmitter{
     constructor(){
       super();
       worker=this;
+      this.once('exit',()=>{
+        worker=null;
+        exited.resolve(beats);
+      });
       if(blocksEventLoop)queueMicrotask(()=>{
         // Start after listener registration and complete without yielding to timers.
         blockingResult=Atomics.wait(waitCell,0,0,100);
-        this.finish(0);
+        this.emit('exit',0);
       });
     }
-    finish(code){
-      beatsBeforeExit=beats;
-      this.emit('exit',code);
-      exited.resolve();
-    }
-    async terminate(){this.finish(1);}
+    async terminate(){this.emit('exit',1);}
   }
 
   const job=new MenerioImport(store,path.join(root,'media'),()=>{},{
@@ -49,10 +48,10 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
     beatEvery,
     beat(){
       beats++;
-      if(blocksEventLoop||beatsBeforeExit!==undefined)return;
+      if(blocksEventLoop||!worker)return;
       // Delay dispatch after the first periodic beat past the old 200 ms exit timer.
       if(beats===2)Atomics.wait(waitCell,0,0,260);
-      if(beats===minimumBeats)queueMicrotask(()=>worker.finish(0));
+      if(beats===minimumBeats)queueMicrotask(()=>worker.emit('exit',0));
     }
   });
   t.after(async ()=>{
@@ -65,9 +64,10 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
   const progressError=()=>new Error(`import startup and worker exit exceeded ${progressBudget} ms (observed ${beats} beats)`);
   const expired=Promise.withResolvers();
   const watchdog=setTimeout(()=>expired.reject(progressError()),progressBudget);
+  let beatsBeforeExit;
   try{
     const started=job.start({action:'apply',id:'job-1'});
-    await Promise.race([expired.promise,Promise.all([started,exited.promise])]);
+    [beatsBeforeExit]=await Promise.race([expired.promise,Promise.all([exited.promise,started])]);
     // A synchronous stall can let completion microtasks run before the overdue timer.
     if(performance.now()>=deadline)throw progressError();
   }finally{
