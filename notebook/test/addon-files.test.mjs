@@ -302,10 +302,11 @@ test('bounded upload hands off a private local file, preserves adopted bytes and
     return fs.readdirSync(w.root,{recursive:true}).filter(name=>name.endsWith('.mapping.json'));
   }
   const before=mappings();
-  const success=readActionReply(await (await w.request(upload,{body:form('photo.png','user photo')})).json(),{terminal:true});
+  const successForm=form('photo.png','user photo');successForm.set('app','feeld');
+  const success=readActionReply(await (await w.request(upload,{body:successForm})).json(),{terminal:true});
   assert.equal(success.state,'done');
   const handed=w.read('handoff.json');
-  assert.equal(handed.kind,'photo');assert.equal(handed.name,'photo.png');assert.equal(handed.mediaType,'image/png');
+  assert.equal(handed.kind,'photo');assert.equal(handed.name,'photo.png');assert.equal(handed.mediaType,'image/png');assert.equal(handed.app,'feeld');
   assert.ok(!handed.path.startsWith(w.root+path.sep));
   assert.ok(!fs.existsSync(path.dirname(handed.path)));
   assert.deepEqual(mappings(),before);

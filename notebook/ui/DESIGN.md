@@ -118,3 +118,21 @@ Phone 390: one column, 16px gutters from the page, section actions wrap under th
 # Search responsiveness
 
 The focused design read, preserved components, progressive states and verification plan for the 21 October search repair are in [DESIGN-search-performance.md](DESIGN-search-performance.md).
+
+## Add-on app board and editor
+
+Reading this as: a person arranging and configuring apps inside an installed add-on, in Operate mode, on desktop or phone. Vibe: familiar, direct, calm, tactile.
+
+Brief: the add-on supplies three ordered sections of apps. The person drags a six-dot handle to arrange or move an app, adds one by name and URL, reads the add-on's assessment, and opens Edit to configure all of that app's profile text and photos in one place. The editor uses the Notebook's regular right-side sheet and fills a phone viewport. Every profile text gets its own conversation. All supplied photos begin selected unless the add-on says otherwise. The person can deselect and order photos, upload another, save one app, or remove it with confirmation and undo.
+
+Plan v1: keep the existing Notebook type, tokens, controls and sheet. The board is a vertical set of three interaction regions, each with a compact tile grid. Tiles use one border and no nested cards. The handle is the only drag target; Edit and assessment are separate 44px actions. The editor keeps identity and URL first, then text fields, then a numbered photo set, with the save action pinned at the bottom.
+
+Desktop: one page column; section heading, count and tiles; the Notebook's native `sm:max-w-sm` sheet from the right. Phone390: 16px page gutters, one tile per row; the sheet fills the viewport, scrolls its body, and keeps Save visible at the bottom.
+
+Review: a generic SaaS card wall would make every app and every section weigh the same, so the sections use spacing and one quiet surface rather than nested containers. No new palette, font, shadow system or decorative motion is introduced because the Notebook itself is the design system. The app logo is optional and cannot carry meaning by itself. Assessment text expands in place from the information button. Destructive removal needs both confirmation and an Undo action. Dragging cannot be the only accessible path, so the same handle supports keyboard sorting through the existing drag library.
+
+Plan v2: build the flat operational layout above. The single authored moment is the Notebook sheet entering from the right; sorting and field changes use only immediate feedback. Empty sections name the next useful action. Errors appear next to the action that failed. All add-on strings are plain text. Private photo paths never reach the browser; the existing authenticated file route supplies previews.
+
+Claims to confirm: none. All assessments, app names, profile text, photo labels and format advice come from the installed add-on.
+
+Verification: focused desktop and 390px browser previews found and fixed phone overflow, over-strong section outlines, clipped source text and insufficient clearance above the sticky save area. The final component and contract checks pass, and the production UI builds successfully. Preview-only files are not part of the change.

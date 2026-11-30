@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { AddonPart, type Api } from "./AddonParts";
+
+afterEach(cleanup);
+
+const part = {
+  kind: "app-board", id: "apps", title: "", instruction: "Drag apps to arrange them.", assistantName: "Wingman",
+  sections: [
+    { id: "in-use", title: "In use", empty: "No apps here.", apps: [{ id: "feeld", name: "Feeld", url: "https://feeld.co", source: "Suggested by Wingman",
+      assessment: { why: "It fits the people you want to meet.", watch: "The local pool may be smaller.", checked: true, source: "feeld.co" },
+      fields: [
+        { id: "about", label: "About", value: "English bio", hint: "", language: "English", proposal: "Deutscher Text", conversation: [] },
+        { id: "hidden-bio", label: "Hidden bio", value: "Private bio", hint: "", language: "English", proposal: "", conversation: [] },
+      ], photoIds: ["photo-one", "photo-two"], formatAdvice: "Square crop suggested." }] },
+    { id: "candidate", title: "Candidate apps", empty: "No candidates yet.", apps: [] },
+    { id: "parked", title: "Parked", empty: "Nothing parked.", apps: [] },
+  ],
+  files: [
+    { id: "photo-one", title: "Portrait", preview: "/photo-one", download: "/photo-one?download=1", actions: [], state: "" },
+    { id: "photo-two", title: "Full length", preview: "/photo-two", download: "/photo-two?download=1", actions: [], state: "" },
+  ],
+  uploads: [{ kind: "photo", title: "Add photo", url: "/upload/photo" }],
+  actions: { add: "app-add", move: "app-move", save: "app-save", remove: "app-remove", restore: "app-restore", talk: "app-talk", useText: "app-use-text" },
+};
+
+function show() {
+  const actLegacy = vi.fn().mockResolvedValue({ state: "done", message: "Wingman prepared a suggestion.", refresh: true });
+  const api: Api = {
+    actLegacy, act: vi.fn(), job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn(), save: vi.fn(), refresh: vi.fn(),
+  };
+  render(<AddonPart addon="wingman" part={part} api={api} listing={{ parts: [part] }} />);
+  return { api, actLegacy };
+}
+
+it("shows the three sections, handle-only movement and Wingman's score-free assessment", () => {
+  show();
+  expect(screen.getByRole("heading", { name: "In use" })).toBeDefined();
+  expect(screen.getByRole("heading", { name: "Candidate apps" })).toBeDefined();
+  expect(screen.getByRole("heading", { name: "Parked" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Drag Feeld to arrange it" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: /move/i })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Wingman assessment of Feeld" }));
+  expect(screen.getByText("Why Wingman suggests it")).toBeDefined();
+  expect(screen.getByText("What may not fit")).toBeDefined();
+  expect(screen.queryByText(/score/i)).toBeNull();
+});
+
+it("opens the normal side sheet with field-scoped talk, all photos selected and save disabled until a change", async () => {
+  const { actLegacy } = show();
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = await screen.findByRole("dialog");
+  expect(within(sheet).getByRole("heading", { name: "Configure Feeld" })).toBeDefined();
+  const save = within(sheet).getByRole("button", { name: "Save Feeld" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  expect(within(sheet).getByRole("button", { name: "Deselect Portrait" }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(sheet).getByRole("button", { name: "Deselect Full length" }).getAttribute("aria-pressed")).toBe("true");
+  expect(within(sheet).getByLabelText("Order 1")).toBeDefined();
+  expect(within(sheet).getByLabelText("Order 2")).toBeDefined();
+
+  fireEvent.click(within(sheet).getByRole("button", { name: "Talk with Wingman about About" }));
+  expect(within(sheet).getByText("Only changing: About")).toBeDefined();
+  fireEvent.change(within(sheet).getByLabelText("Message Wingman about About"), { target: { value: "Make it German" } });
+  fireEvent.click(within(sheet).getByRole("button", { name: "Send message about About" }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-talk", { app: "feeld", field: "about", message: "Make it German" }));
+
+  fireEvent.change(within(sheet).getByLabelText("Hidden bio"), { target: { value: "Changed private bio" } });
+  expect(save.disabled).toBe(false);
+  fireEvent.click(save);
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", {
+    app: "feeld", name: "Feeld", url: "https://feeld.co",
+    fields: JSON.stringify({ about: "English bio", "hidden-bio": "Changed private bio" }),
+    photos: JSON.stringify(["photo-one", "photo-two"]),
+  }));
+  expect(await within(sheet).findByText("Saved for Feeld")).toBeDefined();
+  expect(save.disabled).toBe(true);
+});
+
+it("adds an app with the exact name and URL", async () => {
+  const { actLegacy } = show();
+  fireEvent.change(screen.getByLabelText("App name"), { target: { value: "Joyclub" } });
+  fireEvent.change(screen.getByLabelText("Website"), { target: { value: "https://www.joyclub.de" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add app" }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-add", { name: "Joyclub", url: "https://www.joyclub.de" }));
+});

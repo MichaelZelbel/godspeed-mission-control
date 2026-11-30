@@ -8,8 +8,11 @@ import {readPublicFileAction} from '../shared/addon-wire.mjs';
 const previews=new Set(['image/jpeg','image/png','image/webp','image/gif','image/avif']);
 
 export function publicFiles(part,base){
+  return {kind:part.kind,id:part.id,title:part.title,...publicPartFiles(part,base)};
+}
+
+export function publicPartFiles(part,base){
   return {
-    kind:part.kind,id:part.id,title:part.title,
     files:part.files.map(({id,title,state,mediaType,actions})=>{
       const url=itemUrl(base,id);
       return {id,title,state,download:url+'?'+downloadParam+'=1',...(previews.has(mediaType)?{preview:url}:{}),
@@ -51,12 +54,12 @@ export function fileHeaders(file,download){
   };
 }
 
-export async function handOffUpload(notebook,addonId,upload,file){
+export async function handOffUpload(notebook,addonId,upload,file,input={}){
   const temp=await fs.promises.mkdtemp(path.join(os.tmpdir(),'godspeed-addon-upload-'));
   try{
     const staged=path.join(temp,randomUUID());
     await fs.promises.writeFile(staged,Buffer.from(await file.arrayBuffer()),{mode:0o600});
-    const answer=await notebook.action(addonId,upload.action,{kind:upload.kind,path:staged,name:file.name,mediaType:file.type});
+    const answer=await notebook.action(addonId,upload.action,{...input,kind:upload.kind,path:staged,name:file.name,mediaType:file.type});
     if(answer?.state==='done'||answer?.state==='failed'){
       // The add-on may include the staging path in its diagnostic.
       const message=answer.message.replaceAll(staged,'the upload').replaceAll(temp,'the upload folder');

@@ -59,6 +59,7 @@ export function readAddonPage(value) {
       entries(value.parts, part => text(part?.kind) &&
         (part.continuable === undefined || typeof part.continuable === 'boolean') &&
         (part.kind !== 'files' || validFilesPart(part)) &&
+        (part.kind !== 'app-board' || validAppBoardPart(part)) &&
         (part.kind !== 'steps' || validStepsPart(part)) &&
         (part.kind !== 'people' || entries(part.people, person =>
           text(person?.id) && !!person.id.trim() && text(person.name) &&
@@ -78,6 +79,31 @@ function validFilesPart(part) {
     entries(file.actions, action => { try { readPublicFileAction(action); return true; } catch { return false; } }) &&
     entries(part.uploads, upload => id(upload?.kind) && text(upload.title) && text(upload.url)) &&
     (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url))));
+}
+
+const appActions = ['add','move','save','remove','restore','talk','useText'];
+
+function validAppBoardPart(part) {
+  const fileIds=new Set(part.files?.map(file=>file.id));
+  const appIds=new Set();
+  return id(part.id) && text(part.instruction) && part.instruction.length <= 1000 &&
+    text(part.assistantName) && part.assistantName.length <= 80 &&
+    validFilesPart(part) &&
+    part.actions && typeof part.actions === 'object' && !Array.isArray(part.actions) &&
+    Object.keys(part.actions).every(key=>appActions.includes(key) && id(part.actions[key])) &&
+    entries(part.sections, section => id(section?.id) && boundedText(section.title,120) &&
+      (section.empty === undefined || text(section.empty)) && entries(section.apps, app => {
+        if(!id(app?.id) || appIds.has(app.id) || !boundedText(app.name,120) ||
+            !text(app.url) || !text(app.source) || !app.assessment ||
+            !text(app.assessment.why) || !text(app.assessment.watch) ||
+            typeof app.assessment.checked !== 'boolean' || !text(app.assessment.source) ||
+            !text(app.formatAdvice) || !entries(app.photoIds, photo=>id(photo) && fileIds.has(photo)) ||
+            !entries(app.fields, field => id(field?.id) && boundedText(field.label,120) &&
+              text(field.value) && text(field.hint) && text(field.language) && text(field.proposal) &&
+              entries(field.conversation, turn => ['user','assistant'].includes(turn?.role) && text(turn.text)))) return false;
+        appIds.add(app.id);
+        return true;
+      }));
 }
 
 /** @typedef {{state:'done'|'failed'|'working'|'ask',message:string,refresh?:boolean,job?:string,phase?:string,progress?:number,choices?:Array<{id:string,title:string}>}} ActionReply */

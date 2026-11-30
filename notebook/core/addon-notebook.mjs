@@ -10,12 +10,18 @@ import {folderOf,readAdded,runStep} from './addons-install.mjs';
 // file checks that answer. Page loads read it fresh and menu requests share a short-lived answer. `action` and `job` run the same program as `pages`; `changed`
 // runs after a bound field was written. Only plain data reaches the screen: the add-on never
 // supplies HTML or script, and the notebook decides which note a field is written to.
-export const PART_KINDS=['steps','text','list','choice','note','people','action','files'];
+export const PART_KINDS=['steps','text','list','choice','note','people','action','files','app-board'];
 const validId=value=>typeof value==='string'&&idPattern.test(value);
 export const addonRevision=record=>record?JSON.stringify([record.commit,record.checked_at]):null;
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
+const block=(value,limit=8000)=>typeof value==='string'?value.slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
+const webUrl=value=>{
+  const text=line(value,1000);
+  if(!text)return '';
+  try{return ['http:','https:'].includes(new URL(text).protocol)?text:'';}catch{return '';}
+};
 
 function uniqueEntries(value,key){
   const entries=list(value);
@@ -41,6 +47,46 @@ function filesPart(raw){
     ...(localPath(raw.downloadAll?.path)&&line(raw.downloadAll.title,120)?{
       downloadAll:{path:raw.downloadAll.path,title:line(raw.downloadAll.title,120)},
     }:{}),
+  };
+}
+
+const APP_ACTIONS=['add','move','save','remove','restore','talk','useText'];
+
+function appBoardPart(raw){
+  const files=filesPart(raw),apps=new Set();
+  const sections=uniqueEntries(raw.sections,'id').slice(0,8).map(section=>({
+    id:section.id,title:line(section.title,120)||section.id,empty:line(section.empty,300),
+    apps:uniqueEntries(section.apps,'id').filter(app=>{
+      if(apps.has(app.id))return false;
+      apps.add(app.id);return true;
+    }).slice(0,100).map(app=>{
+      const fields=new Set();
+      return {
+        id:app.id,name:line(app.name,120)||app.id,url:webUrl(app.url),source:line(app.source,120),
+        assessment:{
+          why:block(app.assessment?.why,1200),watch:block(app.assessment?.watch,1200),
+          checked:app.assessment?.checked===true,source:line(app.assessment?.source,300),
+        },
+        fields:list(app.fields).slice(0,20).filter(field=>{
+          if(!validId(field?.id)||fields.has(field.id))return false;
+          fields.add(field.id);return true;
+        }).map(field=>({
+          id:field.id,label:line(field.label,120)||field.id,value:block(field.value),hint:line(field.hint,300),
+          language:line(field.language,80),proposal:block(field.proposal),
+          conversation:list(field.conversation).slice(-20).map(turn=>({
+            role:turn?.role==='user'?'user':'assistant',text:block(turn?.text,2000),
+          })).filter(turn=>turn.text.trim()),
+        })),
+        photoIds:(Array.isArray(app.photoIds)?app.photoIds:files.files.map(file=>file.id)).filter(validId).slice(0,100),
+        formatAdvice:block(app.formatAdvice,1200),
+      };
+    }),
+  }));
+  const actions={};
+  for(const key of APP_ACTIONS)if(validId(raw.actions?.[key]))actions[key]=raw.actions[key];
+  return {
+    instruction:block(raw.instruction,1000),assistantName:line(raw.assistantName,80),sections,actions,
+    ...files,
   };
 }
 
@@ -82,6 +128,7 @@ function part(raw,seen){
   if(kind==='action'&&out.action&&raw.jobBacked===true)out.jobBacked=true;
   if(out.action&&raw.continuable===true)out.continuable=true;
   if(kind==='files')Object.assign(out,filesPart(raw));
+  if(kind==='app-board')Object.assign(out,appBoardPart(raw));
   return out;
 }
 
