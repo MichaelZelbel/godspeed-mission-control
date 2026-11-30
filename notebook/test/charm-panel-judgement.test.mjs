@@ -7,6 +7,7 @@ import {EventEmitter} from 'node:events';
 import {spawnSync} from 'node:child_process';
 import {channel} from 'node:diagnostics_channel';
 import {PassThrough} from 'node:stream';
+import {setImmediate as nextTurn,setInterval as poll} from 'node:timers/promises';
 import {createService} from '../server/main.mjs';
 import {JUDGE_PROTOCOL} from '../../third-party/addons/godspeed-charm/lib/judge.mjs';
 import {addonInvocation} from '../core/native-personal.mjs';
@@ -32,15 +33,18 @@ function setup(t,{judgeSeconds,model=true,holdVentModel=false,answer='Understood
  const home=path.join(dir,'home'),root=path.join(dir,'root');fs.mkdirSync(path.join(home,'bin'),{recursive:true});fs.mkdirSync(root);
  const stub=path.join(home,'bin','godspeed-model');
  const release=holdVentModel?path.join(dir,'release-model'):null;
+ const pending=holdVentModel?path.join(dir,'model-pending'):null;
  fs.writeFileSync(stub,`#!${process.execPath}
 const fs=require('node:fs');
 const {setTimeout:delay}=require('node:timers/promises');
 const release=${JSON.stringify(release)};
+const pending=${JSON.stringify(pending)};
 let input='';
 process.stdin.on('data',chunk=>input+=chunk).on('end',async()=>{
  const {prompt}=JSON.parse(input);
  let verdict=/useless/.test(prompt)?'slip':/hmm/.test(prompt)?'unsure':'not';
- if(release&&prompt.endsWith(${JSON.stringify('\n\n'+VENT)})){
+ if(pending&&!fs.existsSync(pending)){
+  fs.writeFileSync(pending,'');
   while(!fs.existsSync(release)){
    if(!fs.existsSync(${JSON.stringify(dir)}))return;
    await delay(50);
@@ -57,10 +61,10 @@ process.stdin.on('data',chunk=>input+=chunk).on('end',async()=>{
   child.stdin.on('data',data=>queueMicrotask(()=>{try{turn?.(opts,String(data));}catch(error){child.stderr.write(String(error.stack));child.emit('close',1);return;}child.stdout.write(answer);child.emit('close',0);}));
   return child;
  };
- return {root,home,spawnProcess,stub,release};
+ return {root,home,spawnProcess,pending,release};
 }
 async function panel(t,options){
- const {root,home,spawnProcess,stub,release}=setup(t,options),provider=path.join(root,'provider.json');
+ const {root,home,spawnProcess,pending,release}=setup(t,options),provider=path.join(root,'provider.json');
  fs.writeFileSync(provider,JSON.stringify({url:'https://openrouter.ai/api/v1/chat/completions',key:'fictional-key',model:'fictional/model'}));
  fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openai-codex\n  default: fictional-own\n');
  const {nativeAgent}=await import('../core/native-agent.mjs');
@@ -71,7 +75,7 @@ async function panel(t,options){
  let minute=0;const tick=()=>{process.env.GODSPEED_CHARM_NOW=new Date(START+(++minute)*60000).toISOString();};
  const say=async (message,signal)=>{tick();const r=await fetch(base+'/api/browser-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message}),signal});assert.equal(r.status,200);return (await r.json()).reply;};
  const op=input=>{tick();return s.domains.invoke('personal-operation',{type:'charm',...input});};
- return {say,op,s,home,stub,release};
+ return {say,op,s,home,pending,release};
 }
 
 test('five vents in five new panel conversations each end with the question and record asked',{skip},async t=>{
@@ -152,29 +156,45 @@ test('a message the model is unsure about gets the question, as in the plugin',{
 });
 
 test('a model slower than the limit is not waited for: the word check answers',{skip},async t=>{
- const {say,op,home,stub,release}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
+ const {say,op,home,pending,release}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
  await op({action:'start',words:'start'});
  const spawns=channel('child_process');
- let launchedWithFixture=false;
+ let wordCheckStarted=false;
  const observe=({process:child})=>queueMicrotask(()=>{
   // Node publishes the child before filling in its spawn arguments.
-  if(!child.pid)return;
-  const args=child.spawnargs;
-  const modelFlag=args.indexOf('--model-command');
-  if(args.includes('judge')&&modelFlag>=0&&args[modelFlag+1]===stub)launchedWithFixture=true;
+  if(child.pid&&child.spawnargs.includes('judge')&&child.spawnargs.includes('--no-model'))wordCheckStarted=true;
  });
+ const cancel=new AbortController();
+ const signal=AbortSignal.any([cancel.signal,AbortSignal.timeout(60_000)]);
+ // Child startup and HTTP use real time. Only advance the judge's clock once the model is pending.
+ t.mock.timers.enable({apis:['setTimeout']});
  spawns.subscribe(observe);
+ const reply=say(VENT,signal);
  try{
-  assert.match(await say(VENT,AbortSignal.timeout(60_000)),/Back to 21\?/);
-  assert.equal(launchedWithFixture,true,'the judge launched with the gated model');
+  const modelPending=async()=>{
+   for await(const _ of poll(20,undefined,{signal})){
+    if(fs.existsSync(pending))return true;
+   }
+  };
+  assert.equal(await Promise.race([modelPending(),reply.then(()=>false)]),true,'the model held the vent before the reply');
+  t.mock.timers.tick(999);
+  await nextTurn();
+  assert.equal(wordCheckStarted,false,'the word check waits for the configured deadline');
+  t.mock.timers.tick(1);
+  await nextTurn();
+  assert.equal(wordCheckStarted,true,'the word check starts at the configured deadline');
+  assert.match(await reply,/Back to 21\?/);
   const entries=fs.readFileSync(path.join(home,auditLog),'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(entries.map(({verdict,source,why,did})=>({verdict,source,why,did})),[
    {verdict:'ask',source:'words',why:'no-model requested',did:'asked'},
   ]);
  }finally{
   spawns.unsubscribe(observe);
-  fs.writeFileSync(release,'');
+  t.mock.timers.reset();
+  cancel.abort();
+  await reply.catch(()=>{});
  }
+ fs.writeFileSync(release,'');
  assert.equal(await say('What is the weather like?'),'Understood.');
 });
 
