@@ -182,7 +182,7 @@ function ReferenceState({ page, api, part }: { page: Page; api: Api; part: Part 
       {files.length < 5 && <Button type="button" variant="outline" disabled={!upload || uploading} onClick={openPicker}>
         <Plus className="mr-2 h-4 w-4" />{uploading ? "Adding photo..." : "Add another"}
       </Button>}
-      {stage && <ActionButton page={page} api={api} part={stage} className="sm:ml-auto" input={stage.input ?? {}}>
+      {stage && <ActionButton page={page} api={api} part={stage} className="sm:ml-auto" input={{ ...(stage.input ?? {}), stage: "scenes" }}>
         Choose scenes
       </ActionButton>}
     </div>
@@ -258,7 +258,8 @@ function SceneState({ page, api }: { page: Page; api: Api }) {
       {own && <ActivityChoice page={page} api={api} part={own} />}
     </div>
     <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
-      {back && <ActionButton page={page} api={api} part={back} variant="ghost" className="justify-start px-0 hover:bg-transparent">
+      {back && <ActionButton page={page} api={api} part={back} variant="ghost" className="justify-start px-0 hover:bg-transparent"
+        input={{ ...(back.input ?? {}), stage: "references" }}>
         <ArrowLeft className="mr-2 h-4 w-4" />Back to photos
       </ActionButton>}
       {make && <ActionButton page={page} api={api} part={make} className="sm:ml-auto" input={make.input ?? {}} disabled={count === 0}>

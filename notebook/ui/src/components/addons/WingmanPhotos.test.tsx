@@ -42,6 +42,11 @@ it("shows five visual reference slots and uploads directly from an empty slot", 
   expect(screen.getAllByRole("button", { name: /Add reference photo/ })).toHaveLength(4);
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
 
+  fireEvent.click(screen.getByRole("button", { name: "Choose scenes" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photos-stage" }, { stage: "scenes" }, null, undefined, "photos-stage",
+  ));
+
   const photo = new File(["photo"], "me.jpg", { type: "image/jpeg" });
   fireEvent.click(screen.getByRole("button", { name: "Add reference photo 2" }));
   const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -59,7 +64,7 @@ it("shows named scene cards, accepts only a stated activity, and makes the selec
     { kind: "choice", id: "photo-idea-dressed-up", action: "photo-answer", value: "yes", title: "Dressed up" },
     { kind: "action", id: "photos-own", action: "photos-own", inputs: [{ id: "scene", label: "Scene" }] },
     { kind: "action", id: "photos-stage", action: "photos-stage", label: "Back" },
-    { kind: "action", id: "photos-make", action: "photos-make", label: "Make" },
+    { kind: "action", id: "photos-make", action: "photos-make", label: "Make", input: { scenes: "lead,full-length,dressed-up" } },
   ])} api={client} />);
 
   expect(screen.getByRole("heading", { name: "Choose the photos you want" })).toBeVisible();
@@ -67,6 +72,20 @@ it("shows named scene cards, accepts only a stated activity, and makes the selec
   expect(screen.getByRole("button", { name: "Make 3 photos" })).toBeVisible();
   expect(screen.queryByText(/laptop|headset|golf/i)).not.toBeInTheDocument();
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to photos" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photos-stage" }, { stage: "references" }, null, undefined, "photos-stage",
+  ));
+
+  fireEvent.click(screen.getByRole("button", { name: "First photo Close-up, looking at the camera, in natural light." }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photo-idea-lead" }, { choice: "no" }, null, undefined, "photo-answer",
+  ));
+  fireEvent.click(screen.getByRole("button", { name: "Make 3 photos" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photos-make" }, { scenes: "lead,full-length,dressed-up" }, null, undefined, "photos-make",
+  ));
 
   fireEvent.change(screen.getByLabelText("Add a real activity"), { target: { value: "Cooking dinner" } });
   fireEvent.click(screen.getByRole("button", { name: "Choose activity" }));
@@ -85,7 +104,7 @@ it("does not offer generation when no scene is selected", () => {
   expect(screen.queryByRole("button", { name: /Make \d+ photos?/ })).not.toBeInTheDocument();
 });
 
-it("shows same-page progress, every item state, and inline review actions", () => {
+it("shows same-page progress, every item state, and inline review actions", async () => {
   const client = api();
   render(<WingmanPhotos page={page([
     { kind: "steps", id: "photo-progress", steps: [
@@ -109,4 +128,8 @@ it("shows same-page progress, every item state, and inline review actions", () =
   expect(screen.getByRole("button", { name: "Keep First photo" })).toBeVisible();
   expect(screen.getByRole("button", { name: "Remove First photo" })).toBeVisible();
   expect(screen.getByText("You can leave this page. Your photos will stay here when they are ready.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Keep First photo" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photos", file: "photo-1", fileAction: "keep" }, {}, null, false, undefined,
+  ));
 });
