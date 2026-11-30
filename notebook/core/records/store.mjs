@@ -59,14 +59,24 @@ export function syncFolder(dir){
   let fd;try{fd=fs.openSync(dir,'r');fs.fsyncSync(fd);}catch{}finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}
 }
 // `sync: false` leaves the folder to the caller, who syncs each folder once
-// after many writes (a transaction) instead of once per file.
-export function atomic(file, text, { sync = true, mode } = {}) {
+// after many writes (a transaction) instead of once per file. `expected` checks for
+// changes after staging, within each rename attempt. The check and rename are separate syscalls.
+export function atomic(file, text, { sync = true, mode = 0o666, expected } = {}) {
   const dir = path.dirname(file); fs.mkdirSync(dir, { recursive: true });
   const tmp = file + '.' + randomUUID() + '.tmp';
   const fd = fs.openSync(tmp, 'wx', mode);
   try {
     try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    retrying(()=>fs.renameSync(tmp,file));
+    retrying(()=>{
+      if(expected!==undefined){
+        let current=null;
+        try{current=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
+        if(current===null||expected===null ? current!==expected : !current.equals(expected)){
+          throw Error('The file changed while preparing its replacement. Retry the operation: '+file);
+        }
+      }
+      fs.renameSync(tmp,file);
+    });
   } catch (error) {
     // A temporary file left in notebook/ would be committed by sync as if it
     // were the owner's (until 6 October 2026 a failed write left it there).
@@ -160,6 +170,20 @@ function acquireLock(lock){
   try{ino=fs.fstatSync(fd,{bigint:true}).ino;fs.writeFileSync(fd,JSON.stringify({pid:process.pid,thread:threadId,token,at:new Date().toISOString()}));fs.fsyncSync(fd);}
   catch(error){try{fs.closeSync(fd);}catch{}try{release(lock,token,ino);}catch{}throw error;}
   fs.closeSync(fd);heldLocks.add(token);return {token,ino};
+}
+// Synchronous callers use the same lock protocol and a bounded acquisition wait.
+export function withFileLockSoon(lock,fn,{timeoutMs=30000}={}){
+  const deadline=Date.now()+timeoutMs;
+  let held;
+  for(;;){
+    try{held=acquireLock(lock);break;}
+    catch(error){
+      if(error.code!=='WRITER_BUSY'||Date.now()>=deadline)throw error;
+      sleep(25+Math.floor(Math.random()*25));
+    }
+  }
+  try{return fn();}
+  finally{heldLocks.delete(held.token);release(lock,held.token,held.ino);}
 }
 async function waitForLock(lock,{signal,timeoutMs=30000}={}){
   const until=timeoutMs===Infinity?Infinity:Date.now()+timeoutMs;
@@ -314,15 +338,11 @@ export class Store {
   // backup threw its whole copy away when anything held the lock at the
   // snapshot).
   withLockSoon(fn,{timeoutMs=30000}={}){
-    const deadline=Date.now()+timeoutMs;
-    for(;;){
-      let entered=false;
-      try{return this.withLock(()=>{entered=true;return fn();});}
-      catch(error){
-        if(entered||error.code!=='WRITER_BUSY'||Date.now()>=deadline)throw error;
-        sleep(25+Math.floor(Math.random()*25));
-      }
-    }
+    return withFileLockSoon(path.join(this.state,'workspace.lock'),()=>{
+      this.holding=(this.holding||0)+1;
+      try{return fn();}
+      finally{this.holding--;}
+    },{timeoutMs});
   }
   // Where a record's file is now, or where a new one would be written.
   file(record) {

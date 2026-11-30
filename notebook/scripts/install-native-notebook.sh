@@ -766,12 +766,26 @@ fi
 if [ ! -f "$root/.godspeed/sync-config.json" ] && git -C "$root" remote get-url origin >/dev/null 2>&1; then
   "$node" "$version/notebook/bin/godspeed.mjs" sync folder || echo 'The notebook was not joined to the repository; it works on this machine alone until it is.' >&2
 fi
+# The native proof can retain private snapshots at these installer boundaries.
+snapshot_hermes_profile() {
+  [ -n "${GODSPEED_SCENARIO_HERMES_SNAPSHOTS:-}" ] || return 0
+  local snapshot="$GODSPEED_SCENARIO_HERMES_SNAPSHOTS/$1.yaml"
+  install -m 600 "$HERMES_HOME/config.yaml" "$snapshot"
+  # Keep a credential-free selection snapshot in the hosted job log.
+  "$node" "$version/notebook/scripts/hermes-profile-evidence.mjs" "$1" "$snapshot" || true
+}
+snapshot_hermes_profile before-repair
+# Hermes reads plugin selections while resolving speech dependencies.
+"$node" "$version/notebook/scripts/repair-hermes-plugin-selection.mjs" "$HERMES_HOME" "${backup_dir:-}"
+snapshot_hermes_profile before-speech
 local_stt=available
 install_local_stt "$assistant" || {
   result=$?
   if [ "$result" -eq 2 ]; then local_stt=unavailable; else exit "$result"; fi
 }
+snapshot_hermes_profile after-speech
 GODSPEED_LOCAL_STT="$local_stt" "$node" "$version/notebook/scripts/wire-assistant.mjs" "$HERMES_HOME"
+snapshot_hermes_profile after-wiring
 # Which Hermes the notebook and its add-ons use (.godspeed/assistant.json): the one found above,
 # checked the way an add-on's connection is. The one used until now stays when the one found does not
 # load for this account and it does; when none loads, this says so and the installation goes on.
