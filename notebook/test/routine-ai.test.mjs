@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {parseDocument} from '../vendor/yaml/index.mjs';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {hermesSettingsFor,setEnvValue,deleteEnvValue,connectRoutineAI,disconnectRoutineAI,readRecord,routineAIStatus,checkRoutineAI} from '../core/routine-ai.mjs';
@@ -116,6 +120,64 @@ test('the Settings form connects the routines\' AI through the server, and leave
   assert.equal(JSON.parse(fs.readFileSync(path.join(root,'.godspeed','provider.json'),'utf8')).url,url+'/chat/completions');
   assert.deepEqual((await call('provider')).data,{configured:true,url,model:'fictional-model',key:true});
   assert.equal((await call('routine-ai/check',{})).data.check.ok,true);
+  const file=path.join(hermesHome,'config.yaml');
+  for(const [script,duplicate] of [['repair-hermes-plugin-selection',true],['wire-assistant',false]]){
+   const entered=path.join(root,script+'.entered'),hook=path.join(root,script+'.mjs');
+   const model=script+'-model',settingsWaiting=path.join(root,script+'.settings-waiting');
+   fs.writeFileSync(file,'plugins:\n  enabled: [owner-choice]\n'+
+    (duplicate?'  enabled: [owner-second]\n':'')+'  disabled: [godspeed-headache, owner-opt-out]\n');
+   fs.writeFileSync(hook,`
+    import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    const [file,entered,settingsWaiting]=${JSON.stringify([file,entered,settingsWaiting])};
+    const rename=fs.renameSync;
+    fs.renameSync=(from,to)=>{
+     if(to!==file)return rename(from,to);
+     const original=fs.readFileSync(file);
+     assert.ok(fs.existsSync(file+'.lock'));
+     fs.writeFileSync(entered,'paused before replacement');
+     const deadline=Date.now()+10000,wait=new Int32Array(new SharedArrayBuffer(4));
+     do{
+      assert.deepEqual(fs.readFileSync(file),original);
+      if(fs.existsSync(settingsWaiting))break;
+      assert.ok(Date.now()<deadline,'Settings did not reach the save');
+      Atomics.wait(wait,0,0,10);
+     }while(true);
+     rename(from,to);
+     assert.ok(fs.statSync(file).isFile());
+    };
+   `);
+   const entry=fileURLToPath(new URL('../scripts/'+script+'.mjs',import.meta.url));
+   const writer=promisify(execFile)(process.execPath,['--import',hook,entry,hermesHome],{
+    timeout:15000,env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:String(service.address.port)},
+   });
+   const save=async()=>{
+    const deadline=Date.now()+10000;
+    while(!fs.existsSync(entered)){
+     assert.ok(Date.now()<deadline,'Installer did not reach publication');
+     await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    const open=fs.openSync;
+    fs.openSync=(name,...options)=>{
+     if(name===file+'.lock'&&options[0]==='wx')fs.writeFileSync(settingsWaiting,'Settings reached the profile lock');
+     return open(name,...options);
+    };
+    try{return await call('provider',{url,key:'fictional-key',model});}
+    finally{fs.openSync=open;}
+   };
+   const [saved,written]=await Promise.allSettled([save(),writer]);
+   if(written.status==='rejected')throw written.reason;
+   if(saved.status==='rejected')throw saved.reason;
+   assert.equal(saved.value.status,200,JSON.stringify(saved.value.data));
+   const profile=parseDocument(fs.readFileSync(file,'utf8'));
+   assert.deepEqual(profile.errors,[]);
+   const config=profile.toJS();
+   assert.equal(config.model.default,model);
+   assert.equal(config.model.provider,'custom');
+   assert.equal(config.plugins.enabled[0],'owner-choice');
+   assert.ok(config.plugins.enabled.includes(duplicate?'owner-second':'godspeed-reply'));
+   assert.deepEqual(config.plugins.disabled,['godspeed-headache','owner-opt-out']);
+  }
   // An own sign-in stays when the box is unticked: only the notebook's copy changes.
   fs.writeFileSync(path.join(hermesHome,'config.yaml'),'model:\n  provider: openai-codex\n  default: gpt-fictional\n');
   const kept=await call('provider',{url,key:'other-key',model:'other-model',routines:false});
