@@ -22,6 +22,22 @@ function readOptions(value, discussion) {
 export const readChoices = value => readOptions(value, false);
 export const readDiscussions = value => readOptions(value, true);
 
+/** @typedef {{person: string, id: string}} DiscussionSelector */
+
+/** @param {unknown} value @returns {value is DiscussionSelector} */
+export function validDiscussionSelector(value) {
+  return !!value && typeof value === 'object' && Object.keys(value).length === 2 &&
+    'person' in value && typeof value.person === 'string' && !!value.person.trim() &&
+    'id' in value && id(value.id);
+}
+
+/** @typedef {{id: string, title: string, confirm: boolean, continuable?: boolean}} PublicFileAction */
+
+/** @param {PublicFileAction} action @returns {PublicFileAction} */
+export function publicFileAction({id,title,confirm,continuable}) {
+  return {id,title,confirm,continuable};
+}
+
 export const validJobId = value => text(value) && value !== '.' && value !== '..' && addonJobPattern.test(value);
 
 export const validJobPhase = value => text(value) && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
@@ -61,6 +77,9 @@ function validFilesPart(part) {
     (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url)));
 }
 
+/** @typedef {{state: 'done'|'failed'|'working'|'ask', message: string, job?: string, phase?: string, progress?: number, choices?: {id: string, title: string}[], refresh?: boolean}} ActionReply */
+
+/** @param {any} value @returns {ActionReply} */
 export function readActionReply(value, {terminal = false, observation = false} = {}) {
   const states = terminal ? ['done','failed'] : ['done','failed','working','ask'];
   if (states.includes(value?.state) && text(value.message) &&

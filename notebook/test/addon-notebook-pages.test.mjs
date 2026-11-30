@@ -301,6 +301,14 @@ test('step destinations and a page conversation survive validation while invalid
   try{
     const page=(await w.get('/api/addons/teston/pages/profile')).body;
     assert.deepEqual(page.chat,declaration.pages[0].chat);
+    assert.equal(Object.hasOwn(page,'walk'),false);
+    for(const walk of [false,true,'false']){
+      declaration.pages[0].walk=walk;
+      fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
+      const detail=(await w.get('/api/addons/teston/pages/profile')).body;
+      if(typeof walk==='boolean')assert.equal(detail.walk,walk);
+      else assert.equal(Object.hasOwn(detail,'walk'),false);
+    }
     assert.deepEqual(page.parts.at(-1).steps,[
       {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
       {title:'Broken target',state:'todo'},
@@ -602,6 +610,9 @@ test('installed actions project valid question choices and reject malformed choi
         ?{...reply,refresh:false}
         :{state:'failed',message:'The add-on did not answer.',refresh:false});
     }
+    const nonfinite='{"state":"working","job":"attempt","progress":1e309}';
+    fs.writeFileSync(w.entrypoint,program.replace(/else if\(verb==='action'\).*\n/,"else if(verb==='action')console.log("+JSON.stringify(nonfinite)+");\n"));
+    assert.deepEqual((await act()).body,{state:'failed',message:'The add-on did not answer.',refresh:false});
   }finally{await w.close();}
 });
 

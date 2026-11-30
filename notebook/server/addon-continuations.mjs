@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {atomic} from '../core/records/store.mjs';
-import {sameJobScope} from '../shared/addon-routes.mjs';
-import {validJobPhase} from '../shared/addon-wire.mjs';
+import {jobKey,sameJobScope} from '../shared/addon-routes.mjs';
+import {validJobId,validJobPhase,validJobScope} from '../shared/addon-wire.mjs';
 
 export function scopedAction(page,scope){
   const part=page?.parts.find(p=>p.id===scope.part);
@@ -14,6 +14,9 @@ export function scopedAction(page,scope){
 }
 
 export const listedJob=(page,scope)=>page?.jobs?.find(entry=>sameJobScope(entry,scope))?.job??null;
+
+const attemptPrefix='notebook-';
+export const reservedAttempt=job=>job.startsWith(attemptPrefix)&&validJobPhase(job.slice(attemptPrefix.length));
 
 const settled=reply=>reply?.state==='done'||reply?.state==='failed';
 const unavailable=()=>fail(503,'The add-on could not confirm this job yet.');
@@ -28,16 +31,23 @@ export class AddonContinuations{
     this.dir=path.join(store.state,'addon-continuations');
     this.dispatches=new Map();
   }
-  file(addon,page,{part,file,fileAction}){
-    const key=createHash('sha256').update(JSON.stringify([addon,page,part,file,fileAction])).digest('hex');
+  file(addon,page,scope){
+    const key=createHash('sha256').update(jobKey(addon,page,scope)).digest('hex');
     return path.join(this.dir,key+'.json');
   }
   read(file){
     try{
       const record=JSON.parse(fs.readFileSync(file,'utf8'));
-      if(record.format!==1)throw Error('Unknown add-on continuation format.');
+      if(record?.format!==1||typeof record.addon!=='string'||typeof record.page!=='string'||
+         typeof record.version!=='string'||!validJobScope(record.scope)||!validJobId(record.job)||!validJobPhase(record.phase)){
+        throw Error('Invalid add-on continuation record.');
+      }
       return record;
-    }catch(error){if(error.code!=='ENOENT')throw error;}
+    }catch(error){
+      if(error.code==='ENOENT')return;
+      console.error('Cannot read add-on continuation '+path.basename(file)+': '+error.name);
+      unavailable();
+    }
   }
   records(addon,page){
     let names;
@@ -46,7 +56,10 @@ export class AddonContinuations{
     const records=[];
     for(const name of names){
       if(!/^[0-9a-f]{64}\.json$/.test(name))continue;
-      const file=path.join(this.dir,name),record=this.read(file);
+      const file=path.join(this.dir,name);
+      let record;
+      try{record=this.read(file);}
+      catch(error){if(error.status===503)continue;throw error;}
       if(record&&(!addon||record.addon===addon)&&(!page||record.page===page))records.push({file,record});
     }
     return records;
@@ -145,9 +158,9 @@ export class AddonContinuations{
         if(reply.state==='ask')unavailable();
         if(input.previous!==current||!settled(reply))return reply;
       }else if(input.previous!==null)stale();
-      const {notebookJob,confirmed,answer,...inputs}=values??{};
+      const {notebookJob,confirmed,...inputs}=values??{};
       const reserved={format:1,addon,page,scope,revision,command:action.action,inputs,
-        confirmed:action.confirm===true,previous:current,job:randomUUID(),phase:randomUUID()};
+        confirmed:action.confirm===true,previous:current,job:attemptPrefix+randomUUID(),phase:randomUUID()};
       if(await this.replace(file,undefined,reserved))return this.launch(file,reserved);
     }
   }

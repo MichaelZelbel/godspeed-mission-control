@@ -6,15 +6,15 @@ import { functionErrorMessage } from "@/lib/function-error";
 import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalRequest, type ProposalResult } from "../../../shared/addon-proposal.ts";
 export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from "../../../shared/addon-proposal.ts";
 
-export type DiscussionSelector = { person: string; id: string };
+import type { DiscussionSelector } from "../../../shared/addon-wire.mjs";
+export type { DiscussionSelector };
 export const DISCUSSION_STARTER = "Help me think through this discussion.";
 
 export type AddonTurnContext = {
   field?: string;
-  proposal_id?: string;
   guided?: boolean;
   walk_question?: string;
-};
+} & ({ proposal_id: string; proposal_token: string } | { proposal_id?: undefined; proposal_token?: undefined });
 
 type AddonTurn = { addon: string; page: string } & (
   | ({ discussion?: never } & AddonTurnContext & ({ message: string } | { draft: true }))

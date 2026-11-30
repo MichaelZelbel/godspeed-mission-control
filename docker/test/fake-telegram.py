@@ -20,6 +20,7 @@
 import argparse
 import email.parser
 import email.policy
+import hashlib
 import json
 import os
 import re
@@ -225,6 +226,18 @@ class Fake:
                 safe["message_id"] = p["message_id"]
             if method == "sendMessage":
                 safe["buttons"] = sum(len(row) for row in ((p.get("reply_markup") or {}).get("inline_keyboard") or []))
+            if method == "answerCallbackQuery":
+                # Keep whether the answer is silent without storing its text or URL.
+                safe["callback_silent"] = not any(p.get(key) for key in ("text", "show_alert", "url"))
+            if method in ("setMyCommands", "deleteMyCommands"):
+                # Digests tell a repeated menu from a changed one, per scope and language,
+                # without storing the commands.
+                def digest(keys):
+                    value = {key: p.get(key) for key in keys}
+                    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                safe["menu_scope_digest"] = digest(("scope", "language_code"))
+                if method == "setMyCommands":
+                    safe["commands_digest"] = digest(("commands", "scope", "language_code"))
             self.requests.append(safe)
 
     def save(self):
@@ -278,6 +291,9 @@ def serve(fake, port=0):
             n = int(self.headers.get("Content-Length") or 0)
             p = parameters(self.headers.get("Content-Type"), self.rfile.read(n) if n else b"")
             method = m.group(2) if m else "invalid"
+            if method in ("answerCallbackQuery", "setMyCommands", "deleteMyCommands"):
+                query = urllib.parse.urlsplit(self.path).query
+                p = {**parameters("application/x-www-form-urlencoded", query.encode()), **p}
             authorized = bool(m and m.group(1) == fake.token)
             with fake.cv:
                 fake.request(method, authorized, p)

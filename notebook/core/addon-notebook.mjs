@@ -1,5 +1,5 @@
 import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
-import {readChoices,readDiscussions,validJobId,validJobScope} from '../shared/addon-wire.mjs';
+import {readActionReply,readDiscussions,validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import {visibleRows} from './visibility.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -136,6 +136,7 @@ export function validatePages(raw){
     const jobs=[...byScope.values()].filter(Boolean);
     const chatLabel=line(p.chat?.label,120),chatPrompt=line(p.chat?.prompt,500);
     pages.push({id:p.id,title:line(p.title,120)||p.id,intro:line(p.intro,1000),parts,
+      ...(typeof p.walk==='boolean'?{walk:p.walk}:{}),
       ...(chatLabel?{chat:{label:chatLabel,...(chatPrompt?{prompt:chatPrompt}:{})}}:{}),
       ...(Array.isArray(p.jobs)||parts.some(item=>item.jobBacked)?{jobs}:{})});
   }
@@ -252,18 +253,15 @@ function reply(r,{managed=false,observation=false,start=false,expectedJob}={}){
   if(r.code!==0)return invalid;
   try{
     const v=JSON.parse(r.stdout);
-    const job=(managed||start?validJobId(v?.job):jobPattern.test(v?.job||''))?v.job:undefined;
+    const job=validJobId(v?.job)?v.job:undefined;
     const state=start&&v?.state===undefined&&job?'working':v?.state;
-    if(!['done','failed','working','ask'].includes(state))return invalid;
     if(expectedJob){
       if((state==='working'||state==='ask')&&job!==expectedJob||v.job!==undefined&&job!==expectedJob)return invalid;
     }else if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
-    const choices=v.choices===undefined?undefined:readChoices(v.choices);
-    if(choices&&state!=='ask')return invalid;
-    return {
-      ...(choices?{choices}:{}),
+    return readActionReply({
+      ...(v.choices===undefined?{}:{choices:v.choices}),
       state,message:(typeof v.message==='string'?v.message.trim():'')||(state==='failed'?failed.message:''),
       refresh:v.refresh===true,...(job?{job}:{}),...(typeof v.progress==='number'?{progress:v.progress}:{}),
-    };
+    });
   }catch{return invalid;}
 }

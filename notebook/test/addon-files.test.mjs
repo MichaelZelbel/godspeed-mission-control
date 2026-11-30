@@ -124,7 +124,7 @@ if(verb==='pages'){
   const result=await claim(()=>{
     const current=slot();
     if(current?.job!==id)process.exitCode=2;
-    else if(flag==='--stop'&&read('continuable.json',false)){
+    else if(flag==='--stop'&&current.job.startsWith('notebook-')){
       const {operation}=JSON.parse(fs.readFileSync(0,'utf8'));
       if(!operation)process.exit(2);
       if(!current.operations?.includes(operation)&&['working','ask'].includes(current.state)){
@@ -369,7 +369,8 @@ test('a recovered continuation reserves the original request and applies only th
   };
   w.write('continuable.json',true);
   w.write('reject-start.json',true);
-  await json(start({query:'Original',notebookJob:{attempt:'fake'},confirmed:true}),503);
+  await json(start({query:'Original',answer:'Form value',notebookJob:{attempt:'fake'},confirmed:true}),503);
+  assert.equal(w.read('start.json').answer,'Form value');
   const [record]=fs.readdirSync(dir);
   const job=w.read('start.json').notebookJob.attempt;
   assert.ok(job);
@@ -379,6 +380,7 @@ test('a recovered continuation reserves the original request and applies only th
   w.write('lose-start.json',true);
   assert.equal((await json(start({query:'Replacement'}))).job,job);
   assert.equal(w.read('start.json').query,'Original');
+  assert.equal(w.read('start.json').answer,'Form value');
   const route=api+'/job/'+job;
   const first=await w.login(), second=await w.login();
   const observe=(cookie,id=job)=>w.web(api+'/job/'+id+'?'+new URLSearchParams(jobScope),{cookie});
@@ -459,6 +461,62 @@ test('a recovered file action uses its notebook-verified confirmation and exact 
   assert.equal((await answer({...scope,phase,answer:'Yes'})).status,200);
   const input=w.read('resume.json');
   assert.deepEqual(input,{file:'one',confirmed:true,answer:'Yes',notebookJob:{...scope,resume:{job,operation:input.notebookJob.resume.operation}}});
+});
+
+test('a listed legacy UUID job can still be observed and stopped after opt-in',async t=>{
+  const w=await world(t);
+  const job='da6a779c-d160-4c26-8c23-b74112948c9c';
+  const scope={page:'photos',part:'suggest'};
+  w.write('job.json',{job,scope:{part:scope.part},state:'working',message:'Working.'});
+  w.write('continuable.json',true);
+  await w.restart();
+  assert.equal((await w.request(page)).status,200);
+  const route=api+'/job/'+job;
+  const observed=await w.request(route+'?'+new URLSearchParams(scope));
+  assert.equal(observed.status,200);
+  assert.equal((await observed.json()).phase,undefined);
+  const stopped=await w.request(route+'/stop',{body:scope});
+  assert.equal(stopped.status,200);
+  assert.equal((await stopped.json()).message,'Stopped.');
+});
+
+test('a malformed continuation leaves startup and unrelated work available',async t=>{
+  const w=await world(t);
+  const scope={page:'photos',part:'suggest'};
+  w.write('continuable.json',true);
+  const response=await w.request(api+'/action',{body:{...scope,previous:null}});
+  assert.equal(response.status,200);
+  const {job}=await response.json();
+  const dir=path.join(w.root,'.godspeed','addon-continuations');
+  const [record]=fs.readdirSync(dir);
+  fs.writeFileSync(path.join(dir,record),'{invalid');
+  assert.equal((await w.request(page)).status,200);
+  await w.restart();
+  assert.equal((await w.request('/health')).status,200);
+  assert.equal((await w.request(page)).status,200);
+  const affected=await w.request(api+'/job/'+job+'?'+new URLSearchParams(scope));
+  assert.equal(affected.status,503);
+  assert.match((await affected.json()).error,/could not confirm this job/);
+});
+
+test('withdrawing a file action retires confirmation even if the action is restored',async t=>{
+  const w=await world(t);
+  const photo=path.join(w.own,'photo.png');
+  fs.writeFileSync(photo,'photo');
+  const file={id:'one',title:'One',path:photo,actions:[{id:'drop',action:'drop',continuable:true}]};
+  w.write('files.json',[file]);
+  const scope={page:'photos',part:'set',file:'one',fileAction:'drop'};
+  const start=await w.request(api+'/action',{body:{...scope,previous:null,confirmed:true}});
+  assert.equal(start.status,200);
+  const {job,phase}=await start.json();
+  w.write('job.json',{...w.read('job.json'),state:'ask'});
+  w.write('files.json',[{...file,actions:[]}]);
+  assert.equal((await w.request(page)).status,200);
+  assert.deepEqual(fs.readdirSync(path.join(w.root,'.godspeed','addon-continuations')),[]);
+  w.write('files.json',[file]);
+  const answer=await w.request(api+'/job/'+job+'/answer',{body:{...scope,phase,answer:'Yes'}});
+  assert.equal(answer.status,503);
+  assert.throws(()=>w.read('resume.json'),{code:'ENOENT'});
 });
 
 test('a job observed after restart returns its result during a listing outage',async t=>{

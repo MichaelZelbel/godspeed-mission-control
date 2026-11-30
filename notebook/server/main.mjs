@@ -1,5 +1,5 @@
-import {AddonContinuations,listedJob,scopedAction} from './addon-continuations.mjs';
-import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,sameJobScope} from '../shared/addon-routes.mjs';
+import {AddonContinuations,reservedAttempt,listedJob,scopedAction} from './addon-continuations.mjs';
+import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,jobScopeFields,jobKey,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -440,15 +440,16 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // Acknowledged jobs can be followed by the button that started them until the notebook restarts.
   const acknowledgedJobs=new Map();
   const startingJobs=new Map();
-  const jobKey=(addonId,pageId,{part,file,fileAction})=>JSON.stringify([addonId,pageId,part,file,fileAction]);
   const continuations=new AddonContinuations(store,addonNotebook);
   await continuations.retireInstallations();
   async function scopedJob(res,addonId,pageId,scope,jobId,request,missing){
     if(typeof pageId!=='string'||!addonIdPattern.test(pageId)||!validJobId(jobId)||!validJobScope(scope))return missing();
     const stop=request?.kind==='stop';
     const observeContinuation=()=>continuations.observe(addonId,pageId,scope,jobId,request).then(reply=>send(res,200,reply));
-    if(request?.kind==='answer'||request?.phase!==undefined||continuations.read(continuations.file(addonId,pageId,scope))||
-       scopedAction(addonNotebook.latestPage(addonId,pageId),scope)?.continuable)return observeContinuation();
+    if(request?.kind==='answer'||request?.phase!==undefined||reservedAttempt(jobId)||continuations.read(continuations.file(addonId,pageId,scope))?.job===jobId)
+      return observeContinuation();
+    const needsContinuation=page=>scopedAction(page,scope)?.continuable&&
+      listedJob(page,scope)!==jobId;
     const installed=addonNotebook.installed(addonId);
     if(!installed)return missing();
     const revision=addonNotebook.revision(installed);
@@ -456,9 +457,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       const found=addonNotebook.installed(addonId);
       return found&&addonNotebook.revision(found)===revision;
     };
-    if(stop){
+    if(stop||scopedAction(addonNotebook.latestPage(addonId,pageId),scope)?.continuable){
       const fresh=await addonNotebook.page(addonId,pageId,{strict:true});
-      if(scopedAction(fresh,scope)?.continuable)return observeContinuation();
+      if(needsContinuation(fresh))return observeContinuation();
       if(listedJob(fresh,scope)!==jobId||!sameInstallation())return missing();
     }
     // Poll the installed add-on directly. A listing already accepted by the
@@ -814,7 +815,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if(jobMutation&&req.method==='POST'){
         const input=JSON.parse(await body(req,65536));
         const request=answerMatch?{kind:'answer',phase:input.phase,answer:input.answer}:{kind:'stop',phase:input.phase};
-        if(answerMatch&&Object.keys(input).some(key=>!['page','part','file','fileAction','phase','answer'].includes(key))){
+        if(answerMatch&&Object.keys(input).some(key=>!['page',...jobScopeFields,'phase','answer'].includes(key))){
           return send(res,400,{error:'Send only the job scope, phase and answer.'});
         }
         return await scopedJob(res,jobMutation[1],input.page,jobScope(input),jobMutation[2],request,()=>send(res,404,{error:'That job is no longer listed.'}));
@@ -848,6 +849,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           // File declarations already advertise the scoped protocol.
           const jobs=page.jobs??(parts.some(p=>p.kind==='action'||p.kind==='choice')&&!parts.some(p=>p.kind==='files')?[]:undefined);
           return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,
+            ...(typeof page.walk==='boolean'?{walk:page.walk}:{}),
             ...(page.chat?{chat:page.chat}:{}),...(jobs?{jobs}:{})});
         }
         if(what==='field-proposal'&&req.method==='POST'&&!rest){
@@ -951,7 +953,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         }
         if(what==='job'&&req.method==='GET'&&rest){
           const scope=Object.fromEntries(url.searchParams);
-          if(['page','part','file','fileAction'].some(key=>url.searchParams.has(key)))return await scopedJob(res,addonId,scope.page,jobScope(scope),rest,undefined,missing);
+          if(['page',...jobScopeFields].some(key=>url.searchParams.has(key)))return await scopedJob(res,addonId,scope.page,jobScope(scope),rest,undefined,missing);
           const answer=await addonNotebook.job(addonId,rest);
           return answer?send(res,200,answer):missing();
         }
