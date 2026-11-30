@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter,once} from 'node:events';
-import {spawnSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {channel} from 'node:diagnostics_channel';
 import {PassThrough} from 'node:stream';
 import {setImmediate as nextTurn,setInterval as poll} from 'node:timers/promises';
 import {createService} from '../server/main.mjs';
-import {JUDGE_PROTOCOL} from '../../third-party/addons/godspeed-charm/lib/judge.mjs';
+import {JUDGE_PROTOCOL,MODEL_PROMPT_HEADING} from '../../third-party/addons/godspeed-charm/lib/judge.mjs';
 import {addonInvocation} from '../core/native-personal.mjs';
 import {wordCheckMs} from '../core/charm-judgement.mjs';
 import {stopTree} from '../core/child-process.mjs';
@@ -25,6 +25,17 @@ const auditLog='logs/godspeed-charm.log';
 const START=Date.parse('2026-10-21T08:00:00Z');
 const VENT='This is useless, you are garbage and wrong again';
 const skip=process.platform==='win32';
+
+function groupRunning(pid){
+ try{process.kill(-pid,0);}
+ catch(error){if(error.code==='ESRCH')return false;throw error;}
+ // A dead model can remain as a zombie until its new parent reaps it.
+ const processes=execFileSync('ps',['-ax','-o','pgid=','-o','stat='],{encoding:'utf8',timeout:1000});
+ return processes.trim().split('\n').some(line=>{
+  const [group,status]=line.trim().split(/\s+/);
+  return Number(group)===pid&&!status.startsWith('Z');
+ });
+}
 
 function setup(t,dir,{judgeSeconds,model=true,holdVentModel=false,answer='Understood.',turn}={}){
  process.env.GODSPEED_CHARM_NOW=new Date(START).toISOString();
@@ -171,19 +182,34 @@ test('a model slower than the limit is not waited for: the word check answers',{
  const previousTimeout=process.env[timeoutKey];
  process.env[timeoutKey]=String(watchdogMs*2);
  t.after(()=>{if(previousTimeout===undefined)delete process.env[timeoutKey];else process.env[timeoutKey]=previousTimeout;});
- const {say,post,readReply,op,home,pending,release,preserveWorkspace}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
+ const {say,post,readReply,op,s,home,pending,release,preserveWorkspace}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
  await op({action:'start',words:'start'});
+ const message='I reviewed the previous draft.\n\n'+VENT;
+ const turn=new AbortController();
+ // Cancel the server turn even if it has yet to enter the conversation handler.
+ const invoke=s.domains.invoke.bind(s.domains);
+ s.domains.invoke=(name,input)=>invoke(name,name==='conversation-chat'&&input.message===message
+  ?{...input,signal:AbortSignal.any([input.signal,turn.signal])}:input);
+ const store=s.domains.store;
+ const invocation=addonInvocation(store,{addon:'charm',args:['judge']},{judge:true});
+ const wordsDir=path.join(store.state,'charm-words');
  const spawns=channel('child_process');
  const liveJudges=new Map();
+ let modelJudge;
  let wordCheckStarted=false,shuttingDown=false;
  const observe=({process:child})=>queueMicrotask(()=>{
   // Node publishes the child before filling in its spawn arguments.
-  if(!child.pid||!child.spawnargs.includes('judge'))return;
+  const [command,script,action,...args]=child.spawnargs;
+  const words=args[args.indexOf('--words-file')+1];
+  if(!child.pid||command!==invocation.command||script!==invocation.argv[0]||action!=='judge'||
+     args[args.indexOf('--godspeed')+1]!==store.root||
+     !words||path.dirname(words)!==wordsDir)return;
   liveJudges.set(child,new Promise(resolve=>child.once('close',()=>{
    liveJudges.delete(child);
    resolve();
   })));
   if(child.spawnargs.includes('--no-model'))wordCheckStarted=true;
+  else modelJudge=child;
   if(shuttingDown)stopTree(child);
  });
  const cancel=new AbortController();
@@ -195,7 +221,7 @@ test('a model slower than the limit is not waited for: the word check answers',{
  // Child startup and HTTP use real time. Only advance the judge's clock once the model is pending.
  t.mock.timers.enable({apis:['setTimeout']});
  spawns.subscribe(observe);
- const response=post(VENT,cancel.signal);
+ const response=post(message,cancel.signal);
  const reply=response.then(readReply);
  let assertionFailed=false;
  try{
@@ -206,9 +232,9 @@ test('a model slower than the limit is not waited for: the word check answers',{
   };
   const prompt=await Promise.race([modelPending(),reply.then(()=>null),deadline]);
   assert.ok(prompt,'the model held a message before the reply');
-  const envelope=/^The message:\n\n?/;
-  assert.match(prompt,envelope);
-  assert.equal(prompt.replace(envelope,''),VENT.trim(),'the model held the complete vent');
+  const heading=MODEL_PROMPT_HEADING+'\n';
+  assert.ok(prompt.startsWith(heading),'the model prompt has a message body');
+  assert.equal(prompt.slice(heading.length).replace(/^\n/,''),message,'the model held the complete vent');
   t.mock.timers.tick(999);
   await nextTurn();
   assert.equal(wordCheckStarted,false,'the word check waits for the configured deadline');
@@ -224,17 +250,18 @@ test('a model slower than the limit is not waited for: the word check answers',{
   assertionFailed=true;
   throw error;
  }finally{
-  // Discard the paused deadlines and give each live judge a real shutdown timer.
+  // Re-arm shutdown in real time, including for a group whose leader already closed.
   t.mock.timers.reset();
   shuttingDown=true;
-  for(const child of liveJudges.keys())stopTree(child);
   try{
+   for(const child of liveJudges.keys())stopTree(child);
+   if(modelJudge&&!liveJudges.has(modelJudge)&&groupRunning(modelJudge.pid))stopTree(modelJudge);
    if(assertionFailed){
     try{fs.writeFileSync(release,'');}catch(error){t.diagnostic(String(error));}
    }
    // A response confirms the server has finished its writes, even if the reply assertions failed.
    try{await Promise.race([response,watchdog(15_000)]);}
-   catch(error){preserveWorkspace();throw error;}
+   catch(error){turn.abort();preserveWorkspace();throw error;}
   }catch(error){
    if(!assertionFailed)throw error;
    t.diagnostic(String(error));
@@ -242,12 +269,18 @@ test('a model slower than the limit is not waited for: the word check answers',{
    try{
     const waitForJudges=async()=>{
      while(liveJudges.size)await Promise.all(liveJudges.values());
+     if(modelJudge&&groupRunning(modelJudge.pid)){
+      for await(const _ of poll(100,undefined,{signal:cancel.signal})){
+       if(!groupRunning(modelJudge.pid))break;
+      }
+     }
     };
     await Promise.race([waitForJudges(),watchdog(15_000)]);
    }catch(error){
     if(!assertionFailed)throw error;
     t.diagnostic(String(error));
    }finally{
+    turn.abort();
     spawns.unsubscribe(observe);
     cancel.abort();
    }

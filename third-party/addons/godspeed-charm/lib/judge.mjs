@@ -9,6 +9,7 @@ import { pickLanguage } from "./texts.mjs";
 import { isYes, isNo, isExplicitReset } from "./words.mjs";
 
 export const MODEL_SECONDS = 15;
+export const MODEL_PROMPT_HEADING = "The message:";
 
 // The words of `judge --json` that callers accept; the Hermes plugin keeps a copy in Python (a test holds the two equal).
 export const JUDGE_PROTOCOL = Object.freeze({ verdict: ["ask", "answer", "none"], source: ["rule", "model", "words"], answer: ["yes", "no"] });
@@ -42,7 +43,7 @@ const SYSTEM =
 // The installation's godspeed-model: the request as JSON on stdin, {"text": ...} as the last line.
 // Returns {verdict, language} or {failed: <why>}.
 function askModel(command, words, timeoutMs) {
-  const request = JSON.stringify({ system: SYSTEM, prompt: `The message:\n\n${words}`, timeout_ms: timeoutMs, max_tokens: 60 });
+  const request = JSON.stringify({ system: SYSTEM, prompt: `${MODEL_PROMPT_HEADING}\n\n${words}`, timeout_ms: timeoutMs, max_tokens: 60 });
   const r = spawnSync(command, [], {
     input: request, encoding: "utf8", timeout: timeoutMs, windowsHide: true,
     shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(command),
