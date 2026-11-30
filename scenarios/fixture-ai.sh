@@ -24,7 +24,8 @@ process.stdout.write(JSON.stringify({key:"scenario-"+randomUUID(), model:"scenar
   if ! declare -F update_cleanup >/dev/null; then
     trap 'fixture_ai_stop' EXIT
   fi
-  wait_for 10 "the fixture AI to listen on loopback" test -s "$ready" ||
+  # wait_for does not sample after its final sleep.
+  wait_for 10 "the fixture AI to listen on loopback" test -s "$ready" || test -s "$ready" ||
     fail "the fixture AI did not start"
   FIXTURE_AI_URL="http://127.0.0.1:$(cat "$ready")/v1"
   AI_URL=$FIXTURE_AI_URL

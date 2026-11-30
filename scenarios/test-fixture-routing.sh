@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Use the real wrapper with disposable commands at the same paths the workflow uses.
 mkdir "$tmp/scenarios"
 cp scenarios/free-first.sh "$tmp/scenarios/"
-cp scenarios/{fixture-ai.sh,update-keeps-everything-release.sh,server-fixture-ai.sh} "$tmp/"
+cp scenarios/{scenario-lib.sh,fixture-ai.sh,update-keeps-everything-release.sh,server-fixture-ai.sh} "$tmp/"
 cd "$tmp"
 export GODSPEED_SCENARIO_AI_KEY=fake-live-key GODSPEED_SCENARIO_AI_MODEL=fake-paid-model
 export GODSPEED_SCENARIO_AI_URL=https://example.invalid GODSPEED_SCENARIO_AI_FREE_MODEL=fake-free-model
@@ -68,6 +68,50 @@ status=0
 [[ $status == 19 ]]
 [[ $(cat docker-calls) == $'recreate 1\ninspect container-1\ncredentials container-1\nrecreate 2\ninspect container-2' ]]
 grep -Fxq 'the Docker AI fixture server has a network outside loopback' docker-error
+
+check_fixture_start() {
+  local case_name=$1 expected_status=$2 expected_output=$3 status=0 output
+  mkdir "$case_name"
+  output=$(GITHUB_STEP_SUMMARY= GODSPEED_SCENARIO_RESULTS= SCENARIO_INTERACTION= \
+    bash -euo pipefail -s -- "$case_name" <<'STARTUP'
+SCENARIO=update-keeps-everything
+. ./scenario-lib.sh
+. ./fixture-ai.sh
+EVIDENCE=$1
+NODE=fixture_node
+elapsed=0
+
+fixture_node() {
+  if [[ $1 == "$HERE/fixture-ai.mjs" ]]; then
+    exec sleep 20
+  fi
+  node "$@"
+}
+
+# Publish on the virtual clock so the test exercises the real poll without a scheduling race.
+sleep() {
+  elapsed=$((elapsed + $1))
+  case "$1:$EVIDENCE:$elapsed" in
+    5:early:5 | 5:last-interval:10) printf '49152' >"$EVIDENCE/.fixture-port" ;;
+    5:empty:10) : >"$EVIDENCE/.fixture-port" ;;
+  esac
+}
+
+fixture_ai_start
+printf '%s after %s seconds\n' "$FIXTURE_AI_URL" "$elapsed"
+STARTUP
+  ) || status=$?
+  if [[ $status != "$expected_status" || $output != "$expected_output" ]]; then
+    printf 'Fixture startup (%s) exited %s: %s\n' "$case_name" "$status" "$output" >&2
+    return 1
+  fi
+}
+
+check_fixture_start early 0 'http://127.0.0.1:49152/v1 after 5 seconds'
+check_fixture_start last-interval 0 'http://127.0.0.1:49152/v1 after 10 seconds'
+check_fixture_start absent 1 'FAIL update-keeps-everything: the fixture AI did not start'
+check_fixture_start empty 1 'FAIL update-keeps-everything: the fixture AI did not start'
+
 for expected in 0 19; do
   status=0
   timeout 5 bash -s -- "$expected" <<'CLEANUP' | cat >/dev/null || status=$?
@@ -85,4 +129,4 @@ CLEANUP
   read -r fixture_pid release_pid <cleanup-pids
   if kill -0 "$fixture_pid" 2>/dev/null || kill -0 "$release_pid" 2>/dev/null; then exit 1; fi
 done
-echo 'PASS fixture routing, Docker credential isolation and update cleanup'
+echo 'PASS fixture routing, Docker credential isolation, startup and update cleanup'
