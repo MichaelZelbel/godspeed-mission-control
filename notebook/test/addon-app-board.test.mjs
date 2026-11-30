@@ -11,7 +11,7 @@ test('the add-on app board is bounded, sanitised and defaults every supplied pho
     kind:'app-board',id:'apps',instruction:'Drag apps to arrange them.',assistantName:'Wingman',
     sections:[{id:'in-use',title:'In use',apps:[{id:'feeld',name:'Feeld',url:'https://feeld.co',source:'Suggested by Wingman',
       assessment:{why:'It fits.',watch:'Smaller pool.',checked:true,source:'feeld.co'},
-      fields:[{id:'about',label:'About',value:'Hello\nthere',language:'English',proposal:'Hallo',conversation:[{role:'assistant',text:'Try German.'}]}],
+      fields:[{id:'about',label:'About',input:'textarea',value:'Hello\nthere',language:'English',proposal:'Hallo',conversation:[{role:'assistant',text:'Try German.'}]}],
       formatAdvice:'Square crop suggested.'}]}],
     files:[{id:'photo-one',title:'Photo one',path:photo,mediaType:'image/jpeg'}],uploads:[{kind:'photo',title:'Add photo',action:'app-photo-upload'}],
     actions:{add:'app-add',move:'app-move',save:'app-save',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'},
@@ -20,6 +20,7 @@ test('the add-on app board is bounded, sanitised and defaults every supplied pho
   assert.equal(part.kind,'app-board');
   assert.deepEqual(part.sections[0].apps[0].photoIds,['photo-one']);
   assert.equal(part.sections[0].apps[0].fields[0].value,'Hello\nthere');
+  assert.equal(part.sections[0].apps[0].fields[0].input,'textarea');
   assert.equal(part.sections[0].apps[0].url,'https://feeld.co');
   assert.equal(part.files[0].path,photo);
   assert.equal(part.actions.talk,'app-talk');

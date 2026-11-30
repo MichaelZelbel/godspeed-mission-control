@@ -135,4 +135,8 @@ Plan v2: build the flat operational layout above. The single authored moment is 
 
 Claims to confirm: none. All assessments, app names, profile text, photo labels and format advice come from the installed add-on.
 
+Follow-up after staging use: name, username and handle fields use compact single-line controls while profile copy stays multiline. Every photo has a direct Download action from the same authenticated file route as its preview. Moving and saving use the app board's declared actions, with errors beside the board or pinned save action.
+
+Fresh-eyes follow-up: the repeated drag instruction was removed and narrow phone tiles gained enough source lines to show their attribution. The established flat Notebook styling, sheet, sticky Save action and separate interaction controls remain unchanged.
+
 Verification: focused desktop and 390px browser previews found and fixed phone overflow, over-strong section outlines, clipped source text and insufficient clearance above the sticky save area. The final component and contract checks pass, and the production UI builds successfully. Preview-only files are not part of the change.

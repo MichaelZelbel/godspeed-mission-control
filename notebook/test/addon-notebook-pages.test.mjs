@@ -366,6 +366,28 @@ test('tagged actions validate choices and reject a stale action tag',async()=>{
   }finally{await w.close();}
 });
 
+test('app board move and save commands run through the authenticated action route',async()=>{
+  const page=model(about);
+  page.pages[0].parts.push({kind:'app-board',id:'apps',instruction:'Drag apps to arrange them.',assistantName:'Wingman',
+    sections:[{id:'in-use',title:'In use',apps:[
+      {id:'feeld',name:'Feeld',fields:[{id:'about',label:'About',input:'textarea',value:'Old text'}]},
+    ]}],
+    actions:{move:'apps-move',save:'apps-save'}});
+  const w=await world(page);
+  try{
+    const action=(command,input)=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:command,input});
+    const moved=await action('apps-move',{app:'feeld',section:'parked',index:'0'});
+    assert.equal(moved.status,200);
+    assert.match(moved.body.message,/Did apps-move/);
+    assert.match(moved.body.message,/\"section\":\"parked\"/);
+    const saved=await action('apps-save',{app:'feeld',name:'Feeld',url:'https://feeld.co',fields:'{\"about\":\"New text\"}',photos:'[]'});
+    assert.equal(saved.status,200);
+    assert.match(saved.body.message,/Did apps-save/);
+    assert.match(saved.body.message,/\"name\":\"Feeld\"/);
+    assert.equal((await action('apps-undeclared',{app:'feeld'})).status,404);
+  }finally{await w.close();}
+});
+
 test('unsigned requests cannot use any of the integrated add-on endpoints',async()=>{
   const w=await world();
   try{

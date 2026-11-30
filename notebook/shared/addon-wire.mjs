@@ -99,6 +99,7 @@ function validAppBoardPart(part) {
             typeof app.assessment.checked !== 'boolean' || !text(app.assessment.source) ||
             !text(app.formatAdvice) || !entries(app.photoIds, photo=>id(photo) && fileIds.has(photo)) ||
             !entries(app.fields, field => id(field?.id) && boundedText(field.label,120) &&
+              (field.input === undefined || ['text','textarea'].includes(field.input)) &&
               text(field.value) && text(field.hint) && text(field.language) && text(field.proposal) &&
               entries(field.conversation, turn => ['user','assistant'].includes(turn?.role) && text(turn.text)))) return false;
         appIds.add(app.id);

@@ -20,6 +20,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   GripVertical,
   Info,
@@ -55,6 +56,7 @@ type ConversationTurn = { role: "user" | "assistant"; text: string };
 type AppField = {
   id: string;
   label: string;
+  input?: "text" | "textarea";
   value: string;
   hint: string;
   language: string;
@@ -95,6 +97,14 @@ const httpUrl = (value: string) => {
   catch { return ""; }
 };
 
+const singleLineField = (field: AppField) => {
+  if (field.input) return field.input === "text";
+  const id = field.id.toLocaleLowerCase().replace(/[_\s]+/g, "-");
+  const label = field.label.trim().toLocaleLowerCase();
+  return /^(?:name|username|user-name|display-name|screen-name|handle|nickname|vrchat-name)$/.test(id) ||
+    /^(?:name|user ?name|display name|screen name|handle|nickname|vrchat name)$/.test(label);
+};
+
 function SortableApp({ app, section, index, info, setInfo, edit, assistantName }: {
   app: AppItem;
   section: string;
@@ -113,12 +123,12 @@ function SortableApp({ app, section, index, info, setInfo, edit, assistantName }
         aria-label={`Drag ${app.name} to arrange it`} {...sortable.attributes} {...sortable.listeners}>
         <GripVertical className="h-5 w-5" aria-hidden="true" />
       </button>
-      <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 font-display text-base font-semibold text-primary" aria-hidden="true">
+      <div className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 font-display text-base font-semibold text-primary sm:flex" aria-hidden="true">
         {app.name.trim().slice(0, 1).toLocaleUpperCase() || "A"}
       </div>
       <div className="min-w-0 flex-1">
         <h3 className="truncate text-base font-semibold">{app.name}</h3>
-        {app.source && <p className="line-clamp-2 text-sm leading-5 text-muted-foreground">{app.source}</p>}
+        {app.source && <p className="line-clamp-3 text-sm leading-5 text-muted-foreground sm:line-clamp-2">{app.source}</p>}
       </div>
       <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label={`${assistantName || "Add-on"} assessment of ${app.name}`}
         aria-expanded={info === app.id} onClick={() => setInfo(info === app.id ? undefined : app.id)}>
@@ -308,7 +318,9 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
           <div><h2 id={`${inputId}-text`} className="font-display text-lg font-semibold">Profile text</h2><p className="mt-1 text-sm leading-6 text-muted-foreground">Keep the general text or adapt each field for this app.</p></div>
           {app.fields.map(field => <div key={field.id} className="space-y-3 border-t pt-5 first:border-t-0 first:pt-0">
             <div className="flex items-baseline justify-between gap-3"><Label htmlFor={`${inputId}-${field.id}`}>{field.label}</Label>{field.language && <span className="text-sm text-muted-foreground">{field.language}</span>}</div>
-            <Textarea id={`${inputId}-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateField(field.id, event.target.value)} />
+            {singleLineField(field)
+              ? <Input id={`${inputId}-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateField(field.id, event.target.value)} />
+              : <Textarea id={`${inputId}-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateField(field.id, event.target.value)} />}
             <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal" aria-expanded={talking === field.id} onClick={() => setTalking(current => current === field.id ? undefined : field.id)}>
               <MessageSquare className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />{part.assistantName ? `Talk with ${part.assistantName} about ${field.label}` : `Talk about ${field.label}`}
             </Button>
@@ -327,10 +339,15 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
                   <span className="absolute left-2 top-2 flex size-7 items-center justify-center rounded-full border bg-background text-xs font-semibold shadow-sm">{checked ? <><Check className="h-3.5 w-3.5" /><span className="sr-only">Selected {order}</span></> : ""}</span>
                   {checked && <span className="absolute right-2 top-2 flex size-7 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground" aria-label={`Order ${order}`}>{order}</span>}
                 </button>
-                {checked && <div className="flex justify-center gap-2 border-t bg-background p-1">
-                  <Button type="button" size="icon" variant="ghost" className="size-11" disabled={order === 1} aria-label={`Move ${file.title} earlier`} onClick={() => movePhoto(file.id, -1)}><ChevronLeft className="h-4 w-4" /></Button>
-                  <Button type="button" size="icon" variant="ghost" className="size-11" disabled={order === photos.length} aria-label={`Move ${file.title} later`} onClick={() => movePhoto(file.id, 1)}><ChevronRight className="h-4 w-4" /></Button>
-                </div>}
+                <div className="grid grid-cols-2 border-t bg-background p-1">
+                  {checked && <>
+                    <Button type="button" size="icon" variant="ghost" className="size-11 justify-self-center" disabled={order === 1} aria-label={`Move ${file.title} earlier`} onClick={() => movePhoto(file.id, -1)}><ChevronLeft className="h-4 w-4" /></Button>
+                    <Button type="button" size="icon" variant="ghost" className="size-11 justify-self-center" disabled={order === photos.length} aria-label={`Move ${file.title} later`} onClick={() => movePhoto(file.id, 1)}><ChevronRight className="h-4 w-4" /></Button>
+                  </>}
+                  <Button asChild size="sm" variant="ghost" className="col-span-2 min-h-11">
+                    <a href={file.download} aria-label={`Download ${file.title}`}><Download className="mr-2 h-4 w-4" aria-hidden="true" />Download</a>
+                  </Button>
+                </div>
               </div>;
             })}
           </div>
@@ -407,7 +424,6 @@ export function AddonAppBoard({ part: raw, api }: { part: Part; api: Api }) {
       <div className="space-y-2"><Label htmlFor={`${part.id}-new-url`}>Website</Label><Input id={`${part.id}-new-url`} className="min-h-11" type="url" inputMode="url" value={url} onChange={event => { setUrl(event.target.value); setProblem(""); }} placeholder="https://" /></div>
       <Button type="submit" className="min-h-11" disabled={!part.actions.add || adding}>{adding ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}Add app</Button>
     </form>
-    <p className="text-sm text-muted-foreground">Drag apps to arrange them.</p>
     {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={event => void move(event)}>
       <div className="space-y-5">{sections.map(section => <Section key={section.id} section={section} info={info} setInfo={setInfo} edit={setEditing} assistantName={part.assistantName} />)}</div>

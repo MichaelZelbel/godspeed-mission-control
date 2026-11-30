@@ -13,8 +13,10 @@ const part = {
     { id: "in-use", title: "In use", empty: "No apps here.", apps: [{ id: "feeld", name: "Feeld", url: "https://feeld.co", source: "Suggested by Wingman",
       assessment: { why: "It fits the people you want to meet.", watch: "The local pool may be smaller.", checked: true, source: "feeld.co" },
       fields: [
-        { id: "about", label: "About", value: "English bio", hint: "", language: "English", proposal: "Deutscher Text", conversation: [] },
-        { id: "hidden-bio", label: "Hidden bio", value: "Private bio", hint: "", language: "English", proposal: "", conversation: [] },
+        { id: "username", label: "Username", input: "text", value: "michael", hint: "", language: "", proposal: "", conversation: [] },
+        { id: "handle", label: "Handle", value: "michael-vr", hint: "", language: "", proposal: "", conversation: [] },
+        { id: "about", label: "About", input: "textarea", value: "English bio", hint: "", language: "English", proposal: "Deutscher Text", conversation: [] },
+        { id: "hidden-bio", label: "Hidden bio", input: "textarea", value: "Private bio", hint: "", language: "English", proposal: "", conversation: [] },
       ], photoIds: ["photo-one", "photo-two"], formatAdvice: "Square crop suggested." }] },
     { id: "candidate", title: "Candidate apps", empty: "No candidates yet.", apps: [] },
     { id: "parked", title: "Parked", empty: "Nothing parked.", apps: [] },
@@ -41,6 +43,7 @@ it("shows the three sections, handle-only movement and Wingman's score-free asse
   expect(screen.getByRole("heading", { name: "In use" })).toBeDefined();
   expect(screen.getByRole("heading", { name: "Candidate apps" })).toBeDefined();
   expect(screen.getByRole("heading", { name: "Parked" })).toBeDefined();
+  expect(screen.getAllByText("Drag apps to arrange them.")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Drag Feeld to arrange it" })).toBeDefined();
   expect(screen.queryByRole("button", { name: /move/i })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Wingman assessment of Feeld" }));
@@ -60,6 +63,11 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   expect(within(sheet).getByRole("button", { name: "Deselect Full length" }).getAttribute("aria-pressed")).toBe("true");
   expect(within(sheet).getByLabelText("Order 1")).toBeDefined();
   expect(within(sheet).getByLabelText("Order 2")).toBeDefined();
+  expect(within(sheet).getByLabelText("Username").tagName).toBe("INPUT");
+  expect(within(sheet).getByLabelText("Handle").tagName).toBe("INPUT");
+  expect(within(sheet).getByLabelText("About").tagName).toBe("TEXTAREA");
+  expect(within(sheet).getByRole("link", { name: "Download Portrait" }).getAttribute("href")).toBe("/photo-one?download=1");
+  expect(within(sheet).getByRole("link", { name: "Download Full length" }).getAttribute("href")).toBe("/photo-two?download=1");
 
   fireEvent.click(within(sheet).getByRole("button", { name: "Talk with Wingman about About" }));
   expect(within(sheet).getByText("Only changing: About")).toBeDefined();
@@ -72,7 +80,7 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   fireEvent.click(save);
   await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", {
     app: "feeld", name: "Feeld", url: "https://feeld.co",
-    fields: JSON.stringify({ about: "English bio", "hidden-bio": "Changed private bio" }),
+    fields: JSON.stringify({ username: "michael", handle: "michael-vr", about: "English bio", "hidden-bio": "Changed private bio" }),
     photos: JSON.stringify(["photo-one", "photo-two"]),
   }), WAIT);
   expect(await within(sheet).findByText("Saved for Feeld", undefined, WAIT)).toBeDefined();

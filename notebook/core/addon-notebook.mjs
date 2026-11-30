@@ -72,6 +72,7 @@ function appBoardPart(raw){
           fields.add(field.id);return true;
         }).map(field=>({
           id:field.id,label:line(field.label,120)||field.id,value:block(field.value),hint:line(field.hint,300),
+          ...(['text','textarea'].includes(field.input)?{input:field.input}:{}),
           language:line(field.language,80),proposal:block(field.proposal),
           conversation:list(field.conversation).slice(-20).map(turn=>({
             role:turn?.role==='user'?'user':'assistant',text:block(turn?.text,2000),
