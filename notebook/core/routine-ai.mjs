@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {atomic} from './records/store.mjs';
-import {setConfigValue,readConfigValue,deleteConfigValue} from './hermes-config.mjs';
+import {setConfigValue,readConfigValue,deleteConfigValue,withHermesConfigLock} from './hermes-config.mjs';
 import {hermesProvider} from './runtime.mjs';
 import {hermesHelper,runHermesHelper} from './addon-model.mjs';
 import {fallbackChain,noteMainAnswered,noteMainFailed} from './backup-ai.mjs';
@@ -62,20 +62,21 @@ export const writeRecord=(state,record)=>atomic(path.join(state,RECORD),JSON.str
 // (or, for a custom address, in config.yaml, which is private to this account).
 export function connectRoutineAI({home,state,config,now=new Date()}){
  const want=hermesSettingsFor(config),configFile=path.join(home,'config.yaml'),envFile=path.join(home,'.env');
- fs.mkdirSync(home,{recursive:true});
- // "model: some-name" on one line (Hermes reads it as the default model) becomes a section first,
- // since the keys below go under it.
- let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
- text=setConfigValue(text,['model','provider'],JSON.stringify(want.provider));
- text=setConfigValue(text,['model','default'],JSON.stringify(want.model));
- text=setConfigValue(text,['model','base_url'],JSON.stringify(want.base_url));
- // A key written for a custom address stays only while one is in use: another provider reads its own.
- text=setConfigValue(text,['model','api_key'],want.api_key?JSON.stringify(want.api_key):'""');
- writePrivate(configFile,text);
- if(want.env){let env=read(envFile);for(const [name,value] of Object.entries(want.env))env=setEnvValue(env,name,value);writePrivate(envFile,env);}
- const record={...readRecord(state),connected:{provider:want.provider,model:want.model,base_url:want.base_url,at:now.toISOString()}};
- delete record.check;writeRecord(state,record);
- return routineAIStatus({home,state});
+ return withHermesConfigLock(configFile,()=>{
+  // "model: some-name" on one line (Hermes reads it as the default model) becomes a section first,
+  // since the keys below go under it.
+  let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
+  text=setConfigValue(text,['model','provider'],JSON.stringify(want.provider));
+  text=setConfigValue(text,['model','default'],JSON.stringify(want.model));
+  text=setConfigValue(text,['model','base_url'],JSON.stringify(want.base_url));
+  // A key written for a custom address stays only while one is in use: another provider reads its own.
+  text=setConfigValue(text,['model','api_key'],want.api_key?JSON.stringify(want.api_key):'""');
+  atomic(configFile,text,{mode:0o600});
+  if(want.env){let env=read(envFile);for(const [name,value] of Object.entries(want.env))env=setEnvValue(env,name,value);writePrivate(envFile,env);}
+  const record={...readRecord(state),connected:{provider:want.provider,model:want.model,base_url:want.base_url,at:now.toISOString()}};
+  delete record.check;writeRecord(state,record);
+  return routineAIStatus({home,state});
+ });
 }
 
 // REMOVING THE AI CONNECTED IN SETTINGS (#779): what connectRoutineAI wrote for this same connection
@@ -83,15 +84,18 @@ export function connectRoutineAI({home,state,config,now=new Date()}){
 // connection made some other way since, is not this form's to remove and stays.
 export function disconnectRoutineAI({home,state,config}){
  let want;try{want=hermesSettingsFor(config);}catch{return routineAIStatus({home,state});}
- const now=routineAIStatus({home,state});
- if(now.source!=='settings'||now.provider!==want.provider||now.model!==want.model)return now;
  const configFile=path.join(home,'config.yaml'),envFile=path.join(home,'.env');
- let text=read(configFile);
- for(const key of ['provider','default','base_url','api_key'])text=deleteConfigValue(text,['model',key]);
- writePrivate(configFile,text);
- if(want.env&&fs.existsSync(envFile)){let env=read(envFile);for(const name of Object.keys(want.env))env=deleteEnvValue(env,name);writePrivate(envFile,env);}
- const record=readRecord(state);delete record.connected;delete record.check;writeRecord(state,record);
- return routineAIStatus({home,state});
+ if(!fs.existsSync(home))return routineAIStatus({home,state});
+ return withHermesConfigLock(configFile,()=>{
+  const now=routineAIStatus({home,state});
+  if(now.source!=='settings'||now.provider!==want.provider||now.model!==want.model)return now;
+  let text=read(configFile);
+  for(const key of ['provider','default','base_url','api_key'])text=deleteConfigValue(text,['model',key]);
+  atomic(configFile,text,{mode:0o600});
+  if(want.env&&fs.existsSync(envFile)){let env=read(envFile);for(const name of Object.keys(want.env))env=deleteEnvValue(env,name);writePrivate(envFile,env);}
+  const record=readRecord(state);delete record.connected;delete record.check;writeRecord(state,record);
+  return routineAIStatus({home,state});
+ });
 }
 
 // What the routines think with, read from Hermes' own home, and the last check of it.
@@ -148,13 +152,15 @@ export async function askDirectly({executable,home,cwd,sourceRoot,spawnProcess,r
 // since the plan has its own. Nothing is written before a model of the plan answered.
 export function connectPlanMain({home,state,model,now=new Date()}){
  if(!model||!String(model).trim())throw Error('Name the model the routines should use');
- const configFile=path.join(home,'config.yaml');fs.mkdirSync(home,{recursive:true});
- let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
- text=setConfigValue(text,['model','provider'],JSON.stringify('openai-codex'));
- text=setConfigValue(text,['model','default'],JSON.stringify(String(model).trim()));
- text=deleteConfigValue(deleteConfigValue(text,['model','base_url']),['model','api_key']);
- writePrivate(configFile,text);
- const record={...readRecord(state),connected:{provider:'openai-codex',model:String(model).trim(),base_url:null,at:now.toISOString()}};
- delete record.check;writeRecord(state,record);
- return routineAIStatus({home,state});
+ const configFile=path.join(home,'config.yaml'),name=String(model).trim();
+ return withHermesConfigLock(configFile,()=>{
+  let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
+  text=setConfigValue(text,['model','provider'],JSON.stringify('openai-codex'));
+  text=setConfigValue(text,['model','default'],JSON.stringify(name));
+  text=deleteConfigValue(deleteConfigValue(text,['model','base_url']),['model','api_key']);
+  atomic(configFile,text,{mode:0o600});
+  const record={...readRecord(state),connected:{provider:'openai-codex',model:name,base_url:null,at:now.toISOString()}};
+  delete record.check;writeRecord(state,record);
+  return routineAIStatus({home,state});
+ });
 }

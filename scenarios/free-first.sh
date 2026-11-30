@@ -8,6 +8,17 @@
 # model can never fail a pull request; only the paid model can.
 set -u
 [ $# -gt 0 ] || { echo "usage: free-first.sh <command...>" >&2; exit 2; }
+# The wrapper runs before the entry point can select its fixture on a pull request.
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "$1" = bash ]; then
+  case ${2:-} in
+    scenarios/update-keeps-everything.sh|scenarios/briefing-breaks-a-rule.sh|scenarios/brief-asked-in-chat.sh|scenarios/talk-prep-honest.sh|scenarios/telegram-language.sh|scenarios/plain-yes.sh|scenarios/what-was-that.sh|scenarios/first-day.sh)
+      export GODSPEED_SCENARIO_AI_FIXTURE=1 ;;
+  esac
+fi
+if [ "${GODSPEED_SCENARIO_AI_FIXTURE:-}" = 1 ]; then
+  unset GODSPEED_SCENARIO_AI_KEY GODSPEED_SCENARIO_AI_URL GODSPEED_SCENARIO_AI_MODEL GODSPEED_SCENARIO_AI_FREE_MODEL
+  exec "$@"
+fi
 free=${GODSPEED_SCENARIO_AI_FREE_MODEL:-}
 if [ -z "$free" ] || [ -z "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
   exec "$@"

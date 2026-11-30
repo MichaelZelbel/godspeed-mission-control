@@ -59,7 +59,11 @@ SCENARIO=update-keeps-everything
 . "$(dirname "$0")/scenario-lib.sh"
 # shellcheck source=scenarios/update-keeps-everything-release.sh
 . "$HERE/update-keeps-everything-release.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
+. "$HERE/hermes-profile-proof.sh"
 
 ROUTINE='Night chat tidy-up'
 CHAT=scenario-chat-1
@@ -232,11 +236,14 @@ process.stdout.write(jobs.map(j=>String(j&&j.name||"")).join("\n")+"\n");
 }
 
 act() {
-  need_the_ai_key "the owner's chat with the assistant"
+  trap 'update_cleanup "$?"' EXIT
+  fixture_ai_clear_inputs
+  fixture_ai_requested || need_the_ai_key "the owner's chat with the assistant"
   fresh_evidence
   install_paths
   install_the_public_line
   need_node
+  if fixture_ai_requested; then fixture_ai_start; fi
   assistant_home
   wait_for 120 "the notebook to answer after the public install" notebook_answers ||
     fail "the notebook of the current public version does not answer, so there was nothing to update from"
@@ -279,8 +286,11 @@ act() {
   serve_stand_in_releases "$EVIDENCE.releases"
   local journal_since
   journal_since=$(date '+%Y-%m-%d %H:%M:%S')
-  update_with_the_command "$EVIDENCE/update-said.txt"
+  prepare_hermes_profile_evidence
+  "$NODE" "$HERE/seed-hermes-profile.mjs" "$HERMES" || fail "could not seed explicit Hermes plugin choices"
+  GODSPEED_SCENARIO_HERMES_SNAPSHOTS="$EVIDENCE/hermes-profile" update_with_the_command "$EVIDENCE/update-said.txt"
   assistant_home
+  verify_hermes_profile
   wait_for 120 "the notebook to answer after godspeed-update" notebook_answers ||
     fail "the notebook does not answer after godspeed-update brought it to the stage"
   keep_tidy_evidence command
@@ -418,5 +428,6 @@ if [ "$CHECK_ONLY" = yes ]; then
   check "$EVIDENCE"
 else
   act
+  fixture_ai_require_matches update-greeting
   check "$EVIDENCE"
 fi

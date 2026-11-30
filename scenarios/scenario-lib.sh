@@ -189,6 +189,10 @@ show_assistant_home() {
 AI_URL=${GODSPEED_SCENARIO_AI_URL:-}
 AI_MODEL=${GODSPEED_SCENARIO_AI_MODEL:-}
 check_the_ai_settings() {
+  if [ -n "${FIXTURE_AI_URL:-}" ] && [ "$AI_URL" = "$FIXTURE_AI_URL" ] &&
+    [ "$AI_MODEL" = "$FIXTURE_AI_MODEL" ] && kill -0 "$FIXTURE_AI_PID" 2>/dev/null; then
+    return
+  fi
   [ -n "$AI_URL" ] || fail "GODSPEED_SCENARIO_AI_URL is not set in this job's environment (a repository variable), so the checks do not know which AI service to use"
   [ -n "$AI_MODEL" ] || fail "GODSPEED_SCENARIO_AI_MODEL is not set in this job's environment (a repository variable), so the checks do not know which AI model to use"
   case "$(printf '%s' "$AI_URL" | tr 'A-Z' 'a-z')" in

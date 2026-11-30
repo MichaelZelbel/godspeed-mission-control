@@ -1,4 +1,7 @@
 import test from 'node:test';
+import {execFile} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +13,7 @@ import {NoteProcessing, jobFor} from '../core/processing.mjs';
 import {valueKey, sameValue, factKind, sameIndex, relationKey} from '../core/same-thing.mjs';
 import {screenSuggestions, knownRecords, previousProcessedText} from '../core/suggestion-filter.mjs';
 import {relevantFacts} from '../core/proposals.mjs';
+import {fact, factCounts, claims, lookup, lookupCount} from './fixtures/fact-lookup-workload.mjs';
 
 // One rule for "the same thing" (core/same-thing.mjs), used when a suggestion is screened and when a
 // fact is kept. Every name and number here is made up.
@@ -19,7 +23,7 @@ const fixture = t => {
   const store = new Store(root), query = new QueryService(store);
   return {store, query, domains: new Domains(query)};
 };
-const fact = (value, label = 'Phone', extra = {}) => ({type: 'add_claim', title: label + ': ' + value, payload: {label, attribute: label.toLowerCase().replace(/\W+/g, '_'), value, subject_type: 'self', subject_id: null, ...extra}, evidence_quote: String(value)});
+const runNode = promisify(execFile);
 
 test('values are compared written one way: phone numbers, emails, dates, amounts and names', () => {
   for (const phone of ['07700 900 123', '+44.7700.900123', '0044 7700 900123', '(07700) 900-123']) assert.ok(sameValue('+44 7700 900123', phone), phone);
@@ -75,11 +79,28 @@ test('a relationship is the same in either direction and under its everyday word
   assert.notEqual(relationKey({source_type: 'contact', source_id: 'a', target_type: 'self', label: 'friend'}), relationKey({source_type: 'contact', source_id: 'a', target_type: 'self', label: 'manager'}));
 });
 
-test('the lookups cost the same with 200 facts or 20,000', () => {
-  const claims = n => Array.from({length: n}, (_, i) => ({subject_type: 'self', attribute: 'fictional_kind_' + (i % 50), value: 'Fictional value number ' + i}));
-  const time = n => { const started = performance.now(), index = sameIndex({claims: claims(n)}); for (let i = 0; i < 2000; i++) index.match(fact('Fictional value number ' + (i * 7), 'Fictional kind ' + (i % 50))); return performance.now() - started; };
-  time(200);
-  assert.ok(time(20000) < 3000, 'building the index for 20,000 facts and 2,000 lookups take seconds at most');
+test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
+  const samples = factCounts.map(size => {
+    const started = performance.now();
+    const cpuStart = process.cpuUsage();
+    const index = sameIndex({claims: claims(size)});
+    for (let i = 0; i < lookupCount; i++) index.match(lookup(i));
+    const cpu = process.cpuUsage(cpuStart);
+    const elapsedMs = performance.now() - started;
+    const cpuMs = (cpu.user + cpu.system) / 1000;
+    t.diagnostic(`${size} facts, ${lookupCount} lookups: ${cpuMs.toFixed(2)} ms CPU, ${elapsedMs.toFixed(2)} ms elapsed`);
+    return cpuMs;
+  });
+  const [, largeCpuMs] = samples;
+  assert.ok(largeCpuMs < 3000, `Building the index for ${factCounts[1]} facts and running ${lookupCount} lookups used ${largeCpuMs} ms CPU (limit: under 3000 ms)`);
+
+  // The replay resets V8 counters, so it must run outside the notebook test worker.
+  const env = {...process.env};
+  delete env.NODE_V8_COVERAGE;
+  delete env.NODE_TEST_CONTEXT;
+  const replay = fileURLToPath(new URL('./fixtures/fact-lookup-replay.mjs', import.meta.url));
+  const {stdout} = await runNode(process.execPath, [replay], {env, timeout: 60_000});
+  for (const line of stdout.trim().split('\n')) t.diagnostic(line);
 });
 
 test('the screen leaves out what was suggested before in any status, a second copy, and old words of an edited note', () => {
