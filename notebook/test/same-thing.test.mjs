@@ -1,5 +1,7 @@
 import test from 'node:test';
-import {Session} from 'node:inspector/promises';
+import {execFile} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +13,7 @@ import {NoteProcessing, jobFor} from '../core/processing.mjs';
 import {valueKey, sameValue, factKind, sameIndex, relationKey} from '../core/same-thing.mjs';
 import {screenSuggestions, knownRecords, previousProcessedText} from '../core/suggestion-filter.mjs';
 import {relevantFacts} from '../core/proposals.mjs';
+import {fact, factCounts, claims, lookup, lookupCount} from './fixtures/fact-lookup-workload.mjs';
 
 // One rule for "the same thing" (core/same-thing.mjs), used when a suggestion is screened and when a
 // fact is kept. Every name and number here is made up.
@@ -20,7 +23,7 @@ const fixture = t => {
   const store = new Store(root), query = new QueryService(store);
   return {store, query, domains: new Domains(query)};
 };
-const fact = (value, label = 'Phone', extra = {}) => ({type: 'add_claim', title: label + ': ' + value, payload: {label, attribute: label.toLowerCase().replace(/\W+/g, '_'), value, subject_type: 'self', subject_id: null, ...extra}, evidence_quote: String(value)});
+const runNode = promisify(execFile);
 
 test('values are compared written one way: phone numbers, emails, dates, amounts and names', () => {
   for (const phone of ['07700 900 123', '+44.7700.900123', '0044 7700 900123', '(07700) 900-123']) assert.ok(sameValue('+44 7700 900123', phone), phone);
@@ -77,11 +80,7 @@ test('a relationship is the same in either direction and under its everyday word
 });
 
 test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
-  const lookupCount = 2000;
-  const valueFor = number => 'Fictional value number ' + number;
-  const claims = n => Array.from({length: n}, (_, i) => ({subject_type: 'self', attribute: 'fictional_kind_' + (i % 50), value: valueFor(i)}));
-  const lookup = i => fact(valueFor(i * 7), 'Fictional kind ' + (i % 50));
-  const samples = [200, 20_000].map(size => {
+  const samples = factCounts.map(size => {
     const started = performance.now();
     const cpuStart = process.cpuUsage();
     const index = sameIndex({claims: claims(size)});
@@ -90,127 +89,18 @@ test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
     const elapsedMs = performance.now() - started;
     const cpuMs = (cpu.user + cpu.system) / 1000;
     t.diagnostic(`${size} facts, ${lookupCount} lookups: ${cpuMs.toFixed(2)} ms CPU, ${elapsedMs.toFixed(2)} ms elapsed`);
-    return {size, cpuMs};
+    return cpuMs;
   });
-  const [, large] = samples;
-  assert.ok(large.cpuMs < 3000, `Building the index for ${large.size} facts and running ${lookupCount} lookups used ${large.cpuMs} ms CPU (limit: under 3000 ms)`);
+  const [, largeCpuMs] = samples;
+  assert.ok(largeCpuMs < 3000, `Building the index for ${factCounts[1]} facts and running ${lookupCount} lookups used ${largeCpuMs} ms CPU (limit: under 3000 ms)`);
 
-  let activeLookup;
-  const guardTraversal = (prototype, method, limit = 0) => {
-    const original = prototype[method];
-    t.after(() => { prototype[method] = original; });
-    prototype[method] = function (...args) {
-      if (activeLookup && (!limit || this.length > limit)) {
-        assert.fail(`${activeLookup}: scanned a collection via ${String(method)}`);
-      }
-      return Reflect.apply(original, this, args);
-    };
-  };
-  const iteratorPrototype = Object.getPrototypeOf(new Map().keys());
-  for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) guardTraversal(Map.prototype, method);
-  guardTraversal(iteratorPrototype, 'next');
-  // V8 counts JavaScript blocks, so separately guard native searches over projected key arrays.
-  for (const method of ['indexOf', 'lastIndexOf', 'includes']) guardTraversal(Array.prototype, method, 16);
-  // Re-evaluate the matcher so any traversal methods captured at module scope see the guards.
-  const matcherUrl = new URL('../core/same-thing.mjs?lookup-work', import.meta.url).href;
-  const {sameIndex: replayIndex} = await import(matcherUrl);
-
-  // Precise block counts also see scans through cached keys and copies made during construction.
-  const inspector = new Session();
-  inspector.connect();
-  t.after(() => inspector.disconnect());
-  await inspector.post('Profiler.enable');
-  await inspector.post('Profiler.startPreciseCoverage', {callCount: true, detailed: true});
-  // Taking coverage also resets the counters for the next lookup.
-  const takeCoverage = async () => {
-    const {result} = await inspector.post('Profiler.takePreciseCoverage');
-    const matcher = result.find(script => script.url === matcherUrl);
-    return Math.max(0, ...(matcher?.functions.flatMap(fn => fn.ranges.map(range => range.count)) ?? []));
-  };
-
-  let probes = 0;
-  let candidateReads = 0;
-  const observe = index => {
-    for (const {facts, values, kinds} of [index.known, index.suggested]) {
-      for (const map of [facts, values, kinds]) {
-        const get = map.get;
-        t.mock.method(map, 'get', key => {
-          probes++;
-          const entry = get.call(map, key);
-          if (!Array.isArray(entry)) return entry;
-          return new Proxy(entry, {
-            get(target, property, receiver) {
-              if (typeof property === 'string' && /^(0|[1-9][0-9]*)$/.test(property)) candidateReads++;
-              return Reflect.get(target, property, receiver);
-            },
-          });
-        });
-      }
-    }
-    return index;
-  };
-
-  const peaks = [];
-  for (const {size} of samples) {
-    const index = observe(replayIndex({claims: claims(size)}));
-    await takeCoverage();
-
-    let peak = 0;
-    let peakBlockCount = 0;
-    for (let query = 0; query < lookupCount; query++) {
-      const item = lookup(query);
-      probes = 0;
-      candidateReads = 0;
-      activeLookup = `${size} facts, lookup ${query}`;
-      let match;
-      try {
-        match = index.match(item);
-      } finally {
-        activeLookup = undefined;
-      }
-      const work = probes + candidateReads;
-      const number = query * 7;
-      const context = `${size} facts, lookup ${query} (${work} work units)`;
-      const hit = number < size;
-      const exact = number % 50 === query % 50;
-      if (hit) {
-        assert.equal(match?.reason, 'known_fact', context);
-        assert.equal(match.how, exact ? 'same' : 'related', context);
-        assert.equal(match.thing.record.value, valueFor(number), context);
-      } else {
-        assert.equal(match, null, context);
-      }
-      const limit = !hit ? 4 : exact ? 1 : 3;
-      assert.ok(work <= limit, `${context}: expected at most ${limit} work units`);
-      const blockCount = await takeCoverage();
-      assert.ok(blockCount > 0 && blockCount <= 16,
-        `${context}: busiest matcher block ran ${blockCount} times, expected 1 to 16`);
-      peak = Math.max(peak, work);
-      peakBlockCount = Math.max(peakBlockCount, blockCount);
-    }
-    t.diagnostic(`${size} facts: peak lookup work ${peak}, peak executions of a matcher block ${peakBlockCount}`);
-    peaks.push({work: peak, blocks: peakBlockCount});
-  }
-  const date = fact('2041-06-15', 'Agreed pension start date');
-  const storedDate = fact(date.payload.value, 'Agreed retirement date');
-  const calibration = observe(replayIndex({claims: [storedDate.payload]}));
-  candidateReads = 0;
-  const knownHit = calibration.match(date);
-  assert.equal(knownHit?.reason, 'known_fact');
-  assert.equal(knownHit.how, 'related');
-  assert.equal(candidateReads, 1, 'A known related date must read one candidate');
-  const suggested = replayIndex({});
-  suggested.remember(storedDate);
-  observe(suggested);
-  candidateReads = 0;
-  const suggestedHit = suggested.match(date);
-  assert.equal(suggestedHit?.reason, 'already_suggested');
-  assert.equal(suggestedHit.how, 'related');
-  assert.equal(candidateReads, 1, 'A suggested related date must read one candidate');
-
-  const [smallPeak, largePeak] = peaks;
-  assert.ok(largePeak.work <= smallPeak.work, `Peak lookup work grew from ${smallPeak.work} to ${largePeak.work}`);
-  assert.ok(largePeak.blocks <= smallPeak.blocks, `Peak block executions grew from ${smallPeak.blocks} to ${largePeak.blocks}`);
+  // The replay resets V8 counters, so it must run outside the notebook test worker.
+  const env = {...process.env};
+  delete env.NODE_V8_COVERAGE;
+  delete env.NODE_TEST_CONTEXT;
+  const replay = fileURLToPath(new URL('./fixtures/fact-lookup-replay.mjs', import.meta.url));
+  const {stdout} = await runNode(process.execPath, [replay], {env, timeout: 60_000});
+  for (const line of stdout.trim().split('\n')) t.diagnostic(line);
 });
 
 test('the screen leaves out what was suggested before in any status, a second copy, and old words of an edited note', () => {
