@@ -168,6 +168,16 @@ test('plain yes confirms the notebook decision and asks when two steps wait', as
   ])])), 'What would you like to do next?');
 });
 
+test('the Docker fixture serves the public video catalog without accepting other video requests', async t => {
+  const fixture = await start(t, 'what-was-that');
+  const url = fixture.url + '/videos/models';
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { object: 'list', data: [] });
+  assert.equal((await fetch(url, { method: 'POST' })).status, 422);
+  assert.equal(await fixture.log(), 'models video catalog\nunmatched\n');
+});
+
 test('report follow-up needs the report and its kept facts in the new conversation', async t => {
   const fixture = await start(t, 'what-was-that');
   const about = 'The nightly backup of your notebook to GitHub stopped';

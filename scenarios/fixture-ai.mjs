@@ -6,6 +6,7 @@ import { firstDayReply, isBriefVerification, researchPath, researchSource } from
 
 const [scenario, readyFile, logFile] = process.argv.slice(2);
 const { key, model, tls } = JSON.parse(readFileSync(0, 'utf8'));
+const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that' || scenario === 'first-day';
 const briefScenarios = new Set(['briefing-breaks-a-rule', 'brief-asked-in-chat']);
 const customProviderProbes = new Set(['/api/v1/models', '/api/tags', '/v1/props', '/props', '/version']);
 
@@ -125,7 +126,6 @@ function stepReply(user, context) {
 function completion(input) {
   if (!Array.isArray(input.messages) || input.model !== model) return;
   const content = input.messages.findLast(message => message.role === 'user')?.content;
-  const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that' || scenario === 'first-day';
   const user = dockerJourney && Array.isArray(content) && content.every(part =>
     part.type === 'text' && typeof part.text === 'string')
     ? content.map(part => part.text).join('\n\n')
@@ -195,6 +195,12 @@ async function handle(request, response) {
     log('source emergency-kit');
     response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return response.end(researchSource);
+  }
+  // Hermes discovers public video models during Telegram setup and gateway startup.
+  // These fixtures have no video model. Only the observed public catalog request is handled.
+  if (dockerJourney && request.method === 'GET' && route === '/v1/videos/models' && !request.headers.authorization) {
+    log('models video catalog');
+    return sendJson(response, 200, { object: 'list', data: [] });
   }
   const models = request.method === 'GET' && route === '/v1/models';
   const accountKey = tls && request.method === 'GET' && route === '/v1/key';
