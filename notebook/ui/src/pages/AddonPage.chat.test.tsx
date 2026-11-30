@@ -303,9 +303,8 @@ it("edits list draft rows in place and restores the original list on Undo", asyn
   expect(writes).toEqual([]);
 });
 
-it("displays the checked values after the idle check trims text and removes blank rows", async () => {
-  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
-    .mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+it("displays the trimmed text after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null });
   const { writes } = showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
@@ -314,14 +313,18 @@ it("displays the checked values after the idle check trims text and removes blan
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
   expect(about).toHaveValue("Unfinished");
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Unfinished");
-  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
+  expect(writes.map(write => write.values)).toEqual([{ about: "Unfinished " }]);
+});
 
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+it("removes blank list rows after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT));
   await screen.findByRole("button", { name: "Use this list" }, WAIT);
   fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled(), WAIT);
   expect(screen.queryByRole("textbox", { name: "Likes 2" })).toBeNull();
-  expect(writes.map(write => write.values)).toEqual([{ about: "Unfinished " }, { likes: ["apples", ""] }]);
+  expect(writes.map(write => write.values)).toEqual([{ likes: ["apples", ""] }]);
 });
 
 it("keeps the edited draft and queues independent drafts until explicitly reviewed", async () => {

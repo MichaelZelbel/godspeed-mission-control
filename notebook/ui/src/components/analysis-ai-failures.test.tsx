@@ -38,6 +38,13 @@ const endpoint = http.createServer((req, res) => {
 let root = "", server: { base: string; close: () => Promise<void> } | null = null, endpointOpen = false;
 const nativeFetch = globalThis.fetch;
 
+function fetchNotebook(path: string, init?: RequestInit) {
+  const headers = new Headers(init?.headers);
+  // The notebook can close idle sockets before a busy test worker observes the close.
+  headers.set("Connection", "close");
+  return nativeFetch(server!.base + path, { ...init, headers });
+}
+
 beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "godspeed-analysis-ai-ui-"));
   await new Promise<void>(resolve => endpoint.listen(0, "127.0.0.1", resolve));
@@ -57,7 +64,7 @@ beforeAll(async () => {
     });
   });
   const address = `http://127.0.0.1:${(endpoint.address() as { port: number }).port}/v1`;
-  const saved = await nativeFetch(server!.base + "/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: address, key: KEY, model: "fictional-model", routines: false }) });
+  const saved = await fetchNotebook("/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: address, key: KEY, model: "fictional-model", routines: false }) });
   expect(saved.ok).toBe(true);
 }, 60000);
 
@@ -70,7 +77,8 @@ afterAll(async () => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 function toTheNotebook() {
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => nativeFetch(String(url).startsWith("/api/") ? server!.base + url : url, init));
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    String(url).startsWith("/api/") ? fetchNotebook(url, init) : nativeFetch(url, init));
 }
 
 const actions: { name: string; press: () => void }[] = [
