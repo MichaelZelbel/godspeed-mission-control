@@ -769,7 +769,10 @@ fi
 # The native proof can retain private snapshots at these installer boundaries.
 snapshot_hermes_profile() {
   [ -n "${GODSPEED_SCENARIO_HERMES_SNAPSHOTS:-}" ] || return 0
-  install -m 600 "$HERMES_HOME/config.yaml" "$GODSPEED_SCENARIO_HERMES_SNAPSHOTS/$1.yaml"
+  local snapshot="$GODSPEED_SCENARIO_HERMES_SNAPSHOTS/$1.yaml"
+  install -m 600 "$HERMES_HOME/config.yaml" "$snapshot"
+  # Keep a credential-free selection snapshot in the hosted job log.
+  "$node" "$version/notebook/scripts/hermes-profile-evidence.mjs" "$1" "$snapshot" || true
 }
 snapshot_hermes_profile before-repair
 # Hermes reads plugin selections while resolving speech dependencies.

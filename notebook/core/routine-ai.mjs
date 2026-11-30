@@ -152,13 +152,15 @@ export async function askDirectly({executable,home,cwd,sourceRoot,spawnProcess,r
 // since the plan has its own. Nothing is written before a model of the plan answered.
 export function connectPlanMain({home,state,model,now=new Date()}){
  if(!model||!String(model).trim())throw Error('Name the model the routines should use');
- const configFile=path.join(home,'config.yaml');fs.mkdirSync(home,{recursive:true});
- let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
- text=setConfigValue(text,['model','provider'],JSON.stringify('openai-codex'));
- text=setConfigValue(text,['model','default'],JSON.stringify(String(model).trim()));
- text=deleteConfigValue(deleteConfigValue(text,['model','base_url']),['model','api_key']);
- writePrivate(configFile,text);
- const record={...readRecord(state),connected:{provider:'openai-codex',model:String(model).trim(),base_url:null,at:now.toISOString()}};
- delete record.check;writeRecord(state,record);
- return routineAIStatus({home,state});
+ const configFile=path.join(home,'config.yaml'),name=String(model).trim();
+ return withHermesConfigLock(configFile,()=>{
+  let text=read(configFile).replace(/\r\n/g,'\n').replace(/^model:[ \t]*(?!\{\}|#|$)[^\n]*$/m,'model:');
+  text=setConfigValue(text,['model','provider'],JSON.stringify('openai-codex'));
+  text=setConfigValue(text,['model','default'],JSON.stringify(name));
+  text=deleteConfigValue(deleteConfigValue(text,['model','base_url']),['model','api_key']);
+  atomic(configFile,text,{mode:0o600});
+  const record={...readRecord(state),connected:{provider:'openai-codex',model:name,base_url:null,at:now.toISOString()}};
+  delete record.check;writeRecord(state,record);
+  return routineAIStatus({home,state});
+ });
 }

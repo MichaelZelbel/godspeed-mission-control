@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {execFile} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+import {parseDocument} from '../vendor/yaml/index.mjs';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {findDeviceCode,PlanSignIn} from '../core/plan-signin.mjs';
@@ -80,6 +84,69 @@ test('a plan as the main AI replaces the address and key of the main AI before i
  assert.equal(readBackupEndpoint(state),null);
  assert.deepEqual(fallbackChain(fs.readFileSync(path.join(home,'config.yaml'),'utf8')),[{provider:'openai-codex',model:'gpt-fictional',key:false}]);
 });
+
+for(const [script,duplicate] of [['repair-hermes-plugin-selection',true],['wire-assistant',false]]){
+ test('a ChatGPT plan save survives '+script+' publishing the profile', {timeout:20000}, async t=>{
+  const root=temporary(t),home=path.join(root,'hermes'),state=path.join(root,'.godspeed');
+  fs.mkdirSync(home);fs.mkdirSync(state);
+  const file=path.join(home,'config.yaml'),record=path.join(state,'routine-ai.json');
+  const paused=path.join(root,'paused'),saving=path.join(root,'saving'),hook=path.join(root,'hook.mjs');
+  const original='model:\n  provider: openrouter\n  default: previous-model\nplugins:\n  enabled: [owner-first]\n'+
+   (duplicate?'  enabled: [owner-second]\n':'')+'  disabled: [godspeed-headache, owner-opt-out]\n';
+  fs.writeFileSync(file,original);
+  fs.writeFileSync(hook,`
+   import fs from 'node:fs';
+   import assert from 'node:assert/strict';
+   const [file,paused,saving,record]=${JSON.stringify([file,paused,saving,record])};
+   const rename=fs.renameSync;
+   fs.renameSync=(from,to)=>{
+    if(to!==file)return rename(from,to);
+    assert.ok(fs.existsSync(file+'.lock'));
+    fs.writeFileSync(paused,'installer compared the live profile');
+    const deadline=Date.now()+10000, wait=new Int32Array(new SharedArrayBuffer(4));
+    // Without the fix, Settings completes a save while the old bytes are staged.
+    while(!fs.existsSync(saving)&&!fs.existsSync(record)){
+     assert.ok(fs.statSync(file).isFile());
+     assert.ok(Date.now()<deadline,'Settings did not reach the save');
+     Atomics.wait(wait,0,0,10);
+    }
+    rename(from,to);
+   };
+  `);
+  const entry=fileURLToPath(new URL('../scripts/'+script+'.mjs',import.meta.url));
+  const writer=promisify(execFile)(process.execPath,['--import',hook,entry,home],{
+   timeout:15000,env:{...process.env,GODSPEED_WORKSPACE:root},
+  });
+  const save=async()=>{
+   const deadline=Date.now()+10000;
+   while(!fs.existsSync(paused)){
+    assert.ok(Date.now()<deadline,'Installer did not reach publication');
+    await new Promise(resolve=>setTimeout(resolve,10));
+   }
+   assert.equal(fs.readFileSync(file,'utf8'),original);
+   const open=fs.openSync;
+   fs.openSync=(name,...options)=>{
+    if(name===file+'.lock'&&options[0]==='wx')fs.writeFileSync(saving,'Settings reached the profile lock');
+    return open(name,...options);
+   };
+   try{return connectPlanMain({home,state,model:'new-plan-model'});}
+   finally{fs.openSync=open;}
+  };
+  const [saved,written]=await Promise.allSettled([save(),writer]);
+  if(written.status==='rejected')throw written.reason;
+  if(saved.status==='rejected')throw saved.reason;
+  assert.equal(saved.value.model,'new-plan-model');
+  assert.equal(JSON.parse(fs.readFileSync(record,'utf8')).connected.model,'new-plan-model');
+  const profile=parseDocument(fs.readFileSync(file,'utf8'));
+  assert.deepEqual(profile.errors,[]);
+  const {model,plugins}=profile.toJS();
+  assert.deepEqual(model,{provider:'openai-codex',default:'new-plan-model'});
+  assert.equal(plugins.enabled[0],'owner-first');
+  assert.ok(plugins.enabled.includes(duplicate?'owner-second':'godspeed-reply'));
+  assert.deepEqual(plugins.disabled,['godspeed-headache','owner-opt-out']);
+  if(process.platform!=='win32')assert.equal(fs.statSync(file).mode&0o777,0o600);
+ });
+}
 
 // Settings, through the server, with a stand-in Hermes (a shell program, so on Mac and Linux only):
 // the plan cannot be both the main AI and the backup, and a sign-in saves the model that answered.

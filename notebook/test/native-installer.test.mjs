@@ -21,6 +21,25 @@ test('the installer is valid bash',options,()=>{
   assert.equal(result.status,0,result.stderr);
 });
 
+test('hosted Hermes evidence keeps plugin order and excludes private profile values',t=>{
+ const dir=scratch('profile-evidence'),file=path.join(dir,'config.yaml');
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const script=fileURLToPath(new URL('../scripts/hermes-profile-evidence.mjs',import.meta.url));
+ fs.writeFileSync(file,'model: {api_key: private-key}\nchoices: &choices {enabled: [proof-owner-first, private-plugin, proof-owner-second], disabled: [godspeed-headache]}\nplugins: {<<: *choices}\n');
+ const args=[script,'after-wiring',file];
+ const result=spawnSync(process.execPath,args,{encoding:'utf8'});
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stderr,'');
+ assert.equal(result.stdout,'Hermes profile snapshot after-wiring '+JSON.stringify({
+  plugins:{enabled:['proof-owner-first','redacted','proof-owner-second'],disabled:['godspeed-headache']},
+ })+'\n');
+ fs.writeFileSync(file,'plugins: {enabled: [private-plugin], enabled: []}');
+ const invalid=spawnSync(process.execPath,args,{encoding:'utf8'});
+ assert.equal(invalid.status,1);
+ assert.equal(invalid.stdout,'');
+ assert.equal(invalid.stderr,'Could not project the Hermes profile snapshot.\n');
+});
+
 test('the native installer provisions local transcription only on Hermes-supported machines',options,()=>{
  const bin=scratch('stt-bin'),calls=bin+'/calls';fs.mkdirSync(bin,{recursive:true});
  fs.writeFileSync(bin+'/hermes','#!/bin/sh\nprintf "%s\\n" "$*" > "$FAKE_CALLS"\n',{mode:0o755});

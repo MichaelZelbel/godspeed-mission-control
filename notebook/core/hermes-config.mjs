@@ -121,7 +121,7 @@ export function configList(value){
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
 }
 
-// All three read-modify-write paths take the same lock before reading the profile.
+// Settings and installer writers take the same lock before reading the profile.
 export function withHermesConfigLock(file,fn) {
  fs.mkdirSync(path.dirname(file),{recursive:true});
  return withFileLockSoon(file+'.lock',fn);
