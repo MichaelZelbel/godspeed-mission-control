@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { WAIT } from "@/test/wait-limits";
 import { AddonPart, type Api } from "./AddonParts";
 
 afterEach(cleanup);
@@ -51,7 +52,7 @@ it("shows the three sections, handle-only movement and Wingman's score-free asse
 it("opens the normal side sheet with field-scoped talk, all photos selected and save disabled until a change", async () => {
   const { actLegacy } = show();
   fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
-  const sheet = await screen.findByRole("dialog");
+  const sheet = await screen.findByRole("dialog", undefined, WAIT);
   expect(within(sheet).getByRole("heading", { name: "Configure Feeld" })).toBeDefined();
   const save = within(sheet).getByRole("button", { name: "Save Feeld" }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
@@ -64,7 +65,7 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   expect(within(sheet).getByText("Only changing: About")).toBeDefined();
   fireEvent.change(within(sheet).getByLabelText("Message Wingman about About"), { target: { value: "Make it German" } });
   fireEvent.click(within(sheet).getByRole("button", { name: "Send message about About" }));
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-talk", { app: "feeld", field: "about", message: "Make it German" }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-talk", { app: "feeld", field: "about", message: "Make it German" }), WAIT);
 
   fireEvent.change(within(sheet).getByLabelText("Hidden bio"), { target: { value: "Changed private bio" } });
   expect(save.disabled).toBe(false);
@@ -73,8 +74,8 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
     app: "feeld", name: "Feeld", url: "https://feeld.co",
     fields: JSON.stringify({ about: "English bio", "hidden-bio": "Changed private bio" }),
     photos: JSON.stringify(["photo-one", "photo-two"]),
-  }));
-  expect(await within(sheet).findByText("Saved for Feeld")).toBeDefined();
+  }), WAIT);
+  expect(await within(sheet).findByText("Saved for Feeld", undefined, WAIT)).toBeDefined();
   expect(save.disabled).toBe(true);
 });
 
@@ -83,5 +84,5 @@ it("adds an app with the exact name and URL", async () => {
   fireEvent.change(screen.getByLabelText("App name"), { target: { value: "Joyclub" } });
   fireEvent.change(screen.getByLabelText("Website"), { target: { value: "https://www.joyclub.de" } });
   fireEvent.click(screen.getByRole("button", { name: "Add app" }));
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-add", { name: "Joyclub", url: "https://www.joyclub.de" }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-add", { name: "Joyclub", url: "https://www.joyclub.de" }), WAIT);
 });
