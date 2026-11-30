@@ -7,6 +7,7 @@ import "@testing-library/jest-dom/vitest";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
 import AddonPage from "./AddonPage";
 import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
+import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { WAIT } from "@/test/wait-limits";
 import type { AddonReply } from "@/lib/addon-chat";
 
@@ -20,7 +21,7 @@ beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ connected: true, usable: true, models: [] }))));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it("sends the focused page turn through the dock and hands the proposal to the page", async () => {
   const proposal = { id: "next", token: "preview", baseline: "original", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
@@ -303,9 +304,8 @@ it("edits list draft rows in place and restores the original list on Undo", asyn
   expect(writes).toEqual([]);
 });
 
-it("displays the checked values after the idle check trims text and removes blank rows", async () => {
-  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
-    .mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+it("displays the trimmed text after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null });
   const { writes } = showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
@@ -314,14 +314,48 @@ it("displays the checked values after the idle check trims text and removes blan
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
   expect(about).toHaveValue("Unfinished");
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Unfinished");
-  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: preview.id, values: { about: "Unfinished " } }]);
+});
 
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+it("removes blank list rows after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT));
   await screen.findByRole("button", { name: "Use this list" }, WAIT);
   fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled(), WAIT);
   expect(screen.queryByRole("textbox", { name: "Likes 2" })).toBeNull();
-  expect(writes.map(write => write.values)).toEqual([{ about: "Unfinished " }, { likes: ["apples", ""] }]);
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: listPreview.id, values: { likes: ["apples", ""] } }]);
+});
+
+it("checks the Likes edit on the same page after dismissing a checked About draft", async () => {
+  vi.useFakeTimers();
+  const tick = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+  const { writes } = showPage();
+  await tick();
+
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await tick();
+  fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "Unfinished " } });
+  await tick(NOTE_AUTOSAVE_MS);
+  expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await tick();
+  expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: expect.objectContaining({ field: "likes" }) });
+  fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "pears" } });
+  await tick(NOTE_AUTOSAVE_MS);
+
+  expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: "Likes 2" })).toHaveValue("pears");
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Original");
+  expect(writes).toEqual([
+    { operation: "prepare", page: "profile", id: preview.id, values: { about: "Unfinished " } },
+    { operation: "prepare", page: "profile", id: listPreview.id, values: { likes: ["apples", "pears"] } },
+  ]);
 });
 
 it("keeps the edited draft and queues independent drafts until explicitly reviewed", async () => {
