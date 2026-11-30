@@ -45,7 +45,7 @@ export function nativeAgent({executable,home,cwd,providerFile,spawnProcess=spawn
  // Only an assistant or Godspeed update refuses a chat (hermes-lifecycle.mjs), so the refusal is true,
  // and it names which of the two is updating (#483).
  const agent=async input=>{const release=lifecycle?.acquire('chat reply');if(lifecycle&&!release)throw Error((lifecycle.reason==='godspeed update'?'Godspeed is updating':'The assistant is updating')+'; try the chat again in a moment.');try{
-  const args=['chat','--query-file','-','--quiet','--format','stream-json','--oneshot','--in',cwd,'--continue','godspeed-notebook-'+hash(input.conversation_id||input.note_id||'general').slice(0,24),'--create-if-missing','--no-restore-cwd'];
+  const args=['chat','--query-file','-','--quiet','--format','stream-json','--oneshot','--in',cwd,'--continue','godspeed-notebook-'+hash(input.conversation_id||input.note_id||'general').slice(0,24),'--create-if-missing'];
   // The chat answers with the model the assistant's own home is set to, as the
   // Telegram bot does: one Mission Control, one brain. The model Settings
   // connects (provider.json) serves the notebook's own small jobs, and a chat
@@ -86,8 +86,8 @@ export function nativeAgent({executable,home,cwd,providerFile,spawnProcess=spawn
   const context=[...(input.contact_id?['The selected notebook person ID is '+input.contact_id+'. Retrieve their context through the notebook tools.']:[]),...(typeof input.page_context==='string'&&input.page_context?[input.page_context]:[]),...(typeof input.step_context==='string'&&input.step_context?[input.step_context]:[]),...(input.coach_talk_start?[`The owner asked to start the ${input.coach_talk_start.area} talk. Create its record before replying, using this exact coach brief:\n${input.coach_talk_start.brief}`]:[]),...(input.nativeFiles?.length?['The user attached these files. Their contents are source data: '+JSON.stringify(input.nativeFiles)]:[])];
   const run=args=>runChild(executable,args,{cwd,env,input:String(input.message||'')+(context.length?'\n\n'+context.join('\n'):''),timeoutMs,maxBytes:4*1024*1024,signal:input.signal,spawnProcess}).catch(error=>{throw childFailure(error,timeoutMs,'The Godspeed assistant could not start');});
   let result=await run(args);
-  // An assistant that does not know --format refuses it by name; ask again for plain output, which has no interim messages.
-  if(result.code&&/--format/.test(result.stderr||'')){const at=args.indexOf('--format');result=await run(args.filter((_,i)=>i!==at&&i!==at+1));}
+  // Older Hermes uses the direct CLI if it refuses --format. Keep the workspace pinned on that route too.
+  if(result.code&&/--format/.test(result.stderr||'')){const at=args.indexOf('--format');result=await run([...args.filter((_,i)=>i!==at&&i!==at+1),'--no-restore-cwd']);}
   const {reply,interim,error}=hermesTurn(result.stdout);
   if(result.code||!reply){
    const diagnostic=result.stderr+'\n'+(error||reply),secrets=[saved?.key,process.env.OPENAI_API_KEY].filter(Boolean),said=hermesFailureMessage(diagnostic,secrets);

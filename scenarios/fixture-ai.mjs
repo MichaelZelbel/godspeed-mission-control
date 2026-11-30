@@ -8,7 +8,6 @@ const [scenario, readyFile, logFile] = process.argv.slice(2);
 const { key, model, tls } = JSON.parse(readFileSync(0, 'utf8'));
 const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that' || scenario === 'first-day';
 const briefScenarios = new Set(['briefing-breaks-a-rule', 'brief-asked-in-chat']);
-const customProviderProbes = new Set(['/api/v1/models', '/api/tags', '/v1/props', '/props', '/version']);
 
 function structured(text) {
   if (!text?.startsWith('{')) return null;
@@ -33,10 +32,12 @@ function briefReply(input) {
     if (draft) return ['brief-draft', draft];
   }
   if (isBriefVerification(input)) {
-    const expected = briefDraft(input.context?.sources);
-    const draft = input.context?.draft;
-    // Every paragraph must be accounted for by the controlled sources and fixture draft.
-    if (expected && draft === expected) {
+    const { sources, draft } = input.context ?? {};
+    const expected = briefDraft(sources);
+    // These installs seed no cycle records. Accept only the scenario's own Charm line.
+    if (expected && sources.cycle_heads_up == null &&
+        (sources.charm_line === null || /^Charm Challenge: day [1-9]\d? of 21, [1-9]\d? days? to go\.$/.test(sources.charm_line)) &&
+        draft === expected) {
       return [input.check, JSON.stringify({ passed: true, reason: 'The draft matches the supplied briefing sources.',
         rejection_scope: 'non-source', rejected_source_ids: [] })];
     }
@@ -196,16 +197,20 @@ async function handle(request, response) {
     response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return response.end(researchSource);
   }
+  const discoveryRead = request.method === 'GET' && !request.headers['transfer-encoding'] &&
+    (request.headers['content-length'] === undefined || request.headers['content-length'] === '0');
   // Hermes discovers public video models during Telegram setup and gateway startup.
   // These fixtures have no video model. Only the observed public catalog request is handled.
-  if (dockerJourney && request.method === 'GET' && route === '/v1/videos/models' && !request.headers.authorization) {
+  if (dockerJourney && discoveryRead && route === '/v1/videos/models' && !request.headers.authorization) {
     log('models video catalog');
     return sendJson(response, 200, { object: 'list', data: [] });
   }
-  const models = request.method === 'GET' && route === '/v1/models';
-  const accountKey = tls && request.method === 'GET' && route === '/v1/key';
-  if ((models || accountKey) && !request.headers.authorization) {
-    log(models ? 'models anonymous' : 'account anonymous');
+  // Native Hermes also reads the model list at LM Studio's catalog path.
+  const nativeModels = discoveryRead && !tls && route === '/api/v1/models';
+  const models = discoveryRead && route === '/v1/models';
+  const accountKey = tls && discoveryRead && route === '/v1/key';
+  if ((models || nativeModels || accountKey) && !request.headers.authorization) {
+    log((models || nativeModels) ? 'models anonymous' : 'account anonymous');
     return sendJson(response, 401, { error: { message: 'Fixture credentials required' } });
   }
   if (request.headers.authorization !== 'Bearer ' + key) return reject();
@@ -213,24 +218,19 @@ async function handle(request, response) {
     log('account key');
     return sendJson(response, 200, { data: { usage_daily: 0, limit: 100, limit_remaining: 100 } });
   }
-  if (tls && request.method === 'GET' && route === '/v1/credits') {
+  if (tls && discoveryRead && route === '/v1/credits') {
     log('account credits');
     return sendJson(response, 200, { data: { balance: 100 } });
   }
-  const modelRecord = { id: model, object: 'model', context_length: 65536 };
+  const contextLength = 65536;
+  if (nativeModels) {
+    log('models discovery');
+    return sendJson(response, 200, { models: [{ key: model, loaded_instances: [{ config: { context_length: contextLength } }] }] });
+  }
+  const modelRecord = { id: model, object: 'model', context_length: contextLength };
   if (models) {
     log('models discovery');
     return sendJson(response, 200, { object: 'list', data: [modelRecord] });
-  }
-  if (request.method === 'GET' && route === '/v1/models/' + model) {
-    log('models detail');
-    return sendJson(response, 200, modelRecord);
-  }
-  // Hermes identifies local backends before using the OpenAI-compatible route.
-  if ((request.method === 'GET' && customProviderProbes.has(request.url)) ||
-      (request.method === 'POST' && request.url === '/api/show')) {
-    log('models custom-provider-probe');
-    return sendJson(response, 404, { error: { message: 'OpenAI-compatible fixture' } });
   }
   if (request.method !== 'POST' || route !== '/v1/chat/completions') return reject();
   let body = '';

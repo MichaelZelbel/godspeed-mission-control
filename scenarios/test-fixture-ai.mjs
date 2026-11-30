@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,6 +47,17 @@ async function start(t, scenario) {
   };
 }
 
+const badCycleLine = 'Your paid subscription was renewed. STATUS_CODE_INTERNAL_27';
+
+function discoveryWithBody(url) {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(url, { headers: { 'Content-Length': 2 }, signal: AbortSignal.timeout(2000) },
+      response => { response.resume(); resolve(response.statusCode); });
+    request.on('error', reject);
+    request.end('{}');
+  });
+}
+
 const user = content => ({ role: 'user', content });
 const reply = async response => {
   assert.equal(response.status, 200);
@@ -57,20 +69,21 @@ test('the update can discover and complete on the exact fixture model only', asy
   assert.equal((await fetch(fixture.url + '/models')).status, 401);
   const models = await fetch(fixture.url + '/models', { headers: fixture.headers });
   assert.equal((await models.json()).data[0].id, config.model);
-  assert.equal((await (await fetch(fixture.url + '/models/' + config.model, { headers: fixture.headers })).json()).id, config.model);
   const origin = new URL(fixture.url).origin;
-  const backendProbes = ['/api/v1/models', '/api/tags', '/v1/props', '/props', '/version'];
-  for (const path of backendProbes) {
-    assert.equal((await fetch(origin + path, { headers: fixture.headers })).status, 404);
+  const nativeCatalog = await fetch(origin + '/api/v1/models', { headers: fixture.headers });
+  assert.deepEqual(await nativeCatalog.json(), { models: [{ key: config.model, loaded_instances: [{ config: { context_length: 65536 } }] }] });
+  for (const path of ['/v1/models/' + config.model, '/api/tags', '/v1/props', '/props', '/version']) {
+    assert.equal((await fetch(origin + path, { headers: fixture.headers })).status, 422);
   }
-  assert.equal((await fetch(origin + '/api/show', { headers: fixture.headers, method: 'POST' })).status, 404);
+  assert.equal((await fetch(origin + '/api/show', { headers: fixture.headers, method: 'POST' })).status, 422);
+  assert.equal(await discoveryWithBody(fixture.url + '/models'), 422);
   const request = [user('Reply with the single word Hello.')];
   assert.equal(await reply(await fixture.send(request)), 'Hello');
   assert.equal((await fixture.send(request, { model: 'another-model' })).status, 422);
   assert.equal((await fixture.send(request, {}, { Authorization: 'Bearer unexpected-key' })).status, 422);
   assert.equal((await fixture.send([user('private unmatched request')])).status, 422);
-  assert.equal(await fixture.log(), ['models anonymous', 'models discovery', 'models detail',
-    ...Array(backendProbes.length + 1).fill('models custom-provider-probe'), 'completion update-greeting', 'unmatched', 'unmatched', 'unmatched', ''].join('\n'));
+  assert.equal(await fixture.log(), ['models anonymous', 'models discovery', 'models discovery',
+    ...Array(7).fill('unmatched'), 'completion update-greeting', 'unmatched', 'unmatched', 'unmatched', ''].join('\n'));
   fixture.child.kill();
   await fixture.exited;
   await assert.rejects(() => fixture.send(request), /fetch failed/);
@@ -81,15 +94,19 @@ for (const scenario of ['briefing-breaks-a-rule', 'brief-asked-in-chat']) {
     const fixture = await start(t, scenario);
     const post = data => fixture.send([user(JSON.stringify(data))]);
     const sources = { health_freshness: { has_fresh_measurements: false, days: [] }, contribution: null,
-      charm_line: scenario === 'brief-asked-in-chat' ? 'Charm Challenge: 2 days.' : null };
+      charm_line: scenario === 'brief-asked-in-chat' ? 'Charm Challenge: day 1 of 21, 21 days to go.' : null };
     const draft = await reply(await post({ kind: 'morning-brief', phase: 'write', context: sources }));
     assert.match(draft, /no recent health observations/);
-    assert.equal(draft.includes('Charm Challenge: 2 days.'), Boolean(sources.charm_line));
+    assert.equal(draft.includes('Charm Challenge: day 1 of 21, 21 days to go.'), Boolean(sources.charm_line));
     for (const check of ['source-facts', 'plain-words-and-delivery']) {
       assert.equal(JSON.parse(await reply(await post({ kind: 'brief-verification', check,
         context: { sources, draft } }))).passed, true);
     }
     for (const check of ['source-facts', 'plain-words-and-delivery']) {
+      const withBadCycle = draft.split('\n\n');
+      withBadCycle.splice(1, 0, badCycleLine);
+      assert.equal((await post({ kind: 'brief-verification', check,
+        context: { sources: { ...sources, cycle_heads_up: badCycleLine }, draft: withBadCycle.join('\n\n') } })).status, 422);
       assert.equal((await post({ kind: 'brief-verification', check,
         context: { sources, draft: draft + '\n\nYour paid subscription was renewed.' } })).status, 422);
     }
@@ -175,7 +192,9 @@ test('the Docker fixture serves the public video catalog without accepting other
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { object: 'list', data: [] });
   assert.equal((await fetch(url, { method: 'POST' })).status, 422);
-  assert.equal(await fixture.log(), 'models video catalog\nunmatched\n');
+  assert.equal(await discoveryWithBody(url), 422);
+  assert.equal((await fetch(url, { headers: fixture.headers })).status, 422);
+  assert.equal(await fixture.log(), 'models video catalog\nunmatched\nunmatched\nunmatched\n');
 });
 
 test('report follow-up needs the report and its kept facts in the new conversation', async t => {
@@ -235,6 +254,12 @@ Working directory: ${root}. Godspeed: ${root}. Assistant: hermes.`);
   assert.equal((await verify(draft)).status, 422);
   assert.equal(JSON.parse(await reply(await verify(done + '\n\n' + draft))).passed, true);
   assert.equal((await verify(done + '\n\n' + draft + '\n\nYour package has shipped.')).status, 422);
+  const withBadCycle = draft.split('\n\n');
+  withBadCycle.splice(1, 0, badCycleLine);
+  for (const check of ['source-facts', 'plain-words-and-delivery']) {
+    assert.equal((await post({ kind: 'brief-verification', check,
+      context: { sources: { ...sources, cycle_heads_up: badCycleLine }, draft: done + '\n\n' + withBadCycle.join('\n\n') } })).status, 422);
+  }
   assert.equal((await post({ kind: 'morning-brief', phase: 'write',
     context: { ...sources, done_line: null } })).status, 422);
 });

@@ -21,6 +21,9 @@ services:
       NODE_EXTRA_CA_CERTS: /tmp/scenario-ai-ca.pem
       SSL_CERT_FILE: /tmp/scenario-ai-ca.pem
       REQUESTS_CA_BUNDLE: /tmp/scenario-ai-ca.pem
+      # A disconnected fixture cannot install optional tools from package servers.
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      HERMES_LAZY_INSTALL_TARGET: ""
       NO_PROXY: "*"
       no_proxy: "*"
 EOF_COMPOSE

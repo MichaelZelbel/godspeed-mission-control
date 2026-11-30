@@ -182,7 +182,7 @@ over, and `fixture-network.txt` records that check.
 `ai.txt` labels the evidence as fixture-only and `fixture-ai.log` contains
 request classes and matched branches. The scenario fails if an expected
 match is missing or the fixture records an `unmatched` request. Expected
-discovery responses, including HTTP 401 and 404, have their own log entries. Pass the evidence
+account and model catalog reads have their own log entries. Pass the evidence
 folder to the same script with `--check` to replay the product judgment without
 starting a provider.
 

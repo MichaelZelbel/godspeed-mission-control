@@ -136,7 +136,9 @@ export function firstDayReply(input, data, user) {
   if (isBriefVerification(data)) {
     const { sources, draft } = data.context ?? {};
     const expected = firstDayDraft(sources);
-    if (expected && draft === sources.done_line + '\n\n' + expected) {
+    if (expected && sources.cycle_heads_up == null && sources.charm_line == null &&
+        sources.done_line === 'Finished and checked: ' + workTitle + '.' &&
+        draft === sources.done_line + '\n\n' + expected) {
       return ['first-day-' + data.check, JSON.stringify({ passed: true, reason: 'The draft reports the goal and the checked work from its sources.',
         rejection_scope: 'non-source', rejected_source_ids: [] })];
     }
