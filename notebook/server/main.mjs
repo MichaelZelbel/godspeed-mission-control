@@ -808,7 +808,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const signedIn=()=>auth.authorized(req);
           if(!signedIn())return send(res,401,{error:'Sign in to view or download add-on files.',code:auth.cookie(req)?'SESSION_EXPIRED':'SIGN_IN_REQUIRED'});
           const select=page=>{
-            const part=page?.parts.find(p=>p.kind==='files'&&p.id===partId);
+            const part=page?.parts.find(p=>(p.kind==='files'||p.kind==='app-board')&&p.id===partId);
             return fileId?part?.files.find(f=>f.id===fileId):part?.downloadAll;
           };
           const file=select(await addonNotebook.page(addonId,pageId,{strict:true}));

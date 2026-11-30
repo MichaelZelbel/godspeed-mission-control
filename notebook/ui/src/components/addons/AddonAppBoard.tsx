@@ -84,8 +84,16 @@ type BoardPart = Part & {
   actions: Commands;
 };
 
-const actionProblem = (answer: Awaited<ReturnType<Api["actLegacy"]>>) =>
-  answer.state === "failed" ? answer.message || "That did not work." : "";
+const actionProblem = (answer: Awaited<ReturnType<Api["actLegacy"]>>) => {
+  if (answer.state === "done") return "";
+  if (answer.state === "failed") return answer.message || "That did not work.";
+  return answer.state === "ask" ? "This action needs an answer before it can finish." : "This action is still working. Try again when it finishes.";
+};
+
+const httpUrl = (value: string) => {
+  try { const parsed = new URL(value); return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : ""; }
+  catch { return ""; }
+};
 
 function SortableApp({ app, section, index, info, setInfo, edit, assistantName }: {
   app: AppItem;
@@ -230,6 +238,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   const fileInput = useRef<HTMLInputElement>(null);
   const inputId = useId();
   const dirty = JSON.stringify({ name, url, fields, photos }) !== JSON.stringify(base);
+  const website = url ? httpUrl(url) : "";
   const selected = new Map(photos.map((id, index) => [id, index + 1]));
   const updateField = (id: string, value: string) => { setFields(current => ({ ...current, [id]: value })); setFeedback(""); };
   const togglePhoto = (id: string) => { setPhotos(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]); setFeedback(""); };
@@ -240,6 +249,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   });
   const save = async () => {
     if (!dirty || !part.actions.save || saving) return;
+    if (url && !website) { setProblem("Use an http or https website address."); return; }
     setSaving(true); setProblem(""); setFeedback("");
     try {
       const answer = await api.actLegacy(part.id!, part.actions.save, { app: app.id, name, url, fields: JSON.stringify(fields), photos: JSON.stringify(photos) });
@@ -273,6 +283,14 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
     } catch (error) { setProblem(error instanceof Error ? error.message : "That photo could not be uploaded."); }
     finally { setUploading(false); if (fileInput.current) fileInput.current.value = ""; }
   };
+  useEffect(() => {
+    setBase(current => {
+      const added = app.photoIds.filter(id => !current.photos.includes(id));
+      if (!added.length) return current;
+      setPhotos(selected => [...selected, ...added.filter(id => !selected.includes(id))]);
+      return { ...current, photos: [...current.photos, ...added] };
+    });
+  }, [app.photoIds]);
   return <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent className="flex w-full flex-col p-0 sm:max-w-sm">
       <SheetHeader className="shrink-0 border-b px-4 py-4 text-left">
@@ -284,7 +302,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
           <h2 id={`${inputId}-details`} className="font-display text-lg font-semibold">App details</h2>
           <div className="space-y-2"><Label htmlFor={`${inputId}-name`}>App name</Label><Input id={`${inputId}-name`} className="min-h-11" value={name} onChange={event => { setName(event.target.value); setFeedback(""); }} /></div>
           <div className="space-y-2"><Label htmlFor={`${inputId}-url`}>Website</Label><Input id={`${inputId}-url`} className="min-h-11" type="url" inputMode="url" value={url} onChange={event => { setUrl(event.target.value); setFeedback(""); }} />
-            {url && <a className="inline-flex min-h-11 items-center gap-2 text-sm text-primary underline underline-offset-4" href={url} target="_blank" rel="noreferrer">Open website <ExternalLink className="h-4 w-4" aria-hidden="true" /></a>}</div>
+            {website && <a className="inline-flex min-h-11 items-center gap-2 text-sm text-primary underline underline-offset-4" href={website} target="_blank" rel="noreferrer">Open website <ExternalLink className="h-4 w-4" aria-hidden="true" /></a>}</div>
         </section>
         <section className="space-y-5" aria-labelledby={`${inputId}-text`}>
           <div><h2 id={`${inputId}-text`} className="font-display text-lg font-semibold">Profile text</h2><p className="mt-1 text-sm leading-6 text-muted-foreground">Keep the general text or adapt each field for this app.</p></div>
@@ -327,7 +345,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
       <div className="shrink-0 border-t bg-background px-4 py-3">
         {problem && <p role="alert" className="mb-2 text-sm text-destructive">{problem}</p>}
         {feedback && <p role="status" className="mb-2 text-sm text-muted-foreground">{feedback}</p>}
-        <Button type="button" className="min-h-11 w-full" disabled={!dirty || !name.trim() || !part.actions.save || saving} onClick={() => void save()}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Save {name || "app"}</Button>
+        <Button type="button" className="min-h-11 w-full" disabled={!dirty || !name.trim() || Boolean(url && !website) || !part.actions.save || saving} onClick={() => void save()}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Save {name || "app"}</Button>
       </div>
     </SheetContent>
   </Sheet>;
@@ -355,11 +373,7 @@ export function AddonAppBoard({ part: raw, api }: { part: Part; api: Api }) {
     const targetSection = targetApp?.section ?? sections.find(section => `section:${section.id}` === String(over.id));
     if (!targetSection) return;
     let index = targetApp?.index ?? targetSection.apps.length;
-    if (sourceSection.id === targetSection.id) {
-      const from = sourceSection.apps.findIndex(app => app.id === id);
-      if (from < index) index--;
-      if (from === index) return;
-    }
+    if (sourceSection.id === targetSection.id && sourceSection.apps.findIndex(app => app.id === id) === index) return;
     const before = sections;
     setSections(current => current.map(section => ({ ...section, apps: section.apps.filter(app => app.id !== id) })).map(section => {
       if (section.id !== targetSection.id) return section;
