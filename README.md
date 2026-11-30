@@ -30,6 +30,16 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.38
+
+Clear add-on conversations.
+
+- A live add-on refresh never scrolls the page back to an old anchor.
+- Field help sits below the field and reads "Discuss with Godspeed".
+- A suggestion says which field it would change and that the page has not changed yet.
+- The focused conversation answers the content question, recommends the useful structure itself, stays on the chosen field and answers in the page language.
+- An add-on action can offer a few literal next choices, and a person in a people list can open a discussion that stays bound to that person.
+
 ## New in 2.0.0-beta.37
 
 Add-ons inside the notebook.

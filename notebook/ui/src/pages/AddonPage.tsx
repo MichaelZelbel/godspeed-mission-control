@@ -12,7 +12,7 @@ import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type Ad
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
-import { jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
+import { answerUrl, jobUrl, stopUrl, JOB_SCOPE_FIELDS } from "../../../shared/addon-routes.mjs";
 import { KEEP_CURRENT, PREPARE_AGAIN } from "../../../shared/addon-proposal.ts";
 import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
@@ -160,7 +160,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       const r = await send(`${toApi(id)}/action`, { page: pageId, part, action, input });
       if (!r.ok) throw new Error(r.data.error || "That did not work.");
       refresh();
-      return r.data;
+      return readActionReply(r.data);
     },
     act: async (scope, input, previous, confirmed, action) => {
       try {
@@ -176,17 +176,24 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       if (!r.ok) throw new Error(r.data.error || "The job could not be read.");
       return readActionReply(r.data);
     },
-    observe: async ({ part, file, fileAction }, job) => {
-      const scope = new URLSearchParams({ page: pageId!, part });
-      if (file !== undefined) scope.set("file", file);
-      if (fileAction !== undefined) scope.set("fileAction", fileAction);
+    observe: async (jobScope, job) => {
+      const scope = new URLSearchParams({ page: pageId! });
+      for (const field of JOB_SCOPE_FIELDS) {
+        const value = jobScope[field];
+        if (value !== undefined) scope.set(field, value);
+      }
       const r = await send(`${jobUrl(id, job)}?${scope}`);
       if (r.status === 404) return null;
       if (!r.ok) throw new Error(r.data.error || "The job could not be read.");
       return readActionReply(r.data, { observation: true });
     },
-    stop: async (scope, job) => {
-      const r = await send(stopUrl(id, job), { page: pageId, ...scope });
+    answer: async (scope, job, phase, answer) => {
+      const r = await send(answerUrl(id, job), { page: pageId, ...scope, phase, answer });
+      if (!r.ok) throw new Error(r.data.error || "The answer could not be saved.");
+      return readActionReply(r.data, { observation: true });
+    },
+    stop: async (scope, job, phase) => {
+      const r = await send(stopUrl(id, job), { page: pageId, ...scope, phase });
       if (!r.ok) throw new Error(r.data.error || "The job could not be stopped.");
       return readActionReply(r.data, { observation: true });
     },
@@ -265,7 +272,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
           {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
-            : <AddonPart key={key} part={part} listing={page} api={api} addon={id} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
+            : <AddonPart key={key} part={part} listing={page} api={api} addon={id} page={page.id} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
           {help.saveFeedback}
           {help.controls}
         </>)}
