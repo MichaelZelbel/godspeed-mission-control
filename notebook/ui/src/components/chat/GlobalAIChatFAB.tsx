@@ -316,7 +316,6 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       if(requestRef.current===id){
         stoppedRef.current=true;
         finishAddonTurn.current?.();
-        requestRef.current=null;
         setIsLoading(false);
         setSendingAt(null);
       }
