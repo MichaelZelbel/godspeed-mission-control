@@ -7,6 +7,11 @@ SCENARIO=first-day
 . "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
 # shellcheck source=scenarios/server-lib.sh
 . "$HERE/server-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+# shellcheck source=scenarios/server-fixture-ai.sh disable=SC1091
+. "$HERE/server-fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 GOAL='Prepare a practical household emergency-kit checklist by Sunday.'
@@ -93,7 +98,7 @@ act() {
   server_connects_the_model
   step_passed 'dedicated test AI connected through Settings'
   first_day_phase 'fictional bot connects through the installed Docker Telegram setup'
-  server_telegram_setup
+  if fixture_ai_requested; then server_fixture_telegram_setup; else server_telegram_setup; fi
   step_passed 'fictional bot reached the installed Telegram gateway'
   first_day_phase 'fictional emergency-kit goal is filed through the installed notebook'
   server_sparse_state

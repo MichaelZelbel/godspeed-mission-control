@@ -1,4 +1,4 @@
-# Sourced by server-lib.sh for the explicit Docker fixture journeys.
+# Sourced only by the Docker journeys with an explicit AI fixture.
 server_fixture_prepare() {
   fixture_ai_requested || return 0
   [ "${GODSPEED_SCENARIO_REUSE_SERVER:-}" != 1 ] || fail 'fixture AI requires a fresh disposable Docker server'
@@ -30,7 +30,11 @@ EOF_COMPOSE
     "$GODSPEED_SCENARIO_AI_KEY" "$AI_MODEL") || fail 'the Docker AI fixture credentials could not be made'
   printf '%s\n' 'fixture-only AI' >"$EVIDENCE/ai.txt"
   : >"$EVIDENCE/fixture-ai.log"
-  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" up -d --force-recreate >&2 ||
+  server_fixture_recreate
+}
+
+server_fixture_recreate() {
+  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" "$@" up -d --force-recreate >&2 ||
     fail 'the server could not restart with fixture AI trust'
   server_healthy 300 || fail 'the server is not healthy with fixture AI trust'
   server_fixture_start
@@ -96,4 +100,16 @@ server_fixture_matches() {
   for entry in settings setup-ready "$@"; do
     grep -Fxq "completion $entry" "$EVIDENCE/fixture-ai.log" || fail "the Docker AI fixture did not see $entry"
   done
+}
+
+server_fixture_telegram_setup() {
+  need_the_ai_key 'the Telegram setup chat'
+  printf 'services:\n  godspeed:\n    environment:\n      GODSPEED_TELEGRAM_API: "http://127.0.0.1:8081"\n      GODSPEED_TG_MODEL: %s\n' \
+    "$(quoted_json "$AI_MODEL")" >"$EVIDENCE/.scenario-telegram-compose.yaml"
+  server_fixture_collect || fail 'the Docker AI fixture log could not be kept'
+  server_fixture_recreate -f "$EVIDENCE/.scenario-telegram-compose.yaml"
+  "$NODE" "$HERE/server-telegram.mjs" setup --server "$(server_container)" --evidence "$EVIDENCE" --notebook-port "$INGEST_PORT" \
+    --token "$SERVER_TELEGRAM_TOKEN" --owner "$SERVER_TELEGRAM_OWNER" \
+    --ai-key "$GODSPEED_SCENARIO_AI_KEY" --ai-url "$AI_URL" --ai-model "$AI_MODEL" ||
+    fail 'the installed Docker Telegram setup did not hand the bot to its gateway'
 }

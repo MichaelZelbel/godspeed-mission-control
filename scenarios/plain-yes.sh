@@ -30,6 +30,11 @@ SCENARIO=plain-yes
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "$0")/scenario-lib.sh"
 . "$HERE/server-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+# shellcheck source=scenarios/server-fixture-ai.sh disable=SC1091
+. "$HERE/server-fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 
@@ -53,7 +58,7 @@ act() {
   server_fixture_prepare
   server_connects_the_model
   phase 'the owner on the installed Docker Telegram gateway, and the fixture asker'
-  server_telegram_setup
+  if fixture_ai_requested; then server_fixture_telegram_setup; else server_telegram_setup; fi
   server_remember_gateway
   printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] || fail 'the installed notebook would not make routines for the fixture goal'

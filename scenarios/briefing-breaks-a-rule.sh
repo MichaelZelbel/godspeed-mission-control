@@ -38,6 +38,7 @@ SCENARIO=briefing-breaks-a-rule
 . "$(dirname "$0")/scenario-lib.sh"
 # shellcheck source=scenarios/fixture-ai.sh disable=SC1091
 . "$HERE/fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 BANNED=Challenge
