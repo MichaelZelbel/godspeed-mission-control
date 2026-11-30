@@ -106,25 +106,40 @@ NODE=fixture_node
 elapsed=0
 trap 'status=$?; if [[ $BASHPID == $$ ]]; then printf "after %s seconds\n" "$elapsed"; update_cleanup "$status"; fi' EXIT
 
+mkfifo "$EVIDENCE/worker-started" "$EVIDENCE/worker-idle"
+exec {started_fd}<>"$EVIDENCE/worker-started"
+exec {idle_fd}<>"$EVIDENCE/worker-idle"
+
+fixture_worker() {
+  trap 'touch "$EVIDENCE/worker-stopped"; exit 143' TERM
+  printf '%s\n' "$BASHPID" >&"$started_fd"
+  read -r -t 10 -u "$idle_fd" || exit 42
+  exit 42
+}
+
 fixture_node() {
   if [[ $1 == "$HERE/fixture-ai.mjs" ]]; then
-    exec sleep 20
+    fixture_worker
   fi
   node "$@"
 }
 
-python3() { exec sleep 20; }
+python3() { fixture_worker; }
 
-# Drive the deadline separately from the real writers' scheduling.
+# Advance virtual time only after the recorded child can handle TERM.
 sleep() {
-  local marker=$EVIDENCE/.fixture-port
+  local marker=$EVIDENCE/.fixture-port worker_pid
+  if [[ $elapsed == 0 ]]; then
+    read -r -t 5 -u "$started_fd" worker_pid && [[ $worker_pid == "$FIXTURE_AI_PID" ]] || exit 42
+  fi
   elapsed=$((elapsed + $1))
   case "$case_name:$elapsed" in
     early:5 | last-interval:10) printf '49152' >"$marker" ;;
     empty:10) : >"$marker" ;;
     stopped:10)
       printf '49152' >"$marker"
-      fixture_ai_stop ;;
+      fixture_ai_stop
+      [[ -f $EVIDENCE/worker-stopped ]] || exit 42 ;;
   esac
 }
 
@@ -138,6 +153,10 @@ STARTUP
   ) || status=$?
   if [[ $status != "$expected_status" || $output != "$expected_output" ]]; then
     printf 'Fixture startup (%s) exited %s: %s\n' "$evidence" "$status" "$output" >&2
+    return 1
+  fi
+  if [[ ! -f $evidence/worker-stopped ]]; then
+    printf 'Fixture startup (%s) worker exited without handling TERM\n' "$evidence" >&2
     return 1
   fi
 }
