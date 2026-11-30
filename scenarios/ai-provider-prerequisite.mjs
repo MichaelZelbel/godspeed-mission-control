@@ -77,7 +77,8 @@ async function probe(env) {
   const headers = { Authorization: `Bearer ${key}` };
   const account = await request('/key', { headers });
   if ([401, 403].includes(account.status)) return `key or account rejected${httpStatus(account)}`;
-  if (account.data?.error || !account.data?.data || typeof account.data.data !== 'object') {
+  const accountDetails = account.data?.data;
+  if (account.data?.error || !accountDetails || typeof accountDetails !== 'object' || Array.isArray(accountDetails)) {
     return `key or account lookup failed${httpStatus(account)}`;
   }
 
@@ -104,7 +105,7 @@ async function probe(env) {
   if (completion.status === 503) return `free route unavailable${httpStatus(completion)}`;
   const answer = completion.data;
   const choice = Array.isArray(answer?.choices) ? answer.choices[0] : undefined;
-  if (answer?.error || answer?.model !== model || choice?.error || choice?.finish_reason === 'error'
+  if (answer?.error || answer?.model !== model || choice?.error || choice?.finish_reason !== 'stop'
       || choice?.message?.role !== 'assistant' || typeof choice.message.content !== 'string'
       || !choice.message.content.trim()
       || (answer.usage?.cost != null && !isZero(answer.usage.cost))) {

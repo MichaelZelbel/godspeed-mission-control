@@ -137,9 +137,11 @@ Settings files are read by a small reader of these scripts' own (`config_value` 
 `scenario-lib.sh`), not by importing the product's own reader, so a scenario is never the change
 checking itself.
 
-## The keys three of them need
+## Credentials for live scenario routes
 
-Named by the job, never in a file here (for the scenarios above that await their jobs, set them by hand):
+These credentials apply to the live routes. The eight [deterministic AI
+journeys](#deterministic-ai-on-disposable-runners) use synthetic credentials.
+Set live credentials in the job environment.
 
 | scenario | environment | what it is |
 | --- | --- | --- |

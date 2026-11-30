@@ -14,7 +14,7 @@ const sentinel = 'upstream-body-sentinel';
 const endpoint = { tag: 'nvidia', pricing: { prompt: '0', completion: '0', discount: 0 } };
 const account = { data: { data: { label: sentinel } } };
 const catalog = { data: { data: { id: model, endpoints: [endpoint] } } };
-const answer = { model, choices: [{ message: { role: 'assistant', content: 'Hello' } }], usage: { cost: 0 } };
+const answer = { model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'Hello' } }], usage: { cost: 0 } };
 const success = { data: answer };
 
 function run(t, responses, env = {}, expectedFailure) {
@@ -104,6 +104,9 @@ for (const [name, status, result] of [
   test(name, (t) => run(t, [{ status, data: sentinel }], {}, `${result} (HTTP ${status})`));
 }
 
+test('account data must be an object', (t) => {
+  run(t, [{ data: { data: [] } }], {}, 'key or account lookup failed');
+});
 test('catalog HTTP failure stays in the lookup phase', (t) => {
   run(t, [account, { status: 404, data: sentinel }], {}, 'free model lookup failed (HTTP 404)');
 });
@@ -132,6 +135,8 @@ for (const [name, response, result] of [
   ['wrong completion model', { data: { ...answer, model: 'other/model' } }, 'free completion failed'],
   ['positive cost', { data: { ...answer, usage: { cost: 0.01 } } }, 'free completion failed'],
   ['indexed choices object', { data: { ...answer, choices: { 0: answer.choices[0] } } }, 'free completion failed'],
+  ['missing finish reason', { data: { ...answer, choices: [{ message: answer.choices[0].message }] } }, 'free completion failed'],
+  ['truncated completion', { data: { ...answer, choices: [{ ...answer.choices[0], finish_reason: 'length' }] } }, 'free completion failed'],
   ['empty response', { data: { ...answer, choices: [] } }, 'free completion failed'],
 ]) {
   test(name, (t) => run(t, [account, catalog, response], {}, result));
