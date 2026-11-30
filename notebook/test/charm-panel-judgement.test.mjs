@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
 import {spawnSync} from 'node:child_process';
+import {channel} from 'node:diagnostics_channel';
 import {PassThrough} from 'node:stream';
 import {createService} from '../server/main.mjs';
 import {JUDGE_PROTOCOL} from '../../third-party/addons/godspeed-charm/lib/judge.mjs';
@@ -23,15 +24,32 @@ const START=Date.parse('2026-10-21T08:00:00Z');
 const VENT='This is useless, you are garbage and wrong again';
 const skip=process.platform==='win32';
 
-function setup(t,{judgeSeconds,model=true,answer='Understood.',turn}={}){
+function setup(t,{judgeSeconds,model=true,holdVentModel=false,answer='Understood.',turn}={}){
  process.env.GODSPEED_CHARM_NOW=new Date(START).toISOString();
  if(judgeSeconds)process.env.GODSPEED_CHARM_JUDGE_SECONDS=judgeSeconds;
  t.after(()=>{delete process.env.GODSPEED_CHARM_NOW;delete process.env.GODSPEED_CHARM_JUDGE_SECONDS;});
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-charm-panel-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const home=path.join(dir,'home'),root=path.join(dir,'root');fs.mkdirSync(path.join(home,'bin'),{recursive:true});fs.mkdirSync(root);
  const stub=path.join(home,'bin','godspeed-model');
- // Says "slip" for the vent and "unsure" for "hmm", "not" for anything else.
- fs.writeFileSync(stub,`#!${process.execPath}\nlet s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s).prompt;const v=/useless/.test(p)?'slip':/hmm/.test(p)?'unsure':'not';setTimeout(()=>console.log(JSON.stringify({text:JSON.stringify({verdict:v,language:'en'})})),Number(process.env.STUB_MODEL_MS||0));});\n`,{mode:0o755});
+ const release=holdVentModel?path.join(dir,'release-model'):null;
+ fs.writeFileSync(stub,`#!${process.execPath}
+const fs=require('node:fs');
+const {setTimeout:delay}=require('node:timers/promises');
+const release=${JSON.stringify(release)};
+let input='';
+process.stdin.on('data',chunk=>input+=chunk).on('end',async()=>{
+ const {prompt}=JSON.parse(input);
+ let verdict=/useless/.test(prompt)?'slip':/hmm/.test(prompt)?'unsure':'not';
+ if(release&&prompt.endsWith(${JSON.stringify('\n\n'+VENT)})){
+  while(!fs.existsSync(release)){
+   if(!fs.existsSync(${JSON.stringify(dir)}))return;
+   await delay(50);
+  }
+  verdict='not';
+ }
+ console.log(JSON.stringify({text:JSON.stringify({verdict,language:'en'})}));
+});
+`,{mode:0o755});
  if(!model)fs.rmSync(stub);
  const spawnProcess=(command,args,opts)=>{
   const child=new EventEmitter();child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();
@@ -39,10 +57,10 @@ function setup(t,{judgeSeconds,model=true,answer='Understood.',turn}={}){
   child.stdin.on('data',data=>queueMicrotask(()=>{try{turn?.(opts,String(data));}catch(error){child.stderr.write(String(error.stack));child.emit('close',1);return;}child.stdout.write(answer);child.emit('close',0);}));
   return child;
  };
- return {root,home,spawnProcess};
+ return {root,home,spawnProcess,stub,release};
 }
 async function panel(t,options){
- const {root,home,spawnProcess}=setup(t,options),provider=path.join(root,'provider.json');
+ const {root,home,spawnProcess,stub,release}=setup(t,options),provider=path.join(root,'provider.json');
  fs.writeFileSync(provider,JSON.stringify({url:'https://openrouter.ai/api/v1/chat/completions',key:'fictional-key',model:'fictional/model'}));
  fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openai-codex\n  default: fictional-own\n');
  const {nativeAgent}=await import('../core/native-agent.mjs');
@@ -51,9 +69,9 @@ async function panel(t,options){
  s.query.nativeHermesHome=home;
  // The record orders events by their moment, so each step is a minute after the one before.
  let minute=0;const tick=()=>{process.env.GODSPEED_CHARM_NOW=new Date(START+(++minute)*60000).toISOString();};
- const say=async message=>{tick();const r=await fetch(base+'/api/browser-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});assert.equal(r.status,200);return (await r.json()).reply;};
+ const say=async (message,signal)=>{tick();const r=await fetch(base+'/api/browser-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message}),signal});assert.equal(r.status,200);return (await r.json()).reply;};
  const op=input=>{tick();return s.domains.invoke('personal-operation',{type:'charm',...input});};
- return {say,op,s,home};
+ return {say,op,s,home,stub,release};
 }
 
 test('five vents in five new panel conversations each end with the question and record asked',{skip},async t=>{
@@ -134,12 +152,29 @@ test('a message the model is unsure about gets the question, as in the plugin',{
 });
 
 test('a model slower than the limit is not waited for: the word check answers',{skip},async t=>{
- process.env.STUB_MODEL_MS='8000';t.after(()=>{delete process.env.STUB_MODEL_MS;});
- const {say,op}=await panel(t,{judgeSeconds:'1'});
+ const {say,op,home,stub,release}=await panel(t,{judgeSeconds:'1',holdVentModel:true});
  await op({action:'start',words:'start'});
- const began=Date.now();
- assert.match(await say(VENT),/Back to 21\?/);
- assert.ok(Date.now()-began<6000,'the reply did not wait for the model');
+ const spawns=channel('child_process');
+ let launchedWithFixture=false;
+ const observe=({process:child})=>queueMicrotask(()=>{
+  // Node publishes the child before filling in its spawn arguments.
+  if(!child.pid)return;
+  const args=child.spawnargs;
+  const modelFlag=args.indexOf('--model-command');
+  if(args.includes('judge')&&modelFlag>=0&&args[modelFlag+1]===stub)launchedWithFixture=true;
+ });
+ spawns.subscribe(observe);
+ try{
+  assert.match(await say(VENT,AbortSignal.timeout(60_000)),/Back to 21\?/);
+  assert.equal(launchedWithFixture,true,'the judge launched with the gated model');
+  const entries=fs.readFileSync(path.join(home,auditLog),'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(entries.map(({verdict,source,why,did})=>({verdict,source,why,did})),[
+   {verdict:'ask',source:'words',why:'no-model requested',did:'asked'},
+  ]);
+ }finally{
+  spawns.unsubscribe(observe);
+  fs.writeFileSync(release,'');
+ }
  assert.equal(await say('What is the weather like?'),'Understood.');
 });
 
