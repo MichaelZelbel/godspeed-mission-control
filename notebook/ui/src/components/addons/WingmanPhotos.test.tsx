@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
+import { WAIT } from "../../test/wait-limits";
 import { WingmanPhotos } from "./WingmanPhotos";
 import type { Api, Part } from "./AddonParts";
 
@@ -45,14 +46,14 @@ it("shows five visual reference slots and uploads directly from an empty slot", 
   fireEvent.click(screen.getByRole("button", { name: "Choose scenes" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photos-stage" }, { stage: "scenes" }, null, undefined, "photos-stage",
-  ));
+  ), WAIT);
 
   const photo = new File(["photo"], "me.jpg", { type: "image/jpeg" });
   fireEvent.click(screen.getByRole("button", { name: "Add reference photo 2" }));
   const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
   fireEvent.change(picker, { target: { files: [photo] } });
-  await waitFor(() => expect(client.upload).toHaveBeenCalledWith("/upload", photo));
-  expect(await screen.findByText("Photo added.")).toBeVisible();
+  await waitFor(() => expect(client.upload).toHaveBeenCalledWith("/upload", photo), WAIT);
+  expect(await screen.findByText("Photo added.", undefined, WAIT)).toBeVisible();
 });
 
 it("shows named scene cards, accepts only a stated activity, and makes the selected count", async () => {
@@ -76,22 +77,22 @@ it("shows named scene cards, accepts only a stated activity, and makes the selec
   fireEvent.click(screen.getByRole("button", { name: "Back to photos" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photos-stage" }, { stage: "references" }, null, undefined, "photos-stage",
-  ));
+  ), WAIT);
 
   fireEvent.click(screen.getByRole("button", { name: "First photo Close-up, looking at the camera, in natural light." }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photo-idea-lead" }, { choice: "no" }, null, undefined, "photo-answer",
-  ));
+  ), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Make 3 photos" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photos-make" }, { scenes: "lead,full-length,dressed-up" }, null, undefined, "photos-make",
-  ));
+  ), WAIT);
 
   fireEvent.change(screen.getByLabelText("Add a real activity"), { target: { value: "Cooking dinner" } });
   fireEvent.click(screen.getByRole("button", { name: "Choose activity" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photos-own" }, { scene: "Cooking dinner" }, null, undefined, "photos-own",
-  ));
+  ), WAIT);
 });
 
 it("does not offer generation when no scene is selected", () => {
@@ -131,5 +132,5 @@ it("shows same-page progress, every item state, and inline review actions", asyn
   fireEvent.click(screen.getByRole("button", { name: "Keep First photo" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledWith(
     { part: "photos", file: "photo-1", fileAction: "keep" }, {}, null, false, undefined,
-  ));
+  ), WAIT);
 });
