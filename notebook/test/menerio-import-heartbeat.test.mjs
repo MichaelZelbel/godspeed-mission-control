@@ -15,12 +15,14 @@ import {MenerioImport} from '../server/menerio-import.mjs';
 // import now keeps the heartbeat moving, for as long as its own limit.
 const minimumBeats=5;
 const beatEvery=20;
+const progressBudget=5000;
 
 async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-import-beat-'));
   const store=new Store(root);
   const exited=Promise.withResolvers();
-  let worker,beatsBeforeExit;
+  const waitCell=new Int32Array(new SharedArrayBuffer(4));
+  let worker,beatsBeforeExit,blockingResult;
   let beats=0;
 
   class ImportWorker extends EventEmitter{
@@ -29,7 +31,7 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
       worker=this;
       if(blocksEventLoop)queueMicrotask(()=>{
         // Start after listener registration and complete without yielding to timers.
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,100);
+        blockingResult=Atomics.wait(waitCell,0,0,100);
         this.finish(0);
       });
     }
@@ -46,7 +48,10 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
     beatEvery,
     beat(){
       beats++;
-      if(!blocksEventLoop&&beatsBeforeExit===undefined&&beats===minimumBeats)queueMicrotask(()=>worker.finish(0));
+      if(blocksEventLoop||beatsBeforeExit!==undefined)return;
+      // Delay dispatch after the first periodic beat past the old 200 ms exit timer.
+      if(beats===2)Atomics.wait(waitCell,0,0,260);
+      if(beats===minimumBeats)queueMicrotask(()=>worker.finish(0));
     }
   });
   t.after(async ()=>{
@@ -54,15 +59,20 @@ async function checkImportHeartbeat(t,{blocksEventLoop=false}={}){
     fs.rmSync(root,{recursive:true,force:true});
   });
   job.save({id:'job-1',state:'ready',startedAt:new Date().toISOString(),summary:{}});
-  await job.start({action:'apply',id:'job-1'});
-
   // The watchdog also keeps the loop alive while the heartbeat timer is unref'ed.
-  const watchdog=setTimeout(()=>exited.reject(new Error(`worker did not exit within 5 seconds (observed ${beats} beats)`)),5000);
+  const deadline=performance.now()+progressBudget;
+  const progressError=()=>new Error(`import startup and worker exit exceeded ${progressBudget} ms (observed ${beats} beats)`);
+  const expired=Promise.withResolvers();
+  const watchdog=setTimeout(()=>expired.reject(progressError()),progressBudget);
   try{
-    await exited.promise;
+    const started=job.start({action:'apply',id:'job-1'});
+    await Promise.race([expired.promise,Promise.all([started,exited.promise])]);
+    // A synchronous stall can let completion microtasks run before the overdue timer.
+    if(performance.now()>=deadline)throw progressError();
   }finally{
     clearTimeout(watchdog);
   }
+  if(blocksEventLoop)assert.equal(blockingResult,'timed-out','the blocking wait ran to completion');
   assert.ok(beatsBeforeExit>=minimumBeats,`expected at least ${minimumBeats} beats before worker exit, saw ${beatsBeforeExit}`);
   assert.equal(beats,beatsBeforeExit+1,'worker exit sends a final heartbeat');
   await wait(5*beatEvery);
@@ -76,6 +86,6 @@ test('a running Menerio import keeps the heartbeat moving until it ends',async t
 test('the heartbeat check rejects an import that blocks the notebook event loop',async t=>{
   await assert.rejects(checkImportHeartbeat(t,{blocksEventLoop:true}),{
     code:'ERR_ASSERTION',
-    message:'expected at least 5 beats before worker exit, saw 1'
+    message:`expected at least ${minimumBeats} beats before worker exit, saw 1`
   });
 });
