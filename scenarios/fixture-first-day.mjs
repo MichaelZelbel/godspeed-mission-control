@@ -1,3 +1,8 @@
+export function isBriefVerification(input) {
+  return input?.kind === 'brief-verification' &&
+    ['source-facts', 'plain-words-and-delivery'].includes(input.check);
+}
+
 const goal = 'Prepare a practical household emergency-kit checklist by Sunday.';
 const goalId = 'prepare-a-practical-household-emergency-kit-checklist-by-sun';
 const workId = 'W-000-first-day-emergency-kit';
@@ -128,11 +133,10 @@ export function firstDayReply(input, data, user) {
     const draft = firstDayDraft(data.context);
     if (draft) return ['first-day-brief', draft];
   }
-  if (data?.kind === 'brief-verification' && ['source-facts', 'plain-words-and-delivery'].includes(data.check)) {
+  if (isBriefVerification(data)) {
     const { sources, draft } = data.context ?? {};
     const expected = firstDayDraft(sources);
-    if (expected && typeof draft === 'string' && draft.includes(sources.done_line) &&
-        expected.split('\n\n').every(line => draft.includes(line))) {
+    if (expected && draft === sources.done_line + '\n\n' + expected) {
       return ['first-day-' + data.check, JSON.stringify({ passed: true, reason: 'The draft reports the goal and the checked work from its sources.',
         rejection_scope: 'non-source', rejected_source_ids: [] })];
     }

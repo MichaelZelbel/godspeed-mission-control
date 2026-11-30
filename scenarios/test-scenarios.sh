@@ -6777,6 +6777,13 @@ else
   bad "fixture-ai: its node --test cases fail"
 fi
 
+if bash "$ROOT/scenarios/test-fixture-routing.sh" >"$TMP/fixture-routing.log" 2>&1; then
+  ok "fixture-ai: the wrapper, container handoff and cleanup cases pass"
+else
+  cat "$TMP/fixture-routing.log"
+  bad "fixture-ai: the wrapper, container handoff and cleanup cases fail"
+fi
+
 # ================================================================ the night's report
 section "ai-provider-prerequisite.mjs: its node --test cases"
 if node --test "$ROOT/scenarios/test-ai-provider-prerequisite.mjs" >"$TMP/ai-provider-prerequisite.log" 2>&1; then

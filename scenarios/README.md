@@ -174,19 +174,23 @@ GODSPEED_SCENARIO_AI_FIXTURE=1 bash scenarios/briefing-breaks-a-rule.sh <stage-r
 
 The acting part uses a fresh loopback provider and synthetic credentials.
 For the Docker journeys the provider listens inside the installed container
-on loopback TLS. The container trusts a private certificate for the duration
-of the run and is disconnected from external Docker networks before receiving
-synthetic AI credentials.
+on loopback TLS. The container is recreated in Docker’s loopback-only network mode with a
+private certificate. Each recreation is checked before credentials are handed
+over, and `fixture-network.txt` records that check.
 `ai.txt` labels the evidence as fixture-only and `fixture-ai.log` contains
 request classes and matched branches. The scenario fails if an expected
-request is missing or a request is rejected by the fixture. Pass the evidence
+match is missing or the fixture records an `unmatched` request. Expected
+discovery responses, including HTTP 401 and 404, have their own log entries. Pass the evidence
 folder to the same script with `--check` to replay the product judgment without
 starting a provider.
 
 The separate `node scenarios/ai-provider-prerequisite.mjs` command checks live
 completion on the designated OpenRouter `GODSPEED_SCENARIO_AI_FREE_MODEL`.
-It requires the scenario provider URL and key and verifies zero pricing before
-attempting a completion. Run it separately from the deterministic journeys.
+Set `GODSPEED_SCENARIO_AI_URL` to `https://openrouter.ai/api/v1`,
+`GODSPEED_SCENARIO_AI_FREE_MODEL` to a concrete `author/model:free` ID, and
+`GODSPEED_SCENARIO_AI_KEY` to the scenario account key. Only the live probe
+needs these inputs. It verifies zero pricing before attempting a completion.
+The eight journeys select fixture mode automatically on pull requests.
 
 `GODSPEED_SCENARIO_AI_URL` and `GODSPEED_SCENARIO_AI_MODEL` have no default: a scenario that needs an AI fails with a plain sentence naming whichever is missing. The capped OpenRouter test account runs at `https://openrouter.ai/api/v1` with `anthropic/claude-haiku-5.5`, set as repository variables, and the key is the secret `GODSPEED_SCENARIO_AI_KEY`. The scenarios refuse a model that is not a small Claude Haiku model. Their Docker Telegram setup chooses OpenRouter for that URL (or Anthropic for `https://api.anthropic.com/v1`) and verifies that the installed assistant uses the configured model.
 

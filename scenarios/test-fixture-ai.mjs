@@ -89,6 +89,10 @@ for (const scenario of ['briefing-breaks-a-rule', 'brief-asked-in-chat']) {
       assert.equal(JSON.parse(await reply(await post({ kind: 'brief-verification', check,
         context: { sources, draft } }))).passed, true);
     }
+    for (const check of ['source-facts', 'plain-words-and-delivery']) {
+      assert.equal((await post({ kind: 'brief-verification', check,
+        context: { sources, draft: draft + '\n\nYour paid subscription was renewed.' } })).status, 422);
+    }
     assert.equal((await post({ kind: 'brief-verification', check: 'source-facts',
       context: { sources, draft: 'Another draft.' } })).status, 422);
     assert.equal((await post({ kind: 'morning-brief', phase: 'write',
@@ -136,13 +140,17 @@ test('the Telegram fixture serves the six translations and refuses a cron transl
   const cases = JSON.parse(await readFile(source('telegram-language-cases.json')));
   const entries = [];
   for (const item of cases) {
-    const response = await fixture.send([user('Translate this text into English:\n\n' + item.draft)]);
+    const target = item.name === 'chat-de' ? 'German' : 'English';
+    const response = await fixture.send([user('Translate this text into ' + target + ':\n\n' + item.draft)]);
     if (item.source === 'cron') {
       assert.equal(response.status, 422);
       entries.push('unmatched');
     } else {
       assert.equal(await reply(response), item.translation);
       entries.push('completion translate-' + item.name);
+      const wrongTarget = target === 'German' ? 'English' : 'German';
+      assert.equal((await fixture.send([user('Translate this text into ' + wrongTarget + ':\n\n' + item.draft)])).status, 422);
+      entries.push('unmatched');
     }
   }
   assert.equal(await fixture.log(), entries.join('\n') + '\n');
@@ -216,6 +224,7 @@ Working directory: ${root}. Godspeed: ${root}. Assistant: hermes.`);
   const verify = draft => post({ kind: 'brief-verification', check: 'source-facts', context: { sources, draft } });
   assert.equal((await verify(draft)).status, 422);
   assert.equal(JSON.parse(await reply(await verify(done + '\n\n' + draft))).passed, true);
+  assert.equal((await verify(done + '\n\n' + draft + '\n\nYour package has shipped.')).status, 422);
   assert.equal((await post({ kind: 'morning-brief', phase: 'write',
     context: { ...sources, done_line: null } })).status, 422);
 });

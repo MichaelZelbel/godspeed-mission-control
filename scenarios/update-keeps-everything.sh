@@ -235,6 +235,7 @@ process.stdout.write(jobs.map(j=>String(j&&j.name||"")).join("\n")+"\n");
 }
 
 act() {
+  trap 'update_cleanup "$?"' EXIT
   fixture_ai_clear_inputs
   fixture_ai_requested || need_the_ai_key "the owner's chat with the assistant"
   fresh_evidence

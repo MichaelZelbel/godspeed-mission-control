@@ -11,6 +11,8 @@ server_fixture_prepare() {
   cat >"$dir/compose.yaml" <<EOF_COMPOSE
 services:
   godspeed:
+    network_mode: none
+    ports: !reset []
     extra_hosts:
       - "openrouter.ai:127.0.0.1"
     volumes:
@@ -34,7 +36,7 @@ EOF_COMPOSE
 }
 
 server_fixture_recreate() {
-  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" "$@" up -d --force-recreate >&2 ||
+  server_compose "${SERVER_FIXTURE_COMPOSE[@]}" "$@" up -d --no-deps --force-recreate godspeed >&2 ||
     fail 'the server could not restart with fixture AI trust'
   server_healthy 300 || fail 'the server is not healthy with fixture AI trust'
   server_fixture_start
@@ -42,13 +44,17 @@ server_fixture_recreate() {
 
 server_fixture_start() {
   [ -n "${SERVER_FIXTURE_CONFIG:-}" ] || return 0
-  local container networks network dir=$SERVER_FIXTURE_DIR
+  local container isolation dir=$SERVER_FIXTURE_DIR
   container=$(server_container) && [ -n "$container" ] || fail 'the Docker AI fixture found no server'
-  networks=$(sudo docker inspect -f '{{range $name, $network := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$container") ||
+  # Check the new container before passing it credentials, even on a Telegram recreation.
+  isolation=$(sudo docker inspect -f '{{.HostConfig.NetworkMode}}{{range $name, $network := .NetworkSettings.Networks}} {{$name}}{{end}}' "$container") ||
     fail 'the Docker AI fixture could not inspect server networks'
-  for network in $networks; do
-    sudo docker network disconnect "$network" "$container" || fail 'the Docker AI fixture could not isolate the server'
-  done
+  case "$isolation" in
+    none|'none none') ;;
+    *) fail 'the Docker AI fixture server has a network outside loopback' ;;
+  esac
+  printf '%s %s\n' "$container" "$isolation" >>"$EVIDENCE/fixture-network.txt" ||
+    fail 'the Docker AI fixture isolation evidence could not be saved'
   SERVER_FIXTURE_CONTAINER=$container
   sudo docker exec "$container" mkdir -m 700 /tmp/scenario-ai &&
     sudo docker cp "$HERE/fixture-ai.mjs" "$container:/tmp/scenario-ai/fixture-ai.mjs" &&

@@ -33,9 +33,22 @@ serve_stand_in_releases() { # <folder>
     fail "no free port could be found for the stand-in releases"
   python3 -m http.server --bind 127.0.0.1 --directory "$1" "$port" >"$1.log" 2>&1 &
   RELEASES_PID=$!
-  trap 'kill "$RELEASES_PID" 2>/dev/null || true' EXIT
+  trap 'update_cleanup "$?"' EXIT
   RELEASES_URL=http://127.0.0.1:$port
   wait_for 30 "the stand-in releases to answer" releases_answer ||
     fail "the stand-in releases at $RELEASES_URL did not answer"
   say "GitHub's releases stand in at $RELEASES_URL"
+}
+
+stop_stand_in_releases() {
+  [ -n "$RELEASES_PID" ] || return 0
+  kill "$RELEASES_PID" 2>/dev/null || true
+  wait "$RELEASES_PID" 2>/dev/null || true
+}
+
+update_cleanup() {
+  local status=$1
+  if declare -F fixture_ai_stop >/dev/null; then fixture_ai_stop; fi
+  stop_stand_in_releases
+  exit "$status"
 }

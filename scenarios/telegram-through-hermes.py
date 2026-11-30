@@ -116,7 +116,10 @@ def serve(args):
     config = json.load(sys.stdin) if args.cases else None
     if config:
         cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
-        table = {case["draft"]: (case["name"], case["translation"]) for case in cases if case.get("source") != "cron"}
+        table = {
+            case["draft"]: (case["name"], case["translation"], "German" if case["name"] == "chat-de" else "English")
+            for case in cases if case.get("source") != "cron"
+        }
     else:
         table = {text: ("", answer) for text, answer in json.loads(Path(args.table).read_text(encoding="utf-8")).items()}
 
@@ -135,7 +138,9 @@ def serve(args):
                 if config and (self.path != "/v1/chat/completions"
                                or self.headers.get("Authorization") != "Bearer " + config["key"]
                                or body.get("model") != config["model"]
-                               or not separator or not instruction.startswith("Translate this ")):
+                               or not separator or not match
+                               or instruction not in (f"Translate this text into {match[2]}:",
+                                                      f"Translate this {'English' if match[2] == 'German' else 'German'} text into {match[2]}:")):
                     match = None
             except (KeyError, TypeError, ValueError, IndexError, AttributeError):
                 match = None
@@ -144,7 +149,7 @@ def serve(args):
                 self.send_json(200 if match else 500, response)
                 return
             if match:
-                name, answer = match
+                name, answer, _ = match
                 log("completion translate-" + name)
                 self.send_json(200, {"id": "chatcmpl-scenario", "created": 1, "object": "chat.completion",
                                      "model": body.get("model"),

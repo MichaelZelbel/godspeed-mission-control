@@ -103,7 +103,7 @@ async function probe(env) {
   });
   if (completion.status === 503) return `free route unavailable${httpStatus(completion)}`;
   const answer = completion.data;
-  const choice = answer?.choices?.[0];
+  const choice = Array.isArray(answer?.choices) ? answer.choices[0] : undefined;
   if (answer?.error || answer?.model !== model || choice?.error || choice?.finish_reason === 'error'
       || choice?.message?.role !== 'assistant' || typeof choice.message.content !== 'string'
       || !choice.message.content.trim()

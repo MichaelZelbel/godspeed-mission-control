@@ -188,10 +188,9 @@ show_assistant_home() {
 # A model whose name ends in :free costs nothing, so it keeps that intent (pull requests try one first).
 AI_URL=${GODSPEED_SCENARIO_AI_URL:-}
 AI_MODEL=${GODSPEED_SCENARIO_AI_MODEL:-}
-FIXTURE_AI_URL=''
 check_the_ai_settings() {
   if [ -n "${FIXTURE_AI_URL:-}" ] && [ "$AI_URL" = "$FIXTURE_AI_URL" ] &&
-    [ "$AI_MODEL" = scenario/fixture ] && kill -0 "$FIXTURE_AI_PID" 2>/dev/null; then
+    [ "$AI_MODEL" = "$FIXTURE_AI_MODEL" ] && kill -0 "$FIXTURE_AI_PID" 2>/dev/null; then
     return
   fi
   [ -n "$AI_URL" ] || fail "GODSPEED_SCENARIO_AI_URL is not set in this job's environment (a repository variable), so the checks do not know which AI service to use"

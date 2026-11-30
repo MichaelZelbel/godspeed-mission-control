@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
-import { firstDayReply, researchPath, researchSource } from './fixture-first-day.mjs';
+import { firstDayReply, isBriefVerification, researchPath, researchSource } from './fixture-first-day.mjs';
 
 const [scenario, readyFile, logFile] = process.argv.slice(2);
 const { key, model, tls } = JSON.parse(readFileSync(0, 'utf8'));
@@ -31,10 +31,11 @@ function briefReply(input) {
     const draft = briefDraft(input.context);
     if (draft) return ['brief-draft', draft];
   }
-  if (input?.kind === 'brief-verification' && ['source-facts', 'plain-words-and-delivery'].includes(input.check)) {
+  if (isBriefVerification(input)) {
     const expected = briefDraft(input.context?.sources);
     const draft = input.context?.draft;
-    if (expected && typeof draft === 'string' && expected.split('\n\n').every(line => draft.includes(line))) {
+    // Every paragraph must be accounted for by the controlled sources and fixture draft.
+    if (expected && draft === expected) {
       return [input.check, JSON.stringify({ passed: true, reason: 'The draft matches the supplied briefing sources.',
         rejection_scope: 'non-source', rejected_source_ids: [] })];
     }

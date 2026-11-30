@@ -21,15 +21,24 @@ process.stdout.write(JSON.stringify({key:"scenario-"+randomUUID(), model:"scenar
     python3 "$HERE/telegram-through-hermes.py" serve --cases "$1" --ready "$ready"       --match-log "$FIXTURE_AI_LOG" <<<"$config" &
   fi
   FIXTURE_AI_PID=$!
-  trap 'kill "$FIXTURE_AI_PID" 2>/dev/null || true; wait "$FIXTURE_AI_PID" 2>/dev/null || true' EXIT
+  if ! declare -F update_cleanup >/dev/null; then
+    trap 'fixture_ai_stop' EXIT
+  fi
   wait_for 10 "the fixture AI to listen on loopback" test -s "$ready" ||
     fail "the fixture AI did not start"
   FIXTURE_AI_URL="http://127.0.0.1:$(cat "$ready")/v1"
   AI_URL=$FIXTURE_AI_URL
-  AI_MODEL=$(printf '%s' "$config" | "$NODE" -pe 'JSON.parse(require("fs").readFileSync(0)).model')
+  FIXTURE_AI_MODEL=$(printf '%s' "$config" | "$NODE" -pe 'JSON.parse(require("fs").readFileSync(0)).model')
+  AI_MODEL=$FIXTURE_AI_MODEL
   GODSPEED_SCENARIO_AI_KEY=$(printf '%s' "$config" | "$NODE" -pe 'JSON.parse(require("fs").readFileSync(0)).key')
   export GODSPEED_SCENARIO_AI_KEY
   printf '%s\n' 'fixture-only AI' >"$EVIDENCE/ai.txt"
+}
+
+fixture_ai_stop() {
+  [ -n "${FIXTURE_AI_PID:-}" ] || return 0
+  kill "$FIXTURE_AI_PID" 2>/dev/null || true
+  wait "$FIXTURE_AI_PID" 2>/dev/null || true
 }
 
 fixture_ai_require_matches() {

@@ -131,6 +131,7 @@ for (const [name, response, result] of [
   ['choice error', { data: { ...answer, choices: [{ ...answer.choices[0], error: sentinel }] } }, 'free completion failed'],
   ['wrong completion model', { data: { ...answer, model: 'other/model' } }, 'free completion failed'],
   ['positive cost', { data: { ...answer, usage: { cost: 0.01 } } }, 'free completion failed'],
+  ['indexed choices object', { data: { ...answer, choices: { 0: answer.choices[0] } } }, 'free completion failed'],
   ['empty response', { data: { ...answer, choices: [] } }, 'free completion failed'],
 ]) {
   test(name, (t) => run(t, [account, catalog, response], {}, result));
