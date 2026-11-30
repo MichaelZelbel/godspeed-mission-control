@@ -313,7 +313,7 @@ it("displays the trimmed text after the idle check", async () => {
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
   expect(about).toHaveValue("Unfinished");
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Unfinished");
-  expect(writes.map(write => write.values)).toEqual([{ about: "Unfinished " }]);
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: preview.id, values: { about: "Unfinished " } }]);
 });
 
 it("removes blank list rows after the idle check", async () => {
@@ -324,7 +324,7 @@ it("removes blank list rows after the idle check", async () => {
   fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled(), WAIT);
   expect(screen.queryByRole("textbox", { name: "Likes 2" })).toBeNull();
-  expect(writes.map(write => write.values)).toEqual([{ likes: ["apples", ""] }]);
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: listPreview.id, values: { likes: ["apples", ""] } }]);
 });
 
 it("keeps the edited draft and queues independent drafts until explicitly reviewed", async () => {
