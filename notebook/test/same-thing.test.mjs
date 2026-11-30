@@ -89,21 +89,32 @@ test('fact lookups stay bounded from 200 to 20,000 facts', t => {
     const elapsedMs = performance.now() - started;
     const cpuMs = (cpu.user + cpu.system) / 1000;
     t.diagnostic(`${size} facts, ${lookupCount} lookups: ${cpuMs.toFixed(2)} ms CPU, ${elapsedMs.toFixed(2)} ms elapsed`);
-    return {size, index, cpuMs};
+    return {size, cpuMs};
   });
   const [, large] = samples;
   assert.ok(large.cpuMs < 3000, `Building the index for ${large.size} facts and running ${lookupCount} lookups used ${large.cpuMs} ms CPU (limit: under 3000 ms)`);
 
-  // Count keyed probes and candidates separately from the CPU sample.
-  const peaks = samples.map(({size, index}) => {
+  // Also catch a scan if a future lookup adds a raw Map outside the fact map factory.
+  let activeLookup;
+  for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) {
+    const iterate = Map.prototype[method];
+    t.after(() => { Map.prototype[method] = iterate; });
+    Map.prototype[method] = function (...args) {
+      if (activeLookup) assert.fail(`${activeLookup}: scanned a map via ${String(method)}`);
+      return Reflect.apply(iterate, this, args);
+    };
+  }
+
+  const peaks = samples.map(({size}) => {
     let work = 0;
-    let query = 0;
-    for (const shelf of [index.known, index.suggested]) {
-      for (const map of [shelf.facts, shelf.values, shelf.kinds]) {
-        const get = map.get;
-        t.mock.method(map, 'get', function (key) {
+    // Hide the backing Map so even a direct call to a Map prototype method cannot enumerate it.
+    const makeFactMap = () => {
+      const entries = new Map();
+      return {
+        set(key, entry) { entries.set(key, entry); },
+        get(key) {
           work++;
-          const entry = get.call(this, key);
+          const entry = entries.get(key);
           if (!Array.isArray(entry)) return entry;
           return new Proxy(entry, {
             get(target, property, receiver) {
@@ -111,17 +122,22 @@ test('fact lookups stay bounded from 200 to 20,000 facts', t => {
               return Reflect.get(target, property, receiver);
             },
           });
-        });
-        for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) {
-          t.mock.method(map, method, () => assert.fail(`${size} facts, lookup ${query}: scanned a whole fact map via ${String(method)}`));
-        }
-      }
-    }
+        },
+      };
+    };
+    const index = sameIndex({claims: claims(size)}, {makeFactMap});
 
     let peak = 0;
-    for (query = 0; query < lookupCount; query++) {
+    for (let query = 0; query < lookupCount; query++) {
+      const item = lookup(query);
       work = 0;
-      const match = index.match(lookup(query));
+      activeLookup = `${size} facts, lookup ${query}`;
+      let match;
+      try {
+        match = index.match(item);
+      } finally {
+        activeLookup = undefined;
+      }
       const number = query * 7;
       const context = `${size} facts, lookup ${query} (${work} work units)`;
       const hit = number < size;

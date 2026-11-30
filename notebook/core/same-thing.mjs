@@ -173,7 +173,15 @@ export function readThing(item, {people = new Map(), fields = fieldList(), note 
 
 // One list of things (the notebook's records, or the suggestions made so far) with its lookups.
 class Shelf {
-  constructor() { this.facts = new Map(); this.values = new Map(); this.kinds = new Map(); this.days = new Map(); this.people = new Map(); this.relations = new Map(); this.links = new Map(); }
+  constructor(makeFactMap) {
+    this.facts = makeFactMap();
+    this.values = makeFactMap();
+    this.kinds = makeFactMap();
+    this.days = new Map();
+    this.people = new Map();
+    this.relations = new Map();
+    this.links = new Map();
+  }
   static push(map, key, value) { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); }
   add(thing) {
     if (thing.kind === 'fact' && thing.value) {
@@ -225,8 +233,9 @@ const WITHDRAWN = 'withdrawn';
 // The index of a notebook's records and suggestions (lists as knownRecords gives them), made once per
 // run. `known` holds what the notebook has; `suggested` every suggestion ever made, in any status,
 // except one withdrawn because its words left its note (review-sources.mjs), plus what this run adds.
-export function sameIndex(records, {fields = fieldList(), note = null} = {}) {
-  const people = new Map((records.contacts || []).map(c => [c.id, c])), known = new Shelf(), suggested = new Shelf();
+export function sameIndex(records, {fields = fieldList(), note = null, makeFactMap = () => new Map()} = {}) {
+  const people = new Map((records.contacts || []).map(c => [c.id, c]));
+  const known = new Shelf(makeFactMap), suggested = new Shelf(makeFactMap);
   const read = (item, at = note) => readThing(item, {people, fields, note: at});
   for (const c of records.claims || []) if (!c.removed_at) known.add({...read({...c, type: 'claims'}), record: c});
   for (const m of records.moments || []) if (!m.removed_at) {
