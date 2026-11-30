@@ -2,12 +2,12 @@ import { supabase } from "@/integrations/supabase/client";
 import { AI_UNREADABLE } from "../../../core/no-ai.mjs";
 import { ADDON_CHAT_FUNCTION } from "../../../core/notebook-chat.mjs";
 import { functionErrorMessage } from "@/lib/function-error";
+import type { DiscussionSelector } from "../../../shared/addon-wire.mjs";
 
 import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalRequest, type ProposalResult } from "../../../shared/addon-proposal.ts";
 export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from "../../../shared/addon-proposal.ts";
 
-import type { DiscussionSelector } from "../../../shared/addon-wire.mjs";
-export type { DiscussionSelector };
+export type { DiscussionSelector } from "../../../shared/addon-wire.mjs";
 export const DISCUSSION_STARTER = "Help me think through this discussion.";
 
 export type AddonTurnContext = {

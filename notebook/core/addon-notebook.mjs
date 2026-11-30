@@ -253,15 +253,17 @@ function reply(r,{managed=false,observation=false,start=false,expectedJob}={}){
   if(r.code!==0)return invalid;
   try{
     const v=JSON.parse(r.stdout);
-    const job=validJobId(v?.job)?v.job:undefined;
+    const job=(managed||start?validJobId(v?.job):jobPattern.test(v?.job||''))?v.job:undefined;
     const state=start&&v?.state===undefined&&job?'working':v?.state;
+    if(!['done','failed','working','ask'].includes(state))return invalid;
     if(expectedJob){
       if((state==='working'||state==='ask')&&job!==expectedJob||v.job!==undefined&&job!==expectedJob)return invalid;
     }else if(managed&&(observation?state==='ask':state==='working'&&!job))return invalid;
-    return readActionReply({
+    const answer=readActionReply({
       ...(v.choices===undefined?{}:{choices:v.choices}),
       state,message:(typeof v.message==='string'?v.message.trim():'')||(state==='failed'?failed.message:''),
       refresh:v.refresh===true,...(job?{job}:{}),...(typeof v.progress==='number'?{progress:v.progress}:{}),
     });
+    return answer;
   }catch{return invalid;}
 }

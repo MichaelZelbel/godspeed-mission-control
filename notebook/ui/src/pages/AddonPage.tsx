@@ -12,7 +12,7 @@ import { askAddon, fieldProposal, type AddonReply, type AddonFieldValue, type Ad
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from "@/lib/addon-pages";
 
-import { answerUrl, jobScopeFields, jobUrl, stopUrl } from "../../../shared/addon-routes.mjs";
+import { answerUrl, jobUrl, stopUrl, JOB_SCOPE_FIELDS } from "../../../shared/addon-routes.mjs";
 import { KEEP_CURRENT, PREPARE_AGAIN } from "../../../shared/addon-proposal.ts";
 import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
 
@@ -178,7 +178,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     },
     observe: async (jobScope, job) => {
       const scope = new URLSearchParams({ page: pageId! });
-      for (const field of jobScopeFields) {
+      for (const field of JOB_SCOPE_FIELDS) {
         const value = jobScope[field];
         if (value !== undefined) scope.set(field, value);
       }

@@ -17,17 +17,17 @@ import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { openAddonChat } from "./AddonChatDock";
 import { addonPagePath } from "@/lib/addon-pages";
-
-import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
 import type { ActionReply, PublicFileAction } from "../../../../shared/addon-wire.mjs";
-export type { ActionReply, JobScope };
+import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
 export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
+export type { JobScope } from "../../../../shared/addon-routes.mjs";
 export type ListedJob = JobScope & { job: string };
+export type { ActionReply } from "../../../../shared/addon-wire.mjs";
 export type Api = {
   save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
   actLegacy: (part: string, command: string, input: Record<string, string>) => Promise<ActionReply>;
@@ -427,7 +427,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   const answerPhase = jobAnswer?.state === "ask" ? jobAnswer.phase : undefined;
   const waiting = !!answerPhase;
   const phase = observedAnswer?.phase;
-  const showStop = (active || waiting) && job === listedJob && (!continuable || !!observedAnswer);
+  const showStop = (active || waiting) && job === listedJob && (!continuable || !!observedAnswer && observedAnswer !== reconnecting);
   const current = useRef(job);
   useEffect(() => { current.current = job; }, [job]);
   useEffect(() => {
@@ -519,7 +519,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     if (!job || changing.current) return;
     const operation = response === undefined
       ? showStop && (() => api.stop(scope, job, phase))
-      : answerPhase && (() => api.answer(scope, job, answerPhase, response));
+      : waiting && answerPhase && (() => api.answer(scope, job, answerPhase, response));
     if (!operation) return;
     changing.current = true;
     pollGeneration.current++;

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AddonPart, type Api } from "./AddonParts";
 
@@ -59,25 +59,30 @@ it("keeps the legacy free-text answer and edited input", async () => {
   expect(submit.mock.calls[1][2]).toEqual({ name: "Edited", answer: "Next week" });
 });
 
-it("answers a phased start question while the first observation is pending", async () => {
-  const job = "lookup-job";
-  const phase = "da6a779c-d160-4c26-8c23-b74112948c9c";
-  const answer = vi.fn().mockResolvedValue({ state: "done", message: "Saved." });
+it("answers a managed question from the start reply before its first poll finishes", async () => {
+  const phase = "9be9daa9-45dd-4662-afe7-f2fc9bab0646";
   const api: Api = {
-    act: vi.fn().mockResolvedValue({ state: "ask", message: "What next?", choices, job, phase }),
+    actLegacy: vi.fn(),
+    act: vi.fn().mockResolvedValue({ state: "ask", message: "Keep this?", job: "attempt-1", phase,
+      choices: [{ id: "keep", title: "Keep" }] }),
+    job: vi.fn(),
     observe: vi.fn(() => new Promise(() => {})),
-    answer,
-    actLegacy: vi.fn(), job: vi.fn(), stop: vi.fn(), upload: vi.fn(), save: vi.fn(), refresh: vi.fn(),
+    stop: vi.fn(),
+    answer: vi.fn().mockResolvedValue({ state: "done", message: "Kept." }),
+    upload: vi.fn(),
+    save: vi.fn(),
+    refresh: vi.fn(),
   };
   const lookup = (jobs: { part: string; job: string }[]) => <AddonPart addon="wingman" part={{
-    kind: "action", id: "lookup", title: "Look up", action: "lookup", continuable: true,
+    kind: "action", id: "lookup", title: "Look up", action: "lookup", continuable: true, inputs: [{ id: "name", label: "Name" }],
   }} api={api} listing={{ jobs }} />;
   const { rerender } = render(lookup([]));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Original" } });
   fireEvent.click(screen.getByRole("button", { name: "Look up" }));
   await screen.findByRole("button", { name: "Keep" });
-  rerender(lookup([{ part: "lookup", job }]));
+  rerender(lookup([{ part: "lookup", job: "attempt-1" }]));
   fireEvent.click(screen.getByRole("button", { name: "Keep" }));
-  await screen.findByText("Saved.");
-  expect(api.observe).toHaveBeenCalled();
-  expect(answer).toHaveBeenCalledExactlyOnceWith({ part: "lookup" }, job, phase, "keep");
+  await waitFor(() => expect(api.answer).toHaveBeenCalledExactlyOnceWith(
+    { part: "lookup", file: undefined, fileAction: undefined }, "attempt-1", phase, "keep"));
+  expect(await screen.findByText("Kept.")).toBeDefined();
 });

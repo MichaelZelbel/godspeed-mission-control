@@ -1,5 +1,5 @@
 import {AddonContinuations,reservedAttempt,listedJob,scopedAction} from './addon-continuations.mjs';
-import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,jobScopeFields,jobKey,sameJobScope} from '../shared/addon-routes.mjs';
+import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,JOB_SCOPE_FIELDS,jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -468,7 +468,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     const listed=listedJob(page,scope)===jobId;
     if(stop&&!listed)return missing();
     if(!stop&&page?.jobs?.some(entry=>entry.job===jobId&&!sameJobScope(entry,scope)))return missing();
-    const acknowledged=acknowledgedJobs.get(jobKey(addonId,pageId,scope));
+    const acknowledged=acknowledgedJobs.get(jobScopeKey(addonId,pageId,scope));
     const known=acknowledged?.job===jobId&&acknowledged.revision===revision;
     if(!stop&&!listed&&!known){
       for(const attempt of acknowledgedJobs.values()){
@@ -815,7 +815,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if(jobMutation&&req.method==='POST'){
         const input=JSON.parse(await body(req,65536));
         const request=answerMatch?{kind:'answer',phase:input.phase,answer:input.answer}:{kind:'stop',phase:input.phase};
-        if(answerMatch&&Object.keys(input).some(key=>!['page',...jobScopeFields,'phase','answer'].includes(key))){
+        if(answerMatch&&Object.keys(input).some(key=>!['page',...JOB_SCOPE_FIELDS,'phase','answer'].includes(key))){
           return send(res,400,{error:'Send only the job scope, phase and answer.'});
         }
         return await scopedJob(res,jobMutation[1],input.page,jobScope(input),jobMutation[2],request,()=>send(res,404,{error:'That job is no longer listed.'}));
@@ -897,7 +897,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             return send(res,200,await continuations.start(addonId,page.id,scope,input,values));
           }
           const current=listedJob(page,scope);
-          const key=jobKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);
+          const key=jobScopeKey(addonId,page.id,scope), installed=addonNotebook.installed(addonId);
           if(!installed)return missing();
           const revision=addonNotebook.revision(installed);
           const remember=answer=>{
@@ -953,7 +953,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         }
         if(what==='job'&&req.method==='GET'&&rest){
           const scope=Object.fromEntries(url.searchParams);
-          if(['page',...jobScopeFields].some(key=>url.searchParams.has(key)))return await scopedJob(res,addonId,scope.page,jobScope(scope),rest,undefined,missing);
+          if(['page',...JOB_SCOPE_FIELDS].some(key=>url.searchParams.has(key)))return await scopedJob(res,addonId,scope.page,jobScope(scope),rest,undefined,missing);
           const answer=await addonNotebook.job(addonId,rest);
           return answer?send(res,200,answer):missing();
         }

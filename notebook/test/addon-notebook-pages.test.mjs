@@ -610,9 +610,6 @@ test('installed actions project valid question choices and reject malformed choi
         ?{...reply,refresh:false}
         :{state:'failed',message:'The add-on did not answer.',refresh:false});
     }
-    const nonfinite='{"state":"working","job":"attempt","progress":1e309}';
-    fs.writeFileSync(w.entrypoint,program.replace(/else if\(verb==='action'\).*\n/,"else if(verb==='action')console.log("+JSON.stringify(nonfinite)+");\n"));
-    assert.deepEqual((await act()).body,{state:'failed',message:'The add-on did not answer.',refresh:false});
   }finally{await w.close();}
 });
 

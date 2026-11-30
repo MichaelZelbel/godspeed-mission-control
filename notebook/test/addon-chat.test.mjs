@@ -646,8 +646,9 @@ test('person discussions resolve fresh context and isolate turns from other peop
   const f=fixture(t);
   const a=f.store.save('contacts',{name:'Ada',relationship:'date'});
   const b=f.store.save('contacts',{name:'Bea',relationship:'date'});
+  const followUp={id:'follow-up',title:'Follow up',prompt:'Ada follow-up topic'};
   f.page.parts.push({kind:'people',id:'dates',filter:{property:'relationship',value:'date'},people:[
-    {id:a.id,discussions:[{id:'prepare',title:'Prepare',prompt:'Ada topic: HIDDEN-VALUE'}]},
+    {id:a.id,discussions:[{id:'prepare',title:'Prepare',prompt:'Ada topic: HIDDEN-VALUE'},followUp]},
     {id:b.id,discussions:[{id:'prepare',title:'Prepare',prompt:'Bea topic'}]},
   ]});
   const turn=(person,provider,extra={})=>f.answer(provider,{
@@ -657,6 +658,12 @@ test('person discussions resolve fresh context and isolate turns from other peop
     assert.deepEqual(context,{discussion:{person:{id:a.id,name:'Ada'},id:'prepare',title:'Prepare',prompt:'Ada topic: [hidden field]'},messages:[]});
     return {reply:'Only Ada',edit_intent:{fields:['about']},field_changes:[{field:'about',value:'Changed'}]};
   }),{reply:'Only Ada'});
+  await turn(a,async ({context})=>{
+    assert.equal(context.discussion.id,followUp.id);
+    assert.deepEqual(context.messages,[]);
+    assert.doesNotMatch(JSON.stringify(context),/Only Ada/);
+    return {reply:'Only Ada follow-up'};
+  },{discussion:{person:a.id,id:followUp.id}});
   await turn(b,async ({context})=>{
     assert.equal(context.discussion.person.id,b.id);
     assert.deepEqual(context.messages,[]);
@@ -672,6 +679,10 @@ test('person discussions resolve fresh context and isolate turns from other peop
     assert.deepEqual(context.messages.map(row=>row.content),['Discuss this person','Only Ada']);
     return {reply:'Ada again'};
   });
+  await turn(a,async ({context})=>{
+    assert.deepEqual(context.messages.map(row=>row.content),['Discuss this person','Only Ada follow-up']);
+    return {reply:'Ada follow-up again'};
+  },{discussion:{person:a.id,id:followUp.id}});
   const unexpected=()=>assert.fail('Invalid discussion reached the provider');
   await assert.rejects(turn(a,unexpected,{draft:true}),/Choose an available discussion/);
   await assert.rejects(turn(a,unexpected,{discussion:{person:a.id,id:'unlisted'}}),/Choose an available discussion/);

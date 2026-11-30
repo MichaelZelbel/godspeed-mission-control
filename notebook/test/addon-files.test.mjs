@@ -394,6 +394,12 @@ test('a recovered continuation reserves the original request and applies only th
   assert.equal(waiting.state,'ask');
   assert.equal(waiting.phase,working.phase);
   readActionReply(waiting,{observation:true});
+  w.write('pages-off.json',true);
+  await w.restart();
+  assert.equal((await w.request(page)).status,503);
+  assert.equal((await observe(second)).status,503);
+  w.write('pages-off.json',false);
+  assert.equal((await w.request(page)).status,200);
   await json(mutate(second,'answer',{phase:waiting.phase,answer:'fake'}),400);
   await json(mutate(second,'answer',{phase:waiting.phase,answer:'keep',input:{query:'Injected'}}),400);
   await json(mutate(second,'answer',{phase:waiting.phase,answer:'keep',part:'other'}),404);

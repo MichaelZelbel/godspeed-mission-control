@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {ADDON_CHAT_FUNCTION,ADDON_FIELD_REPLY_REVIEW} from './notebook-chat.mjs';
 import {addonRevision,projectPeople} from './addon-notebook.mjs';
-import {validDiscussionSelector} from '../shared/addon-wire.mjs';
+import {readDiscussionSelector} from '../shared/addon-wire.mjs';
 import {noteOf,projectField,SECTION_REPAIR} from './addon-fields.mjs';
 import {previewFields} from './addon-field-preview.mjs';
 import {retrievedContext} from './chat-context.mjs';
@@ -402,10 +402,11 @@ export class AddonChat {
 
   async discuss(input,{session,provider}){
     const {addon,discussion,message,signal}=input;
-    if(!validDiscussionSelector(discussion)||
-       ['field','draft','guided','walk_question','proposal_id','mode'].some(key=>Object.hasOwn(input,key))){
+    try{readDiscussionSelector(discussion);}
+    catch{
       throw Error('Choose an available discussion.');
     }
+    if(['field','draft','guided','walk_question','proposal_id','mode'].some(key=>Object.hasOwn(input,key)))throw Error('Choose an available discussion.');
     if(typeof message!=='string'||!message.trim())throw Error('Enter a message for this discussion.');
     const resolve=async()=>{
       const {page,revision}=await this.page(addon,input.page,signal);

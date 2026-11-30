@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {atomic} from '../core/records/store.mjs';
-import {jobKey,sameJobScope} from '../shared/addon-routes.mjs';
+import {jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import {validJobId,validJobPhase,validJobScope} from '../shared/addon-wire.mjs';
 
 export function scopedAction(page,scope){
@@ -32,7 +32,7 @@ export class AddonContinuations{
     this.dispatches=new Map();
   }
   file(addon,page,scope){
-    const key=createHash('sha256').update(jobKey(addon,page,scope)).digest('hex');
+    const key=createHash('sha256').update(jobScopeKey(addon,page,scope)).digest('hex');
     return path.join(this.dir,key+'.json');
   }
   read(file){

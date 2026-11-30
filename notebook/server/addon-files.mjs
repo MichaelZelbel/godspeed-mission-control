@@ -1,9 +1,9 @@
-import {publicFileAction} from '../shared/addon-wire.mjs';
 import {archiveUrl,downloadParam,itemUrl,uploadUrl} from '../shared/addon-routes.mjs';
 import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import {readPublicFileAction} from '../shared/addon-wire.mjs';
 
 const previews=new Set(['image/jpeg','image/png','image/webp','image/gif','image/avif']);
 
@@ -13,7 +13,7 @@ export function publicFiles(part,base){
     files:part.files.map(({id,title,state,mediaType,actions})=>{
       const url=itemUrl(base,id);
       return {id,title,state,download:url+'?'+downloadParam+'=1',...(previews.has(mediaType)?{preview:url}:{}),
-        actions:actions.map(publicFileAction)};
+        actions:actions.map(({id,title,confirm,continuable})=>readPublicFileAction({id,title,confirm,...(continuable===undefined?{}:{continuable})}))};
     }),
     uploads:part.uploads.map(({kind,title})=>({kind,title,url:uploadUrl(base,kind)})),
     ...(part.downloadAll?{downloadAll:{title:part.downloadAll.title,url:archiveUrl(base)}}:{}),

@@ -348,14 +348,16 @@ The add-on's catalog entry (`third-party/addons/catalog.json`) names two optiona
 - Part kinds: `steps` (`steps: [{title, state: done|current|todo}]`), `text` and `list` (`label`, `hint`, `guide`, `bind`), `choice` (`text`, `choices: [{id, title}]`, `value` for the selected id, `action`), `note` (`note`: a path under `notebook/`), `people` (`filter: {property, value}`: the people whose property has that value), `action` (`action`, `label`, `inputs`). A kind the notebook does not know shows as one plain line. Everything is shown as text; HTML or script from an add-on is never drawn or run.
 - A `people` part can associate discussions with existing contacts, for example
   `"people": [{"id":"<contact id>","discussions":[{"id":"prepare","title":"Prepare for the date","prompt":"Help reflect on this person's interests."}]}]`.
-  Each association has exactly two keys, `id` and `discussions`. Group all topics for a
-  contact into one row per people part.
   The filter still selects the contacts, and the notebook supplies their names and profile links.
   A contact hidden from Godspeed keeps its profile link and loses its discussion buttons.
+  Each association has exactly two keys, `id` and `discussions`. Put all of a contact's topics
+  in one row per people part.
   Each list has up to five discussions. A row has exactly an add-on ID, a nonblank title of at
   most 120 characters and a nonblank prompt of at most 500 characters. IDs are unique within a
   list. A page can repeat a person and discussion pair only with the same title and prompt.
-  Discussion buttons open a conversation for that person and topic. Godspeed receives the
+  Discussion buttons open a conversation for that person and topic. The local conversation identity
+  includes the signed-in account, add-on, real page ID, current visibility scope, contact ID and
+  discussion ID, so two topics for one person never share a transcript. Godspeed receives the
   server-resolved declaration as plain context, and the conversation has its own history.
   Starting a discussion grants no permission to save or send anything.
 - `text` and `list` are bound with `bind: {note, section}`: `note` is the path of a note under `notebook/` (no `..`, no link, not outside), `section` the heading whose lines are the field (including nested headings, up to the next heading at the same or a higher level; a missing heading is added at the end). A list edits the bullets before the next heading and leaves nested sections in place. The note must already exist. A section binding uses the first exact-case heading, or the first heading that matches without regard to capitalization. A text save is refused if its headings would redirect the binding or introduce another matching heading. The page endpoint returns a `binding` token with the field value. A field save sends that token with its base text. If the declared note or section has changed, the notebook leaves both notes alone, keeps the draft visible, and skips `changed`.
@@ -406,7 +408,8 @@ Ordinary, choice and per-file actions can recover jobs after reload or on anothe
 Set `"continuable": true` on an action part, choice part or individual file action to use
 this protocol. A running legacy job already listed for the same action can still be
 observed or stopped using the legacy protocol. The notebook reserves attempt IDs of the
-form `notebook-<UUID v4>` for the new protocol. Continue to list the current attempt, including while it waits for an answer.
+form `notebook-<UUID v4>` for the new protocol. Continue to list the current attempt,
+including while it waits for an answer.
 Each attempt can accept one answer. A reply with `choices` offers buttons, and an empty or
 absent list offers a text field. Keep a waiting question and its choices stable until the
 attempt leaves `ask`.

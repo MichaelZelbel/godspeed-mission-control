@@ -19,20 +19,18 @@ export const jobUrl = (addon, id) => `${root}/${addon}/${job}/${encodeURICompone
 export const answerUrl = (addon, id) => `${jobUrl(addon,id)}/${paths.answer}`;
 export const stopUrl = (addon, id) => `${jobUrl(addon,id)}/${paths.stop}`;
 
-/** @typedef {{part: string, file?: string, fileAction?: string}} JobScope */
-export const jobScopeFields = /** @type {const} */ (['part','file','fileAction']);
+export const JOB_SCOPE_FIELDS=/** @type {const} */ (['part','file','fileAction']);
 
-/** @param {JobScope} scope */
+/** @typedef {{part:string,file?:string,fileAction?:string}} JobScope */
+/** @returns {JobScope} */
 export function jobScope({part,file,fileAction}) {
   return {part,file,fileAction};
 }
 
+/** @param {string} addon @param {string} page @param {JobScope} scope */
+export const jobScopeKey=(addon,page,scope)=>JSON.stringify([addon,page,...JOB_SCOPE_FIELDS.map(field=>scope[field])]);
+
 /** @param {JobScope} a @param {JobScope} b */
 export function sameJobScope(a,b) {
-  return jobScopeFields.every(field=>a[field]===b[field]);
-}
-
-/** @param {string} addon @param {string} page @param {JobScope} scope */
-export function jobKey(addon,page,scope) {
-  return JSON.stringify([addon,page,...jobScopeFields.map(field=>scope[field])]);
+  return JOB_SCOPE_FIELDS.every(field=>a[field]===b[field]);
 }

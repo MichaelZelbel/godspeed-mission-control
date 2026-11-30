@@ -60,9 +60,10 @@ const preview = {
   ],
 };
 
-function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false, anchor = false, discussions = false,
-  acceptFailure, unlabeled = false }: { privateSaveFails?: boolean; refreshFails?: boolean; choice?: boolean; answerInput?: boolean;
-    discussions?: boolean; anchor?: boolean | string; unlabeled?: boolean; acceptFailure?: "expired" | "conflict" } = {}) {
+function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false, anchor = false,
+  acceptFailure, unlabeled = false, discussions = false }: { privateSaveFails?: boolean; refreshFails?: boolean; choice?: boolean;
+    answerInput?: boolean; anchor?: boolean | string; unlabeled?: boolean; acceptFailure?: "expired" | "conflict";
+    discussions?: boolean } = {}) {
   let command = "plan-trip";
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
@@ -87,7 +88,10 @@ function showPage({ privateSaveFails = false, refreshFails = false, choice = fal
           ? { id: "plan", kind: "choice", title: "Plan", action: command, value: "", choices: [{ id: "riga", title: "Riga" }] }
           : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: answerInput ? "answer" : "city", label: "City" }] },
         ...(discussions ? [{ id: "dates", kind: "people", title: "Dates", people: [
-          { id: "ada", name: "Ada", discussions: [{ id: "prepare", title: "<b>Prepare</b>", prompt: "Ada declaration" }, { id: "follow-up", title: "Follow up", prompt: "Ada follow-up" }] },
+          { id: "ada", name: "Ada", discussions: [
+            { id: "prepare", title: "<b>Prepare</b>", prompt: "Ada declaration" },
+            { id: "follow-up", title: "Follow up", prompt: "Ada follow-up declaration" },
+          ] },
           { id: "bea", name: "Bea", discussions: [{ id: "prepare", title: "Prepare", prompt: "Bea declaration" }] },
           { id: "cam", name: "Cam" },
         ] }] : []),
@@ -728,7 +732,6 @@ it.each([false, true])("restores a timed-out action without asking the person to
 it("keeps two person discussions and ordinary page chat separate across late replies and page visits", async () => {
   const finishAda = vi.fn<(reply: unknown) => void>();
   invoke.mockImplementation(async (_name, { body }) => {
-    if (body.discussion?.id === "follow-up") return { data: { reply: "Ada follow-up reply" }, error: null };
     if (body.discussion?.person === "ada") return new Promise(resolve => finishAda.mockImplementation(resolve));
     return { data: { reply: body.discussion?.person === "bea" ? "Bea reply" : "Page reply" }, error: null };
   });
@@ -755,15 +758,6 @@ it("keeps two person discussions and ordinary page chat separate across late rep
   expect(screen.queryByText("Bea reply")).toBeNull();
   await act(async () => finishAda({ data: { reply: "Late Ada reply" }, error: null }));
   await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Follow up for Ada" }));
-  await screen.findByText("Ada follow-up reply", undefined, WAIT);
-  expect(invoke.mock.lastCall?.[1].body.discussion).toEqual({ person: "ada", id: "follow-up" });
-  expect(screen.queryByText("Late Ada reply")).toBeNull();
-  await openAda();
-  expect(await screen.findByText("Late Ada reply", undefined, WAIT)).toBeVisible();
-  expect(screen.queryByText("Ada follow-up reply")).toBeNull();
-  expect(invoke).toHaveBeenCalledTimes(4);
-
   fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
   await waitFor(() => expect(screen.getByText("Bea reply")).toBeVisible(), WAIT);
   expect(screen.queryByText("Late Ada reply")).toBeNull();
@@ -777,47 +771,76 @@ it("keeps two person discussions and ordinary page chat separate across late rep
   fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
   await openAda();
   await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
-  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(invoke).toHaveBeenCalledTimes(3);
 });
 
-it.each([false, true])("keeps the pending ordinary page outcome across a discussion switch (failure: %s)", async failed => {
+it.each(["reply", "failure"])("keeps a pending ordinary page %s in page chat after opening a person discussion", async outcome => {
   let finish!: () => void;
-  invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
-    finish = () => failed ? reject(new Error("Page turn failed.")) : resolve({ data: { reply: "Late page reply." }, error: null });
-  })).mockResolvedValueOnce({ data: { reply: "Ada discussion reply." }, error: null });
+  invoke.mockImplementation(async (_name, { body }) => {
+    if (body.discussion) return { data: { reply: "Ada discussion" }, error: null };
+    return new Promise((resolve, reject) => {
+      finish = () => outcome === "reply"
+        ? resolve({ data: { reply: "Page result" }, error: null })
+        : reject(new Error("Page request failed."));
+    });
+  });
   showPage({ discussions: true });
-  fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
-  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Page request" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "<b>Prepare</b> for Ada" }));
-  await screen.findByText("Ada discussion reply.", undefined, WAIT);
+  await screen.findByText("Ada discussion", undefined, WAIT);
   await act(async () => finish());
-  const expected = failed ? "Page turn failed." : "Late page reply.";
-  expect(screen.queryByText(expected)).toBeNull();
+  expect(screen.queryByText(outcome === "reply" ? "Page result" : "Page request failed.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
-  expect(await screen.findByText(expected, undefined, WAIT)).toBeVisible();
-  expect(screen.queryByText("Ada discussion reply.")).toBeNull();
+  if (outcome === "reply") await screen.findByText("Page result", undefined, WAIT);
+  else {
+    await screen.findByRole("button", { name: "Send again" }, WAIT);
+    expect(screen.getByText("Page request")).toBeVisible();
+  }
+});
+
+it("keeps two topics for one person in separate conversations", async () => {
+  invoke.mockImplementation(async (_name, { body }) => ({
+    data: { reply: body.discussion?.id === "prepare" ? "Prepare reply" : "Follow-up reply" }, error: null,
+  }));
+  showPage({ discussions: true });
+  const prepare = await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
+  fireEvent.click(prepare);
+  await screen.findByText("Prepare reply", undefined, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Follow up for Ada" }));
+  await screen.findByText("Follow-up reply", undefined, WAIT);
+  expect(screen.queryByText("Prepare reply")).toBeNull();
+  fireEvent.click(prepare);
+  await screen.findByText("Prepare reply", undefined, WAIT);
+  expect(screen.queryByText("Follow-up reply")).toBeNull();
   expect(invoke).toHaveBeenCalledTimes(2);
 });
 
-it("keeps a pending discussion reply when Stop fails after reopening it", async () => {
-  let finish!: (value: unknown) => void;
-  invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+it("shows a rejected discussion Stop and still delivers the pending reply after reopening the topic", async () => {
+  let finishAda!: (result: unknown) => void;
+  invoke.mockImplementation(async (_name, { body }) => body.discussion?.person === "ada"
+    ? new Promise(resolve => { finishAda = resolve; })
+    : { data: { reply: "Bea reply" }, error: null });
   showPage({ discussions: true });
-  const pageFetch = fetch;
-  const stop = vi.fn(async () => new Response("", { status: 503 }));
-  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => url.endsWith("/api/chat/stop") ? stop() : pageFetch(url, options));
-  const openAda = () => fireEvent.click(screen.getByRole("button", { name: "<b>Prepare</b> for Ada" }));
-  await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
-  openAda();
-  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
-  openAda();
-  fireEvent.click(screen.getByRole("button", { name: /stop/i }));
-  expect(await screen.findByText("The reply could not be stopped.", undefined, WAIT)).toBeVisible();
-  await act(async () => finish({ data: { reply: "Ada finishes." }, error: null }));
-  expect(await screen.findByText("Ada finishes.", undefined, WAIT)).toBeVisible();
-  expect(stop).toHaveBeenCalledTimes(1);
-  expect(invoke).toHaveBeenCalledTimes(1);
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => url === "/api/chat/stop"
+    ? new Response(JSON.stringify({ error: "The reply is still running." }), { status: 409 })
+    : normalFetch(url, options));
+  const prepareAda = await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
+  fireEvent.click(prepareAda);
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  await screen.findByText("Bea reply", undefined, WAIT);
+  fireEvent.click(prepareAda);
+  fireEvent.click(await screen.findByRole("button", { name: "Stop reply" }, WAIT));
+  await screen.findByText("The reply is still running.", undefined, WAIT);
+  await act(async () => finishAda({ data: { reply: "Ada eventually replied" }, error: null }));
+  await screen.findByText("Ada eventually replied", undefined, WAIT);
+  expect(screen.queryByText("The reply is still running.")).toBeNull();
 });
 
 it("revises a list in place after focus moves to another editor and uses the revised token", async () => {
