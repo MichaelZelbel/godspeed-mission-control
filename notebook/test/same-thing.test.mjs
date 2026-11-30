@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {Session} from 'node:inspector/promises';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -95,55 +96,71 @@ test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
   assert.ok(large.cpuMs < 3000, `Building the index for ${large.size} facts and running ${lookupCount} lookups used ${large.cpuMs} ms CPU (limit: under 3000 ms)`);
 
   let activeLookup;
-  const guardTraversal = (prototype, method) => {
-    const iterate = prototype[method];
-    t.after(() => { prototype[method] = iterate; });
+  const guardTraversal = (prototype, method, limit = 0) => {
+    const original = prototype[method];
+    t.after(() => { prototype[method] = original; });
     prototype[method] = function (...args) {
-      if (activeLookup) assert.fail(`${activeLookup}: scanned a map via ${String(method)}`);
-      return Reflect.apply(iterate, this, args);
+      if (activeLookup && (!limit || this.length > limit)) {
+        assert.fail(`${activeLookup}: scanned a collection via ${String(method)}`);
+      }
+      return Reflect.apply(original, this, args);
     };
   };
   const iteratorPrototype = Object.getPrototypeOf(new Map().keys());
   for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) guardTraversal(Map.prototype, method);
   guardTraversal(iteratorPrototype, 'next');
+  // V8 counts JavaScript blocks, so separately guard native searches over projected key arrays.
+  for (const method of ['indexOf', 'lastIndexOf', 'includes']) guardTraversal(Array.prototype, method, 16);
   // Re-evaluate the matcher so any traversal methods captured at module scope see the guards.
-  const {sameIndex: replayIndex} = await import('../core/same-thing.mjs?lookup-work');
+  const matcherUrl = new URL('../core/same-thing.mjs?lookup-work', import.meta.url).href;
+  const {sameIndex: replayIndex} = await import(matcherUrl);
 
-  const peaks = samples.map(({size}) => {
-    let work = 0;
-    const examined = new Set();
-    const prepareFact = entry => new Proxy(entry, {
-      get(target, property, receiver) {
-        if (activeLookup) examined.add(target);
-        return Reflect.get(target, property, receiver);
-      },
-    });
-    // Hide the backing Map so even a direct call to a Map prototype method cannot enumerate it.
-    const makeFactMap = () => {
-      const entries = new Map();
-      return {
-        set(key, entry) { entries.set(key, entry); },
-        get(key) {
-          work++;
-          const entry = entries.get(key);
+  // Precise block counts also see scans through cached keys and copies made during construction.
+  const inspector = new Session();
+  inspector.connect();
+  t.after(() => inspector.disconnect());
+  await inspector.post('Profiler.enable');
+  await inspector.post('Profiler.startPreciseCoverage', {callCount: true, detailed: true});
+  // Taking coverage also resets the counters for the next lookup.
+  const takeCoverage = async () => {
+    const {result} = await inspector.post('Profiler.takePreciseCoverage');
+    const matcher = result.find(script => script.url === matcherUrl);
+    return Math.max(0, ...(matcher?.functions.flatMap(fn => fn.ranges.map(range => range.count)) ?? []));
+  };
+
+  let probes = 0;
+  let candidateReads = 0;
+  const observe = index => {
+    for (const {facts, values, kinds} of [index.known, index.suggested]) {
+      for (const map of [facts, values, kinds]) {
+        const get = map.get;
+        t.mock.method(map, 'get', key => {
+          probes++;
+          const entry = get.call(map, key);
           if (!Array.isArray(entry)) return entry;
           return new Proxy(entry, {
             get(target, property, receiver) {
-              if (typeof property === 'string' && /^(0|[1-9][0-9]*)$/.test(property)) work++;
+              if (typeof property === 'string' && /^(0|[1-9][0-9]*)$/.test(property)) candidateReads++;
               return Reflect.get(target, property, receiver);
             },
           });
-        },
-      };
-    };
-    const index = replayIndex({claims: claims(size)}, {makeFactMap, prepareFact});
+        });
+      }
+    }
+    return index;
+  };
+
+  const peaks = [];
+  for (const {size} of samples) {
+    const index = observe(replayIndex({claims: claims(size)}));
+    await takeCoverage();
 
     let peak = 0;
-    let peakExamined = 0;
+    let peakBlockCount = 0;
     for (let query = 0; query < lookupCount; query++) {
       const item = lookup(query);
-      work = 0;
-      examined.clear();
+      probes = 0;
+      candidateReads = 0;
       activeLookup = `${size} facts, lookup ${query}`;
       let match;
       try {
@@ -151,6 +168,7 @@ test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
       } finally {
         activeLookup = undefined;
       }
+      const work = probes + candidateReads;
       const number = query * 7;
       const context = `${size} facts, lookup ${query} (${work} work units)`;
       const hit = number < size;
@@ -164,17 +182,35 @@ test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
       }
       const limit = !hit ? 4 : exact ? 1 : 3;
       assert.ok(work <= limit, `${context}: expected at most ${limit} work units`);
-      const candidateLimit = hit ? 1 : 0;
-      assert.ok(examined.size <= candidateLimit,
-        `${context}: examined ${examined.size} stored facts, expected at most ${candidateLimit}`);
+      const blockCount = await takeCoverage();
+      assert.ok(blockCount > 0 && blockCount <= 16,
+        `${context}: busiest matcher block ran ${blockCount} times, expected 1 to 16`);
       peak = Math.max(peak, work);
-      peakExamined = Math.max(peakExamined, examined.size);
+      peakBlockCount = Math.max(peakBlockCount, blockCount);
     }
-    t.diagnostic(`${size} facts: peak lookup work ${peak}, peak stored facts examined ${peakExamined}`);
-    return peak;
-  });
+    t.diagnostic(`${size} facts: peak lookup work ${peak}, peak executions of a matcher block ${peakBlockCount}`);
+    peaks.push({work: peak, blocks: peakBlockCount});
+  }
+  const date = fact('2041-06-15', 'Agreed pension start date');
+  const storedDate = fact(date.payload.value, 'Agreed retirement date');
+  const calibration = observe(replayIndex({claims: [storedDate.payload]}));
+  candidateReads = 0;
+  const knownHit = calibration.match(date);
+  assert.equal(knownHit?.reason, 'known_fact');
+  assert.equal(knownHit.how, 'related');
+  assert.equal(candidateReads, 1, 'A known related date must read one candidate');
+  const suggested = replayIndex({});
+  suggested.remember(storedDate);
+  observe(suggested);
+  candidateReads = 0;
+  const suggestedHit = suggested.match(date);
+  assert.equal(suggestedHit?.reason, 'already_suggested');
+  assert.equal(suggestedHit.how, 'related');
+  assert.equal(candidateReads, 1, 'A suggested related date must read one candidate');
+
   const [smallPeak, largePeak] = peaks;
-  assert.ok(largePeak <= smallPeak, `Peak lookup work grew from ${smallPeak} to ${largePeak}`);
+  assert.ok(largePeak.work <= smallPeak.work, `Peak lookup work grew from ${smallPeak.work} to ${largePeak.work}`);
+  assert.ok(largePeak.blocks <= smallPeak.blocks, `Peak block executions grew from ${smallPeak.blocks} to ${largePeak.blocks}`);
 });
 
 test('the screen leaves out what was suggested before in any status, a second copy, and old words of an edited note', () => {
