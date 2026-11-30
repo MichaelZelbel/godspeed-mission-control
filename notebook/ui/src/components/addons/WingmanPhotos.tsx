@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import {
   useAddonAction,
+  type AddonStep,
   type Api,
   type JobListing,
   type Part,
@@ -293,10 +294,10 @@ function SceneState({ page, api }: { page: Page; api: Api }) {
 
 function progressRows(page: Page): ProgressRow[] {
   const steps = find(page, "photo-progress")?.steps ?? [];
-  return steps.map((step: { title?: string; state?: string }) => {
+  return steps.map((step: AddonStep) => {
     const text = String(step.title || "Photo");
-    const id = String((step as any).id || "");
-    const declared = String((step as any).status || "").toLowerCase();
+    const id = String(step.id || "");
+    const declared = String(step.status || "").toLowerCase();
     const status: PhotoStatus = declared === "done" ? "ready"
       : declared === "failed" ? "failed"
         : declared === "making" || declared === "checking" ? "making"
@@ -308,7 +309,7 @@ function progressRows(page: Page): ProgressRow[] {
       title: sceneTitle(id, sourceTitle),
       sourceTitle,
       status,
-      ...((step as any).reason ? { reason: String((step as any).reason) } : {}),
+      ...(step.reason ? { reason: step.reason } : {}),
     };
   });
 }

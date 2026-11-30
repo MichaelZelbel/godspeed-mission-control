@@ -35,6 +35,22 @@ test('projected people rows validate declared discussions',()=>{
   assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,discussions:[{id:'prepare'}]}]}]}));
 });
 
+test('photo progress metadata and fixed action input cross the public page wire',()=>{
+  const progress={kind:'steps',id:'photo-progress',steps:[
+    {id:'lead',title:'First photo: Ready',status:'done',state:'done'},
+    {id:'dressed-up',title:'Dressed up: Could not make',status:'failed',failure:'checks',reason:'The face did not match.',state:'todo'},
+  ]};
+  const retry={kind:'action',id:'photos-redo-dressed-up',title:'Retry',action:'photos-redo-dressed-up',input:{scene:'dressed-up',app:''}};
+  const page={id:'photos',title:'Photos',parts:[progress,retry]};
+  assert.equal(readAddonPage(page),page);
+  for(const invalid of [
+    {...progress,steps:[{...progress.steps[0],id:'bad id'}]},
+    {...progress,steps:[{...progress.steps[0],status:'checking'}]},
+    {...progress,steps:[{...progress.steps[0],reason:{html:'no'}}]},
+    {...retry,input:{scene:'dressed-up',attempt:2}},
+  ]) assert.throws(()=>readAddonPage({...page,parts:[invalid]}));
+});
+
 test('an observed question belongs to a valid job and a notebook phase',()=>{
   const question={state:'ask',message:'Choose',job:'attempt-1',phase:'9be9daa9-45dd-4662-afe7-f2fc9bab0646',choices:[{id:'keep',title:'Keep'}]};
   assert.equal(readActionReply(question,{observation:true}),question);

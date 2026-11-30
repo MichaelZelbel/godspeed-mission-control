@@ -22,7 +22,25 @@ import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
-export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
+export type AddonStep = {
+  title: string;
+  state: string;
+  id?: string;
+  status?: "done" | "making" | "waiting" | "failed";
+  failure?: string;
+  reason?: string;
+  page?: string;
+  part?: string;
+};
+export type Part = {
+  kind: string;
+  id?: string;
+  title?: string;
+  binding?: string;
+  steps?: AddonStep[];
+  input?: Record<string, string>;
+  [key: string]: any;
+};
 export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type { JobScope } from "../../../../shared/addon-routes.mjs";
