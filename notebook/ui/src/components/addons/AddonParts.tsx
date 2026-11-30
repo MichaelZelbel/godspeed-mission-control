@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -7,21 +8,36 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Textarea } from "@/components/ui/textarea";
-import type { DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
+import type { ActionSlot, DraftEntry, FieldDraft, PageDrafts } from "./AddonDrafts";
+import { MEDIA_UPLOAD_MAX_BYTES, MEDIA_UPLOAD_MAX_MB } from "../../../../shared/media-limits.mjs";
 import type { AddonFieldValue } from "@/lib/addon-chat";
 import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
+import { openAddonChat } from "./AddonChatDock";
+import { addonPagePath } from "@/lib/addon-pages";
+import type { ActionReply, PublicFileAction } from "../../../../shared/addon-wire.mjs";
+import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
 export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
+export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
-type ActionReply = { state: string; message: string; job?: string; progress?: number };
+export type { JobScope } from "../../../../shared/addon-routes.mjs";
+export type ListedJob = JobScope & { job: string };
+export type { ActionReply } from "../../../../shared/addon-wire.mjs";
 export type Api = {
   save: (part: string, value: any, base: any, binding: string | undefined, indices?: (number | null)[]) => Promise<SaveResult<any>>;
-  act: (part: string, input?: Record<string, string>) => Promise<ActionReply>;
+  actLegacy: (part: string, command: string, input: Record<string, string>) => Promise<ActionReply>;
   job: (job: string) => Promise<ActionReply>;
+  act: (scope: JobScope, input: Record<string, string>, previous: string | null, confirmed?: boolean, command?: string) => Promise<ActionReply>;
+  observe: (scope: JobScope, job: string) => Promise<ActionReply | null>;
+  answer: (scope: JobScope, job: string, phase: string, answer: string) => Promise<ActionReply>;
+  stop: (scope: JobScope, job: string, phase?: string) => Promise<ActionReply>;
+  upload: (url: string, file: File) => Promise<ActionReply>;
+  refresh: () => void;
 };
 
 // Typing is saved after a pause, one write at a time. A section that changed since this page loaded
@@ -34,9 +50,13 @@ type FieldHelp = {
   register: (editor: AddonEditor) => () => void;
   request?: () => void;
   busy: boolean;
+  status?: string;
+  problem?: string;
+  review?: ReactNode;
   overlay?: { value: AddonFieldValue; editable: boolean; edit: (value: AddonFieldValue) => void };
 };
-type DraftLocation = { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
+type ActionLocation = { actions?: Map<string, ActionSlot>; draftKey?: string };
+type DraftLocation = ActionLocation & { drafts?: PageDrafts; draftKey?: string; help?: FieldHelp };
 
 function useField<T>(initial: T, save: (value: T, base: T | string, previous: T, binding?: string) => Promise<SaveResult<T>>, location: DraftLocation, binding?: string, section?: string, sameValue = same) {
   const { drafts, draftKey, help } = location;
@@ -157,8 +177,14 @@ function Conflict({ newer, resolving, keepMine, useNewer }: { newer: string; res
 }
 
 function DraftControl({ help, label }: { help?: FieldHelp; label: string }) {
-  if (help?.overlay) return <p className="text-sm font-medium">Godspeed’s draft</p>;
-  return help?.request && <Button type="button" variant="outline" size="sm" aria-label={`Draft ${label}`} disabled={help.busy} onClick={help.request}>Draft</Button>;
+  if (!help) return null;
+  return <>
+    {help.review}
+    {help.request && <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal"
+      aria-label={`Discuss with Godspeed about ${label}`} disabled={help.busy} onClick={help.request}>Discuss with Godspeed</Button>}
+    <div aria-live="polite" className="break-words text-sm">{help.status && <p role="status">{help.status}</p>}</div>
+    {help.problem && <p role="alert" className="text-sm text-destructive">{help.problem}</p>}
+  </>;
 }
 
 function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
@@ -166,13 +192,12 @@ function TextPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const f = useField<string>(part.value ?? "", useCallback((v, b, _previous, binding) => api.save(part.id!, v, b, binding), [api, part.id]), location, part.binding);
   const { help } = location;
   const overlay = help?.overlay;
-  const label = part.label || part.title || "Text";
+  const label = fieldLabel(part);
   return (
     <div className="space-y-2" onFocus={help?.focus}>
       <Label className="break-words" htmlFor={inputId}>{label}</Label>
+      <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
       <DraftControl help={help} label={label} />
-      <Textarea id={inputId} value={typeof overlay?.value === "string" ? overlay.value : f.value} readOnly={overlay && !overlay.editable} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint} className="min-h-24 [field-sizing:content]" onChange={(e) => overlay ? overlay.edit(e.target.value) : f.change(e.target.value)} onBlur={() => { if (!overlay) void f.flush(); }} />
-      {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -207,8 +232,8 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   const { help } = location;
   const overlay = help?.overlay;
   const aiItems = Array.isArray(overlay?.value) ? overlay.value : undefined;
-  const rows = aiItems?.map((text, index) => ({ id: `draft-${index}`, text })) ?? f.value;
-  const label = part.label || part.title || "List";
+  const rows = aiItems?.map((text, index) => ({ id: f.value[index]?.id ?? `draft-${index}`, text })) ?? f.value;
+  const label = fieldLabel(part);
   const add = () => {
     const item = fresh.trim();
     if (!item) return;
@@ -216,31 +241,33 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
     else f.change([...f.value, listItem(item)]);
     setFresh("");
   };
+  const canAdd = !overlay || overlay.editable;
   return (
     <div className="space-y-2" onFocus={help?.focus}>
-      <Label className="break-words" htmlFor={inputId}>{label}</Label>
-      <DraftControl help={help} label={label} />
+      {canAdd || rows.length > 0
+        ? <Label className="break-words" htmlFor={inputId}>{label}</Label>
+        : <p className="break-words text-sm font-medium">{label}</p>}
       <ul className="space-y-2">
         {rows.map((item, i) => (
-          <li key={item.id} className="flex items-center gap-2">
-            <Input aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
+          <li key={item.id} className="flex items-start gap-2">
+            <Textarea id={!canAdd && i === 0 ? inputId : undefined} rows={1} className="min-h-9 resize-none break-words py-2 [field-sizing:content]" aria-label={`${part.label || part.title || "List item"} ${i + 1}`} value={item.text} readOnly={overlay && !overlay.editable}
               onChange={(e) => {
                 const text = e.target.value;
                 if (aiItems) overlay?.edit(aiItems.map((x, j) => j === i ? text : x));
                 else f.change(f.value.map((x, j) => j === i ? { ...x, text } : x));
               }} onBlur={() => { if (!overlay) void f.flush(); }} />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item.text}`} disabled={overlay && !overlay.editable} onClick={() => {
+            <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" aria-label={`Remove ${item.text}`} disabled={overlay && !overlay.editable} onClick={() => {
               if (aiItems) overlay?.edit(aiItems.filter((_, j) => j !== i));
               else { f.change(f.value.filter((_, j) => j !== i)); void f.flush(); }
             }}><X className="h-4 w-4" /></Button>
           </li>
         ))}
       </ul>
-      {(!overlay || overlay.editable) && <div className="flex gap-2">
-        <Input id={inputId} value={fresh} aria-describedby={part.guide ? `${inputId}-guide` : undefined} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
-        <Button type="button" variant="outline" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
+      {canAdd && <div className="flex gap-2">
+        <Input id={inputId} value={fresh} placeholder={part.hint || "Add one"} onChange={(e) => { f.touch(); setFresh(e.target.value); }} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); add(); } }} />
+        <Button type="button" variant="outline" className="min-h-11" onClick={add}><Plus className="mr-1 h-4 w-4" />Add</Button>
       </div>}
-      {part.guide && <p id={`${inputId}-guide`} className="break-words text-sm text-muted-foreground">{part.guide}</p>}
+      <DraftControl help={help} label={label} />
       {f.warning && <p role="status" className="text-sm text-muted-foreground">{f.warning}</p>}
       {f.error && <p role="alert" className="text-sm text-destructive">{f.error}</p>}
       {f.conflict !== null && <Conflict newer={f.conflict.map((item) => item.text).join("\n")} resolving={f.resolving} keepMine={f.keepMine} useNewer={f.useNewer} />}
@@ -248,94 +275,385 @@ function ListPart({ part, api, ...location }: { part: Part; api: Api } & DraftLo
   );
 }
 
-// An action runs at the add-on and answers done, ask or failed; while it answers "working" the job is asked again.
-function useRun(api: Api) {
+function useActionSlot(command: string, { actions, draftKey }: ActionLocation) {
+  const [slot] = useState<ActionSlot>(() => {
+    const previous = draftKey ? actions?.get(draftKey) : undefined;
+    return previous?.command === command ? previous : { command, listeners: new Set() };
+  });
+  const subscribe = useCallback((listener: () => void) => {
+    slot.listeners.add(listener);
+    return () => { slot.listeners.delete(listener); };
+  }, [slot]);
+  const exchange = useSyncExternalStore(subscribe, () => slot.exchange);
+  const ownsSlot = useCallback(() => !actions || !draftKey || actions.get(draftKey) === slot, [actions, draftKey, slot]);
+  const publish = useCallback((next: ActionSlot["exchange"]) => {
+    slot.exchange = next;
+    slot.listeners.forEach(listener => listener());
+  }, [slot]);
+  useEffect(() => {
+    if (draftKey) actions?.set(draftKey, slot);
+  }, [actions, draftKey, slot]);
+  return { slot, exchange, ownsSlot, publish };
+}
+
+// Older declarations can return unlisted jobs without the scoped job protocol.
+function useRun(api: Api, part: Part, location: ActionLocation) {
+  const command = String(part.action ?? "");
+  const { slot, exchange, ownsSlot, publish } = useActionSlot(command, location);
+  const [running, setRunning] = useState(false);
+  useEffect(() => () => {
+    if (ownsSlot() && slot.exchange?.poll) publish({ ...slot.exchange, poll: undefined });
+  }, [ownsSlot, publish, slot]);
+
+  useEffect(() => {
+    if (!exchange?.poll) return;
+    const { input, poll: { job, deadline } } = exchange;
+    let live = true;
+    const timer = window.setTimeout(async () => {
+      if (!ownsSlot() || slot.exchange !== exchange) return;
+      try {
+        if (Date.now() >= deadline) throw new Error("The add-on did not report a result in time.");
+        const reply = await api.job(job);
+        if (live && ownsSlot() && slot.exchange === exchange) {
+          publish({ reply, input, poll: reply.state === "working" ? { job: reply.job ?? job, deadline } : undefined });
+        }
+      } catch (error) {
+        if (live && ownsSlot() && slot.exchange === exchange) publish({ reply: failedAction(error), input });
+      }
+    }, Math.min(2000, Math.max(0, deadline - Date.now())));
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [api, exchange, ownsSlot, publish, slot]);
+
+  const run = async (input: Record<string, string>, form = input) => {
+    const request = Symbol();
+    slot.pending = request;
+    slot.form = form;
+    const ownsRequest = () => slot.pending === request && ownsSlot();
+    setRunning(true);
+    if (slot.exchange?.reply.state === "ask") publish(undefined);
+    try {
+      const reply = await api.actLegacy(part.id!, command, input);
+      if (ownsRequest()) {
+        const poll = reply.state === "working" && reply.job ? { job: reply.job, deadline: Date.now() + 10 * 60_000 } : undefined;
+        publish({ reply, input, poll });
+      }
+    } catch (error) {
+      if (ownsRequest()) publish({ reply: failedAction(error), input });
+    } finally {
+      if (slot.pending === request) {
+        slot.pending = undefined;
+        setRunning(false);
+      }
+    }
+  };
+  return { answer: running ? null : exchange?.reply ?? null, running: running || Boolean(exchange?.poll), run, submitted: exchange?.input, form: slot.form };
+}
+
+function actionToast(answer: ActionReply) {
+  if (answer.state === "done") toast.success(answer.message || "Done.");
+  if (answer.state === "failed") toast.error(answer.message || "That did not work.");
+}
+
+function useUpload() {
   const [answer, setAnswer] = useState<ActionReply | null>(null);
   const [running, setRunning] = useState(false);
   const gone = useRef(false);
+  const busy = useRef(false);
   useEffect(() => {
     gone.current = false;
     return () => { gone.current = true; };
   }, []);
   const run = async (start: () => Promise<ActionReply>) => {
+    if (busy.current) return;
+    busy.current = true;
     setRunning(true);
     setAnswer(null);
     try {
-      let next = await start();
-      let job = next.job;
-      const deadline = Date.now() + 10 * 60_000;
-      while (next.state === "working" && job && !gone.current) {
+      const next = await start();
+      if (!gone.current) {
+        actionToast(next);
         setAnswer(next);
-        if (Date.now() >= deadline) throw new Error("The add-on is still working. Open this page again to see its latest state.");
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        if (gone.current) return;
-        next = await api.job(job);
-        job = next.job ?? job;
       }
-      if (!gone.current) setAnswer(next);
-    } catch (e: any) {
-      if (!gone.current) setAnswer({ state: "failed", message: e.message || "That did not work." });
+    } catch (e) {
+      if (!gone.current) {
+        const message = e instanceof Error ? e.message : "That did not work.";
+        setAnswer({ state: "failed", message });
+        toast.error(message);
+      }
     } finally {
+      busy.current = false;
       if (!gone.current) setRunning(false);
     }
   };
   return { answer, running, run };
 }
 
+function failedAction(error: unknown): ActionReply {
+  return { state: "failed", message: error instanceof Error ? error.message : "That did not work." };
+}
+
+const working: ActionReply = { state: "working", message: "Working…" };
+const reconnecting: ActionReply = { state: "working", message: "Reconnecting to the add-on…" };
+
+const lostJob: ActionReply = { state: "failed", message: "The notebook can no longer follow this job." };
+const jobWaitLimit = 10 * 60_000;
+const waitExpired: ActionReply = {
+  state: "failed",
+  message: "The add-on is still working. Use the button again to check its latest state.",
+};
+
+type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
+
+function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}, continuable = false) {
+  const { slot, exchange, ownsSlot, publish } = useActionSlot(command ?? "", location);
+  const scope = useMemo(() => ({ part, file, fileAction }), [part, file, fileAction]);
+  const listedJob = listing.jobs?.find((entry) => sameJobScope(entry, scope))?.job;
+  const currentListing = useRef(listing);
+  useEffect(() => { currentListing.current = listing; }, [listing]);
+  const settledStop = useRef<string>();
+  const [start, setStart] = useState<{ previous?: string; job: string; reply: ActionReply }>();
+  const [observed, setObserved] = useState<{ job: string; answer: ActionReply | null; missingFrom?: JobListing }>();
+  const [timedOutJob, setTimedOutJob] = useState<string>();
+  const [sending, setSending] = useState(false);
+  const [changingJob, setChangingJob] = useState(false);
+  const pollGeneration = useRef(0);
+  const busy = useRef(false);
+  const changing = useRef(false);
+  const job = start && start.previous === listedJob ? start.job : listedJob;
+  const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
+  const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
+  const paused = job !== undefined && timedOutJob === job && job !== listedJob && jobAnswer?.state === "working";
+  const active = jobAnswer?.state === "working" && !paused;
+  const answerPhase = jobAnswer?.state === "ask" ? jobAnswer.phase : undefined;
+  const waiting = !!answerPhase;
+  const phase = observedAnswer?.phase;
+  const showStop = (active || waiting) && job === listedJob && (!continuable || !!observedAnswer && observedAnswer !== reconnecting);
+  const current = useRef(job);
+  useEffect(() => { current.current = job; }, [job]);
+  useEffect(() => {
+    // The listing can catch up before the first status reply. Keep the
+    // acknowledged question visible until that job has been observed.
+    if (start && start.previous !== listedJob && (start.job !== listedJob || observed?.job === listedJob)) {
+      setStart(undefined);
+    }
+  }, [start, listedJob, observed]);
+
+  useEffect(() => {
+    if (!observed?.missingFrom || observed.missingFrom === listing || listedJob === observed.job) return;
+    setStart(undefined);
+    if (!listedJob) publish({ reply: lostJob, input: {}, previous: null });
+    setObserved((current) => current === observed ? undefined : current);
+  }, [listing, listedJob, observed, publish]);
+
+  useEffect(() => {
+    if (!job || paused || changingJob) return;
+    const generation = pollGeneration.current;
+    let live = true;
+    let timer: number | undefined;
+    const deadline = window.setTimeout(() => setTimedOutJob(job), jobWaitLimit);
+    const poll = async () => {
+      if (settledStop.current === job) return;
+      try {
+        const next = await api.observe(scope, job);
+        if (!live || !ownsSlot() || generation !== pollGeneration.current || settledStop.current === job) return;
+        setObserved({ job, answer: next, missingFrom: next === null ? currentListing.current : undefined });
+        if (next?.state !== "working" && next?.state !== "ask") {
+          window.clearTimeout(deadline);
+          api.refresh();
+          return;
+        }
+      } catch {
+        if (!live || !ownsSlot() || generation !== pollGeneration.current || settledStop.current === job) return;
+        setObserved({ job, answer: reconnecting });
+      }
+      timer = window.setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      window.clearTimeout(deadline);
+    };
+  }, [api, scope, job, paused, changingJob, ownsSlot]);
+
+  const run = async (inputs: Record<string, string>, response?: string, confirmed?: boolean) => {
+    if (busy.current || changing.current || active || waiting || (job && observedAnswer === null)) return;
+    if (paused) {
+      setTimedOutJob(undefined);
+      return;
+    }
+    const request = response === undefined
+      ? { input: inputs, previous: job ?? null, confirmed }
+      : exchange?.reply.state === "ask" ? exchange : undefined;
+    if (!request) return;
+    const token = Symbol();
+    slot.pending = token;
+    if (response === undefined) slot.form = inputs;
+    const ownsRequest = () => slot.pending === token && ownsSlot();
+    busy.current = true;
+    setSending(true);
+    if (exchange?.reply.state === "ask") publish(undefined);
+    try {
+      const values = response === undefined ? request.input : { ...request.input, answer: response };
+      const next = await api.act(scope, values, request.previous ?? null, request.confirmed, command);
+      if (!ownsRequest()) return;
+      if ((next.state === "working" || next.phase) && next.job) {
+        publish(undefined);
+        setStart({ previous: listedJob, job: next.job, reply: next });
+      } else {
+        publish({ ...request, reply: next });
+        actionToast(next);
+      }
+    } catch (error) {
+      if (!ownsRequest()) return;
+      const reply = failedAction(error);
+      publish({ ...request, reply });
+      actionToast(reply);
+    } finally {
+      if (slot.pending === token) slot.pending = undefined;
+      busy.current = false;
+      setSending(false);
+    }
+  };
+  const changeJob = async (response?: string) => {
+    if (!job || changing.current) return;
+    const operation = response === undefined
+      ? showStop && (() => api.stop(scope, job, phase))
+      : waiting && answerPhase && (() => api.answer(scope, job, answerPhase, response));
+    if (!operation) return;
+    changing.current = true;
+    pollGeneration.current++;
+    setChangingJob(true);
+    try {
+      const next = await operation();
+      if (!ownsSlot() || current.current !== job) return;
+      setObserved({ job, answer: next });
+      if (next.state === "done" || next.state === "failed") {
+        settledStop.current = job;
+        api.refresh();
+      }
+    } catch (error) {
+      if (ownsSlot() && current.current === job) toast.error(failedAction(error).message);
+    } finally {
+      changing.current = false;
+      setChangingJob(false);
+    }
+  };
+  const answer = jobAnswer === null ? lostJob
+    : sending || changingJob ? working : !active && !waiting && exchange && exchange.previous === (job ?? null)
+      ? exchange.reply : paused ? waitExpired : jobAnswer;
+  return {
+    answer: answer ?? null,
+    running: sending || changingJob || active || waiting || (job !== undefined && observedAnswer === null),
+    canStop: showStop && !changingJob,
+    showStop,
+    run, stop: () => changeJob(), form: slot.form,
+    submit: (response: string) => waiting ? changeJob(response) : run({}, response),
+  };
+}
+
 function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: (answer: string) => void }) {
   const [text, setText] = useState("");
   if (!answer) return null;
+  const progress = answer.progress == null ? undefined : Math.max(0, Math.min(100, answer.progress * 100));
   return (
     <div className="space-y-2">
-      {answer.message.length > 1000 ? (
+      {answer.message.length > 1000 && answer.state !== "working" ? (
         <details><summary>More</summary><p className="whitespace-pre-wrap break-words">{answer.message}</p></details>
-      ) : <p role="status" className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{answer.message}</p>}
-      {answer.state === "working" && answer.progress != null && <progress aria-label="Add-on progress" max={1} value={answer.progress} />}
-      {answer.state === "ask" && (
+      ) : <p role="status" className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{answer.message || (answer.state === "working" ? working.message : "")}</p>}
+      {answer.state === "working" && progress !== undefined && <Progress aria-label="Add-on progress" aria-valuenow={progress} value={progress} />}
+      {answer.state === "ask" && (answer.choices?.length ? (
+        <div className="flex flex-wrap gap-2">
+          {answer.choices.map((choice) => (
+            <Button key={choice.id} type="button" className="h-auto min-h-9 max-w-full whitespace-normal break-all"
+              onClick={() => submit(choice.id)}>{choice.title}</Button>
+          ))}
+        </div>
+      ) : (
         <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); if (text.trim()) { submit(text.trim()); setText(""); } }}>
           <label className="block space-y-1"><span>Your answer</span><Input value={text} onChange={(event) => setText(event.target.value)} /></label>
           <Button type="submit" disabled={!text.trim()}>Answer</Button>
         </form>
-      )}
+      ))}
     </div>
   );
 }
 
-function ActionPart({ part, api }: { part: Part; api: Api }) {
-  const [inputs, setInputs] = useState<Record<string, string>>({});
-  const r = useRun(api);
+function LegacyActionPart({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
+  const r = useRun(api, part, location);
+  const [inputs, setInputs] = useState(() => r.form ?? {});
   return (
     <div className="space-y-2">
-      {part.inputs?.map((i: any) => (
-        <div key={i.id} className="space-y-1"><Label htmlFor={`part-${part.id}-${i.id}`}>{i.label}</Label><Input id={`part-${part.id}-${i.id}`} value={inputs[i.id] ?? ""} onChange={(e) => setInputs({ ...inputs, [i.id]: e.target.value })} /></div>
-      ))}
-      <Button disabled={r.running} onClick={() => void r.run(() => api.act(part.id!, inputs))}>{part.label || part.title}</Button>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run(() => api.act(part.id!, { ...inputs, answer }))} />
+      <ActionFields part={part} inputs={inputs} change={setInputs} />
+      <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...(r.answer?.choices?.length ? r.submitted : inputs), answer }, inputs)} />
     </div>
   );
 }
 
-function ChoicePart({ part, api }: { part: Part; api: Api }) {
-  const r = useRun(api);
-  const [choice, setChoice] = useState("");
+type ActionInputs = { id: string; label: string }[];
+function ActionFields({ part, inputs, change }: { part: Part; inputs: Record<string, string>; change: (inputs: Record<string, string>) => void }) {
+  const fields: ActionInputs = part.inputs ?? [];
+  return fields.map((i) => (
+    <div key={i.id} className="space-y-1">
+      <Label htmlFor={`part-${part.id}-${i.id}`}>{i.label}</Label>
+      <Input id={`part-${part.id}-${i.id}`} value={inputs[i.id] ?? ""} onChange={(e) => change({ ...inputs, [i.id]: e.target.value })} />
+    </div>
+  ));
+}
+
+function ActionPart({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
+  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location, part.continuable === true);
+  const [inputs, setInputs] = useState(() => r.form ?? {});
+  return (
+    <div className="space-y-2">
+      <ActionFields part={part} inputs={inputs} change={setInputs} />
+      <div className="flex gap-2">
+        <Button disabled={r.running} onClick={() => void r.run(inputs)}>{part.label || part.title}</Button>
+        {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
+      </div>
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
+    </div>
+  );
+}
+
+function LegacyChoicePart({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
+  const r = useRun(api, part, location);
   return (
     <div className="space-y-2">
       {part.text && <p>{part.text}</p>}
-      <RadioGroup value={part.value ?? ""} aria-label={part.title} disabled={r.running} onValueChange={(choice) => { setChoice(choice); void r.run(() => api.act(part.id!, { choice })); }}>
+      <RadioGroup value={part.value ?? ""} aria-label={part.title} disabled={r.running} onValueChange={(choice) => void r.run({ choice })}>
         {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
       </RadioGroup>
-      <ActionAnswer answer={r.answer} submit={(answer) => void r.run(() => api.act(part.id!, { choice, answer }))} />
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.run({ ...r.submitted, answer })} />
     </div>
   );
 }
 
-function StepsPart({ part }: { part: Part }) {
+function ChoicePart({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
+  const r = useManagedRun(api, { part: part.id! }, listing, part.action, location, part.continuable === true);
+  return (
+    <div className="space-y-2">
+      {part.text && <p>{part.text}</p>}
+      <RadioGroup value={part.value ?? ""} aria-label={part.title} disabled={r.running} onValueChange={(choice) => void r.run({ choice })}>
+        {part.choices?.map((c: any) => (<div key={c.id} className="flex items-center gap-2"><RadioGroupItem id={`part-${part.id}-${c.id}`} value={c.id} /><Label htmlFor={`part-${part.id}-${c.id}`}>{c.title}</Label></div>))}
+      </RadioGroup>
+      {r.showStop && <Button variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
+    </div>
+  );
+}
+
+function StepsPart({ part, addon }: { part: Part; addon: string }) {
   return (
     <ol className="space-y-1">
       {part.steps?.map((s: any, i: number) => (
         <li key={i} className="flex items-center gap-2" aria-current={s.state === "current" ? "step" : undefined}>
           {s.state === "done" ? <Check className="h-4 w-4 text-primary" /> : <Circle className={`h-4 w-4 ${s.state === "current" ? "text-primary" : "text-muted-foreground"}`} />}
-          <span className={s.state === "todo" ? "text-muted-foreground" : ""}>{s.title}</span>
+          {s.page && s.part
+            ? <Link className={`underline underline-offset-2 ${s.state === "todo" ? "text-muted-foreground" : ""}`}
+                to={`${addonPagePath(addon, s.page)}#addon-part-${s.part}`}>{s.title}</Link>
+            : <span className={s.state === "todo" ? "text-muted-foreground" : ""}>{s.title}</span>}
           {s.state === "current" && <Badge variant="secondary">Now</Badge>}
         </li>
       ))}
@@ -343,31 +661,132 @@ function StepsPart({ part }: { part: Part }) {
   );
 }
 
-function PeoplePart({ part }: { part: Part }) {
-  return part.people?.length
-    ? <ul className="space-y-1">{part.people.map((p: any) => <li key={p.id}><Link className="underline" to={`/dashboard/people/${p.id}`}>{p.name}</Link></li>)}</ul>
-    : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
+type PersonRow = { id: string; name: string; discussions?: { id: string; title: string }[] };
+
+function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: string }) {
+  const people: PersonRow[] = part.people ?? [];
+  return people.length ? (
+    <ul className="space-y-2">
+      {people.map(person => <li key={person.id} className="flex flex-wrap items-center gap-2">
+        <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}`}>{person.name}</Link>
+        {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
+          className="h-auto min-h-10 max-w-full whitespace-normal break-all text-left"
+          aria-label={`${title} for ${person.name}`}
+          onClick={() => openAddonChat(addon, page, { label: `${person.name} · ${title}`, discussion: { person: person.id, id } })}
+        >{title}</Button>)}
+      </li>)}
+    </ul>
+  ) : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
 }
 
-function Body({ part, api, ...location }: { part: Part; api: Api } & DraftLocation) {
+type FileItem = {
+  id: string; title: string; state: string; preview?: string; download: string;
+  actions: PublicFileAction[];
+};
+type Upload = { kind: string; title: string; url: string };
+
+function UploadFile({ upload, api }: { upload: Upload; api: Api }) {
+  const inputId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File>();
+  const r = useUpload();
+  const tooLarge = file !== undefined && file.size > MEDIA_UPLOAD_MAX_BYTES;
+  const submit = async () => {
+    if (!file || tooLarge) return;
+    await r.run(async () => {
+      const result = await api.upload(upload.url, file);
+      if (result.state === "done") {
+        if (input.current) input.current.value = "";
+        setFile(undefined);
+      }
+      return result;
+    });
+  };
+  return (
+    <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <Label htmlFor={inputId}>{upload.title}</Label>
+      <Input id={inputId} ref={input} type="file" disabled={r.running} onChange={(event) => setFile(event.target.files?.[0])} />
+      <Button type="submit" size="sm" disabled={!file || tooLarge || r.running}>{r.running ? "Uploading…" : "Upload"}</Button>
+      {tooLarge && <p role="alert">This file is too large. Max is {MEDIA_UPLOAD_MAX_MB} MB.</p>}
+      {r.answer?.message && <p role="status">{r.answer.message}</p>}
+    </form>
+  );
+}
+
+function FileAction({ file, partId, action, api, listing }: {
+  file: FileItem; partId: string; action: FileItem["actions"][number]; api: Api; listing: JobListing;
+}) {
+  const r = useManagedRun(api, { part: partId, file: file.id, fileAction: action.id }, listing, undefined, {}, action.continuable);
+  const label = `${action.title} ${file.title}`;
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={r.running} aria-label={label} onClick={() => {
+          if (action.confirm && !window.confirm(`${label}?`)) return;
+          void r.run({}, undefined, action.confirm);
+        }}>{action.title}</Button>
+        {r.showStop && <Button size="sm" variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
+      </div>
+      <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
+    </div>
+  );
+}
+
+function FileCard({ file, partId, api, listing }: { file: FileItem; partId: string; api: Api; listing: JobListing }) {
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">{file.title}</CardTitle></CardHeader>
+      <CardContent className="space-y-2">
+        {file.preview && <img loading="lazy" className="aspect-square w-full rounded object-contain" src={file.preview} alt={file.title} />}
+        {file.state && <p className="text-sm text-muted-foreground">{file.state}</p>}
+        <div className="flex flex-wrap items-start gap-2">
+          {file.actions.map((action) => <FileAction key={action.id} file={file} partId={partId} action={action} api={api}
+            listing={listing} />)}
+          <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function FilesPart({ part, api, listing }: { part: Part; api: Api; listing: JobListing }) {
+  const files: FileItem[] = part.files;
+  const uploads: Upload[] = part.uploads;
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2">
+        {files.map((file) => <FileCard key={file.id} file={file} partId={part.id!} api={api} listing={listing} />)}
+      </div>
+      {uploads.map((upload) => <UploadFile key={upload.kind} upload={upload} api={api} />)}
+      {part.downloadAll && <Button asChild variant="outline"><a href={part.downloadAll.url}>Download all <span className="sr-only">{part.downloadAll.title}</span></a></Button>}
+    </div>
+  );
+}
+
+function Body({ part, api, listing, addon, page, ...location }: { part: Part; api: Api; listing: JobListing; addon: string; page?: string } & DraftLocation) {
+  // Files and declared job slots use scoped polling. Keep the legacy action protocol for earlier declarations.
+  const managed = listing.jobs !== undefined || listing.parts?.some(item => item.kind === "files");
   switch (part.kind) {
     case "text": return <TextPart part={part} api={api} {...location} />;
     case "list": return <ListPart part={part} api={api} {...location} />;
-    case "action": return <ActionPart part={part} api={api} />;
-    case "choice": return <ChoicePart part={part} api={api} />;
-    case "steps": return <StepsPart part={part} />;
-    case "people": return <PeoplePart part={part} />;
+    case "action": return managed || part.continuable ? <ActionPart key={part.action} part={part} api={api} listing={listing} {...location} />
+      : <LegacyActionPart key={part.action} part={part} api={api} {...location} />;
+    case "files": return <FilesPart part={part} api={api} listing={listing} />;
+    case "choice": return managed || part.continuable ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
+      : <LegacyChoicePart key={part.action} part={part} api={api} {...location} />;
+    case "steps": return <StepsPart part={part} addon={addon} />;
+    case "people": return <PeoplePart part={part} addon={addon} page={page} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
     default: return <p className="text-sm text-muted-foreground">This part is not available in this version of the notebook.</p>;
   }
 }
 
-export function AddonPart({ part, api, hidden, ...location }: { part: Part; api: Api; hidden?: boolean } & DraftLocation) {
+export function AddonPart({ part, api, hidden, listing, addon, page, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string; page?: string } & DraftLocation) {
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
-    <Card hidden={hidden} className="break-words">
+    <Card id={part.id ? `addon-part-${part.id}` : undefined} hidden={hidden} className="break-words scroll-mt-12">
       {titled && <CardHeader><CardTitle className="font-display text-lg">{part.title}</CardTitle></CardHeader>}
-      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} {...location} />
+      <CardContent className={titled ? "" : "pt-6"}><Body part={part} api={api} listing={listing} addon={addon} page={page} {...location} />
         {part.aiHookInvalid && <p className="text-sm text-muted-foreground">Godspeed’s draft is unavailable because the add-on declared an invalid AI action.</p>}
       </CardContent>
     </Card>

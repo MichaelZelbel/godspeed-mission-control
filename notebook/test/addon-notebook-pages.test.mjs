@@ -1,19 +1,67 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
-import {execFile} from 'node:child_process';
+import childProcess,{execFile} from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
-import {readSection,writeSection} from '../core/addon-fields.mjs';
+import {previewFields} from '../core/addon-field-preview.mjs';
+import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
+const pagesVerb='pages';
+const stopFiles={setting:'stop-stage',marker:'stop-pid',observation:'stop-pid-observation'};
+const stopStage=([verb,action])=>verb==='action'?action:verb;
 const program=`import fs from 'node:fs';
 const w=process.env.GODSPEED_WORKSPACE,[,,verb,...rest]=process.argv;
-const stopFile=w+'/stop-stage';
-if(fs.existsSync(stopFile)&&fs.readFileSync(stopFile,'utf8')===(verb==='action'?rest[0]:verb)){
-  fs.writeFileSync(w+'/stop-pid',String(process.pid));
+const stopStage=${stopStage};
+const stopFiles=${JSON.stringify(stopFiles)};
+const setting=w+'/'+stopFiles.setting,stage=stopStage([verb,...rest]);
+if(fs.existsSync(setting)&&fs.readFileSync(setting,'utf8')===stage){
+  const marker=w+'/'+stopFiles.marker,staging=marker+'.tmp';
+  if(stage===${JSON.stringify(pagesVerb)}){
+    const write=fs.writeFileSync, rename=fs.renameSync, copy=fs.copyFileSync;
+    const observations={};
+    const readMarker=()=>fs.existsSync(marker)?fs.readFileSync(marker,'utf8'):null;
+    fs.writeFileSync=(file,value)=>{
+      // Sample after the writer opens its destination, before it writes any bytes.
+      const fd=fs.openSync(file,'w');
+      try{
+        observations.duringWrite=readMarker();
+        write(fd,value);
+      }finally{fs.closeSync(fd);}
+    };
+    fs.copyFileSync=(source,destination)=>{
+      // Expose the destination open that a native copy would otherwise hide.
+      fs.closeSync(fs.openSync(destination,'w'));
+      observations.duringCopy=readMarker();
+      copy(source,destination);
+    };
+    fs.renameSync=(source,destination)=>{
+      observations.beforeRename=readMarker();
+      observations.staged=fs.readFileSync(source,'utf8');
+      rename(source,destination);
+      observations.afterRename=readMarker();
+    };
+    try{
+      publishPid();
+    }finally{
+      fs.writeFileSync=write;
+      fs.renameSync=rename;
+      fs.copyFileSync=copy;
+      const observation=w+'/'+stopFiles.observation;
+      write(observation+'.tmp',JSON.stringify(observations));
+      rename(observation+'.tmp',observation);
+    }
+  }else{
+    publishPid();
+  }
+  function publishPid(){
+    fs.writeFileSync(staging,String(process.pid));
+    fs.renameSync(staging,marker);
+  }
   await new Promise(resolve=>setTimeout(resolve,30000));
 }
-if(verb==='pages'){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
+if(verb===${JSON.stringify(pagesVerb)}){const m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));if(m==='bad'){process.stdout.write('not json');process.exit(0)}if(m==='fail')process.exit(2);console.log(JSON.stringify(m));}
 else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
 else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
@@ -23,18 +71,19 @@ const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'prof
   {kind:'text',id:'about',title:'About',label:'About you',guide:'Use your own words.',bind},{kind:'list',id:'likes',title:'Likes',bind:{...bind,section:'Likes'}},
   {kind:'people',id:'dates',title:'Dates',filter:{property:'relationship',value:'date'}},{kind:'action',id:'go',title:'Go',action:'refresh',label:'Go'},{kind:'blink',id:'x'},{kind:'choice',id:'pick',value:'tea',choices:[{id:'tea',title:'Tea'}],action:'pick'}]}]});
 const installationToken="fixture-installation-token";
-async function world(modelValue){
+async function world(modelValue,provider){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-addon-pages-')),copy=path.join(root,'.godspeed','addons','teston'),catalog=path.join(root,'catalog.json');
-  fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(path.join(copy,'teston.mjs'),program);
+  const script='teston.mjs',entrypoint=path.join(copy,script);
+  fs.mkdirSync(copy,{recursive:true});fs.writeFileSync(entrypoint,program);
   fs.writeFileSync(path.join(root,'.godspeed','addons','added.json'),JSON.stringify({teston:{commit:'c1',checked_at:'2026-11-28T00:00:00Z'}}));
-  fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:['teston.mjs','setup'],check:['teston.mjs','check'],remove:['teston.mjs','remove'],pages:['teston.mjs','pages'],changed:['teston.mjs','changed']}]));
+  fs.writeFileSync(catalog,JSON.stringify([{id:'teston',name:'the Teston',repository:'acme/teston',description:'Test.',setup:[script,'setup'],check:[script,'check'],remove:[script,'remove'],pages:[script,pagesVerb],changed:[script,'changed']}]));
   fs.writeFileSync(path.join(root,'model.json'),JSON.stringify(modelValue??model({note:'Dating Profile.md',section:'About'})));
   const previous=process.env.GODSPEED_ADDON_CATALOG;process.env.GODSPEED_ADDON_CATALOG=catalog;
-  const service=await createService({root,port:0,webPort:0,token:installationToken}),base='http://127.0.0.1:'+service.address.port;
+  const service=await createService({root,port:0,webPort:0,token:installationToken,provider}),base='http://127.0.0.1:'+service.address.port;
   const get=async route=>{const r=await fetch(base+route);return {status:r.status,body:await r.json()};};
   const post=async(route,value)=>{const r=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});return {status:r.status,body:await r.json()};};
   const close=async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});if(previous===undefined)delete process.env.GODSPEED_ADDON_CATALOG;else process.env.GODSPEED_ADDON_CATALOG=previous;};
-  return {root,service,base,catalog,get,post,close};
+  return {root,service,base,catalog,entrypoint,get,post,close};
 }
 const about={note:'Dating Profile.md',section:'About'};
 const bindingOf=({note,section})=>hash([note,section]);
@@ -73,6 +122,94 @@ test('bound saves preserve nested text, neighboring sections and note history ac
     assert.equal((await save(second,await read())).status,200);
     assert.equal(w.service.store.get('notes',note.id).content,original.replace(nested,second));
     assert.ok(w.service.store.list('record_history').length>=2);
+  }finally{await w.close();}
+});
+
+test('text saves and AI previews allow nested matches only when the original binding stays put',async()=>{
+  const w=await world();
+  try{
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
+    const original=NOTE;
+    for(const nested of ['about','ABOUT']){
+      w.service.store.save('notes',{id:note.id,content:original});
+      const value='New words.\n\n### '+nested+'\n\nNested.';
+      const result=await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base:'Old words.'
+      });
+      assert.equal(result.status,200,nested);
+      assert.equal(w.service.store.get('notes',note.id).content,original.replace('Old words.',value));
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'About'),value);
+      assert.equal(readSection(w.service.store.get('notes',note.id).content,'Other'),'Keep me.');
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.doesNotThrow(()=>previewFields(fields,new Map([['about',value]])));
+    }
+    const invalid=[
+      {original:NOTE.replace('## About\n\nOld words.\n\n',''),base:'',value:'New words.\n\n### About\n\nNested.'},
+      {original:NOTE,base:'Old words.',value:'New words.\n\n## About\n\nSplit.'},
+      {original:NOTE.replace('## About','## about'),base:'Old words.',value:'New words.\n\n### About\n\nRedirect.'},
+    ];
+    for(const {original,base,value} of invalid){
+      w.service.store.save('notes',{id:note.id,content:original});
+      assert.equal((await w.post('/api/addons/teston/field',{
+        page:'profile',part:'about',binding:ABOUT,value,base
+      })).status,400);
+      const fields=new Map([['about',{part:{bind:about,kind:'text'},note:{...note,content:original}}]]);
+      assert.throws(()=>previewFields(fields,new Map([['about',value]])),{status:400});
+      assert.equal(w.service.store.get('notes',note.id).content,original);
+    }
+    assert.match(applyField(NOTE,'Likes',true,['### Likes']),/^- ### Likes$/m);
+  }finally{await w.close();}
+});
+
+test('case matching includes Greek final sigma and treats punctuation literally',()=>{
+  for(const [stored,binding] of [['ς (a+b)','Σ (A+B)'],['İ','i\u0307']]){
+    const note='## '+stored+'\n\nExisting.\n';
+    assert.equal(readSection(note,binding),'Existing.');
+    assert.equal(applyField(note,binding,false,'Updated.'),note.replace('Existing.','Updated.'));
+    assert.throws(()=>applyField(note,binding,false,'Updated.\n\n### '+binding),{status:400});
+  }
+  assert.equal(readSection('## σ (a+b)\nFirst.\n## Σ (A+B)\nExact.','Σ (A+B)'),'Exact.');
+});
+
+test('bound text and lists match uppercase expansions in both directions',()=>{
+  for(const [left,right] of [['Straße','STRASSE'],['ﬃ','FFI'],['ΐ','Ϊ́'],['ΐ','Ϊ́'],['ΰ','Ϋ́'],['ῒ','Ϊ̀'],['ΐ','Ϊ́'],['ῗ','Ϊ͂'],['ῢ','Ϋ̀'],['ΰ','Ϋ́'],['ῧ','Ϋ͂'],['և','ԵՒ']]){
+    for(const [stored,section] of [[left,right],[right,left]]){
+      const bind={...about,section};
+      for(const list of [false,true]){
+        const original='## '+stored+'\n\n'+(list?'- ':'')+'Old.\n\n## Other\n\nKeep.\n';
+        const value=list?['New.']:'New.';
+        const updated=original.replace('Old.','New.');
+        assert.deepEqual(projectField(original,section,list).value,list?['Old.']:'Old.');
+        assert.equal(applyField(original,section,list,value),updated);
+        assert.deepEqual(previewFields(
+          new Map([['field',{part:{bind,kind:list?'list':'text'},note:{uid:'note',content:original}}]]),
+          new Map([['field',value]])
+        ).affected.get('field').value,value);
+      }
+    }
+  }
+});
+
+test('bound text and list save in place through case variants and prefer an exact heading',async()=>{
+  const w=await world();
+  try{
+    const original=NOTE.replace('## About','## about').replace('## Likes','## likes');
+    const note=w.service.store.save('notes',{title:'Dating Profile',content:original});
+    const read=async()=>(await w.get('/api/addons/teston/pages/profile')).body.parts;
+    const save=(part,binding,value,base)=>w.post('/api/addons/teston/field',{page:'profile',part,binding,value,base});
+    const [text,list]=await read();
+    assert.equal(text.value,'Old words.');
+    assert.deepEqual(list.items,['tea']);
+    assert.equal((await save('about',ABOUT,'New words.',text.value)).status,200);
+    assert.equal((await save('likes',LIKES,['coffee'],list.base)).status,200);
+    const updated=original.replace('Old words.','New words.').replace('- tea','- coffee');
+    assert.equal(w.service.store.get('notes',note.id).content,updated);
+
+    const withExact=updated+'\n## About\n\nExact text.\n';
+    w.service.store.save('notes',{...w.service.store.get('notes',note.id),content:withExact});
+    assert.equal((await read())[0].value,'Exact text.');
+    assert.equal((await save('about',ABOUT,'New exact text.','Exact text.')).status,200);
+    assert.equal(w.service.store.get('notes',note.id).content,withExact.replace('Exact text.','New exact text.'));
   }finally{await w.close();}
 });
 
@@ -153,6 +290,32 @@ test('menu titles stay complete and malformed known parts fall back to unsupport
   }finally{await w.close();}
 });
 
+test('step destinations and a page conversation survive validation while invalid destinations do not',async()=>{
+  const declaration=model({note:'Dating Profile.md',section:'About'});
+  declaration.pages[0].chat={label:'Talk to Godspeed about a date',prompt:'I want help with a person or date.'};
+  declaration.pages[0].parts.push({kind:'steps',id:'way',steps:[
+    {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
+    {title:'Broken target',state:'todo',page:'../outside',part:'x'},
+  ]});
+  const w=await world(declaration);
+  try{
+    const page=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.deepEqual(page.chat,declaration.pages[0].chat);
+    assert.equal(Object.hasOwn(page,'walk'),false);
+    for(const walk of [false,true,'false']){
+      declaration.pages[0].walk=walk;
+      fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
+      const detail=(await w.get('/api/addons/teston/pages/profile')).body;
+      if(typeof walk==='boolean')assert.equal(detail.walk,walk);
+      else assert.equal(Object.hasOwn(detail,'walk'),false);
+    }
+    assert.deepEqual(page.parts.at(-1).steps,[
+      {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
+      {title:'Broken target',state:'todo'},
+    ]);
+  }finally{await w.close();}
+});
+
 test('pages read fresh state and the menu refreshes after a saved field, action or finished job',async()=>{
   const w=await world();
   const menu=async()=> (await w.get('/api/addons')).body.addons.find(a=>a.id==='teston').pages.title;
@@ -182,10 +345,24 @@ test('pages read fresh state and the menu refreshes after a saved field, action 
     setModel('After job');
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'working');
     assert.equal(await menu(),'After action');
-    const programPath=path.join(w.root,'.godspeed/addons/teston/teston.mjs');
-    fs.writeFileSync(programPath,program.replace("state:'working',message:'Halfway'","state:'done',message:'Done'"));
+    fs.writeFileSync(w.entrypoint,program.replace("state:'working',message:'Halfway'","state:'done',message:'Done'"));
     assert.equal((await w.get('/api/addons/teston/job/j-1')).body.state,'done');
     assert.equal(await menu(),'After job');
+  }finally{await w.close();}
+});
+
+test('tagged actions validate choices and reject a stale action tag',async()=>{
+  const w=await world();
+  try{
+    const action=(part,action,input)=>w.post('/api/addons/teston/action',{page:'profile',part,action,input});
+    assert.equal((await action('go','refresh',{})).body.state,'done');
+    assert.equal((await action('pick','pick',{choice:'coffee'})).status,400);
+    assert.match((await action('pick','pick',{choice:'tea'})).body.message,/Did pick/);
+    for(const [part,input] of [['go',{answer:'Monday'}],['pick',{choice:'tea',answer:'Monday'}]]){
+      const stale=await action(part,'old-command',input);
+      assert.equal(stale.status,409);
+      assert.match(stale.body.error,/changed this action/);
+    }
   }finally{await w.close();}
 });
 
@@ -237,6 +414,51 @@ test('empty People filters show nobody and notes in Trash cannot be opened',asyn
     const refreshed=(await w.get('/api/addons/teston/pages/profile')).body;
     assert.deepEqual(refreshed.parts[2].people.map(person=>person.name),['Visible person']);
   }finally{await w.close();}
+});
+
+test('people discussions project only onto eligible matching contacts',async t=>{
+  const declaration=model(about),parts=declaration.pages[0].parts,people=parts[2];
+  const calls=[];
+  const w=await world(declaration,async input=>{
+    calls.push(input);
+    return {reply:'Discussion reply',field_changes:[{field:'about',value:'An edit'}]};
+  });
+  t.after(w.close);
+  const save=(name,relationship,extra={})=>w.service.store.save('contacts',{name,relationship,...extra});
+  const a=save('Ada','date'),b=save('Bea','date',{ai_visibility:'hidden'}),c=save('Cam','friend');
+  const topic={id:'prepare',title:'<b>Prepare</b>',prompt:'Plan with Ada.'};
+  people.people=[{id:a.id,discussions:[topic]},{id:b.id,discussions:[{...topic,prompt:'Hidden prompt'}]},
+    {id:c.id,discussions:[{...topic,prompt:'Unmatched prompt'}]}];
+  const load=async()=>{
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
+    return w.get('/api/addons/teston/pages/profile');
+  };
+  const {status,body}=await load();
+  assert.equal(status,200);
+  assert.deepEqual(new Map(body.parts[2].people.map(person=>[person.id,person])),new Map([
+    [a.id,{id:a.id,name:'Ada',discussions:[topic]}],[b.id,{id:b.id,name:'Bea'}],
+  ]));
+  assert.doesNotMatch(JSON.stringify(body),/Hidden prompt|Unmatched prompt/);
+  const discuss=(person,extra={})=>w.post('/api/functions/addon-chat',{
+    addon:'teston',page:'profile',message:"Please show me today's brief.",
+    discussion:{person,id:topic.id},...extra,
+  });
+  assert.deepEqual(await discuss(a.id),{status:200,body:{data:{reply:'Discussion reply'},error:null}});
+  assert.deepEqual(calls[0].context.discussion,{...topic,person:{id:a.id,name:'Ada'}});
+  assert.notEqual((await discuss(b.id)).status,200);
+  assert.notEqual((await discuss(a.id,{field:'about'})).status,200);
+  assert.equal(calls.length,1);
+  const duplicate={...people,id:'another',people:[{id:a.id,discussions:[topic]}]};
+  parts.push(duplicate);
+  assert.equal((await load()).status,200);
+  duplicate.people[0].discussions=[{...topic,prompt:'Conflict'}];
+  assert.equal((await load()).status,503);
+  parts.pop();
+  people.people.push(people.people[0]);
+  assert.equal((await load()).status,503);
+  people.people.pop();
+  people.people[0].discussions=[{...topic,html:'<p>bad</p>'}];
+  assert.equal((await load()).status,503);
 });
 
 test('an add-on that answers pages gets a menu entry, a page with its values, writes through the note, and loses both when removed',async()=>{
@@ -321,10 +543,27 @@ test('an add-on whose pages fail has no entry and one plain line',async()=>{
     try{
       const listed=(await w.get('/api/addons')).body.addons.find(a=>a.id==='teston');
       assert.equal(listed.pages,undefined);assert.match(listed.pagesError,/did not say what its pages are/);
+      const detail=await w.get('/api/addons/teston/pages/profile');
+      assert.equal(detail.status,503);
+      assert.equal(detail.body.pageRemoved,undefined);
+      for(const operation of ['field','action']){
+        assert.equal((await w.post('/api/addons/teston/'+operation,{page:'profile'})).status,404);
+      }
     }finally{await w.close();}
   }
 });
 
+
+test('only a successful declaration confirms a missing page on a detail read',async()=>{
+  const w=await world();
+  try{
+    const route='/api/addons/teston/pages/profile';
+    assert.equal((await w.get(route)).status,200);
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify({format:1,pages:[{id:'other'}]}));
+    assert.deepEqual(await w.get(route),{status:404,body:{error:'That page is not there.',pageRemoved:true}});
+    assert.deepEqual(await w.get('/api/addons/unknown/pages/profile'),{status:404,body:{error:'That page is not there.'}});
+  }finally{await w.close();}
+});
 
 test('list add, edit and remove preserve untouched Markdown, even when item labels match',async()=>{
   const w=await world();
@@ -352,11 +591,25 @@ test('list add, edit and remove preserve untouched Markdown, even when item labe
 test('unknown action and job states return the plain malformed-response failure',async()=>{
   const w=await world();
   try{
-    const file=path.join(w.root,'.godspeed/addons/teston/teston.mjs');
-    fs.writeFileSync(file,program.replace("state:'done'","state:'unknown'").replace("state:'working'","state:'unknown'"));
+    fs.writeFileSync(w.entrypoint,program.replace("state:'done'","state:'unknown'").replace("state:'working'","state:'unknown'"));
     const expected={state:'failed',message:'The add-on did not answer.',refresh:false};
     assert.deepEqual((await w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}})).body,expected);
     assert.deepEqual((await w.get('/api/addons/teston/job/j-1')).body,expected);
+  }finally{await w.close();}
+});
+
+test('installed actions project valid question choices and reject malformed choices',async()=>{
+  const w=await world();
+  try{
+    const choices=[{id:'first',title:'<b>First</b>'}];
+    const act=()=>w.post('/api/addons/teston/action',{page:'profile',part:'go',input:{}});
+    for(const [declared,valid] of [[choices,true],[[...choices,...choices],false]]){
+      const reply={state:'ask',message:'Which?',choices:declared};
+      fs.writeFileSync(w.entrypoint,program.replace(/else if\(verb==='action'\).*\n/,"else if(verb==='action')console.log("+JSON.stringify(JSON.stringify(reply))+");\n"));
+      assert.deepEqual((await act()).body,valid
+        ?{...reply,refresh:false}
+        :{state:'failed',message:'The add-on did not answer.',refresh:false});
+    }
   }finally{await w.close();}
 });
 
@@ -387,10 +640,11 @@ test('CLI removal notifies both connected notebook clients',async()=>{
   }finally{clearTimeout(deadline);controller.abort();await w.close();}
 });
 
-test('signed-in add-on chat prepares a checked revision and accepts only its session’s preview',async()=>{
+test('signed-in add-on chat prepares a checked revision and accepts only its session’s preview',async t=>{
   const declaration=model(about);
-  Object.assign(declaration.pages[0].parts[0],{brief:'context',check:'validate'});
+  const field=Object.assign(declaration.pages[0].parts[0],{brief:'context',check:'validate'});
   const w=await world(declaration);
+  let spawnMock;
   try{
     const root='http://127.0.0.1:'+w.service.webAddress.port;
     const send=(route,data,cookie)=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:JSON.stringify(data)});
@@ -404,11 +658,11 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     const note=w.service.store.save('notes',{title:'Dating Profile',content:NOTE});
     const loaded=(await w.get('/api/addons/teston/pages/profile')).body.parts[0];
     assert.equal(loaded.aiEligible,true);
-    assert.equal(loaded.check,'validate');
+    assert.equal(loaded.check,field.check);
     let calls=0;
     w.service.domains.provider=async request=>{
       calls++;
-      assert.match(request.context.addon_page.briefs[0].text,/Did context/);
+      assert.ok(request.context.addon_page.briefs[0].text.includes('Did '+field.brief));
       return {reply:'Draft prepared.',field_changes:[{field:'about',value:'Model draft.'}]};
     };
     const draft=await send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id:crypto.randomUUID()},first);
@@ -438,28 +692,76 @@ test('signed-in add-on chat prepares a checked revision and accepts only its ses
     assert.equal((await post(accept)).state,'saved');
     assert.equal(w.service.store.get('notes',note.id).content,NOTE.replace('Old words.','My revision.'));
     assert.equal(fs.readFileSync(path.join(w.root,'changed.txt'),'utf8'),'--field about\n');
-    for(const stage of ['pages','context','validate']){
-      const marker=path.join(w.root,'stop-pid'),setting=path.join(w.root,'stop-stage');
+    const stageChildren=new Map();
+    const spawn=childProcess.spawn;
+    spawnMock=t.mock.method(childProcess,'spawn',(executable,args,options)=>{
+      const child=spawn(executable,args,options);
+      if(args?.[0]===w.entrypoint&&options?.env?.GODSPEED_WORKSPACE===w.root)
+        stageChildren.set(stopStage(args.slice(1)),child);
+      return child;
+    });
+    syncBuiltinESMExports();
+    const marker=path.join(w.root,stopFiles.marker),setting=path.join(w.root,stopFiles.setting);
+    const observation=path.join(w.root,stopFiles.observation);
+    const readMarker=()=>{
+      try{return fs.readFileSync(marker,'utf8');}
+      catch(error){if(error.code==='ENOENT')return null;throw error;}
+    };
+    const markerContents=contents=>contents===null?'<missing>':JSON.stringify(contents);
+    for(const stage of [pagesVerb,field.brief,field.check]){
       const request_id=crypto.randomUUID();
+      stageChildren.clear();
       fs.writeFileSync(setting,stage);
+      const started=performance.now();
       const pending=send('/api/functions/addon-chat',{addon:'teston',page:'profile',field:'about',draft:true,request_id},first);
-      await waitFor(()=>fs.existsSync(marker),{timeout:5000});
-      const pid=Number(fs.readFileSync(marker,'utf8'));
-      assert.equal((await send('/api/chat/stop',{id:request_id},first)).status,200);
-      assert.notEqual((await pending).status,200);
-      await waitFor(()=>{
-        try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
-      },{timeout:5000});
+      const settledPending=Promise.allSettled([pending]);
+      let stop;
+      try{
+        await waitFor(()=>fs.existsSync(marker)&&
+          (stage!==pagesVerb||fs.existsSync(observation)),{timeout:5000,message:()=>{
+            return `PID marker for ${stage}: ${markerContents(readMarker())}; readiness timed out`;
+          }});
+        const readyAt=performance.now(),contents=readMarker();
+        const child=stageChildren.get(stage),pid=child?.pid;
+        const markerDetail=`PID marker for ${stage}: ${markerContents(contents)}; spawned PID: ${pid}`;
+        assert.ok(Number.isSafeInteger(pid)&&pid>0,markerDetail);
+        assert.equal(contents,String(pid),markerDetail);
+        if(stage===pagesVerb){
+          const samples=JSON.parse(fs.readFileSync(observation,'utf8'));
+          assert.deepEqual(samples,{
+            duringWrite:null,beforeRename:null,staged:String(pid),afterRename:String(pid)
+          },`Expected atomic publication for ${stage}; ${markerDetail}`);
+          t.diagnostic(`PID publication for ${stage}: ${JSON.stringify(samples)}`);
+        }
+
+        const stopAt=performance.now();
+        stop=send('/api/chat/stop',{id:request_id},first);
+        const stopped=await stop,interrupted=await pending;
+        assert.equal(stopped.status,200);
+        assert.notEqual(interrupted.status,200);
+        const pollAt=performance.now();
+        await waitFor(()=>{
+          try{process.kill(pid,0);return false;}catch(error){if(error.code==='ESRCH')return true;throw error;}
+        },{timeout:5000});
+        t.diagnostic(`Stop ${stage}: PID ${pid}; ready ${(readyAt-started).toFixed(1)} ms; HTTP ${stopped.status}/${interrupted.status} settled in ${(pollAt-stopAt).toFixed(1)} ms; ESRCH ${(performance.now()-pollAt).toFixed(1)} ms into poll; exit code ${child.exitCode}, signal ${child.signalCode}`);
+      }finally{
+        stop??=send('/api/chat/stop',{id:request_id},first);
+        await Promise.allSettled([stop,settledPending]);
+      }
       fs.unlinkSync(marker);
       fs.unlinkSync(setting);
     }
-  }finally{await w.close();}
+  }finally{
+    spawnMock?.mock.restore();
+    syncBuiltinESMExports();
+    await w.close();
+  }
 });
 
-async function waitFor(ready,{timeout}){
+async function waitFor(ready,{timeout,message=()=> 'The add-on stage did not settle'}){
   const until=Date.now()+timeout;
   while(!ready()){
-    assert.ok(Date.now()<until,'The add-on stage did not settle');
+    if(Date.now()>=until)assert.fail(message());
     await new Promise(resolve=>setTimeout(resolve,20));
   }
 }

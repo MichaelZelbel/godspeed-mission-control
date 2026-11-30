@@ -36,6 +36,7 @@ export interface PersistedChatMessage {
    * was shown. It is removed when that message receives an answer.
    */
   lastFailure?: string;
+  walkQuestion?: string;
 }
 
 /** What an unanswered message says once the AI reads ready, for a reason that is not an unusable answer. */
@@ -79,6 +80,8 @@ export function unansweredReason(messages: PersistedChatMessage[], index: number
 
 export interface PersistedChatState {
   session_id?: string;
+  discussionStarted?: boolean;
+  discussionRequest?: string;
   messages: PersistedChatMessage[];
   summary: string; // rolling summary of older turns
   summarizedUpTo: number; // index in messages already folded into summary

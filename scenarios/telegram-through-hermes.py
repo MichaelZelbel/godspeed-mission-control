@@ -18,14 +18,29 @@ copy): an OpenAI-compatible endpoint that translates the few texts the scenario 
 """
 import argparse
 import asyncio
+from copy import deepcopy
+from decimal import Decimal
 import importlib
 import json
 import os
 import sys
 import types
+from pathlib import Path
 
 
 def drive(args):
+    with open(args.cases, encoding="utf-8") as f:
+        cases = json.load(f, parse_float=Decimal)
+    for case in cases:
+        if case["name"] != "cron":
+            continue
+        chat = case.get("chat")
+        # The scheduled fixture models a private chat, whose ID is a Telegram UserId.
+        if (type(chat) not in (int, Decimal) or not 0 < chat < 2**40
+                or (isinstance(chat, Decimal) and chat != chat.to_integral_value())):
+            raise SystemExit("the scheduled case needs a valid numeric private chat ID")
+        case["chat"] = int(chat)
+
     os.environ["HERMES_HOME"] = args.home
     if args.source:
         sys.path.insert(0, args.source)
@@ -52,7 +67,7 @@ def drive(args):
         id = 1
 
         async def send_message(self, **kw):
-            sent.append(kw)
+            sent.append(deepcopy(kw))
             return types.SimpleNamespace(message_id=len(sent))
 
     try:
@@ -65,7 +80,8 @@ def drive(args):
     loaded = sorted(n for n, p in get_plugin_manager()._plugins.items() if getattr(p, "enabled", True))
     db = SessionDB()
     results = {}
-    for case in json.load(open(args.cases, encoding="utf-8")):
+    for case in cases:
+        chat = case.get("chat", "31415")
         session = case["session"]
         if db.get_session(session) is None:
             db.create_session(session, case.get("source", "telegram"))
@@ -75,36 +91,87 @@ def drive(args):
         replacements = invoke_hook("transform_llm_output", response_text=case["draft"], session_id=session,
                                    model="scenario", platform=case.get("platform", "telegram"), turn_id=case["name"])
         text = next((r for r in replacements if isinstance(r, str) and r), case["draft"])
-        result = asyncio.run(adapter.send(str(case.get("chat", "31415")), text))
+        result = asyncio.run(adapter.send(str(chat), text))
+        requests = sent[before:]
         results[case["name"]] = {"user": case.get("user", ""), "draft": case["draft"], "platform": case.get("platform", "telegram"),
                                  "hook_text": text, "delivered": bool(getattr(result, "success", False)),
-                                 "sent": "\n".join(str(c.get("text", "")) for c in sent[before:])}
+                                 "sent": "\n".join(str(request.get("text", "")) for request in requests),
+                                 "requests": [{"request": request, "parse_mode": request.get("parse_mode")}
+                                              for request in requests]}
     results["_plugins"] = loaded
     with open(args.out, "w", encoding="utf-8") as f:
-        json.dump(results, f, ensure_ascii=False, indent=1)
+        json.dump(results, f, ensure_ascii=False, indent=1, allow_nan=False, default=telegram_api_data)
+
+
+def telegram_api_data(value):
+    from telegram import TelegramObject
+
+    if isinstance(value, TelegramObject):
+        return value.to_dict()
+    raise TypeError(f"cannot record Telegram request value of type {type(value).__name__}")
 
 
 def serve(args):
     from http.server import BaseHTTPRequestHandler, HTTPServer
-    table = json.load(open(args.table, encoding="utf-8"))
+    config = json.load(sys.stdin) if args.cases else None
+    if config:
+        cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+        table = {
+            case["draft"]: (case["name"], case["translation"], "German" if case["name"] == "chat-de" else "English")
+            for case in cases if case.get("source") != "cron"
+        }
+    else:
+        table = {text: ("", answer) for text, answer in json.loads(Path(args.table).read_text(encoding="utf-8")).items()}
+
+    def log(entry):
+        if config:
+            with open(args.match_log, "a", encoding="utf-8") as file:
+                file.write(entry + "\n")
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
-            prompt = body["messages"][-1]["content"]
-            text = prompt.split("\n\n", 1)[-1]
-            answer = table.get(text)
-            code = 200 if answer else 500
-            data = json.dumps({"choices": [{"message": {"role": "assistant", "content": answer}}]} if answer else {"error": "unknown text"})
-            self.send_response(code)
+            try:
+                body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+                prompt = body["messages"][-1]["content"]
+                instruction, separator, text = prompt.partition("\n\n")
+                match = table.get(text if separator else prompt)
+                if config and (self.path != "/v1/chat/completions"
+                               or self.headers.get("Authorization") != "Bearer " + config["key"]
+                               or body.get("model") != config["model"]
+                               or not separator or not match
+                               or instruction not in (f"Translate this text into {match[2]}:",
+                                                      f"Translate this {'English' if match[2] == 'German' else 'German'} text into {match[2]}:")):
+                    match = None
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+                match = None
+            if not config:
+                response = {"choices": [{"message": {"role": "assistant", "content": match[1]}}]} if match else {"error": "unknown text"}
+                self.send_json(200 if match else 500, response)
+                return
+            if match:
+                name, answer, _ = match
+                log("completion translate-" + name)
+                self.send_json(200, {"id": "chatcmpl-scenario", "created": 1, "object": "chat.completion",
+                                     "model": body.get("model"),
+                                     "choices": [{"index": 0, "finish_reason": "stop",
+                                                  "message": {"role": "assistant", "content": answer}}]})
+            else:
+                log("unmatched")
+                self.send_json(422, {"error": {"message": "No matching scenario AI request"}})
+
+        def send_json(self, status, body):
+            self.send_response(status)
             self.send_header("content-type", "application/json")
             self.end_headers()
-            self.wfile.write(data.encode("utf-8"))
+            self.wfile.write(json.dumps(body).encode("utf-8"))
 
         def log_message(self, *a):
             pass
 
-    HTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+    with HTTPServer(("127.0.0.1", args.port or 0), Handler) as server:
+        if config:
+            Path(args.ready).write_text(str(server.server_port), encoding="utf-8")
+        server.serve_forever()
 
 
 parser = argparse.ArgumentParser()
@@ -115,7 +182,16 @@ d.add_argument("--source", default="")
 d.add_argument("--cases", required=True)
 d.add_argument("--out", required=True)
 s = sub.add_parser("serve")
-s.add_argument("--port", type=int, required=True)
-s.add_argument("--table", required=True)
+s.add_argument("--port", type=int)
+inputs = s.add_mutually_exclusive_group(required=True)
+inputs.add_argument("--table")
+inputs.add_argument("--cases")
+s.add_argument("--ready")
+s.add_argument("--match-log")
 arguments = parser.parse_args()
+if arguments.mode == "serve":
+    if arguments.table and arguments.port is None:
+        s.error("--table needs --port")
+    if arguments.cases and not (arguments.ready and arguments.match_log):
+        s.error("--cases needs --ready and --match-log")
 drive(arguments) if arguments.mode == "drive" else serve(arguments)

@@ -7,12 +7,13 @@ const FAST={afterMs:100,timeoutMs:150,everyMs:200};
 // A provider on this computer is probed for its model list, a remote one with the connection check.
 const isProbe=(req,body)=>req.method==='GET'?req.url.endsWith('/v1/models'):JSON.parse(body).max_tokens===8;
 async function fakeAI(t,{mode='working',slowMs=700,reply='{"reply":"Here is your answer."}'}={}){
-  const state={mode,slowMs,reply,chats:0,probes:0};
+  const state={mode,slowMs,reply,chats:0,probes:0,events:[]};
   const server=http.createServer(async(req,res)=>{
     let body='';for await(const chunk of req)body+=chunk;
     const probe=isProbe(req,body);if(probe)state.probes++;else state.chats++;
+    state.events.push([probe?'probe arrived':'chat arrived',performance.now()]);
     if(state.mode==='stalled'||(state.mode==='probe-only'&&!probe)||(state.mode==='models-only'&&req.method!=='GET'))return;
-    const answer=(status,content)=>{res.statusCode=status;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(status===200?{choices:[{message:{content}}]}:{error:{message:'Fictional outage'}}));};
+    const answer=(status,content)=>{state.events.push([probe?'probe replied':'chat replied',performance.now()]);res.statusCode=status;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(status===200?{choices:[{message:{content}}]}:{error:{message:'Fictional outage'}}));};
     if(state.mode==='500')return answer(500);
     if(state.mode==='slow'&&!probe)return setTimeout(()=>answer(200,state.reply),state.slowMs);
     answer(200,probe?'OK':state.reply);
@@ -179,8 +180,21 @@ async function serviceWith(t,aiProvider){
   for(const n of names)delete process.env[n];process.env.GODSPEED_ASSISTANT_CONFIG=path.join(root,'no-assistant.json');
   const {createService}=await import('../server/main.mjs');const service=await createService({root:path.join(root,'workspace'),port:0,provider:aiProvider});
   t.after(async()=>{await service.close();for(const n of names)if(saved[n]===undefined)delete process.env[n];else process.env[n]=saved[n];fs.rmSync(root,{recursive:true,force:true});});
-  const send=async(chat,extra={})=>{const started=Date.now(),response=await fetch('http://127.0.0.1:'+service.address.port+'/api/functions/'+chat,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:'What should I do today?',...extra})});return {...await response.json(),elapsed:Date.now()-started};};
+  const send=async(chat,extra={})=>{
+    const started=performance.now();
+    const response=await fetch('http://127.0.0.1:'+service.address.port+'/api/functions/'+chat,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:'What should I do today?',...extra}),
+    });
+    const headers=performance.now(),body=await response.json(),completed=performance.now();
+    return {...body,elapsed:completed-started,started,headers,completed};
+  };
   return {service,send};
+}
+function sendPhases(ai,result,recovery){
+  const events=ai.events.filter(([,time])=>time>=result.started);
+  if(recovery)events.push(['provider recovered',recovery.recovered],['recovery observed',recovery.observed]);
+  events.push(['HTTP headers',result.headers],['HTTP body',result.completed]);
+  return events.sort((a,b)=>a[1]-b[1]).map(([label,time])=>label+' '+Math.round(time-result.started)+' ms').join(', ');
 }
 // #808: a stall was told as an outage, "Your AI could not be reached". It is told as an AI not answering.
 const STALLED='Your AI is not answering. Try again in a moment, or check it in Settings, Your AI.';
@@ -191,7 +205,8 @@ test('a stalled send says the AI is not answering on the chat page, note panel a
   ai.mode='stalled';
   for(const [chat,extra] of [['conversation-chat',{}],['note-chat',{note_id:note.id}],['collection-chat',{collection_id:collection.id}]]){
     const chats=ai.chats,result=await send(chat,extra);
-    assert.equal(result.error,STALLED,chat);if(chat==='conversation-chat')assert.equal(ai.chats-chats,1,'a stalled meaning expansion is not followed by a chat call that would stall too');assert.ok(result.elapsed<1500,chat+' ended in '+result.elapsed+' ms');
+    t.diagnostic(chat+' stalled: '+sendPhases(ai,result));
+    assert.equal(result.error,STALLED,chat);if(chat==='conversation-chat')assert.equal(ai.chats-chats,1,'a stalled meaning expansion is not followed by a chat call that would stall too');assert.ok(result.elapsed<1500,chat+' ended in '+Math.round(result.elapsed)+' ms ('+sendPhases(ai,result)+')');
   }
   ai.mode='working';
   const answered=await send('conversation-chat');assert.equal(answered.error,null);assert.equal(answered.data.reply,'Here is your answer.');
@@ -202,9 +217,10 @@ test('a send made during a stall is answered once the AI is back, on the chat pa
   for(const [chat,extra] of [['conversation-chat',{}],['note-chat',{note_id:note.id}],['collection-chat',{collection_id:collection.id}]]){
     ai.mode='stalled';assert.ok((await send(chat,extra)).error,chat+' gets the outage reply while stalled');
     const chats=ai.chats,sending=send(chat,extra);
-    await whenChatArrives(ai,chats);ai.mode='working';const recovered=Date.now();
-    const result=await sending,afterRecovery=Date.now()-recovered;
-    assert.equal(result.error,null,chat);assert.equal(result.data.reply,'Here is your answer.',chat);assert.ok(afterRecovery<1500,chat+' ended '+afterRecovery+' ms after the AI came back');
+    await whenChatArrives(ai,chats);ai.mode='working';const recovered=performance.now();
+    const result=await sending,observed=performance.now(),afterRecovery=observed-recovered;
+    t.diagnostic(chat+' recovered: '+sendPhases(ai,result,{recovered,observed}));
+    assert.equal(result.error,null,chat);assert.equal(result.data.reply,'Here is your answer.',chat);assert.ok(afterRecovery<1500,chat+' ended '+Math.round(afterRecovery)+' ms after the AI came back ('+sendPhases(ai,result,{recovered,observed})+')');
   }
 });
 test('a closed port keeps its own reply',async t=>{

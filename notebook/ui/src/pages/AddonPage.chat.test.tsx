@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Link, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { AddonChatDock } from "@/components/addons/AddonChatDock";
 import AddonPage from "./AddonPage";
 import { AddonDraftsProvider } from "@/components/addons/AddonDrafts";
+import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { WAIT } from "@/test/wait-limits";
+import type { AddonReply } from "@/lib/addon-chat";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner" }, session: {} }) }));
@@ -19,14 +21,14 @@ beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ connected: true, usable: true, models: [] }))));
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it("sends the focused page turn through the dock and hands the proposal to the page", async () => {
   const proposal = { id: "next", token: "preview", baseline: "original", fields: [{ id: "about", label: "About", value: "Draft text", explicit: true }] };
   invoke.mockResolvedValue({ data: { reply: "Review the About draft.", proposal }, error: null });
   const receive = vi.fn();
-  const prepare = vi.fn(async () => ({ field: "about", proposal_id: "previous", receive }));
-  const chat = { addon: "wingman", page: "profile", prepare };
+  const prepare = vi.fn(async () => ({ request: { field: "about", proposal_id: "previous", proposal_token: "previous-version" }, receive }));
+  const chat = { addon: "wingman", page: "profile", prepare, focus: () => "About", target: () => ({ field: "about", visibility: "about" }) };
   const client = new QueryClient();
   const view = (visibility: string) => <QueryClientProvider client={client}><MemoryRouter>
     <AddonChatDock chat={chat} title="Profile" visibility={visibility}><p>Profile fields</p></AddonChatDock>
@@ -41,7 +43,7 @@ it("sends the focused page turn through the dock and hands the proposal to the p
   expect(prepare).toHaveBeenCalledOnce();
   expect(receive).toHaveBeenCalledWith(proposal);
   expect(invoke).toHaveBeenCalledExactlyOnceWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: "previous",
+    addon: "wingman", page: "profile", field: "about", proposal_id: "previous", proposal_token: "previous-version",
     message: "Make this shorter", request_id: expect.any(String),
   } });
   expect(vi.mocked(fetch).mock.calls.every(([url]) => url !== "/api/chat-state")).toBe(true);
@@ -59,20 +61,41 @@ const preview = {
   ],
 };
 
-function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
+function showPage({ privateSaveFails = false, refreshFails = false, choice = false, answerInput = false, anchor = false,
+  acceptFailure, unlabeled = false, discussions = false }: { privateSaveFails?: boolean; refreshFails?: boolean; choice?: boolean;
+    answerInput?: boolean; anchor?: boolean | string; unlabeled?: boolean; acceptFailure?: "expired" | "conflict";
+    discussions?: boolean } = {}) {
+  let command = "plan-trip";
   const writes: Record<string, unknown>[] = [];
   let value = "Original";
   let accepted = false;
+  const actions: Record<string, unknown>[] = [];
   let pendingManual: string | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : null;
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+    if (url.endsWith("/pages/other")) return json({ id: "other", title: "Other page", parts: [] });
+    if (url.endsWith("/action")) {
+      actions.push(body);
+      return json(body.input.answer === "Monday" ? { state: "done", message: "Follow-up received." } : { state: "ask", message: "Which day?" });
+    }
     if (url.endsWith("/pages/profile") && accepted && refreshFails) return new Response(null, { status: 503 });
     if (url.endsWith("/pages/profile")) return json({
-      id: "profile", title: "Profile", parts: [
-        { id: "about", kind: "text", label: "About", binding: "same", aiEligible: true, value },
+      id: "profile", title: "Profile", chat: { label: "Talk to Godspeed about a date", prompt: "I want help with a person or date." }, parts: [
+        { id: "about", kind: "text", label: unlabeled ? "" : "About", binding: "same", aiEligible: true, value },
         { id: "summary", kind: "text", label: "Summary", binding: "same", aiEligible: true, value },
-        { id: "likes", kind: "list", title: "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
+        { id: "likes", kind: "list", title: unlabeled ? "" : "Likes", binding: "likes", aiEligible: true, items: ["tea"] },
+        choice
+          ? { id: "plan", kind: "choice", title: "Plan", action: command, value: "", choices: [{ id: "riga", title: "Riga" }] }
+          : { id: "plan", kind: "action", action: command, label: "Plan", inputs: [{ id: answerInput ? "answer" : "city", label: "City" }] },
+        ...(discussions ? [{ id: "dates", kind: "people", title: "Dates", people: [
+          { id: "ada", name: "Ada", discussions: [
+            { id: "prepare", title: "<b>Prepare</b>", prompt: "Ada declaration" },
+            { id: "follow-up", title: "Follow up", prompt: "Ada follow-up declaration" },
+          ] },
+          { id: "bea", name: "Bea", discussions: [{ id: "prepare", title: "Prepare", prompt: "Bea declaration" }] },
+          { id: "cam", name: "Cam" },
+        ] }] : []),
         { id: "private", kind: "text", label: "Contact", binding: "private", aiEligible: false, value: "Private words" },
       ],
     });
@@ -88,9 +111,14 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
         return json({ state: "ready", proposal: {
           ...(body.id === "list" ? listPreview : preview), token: "checked",
           fields: body.id === "list"
-            ? [{ ...listPreview.fields[0], value: body.values.likes.filter(Boolean) }]
+            ? [{ ...listPreview.fields[0], value: body.values.likes.map((item: string) => item.trim()).filter(Boolean) }]
             : preview.fields.map(field => ({ ...field, value: body.values.about.trim() })),
         } });
+      }
+      if (acceptFailure) {
+        const state = acceptFailure;
+        acceptFailure = undefined;
+        return json({ state, error: "The source changed. Your edits are kept." }, 409);
       }
       value = "My revised draft";
       accepted = true;
@@ -100,31 +128,70 @@ function showPage({ privateSaveFails = false, refreshFails = false } = {}) {
   }));
   const client = new QueryClient();
   render(<QueryClientProvider client={client}><AddonDraftsProvider>
-    <MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}>
+    <MemoryRouter initialEntries={["/dashboard/addons/wingman/profile" + (typeof anchor === "string" ? anchor : anchor ? "#addon-part-about" : "")]}>
+      {anchor && <Link to="#addon-part-likes">Jump to Likes</Link>}
       <Link to="/">Leave page</Link>
+      <Link to="/dashboard/addons/wingman/other">Other add-on page</Link>
       <Link to="/dashboard/addons/wingman/profile">Return to page</Link>
       <Routes><Route path="/dashboard/addons/:id/:page" element={<AddonPage />} />
         <Route path="/" element={<p>Notebook home</p>} /></Routes>
     </MemoryRouter>
   </AddonDraftsProvider></QueryClientProvider>);
-  return { writes, manual: () => pendingManual };
+  return { writes, actions, manual: () => pendingManual, changeCommand: () => { command = "new-plan"; } };
 }
+
+it("opens the page conversation about one declared topic and sends its starting message", async () => {
+  invoke.mockResolvedValue({ data: { reply: "Tell me who the date is with." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
+  expect(await screen.findByText("I want help with a person or date.", undefined, WAIT)).toBeVisible();
+  expect(await screen.findByText("Tell me who the date is with.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("Talking with Godspeed about a date.");
+  expect(invoke).toHaveBeenCalledWith("addon-chat", { body: {
+    addon: "wingman", page: "profile", field: undefined, proposal_id: undefined,
+    message: "I want help with a person or date.", request_id: expect.any(String),
+  } });
+});
+
+it("queues a different field starter clicked while the previous reply is still in flight", async () => {
+  let finishFirst!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Let us draft Summary." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("addon-chat", { body: expect.objectContaining({
+    field: "about", message: "Discuss About with me. Ask me what you need, then offer one unsaved suggestion.",
+  }) }), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Summary" }));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(within(document.getElementById("addon-part-about")!).getByText("Waiting for Godspeed…")).toBeVisible();
+  finishFirst({ data: { reply: "Tell me what About should say.", proposal: preview }, error: null });
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
+  expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: expect.objectContaining({
+    field: "summary", message: "Discuss Summary with me. Ask me what you need, then offer one unsaved suggestion.",
+  }) });
+  expect(await screen.findByText("Let us draft Summary.", undefined, WAIT)).toBeVisible();
+  expect(within(document.getElementById("addon-part-about")!).getByRole("button", { name: "Use this text" })).toBeVisible();
+  expect(within(document.getElementById("addon-part-summary")!).queryByRole("button", { name: "Use this text" })).toBeNull();
+});
 
 it("edits, undoes and remounts a linked draft before saving the checked group once", async () => {
   invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: preview }, error: null });
   const { writes } = showPage();
-  const draft = await screen.findByRole("button", { name: "Draft About" }, WAIT);
-  expect(screen.queryByRole("button", { name: "Draft Contact" })).toBeNull();
+  const draft = await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT);
+  const editor = screen.getByRole("textbox", { name: "About" });
+  expect(editor.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Discuss with Godspeed about Contact" })).toBeNull();
   fireEvent.click(draft);
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft text");
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveAttribute("readonly");
   expect(writes).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Original");
 
-  fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "My revised draft" } });
   fireEvent.blur(about);
@@ -133,16 +200,16 @@ it("edits, undoes and remounts a linked draft before saving the checked group on
   expect(writes).toEqual([]);
   fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
   expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("My revised draft");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("My revised draft");
   expect(writes).toEqual([{ operation: "prepare", page: "profile", id: "draft", values: { about: "My revised draft" } }]);
 
-  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await screen.findByText("Draft saved.", undefined, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Use this text" }));
+  await screen.findByText("Suggestion saved.", undefined, WAIT);
   expect(writes.at(-1)).toEqual({ operation: "accept", page: "profile", token: "checked" });
   expect(writes).toHaveLength(2);
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("My revised draft");
-  expect(screen.queryByText("Godspeed’s draft")).toBeNull();
+  expect(screen.queryByRole("region", { name: "Review Godspeed’s draft" })).toBeNull();
 });
 
 it("sends the focused field from the production dock and holds a late draft for review", async () => {
@@ -167,7 +234,7 @@ it("sends the focused field from the production dock and holds a late draft for 
   expect(about).toHaveValue("Newer local words");
   fireEvent.click(review);
   expect(about).toHaveValue("Draft text");
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
   expect(about).toHaveValue("Newer local words");
 });
 
@@ -178,15 +245,14 @@ it.each(["undo", "save", "late typing"])("handles a docked revision with %s", as
   invoke.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   const { writes } = showPage();
   const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
   await waitFor(() => expect(about).toHaveValue("Draft text"), WAIT);
   fireEvent.focus(about);
-  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
-  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  const message = screen.getByRole("textbox", { name: "Message" });
   fireEvent.change(message, { target: { value: "Shorter" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: "draft",
+    addon: "wingman", page: "profile", field: "about", proposal_id: "draft", proposal_token: preview.token,
     message: "Shorter", request_id: expect.any(String),
   } }), WAIT);
   if (outcome === "late typing") fireEvent.change(about, { target: { value: "My newer words" } });
@@ -198,19 +264,19 @@ it.each(["undo", "save", "late typing"])("handles a docked revision with %s", as
   expect(writes).toEqual([]);
   if (outcome === "late typing") {
     expect(about).toHaveValue("My newer words");
-    expect(screen.getByText("Another draft is ready. Save or undo the current draft to review it.")).toBeInTheDocument();
+    expect(screen.getByText("Another suggestion is ready. Use or keep the current one to review it.")).toBeInTheDocument();
     return;
   }
   expect(about).toHaveValue("Short draft");
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Short draft");
   expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
   if (outcome === "undo") {
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
     expect(about).toHaveValue("Original");
     expect(writes).toEqual([]);
   } else {
-    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-    await screen.findByText("Draft saved.", undefined, WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "Use this text" }));
+    await screen.findByText("Suggestion saved.", undefined, WAIT);
     expect(writes).toEqual([{ operation: "accept", page: "profile", token: "revised" }]);
   }
 });
@@ -223,8 +289,8 @@ const listPreview = {
 it("edits list draft rows in place and restores the original list on Undo", async () => {
   invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: listPreview }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Draft Likes" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT));
+  await screen.findByRole("button", { name: "Use this list" }, WAIT);
   const item = screen.getByRole("textbox", { name: "Likes 1" });
   expect(item).toHaveValue("apples");
   fireEvent.change(item, { target: { value: "pears" } });
@@ -232,31 +298,64 @@ it("edits list draft rows in place and restores the original list on Undo", asyn
   fireEvent.click(screen.getByRole("button", { name: "Remove jam" }));
   expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("pears");
   expect(screen.queryByRole("textbox", { name: "Likes 2" })).toBeNull();
-  expect(screen.getByText("Godspeed’s draft")).toBeVisible();
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(screen.getByText("Godspeed suggests this for Likes. Your page has not changed.")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
   expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue("tea");
   expect(writes).toEqual([]);
 });
 
-it("keeps unfinished text and blank rows after the idle check", async () => {
+it("displays the trimmed text after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
+  const about = screen.getByRole("textbox", { name: "About" });
+  fireEvent.change(about, { target: { value: "Unfinished " } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
+  expect(about).toHaveValue("Unfinished");
+  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Unfinished");
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: preview.id, values: { about: "Unfinished " } }]);
+});
+
+it("removes blank list rows after the idle check", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT));
+  await screen.findByRole("button", { name: "Use this list" }, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled(), WAIT);
+  expect(screen.queryByRole("textbox", { name: "Likes 2" })).toBeNull();
+  expect(writes).toEqual([{ operation: "prepare", page: "profile", id: listPreview.id, values: { likes: ["apples", ""] } }]);
+});
+
+it("checks the Likes edit on the same page after dismissing a checked About draft", async () => {
+  vi.useFakeTimers();
+  const tick = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
   invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
     .mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Draft About" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
-  const about = screen.getByRole("textbox", { name: "About" });
-  fireEvent.change(about, { target: { value: "Unfinished " } });
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
-  expect(about).toHaveValue("Unfinished ");
-  expect(screen.getByRole("textbox", { name: "Summary" })).toHaveValue("Unfinished");
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await tick();
 
-  fireEvent.click(screen.getByRole("button", { name: "Draft Likes" }));
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
-  fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
-  expect(screen.getByRole("textbox", { name: "Likes 2" })).toHaveValue("");
-  expect(writes.map(write => write.values)).toEqual([{ about: "Unfinished " }, { likes: ["apples", ""] }]);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await tick();
+  fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "Unfinished " } });
+  await tick(NOTE_AUTOSAVE_MS);
+  expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await tick();
+  expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: expect.objectContaining({ field: "likes" }) });
+  fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "pears" } });
+  await tick(NOTE_AUTOSAVE_MS);
+
+  expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: "Likes 2" })).toHaveValue("pears");
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Original");
+  expect(writes).toEqual([
+    { operation: "prepare", page: "profile", id: preview.id, values: { about: "Unfinished " } },
+    { operation: "prepare", page: "profile", id: listPreview.id, values: { likes: ["apples", "pears"] } },
+  ]);
 });
 
 it("keeps the edited draft and queues independent drafts until explicitly reviewed", async () => {
@@ -266,20 +365,20 @@ it("keeps the edited draft and queues independent drafts until explicitly review
       ...listPreview, id: "second-list", fields: [{ ...listPreview.fields[0], value: ["pears"] }],
     } }, error: null });
   showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Draft About" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "Keep my edits" } });
-  fireEvent.click(screen.getByRole("button", { name: "Draft Likes" }));
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
   await screen.findByText("First Likes draft.", undefined, WAIT);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Draft Likes" })).toBeEnabled(), WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Draft Likes" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" })).toBeEnabled(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
   await screen.findByText("Second Likes draft.", undefined, WAIT);
   expect(about).toHaveValue("Keep my edits");
   expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
 
   for (const value of ["apples", "pears"]) {
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
     fireEvent.click(await screen.findByRole("button", { name: "Review later draft" }, WAIT));
     expect(screen.getByRole("textbox", { name: "Likes 1" })).toHaveValue(value);
   }
@@ -292,8 +391,8 @@ it("keeps private conflicts local and reports a confirmed save when refresh fail
   fireEvent.change(contact, { target: { value: "My private edit" } });
   fireEvent.blur(contact);
   await screen.findByText("Newer private words", undefined, WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Draft About" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Save draft" }, WAIT));
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Use this text" }, WAIT));
   await screen.findByText("Saved. Reload this page to see the new values.", undefined, WAIT);
   expect(screen.getByText("Saved. The add-on could not be told about it yet.")).toBeVisible();
   expect(contact).toHaveValue("My private edit");
@@ -343,18 +442,761 @@ it("releases the composer when Stop cancels a pending add-on reply", async () =>
 
 it("offers to prepare an unavailable chat draft again without dropping its local edits", async () => {
   invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
-    .mockResolvedValueOnce({ data: { reply: "Prepare the draft again.", draftUnavailable: true }, error: null });
+    .mockResolvedValueOnce({ data: { reply: "This draft is no longer available in chat. Your edits are still on the page. Choose Prepare again to check them or Keep what I have to discard this suggestion.", draftUnavailable: true }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Draft About" }, WAIT));
-  await screen.findByRole("button", { name: "Save draft" }, WAIT);
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "My words " } });
-  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
-  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  const message = screen.getByRole("textbox", { name: "Message" });
   fireEvent.change(message, { target: { value: "Shorter" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(await screen.findByText(/Choose Prepare again .* Keep what I have/, undefined, WAIT)).toBeVisible();
   fireEvent.click(await screen.findByRole("button", { name: "Prepare again" }, WAIT));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled(), WAIT);
-  expect(about).toHaveValue("My words ");
-  expect(writes.at(-1)).toMatchObject({ operation: "prepare", values: { about: "My words " }, previous: { baseline: "original" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled(), WAIT);
+  expect(about).toHaveValue("My words");
+  expect(writes.at(-1)).toMatchObject({ operation: "prepare", values: { about: "My words" }, previous: { baseline: "original" } });
+});
+
+it("keeps Use enabled after an old chat reply arrives for a rechecked suggestion", async () => {
+  let finishReply!: (result: { data: AddonReply; error: null }) => void;
+  invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
+    .mockImplementationOnce(() => new Promise(resolve => { finishReply = resolve; }));
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "What does this say?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
+  expect(invoke.mock.calls[1][1].body).toMatchObject({ proposal_id: preview.id, proposal_token: preview.token });
+
+  fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "My revised draft" } });
+  await waitFor(() => {
+    expect(writes).toContainEqual({ operation: "prepare", page: "profile", id: preview.id, values: { about: "My revised draft" } });
+    expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled();
+  }, WAIT);
+  const reply = "This draft is no longer available in chat.";
+  await act(async () => finishReply({ data: { reply, draftUnavailable: true }, error: null }));
+  expect(await screen.findByText(reply, undefined, WAIT)).toBeVisible();
+  const save = screen.getByRole("button", { name: "Use this text" });
+  expect(save).toBeEnabled();
+  fireEvent.click(save);
+  await screen.findByText("Suggestion saved.", undefined, WAIT);
+  expect(writes.at(-1)).toEqual({ operation: "accept", page: "profile", token: "checked" });
+});
+
+it("restores a page's chat, draft and action question after visiting another add-on page", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review your draft.", proposal: preview }, error: null });
+  const { actions, writes } = showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Review your draft.", undefined, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "City" }), { target: { value: "Riga" } });
+  fireEvent.click(screen.getByRole("button", { name: "Plan" }));
+  await screen.findByText("Which day?", undefined, WAIT);
+
+  fireEvent.click(screen.getByRole("link", { name: "Other add-on page" }));
+  await screen.findByRole("heading", { name: "Other page" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  expect(screen.queryByText("Review your draft.")).toBeNull();
+  expect(screen.queryByText("Which day?")).toBeNull();
+
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Draft text");
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  expect(await screen.findByText("Review your draft.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("Which day?")).toBeVisible();
+  expect(actions).toEqual([{ page: "profile", part: "plan", action: "plan-trip", input: { city: "Riga" } }]);
+  const city = screen.getByRole("textbox", { name: "City" });
+  expect(city).toHaveValue("Riga");
+  fireEvent.change(city, { target: { value: "Berlin" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await screen.findByText("Follow-up received.", undefined, WAIT);
+  expect(actions).toEqual([
+    { page: "profile", part: "plan", action: "plan-trip", input: { city: "Riga" } },
+    { page: "profile", part: "plan", action: "plan-trip", input: { city: "Berlin", answer: "Monday" } },
+  ]);
+  expect(writes).toEqual([]);
+});
+
+it.each(["field", "dock"])("queues a late ordinary %s preview after leaving its page", async source => {
+  let finish!: (value: unknown) => void;
+  invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  showPage();
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  if (source === "field") fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  else {
+    fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  }
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  await act(async () => finish({ data: { reply: "A late preview", proposal: preview } }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Original");
+  fireEvent.click(await screen.findByRole("button", { name: "Review later draft" }, WAIT));
+  expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft text");
+});
+
+function startAction(choice: boolean) {
+  fireEvent.click(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" }));
+}
+
+it.each([false, true])("invalidates a retained question when its command changes (choice: %s)", async choice => {
+  const { changeCommand, actions } = showPage({ choice });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Which day?", undefined, WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  changeCommand();
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByText("Which day?")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  expect(actions).toHaveLength(1);
+});
+
+it.each([
+  [false, "done"], [false, "ask"], [false, "failed"], [true, "done"], [true, "ask"], [true, "failed"], [false, "working"], [true, "working"],
+] as const)("settles a %s choice action after departure with result %s", async (choice, state) => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  let jobCalls = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/job/trip-1")) {
+      jobCalls++;
+      return new Response(JSON.stringify(jobCalls === 1
+        ? { state: "working", message: "Halfway there." }
+        : { state: "done", message: "Job completed." }));
+    }
+    if (String(url).endsWith("/action") && JSON.parse(String(options?.body)).input.answer) {
+      return new Promise(resolve => { finish = resolve; });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Which day?", undefined, WAIT);
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.queryByText("Which day?")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
+  const message = "Settled after leaving.";
+  await act(async () => finish(new Response(JSON.stringify(state === "failed" ? { error: message } : { state, message, ...(state === "working" ? { job: "trip-1" } : {}) }),
+    { status: state === "failed" ? 503 : 200 })));
+  expect(await screen.findByText(message, undefined, WAIT)).toBeVisible();
+  if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  if (state === "working") {
+    expect(screen.getByRole(choice ? "radio" : "button", { name: choice ? "Riga" : "Plan" })).toBeDisabled();
+    await screen.findByText("Halfway there.", undefined, WAIT);
+    await screen.findByText("Job completed.", undefined, WAIT);
+    expect(jobCalls).toBe(2);
+  }
+});
+
+it("keeps the newer action result when an earlier visit settles late", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/action")) return normalFetch(url, options);
+    const { input } = JSON.parse(String(options?.body));
+    if (input.city === "Riga") return new Promise(resolve => { finish = resolve; });
+    return new Response(JSON.stringify({ state: "done", message: "Berlin is ready." }));
+  });
+  const city = await screen.findByRole("textbox", { name: "City" }, WAIT);
+  fireEvent.change(city, { target: { value: "Riga" } });
+  startAction(false);
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  const restored = await screen.findByRole("textbox", { name: "City" }, WAIT);
+  expect(restored).toHaveValue("Riga");
+  fireEvent.change(restored, { target: { value: "Berlin" } });
+  startAction(false);
+  await screen.findByText("Berlin is ready.", undefined, WAIT);
+  await act(async () => finish(new Response(JSON.stringify({ state: "ask", message: "Which day in Riga?" }))));
+  expect(screen.getByText("Berlin is ready.")).toBeVisible();
+  expect(screen.queryByText("Which day in Riga?")).toBeNull();
+});
+
+
+it("restores a declared answer input after the action and its follow-up", async () => {
+  const { actions } = showPage({ answerInput: true });
+  async function returnToPage() {
+    fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+    fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+    expect(await screen.findByRole("textbox", { name: "City" }, WAIT)).toHaveValue("Riga");
+  }
+  fireEvent.change(await screen.findByRole("textbox", { name: "City" }, WAIT), { target: { value: "Riga" } });
+  startAction(false);
+  await screen.findByText("Which day?", undefined, WAIT);
+  await returnToPage();
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Monday" } });
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await screen.findByText("Follow-up received.", undefined, WAIT);
+  await returnToPage();
+  expect(screen.getByText("Follow-up received.")).toBeVisible();
+  expect(actions.map(action => action.input)).toEqual([{ answer: "Riga" }, { answer: "Monday" }]);
+});
+
+
+it("keeps the last progress message without restarting polling from a departed page", async () => {
+  showPage();
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", message: "Planning the trip.", job: "trip-1" }));
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(false);
+  await screen.findByText("Planning the trip.", undefined, WAIT);
+  expect(screen.getByRole("button", { name: "Plan" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByText("Planning the trip.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Plan" })).toBeEnabled();
+});
+
+
+it.each([false, true])("retains a completed reply during a rerun and return (choice: %s)", async choice => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let finish: ((response: Response) => void) | undefined;
+  let launches = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/action")) return normalFetch(url, options);
+    if (++launches === 1) return new Response(JSON.stringify({ state: "done", message: "Previous trip." }));
+    return new Promise(resolve => { finish = resolve; });
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Previous trip.", undefined, WAIT);
+  startAction(choice);
+  await waitFor(() => expect(finish).toBeDefined(), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  expect(await screen.findByText("Previous trip.", undefined, WAIT)).toBeVisible();
+  await act(async () => finish!(new Response(JSON.stringify({ state: "done", message: "Latest trip." }))));
+  expect(screen.getByText("Latest trip.")).toBeVisible();
+  expect(screen.queryByText("Previous trip.")).toBeNull();
+  expect(launches).toBe(2);
+});
+
+it.each([
+  [false, "done"], [true, "ask"], [false, "failed"], [true, "working"],
+] as const)("keeps an issued job through temporary discovery failure (choice: %s, reply: %s)", async (choice, state) => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  let settle: (() => void) | undefined;
+  let unavailable = false;
+  let jobs = 0;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", job: "trip-1", message: "Planning." }));
+    }
+    if (String(url).endsWith("/job/trip-1")) {
+      if (++jobs > 1) return new Response(JSON.stringify({ state: "done", message: "Completed after progress." }));
+      return new Promise((resolve, reject) => {
+        settle = () => state === "failed"
+          ? reject(new Error("Job response."))
+          : resolve(new Response(JSON.stringify({ state, message: "Job response." })));
+      });
+    }
+    if (unavailable && String(url).endsWith("/pages/profile")) {
+      return new Response(JSON.stringify({ error: "Discovery unavailable." }), { status: 503 });
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await waitFor(() => expect(settle).toBeDefined(), WAIT);
+  unavailable = true;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Discovery unavailable.", undefined, WAIT)).toBeVisible();
+  await act(async () => settle!());
+  unavailable = false;
+  fireEvent.focus(window);
+  expect(await screen.findByText("Job response.", undefined, WAIT)).toBeVisible();
+  if (state === "ask") expect(screen.getByRole("button", { name: "Answer" })).toBeVisible();
+  if (state === "working") await screen.findByText("Completed after progress.", undefined, WAIT);
+  expect(jobs).toBe(state === "working" ? 2 : 1);
+});
+
+it.each([false, true])("restores a timed-out action without asking the person to reopen the page (choice: %s)", async choice => {
+  showPage({ choice });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  const jobReads = vi.fn();
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith("/job/trip-1")) jobReads();
+    if (String(url).endsWith("/action")) {
+      return new Response(JSON.stringify({ state: "working", message: "Planning the trip.", job: "trip-1" }));
+    }
+    return normalFetch(url, options);
+  });
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  startAction(choice);
+  await screen.findByText("Planning the trip.", undefined, WAIT);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+  const timeout = "The add-on did not report a result in time.";
+  try {
+    await screen.findByText(timeout, undefined, WAIT);
+  } finally {
+    clock.mockRestore();
+  }
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await screen.findByRole("textbox", { name: "About" }, WAIT);
+  expect(screen.getByText(timeout)).toBeVisible();
+  expect(jobReads).not.toHaveBeenCalled();
+});
+
+it("keeps two person discussions and ordinary page chat separate across late replies and page visits", async () => {
+  const finishAda = vi.fn<(reply: unknown) => void>();
+  invoke.mockImplementation(async (_name, { body }) => {
+    if (body.discussion?.person === "ada") return new Promise(resolve => finishAda.mockImplementation(resolve));
+    return { data: { reply: body.discussion?.person === "bea" ? "Bea reply" : "Page reply" }, error: null };
+  });
+  showPage({ discussions: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
+  await waitFor(() => expect(screen.getByText("Page reply")).toBeVisible(), WAIT);
+  for (const [name, id] of [["Ada", "ada"], ["Bea", "bea"], ["Cam", "cam"]]) {
+    expect(screen.getByRole("link", { name })).toHaveAttribute("href", `/dashboard/people/${id}`);
+  }
+  const openAda = async () => fireEvent.click(await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT));
+  await openAda();
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
+  expect(screen.getByRole("status")).toHaveTextContent("Ada · <b>Prepare</b>");
+  fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  await waitFor(() => expect(screen.getByText("Bea reply")).toBeVisible(), WAIT);
+  expect(screen.queryByText("Page reply")).toBeNull();
+  const scopedCalls = invoke.mock.calls.slice(1);
+  expect(scopedCalls).toEqual(["ada", "bea"].map(person => ["addon-chat", { body: {
+    addon: "wingman", page: "profile", discussion: { person, id: "prepare" },
+    message: "Help me think through this discussion.", request_id: expect.any(String),
+  } }]));
+
+  await openAda();
+  expect(screen.queryByText("Bea reply")).toBeNull();
+  await act(async () => finishAda({ data: { reply: "Late Ada reply" }, error: null }));
+  await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  await waitFor(() => expect(screen.getByText("Bea reply")).toBeVisible(), WAIT);
+  expect(screen.queryByText("Late Ada reply")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  await waitFor(() => expect(screen.getByText("Page reply")).toBeVisible(), WAIT);
+  expect(screen.queryByText("Bea reply")).toBeNull();
+
+  fireEvent.click(screen.getByRole("link", { name: "Other add-on page" }));
+  await waitFor(() => expect(screen.getByText("Other page")).toBeVisible(), WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  await openAda();
+  await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
+it.each(["reply", "failure"])("keeps a pending ordinary page %s in page chat after opening a person discussion", async outcome => {
+  let finish!: () => void;
+  invoke.mockImplementation(async (_name, { body }) => {
+    if (body.discussion) return { data: { reply: "Ada discussion" }, error: null };
+    return new Promise((resolve, reject) => {
+      finish = () => outcome === "reply"
+        ? resolve({ data: { reply: "Page result" }, error: null })
+        : reject(new Error("Page request failed."));
+    });
+  });
+  showPage({ discussions: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Page request" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "<b>Prepare</b> for Ada" }));
+  await screen.findByText("Ada discussion", undefined, WAIT);
+  await act(async () => finish());
+  expect(screen.queryByText(outcome === "reply" ? "Page result" : "Page request failed.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  if (outcome === "reply") await screen.findByText("Page result", undefined, WAIT);
+  else {
+    await screen.findByRole("button", { name: "Send again" }, WAIT);
+    expect(screen.getByText("Page request")).toBeVisible();
+  }
+});
+
+it("keeps two topics for one person in separate conversations", async () => {
+  invoke.mockImplementation(async (_name, { body }) => ({
+    data: { reply: body.discussion?.id === "prepare" ? "Prepare reply" : "Follow-up reply" }, error: null,
+  }));
+  showPage({ discussions: true });
+  const prepare = await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
+  fireEvent.click(prepare);
+  await screen.findByText("Prepare reply", undefined, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Follow up for Ada" }));
+  await screen.findByText("Follow-up reply", undefined, WAIT);
+  expect(screen.queryByText("Prepare reply")).toBeNull();
+  fireEvent.click(prepare);
+  await screen.findByText("Prepare reply", undefined, WAIT);
+  expect(screen.queryByText("Follow-up reply")).toBeNull();
+  expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it("shows a rejected discussion Stop and still delivers the pending reply after reopening the topic", async () => {
+  let finishAda!: (result: unknown) => void;
+  invoke.mockImplementation(async (_name, { body }) => body.discussion?.person === "ada"
+    ? new Promise(resolve => { finishAda = resolve; })
+    : { data: { reply: "Bea reply" }, error: null });
+  showPage({ discussions: true });
+  const normalFetch = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, options) => url === "/api/chat/stop"
+    ? new Response(JSON.stringify({ error: "The reply is still running." }), { status: 409 })
+    : normalFetch(url, options));
+  const prepareAda = await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
+  fireEvent.click(prepareAda);
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  await screen.findByText("Bea reply", undefined, WAIT);
+  fireEvent.click(prepareAda);
+  fireEvent.click(await screen.findByRole("button", { name: "Stop reply" }, WAIT));
+  await screen.findByText("The reply is still running.", undefined, WAIT);
+  await act(async () => finishAda({ data: { reply: "Ada eventually replied" }, error: null }));
+  await screen.findByText("Ada eventually replied", undefined, WAIT);
+  expect(screen.queryByText("The reply is still running.")).toBeNull();
+});
+
+it("revises a list in place after focus moves to another editor and uses the revised token", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review the list.", proposal: listPreview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "Here is the revised list.", proposal: {
+      ...listPreview, id: "revised-list", token: "revised-list-token",
+      fields: [{ ...listPreview.fields[0], value: ["pears"] }],
+    } }, error: null });
+  const { writes } = showPage();
+  const discussion = await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT);
+  const add = screen.getByRole("button", { name: "Add" });
+  expect(add.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(discussion);
+  const likes = within(document.getElementById("addon-part-likes")!);
+  const review = await likes.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
+  expect(review).toHaveTextContent("Godspeed suggests this for Likes. Your page has not changed.");
+  fireEvent.focus(screen.getByRole("textbox", { name: "About" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Use a different fruit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Here is the revised list.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "likes", proposal_id: "list" });
+  expect(likes.getByRole("textbox", { name: "Likes 1" })).toHaveValue("pears");
+  expect(writes).toEqual([]);
+  fireEvent.click(likes.getByRole("button", { name: "Use this list" }));
+  await likes.findByText("Suggestion saved.", undefined, WAIT);
+  expect(writes).toEqual([{ operation: "accept", page: "profile", token: "revised-list-token" }]);
+});
+
+it.each([
+  { kind: "text", field: "About", id: "about", proposal: preview, editor: "About", failure: "expired" },
+  { kind: "list", field: "Likes", id: "likes", proposal: listPreview, editor: "Likes 1", failure: "expired" },
+  { kind: "text", field: "About", id: "about", proposal: preview, editor: "About", failure: "conflict" },
+  { kind: "list", field: "Likes", id: "likes", proposal: listPreview, editor: "Likes 1", failure: "conflict" },
+] as const)("keeps the $kind editor's values and scopes $failure feedback to its field", async ({ kind, field, id, proposal, editor, failure }) => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review the suggestion.", proposal }, error: null });
+  const { writes } = showPage({ acceptFailure: failure });
+  fireEvent.click(await screen.findByRole("button", { name: `Discuss with Godspeed about ${field}` }, WAIT));
+  const card = within(document.getElementById(`addon-part-${id}`)!);
+  const useName = `Use this ${kind}`;
+  await card.findByRole("button", { name: useName }, WAIT);
+  expect(card.getByRole("region")).toHaveTextContent(`Godspeed suggests this for ${field}. Your page has not changed.`);
+  fireEvent.change(card.getByRole("textbox", { name: editor }), { target: { value: " My wording " } });
+  await waitFor(() => expect(card.getByRole("button", { name: useName })).toBeEnabled(), WAIT);
+  expect(writes.map(write => write.operation)).toEqual(["prepare"]);
+  expect(card.getByRole("textbox", { name: editor })).toHaveValue("My wording");
+  fireEvent.click(card.getByRole("button", { name: useName }));
+  expect(await card.findByRole("alert", {}, WAIT)).toHaveTextContent(
+    failure === "expired" ? "This suggestion expired." : "The source changed. Your edits are kept.",
+  );
+  expect(card.getByRole("textbox", { name: editor })).toHaveValue("My wording");
+  if (failure === "expired") {
+    expect(card.queryByRole("button", { name: useName })).toBeNull();
+    fireEvent.click(card.getByRole("button", { name: "Prepare again" }));
+    await waitFor(() => expect(card.getByRole("button", { name: useName })).toBeEnabled(), WAIT);
+    expect(writes.at(-1)).toMatchObject({ operation: "prepare", previous: { id: proposal.id } });
+  }
+  expect(writes.filter(write => write.operation === "accept")).toEqual([{ operation: "accept", page: "profile", token: "checked" }]);
+  fireEvent.click(card.getByRole("button", { name: "Keep what I have" }));
+  expect(card.getByRole("textbox", { name: editor })).toHaveValue(kind === "text" ? "Original" : "tea");
+  expect(card.queryByRole("alert")).toBeNull();
+});
+
+it("scrolls to each navigation anchor once, including across a checked save and refresh", async () => {
+  const scrolled: string[] = [];
+  const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true, value(this: HTMLElement) { scrolled.push(this.id); },
+  });
+  try {
+    invoke.mockResolvedValueOnce({ data: { reply: "Review the suggestion.", proposal: preview }, error: null });
+    showPage({ anchor: true });
+    await waitFor(() => expect(scrolled).toEqual(["addon-part-about"]), WAIT);
+    fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use this text" }, WAIT));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("My revised draft"), WAIT);
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(scrolled).toEqual(["addon-part-about"]);
+    fireEvent.click(screen.getByRole("link", { name: "Jump to Likes" }));
+    await waitFor(() => expect(scrolled).toEqual(["addon-part-about", "addon-part-likes"]), WAIT);
+  } finally {
+    if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+  }
+});
+
+it("reviews multiple explicit targets together and accepts the group token only once", async () => {
+  const group = { ...preview, token: "group-token", fields: [
+    preview.fields[0], { ...listPreview.fields[0], value: ["pears"] },
+  ] };
+  invoke.mockResolvedValueOnce({ data: { reply: "Review both fields.", proposal: group }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  const message = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(message, { target: { value: "Revise About and Likes" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  const review = await screen.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
+  expect(review.closest("#addon-part-about, #addon-part-likes")).toBeNull();
+  expect(review).toHaveTextContent("Draft text");
+  expect(review).toHaveTextContent("pears");
+  expect(writes).toEqual([]);
+  fireEvent.click(within(review).getByRole("button", { name: "Use these changes" }));
+  await screen.findByText("Suggestion saved.", undefined, WAIT);
+  expect(writes).toEqual([{ operation: "accept", page: "profile", token: "group-token" }]);
+});
+
+it("reopens a closed dock to continue the suggestion it displays", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review the field.", proposal: preview }, error: null })
+    .mockResolvedValueOnce({ data: { reply: "What would you change?" }, error: null });
+  showPage();
+  const discuss = await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT);
+  fireEvent.click(discuss);
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Close the chat" }));
+  expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+  fireEvent.click(discuss);
+  expect(await screen.findByRole("textbox", { name: "Message" }, WAIT)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Close the chat" })).toHaveAttribute("aria-expanded", "true");
+  await screen.findByText("What would you change?", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", proposal_id: "draft" });
+});
+
+it.each([
+  ["Text", "about", preview], ["List", "likes", listPreview],
+] as const)("names an unlabeled %s consistently", async (label, field, proposal) => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review the field.", proposal }, error: null });
+  showPage({ unlabeled: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about " + label }, WAIT));
+  const review = await screen.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
+  expect(review).toHaveTextContent("Godspeed suggests this for " + label + ".");
+  expect(screen.getByText("Talking with Godspeed about " + label + ".")).toBeVisible();
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field, message: expect.stringContaining("Discuss " + label) });
+});
+
+it("leaves the editor available at a malformed part anchor", async () => {
+  showPage({ anchor: "#addon-part-%" });
+  expect(await screen.findByRole("textbox", { name: "About" }, WAIT)).toHaveValue("Original");
+});
+
+it("keeps Use unavailable after remount and a failed recovery of an expired draft", async () => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review the field.", proposal: preview }, error: null });
+  const { writes } = showPage({ acceptFailure: "expired" });
+  const fetchNormally = vi.mocked(fetch).getMockImplementation()!;
+  let failPrepare = true;
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (failPrepare && String(url).endsWith("/field-proposal") && JSON.parse(String(options?.body)).operation === "prepare") {
+      return new Response(JSON.stringify({ error: "Checking is offline." }), { status: 503 });
+    }
+    return fetchNormally(url, options);
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  fireEvent.click(await screen.findByRole("button", { name: "Use this text" }, WAIT));
+  await screen.findByText("This suggestion expired.", undefined, WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
+  await screen.findByText("Notebook home", undefined, WAIT);
+  fireEvent.click(screen.getByRole("link", { name: "Return to page" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Prepare again" }, WAIT));
+  expect(await screen.findByRole("alert", {}, WAIT)).toHaveTextContent("This suggestion expired.");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Checking is offline."), WAIT);
+  expect(screen.queryByRole("button", { name: "Use this text" })).toBeNull();
+  failPrepare = false;
+  fireEvent.click(screen.getByRole("button", { name: "Prepare again" }));
+  await screen.findByRole("button", { name: "Use this text" }, WAIT);
+  expect(writes.map(write => write.operation)).toEqual(["accept", "prepare"]);
+});
+
+it.each(["composer", "transcript"])("shows a focused failure in its field and retries through the %s with the same target", async method => {
+  let fail!: () => void;
+  invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    fail = method === "composer"
+      ? () => reject(new Error("About did not answer."))
+      : () => resolve({ data: null, error: null });
+  }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes discussion." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "About retry." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "About follow-up." }, error: null });
+  const { writes } = showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await act(async () => fail());
+  await screen.findByText("Likes discussion.", undefined, WAIT);
+  const about = within(document.getElementById("addon-part-about")!);
+  const likes = within(document.getElementById("addon-part-likes")!);
+  expect(about.getByRole("alert")).toHaveTextContent(method === "composer" ? "About did not answer." : "its answer could not be used");
+  expect(likes.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await screen.findByText("About retry.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: expect.stringContaining("Discuss About") });
+  expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Try a warmer tone." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("About follow-up.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Try a warmer tone." });
+  expect(writes).toEqual([]);
+});
+
+it.each([
+  ["Discuss with Godspeed about About", "about", "Discuss About with me."],
+  ["Talk to Godspeed about a date", undefined, "I want help with a person or date."],
+])("restores the text and target together when the %s starter fails after the composer is cleared", async (starter, field, prompt) => {
+  let rejectStarter!: (error: Error) => void;
+  invoke.mockImplementationOnce(() => new Promise((_, reject) => { rejectStarter = reject; }));
+  invoke.mockResolvedValueOnce({ data: { reply: "Likes discussion." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Original discussion resumed." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
+  const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(composer, { target: { value: "Unsent text" } });
+  fireEvent.click(screen.getByRole("button", { name: starter }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  fireEvent.change(composer, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await act(async () => rejectStarter(new Error("The discussion failed.")));
+  await screen.findByText("Likes discussion.", undefined, WAIT);
+  expect((composer as HTMLTextAreaElement).value).toContain(prompt);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Original discussion resumed.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body.field).toBe(field);
+  expect(invoke.mock.lastCall?.[1].body.message).toContain(prompt);
+  expect(screen.getByText(`Talking with Godspeed about ${field ? "About" : "a date"}.`)).toBeVisible();
+});
+
+it.each(["composer", "transcript"])("keeps an editor-derived retry target for the next send through the %s", async method => {
+  if (method === "composer") invoke.mockRejectedValueOnce(new Error("Original attempt failed."));
+  else invoke.mockResolvedValueOnce({ data: null, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Retry answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered." }, error: null });
+  showPage();
+  fireEvent.focus(await screen.findByRole("textbox", { name: "About" }, WAIT));
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(composer, { target: { value: "Original question" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findAllByText(method === "composer" ? "Original attempt failed." : "Send again", undefined, WAIT);
+  fireEvent.focus(screen.getByRole("textbox", { name: "Summary" }));
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await screen.findByText("Retry answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Original question" });
+  expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
+  fireEvent.change(composer, { target: { value: "Follow-up" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Follow-up answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Follow-up" });
+});
+
+it.each(["composer", "transcript"])("revises the visible suggestion after an editor-derived retry through the %s", async method => {
+  const replacement = {
+    ...preview, id: "replacement", token: "replacement-token",
+    fields: preview.fields.map(field => ({ ...field, value: "Warmer draft" })),
+  };
+  const followUp = {
+    ...replacement, id: "follow-up", token: "follow-up-token",
+    fields: replacement.fields.map(field => ({ ...field, value: "Warmest draft" })),
+  };
+  invoke.mockResolvedValueOnce({ data: { reply: "Initial suggestion.", proposal: preview }, error: null });
+  if (method === "composer") invoke.mockRejectedValueOnce(new Error("Revision failed."));
+  else invoke.mockResolvedValueOnce({ data: null, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Revision answered.", proposal: replacement }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered.", proposal: followUp }, error: null });
+  const { writes } = showPage();
+  const aboutInput = await screen.findByRole("textbox", { name: "About" }, WAIT);
+  const about = within(document.getElementById("addon-part-about")!);
+  fireEvent.focus(aboutInput);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
+  const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  fireEvent.change(composer, { target: { value: "Make a suggestion" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await about.findByRole("button", { name: "Use this text" }, WAIT);
+
+  fireEvent.change(composer, { target: { value: "Make it warmer" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findAllByText(method === "composer" ? "Revision failed." : "Send again", undefined, WAIT);
+  fireEvent.focus(screen.getByRole("textbox", { name: "Summary" }));
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await screen.findByText("Revision answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({
+    field: "about", proposal_id: "draft", message: "Make it warmer",
+  });
+  expect(about.getByRole("textbox", { name: "About" })).toHaveValue("Warmer draft");
+  expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
+
+  fireEvent.change(composer, { target: { value: "One more revision" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Follow-up answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({
+    field: "about", proposal_id: "replacement", message: "One more revision",
+  });
+  expect(about.getByRole("textbox", { name: "About" })).toHaveValue("Warmest draft");
+  expect(writes.filter(write => write.operation === "accept")).toEqual([]);
+});
+
+it.each([
+  ["composer", "Discuss with Godspeed about Likes", "likes", "Likes"],
+  ["transcript", "Discuss with Godspeed about Likes", "likes", "Likes"],
+  ["composer", "Talk to Godspeed about a date", undefined, "a date"],
+  ["transcript", "Talk to Godspeed about a date", undefined, "a date"],
+])("preserves the newer topic for a %s retry while opening %s", async (method, start, field, topic) => {
+  if (method === "composer") invoke.mockRejectedValueOnce(new Error("Original attempt failed."));
+  else invoke.mockResolvedValueOnce({ data: null, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Retry answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "New starter answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered." }, error: null });
+  showPage();
+  const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await screen.findAllByText(method === "composer" ? "Original attempt failed." : "Send again", undefined, WAIT);
+  const fetchPage = fetch;
+  let finish!: () => void;
+  vi.stubGlobal("fetch", (url: string, options?: RequestInit) => url.endsWith("/field")
+    ? new Promise<Response>(resolve => { finish = () => resolve(new Response(JSON.stringify({ value: "Manual edit" }))); })
+    : fetchPage(url, options));
+  fireEvent.change(about, { target: { value: "Manual edit" } });
+  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: start }));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  await screen.findByText("New starter answered.", undefined, WAIT);
+  expect(invoke.mock.calls.slice(1).map(([, request]) => request.body.field)).toEqual(["about", field]);
+  expect(screen.getByText(`Talking with Godspeed about ${topic}.`)).toBeVisible();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Follow-up" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Follow-up answered.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field, message: "Follow-up" });
 });

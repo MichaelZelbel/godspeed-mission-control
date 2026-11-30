@@ -37,13 +37,35 @@ const endpoint = http.createServer((req, res) => {
 });
 let root = "", server: { base: string; close: () => Promise<void> } | null = null, endpointOpen = false;
 const nativeFetch = globalThis.fetch;
+const CONNECTION_HEADER = "x-test-notebook-connection";
+const notebookConnections: (string | null)[] = [];
+
+async function fetchNotebook(path: string, init?: RequestInit) {
+  const headers = new Headers(init?.headers);
+  // The notebook can close idle sockets before a busy test worker observes the close.
+  headers.set("Connection", "close");
+  const response = await nativeFetch(server!.base + path, { ...init, headers });
+  notebookConnections.push(response.headers.get(CONNECTION_HEADER));
+  return response;
+}
 
 beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "godspeed-analysis-ai-ui-"));
   await new Promise<void>(resolve => endpoint.listen(0, "127.0.0.1", resolve));
   endpointOpen = true;
   server = await new Promise((resolve, reject) => {
-    const script = `import('./server/main.mjs').then(async({createService})=>{const service=await createService({root:process.argv[1],port:0,device:'pc'});console.log(service.address.port);process.on('SIGTERM',async()=>{await service.close();process.exit(0);});})`;
+    const script = `
+      import { createService } from './server/main.mjs';
+      const service = await createService({ root: process.argv[1], port: 0, device: 'pc' });
+      const connections = new WeakMap();
+      let nextConnection = 0;
+      service.server.prependListener('request', (request, response) => {
+        if (!connections.has(request.socket)) connections.set(request.socket, ++nextConnection);
+        response.setHeader(${JSON.stringify(CONNECTION_HEADER)}, connections.get(request.socket));
+      });
+      console.log(service.address.port);
+      process.on('SIGTERM', async () => { await service.close(); process.exit(0); });
+    `;
     const env = { ...process.env, GODSPEED_ASSISTANT_CONFIG: path.join(root, "no-assistant.json") };
     for (const name of ["GODSPEED_ORIGINAL_RUNTIME", "GODSPEED_MODEL_URL", "GODSPEED_MODEL_KEY", "GODSPEED_MODEL"]) delete env[name];
     const child = spawn(process.execPath, ["--input-type=module", "-e", script, path.join(root, "workspace")], { cwd: path.resolve(process.cwd(), ".."), env, stdio: ["ignore", "pipe", "pipe"] });
@@ -57,7 +79,7 @@ beforeAll(async () => {
     });
   });
   const address = `http://127.0.0.1:${(endpoint.address() as { port: number }).port}/v1`;
-  const saved = await nativeFetch(server!.base + "/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: address, key: KEY, model: "fictional-model", routines: false }) });
+  const saved = await fetchNotebook("/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: address, key: KEY, model: "fictional-model", routines: false }) });
   expect(saved.ok).toBe(true);
 }, 60000);
 
@@ -65,12 +87,16 @@ afterAll(async () => {
   await server?.close();
   if (endpointOpen) await new Promise<void>(resolve => endpoint.close(() => resolve()));
   fs.rmSync(root, { recursive: true, force: true });
+  expect(notebookConnections).not.toContain(null);
+  expect(new Set(notebookConnections).size, "Each notebook response should come from a fresh connection")
+    .toBe(notebookConnections.length);
 });
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 function toTheNotebook() {
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => nativeFetch(String(url).startsWith("/api/") ? server!.base + url : url, init));
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    String(url).startsWith("/api/") ? fetchNotebook(url, init) : nativeFetch(url, init));
 }
 
 const actions: { name: string; press: () => void }[] = [

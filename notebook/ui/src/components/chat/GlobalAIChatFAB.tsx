@@ -57,7 +57,7 @@ import {ChatConnectionEmptyState,chatAIState,stateSaid} from "./ChatConnectionEm
 import {isCurrentAIError,listenForChatOptions} from "@/local/chat-options.mjs";
 import { useChatEntryInView } from "./chat-entry";
 import { BRAIN_PAGE } from "@/lib/brain-page";
-import { askAddon, type AddonProposal } from "@/lib/addon-chat";
+import { askAddon, type AddonReply, type AddonProposal, type AddonTurnContext, type DiscussionSelector } from "@/lib/addon-chat";
 import { personLabel } from "@/components/timeline/people";
 type ChatMessage = PersistedChatMessage;
 type SizeMode = "docked" | "expanded" | "fullscreen";
@@ -74,16 +74,37 @@ function loadSizeMode(): SizeMode {
 // lib/brain-page.ts). Each message carries the page's name, the server tells the assistant what
 // the page shows (core/domains.mjs), and an answer that changed it tells the page to show it.
 type PageContext={page:string;label:string;toggleEvent?:string;changedEvent?:string};
+export type AddonChatTarget = { field?: string; focused?: boolean; visit?: object; visibility: string };
+export type AddonStarter = { id: string; message: string; target?: AddonChatTarget };
+const unansweredAddonTargets = new WeakMap<ChatMessage, AddonChatTarget>();
+
 export type AddonChatContext = {
   addon: string;
   page: string;
-  prepare: () => Promise<{
-    field?: string;
-    proposal_id?: string;
+  focus: (target?: Pick<AddonChatTarget, "field" | "focused">) => string | undefined;
+  target: (explicit?: { field?: string }) => AddonChatTarget;
+  startTurn?: (target?: AddonChatTarget) => ((error?: string) => void) | undefined;
+  prepare: (target?: AddonChatTarget) => Promise<{
+    request: AddonTurnContext;
+    isCurrent?: () => boolean;
+    onReply?: (reply: AddonReply) => string | undefined;
     receive: (proposal: AddonProposal) => void;
     onDraftUnavailable?: () => void;
   }>;
+  // The page's guided walk (#1184): a step word the walk answers itself ("next", "skip", "stop"),
+  // and what the walk says at each step, added to this conversation once.
+  command?: (text: string) => string | undefined;
+  isCommand?: (text: string) => boolean;
+  visit?: object;
+  activeQuestion?: string;
+  notice?: { id: string; message: PersistedChatMessage };
 };
+// Keep resolved questions in the transcript without marking them as abandoned on return.
+function resolveWalkQuestion(messages: PersistedChatMessage[], question?: string): PersistedChatMessage[] {
+  if (!question) return messages;
+  return messages.map(message => message.walkQuestion === question ? { ...message, walkQuestion: undefined } : message);
+}
+
 // The same conversation opened in its own window (/dashboard/chat?page=identity).
 const PAGE_CHATS:Record<string,PageContext>={identity:{page:'identity',label:BRAIN_PAGE.label}};
 export const OPEN_CHAT_EVENT="godspeed:open-chat";
@@ -92,7 +113,7 @@ class Resend{constructor(readonly index:number){}}
 // Opens the floating chat when one is on the page, and sends `message` there when one is given (the
 // dashboard's "Tell Godspeed about you" sends "context"); returns false when no floating chat answered.
 export function openFloatingChat(message?:string){const event=new CustomEvent(OPEN_CHAT_EVENT,{cancelable:true,detail:{message}});window.dispatchEvent(event);return event.defaultPrevented;}
-export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,initiallyOpen=false}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;initiallyOpen?:boolean}) {
+export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChange,pageContext,addonChat,addonTranscripts,discussion,initiallyOpen=false,starter,captureAddonRetryTopic}:{page?:boolean;embedded?:boolean;noteTitle?:string;onOpenChange?:(open:boolean)=>void;pageContext?:PageContext;addonChat?:AddonChatContext;addonTranscripts?:Map<string,PersistedChatState>;discussion?:DiscussionSelector;initiallyOpen?:boolean;starter?:AddonStarter;captureAddonRetryTopic?:(target: AddonChatTarget)=>() => void}) {
   const { user, session } = useAuth();
   const location = useLocation();
   const talkId=page?new URLSearchParams(location.search).get('talk'):null;
@@ -114,8 +135,9 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   const [pendingMessage,setPendingMessage]=useState<string|null>(null);
   useEffect(()=>{if(page||embedded)return;const show=(event:Event)=>{event.preventDefault();setOpen(true);const message=(event as CustomEvent).detail?.message;if(typeof message==='string'&&message.trim())setPendingMessage(message);};window.addEventListener(OPEN_CHAT_EVENT,show);return()=>window.removeEventListener(OPEN_CHAT_EVENT,show);},[page,embedded]);
   const [confirm, confirmDialog] = useConfirmDialog();
-  const [input, setInput] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
+  const [sending, setIsLoading] = useState(false);
+  const [composer, setComposer] = useState<{ text: string; target?: AddonChatTarget }>({ text: "" });
+  const { text: input, target: retryTarget } = composer;
   const [sendingAt, setSendingAt] = useState<number | null>(null);
   const [isClearing, setIsClearing] = useState(false);
   const clearingRef = useRef(false);
@@ -128,11 +150,22 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   const [contextTitle,setContextTitle]=useState("");
   const [files,setFiles]=useState<ChatFile[]>([]),[model,setModel]=useState(''),[effort,setEffort]=useState('');
   const requestRef=useRef<string|null>(null),stoppedRef=useRef(false);
+  const sendingVisit=useRef<object>();
+  const finishAddonTurn = useRef<(error?: string) => void>();
+  useEffect(() => () => { finishAddonTurn.current?.(); }, []);
+  const visit=addonChat?.visit;
+  useEffect(() => {
+    if (!sendingVisit.current || sendingVisit.current === visit) return;
+    finishAddonTurn.current?.();
+    sendingVisit.current = undefined;
+    requestRef.current = null;
+    setIsLoading(false);
+    setSendingAt(null);
+  }, [visit]);
   // The AI's state every chat surface shares (ChatConnectionEmptyState polls it under an open
   // conversation): a "No answer" note shows only while its failure still applies (#790). Read from
   // the shared answer only, so a closed floating chat asks the server nothing.
   const aiState=useSyncExternalStore(useCallback((changed:()=>void)=>queryClient.getQueryCache().subscribe(changed),[queryClient]),()=>chatAIState(queryClient.getQueryData(['chat-options'])));
-  const stopReply=async()=>{if(requestRef.current){stoppedRef.current=true;await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:requestRef.current})});}};
 
   const setSizeMode = useCallback((m: SizeMode) => {
     setSizeModeState(m);
@@ -215,25 +248,87 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
 
   // Persisted chat state for the current context
   const chatKey = `${user?.id ?? "anon"}|${contextKey}`;
+  const scopedAddon = !!addonChat;
+  const readChat = useCallback((): PersistedChatState => scopedAddon
+    ? addonTranscripts?.get(chatKey) ?? { messages: [], summary: "", summarizedUpTo: 0 }
+    : loadChatState(user?.id, contextKey), [scopedAddon, addonTranscripts, chatKey, user?.id, contextKey]);
   const [chatBinding,setChatBinding] = useState<{key:string;state:PersistedChatState}>(() =>
-    ({key:chatKey,state:loadChatState(user?.id,contextKey)}),
+    ({key:chatKey,state:readChat()}),
   );
-  const state:PersistedChatState=readScopedChat(chatBinding,chatKey,()=>loadChatState(user?.id,contextKey));
+  const state: PersistedChatState = readScopedChat(chatBinding, chatKey, readChat);
+  const isLoading = sending || !!state.discussionRequest;
   const setState=useCallback((update:PersistedChatState|((previous:PersistedChatState)=>PersistedChatState))=>{
-    setChatBinding(previous=>updateScopedChat(previous,chatKey,update,()=>loadChatState(user?.id,contextKey)));
-  },[chatKey,user?.id,contextKey]);
+    setChatBinding(previous=>updateScopedChat(previous,chatKey,update,readChat));
+  },[chatKey,readChat]);
+  const saveAddonTranscript=useCallback((key:string,next:PersistedChatState)=>{
+    addonTranscripts?.set(key,next);
+    window.dispatchEvent(new CustomEvent('godspeed:addon-transcript',{detail:{key}}));
+  },[addonTranscripts]);
+  useEffect(()=>{
+    if(!scopedAddon)return;
+    const changed=(event:Event)=>{if((event as CustomEvent).detail?.key===chatKey){setState(readChat());setError(null);}};
+    window.addEventListener('godspeed:addon-transcript',changed);
+    return()=>window.removeEventListener('godspeed:addon-transcript',changed);
+  },[scopedAddon,chatKey,readChat,setState]);
 
   // Re-hydrate when context (note or general) changes
   useEffect(() => {
-    setState(loadChatState(user?.id, contextKey));
+    setState(readChat());
     setError(null);
-  }, [contextKey, user?.id]);
+  }, [readChat, setState]);
+  const noticeRef=useRef<string>(undefined);
+  const notice=addonChat?.notice;
+  useEffect(()=>{
+    if(discussion||!notice||noticeRef.current===notice.id)return;
+    noticeRef.current=notice.id;
+    setState(previous=>({...previous,messages:[...previous.messages,notice.message]}));
+  },[discussion,notice,setState]);
 
   // Persist on every change
   useEffect(() => {
-    if (addonChat) return;
+    if (scopedAddon) {
+      if (chatBinding.key === chatKey) addonTranscripts?.set(chatKey, chatBinding.state);
+      return;
+    }
     persistScopedChat(chatBinding,chatKey,(saved:PersistedChatState)=>saveChatState(user?.id,contextKey,saved));
-  }, [chatBinding,chatKey,contextKey,user?.id,addonChat]);
+  }, [chatBinding,chatKey,contextKey,user?.id,scopedAddon,addonTranscripts]);
+
+  const stopReply=async()=>{
+    const id=state.discussionRequest??requestRef.current;
+    if(!id)return;
+    try{
+      const response=await fetch('/api/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+      if(!response.ok){
+        let reason='The reply could not be stopped.';
+        try{const body=await response.json();if(typeof body?.error==='string')reason=body.error;}catch{}
+        if(discussion){
+          const saved=addonTranscripts?.get(chatKey)??state;
+          const at=saved.messages.map(message=>message.role).lastIndexOf('user');
+          saveAddonTranscript(chatKey,{...saved,messages:saved.messages.map((message,index)=>index===at?{...message,lastFailure:reason}:message)});
+        }
+        setError(reason);
+        return;
+      }
+      if(discussion){
+        const saved=addonTranscripts?.get(chatKey)??state;
+        if(saved.discussionRequest===id)saveAddonTranscript(chatKey,{...saved,discussionRequest:undefined});
+      }
+      if(requestRef.current===id){
+        stoppedRef.current=true;
+        finishAddonTurn.current?.();
+        setIsLoading(false);
+        setSendingAt(null);
+      }
+    }catch(error:any){
+      const reason=error?.message||'The reply could not be stopped.';
+      if(discussion){
+        const saved=addonTranscripts?.get(chatKey)??state;
+        const at=saved.messages.map(message=>message.role).lastIndexOf('user');
+        saveAddonTranscript(chatKey,{...saved,messages:saved.messages.map((message,index)=>index===at?{...message,lastFailure:reason}:message)});
+      }
+      setError(reason);
+    }
+  };
 
   // Keyboard shortcut: Cmd/Ctrl+Shift+K; Escape steps size down before closing
   useEffect(() => {
@@ -260,7 +355,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   }, [page, embedded, open, effectiveMode, isMobile, setSizeMode]);
 
   useEffect(()=>{if(open&&!addonChat)setState(loadChatState(user?.id,contextKey));},[open]);
-  useEffect(()=>{const changed=(event:Event)=>{if((event as CustomEvent).detail?.key===contextKey)setState(loadChatState(user?.id,contextKey));};window.addEventListener('godspeed:chat-history-updated',changed);return()=>window.removeEventListener('godspeed:chat-history-updated',changed);},[contextKey,user?.id,setState]);
+  useEffect(()=>{const changed=(event:Event)=>{if(!scopedAddon&&(event as CustomEvent).detail?.key===contextKey)setState(loadChatState(user?.id,contextKey));};window.addEventListener('godspeed:chat-history-updated',changed);return()=>window.removeEventListener('godspeed:chat-history-updated',changed);},[contextKey,user?.id,setState,scopedAddon]);
 
   // Focus textarea when opened
   useEffect(() => {
@@ -299,10 +394,13 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   /** Put a finished turn where it belongs: on screen if its conversation is open, else into its saved history. */
   const deliver = useCallback(
     (key: string, userId: string | undefined, ctx: string, next: PersistedChatState) => {
-      if (chatKeyRef.current === key) setState(next);
-      else if (!addonChat) saveChatState(userId, ctx, next);
+      if (addonChat) {
+        saveAddonTranscript(key,next);
+        if (chatKeyRef.current === key) setState(next);
+      } else if (chatKeyRef.current === key) setState(next);
+      else saveChatState(userId, ctx, next);
     },
-    [setState, addonChat],
+    [setState, addonChat, saveAddonTranscript],
   );
 
   /** Fold older turns into the summary after the reply is shown, without holding it back. */
@@ -326,11 +424,22 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     [setState],
   );
 
-  const sendMessage = useCallback(async (override?: unknown) => {
+  const sendMessage = useCallback(async (override?: unknown, accepted?: () => void, starterTarget?: AddonChatTarget) => {
     const resend = override instanceof Resend;
     // A message handed in (openFloatingChat) is sent as if typed; a click or key event is not one.
     const text = (typeof override === "string" ? override : input).trim();
-    if (isLoading || clearingRef.current || requestRef.current || !session) return;
+    if (clearingRef.current || !session) return;
+    const walked = !discussion && !resend && !starterTarget && !retryTarget && !files.length ? addonChat?.command?.(text) : undefined;
+    if (walked !== undefined) {
+      setError(null);
+      setComposer({ text: "" });
+      followRef.current = true;
+      setState(previous => ({ ...previous, messages: [...previous.messages,
+        { role: "user", content: text }, { role: "assistant", content: walked },
+      ] }));
+      return;
+    }
+    if (isLoading || requestRef.current || (discussion && addonTranscripts?.get(chatKey)?.discussionRequest)) return;
     const failed = resend && unansweredReason(state.messages, override.index, aiState) ? state.messages[override.index] : undefined;
     if (resend ? !failed : !text && !files.length) return;
     const content = text||"Please describe the attached files.";
@@ -343,28 +452,75 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     const sentKey = chatKey;
     const sentUserId = user?.id;
     const sentContext = contextKey;
+    const retry = !resend && !accepted ? retryTarget : undefined;
+    const target = discussion ? undefined : failed ? unansweredAddonTargets.get(failed) : starterTarget ?? retry ?? addonChat?.target();
+    if (resend && addonChat && !target) {
+      setError("Open the field discussion again to send a new message.");
+      return;
+    }
+    const restoreTopic = target && (resend || retry) ? captureAddonRetryTopic?.(target) : undefined;
     const userMsg: ChatMessage = failed ?? { role: "user", content, attachments:files };
     const nextState: PersistedChatState = failed ? state : {
       ...state,
       messages: [...(repeated ? state.messages.slice(0, -1) : state.messages), userMsg],
     };
     const at = resend ? override.index : nextState.messages.length - 1;
-    followRef.current=true;setState(nextState);
-    if (!resend) {setInput("");setFiles([]);}
-    setIsLoading(true);setSendingAt(at);stoppedRef.current=false;requestRef.current=crypto.randomUUID();
+    followRef.current = true;
+    if (!discussion) setState(nextState);
+    if (!resend && !starterTarget) {setComposer({ text: "" });setFiles([]);}
+    const requestId = crypto.randomUUID();
+    requestRef.current = requestId;
+    if (discussion) saveAddonTranscript(sentKey,{ ...nextState, discussionStarted: true, discussionRequest: requestId });
+    sendingVisit.current = target?.visit;
+    setIsLoading(true);setSendingAt(at);stoppedRef.current=false;
+    accepted?.();
 
+    const notify = addonChat?.startTurn?.(target);
+    let finished = false;
+    const finish = (error?: string) => {
+      if (finished) return;
+      finished = true;
+      if (finishAddonTurn.current === finish) finishAddonTurn.current = undefined;
+      notify?.(error);
+    };
+    if (notify) finishAddonTurn.current = finish;
+    let isCurrent: (() => boolean) | undefined;
     try {
+      if (addonChat && discussion) {
+        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, discussion, message: userMsg.content }, requestId);
+        const saved=addonTranscripts?.get(sentKey)??nextState;
+        if (saved.discussionRequest===requestId) deliver(sentKey,sentUserId,sentContext,{
+          ...saved,
+          discussionStarted: true,
+          discussionRequest: undefined,
+          messages: [
+            ...saved.messages.slice(0, at), { ...saved.messages[at], lastFailure: undefined },
+            { role: "assistant", content: response.reply }, ...saved.messages.slice(at + 1),
+          ],
+        });
+        triggerCreditsRefresh();
+        return;
+      }
       if (addonChat) {
-        const { field, proposal_id, receive, onDraftUnavailable } = await addonChat.prepare();
-        if (stoppedRef.current) return;
-        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, field, proposal_id, message: userMsg.content }, requestRef.current);
-        if (stoppedRef.current) return;
+        const { request, receive, onDraftUnavailable, isCurrent: currentVisit, onReply } = await addonChat.prepare(target);
+        isCurrent = currentVisit;
+        if (requestRef.current !== requestId || stoppedRef.current || isCurrent?.() === false) return;
+        restoreTopic?.();
+        const response = await askAddon({ addon: addonChat.addon, page: addonChat.page, ...request, message: userMsg.content }, requestId);
+        if (requestRef.current !== requestId || stoppedRef.current) return;
+        if (isCurrent?.() === false) {
+          if (!request.guided && response.proposal) receive(response.proposal);
+          return;
+        }
+        const resolvedQuestion = onReply?.(response);
         if (response.draftUnavailable) onDraftUnavailable?.();
         if (response.proposal) receive(response.proposal);
-        setState({
+        deliver(sentKey,sentUserId,sentContext,{
           ...nextState,
-          messages: [...nextState.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
-            { role: "assistant", content: response.reply }, ...nextState.messages.slice(at + 1)],
+          messages: resolveWalkQuestion([
+            ...nextState.messages.slice(0, at), { ...userMsg, lastFailure: undefined },
+            { role: "assistant", content: response.reply, walkQuestion: response.walkQuestion }, ...nextState.messages.slice(at + 1),
+          ], resolvedQuestion),
         });
         triggerCreditsRefresh();
         return;
@@ -506,22 +662,43 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
 
       triggerCreditsRefresh();
     } catch (err: any) {
+      if (requestRef.current !== requestId || isCurrent?.() === false || (addonChat && err instanceof DOMException && err.name === "AbortError")) return;
       // The error belongs to the conversation that asked; do not show it in another.
-      const shown = chatKeyRef.current === sentKey;
       const reason: string = stoppedRef.current ? "Reply stopped." : err.message || "Something went wrong";
+      if (discussion) {
+        const saved=addonTranscripts?.get(sentKey)??nextState;
+        if (saved.discussionRequest===requestId) {
+          deliver(sentKey,sentUserId,sentContext,{ ...saved, discussionStarted: true, messages: saved.messages.map((message, index) =>
+            index === at ? { ...message, lastFailure: reason } : message) });
+          setError(reason);
+        }
+        return;
+      }
+      const shown = chatKeyRef.current === sentKey;
       // A send with no AI connected, or that the AI refused, could not be reached for, or answered
       // unusably, stays marked on its message until it is answered, so the reason survives a reload;
       // a conversation cleared meanwhile has no such message left to mark. Any other failure (no
       // credits, a stop) is said as before: on the line under the conversation, with the words back
       // in the composer.
+      finish(stoppedRef.current ? undefined : reason);
       const said = stoppedRef.current ? null : stateSaid(reason);
-      const cleared = (loadChatState(sentUserId, sentContext).session_id || "") !== (nextState.session_id || "");
+      const cleared = !scopedAddon && (loadChatState(sentUserId, sentContext).session_id || "") !== (nextState.session_id || "");
       const down = said === "refused" || said === "unreachable";
       const noAI = !stoppedRef.current && noAiAnswer(reason);
+      if(scopedAddon&&!stoppedRef.current&&!cleared){
+        const unanswered={...userMsg,lastFailure:reason};
+        if(target)unansweredAddonTargets.set(unanswered,target);
+        deliver(sentKey,sentUserId,sentContext,{...nextState,messages:nextState.messages.map((message,index)=>index===at?unanswered:message)});
+        if(shown)setError(reason);
+        if(!resend)setComposer(previous=>previous.text?previous:{text,target});
+        return;
+      }
       if ((down || noAI || (!stoppedRef.current && unusableAnswer(reason))) && !cleared) {
+        const unanswered = { ...userMsg, lastFailure: reason };
+        if (target) unansweredAddonTargets.set(unanswered, target);
         deliver(sentKey, sentUserId, sentContext, {
           ...nextState,
-          messages: nextState.messages.map((m, i) => (i === at ? { ...m, lastFailure: reason } : m)),
+          messages: nextState.messages.map((m, i) => i === at ? unanswered : m),
         });
         // The notebook now reads the AI as this send found it (the newest request wins, ai-health.mjs):
         // every surface in this window says so at once, not at the next read. An unusable answer says
@@ -531,14 +708,26 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
       } else if (shown) {
         setError(reason);
         if (!stoppedRef.current && !resend) {
-          setInput(prev => prev || text);
+          setComposer(previous => previous.text ? previous : { text, target });
           setFiles(prev => prev.length ? prev : userMsg.attachments ?? []);
         }
       }
     } finally {
-      setIsLoading(false);setSendingAt(null);requestRef.current=null;
+      finish();
+      const saved = discussion && addonTranscripts?.get(sentKey);
+      if (saved && saved.discussionRequest === requestId) deliver(sentKey,sentUserId,sentContext,{ ...saved, discussionRequest: undefined });
+      if (requestRef.current === requestId) {
+        sendingVisit.current = undefined;
+        setIsLoading(false);setSendingAt(null);requestRef.current=null;
+      }
     }
-  }, [input, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater]);
+  }, [setState, input, retryTarget, captureAddonRetryTopic, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater, discussion, addonTranscripts, saveAddonTranscript, scopedAddon]);
+
+  const usedStarter = useRef("");
+  useEffect(() => {
+    if (!open || !session || !starter?.message || usedStarter.current === starter.id || (discussion && addonTranscripts?.get(chatKey)?.discussionStarted)) return;
+    void sendMessage(starter.message, () => { usedStarter.current = starter.id; }, starter.target);
+  }, [open, session, starter, sendMessage, discussion, addonTranscripts, chatKey]);
 
   // A message handed in with openFloatingChat goes out once the panel is open and free; after a
   // moment, so the conversation the panel just loaded is the one it is added to.
@@ -556,14 +745,15 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   };
 
   const handleClear = async () => {
-    if (!(await confirm({ title: "Clear this conversation?", description: "Start a fresh conversation. Earlier messages stay in your archive. Saved notes and changes stay.", confirmLabel: "Clear", destructive: true }))) return;
+    if (!(await confirm({ title: "Clear this conversation?", description: scopedAddon ? "Start a fresh conversation about this page." : "Start a fresh conversation. Earlier messages stay in your archive. Saved notes and changes stay.", confirmLabel: "Clear", destructive: true }))) return;
     if (requestRef.current || clearingRef.current) return;
     const clearedKey = chatKey;
     clearingRef.current = true;
     setIsClearing(true);
     try {
-      const cleared = await clearChatState(user?.id, contextKey);
+      const cleared = scopedAddon ? { messages: [], summary: "", summarizedUpTo: 0 } : await clearChatState(user?.id, contextKey);
       deliver(clearedKey, user?.id, contextKey, cleared);
+      setComposer(previous => previous.target ? { text: "" } : previous);
       setFiles([]);
       setError(null);
     } catch (error: any) {
@@ -596,7 +786,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   // Dimensions per mode
   const isLarge = page || embedded || effectiveMode !== "docked";
   const panelStyle: React.CSSProperties =
-    embedded ? {height:isMobile?Math.max(290,Math.round(visibleHeight)-104):"100%",width:isMobile?"100%":effectiveMode==="docked"?"clamp(320px, 35vw, 480px)":"clamp(360px, 42vw, 620px)",maxWidth:isMobile?"100%":"50%",flexShrink:0} : page ? {height:"calc(100dvh - 104px)",minHeight:400,width:"100%"} : effectiveMode === "fullscreen"
+    embedded ? {height:isMobile?addonChat?"clamp(200px, 44dvh, 360px)":Math.max(290,Math.round(visibleHeight)-104):"100%",width:isMobile?"100%":effectiveMode==="docked"?"clamp(320px, 35vw, 480px)":"clamp(360px, 42vw, 620px)",maxWidth:isMobile?"100%":"50%",flexShrink:0} : page ? {height:"calc(100dvh - 104px)",minHeight:400,width:"100%"} : effectiveMode === "fullscreen"
       ? {
           top: 16,
           right: 16,
@@ -687,7 +877,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-11 w-11 sm:h-7 sm:w-7"
+                    className={addonChat ? "size-11" : "h-11 w-11 sm:h-7 sm:w-7"}
                     onClick={() => setSizeMode(effectiveMode === "docked" ? "expanded" : "docked")}
                     title={effectiveMode === "docked" ? "Expand" : "Collapse"}
                   >
@@ -717,7 +907,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
                   )}
                 </Button>
                 </>}
-                <Button variant="ghost" size="icon" className="h-11 w-11 sm:h-7 sm:w-7" onClick={() => setOpen(false)} title="Close">
+                <Button variant="ghost" size="icon" className={addonChat ? "size-11" : "h-11 w-11 sm:h-7 sm:w-7"} onClick={() => setOpen(false)} title="Close">
                   <X className="h-3.5 w-3.5" />
                 </Button>
               </div>}
@@ -769,6 +959,10 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
                       </div>
                     ) : (
                       <p className="whitespace-pre-wrap">{msg.content}</p>
+                    )}
+
+                    {msg.walkQuestion && msg.walkQuestion !== addonChat?.activeQuestion && (
+                      <p className="text-xs text-muted-foreground">This guided question is closed. Use Lead me through to start a walk or Draft to ask again.</p>
                     )}
 
                     {msg.toolResults && msg.toolResults.length > 0 && (
@@ -854,7 +1048,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
             </div>
 
             <div className="shrink-0 pt-3 pb-1 px-1">
-              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} onChange={setInput} onSend={sendMessage} onStop={stopReply} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
+              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} onChange={text => setComposer({ text })} onSend={sendMessage} onStop={stopReply} sendWhileBusy={!discussion && !isClearing && addonChat?.isCommand?.(input)} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
               <p className="text-[11px] text-muted-foreground text-center pt-2 max-sm:hidden">Enter to send · Shift+Enter for a new line</p>
             </div>
           </div>

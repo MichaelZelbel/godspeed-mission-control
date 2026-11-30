@@ -29,6 +29,11 @@ SCENARIO=what-was-that
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "$0")/scenario-lib.sh"
 . "$HERE/server-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+# shellcheck source=scenarios/server-fixture-ai.sh disable=SC1091
+. "$HERE/server-fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 NOTICE_TEXT='Your notebook backup to GitHub did not run last night.'
@@ -36,14 +41,16 @@ NOTICE_ABOUT='The nightly backup of your notebook to GitHub stopped'
 # The extra fields are ticket 03's (#198); where they are not known they are dropped and the notice is still queued.
 FACTS='["At 03:00 GitHub refused the sign-in this computer uses for the backup","Your notes are safe on this computer; the copy on GitHub is from the day before"]'
 act() {
-  need_the_ai_key "the owner's question answered in the chat"
+  fixture_ai_clear_inputs
+  fixture_ai_requested || need_the_ai_key "the owner's question answered in the chat"
   fresh_evidence
   install_paths
   need_node
   server_install
+  server_fixture_prepare
   server_connects_the_model
   phase 'the owner on the installed Docker Telegram gateway'
-  server_telegram_setup
+  if fixture_ai_requested; then server_fixture_telegram_setup; else server_telegram_setup; fi
   server_remember_gateway
   printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] || fail 'the installed notebook would not make routines for the fixture goal'
@@ -72,6 +79,7 @@ act() {
   server_snapshot_table report conversation_messages
   server_telegram_say question 'what is this about?'
   server_telegram_snapshot
+  server_fixture_matches report-write report-answer
   server_manifest
   rm -f "$EVIDENCE"/.[a-z]*
 }

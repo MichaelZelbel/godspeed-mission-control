@@ -4,7 +4,6 @@ import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {openStep,pressStep,ASKER_KINDS,answerChosen,heard,quietMessage,readStep,sentWithin,CHATS} from '../core/waiting-steps.mjs';
-import {cardSent,reminderSent} from '../core/background-reports.mjs';
 
 // The one way to ask the owner for a yes (core/waiting-steps.mjs). A refusal reads as one plain line.
 const fail=error=>{process.stderr.write('Error: '+(error?.message||String(error))+'\n'+(process.env.GODSPEED_DEBUG?String(error?.stack||'')+'\n':''));process.exit(1);};
@@ -71,8 +70,10 @@ if(verb==='open'){
  print({reply:done.reply,changed:done.changed});process.exit(done.changed?0:2);
 }else if(verb==='sent'){
  if(scheduled)throw Error('A scheduled run cannot say a question went out.');
+ const {cardSent}=await import('../core/background-reports.mjs');
  print({sent:await cardSent(store,args[1])});
 }else if(verb==='reminded'){
  if(scheduled)throw Error('A scheduled run cannot say a reminder went out.');
+ const {reminderSent}=await import('../core/background-reports.mjs');
  print({reminded:await reminderSent(store,args[1])});
 }else throw Error('Unknown verb. '+HELP);

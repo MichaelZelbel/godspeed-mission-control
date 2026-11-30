@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {atomic} from './records/store.mjs';
+import {atomic,withFileLockSoon} from './records/store.mjs';
+import {Document,isAlias,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
 
 // Hermes' own clock reads HERMES_TIMEZONE, then `timezone` in its config.yaml, then the machine's
 // zone (hermes_time.py). The notebook passes the installation's zone whenever it runs a Hermes
@@ -118,6 +119,175 @@ export function configList(value){
  let text=String(value).trim().replace(/^(["'])(\[.*\])\1$/,'$2');
  if(text.startsWith('['))return text.slice(1,text.lastIndexOf(']')).split(',').map(v=>v.trim().replace(/^["']|["']$/g,'')).filter(Boolean);
  return [text.replace(/^["']|["']$/g,'')].filter(Boolean);
+}
+
+// Settings and installer writers take the same lock before reading the profile.
+export function withHermesConfigLock(file,fn) {
+ fs.mkdirSync(path.dirname(file),{recursive:true});
+ return withFileLockSoon(file+'.lock',fn);
+}
+
+// The comparison also catches independent edits made during staging or a rename retry.
+export function publishHermesConfig(file,text,original) {
+ atomic(file,text,{mode:0o600,expected:original});
+}
+
+function pluginNames(value, key) {
+ if(value==null)return [];
+ if(!Array.isArray(value)||value.some(name=>typeof name!=='string'))throw Error('Hermes plugins.'+key+' must be a YAML list of names.');
+ return value;
+}
+
+function pluginDocument(text) {
+ const invalid=()=>Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
+ const doc=parseDocument(text,{uniqueKeys:false,keepSourceTokens:true,merge:true});
+ if(doc.errors.length||doc.contents&&!isMap(doc.contents)&&doc.contents.value!==null)throw invalid();
+ const section=doc.contents?.items?.find(({key})=>key?.value==='plugins');
+ const pluginAlias=isAlias(section?.value)?section.value:null;
+ const plugins=pluginAlias?pluginAlias.resolve(doc):section?.value;
+ if(pluginAlias&&!isMap(plugins))throw invalid();
+ if(plugins&&!isMap(plugins)&&!(isScalar(plugins)&&plugins.value===null))throw invalid();
+ visit(doc,{Map(_,map){
+  const keys=new Set();
+  for(const {key} of map.items){
+   const value=isScalar(key)?key.value:key;
+   if(keys.has(value)&&!(map===plugins&&!pluginAlias&&value==='enabled'))throw invalid();
+   keys.add(value);
+  }
+ },Alias(_,alias){
+  if(!alias.resolve(doc))throw invalid();
+ }});
+ return {doc,section,plugins,pluginAlias};
+}
+
+function yamlComments(token,start,end) {
+ if(!token||typeof token!=='object')return [];
+ if(token.type==='comment')return token.offset>=start&&token.offset<end?[token.source]:[];
+ return Object.values(token).flatMap(value=>yamlComments(value,start,end));
+}
+
+function flowSeparator(map) {
+ const last=map.srcToken.items.at(-1);
+ const trailingComma=!last?.key&&last?.start.some(token=>token.type==='comma');
+ return !map.items.length?'':trailingComma?' ':', ';
+}
+
+const inlineYaml=value=>JSON.stringify(value).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+
+// Replacing an enabled list must not change settings that reference its original value.
+// Move each referenced anchor to its first surviving alias, where later aliases can still find it.
+function preserveSelectionAnchors(text,doc,enabled) {
+ const replaced=new Set();
+ for(const {value} of enabled)visit(value,{Node(_,node){replaced.add(node);}});
+ const edits=[];
+ const moved=new Set();
+ visit(doc,{Alias(_,alias,ancestors){
+  if(replaced.has(alias)||ancestors.some(node=>replaced.has(node)))return;
+  const source=alias.resolve(doc);
+  if(!replaced.has(source)||moved.has(source))return;
+  moved.add(source);
+  edits.push([alias.range[0],alias.range[1],'&'+source.anchor+' '+inlineYaml(source.toJS(doc))]);
+ }});
+ for(const [start,end,replacement] of edits.reverse())text=text.slice(0,start)+replacement+text.slice(end);
+ return text;
+}
+
+export function editPluginSelection(text, additionsForDisabled) {
+ let {doc,section,plugins,pluginAlias}=pluginDocument(text);
+ let pairs=isMap(plugins)?plugins.items:[];
+ let enabled=pairs.filter(({key})=>key?.value==='enabled');
+ const decode=(node,key)=>{
+  try{return pluginNames(node?.toJS(doc),key);}
+  catch(error){
+   if(error instanceof ReferenceError)throw Error('Could not safely read the Hermes configuration. Check config.yaml and retry.');
+   throw error;
+  }
+ };
+ const inherited=isMap(plugins)?plugins.toJS(doc):{};
+ const disabled=pluginNames(inherited.disabled,'disabled');
+ const names=[...new Set([
+  ...(enabled.length?enabled.flatMap(({value})=>decode(value,'enabled')):pluginNames(inherited.enabled,'enabled')),
+  ...(additionsForDisabled?.(disabled)??[]),
+ ])];
+ if(!additionsForDisabled&&enabled.length<2)return {text,names};
+ if(enabled.length<2&&Array.isArray(inherited.enabled)&&JSON.stringify(pluginNames(inherited.enabled,'enabled'))===JSON.stringify(names))return {text,names};
+
+ const list='['+names.map(inlineYaml).join(', ')+']';
+ if(pluginAlias){
+  // Override this section's selection while keeping the shared anchor and its other users intact.
+  const [start,end]=pluginAlias.range;
+  text=text.slice(0,start)+'{<<: '+text.slice(start,end)+', enabled: '+list+'}'+text.slice(end);
+  pluginDocument(text);
+  return {text,names};
+ }
+
+ const withAnchors=preserveSelectionAnchors(text,doc,enabled);
+ if(withAnchors!==text){
+  text=withAnchors;
+  ({doc,section,plugins}=pluginDocument(text));
+  pairs=plugins.items;
+  enabled=pairs.filter(({key})=>key?.value==='enabled');
+ }
+ const eol=text.includes('\r\n')?'\r\n':'\n';
+ const splice=(start,end,value)=>text=text.slice(0,start)+value+text.slice(end);
+ const append=(end,value)=>splice(end,end,(end&&!text.slice(0,end).endsWith('\n')?eol:'')+value+eol);
+
+ if(!section){
+  if(doc.contents?.flow){
+   const end=doc.contents.range[1]-1;
+   splice(end,end,flowSeparator(doc.contents)+'plugins: {enabled: '+list+'}');
+  }else{
+   const block='plugins:'+eol+'  enabled: '+list;
+   if(isScalar(doc.contents)&&doc.contents.source){
+    const [start,end]=doc.contents.range;
+    splice(start,end,block);
+   }else append(doc.contents?.range[2]??doc.range[1],block);
+  }
+ }else if(!isMap(plugins)||plugins.flow){
+  if(enabled.length>1){
+   const first=enabled[0];
+   const replacement=doc.createNode(names,{flow:true});
+   replacement.flow=true;
+   replacement.comment=first.value?.comment;
+   plugins.items=pairs.filter(pair=>pair===first||!enabled.includes(pair));
+   first.value=replacement;
+   const flow=new Document();
+   flow.contents=plugins;
+   const formatted=flow.toString({lineWidth:0,verifyAliasOrder:false}).trim().replaceAll('\n',eol+'  ');
+   splice(plugins.range[0],plugins.range[1],formatted);
+  }else if(enabled.length){
+   const {value,srcToken}=enabled[0];
+   const anchor=srcToken.sep.find(token=>token.type==='anchor');
+   const start=anchor?.offset??value.range[0],end=value.range[1];
+   splice(start,end,(start===end?' ':'')+list);
+  }else if(plugins?.flow&&(pairs.length||doc.contents.flow)){
+   const end=plugins.range[1]-1;
+   splice(end,end,flowSeparator(plugins)+'enabled: '+list);
+  }else{
+   const colon=section.srcToken.sep.find(token=>token.type==='map-value-ind').offset+1;
+   const end=plugins?.range[2]??colon;
+   const comments=yamlComments(section.srcToken,colon,end);
+   if(doc.contents.flow){
+    splice(colon,end,' {enabled: '+list+'}');
+    return {text,names};
+   }
+   splice(colon,end,(comments.length?' '+comments.join(eol+'  '):'')+eol+'  enabled: '+list+(text[end]==='\n'||text.slice(end,end+2)==='\r\n'?'':eol));
+  }
+ }else if(!enabled.length){
+  append(plugins.range[2],' '.repeat(plugins.srcToken.indent)+'enabled: '+list);
+ }else{
+  for(const entry of enabled.toReversed()){
+   const start=text.lastIndexOf('\n',entry.key.range[0]-1)+1;
+   const end=entry.value.range[2];
+   const indent=' '.repeat(entry.key.srcToken.indent);
+   const comments=yamlComments(entry.srcToken,start,end);
+   const lines=comments.map(comment=>indent+comment);
+   if(entry===enabled[0])lines.unshift(indent+text.slice(...entry.key.range.slice(0,2))+': '+list);
+   splice(start,end,lines.length?lines.join(eol)+eol:'');
+  }
+ }
+ pluginDocument(text);
+ return {text,names};
 }
 
 // WHAT THE ASSISTANT OF A MISSION CONTROL MADE FROM THE STARTER NEEDS FROM HERMES, written on every

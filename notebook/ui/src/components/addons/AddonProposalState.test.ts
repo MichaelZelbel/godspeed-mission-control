@@ -31,10 +31,44 @@ it("makes a late result available without replacing the overlay", () => {
   const late = { ...original, id: "late" };
   state.receive(late, false);
   expect(state.getSnapshot().draft?.values).toEqual({ about: "My revision" });
-  expect(state.getSnapshot().waiting).toEqual([late]);
+  expect(state.getSnapshot().waiting?.map(item => item.proposal)).toEqual([late]);
   state.reviewWaiting(late);
   expect(state.getSnapshot().draft?.values).toEqual({ about: "My revision" });
   state.undo();
   state.reviewWaiting(late);
   expect(state.getSnapshot().draft?.proposal).toBe(late);
+});
+
+
+it.each([false, true])("checks the new draft after a parked check settles (first check succeeds: %s)", async success => {
+  const state = new AddonProposalState();
+  state.receive(original, true);
+  state.edit("about", "  First edit  ");
+  const first = state.getSnapshot().draft!;
+  let settle!: () => void;
+  const pending = new Promise<void>(resolve => { settle = resolve; });
+  const checking = state.runCheck(first, async () => {
+    await pending;
+    if (!success) throw new Error("Check failed");
+    state.checked(first, { ...original, fields: [{ ...about, value: "First edit" }] });
+  });
+  state.park(new Set([original.id]));
+  const likes = { id: "likes", label: "Likes", value: ["tea"], explicit: true };
+  const list = { ...original, id: "second", fields: [likes] };
+  state.receive(list, true);
+  state.edit("likes", ["  pears  ", " "]);
+  const second = state.getSnapshot().draft!;
+  let checks = 0;
+  const next = state.runCheck(second, async () => {
+    checks += 1;
+    state.checked(second, { ...list, fields: [{ ...likes, value: ["pears"] }] });
+  });
+  settle();
+  await Promise.allSettled([checking, next]);
+  expect(checks).toBe(1);
+  expect(state.getSnapshot().draft).toMatchObject({ checked: true, values: { likes: ["pears"] } });
+  expect(state.getSnapshot().waiting?.[0]).toMatchObject({
+    checked: success,
+    values: { about: success ? "First edit" : "  First edit  " },
+  });
 });
