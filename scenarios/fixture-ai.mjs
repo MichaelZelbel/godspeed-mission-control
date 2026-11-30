@@ -192,13 +192,13 @@ async function handle(request, response) {
     log('unmatched');
     sendJson(response, 422, { error: { message: 'No matching scenario AI request' } });
   };
-  if (scenario === 'first-day' && request.method === 'GET' && route === researchPath) {
+  const discoveryRead = request.method === 'GET' && !request.headers['transfer-encoding'] &&
+    (request.headers['content-length'] === undefined || request.headers['content-length'] === '0');
+  if (scenario === 'first-day' && discoveryRead && route === researchPath) {
     log('source emergency-kit');
     response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     return response.end(researchSource);
   }
-  const discoveryRead = request.method === 'GET' && !request.headers['transfer-encoding'] &&
-    (request.headers['content-length'] === undefined || request.headers['content-length'] === '0');
   // Hermes discovers public video models during Telegram setup and gateway startup.
   // These fixtures have no video model. Only the observed public catalog request is handled.
   if (dockerJourney && discoveryRead && route === '/v1/videos/models' && !request.headers.authorization) {

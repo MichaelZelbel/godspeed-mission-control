@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { researchPath, researchSource } from './fixture-first-day.mjs';
 
 const config = { model: 'scenario/fixture', key: 'synthetic-fixture-key' };
 const source = name => fileURLToPath(new URL(name, import.meta.url));
@@ -214,6 +215,16 @@ test('report follow-up needs the report and its kept facts in the new conversati
   assert.equal(await reply(await fixture.send([
     user(question.content + '\n\n[godspeed-reports]\n' + report.about + '\nFacts: ' + facts.join('; ')),
   ])), report.text);
+});
+
+test('first-day serves the research source only for a bodyless GET', async t => {
+  const fixture = await start(t, 'first-day');
+  const url = new URL(researchPath, fixture.url);
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), researchSource);
+  assert.equal(await discoveryWithBody(url), 422);
+  assert.equal(await fixture.log(), 'source emergency-kit\nunmatched\n');
 });
 
 test('first-day answers only after successful routine tools and checks the actual briefing sources', async t => {
