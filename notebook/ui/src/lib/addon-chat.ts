@@ -8,10 +8,9 @@ export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from
 
 export type AddonTurnContext = {
   field?: string;
-  proposal_id?: string;
   guided?: boolean;
   walk_question?: string;
-};
+} & ({ proposal_id: string; proposal_token: string } | { proposal_id?: undefined; proposal_token?: undefined });
 
 type AddonTurn = AddonTurnContext & { addon: string; page: string } & ({ message: string } | { draft: true });
 
