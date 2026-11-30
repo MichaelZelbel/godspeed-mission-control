@@ -75,7 +75,7 @@ test('a relationship is the same in either direction and under its everyday word
   assert.notEqual(relationKey({source_type: 'contact', source_id: 'a', target_type: 'self', label: 'friend'}), relationKey({source_type: 'contact', source_id: 'a', target_type: 'self', label: 'manager'}));
 });
 
-test('fact lookups stay bounded from 200 to 20,000 facts', t => {
+test('fact lookups stay bounded from 200 to 20,000 facts', async t => {
   const lookupCount = 2000;
   const valueFor = number => 'Fictional value number ' + number;
   const claims = n => Array.from({length: n}, (_, i) => ({subject_type: 'self', attribute: 'fictional_kind_' + (i % 50), value: valueFor(i)}));
@@ -94,19 +94,30 @@ test('fact lookups stay bounded from 200 to 20,000 facts', t => {
   const [, large] = samples;
   assert.ok(large.cpuMs < 3000, `Building the index for ${large.size} facts and running ${lookupCount} lookups used ${large.cpuMs} ms CPU (limit: under 3000 ms)`);
 
-  // Also catch a scan if a future lookup adds a raw Map outside the fact map factory.
   let activeLookup;
-  for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) {
-    const iterate = Map.prototype[method];
-    t.after(() => { Map.prototype[method] = iterate; });
-    Map.prototype[method] = function (...args) {
+  const guardTraversal = (prototype, method) => {
+    const iterate = prototype[method];
+    t.after(() => { prototype[method] = iterate; });
+    prototype[method] = function (...args) {
       if (activeLookup) assert.fail(`${activeLookup}: scanned a map via ${String(method)}`);
       return Reflect.apply(iterate, this, args);
     };
-  }
+  };
+  const iteratorPrototype = Object.getPrototypeOf(new Map().keys());
+  for (const method of ['entries', 'values', 'keys', 'forEach', Symbol.iterator]) guardTraversal(Map.prototype, method);
+  guardTraversal(iteratorPrototype, 'next');
+  // Re-evaluate the matcher so any traversal methods captured at module scope see the guards.
+  const {sameIndex: replayIndex} = await import('../core/same-thing.mjs?lookup-work');
 
   const peaks = samples.map(({size}) => {
     let work = 0;
+    const examined = new Set();
+    const prepareFact = entry => new Proxy(entry, {
+      get(target, property, receiver) {
+        if (activeLookup) examined.add(target);
+        return Reflect.get(target, property, receiver);
+      },
+    });
     // Hide the backing Map so even a direct call to a Map prototype method cannot enumerate it.
     const makeFactMap = () => {
       const entries = new Map();
@@ -125,12 +136,14 @@ test('fact lookups stay bounded from 200 to 20,000 facts', t => {
         },
       };
     };
-    const index = sameIndex({claims: claims(size)}, {makeFactMap});
+    const index = replayIndex({claims: claims(size)}, {makeFactMap, prepareFact});
 
     let peak = 0;
+    let peakExamined = 0;
     for (let query = 0; query < lookupCount; query++) {
       const item = lookup(query);
       work = 0;
+      examined.clear();
       activeLookup = `${size} facts, lookup ${query}`;
       let match;
       try {
@@ -151,9 +164,13 @@ test('fact lookups stay bounded from 200 to 20,000 facts', t => {
       }
       const limit = !hit ? 4 : exact ? 1 : 3;
       assert.ok(work <= limit, `${context}: expected at most ${limit} work units`);
+      const candidateLimit = hit ? 1 : 0;
+      assert.ok(examined.size <= candidateLimit,
+        `${context}: examined ${examined.size} stored facts, expected at most ${candidateLimit}`);
       peak = Math.max(peak, work);
+      peakExamined = Math.max(peakExamined, examined.size);
     }
-    t.diagnostic(`${size} facts: peak lookup work ${peak}`);
+    t.diagnostic(`${size} facts: peak lookup work ${peak}, peak stored facts examined ${peakExamined}`);
     return peak;
   });
   const [smallPeak, largePeak] = peaks;

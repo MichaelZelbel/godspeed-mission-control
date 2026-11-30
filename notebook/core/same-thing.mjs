@@ -173,10 +173,11 @@ export function readThing(item, {people = new Map(), fields = fieldList(), note 
 
 // One list of things (the notebook's records, or the suggestions made so far) with its lookups.
 class Shelf {
-  constructor(makeFactMap) {
+  constructor(makeFactMap, prepareFact) {
     this.facts = makeFactMap();
     this.values = makeFactMap();
     this.kinds = makeFactMap();
+    this.prepareFact = prepareFact;
     this.days = new Map();
     this.people = new Map();
     this.relations = new Map();
@@ -185,6 +186,7 @@ class Shelf {
   static push(map, key, value) { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); }
   add(thing) {
     if (thing.kind === 'fact' && thing.value) {
+      if (this.prepareFact) thing = this.prepareFact(thing);
       this.facts.set(thing.subject + '|' + thing.factKind + '|' + thing.value_key, thing);
       Shelf.push(this.values, thing.subject + '|' + thing.value_key, thing);
       Shelf.push(this.kinds, thing.subject + '|' + thing.factKind, thing);
@@ -233,9 +235,9 @@ const WITHDRAWN = 'withdrawn';
 // The index of a notebook's records and suggestions (lists as knownRecords gives them), made once per
 // run. `known` holds what the notebook has; `suggested` every suggestion ever made, in any status,
 // except one withdrawn because its words left its note (review-sources.mjs), plus what this run adds.
-export function sameIndex(records, {fields = fieldList(), note = null, makeFactMap = () => new Map()} = {}) {
+export function sameIndex(records, {fields = fieldList(), note = null, makeFactMap = () => new Map(), prepareFact} = {}) {
   const people = new Map((records.contacts || []).map(c => [c.id, c]));
-  const known = new Shelf(makeFactMap), suggested = new Shelf(makeFactMap);
+  const known = new Shelf(makeFactMap, prepareFact), suggested = new Shelf(makeFactMap, prepareFact);
   const read = (item, at = note) => readThing(item, {people, fields, note: at});
   for (const c of records.claims || []) if (!c.removed_at) known.add({...read({...c, type: 'claims'}), record: c});
   for (const m of records.moments || []) if (!m.removed_at) {
