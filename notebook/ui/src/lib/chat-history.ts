@@ -82,6 +82,7 @@ export interface PersistedChatState {
   session_id?: string;
   discussionStarted?: boolean;
   discussionRequest?: string;
+  discussionStopped?: string;
   messages: PersistedChatMessage[];
   summary: string; // rolling summary of older turns
   summarizedUpTo: number; // index in messages already folded into summary

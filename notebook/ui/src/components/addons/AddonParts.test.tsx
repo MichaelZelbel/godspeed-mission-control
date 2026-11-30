@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AddonPart, type Api } from "./AddonParts";
 
@@ -57,4 +57,29 @@ it("keeps the legacy free-text answer and edited input", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await screen.findByText("Saved.");
   expect(submit.mock.calls[1][2]).toEqual({ name: "Edited", answer: "Next week" });
+});
+
+it("answers a managed question from the start reply before its first poll finishes", async () => {
+  const phase = "9be9daa9-45dd-4662-afe7-f2fc9bab0646";
+  const api: Api = {
+    actLegacy: vi.fn(),
+    act: vi.fn().mockResolvedValue({ state: "ask", message: "Keep this?", job: "attempt-1", phase,
+      choices: [{ id: "keep", title: "Keep" }] }),
+    job: vi.fn(),
+    observe: vi.fn(() => new Promise(() => {})),
+    stop: vi.fn(),
+    answer: vi.fn().mockResolvedValue({ state: "done", message: "Kept." }),
+    upload: vi.fn(),
+    save: vi.fn(),
+    refresh: vi.fn(),
+  };
+  render(<AddonPart addon="wingman" part={{
+    kind: "action", id: "lookup", title: "Look up", action: "lookup", inputs: [{ id: "name", label: "Name" }],
+  }} api={api} listing={{ jobs: [] }} />);
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Original" } });
+  fireEvent.click(screen.getByRole("button", { name: "Look up" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(api.answer).toHaveBeenCalledWith({ part: "lookup", file: undefined, fileAction: undefined },
+    "attempt-1", phase, "keep"));
+  expect(await screen.findByText("Kept.")).toBeDefined();
 });

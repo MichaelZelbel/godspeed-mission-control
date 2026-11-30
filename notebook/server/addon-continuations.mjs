@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {atomic} from '../core/records/store.mjs';
-import {sameJobScope} from '../shared/addon-routes.mjs';
+import {jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import {validJobPhase} from '../shared/addon-wire.mjs';
 
 export function scopedAction(page,scope){
@@ -29,7 +29,7 @@ export class AddonContinuations{
     this.dispatches=new Map();
   }
   file(addon,page,{part,file,fileAction}){
-    const key=createHash('sha256').update(JSON.stringify([addon,page,part,file,fileAction])).digest('hex');
+    const key=createHash('sha256').update(jobScopeKey(addon,page,{part,file,fileAction})).digest('hex');
     return path.join(this.dir,key+'.json');
   }
   read(file){
@@ -46,7 +46,13 @@ export class AddonContinuations{
     const records=[];
     for(const name of names){
       if(!/^[0-9a-f]{64}\.json$/.test(name))continue;
-      const file=path.join(this.dir,name),record=this.read(file);
+      const file=path.join(this.dir,name);
+      let record;
+      try{record=this.read(file);}
+      catch(error){
+        console.error('Godspeed Mission Control: could not read an add-on continuation:',name,error.code||error.message||'unknown error');
+        continue;
+      }
       if(record&&(!addon||record.addon===addon)&&(!page||record.page===page))records.push({file,record});
     }
     return records;
@@ -145,7 +151,7 @@ export class AddonContinuations{
         if(reply.state==='ask')unavailable();
         if(input.previous!==current||!settled(reply))return reply;
       }else if(input.previous!==null)stale();
-      const {notebookJob,confirmed,answer,...inputs}=values??{};
+      const {notebookJob,confirmed,...inputs}=values??{};
       const reserved={format:1,addon,page,scope,revision,command:action.action,inputs,
         confirmed:action.confirm===true,previous:current,job:randomUUID(),phase:randomUUID()};
       if(await this.replace(file,undefined,reserved))return this.launch(file,reserved);
