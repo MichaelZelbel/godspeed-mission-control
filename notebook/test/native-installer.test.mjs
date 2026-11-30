@@ -4,6 +4,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 // GODSPEED_INSTALLER_FUNCTIONS_ONLY=1 loads its functions and stops. On Windows it runs
 // only when GODSPEED_TEST_BASH names a bash (Git Bash), since `bash` there may be WSL's.
 const installer=fileURLToPath(new URL('../scripts/install-native-notebook.sh',import.meta.url)).replaceAll('\\','/');
+const repair=fileURLToPath(new URL('../scripts/repair-hermes-plugin-selection.mjs',import.meta.url));
 const bash=process.env.GODSPEED_TEST_BASH||'bash';
 const options={skip:process.platform==='win32'&&!process.env.GODSPEED_TEST_BASH&&'set GODSPEED_TEST_BASH to a bash'};
 const slash=p=>p.replaceAll('\\','/');
@@ -20,6 +21,25 @@ test('the installer is valid bash',options,()=>{
   assert.equal(result.status,0,result.stderr);
 });
 
+test('hosted Hermes evidence keeps plugin order and excludes private profile values',t=>{
+ const dir=scratch('profile-evidence'),file=path.join(dir,'config.yaml');
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const script=fileURLToPath(new URL('../scripts/hermes-profile-evidence.mjs',import.meta.url));
+ fs.writeFileSync(file,'model: {api_key: private-key}\nchoices: &choices {enabled: [proof-owner-first, private-plugin, proof-owner-second], disabled: [godspeed-headache]}\nplugins: {<<: *choices}\n');
+ const args=[script,'after-wiring',file];
+ const result=spawnSync(process.execPath,args,{encoding:'utf8'});
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stderr,'');
+ assert.equal(result.stdout,'Hermes profile snapshot after-wiring '+JSON.stringify({
+  plugins:{enabled:['proof-owner-first','redacted','proof-owner-second'],disabled:['godspeed-headache']},
+ })+'\n');
+ fs.writeFileSync(file,'plugins: {enabled: [private-plugin], enabled: []}');
+ const invalid=spawnSync(process.execPath,args,{encoding:'utf8'});
+ assert.equal(invalid.status,1);
+ assert.equal(invalid.stdout,'');
+ assert.equal(invalid.stderr,'Could not project the Hermes profile snapshot.\n');
+});
+
 test('the native installer provisions local transcription only on Hermes-supported machines',options,()=>{
  const bin=scratch('stt-bin'),calls=bin+'/calls';fs.mkdirSync(bin,{recursive:true});
  fs.writeFileSync(bin+'/hermes','#!/bin/sh\nprintf "%s\\n" "$*" > "$FAKE_CALLS"\n',{mode:0o755});
@@ -32,6 +52,108 @@ test('the native installer provisions local transcription only on Hermes-support
  const source=fs.readFileSync(installer,'utf8');
  assert.match(source,/GODSPEED_LOCAL_STT="\$local_stt" "\$node" .*wire-assistant/,'wiring receives the supported or unavailable capability');
  assert.match(source,/if \[ "\$result" -eq 2 \]; then local_stt=unavailable; else exit "\$result"; fi/,'unsupported machines continue, real provisioning failures stop');
+});
+
+test('the native installer repairs only the active Hermes profile before provisioning voice',options,t=>{
+ const dir=scratch('stt-profile'),home=dir+'/active',other=dir+'/original',config=home+'/config.yaml';
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ fs.mkdirSync(home);fs.mkdirSync(other);
+ const broken='plugins:\n  enabled: ["first"]\n# Model Configuration\n  enabled:\n  - second\n  disabled: ["godspeed-headache"]\nmodel:\n  enabled: true\n';
+ const repaired='plugins:\n  enabled: ["first", "second"]\n# Model Configuration\n  disabled: ["godspeed-headache"]\nmodel:\n  enabled: true\n';
+ fs.writeFileSync(other+'/config.yaml',broken);
+ fs.writeFileSync(dir+'/hermes','#!/bin/sh\nprintf "%s\\n" "$*"\nif [ -f "$HERMES_HOME/config.yaml" ]; then cat "$HERMES_HOME/config.yaml"; fi\nexit "$PM_RESULT"\n',{mode:0o755});
+ const source=fs.readFileSync(installer,'utf8').replaceAll('\r','');
+ const start=source.lastIndexOf('\nfi\n',source.indexOf('\nlocal_stt=available'))+4;
+ const end=source.indexOf('\n# Which Hermes the notebook');
+ assert.ok(start>3&&end>start);
+ const run=(result,arch='x86_64',backup_dir='')=>sh(
+  'uname() { if [ "$1" = -s ]; then echo Linux; else echo "$FAKE_ARCH"; fi; }; '+
+  'node_for_install() { case "$1" in */wire-assistant.mjs) printf "wired %s\\n" "$GODSPEED_LOCAL_STT";; *) "$REAL_NODE" "$@";; esac; }; '+
+  source.slice(start,end),
+  {node:'node_for_install',version:slash(fileURLToPath(new URL('../..',import.meta.url))),
+   REAL_NODE:slash(process.execPath),assistant:dir+'/hermes',HERMES_HOME:home,original_home:other,backup_dir,PM_RESULT:String(result),FAKE_ARCH:arch}
+ );
+ fs.writeFileSync(config,broken,{mode:0o644});
+ let result=run(0);
+ assert.equal(result.status,0,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\n'+repaired+'wired available\n');
+ assert.equal(fs.readFileSync(other+'/config.yaml','utf8'),broken);
+ if(process.platform!=='win32')assert.equal(fs.statSync(config).mode&0o777,0o600);
+
+ const backup=dir+'/upgrade-copy',preimage=backup+'/hermes-config-before-repair.yaml';
+ fs.mkdirSync(backup);
+ fs.writeFileSync(config,broken);
+ result=run(7,'x86_64',backup);
+ assert.equal(result.status,7,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\n'+repaired);
+ assert.equal(fs.readFileSync(preimage,'utf8'),broken);
+ if(process.platform!=='win32')assert.equal(fs.statSync(preimage).mode&0o777,0o600);
+
+ fs.writeFileSync(config,broken);
+ result=run(0,'x86_64',backup);
+ assert.equal(result.status,1,result.err);
+ assert.equal(result.out,'');
+ assert.equal(fs.readFileSync(config,'utf8'),broken);
+ assert.equal(fs.readFileSync(preimage,'utf8'),broken);
+
+ const valid='plugins:\n# Model Configuration\n  enabled:\n  - first\n';
+ fs.writeFileSync(config,valid);
+ fs.utimesSync(config,0,0);
+ result=run(7);
+ assert.equal(result.status,7,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\n'+valid);
+ assert.equal(fs.statSync(config).mtimeMs,0);
+
+ fs.rmSync(config);
+ result=run(0);
+ assert.equal(result.status,0,result.err);
+ assert.equal(result.out,'pm install --extra stt-whisper\nwired available\n');
+ assert.equal(fs.existsSync(config),false);
+ result=run(0,'armv7l');
+ assert.equal(result.status,0,result.err);
+ assert.equal(result.out,'wired unavailable\n');
+});
+
+test('a failed repair write leaves config.yaml byte-for-byte intact',{skip:options.skip||process.platform!=='linux'},t=>{
+ const home=scratch('repair-write'),file=home+'/config.yaml';
+ t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const original=Buffer.from('plugins:\n  enabled: [first]\n  enabled: [second]\n# '+'x'.repeat(4096)+'\n');
+ fs.writeFileSync(file,original);
+ const result=sh('ulimit -f 1; exec "$REAL_NODE" "$REPAIR" "$HERMES_HOME"',
+  {REAL_NODE:process.execPath,REPAIR:repair,HERMES_HOME:home});
+ assert.equal(result.status,1,result.err);
+ assert.match(result.err,/EFBIG/);
+ assert.deepEqual(fs.readFileSync(file),original);
+ assert.deepEqual(fs.readdirSync(home),['config.yaml']);
+});
+
+test('repair refuses to replace a config saved while it prepared its write',t=>{
+ const home=scratch('repair-race'),file=home+'/config.yaml',hook=home+'/save.mjs';
+ t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const latest='plugins:\n  enabled: [owner-new]\nmodel:\n  provider: owner-new\n';
+ fs.writeFileSync(file,'plugins:\n  enabled: [first]\n  enabled: [second]\n');
+ fs.writeFileSync(hook,`
+  import fs from 'node:fs';
+  const file=${JSON.stringify(file)},open=fs.openSync,sync=fs.fsyncSync;
+  let staged;
+  fs.openSync=(name,...options)=>{
+   const fd=open(name,...options);
+   if(typeof name==='string'&&name.startsWith(file+'.')&&name.endsWith('.tmp'))staged=fd;
+   return fd;
+  };
+  fs.fsyncSync=fd=>{
+   sync(fd);
+   if(fd!==staged)return;
+   fs.fsyncSync=sync;
+   const next=file+'.owner';
+   fs.writeFileSync(next,${JSON.stringify(latest)});
+   fs.renameSync(next,file);
+  };
+ `);
+ const result=spawnSync(process.execPath,['--import',hook,repair,home],{encoding:'utf8'});
+ assert.equal(result.status,1,result.stderr);
+ assert.match(result.stderr,/changed while preparing its replacement/);
+ assert.equal(fs.readFileSync(file,'utf8'),latest);
 });
 
 // systemd is Linux's alone, and a Mac's /bin/bash 3.2 quotes the unit's values differently.

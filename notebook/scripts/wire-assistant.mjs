@@ -6,7 +6,7 @@ import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
-import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,configList,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
+import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,withHermesConfigLock,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
 import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
@@ -14,7 +14,7 @@ import {installModelCommand} from './install-model-command.mjs';
 import {noteHermesMet} from '../core/starting-routines.mjs';
 import {keepOutOfGit} from '../core/first-commit.mjs';
 import {godspeedVoiceSettings,automaticTranscriptionLanguage,noteLocalTranscriptionCapability,renewElevenLabsCommand,chatVoiceDefaults,ownerChats} from '../core/voice-replies.mjs';
-import {GODSPEED_PLUGINS,enabledGodspeedPlugins} from '../core/godspeed-plugins.mjs';
+import {enabledGodspeedPlugins} from '../core/godspeed-plugins.mjs';
 const root=process.env.GODSPEED_WORKSPACE,home=process.argv[2];if(!root||!home)throw new Error("Set GODSPEED_WORKSPACE to your mission control folder and name your assistant's home folder");
 // The notebook is opened only where its records are needed (a starter-made mission control, or a
 // server's key): opening it reads every one of its files, and this runs at every install and every
@@ -173,126 +173,116 @@ fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-tidy'),path.
 // and is saved under the mission control.
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-guard'),path.join(home,'plugins','godspeed-chat-guard'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
 atomic(path.join(home,'plugins','godspeed-chat-guard','mission-control.txt'),root+'\n');
-let text=fs.existsSync(file)?fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''):`terminal:\n  cwd: ${JSON.stringify(root)}\nskills:\n  external_dirs: [${JSON.stringify(path.join(root,'skills'))}]\nmemory:\n  memory_enabled: false\n`;
-// WHERE A SKILL THE OWNER ASKS FOR IN A CHAT IS MADE. external_dirs above only lets Hermes read the
-// mission control's skills; it creates a new one in its own home unless skills.create_dir names
-// another folder, so "Save this as a skill called check-my-email" wrote it where nothing of the
-// owner's ever reaches (27 October 2026). The same folder as external_dirs, written absolute as
-// that one is, because Hermes reads a relative value against its own home. On every wiring, not
-// only when this file is made: an install that already had a config.yaml would never get it
-// otherwise, and an update runs this.
-text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
-if(!/^plugins:/m.test(text))text+='\nplugins:\n  enabled: ['+GODSPEED_PLUGINS.map(JSON.stringify).join(', ')+']\n';
-else{
- const block=text.match(/^plugins:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*/m)?.[0]||'';
- const names=enabledGodspeedPlugins(configList(readConfigValue(text,['plugins','disabled'])));
- // Hermes' config writer can leave its old flow list beside a new block list. Its next plugin
- // command refuses that file as duplicate YAML. Keep every user plugin and write one list before
- // Hermes is asked to read the file again.
- const lines=block.split('\n'),kept=[],enabled=[];let insert=-1;
- for(let i=0;i<lines.length;){
-  const own=lines[i].match(/^  enabled:\s*(.*?)\s*$/);
-  if(!own){kept.push(lines[i++]);continue;}
-  if(insert<0)insert=kept.length;
-  enabled.push(...configList(own[1]));i++;
-  while(i<lines.length&&/^(?:    |  - )/.test(lines[i])){
-   const item=lines[i].match(/^\s*-\s*(.*?)\s*$/);if(item)enabled.push(...configList(item[1]));
-   i++;
-  }
+const {selection,text}=withHermesConfigLock(file,()=>{
+ let original=null;
+ try{original=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
+ let text=original!==null?new TextDecoder('utf-8',{fatal:true}).decode(original):`terminal:\n  cwd: ${JSON.stringify(root)}\nskills:\n  external_dirs: [${JSON.stringify(path.join(root,'skills'))}]\nmemory:\n  memory_enabled: false\n`;
+ // WHERE A SKILL THE OWNER ASKS FOR IN A CHAT IS MADE. external_dirs above only lets Hermes read the
+ // mission control's skills; it creates a new one in its own home unless skills.create_dir names
+ // another folder, so "Save this as a skill called check-my-email" wrote it where nothing of the
+ // owner's ever reaches (27 October 2026). The same folder as external_dirs, written absolute as
+ // that one is, because Hermes reads a relative value against its own home. On every wiring, not
+ // only when this file is made: an install that already had a config.yaml would never get it
+ // otherwise, and an update runs this.
+ const edited=editPluginSelection(text,enabledGodspeedPlugins);
+ text=edited.text;
+ // Keep the optional end marker after the wiring settings appended below.
+ const endMarker=text.match(/^\.\.\.[ \t]*(?:#[^\r\n]*)?(?:\r?\n[ \t]*(?:#[^\r\n]*)?)*$/m);
+ if(endMarker)text=text.slice(0,endMarker.index);
+ text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
+ const notebookTool=()=>{
+   let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
+     const keyFile=path.join(store.state,'assistant-mcp.json');let key;
+     // Its name is what Settings, Connect other assistants lists; until 18 October 2026 it was
+     // "Candidate assistant", a word from the test channel, and a key made then is renamed here.
+     const keys=new ApiKeys(notebook()),rows=keys.rows(),own=rows.map(r=>r.name==='Candidate assistant'?{...r,name:ASSISTANT_KEY_NAME}:r);if(own.some((r,i)=>r!==rows[i]))keys.write(own);
+     if(fs.existsSync(keyFile))key=JSON.parse(fs.readFileSync(keyFile)).key;else{key=keys.invoke('mc-api-keys/generate',{name:ASSISTANT_KEY_NAME,scopes:['notes','contacts','world','collections','media','profile','actions','stats']}).api_key;atomic(keyFile,JSON.stringify({key}));fs.chmodSync(keyFile,0o600);}
+     headers=`    headers:\n      Authorization: ${JSON.stringify('Bearer '+key)}\n`;
+   }
+   return `  notebook:\n    url: http://127.0.0.1:${port}/mcp\n${headers}`;
+ };
+ if(/^mcp_servers:/m.test(text)){
+   // The original Godspeed keep-a-note recipe names this connection notebook.
+   if(!/^  notebook:/m.test(text))text=text.replace(/^  godspeed:\s*$/m,'  notebook:');
+   // Re-running setup with a new local port must not retain the old endpoint.
+   text=text.replace(/(^  notebook:\s*\n\s+url: )http:\/\/127\.0\.0\.1:\d+\/mcp/m,`$1http://127.0.0.1:${port}/mcp`);
+   // A section without the notebook gets it added inside. On a Mac or Linux the shared installer
+   // adds the mail tool to ~/.hermes first, which makes this section holding only mc-mail, and
+   // until 18 October 2026 the notebook was added only when there was no section at all: that
+   // assistant had no notebook tools and answered "make a note" with "not connected".
+   if(!text.endsWith('\n'))text+='\n';
+   const section=text.match(/^mcp_servers:[ \t]*(?:\{\}[ \t]*)?\r?\n(?:[ \t]+[^\n]*\n|\r?\n)*/m);
+   if(section&&!/^  notebook:/m.test(section[0]))text=text.replace(section[0],section[0].replace(/^mcp_servers:[ \t]*\{\}[ \t]*/,'mcp_servers:').replace(/(?:\r?\n)+$/,'\n')+notebookTool());
  }
- const all=[...new Set([...enabled,...names])],line='  enabled: ['+all.map(JSON.stringify).join(', ')+']';
- kept.splice(insert<0?kept.length-1:insert,0,line);
- const updated=kept.join('\n');
- text=text.replace(block,updated);
-}
-const notebookTool=()=>{
-  let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
-    const keyFile=path.join(store.state,'assistant-mcp.json');let key;
-    // Its name is what Settings, Connect other assistants lists; until 18 October 2026 it was
-    // "Candidate assistant", a word from the test channel, and a key made then is renamed here.
-    const keys=new ApiKeys(notebook()),rows=keys.rows(),own=rows.map(r=>r.name==='Candidate assistant'?{...r,name:ASSISTANT_KEY_NAME}:r);if(own.some((r,i)=>r!==rows[i]))keys.write(own);
-    if(fs.existsSync(keyFile))key=JSON.parse(fs.readFileSync(keyFile)).key;else{key=keys.invoke('mc-api-keys/generate',{name:ASSISTANT_KEY_NAME,scopes:['notes','contacts','world','collections','media','profile','actions','stats']}).api_key;atomic(keyFile,JSON.stringify({key}));fs.chmodSync(keyFile,0o600);}
-    headers=`    headers:\n      Authorization: ${JSON.stringify('Bearer '+key)}\n`;
-  }
-  return `  notebook:\n    url: http://127.0.0.1:${port}/mcp\n${headers}`;
-};
-if(/^mcp_servers:/m.test(text)){
-  // The original Godspeed keep-a-note recipe names this connection notebook.
-  if(!/^  notebook:/m.test(text))text=text.replace(/^  godspeed:\s*$/m,'  notebook:');
-  // Re-running setup with a new local port must not retain the old endpoint.
-  text=text.replace(/(^  notebook:\s*\n\s+url: )http:\/\/127\.0\.0\.1:\d+\/mcp/m,`$1http://127.0.0.1:${port}/mcp`);
-  // A section without the notebook gets it added inside. On a Mac or Linux the shared installer
-  // adds the mail tool to ~/.hermes first, which makes this section holding only mc-mail, and
-  // until 18 October 2026 the notebook was added only when there was no section at all: that
-  // assistant had no notebook tools and answered "make a note" with "not connected".
-  if(!text.endsWith('\n'))text+='\n';
-  const section=text.match(/^mcp_servers:[ \t]*(?:\{\}[ \t]*)?\r?\n(?:[ \t]+[^\n]*\n|\r?\n)*/m);
-  if(section&&!/^  notebook:/m.test(section[0]))text=text.replace(section[0],section[0].replace(/^mcp_servers:[ \t]*\{\}[ \t]*/,'mcp_servers:').replace(/(?:\r?\n)+$/,'\n')+notebookTool());
-}
-else text+=`\nmcp_servers:\n${notebookTool()}`;
-// The computer connection is a setting, not a one-time choice. Its tool used to
-// be written only while the assistant's configuration was being created, so a
-// server already set up could never gain it: switch the connection on, ask for a
-// connection code, and the answer was that no such tool exists. Reconcile it on
-// every wiring instead, both ways, so off leaves behind no tool that cannot work.
-const computerTool=`  godspeed_computer:\n    command: ${JSON.stringify(process.execPath)}\n    args: ["/opt/godspeed/kit/computer/mcp.js"]\n    env:\n      GODSPEED_COMPUTER_DIR: "/opt/data/full-candidate/computer"\n`;
-text=text.replace(/^  godspeed_computer:[^\n]*\n(?:[ \t]{4,}[^\n]*\n)*/m,'');
-if(process.env.GODSPEED_COMPUTER==='on'){
-  const section=text.match(/^mcp_servers:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*/m);
-  if(section)text=text.replace(section[0],section[0].replace(/\n+$/,'\n')+computerTool);
-  else text+=`\nmcp_servers:\n${computerTool}`;
-}
-// Hermes' own clock follows the reader's (hermes-config.mjs): until 8 October 2026 a Linux server
-// read "every weekday at seven" from the chat on the server's clock, usually UTC. Only for a
-// mission control made from the starter, and only where no zone was chosen yet.
-if(starterBorn(root))text=withTimezone(text,store.get('settings','installation')?.timezone);
-// The ElevenLabs voice chosen in Settings, in every mission control: its command names the speech
-// script of the version that was installed when it was chosen, and an update puts the script in a
-// new version folder and removes the old one, so the command is written again here with this
-// version's path (core/voice-replies.mjs says what went wrong without this). Settings writes that
-// command for an adopted mission control as much as for one made from the starter, so this one line
-// stands outside the starter's block below; a mission control with no ElevenLabs voice of Godspeed's
-// is left exactly as it is.
-text=renewElevenLabsCommand(text,{home,state:store.state});
-// The Hermes cron provider that records what a routine sent where the chat reads it, and certifies a delivery.
-function installDeliveryWrapper(){
- const provider=path.join(home,'plugins',CRON_PROVIDER,'__init__.py'),source=fs.readFileSync(path.join(kit,'notebook','assistant-files','godspeed-cron-provider.py'),'utf8').replace(/\r\n/g,'\n');
- if(!fs.existsSync(provider)||fs.readFileSync(provider,'utf8')!==source){fs.mkdirSync(path.dirname(provider),{recursive:true});atomic(provider,source);}
- atomic(path.join(path.dirname(provider),'report.json'),JSON.stringify({node:process.execPath,script:path.join(kit,'notebook','scripts','background-report.mjs'),root})+'\n');
-}
-// What the assistant of a mission control made from the starter needs from Hermes, found by a live
-// run of the book's prompts on 9 October 2026 (hermes-config.mjs says why for each): no Hermes
-// memory beside the notebook, no clarify tool in a chat nobody can answer it in, the notebook's
-// tools offered directly, and a scheduler Hermes knows is running. An adopted mission control is
-// the owner's and keeps its assistant as it was, except for the delivery wrapper (below).
-if(starterBorn(root)){
- text=godspeedHermesSettings(text);
- // The voice the assistant answers voice notes with (core/voice-replies.mjs): the multilingual free
- // voice where nobody chose one. An ElevenLabs voice was renewed above already, for every mission
- // control, and this writes the same command again without changing anything.
- text=godspeedVoiceSettings(text,{home,state:store.state});
- text=automaticTranscriptionLanguage(text,store.state,{fresh:true});
- installDeliveryWrapper();
-}
-else{
- // The notice sender and the delivery wrapper reach every install (#225, 4 November 2026): what the
- // sender says, and the chat's record of what was sent, need the wrapper on an adopted mission control
- // too. Only the wrapper is written, and a scheduler the owner chose stays.
- installDeliveryWrapper();
- const provider=String(readConfigValue(text,['cron','provider'])??'').replace(/^["']|["']$/g,'');
- if(!provider||provider===CRON_PROVIDER)text=setConfigValue(text,['cron','provider'],CRON_PROVIDER);
- else console.error('Godspeed\'s delivery wrapper is not active: this assistant already uses the "'+provider+'" scheduler (cron.provider), so a waiting step\'s plain yes cannot reach it.');
-}
-// /backupai in Telegram on the one-click server, where its Telegram runner hands the chat to the
-// backup AI setup (hermes-config.mjs, core/backup-ai.mjs); on every other installation a backup AI
-// is connected in Settings. The context plugin names the way that exists here when someone asks.
-{
- const runner=process.env.GODSPEED_ORIGINAL_RUNTIME==='on'&&!!process.env.GODSPEED_TELEGRAM_DIR&&!['on','off'].includes(process.env.GODSPEED_TELEGRAM||'');
- text=backupQuickCommand(text,runner?{node:process.execPath,script:path.join(kit,'notebook','scripts','backup-ai.mjs'),dir:process.env.GODSPEED_TELEGRAM_DIR}:null);
- const marker=path.join(home,'plugins','godspeed-context','backup-command.txt');
- if(runner)atomic(marker,'/'+BACKUP_COMMAND+'\n');else fs.rmSync(marker,{force:true});
-}
-atomic(file,text);fs.chmodSync(file,0o600);
+ else text+=`\nmcp_servers:\n${notebookTool()}`;
+ // The computer connection is a setting, not a one-time choice. Its tool used to
+ // be written only while the assistant's configuration was being created, so a
+ // server already set up could never gain it: switch the connection on, ask for a
+ // connection code, and the answer was that no such tool exists. Reconcile it on
+ // every wiring instead, both ways, so off leaves behind no tool that cannot work.
+ const computerTool=`  godspeed_computer:\n    command: ${JSON.stringify(process.execPath)}\n    args: ["/opt/godspeed/kit/computer/mcp.js"]\n    env:\n      GODSPEED_COMPUTER_DIR: "/opt/data/full-candidate/computer"\n`;
+ text=text.replace(/^  godspeed_computer:[^\n]*\n(?:[ \t]{4,}[^\n]*\n)*/m,'');
+ if(process.env.GODSPEED_COMPUTER==='on'){
+   const section=text.match(/^mcp_servers:[^\n]*\n(?:[ \t]+[^\n]*\n|\n)*/m);
+   if(section)text=text.replace(section[0],section[0].replace(/\n+$/,'\n')+computerTool);
+   else text+=`\nmcp_servers:\n${computerTool}`;
+ }
+ // Hermes' own clock follows the reader's (hermes-config.mjs): until 8 October 2026 a Linux server
+ // read "every weekday at seven" from the chat on the server's clock, usually UTC. Only for a
+ // mission control made from the starter, and only where no zone was chosen yet.
+ if(starterBorn(root))text=withTimezone(text,store.get('settings','installation')?.timezone);
+ // The ElevenLabs voice chosen in Settings, in every mission control: its command names the speech
+ // script of the version that was installed when it was chosen, and an update puts the script in a
+ // new version folder and removes the old one, so the command is written again here with this
+ // version's path (core/voice-replies.mjs says what went wrong without this). Settings writes that
+ // command for an adopted mission control as much as for one made from the starter, so this one line
+ // stands outside the starter's block below; a mission control with no ElevenLabs voice of Godspeed's
+ // is left exactly as it is.
+ text=renewElevenLabsCommand(text,{home,state:store.state});
+ // The Hermes cron provider that records what a routine sent where the chat reads it, and certifies a delivery.
+ function installDeliveryWrapper(){
+  const provider=path.join(home,'plugins',CRON_PROVIDER,'__init__.py'),source=fs.readFileSync(path.join(kit,'notebook','assistant-files','godspeed-cron-provider.py'),'utf8').replace(/\r\n/g,'\n');
+  if(!fs.existsSync(provider)||fs.readFileSync(provider,'utf8')!==source){fs.mkdirSync(path.dirname(provider),{recursive:true});atomic(provider,source);}
+  atomic(path.join(path.dirname(provider),'report.json'),JSON.stringify({node:process.execPath,script:path.join(kit,'notebook','scripts','background-report.mjs'),root})+'\n');
+ }
+ // What the assistant of a mission control made from the starter needs from Hermes, found by a live
+ // run of the book's prompts on 9 October 2026 (hermes-config.mjs says why for each): no Hermes
+ // memory beside the notebook, no clarify tool in a chat nobody can answer it in, the notebook's
+ // tools offered directly, and a scheduler Hermes knows is running. An adopted mission control is
+ // the owner's and keeps its assistant as it was, except for the delivery wrapper (below).
+ if(starterBorn(root)){
+  text=godspeedHermesSettings(text);
+  // The voice the assistant answers voice notes with (core/voice-replies.mjs): the multilingual free
+  // voice where nobody chose one. An ElevenLabs voice was renewed above already, for every mission
+  // control, and this writes the same command again without changing anything.
+  text=godspeedVoiceSettings(text,{home,state:store.state});
+  text=automaticTranscriptionLanguage(text,store.state,{fresh:true});
+  installDeliveryWrapper();
+ }
+ else{
+  // The notice sender and the delivery wrapper reach every install (#225, 4 November 2026): what the
+  // sender says, and the chat's record of what was sent, need the wrapper on an adopted mission control
+  // too. Only the wrapper is written, and a scheduler the owner chose stays.
+  installDeliveryWrapper();
+  const provider=String(readConfigValue(text,['cron','provider'])??'').replace(/^["']|["']$/g,'');
+  if(!provider||provider===CRON_PROVIDER)text=setConfigValue(text,['cron','provider'],CRON_PROVIDER);
+  else console.error('Godspeed\'s delivery wrapper is not active: this assistant already uses the "'+provider+'" scheduler (cron.provider), so a waiting step\'s plain yes cannot reach it.');
+ }
+ // /backupai in Telegram on the one-click server, where its Telegram runner hands the chat to the
+ // backup AI setup (hermes-config.mjs, core/backup-ai.mjs); on every other installation a backup AI
+ // is connected in Settings. The context plugin names the way that exists here when someone asks.
+ {
+  const runner=process.env.GODSPEED_ORIGINAL_RUNTIME==='on'&&!!process.env.GODSPEED_TELEGRAM_DIR&&!['on','off'].includes(process.env.GODSPEED_TELEGRAM||'');
+  text=backupQuickCommand(text,runner?{node:process.execPath,script:path.join(kit,'notebook','scripts','backup-ai.mjs'),dir:process.env.GODSPEED_TELEGRAM_DIR}:null);
+  const marker=path.join(home,'plugins','godspeed-context','backup-command.txt');
+  if(runner)atomic(marker,'/'+BACKUP_COMMAND+'\n');else fs.rmSync(marker,{force:true});
+ }
+ if(endMarker)text=text.replace(/\n?$/,'\n')+endMarker[0];
+ if(editPluginSelection(text).text!==text)throw Error('Wiring produced duplicate Hermes plugin selections.');
+ if(original===null||!original.equals(Buffer.from(text)))publishHermesConfig(file,text,original);
+ else if(process.platform!=='win32')fs.chmodSync(file,0o600);
+ return {selection:edited,text};
+});
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,
@@ -305,7 +295,7 @@ try{
   try{for(const entry of fs.readdirSync(dir,{withFileTypes:true}))if(entry.isFile()&&entry.name.endsWith('.py'))files.push(path.join(dir,entry.name));}catch{return false;}
   return files.some(f=>/register_hook\(\s*["']transform_llm_output["']/.test(fs.readFileSync(f,'utf8')));
  };
- const others=configList(readConfigValue(text,['plugins','enabled'])||'[]').map(n=>n.replace(/^["']|["']$/g,'')).filter(n=>n&&!composing.includes(n)&&registers(n));
+ const others=selection.names.filter(n=>n&&!composing.includes(n)&&registers(n));
  if(others.length)console.error('Other plugins register their own transform_llm_output, so only one of them can change a reply and Godspeed\'s language check (godspeed-reply) can be cancelled: '+others.join(', ')+'. Each should add a step to godspeed-reply instead (godspeed_reply_steps_v1).');
 }catch(error){console.error('The enabled plugins were not checked for a second reply transformer: '+error.message);}
 // A voice note in the owner's Telegram chat is answered with a voice note and the text, by default and
