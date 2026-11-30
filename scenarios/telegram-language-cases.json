@@ -17,7 +17,7 @@
   {"name": "chat-en-2", "session": "chat", "user": "Done with the tests, now I am working on the release notes for this week",
    "draft": "Gut, die Tests sind abgehakt und das ist gespeichert. Woran merkst du, dass die Release Notes fertig sind?",
    "translation": "Good, the tests are checked off and that is saved. What does done look like for the release notes?"},
-  {"name": "cron", "session": "morning", "source": "cron", "platform": "cron",
+  {"name": "cron", "session": "morning", "source": "cron", "platform": "cron", "chat": 31415,
    "user": "Good morning, here is what is on your list for today and the tasks that are open",
    "draft": "Guten Morgen, hier ist die Liste für heute und die Aufgaben, die noch offen sind.",
    "translation": "Good morning, here is the list for today and the tasks that are still open."}

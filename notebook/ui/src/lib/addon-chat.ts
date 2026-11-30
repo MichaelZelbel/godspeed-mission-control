@@ -4,14 +4,15 @@ import { ADDON_CHAT_FUNCTION } from "../../../core/notebook-chat.mjs";
 import { functionErrorMessage } from "@/lib/function-error";
 
 import { isAddonReply, isProposalResult, type AcceptResult, type AddonReply, type PrepareResult, type ProposalOperation, type ProposalRequest, type ProposalResult } from "../../../shared/addon-proposal.ts";
-export type { AddonFieldValue, AddonProposal, ProposalFailure } from "../../../shared/addon-proposal.ts";
+export type { AddonFieldValue, AddonProposal, AddonReply, ProposalFailure } from "../../../shared/addon-proposal.ts";
 
-type AddonTurn = {
-  addon: string;
-  page: string;
+export type AddonTurnContext = {
   field?: string;
-  proposal_id?: string;
-} & ({ message: string } | { draft: true });
+  guided?: boolean;
+  walk_question?: string;
+} & ({ proposal_id: string; proposal_token: string } | { proposal_id?: undefined; proposal_token?: undefined });
+
+type AddonTurn = AddonTurnContext & { addon: string; page: string } & ({ message: string } | { draft: true });
 
 export async function askAddon(turn: AddonTurn, request_id: string): Promise<AddonReply> {
   const { data, error } = await supabase.functions.invoke(ADDON_CHAT_FUNCTION, { body: { ...turn, request_id } });

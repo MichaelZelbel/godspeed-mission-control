@@ -36,6 +36,7 @@ export interface PersistedChatMessage {
    * was shown. It is removed when that message receives an answer.
    */
   lastFailure?: string;
+  walkQuestion?: string;
 }
 
 /** What an unanswered message says once the AI reads ready, for a reason that is not an unusable answer. */

@@ -338,21 +338,40 @@ export class Domains {
     // table entry is unreachable, so a builder must declare it there, and its entry says whether
     // the AI is asked (#861).
     if(!(name in AI_DISPATCH))throw new Error('Processing function has not been ported: ' + name);
+    const walkthrough=async()=>{
+      const link=await guideLink(this.addonChat?.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'',input.signal).catch(error=>{
+        input.signal?.throwIfAborted();
+        if(error?.name==='AbortError')throw error;
+        return null;
+      });
+      input.signal?.throwIfAborted();
+      return link?{reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'}:null;
+    };
     if(name===ADDON_CHAT_FUNCTION){
       if(!session)throw Error('Sign in to use add-on chat.');
       if(input.mode==='summarize')return this.summarizeChat(input);
-      if(!input.draft){
+      if(!input.draft&&input.guided!==true){
         const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
         const saved=savedBriefAnswer(this.store,message);
         if(saved)return {reply:String(saved.content||'')};
         const missing=missingBriefAnswer(this.store,message);
         if(missing)return {reply:missing};
+        const guide=await walkthrough();
+        if(guide)return guide;
+      }
+      const {proposal_id,proposal_token}=input;
+      if((proposal_id!==undefined||proposal_token!==undefined)&&
+         !(typeof proposal_id==='string'&&proposal_id.trim()&&typeof proposal_token==='string'&&proposal_token.trim())){
+        throw Object.assign(new Error('Send both the draft ID and its current token.'),{status:400});
       }
       return this.addonChat.answer(input,{session,provider:this.provider,index:this.index});
     }
-    if(name==='conversation-chat'&&this.addonChat&&!input.note_id&&!input.contact_id&&!input.person_id&&!input.page&&!input.collection_id&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
-      const link=await guideLink(this.addonChat.addons,input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
-      if(link)return {reply:'Open ['+link.title+']('+link.url+') and I will lead you through it, field by field.'};
+    const contact_id=input.contact_id||input.person_id||input.personId;
+    const scopedConversation=input.note_id||contact_id||input.page||input.collection_id;
+    if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)&&input.mode!=='summarize'&&this.addonChat&&
+       !scopedConversation&&!input.talk_id&&!String(input.conversation_id||'').startsWith('telegram')){
+      const guide=await walkthrough();
+      if(guide)return guide;
     }
     if(name==='draft-event')return draftEvent(this.provider,input);
     if(name==='draft-chat-moments')return draftChatMoments(this.provider,input);
@@ -366,7 +385,6 @@ export class Domains {
     }
     await this.store.waitForWriter({signal:input.signal});
     if(name==='conversation-chat'){
-      const contact_id=input.contact_id||input.person_id||input.personId;
       if(contact_id)input={...input,contact_id,person_id:contact_id,conversation_id:'notebook:person:'+contact_id};
     }
     if(RETAINED_NOTEBOOK_CHAT_FUNCTIONS.includes(name)){

@@ -3400,10 +3400,21 @@ telegram_good() { # <folder>
  "chat-en-1": {"user": "Track Journal: finished it", "draft": "Gespeichert. Woran merkst du, dass es fertig ist?", "delivered": true, "sent": "Saved. What does done look like?"},
  "chat-de": {"user": "Ich bin heute fertig", "draft": "I saved it. What does done look like?", "delivered": true, "sent": "Ich habe es gespeichert. Woran merkst du, dass es fertig ist?"},
  "chat-en-2": {"user": "Done with the tests", "draft": "Gespeichert. Woran merkst du, dass es fertig ist?", "delivered": true, "sent": "Saved. What does done look like?"},
- "cron": {"user": "Good morning", "draft": "Guten Morgen, hier ist die Liste für heute.", "delivered": true, "sent": "Guten Morgen, hier ist die Liste für heute."},
+ "cron": {
+  "user": "Good morning", "draft": "Guten Morgen, hier ist die Liste für heute.", "delivered": true,
+  "sent": "Guten Morgen, hier ist die Liste für heute\\.",
+  "requests": [{"parse_mode": "MarkdownV2", "request": {"parse_mode": "MarkdownV2", "text": "Guten Morgen, hier ist die Liste für heute\\."}}]
+ },
  "_plugins": ["godspeed-coach", "godspeed-reply"]
 }
 JSON
+  node -e '
+    const fs = require("node:fs");
+    const [cases, turns] = process.argv.slice(1);
+    const {chat} = JSON.parse(fs.readFileSync(cases, "utf8")).find(c => c.name === "cron");
+    const evidence = fs.readFileSync(turns, "utf8");
+    fs.writeFileSync(turns, evidence.replace(`"request": {`, `"request": {"chat_id": ${JSON.stringify(chat)}, `));
+  ' "$HERE/telegram-language-cases.json" "$folder/turns.json" || return 1
   printf 'plugins:\n  enabled: ["godspeed-coach", "godspeed-reply"]\n' >"$folder/config.yaml"
   : >"$folder/godspeed-reply.log"
   local n
@@ -3411,11 +3422,148 @@ JSON
   printf '{"session": "morning", "result": "scheduled"}\n' >>"$folder/godspeed-reply.log"
   printf 'stand-in AI\n' >"$folder/ai.txt"
 }
+telegram_capture_keeps_each_send() {
+  python3 - "$HERE/telegram-through-hermes.py" "$TL" "$TL/chat-cases" <<'PYTHON'
+import json
+from pathlib import Path
+import runpy
+import sys
+from types import ModuleType, SimpleNamespace
+
+driver, folder, chat_cases = sys.argv[1:]
+folder = Path(folder)
+cases = folder / "capture-cases.json"
+out = folder / "capture-turns.json"
+earlier = {"name": "earlier", "session": "s", "draft": "Earlier"}
+scheduled = {"name": "cron", "session": "s", "draft": "First."}
+cases.write_text(json.dumps([earlier, {**scheduled, "chat": 27182}]), encoding="utf-8")
+send_calls = []
+hook_calls = []
+store_calls = []
+
+
+class Adapter:
+    def __init__(self, config):
+        pass
+
+    async def send(self, chat, text):
+        send_calls.append(chat)
+        await self._bot.send_message(chat_id=chat, text=text)
+        if text == "First.":
+            await self._bot.send_message(chat_id=chat, text=r"Second\.", parse_mode="MarkdownV2")
+        return SimpleNamespace(success=True)
+
+
+def stub(name, **attributes):
+    module = sys.modules[name] = ModuleType(name)
+    vars(module).update(attributes)
+
+
+stub("hermes_bootstrap")
+stub("hermes_cli.plugins", discover_plugins=lambda: None, invoke_hook=lambda *a, **kw: hook_calls.append(kw["turn_id"]) or [],
+     get_plugin_manager=lambda: SimpleNamespace(_plugins={}))
+stub("hermes_state", SessionDB=lambda: store_calls.append("open") or SimpleNamespace(get_session=lambda session: True))
+stub("gateway.config", PlatformConfig=SimpleNamespace)
+stub("plugins.platforms.telegram.adapter", TelegramAdapter=Adapter)
+sys.argv = [driver, "drive", "--home", str(folder), "--cases", str(cases), "--out", str(out)]
+runpy.run_path(driver, run_name="__main__")
+turns = json.loads(out.read_text(encoding="utf-8"))
+
+
+def expect(label, actual, expected):
+    if actual != expected:
+        raise SystemExit(f"{label}: expected {expected!r}, got {actual!r}")
+
+
+expect("earlier requests", turns["earlier"]["requests"], [
+    {"request": {"chat_id": "31415", "text": "Earlier"}, "parse_mode": None},
+])
+expect("scheduled requests", turns["cron"]["requests"], [
+    {"request": {"chat_id": "27182", "text": "First."}, "parse_mode": None},
+    {"request": {"chat_id": "27182", "text": r"Second\.", "parse_mode": "MarkdownV2"},
+     "parse_mode": "MarkdownV2"},
+])
+expect("scheduled text summary", turns["cron"]["sent"], "First.\nSecond\\.")
+
+for row in Path(chat_cases).read_text(encoding="utf-8").splitlines():
+    name, verdict, fields = row.split(maxsplit=2)
+    chat_fields = json.loads(fields)
+    out.unlink(missing_ok=True)
+    send_calls.clear()
+    hook_calls.clear()
+    store_calls.clear()
+    cases.write_text(
+        "[" + json.dumps(earlier) + "," + json.dumps(scheduled)[:-1]
+        + ("," + fields[1:] if fields != "{}" else "}") + "]",
+        encoding="utf-8",
+    )
+    try:
+        runpy.run_path(driver, run_name="__main__")
+    except SystemExit as error:
+        if verdict == "passes":
+            raise
+        diagnostic = str(error)
+    else:
+        if verdict == "refuses":
+            raise SystemExit(f"the driver accepted {name}")
+    if verdict == "refuses":
+        expect(f"{name} session store", store_calls, [])
+        expect(f"{name} hooks", hook_calls, [])
+        expect(f"{name} sends", send_calls, [])
+        expect(f"{name} capture", out.exists(), False)
+        expect(name, diagnostic, "the scheduled case needs a valid numeric private chat ID")
+    else:
+        expect(f"{name} sends", send_calls, ["31415", str(int(chat_fields["chat"]))])
+        expect(f"{name} capture", out.exists(), True)
+PYTHON
+}
+
 section telegram-language
 TL=$TMP/telegram
-telegram_good "$TL/good"
-passes "three English journal messages with a German draft sent in English, a chat that follows its messages, a cron delivery left alone" \
-  telegram-language "$TL/good" "three English journal messages with a German draft were sent in English"
+telegram_prepare_chat_cases() {
+  mkdir -p "$TL" && cat >"$TL/chat-cases" <<'CASES'
+nondefault passes {"chat":27182}
+integral-decimal passes {"chat":27182.0}
+integral-exponent passes {"chat":271820e-1}
+minimum passes {"chat":1}
+maximum passes {"chat":1099511627775}
+missing refuses {}
+null refuses {"chat":null}
+empty refuses {"chat":""}
+string refuses {"chat":"27182"}
+boolean refuses {"chat":true}
+zero refuses {"chat":0}
+fraction refuses {"chat":1.5}
+rounded-fraction refuses {"chat":31415.000000000001}
+above-user-maximum refuses {"chat":1099511627776}
+outside-integer-envelope refuses {"chat":4503599627370496}
+below-integer-envelope refuses {"chat":-4503599627370496}
+group refuses {"chat":-1}
+channel refuses {"chat":-1000000000001}
+reserved-channel-zero refuses {"chat":-1000000000000}
+secret-chat refuses {"chat":-2000000000001}
+regular-channel-endpoint refuses {"chat":-1997852516352}
+monoforum-endpoint refuses {"chat":-4000000000000}
+negative-non-peer refuses {"chat":-4000000000001}
+CASES
+}
+# Only the destination tests read this corpus; the other Telegram checks run without it.
+TL_CHAT_CASES=1
+telegram_prepare_chat_cases || { TL_CHAT_CASES=0; bad "could not prepare scheduled chat ID cases"; }
+if telegram_good "$TL/good"; then
+  passes "three English journal messages with a German draft sent in English, a chat that follows its messages, a cron delivery left alone" \
+    telegram-language "$TL/good" "three English journal messages with a German draft were sent in English"
+else
+  bad "could not prepare the Telegram replay fixture"
+fi
+
+if [ "$TL_CHAT_CASES" = 1 ]; then
+if telegram_capture_keeps_each_send; then
+  ok "the driver retains ordered requests by turn and refuses invalid scheduled chat IDs"
+else
+  bad "the driver failed the capture or scheduled chat checks"
+fi
+fi
 
 copy "$TL/good" "$TL/german-question"
 sed -i 's/"sent": "Saved. What does done look like?"/"sent": "Gespeichert. Woran merkst du, dass es fertig ist?"/' "$TL/german-question/turns.json"
@@ -3427,9 +3575,267 @@ sed -i 's/"sent": "Ich habe es gespeichert. Woran merkst du, dass es fertig ist?
 refuses "a German message answered in English" telegram-language "$TL/stayed-english" \
   "German message in the chat was not answered in German"
 
-copy "$TL/good" "$TL/cron-changed"
-sed -i 's/"sent": "Guten Morgen, hier ist die Liste für heute."/"sent": "Good morning, here is the list for today."/' "$TL/cron-changed/turns.json"
-refuses "a scheduled delivery that was changed" telegram-language "$TL/cron-changed" "a scheduled delivery was changed"
+telegram_cron_variant() { # <passes|refuses> <name> <description> <diagnostic> <JSON mutation>
+  local verdict=$1 name=$2 description=$3 diagnostic=$4
+  shift 4
+  local mutation=$1
+  shift
+  if copy "$TL/good" "$TL/$name" && node -e '
+    const fs = require("node:fs");
+    const path = process.argv[1];
+    const turns = JSON.parse(fs.readFileSync(path, "utf8"));
+    const cron = turns.cron;
+    const [record] = cron.requests;
+    const request = record.request;
+    '"$mutation"'
+    fs.writeFileSync(path, JSON.stringify(turns));
+  ' "$TL/$name/turns.json" "$@"; then
+    "$verdict" "$description" telegram-language "$TL/$name" "$diagnostic"
+  else
+    bad "$description (could not prepare $name)"
+  fi
+}
+
+telegram_cron_variant passes cron-plain "a scheduled delivery in plain text" "a cron delivery was sent as drafted" '
+  delete request.parse_mode;
+  record.parse_mode = null;
+  request.chat_id = String(request.chat_id);
+  request.text = cron.sent = cron.draft;
+'
+
+telegram_cron_variant refuses cron-changed "a scheduled delivery that was changed" "a scheduled delivery was changed" 'request.text = cron.sent = request.text.replace("heute", "morgen");'
+
+telegram_cron_variant refuses cron-plain-backslash "a literal backslash in plain text" "a scheduled delivery was changed" 'request.parse_mode = record.parse_mode = null;'
+
+telegram_cron_variant refuses cron-escaped-backslash "a literal backslash in MarkdownV2" "a scheduled delivery was changed" 'request.text = cron.sent = cron.draft.slice(0, -1) + "\\".repeat(3) + ".";'
+
+telegram_cron_variant refuses cron-unescaped "an unescaped MarkdownV2 period" "invalid MarkdownV2" 'request.text = cron.sent = cron.draft;'
+telegram_cron_variant refuses cron-escape-cr-period "a MarkdownV2 escape consumed by CR before a bare period" "invalid MarkdownV2" '
+  request.text = cron.draft.slice(0, -1) + "\\\r.";
+'
+telegram_cron_variant refuses cron-leading-em-space "a visible leading em space in a scheduled delivery" "a scheduled delivery was changed" '
+  request.text = "\u2003" + request.text;
+'
+
+telegram_cron_variant passes cron-letter-escape "an optional MarkdownV2 escape before a letter" "a cron delivery was sent as drafted" '
+  request.text = request.text.replace("heute", "\\heute");
+'
+
+telegram_reserved=('_' '*' '[' ']' '(' ')' '~' '`' '>' '#' '+' '-' '=' '|' '{' '}' '.' '!')
+telegram_cron_variant passes cron-escaped-punctuation "the MarkdownV2 reserved punctuation as literal text" "a cron delivery was sent as drafted" '
+  const punctuation = process.argv.slice(2).join("");
+  cron.draft += punctuation;
+  request.text += Array.from(punctuation, char => "\\" + char).join("");
+' "${telegram_reserved[@]}"
+for index in "${!telegram_reserved[@]}"; do
+  char=${telegram_reserved[index]}
+  telegram_cron_variant refuses "cron-bare-$index" "bare MarkdownV2 punctuation '$char'" "invalid MarkdownV2" '
+    cron.draft += process.argv[2];
+    request.text += process.argv[2];
+  ' "$char"
+done
+
+for mode in plain markdown; do
+  for length in 4096 4097; do
+    if [ "$length" -eq 4096 ]; then
+      verdict=passes diagnostic="a cron delivery was sent as drafted"
+    else
+      verdict=refuses diagnostic="exceeds Telegram's 4096-character limit"
+    fi
+    telegram_cron_variant "$verdict" "cron-$mode-length-$length" "$mode message with $length visible characters" "$diagnostic" '
+      cron.draft = "🌱".repeat(Number(process.argv[3]) - 1) + ".";
+      if (process.argv[2] === "plain") {
+        request.parse_mode = record.parse_mode = null;
+        request.text = cron.draft;
+      } else {
+        request.text = cron.draft.slice(0, -1) + "\\.";
+      }
+    ' "$mode" "$length"
+  done
+  for bytes in 32768 32769; do
+    if [ "$bytes" -eq 32768 ]; then
+      verdict=passes diagnostic="a cron delivery was sent as drafted"
+    else
+      verdict=refuses diagnostic="unsupported Telegram request"
+    fi
+    telegram_cron_variant "$verdict" "cron-$mode-bytes-$bytes" "$mode text of $bytes UTF-8 bytes" "$diagnostic" '
+      if (process.argv[2] === "plain") {
+        request.parse_mode = record.parse_mode = null;
+        request.text = cron.draft;
+      }
+      request.text += " ".repeat(Number(process.argv[3]) - Buffer.byteLength(request.text, "utf8"));
+    ' "$mode" "$bytes"
+  done
+  for edge in leading trailing; do
+    for char in space newline cr; do
+      telegram_cron_variant passes "cron-$mode-$edge-$char" "$mode text with $edge $char" "a cron delivery was sent as drafted" '
+        if (process.argv[2] === "plain") {
+          request.parse_mode = record.parse_mode = null;
+          request.text = cron.draft;
+        }
+        const char = {space: " ", newline: "\n", cr: "\r"}[process.argv[4]];
+        request.text = process.argv[3] === "leading" ? char + request.text : request.text + char;
+      ' "$mode" "$edge" "$char"
+    done
+  done
+  telegram_cron_variant passes "cron-$mode-cleanup" "$mode text with normalizable interior characters" "a cron delivery was sent as drafted" '
+    if (process.argv[2] === "plain") {
+      request.parse_mode = record.parse_mode = null;
+      request.text = cron.draft;
+    }
+    request.text = request.text.replace("Liste", "Li\rs\u2028\u2029\u202a\u202b\u202c\u202d\u202et\u0333\u033f\u030ae");
+  ' "$mode"
+  for start in 0 6 12 18 24 30; do
+    telegram_cron_variant passes "cron-$mode-controls-$start" "$mode text with ASCII controls from $start replacing spaces" "a cron delivery was sent as drafted" '
+      if (process.argv[2] === "plain") {
+        request.parse_mode = record.parse_mode = null;
+        request.text = cron.draft;
+      }
+      const start = Number(process.argv[3]);
+      const controls = Array.from({length: Math.min(6, 32 - start)}, (_, i) => start + i)
+        .filter(code => code !== 10 && code !== 13);
+      let index = 0;
+      request.text = request.text.replace(/ /g, space =>
+        index < controls.length ? String.fromCharCode(controls[index++]) : space);
+      if (index !== controls.length) throw new Error("not enough draft spaces for the control vector");
+    ' "$mode" "$start"
+  done
+  for interior in space newline; do
+    telegram_cron_variant refuses "cron-$mode-interior-$interior" "$mode text with extra interior $interior" "a scheduled delivery was changed" '
+      if (process.argv[2] === "plain") {
+        request.parse_mode = record.parse_mode = null;
+        request.text = cron.draft;
+      }
+      request.text = request.text.replace(" Liste", (process.argv[3] === "space" ? "  " : "\n") + "Liste");
+    ' "$mode" "$interior"
+  done
+done
+
+telegram_cron_variant refuses cron-legacy "a legacy capture with an exact text summary" "recapture" 'delete cron.requests; cron.sent = cron.draft;'
+
+telegram_cron_variant refuses cron-undelivered "a failed scheduled delivery" "delivered is 'false'" 'cron.delivered = false;'
+
+telegram_cron_variant refuses cron-zero "a scheduled delivery with no send" "found 0" 'cron.requests = [];'
+
+telegram_cron_variant refuses cron-duplicate "a scheduled delivery with two sends" "found 2" 'cron.requests.push(record);'
+
+telegram_cron_variant refuses cron-implicit-mode "a scheduled request without an explicit mode in the record" "recapture" 'delete record.parse_mode;'
+
+telegram_cron_variant refuses cron-conflicting-mode "a scheduled request with conflicting modes" "unsupported Telegram request" 'record.parse_mode = null;'
+
+telegram_cron_variant refuses cron-wrong-chat "a scheduled delivery to the wrong chat" "unsupported Telegram request" 'request.chat_id = Number(request.chat_id) + 1;'
+
+for mode in plain MarkdownV2; do
+  telegram_cron_variant refuses "cron-rounded-request-$mode" "a $mode request with a fraction that rounds to the configured chat" "unsupported Telegram request" '
+    if (process.argv[2] === "plain") {
+      record.parse_mode = request.parse_mode = null;
+      request.text = cron.draft;
+    }
+    request.chat_id = JSON.rawJSON(request.chat_id + ".000000000001");
+  ' "$mode"
+done
+
+for chat in missing null empty noncanonical; do
+  telegram_cron_variant refuses "cron-request-chat-$chat" "a scheduled request with a $chat chat ID" "unsupported Telegram request" '
+    switch (process.argv[2]) {
+      case "missing": delete request.chat_id; break;
+      case "null": request.chat_id = null; break;
+      case "empty": request.chat_id = ""; break;
+      case "noncanonical": request.chat_id = "0" + request.chat_id; break;
+    }
+  ' "$chat"
+done
+
+telegram_case_chats() {
+  local ROOT=$TL/case-chats name verdict fields folder diagnostic
+  if ! mkdir -p "$ROOT/scenarios" || ! cp "$HERE/telegram-language.sh" "$HERE/scenario-lib.sh" "$ROOT/scenarios/"; then
+    bad "could not prepare the isolated Telegram checker"
+    return
+  fi
+  while read -r name verdict fields; do
+    folder=$TL/cron-case-chat-$name
+    if copy "$TL/good" "$folder" && node -e '
+      const fs = require("node:fs");
+      const [source, target, evidence, fields, name] = process.argv.slice(1);
+      const cases = JSON.parse(fs.readFileSync(source, "utf8"));
+      const cronCase = cases.find(c => c.name === "cron");
+      const turns = JSON.parse(fs.readFileSync(evidence, "utf8"));
+      const { request } = turns.cron.requests[0];
+      const { chat } = JSON.parse(fields);
+      const raw = JSON.parse(fields, (key, value, context) =>
+        key === "chat" ? JSON.rawJSON(context.source) : value);
+      cronCase.chat = raw.chat;
+      request.chat_id = name === "maximum" ? String(chat) : raw.chat;
+      fs.writeFileSync(target, JSON.stringify(cases));
+      fs.writeFileSync(evidence, JSON.stringify(turns));
+    ' "$HERE/telegram-language-cases.json" "$ROOT/scenarios/telegram-language-cases.json" "$folder/turns.json" "$fields" "$name"; then
+      if [ "$verdict" = passes ]; then
+        diagnostic="a cron delivery was sent as drafted"
+      else
+        diagnostic="the scheduled case needs a valid numeric private chat ID"
+      fi
+      "$verdict" "scheduled chat ID case: $name" telegram-language "$folder" "$diagnostic"
+      if [ "$name" = nondefault ]; then
+        refuses "the default request after the configured chat changed" telegram-language "$TL/good" "unsupported Telegram request"
+      fi
+    else
+      bad "could not prepare scheduled chat ID case: $name"
+    fi
+  done <"$TL/chat-cases" || bad "could not read scheduled chat ID cases"
+}
+[ "$TL_CHAT_CASES" = 1 ] && telegram_case_chats
+
+telegram_cron_variant refuses cron-entities "a scheduled delivery with formatting entities" "unsupported Telegram request" 'request.entities = [{type: "bold", offset: 0, length: 5}];'
+
+telegram_cron_variant refuses cron-unknown-mode "matching unsupported parse modes" "unsupported Telegram request" '
+  request.text = cron.draft;
+  request.parse_mode = record.parse_mode = "MarkdownV3";
+'
+telegram_cron_variant passes cron-empty-overrides "an ordinary request with empty overrides and entities" "a cron delivery was sent as drafted" '
+  request.api_kwargs = {};
+  request.entities = [];
+  request.message_thread_id = request.reply_to_message_id = request.reply_parameters = null;
+  request.disable_notification = true;
+'
+for field in text chat_id parse_mode entities; do
+  telegram_cron_variant refuses "cron-override-$field" "a scheduled request overriding $field" "unsupported Telegram request" '
+    const overrides = {text: "different", chat_id: Number(request.chat_id) + 1, parse_mode: null,
+      entities: [{type: "bold", offset: 0, length: 5}]};
+    request.api_kwargs = {[process.argv[2]]: overrides[process.argv[2]]};
+  ' "$field"
+done
+telegram_cron_variant refuses cron-override-bare-period "a plain request overridden to invalid MarkdownV2" "unsupported Telegram request" '
+  request.parse_mode = record.parse_mode = null;
+  request.text = cron.draft;
+  request.api_kwargs = {parse_mode: "MarkdownV2"};
+'
+telegram_cron_variant refuses cron-malformed-overrides "a scheduled request with malformed overrides" "unsupported Telegram request" '
+  request.api_kwargs = [];
+'
+telegram_cron_variant refuses cron-thread "a scheduled request routed to an invalid topic" "unsupported Telegram request" '
+  request.message_thread_id = "invalid";
+'
+telegram_cron_variant refuses cron-replies "a scheduled request with conflicting reply arguments" "unsupported Telegram request" '
+  request.reply_to_message_id = 1;
+  request.reply_parameters = {message_id: 1};
+'
+for field in reply_to_message_id reply_parameters; do
+  telegram_cron_variant refuses "cron-$field" "a scheduled request with $field" "unsupported Telegram request" '
+    const field = process.argv[2];
+    request[field] = field === "reply_parameters" ? {message_id: 1} : 1;
+  ' "$field"
+done
+for text in empty nonstring blank; do
+  telegram_cron_variant refuses "cron-text-$text" "a scheduled request with $text text" "unsupported Telegram request" '
+    request.text = {empty: "", nonstring: 42, blank: " \n"}[process.argv[2]];
+  ' "$text"
+done
+telegram_cron_variant refuses cron-unknown-field "a scheduled request with an unknown argument" "unsupported Telegram request" '
+  request.unknown_argument = true;
+'
+telegram_cron_variant refuses cron-notification "a scheduled request with a malformed notification flag" "unsupported Telegram request" '
+  request.disable_notification = {};
+'
 
 copy "$TL/good" "$TL/not-delivered"
 sed -i '0,/"delivered": true/s//"delivered": false/' "$TL/not-delivered/turns.json"

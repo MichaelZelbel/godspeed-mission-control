@@ -39,7 +39,7 @@ const show = () => render(
 );
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-it("preserves a draft through a transient page declaration failure", async () => {
+it.each([503, 404])("preserves a draft through an unconfirmed detail %s", async status => {
   let unavailable = false;
   let current = page;
   const calls = stub((c) => {
@@ -54,7 +54,7 @@ it("preserves a draft through a transient page declaration failure", async () =>
         ? { status: 404, data: { error: "That page is not there." } }
         : { status: 409, data: { error: "The add-on changed where this field is saved. Your draft is still here." } };
     }
-    if (c.url.includes("/pages/") && unavailable) return { status: 404, data: { error: "That page is not there." } };
+    if (c.url.includes("/pages/") && unavailable) return { status, data: { error: "That page is not there." } };
     return { data: current };
   });
   show();
@@ -87,13 +87,13 @@ it.each([
   let current = page;
   const calls = stub((c) => {
     if (c.url === "/api/addons") return { data: { addons: [{ id: "wingman", installed: true }] } };
-    if (c.url.endsWith("/field")) return { status: status === 404 ? 404 : 409, data: { error: "Binding changed." } };
-    return { status, data: status === 404 ? { error: "Page unavailable." } : current };
+    if (c.url.endsWith("/field")) return { status: status === 503 ? 404 : 409, data: { error: "Binding changed." } };
+    return { status, data: status === 503 ? { error: "Page unavailable." } : current };
   });
   show();
   const box = await screen.findByRole("textbox", { name: "About you" }, WAIT);
   fireEvent.change(box, { target: { value: "My pending draft" } });
-  status = 404;
+  status = 503;
   fireEvent.focus(window);
   expect(await screen.findByText("Page unavailable.", undefined, WAIT)).toBeVisible();
   expect(await screen.findByText("This could not be saved. Your draft is still here.", undefined, WAIT)).toBeVisible();

@@ -28,7 +28,8 @@
 #
 # What it keeps for its checking part:
 #   turns.json   per case: the message, the draft, the text the hook made, whether it was delivered, the
-#                text that reached the bot; "_plugins" is what Hermes loaded
+#                joined text and each raw Bot request with its explicit parse mode; "_plugins" is
+#                what Hermes loaded. Recapture older evidence that lacks the scheduled requests.
 #   config.yaml  the assistant's settings          godspeed-reply.log  the plugin's own log
 #   ai.txt       which AI translated
 SCENARIO=telegram-language
@@ -177,8 +178,119 @@ if(said.size)process.stdout.write("; the plugin logged: "+[...said].join("; "));
 ' "$1" "${2:-}" 2>/dev/null || true
 }
 
+check_scheduled_delivery() { # <turns.json>
+  local reason
+  reason=$("$NODE" - "$1" "$CASES" <<'JS'
+const fs = require("node:fs");
+function readEvidence(path, idField) {
+  return JSON.parse(fs.readFileSync(path, "utf8"), (key, value, context) => {
+    if (key !== idField || typeof value !== "number") return value;
+    // The scheduled fixture models a private chat, whose ID is a Telegram UserId.
+    if (!Number.isInteger(value) || value < 1 || value >= 2 ** 40) return null;
+
+    // Compare the original decimal digits before binary rounding can hide a fraction.
+    const [, whole, fraction = "", exponent = "0"] =
+      /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(context.source);
+    const digits = (whole + fraction).replace(/^0+/, "");
+    const significant = digits.replace(/0+$/, "");
+    const scale = Number(exponent) - fraction.length + digits.length - significant.length;
+    const canonical = String(value);
+    const canonicalDigits = canonical.replace(/0+$/, "");
+    return significant === canonicalDigits && scale === canonical.length - canonicalDigits.length
+      ? value : null;
+  });
+}
+
+const { cron } = readEvidence(process.argv[2], "chat_id");
+const chat = readEvidence(process.argv[3], "chat").find(c => c.name === "cron")?.chat;
+
+function reject(reason) {
+  console.log(reason);
+  process.exit(1);
+}
+
+if (typeof chat !== "number") {
+  reject("the scheduled case needs a valid numeric private chat ID");
+}
+if (cron.delivered !== true) reject("the scheduled delivery did not report success");
+if (!Array.isArray(cron.requests)) {
+  reject("the scheduled delivery lacks its raw requests; recapture with the updated scenario");
+}
+if (cron.requests.length !== 1) {
+  reject(`expected one scheduled message, found ${cron.requests.length}`);
+}
+const record = cron.requests[0];
+if (!record || !Object.hasOwn(record, "parse_mode")) {
+  reject("the scheduled delivery lacks its explicit parse mode; recapture with the updated scenario");
+}
+const { request, parse_mode: mode } = record;
+
+function ordinaryRequest(request) {
+  if (!request || typeof request.text !== "string" || !request.text ||
+      Buffer.byteLength(request.text, "utf8") > 32768 ||
+      (request.chat_id !== chat && request.chat_id !== String(chat)) ||
+      (request.parse_mode ?? null) !== mode || ![null, "MarkdownV2"].includes(mode)) return false;
+
+  // SDK api_kwargs can override the checked fields, and reply and topic arguments can prevent delivery.
+  return Object.entries(request).every(([field, value]) => {
+    switch (field) {
+      case "text":
+      case "chat_id":
+      case "parse_mode":
+        return true;
+      case "entities":
+        return value === null || (Array.isArray(value) && value.length === 0);
+      case "api_kwargs":
+        return value === null ||
+          (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+      case "reply_to_message_id":
+      case "reply_parameters":
+      case "message_thread_id":
+        return value === null;
+      case "disable_notification":
+        return value === null || typeof value === "boolean";
+      default:
+        return false;
+    }
+  });
+}
+
+if (!ordinaryRequest(request)) {
+  reject("the scheduled delivery has a malformed or unsupported Telegram request");
+}
+
+let visible = request.text;
+if (mode === "MarkdownV2") {
+  // The scheduled fixture is ordinary prose and should carry no formatting entities.
+  const reserved = "_*[]()~`>#+-=|{}.!";
+  visible = "";
+  for (let i = 0; i < request.text.length; i++) {
+    const char = request.text[i];
+    const next = request.text.charCodeAt(i + 1);
+    if (char === "\\" && next >= 1 && next <= 126) {
+      visible += request.text[++i];
+    } else {
+      if (reserved.includes(char)) reject("the scheduled delivery uses invalid MarkdownV2 for plain prose");
+      visible += char;
+    }
+  }
+}
+// TDLib cleans ordinary entity-free text after parsing and trims only spaces and line feeds.
+visible = visible.replace(/[\x00-\x09\x0b\x0c\x0e-\x1f]/g, " ")
+  .replace(/[\r\u2028-\u202e\u0333\u033f\u030a]/g, "")
+  .replace(/^[ \n]+|[ \n]+$/g, "");
+if (!visible) reject("the scheduled delivery has a malformed or unsupported Telegram request");
+// Telegram counts Unicode code points in the cleaned, parsed message.
+if ([...visible].length > 4096) reject("the scheduled delivery exceeds Telegram's 4096-character limit");
+if (visible !== cron.draft) {
+  reject(`a scheduled delivery was changed: drafted as ${JSON.stringify(cron.draft)}, visible as ${JSON.stringify(visible)}`);
+}
+JS
+  ) || fail "${reason:-the scheduled delivery evidence could not be read}"
+}
+
 check() { # <evidence folder>
-  local folder=$1 name sent draft
+  local folder=$1 name sent
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a reply"
   need_node
   for file in turns.json config.yaml godspeed-reply.log ai.txt; do
@@ -205,10 +317,7 @@ check() { # <evidence folder>
   is_german "$sent" || fail "the German message in the chat was not answered in German: $sent$(plugin_said "$folder" chat-de)"
   sent=$(json_value "$folder/turns.json" chat-en-2.sent)
   is_english "$sent" || fail "the English message after the German one was not answered in English: $sent$(plugin_said "$folder" chat-en-2)"
-  # A scheduled delivery is exactly what was drafted.
-  sent=$(json_value "$folder/turns.json" cron.sent)
-  draft=$(json_value "$folder/turns.json" cron.draft)
-  [ "$sent" = "$draft" ] || fail "a scheduled delivery was changed: it was drafted as '$draft' and sent as '$sent'"
+  check_scheduled_delivery "$folder/turns.json"
   # The plugin's own log: six corrections, one scheduled, one line per reply.
   local corrected scheduled lines
   corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')

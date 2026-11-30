@@ -1,3 +1,6 @@
+export const PREPARE_AGAIN = "Prepare again";
+export const KEEP_CURRENT = "Keep what I have";
+
 export type AddonFieldValue = string | string[];
 
 export type AddonProposal = {
@@ -21,7 +24,7 @@ export type PrepareResult = { state: "ready"; proposal: AddonProposal } | Failur
 export type AcceptResult = { state: "saved"; warnings: string[] } | Failure;
 export type ProposalResult = PrepareResult | AcceptResult;
 
-export type AddonReply = { reply: string } & (
+export type AddonReply = { reply: string; walkQuestion?: string; walkQuestionClosed?: true } & (
   | { proposal?: AddonProposal; draftUnavailable?: never }
   | { draftUnavailable: true; proposal?: never }
 );
@@ -62,7 +65,9 @@ export function isProposalResult(value: unknown): value is ProposalResult {
 }
 
 export function isAddonReply(value: unknown): value is AddonReply {
-  if (!object(value) || typeof value.reply !== "string") return false;
+  if (!object(value) || typeof value.reply !== "string" ||
+      (value.walkQuestionClosed !== undefined && value.walkQuestionClosed !== true) ||
+      (value.walkQuestion !== undefined && typeof value.walkQuestion !== "string")) return false;
   return value.draftUnavailable === undefined
     ? value.proposal === undefined || preview(value.proposal)
     : value.draftUnavailable === true && value.proposal === undefined;

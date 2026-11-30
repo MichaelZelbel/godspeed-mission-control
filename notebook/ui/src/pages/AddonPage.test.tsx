@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import AddonPage from "./AddonPage";
 import type { Part } from "@/components/addons/AddonParts";
 import { WAIT } from "@/test/wait-limits";
+import { ADDON_REFRESH_MS } from "@/lib/addon-pages";
 
 // #1182: each part kind drawn with the notebook's own components; a field that changed meanwhile keeps the typing.
 const binding = "original-about-binding";
@@ -13,7 +14,7 @@ const page = {
   id: "profile", title: "Profile", intro: "Set up your profile.", parts: [
     { kind: "text", id: "about", title: "About", label: "About you", guide: "Use your own words.", value: "Old words.", binding },
     { kind: "list", id: "likes", title: "Likes", items: ["tea", "jam"], binding: "original-likes-binding" },
-    { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current" }] },
+    { kind: "steps", id: "s", title: "Steps", steps: [{ title: "One", state: "done" }, { title: "Two", state: "current", page: "profile", part: "likes" }] },
     { kind: "people", id: "p", title: "Dates", people: [{ id: "c1", name: "Alex" }] },
     { kind: "note", id: "n", title: "Open the note", noteId: "n1" },
     { kind: "action", id: "go", title: "Go", label: "Go now", inputs: [] },
@@ -32,23 +33,67 @@ function stub(handler: (call: Call) => { status?: number; data: unknown }) {
   });
   return calls;
 }
-const show = () => render(<MemoryRouter initialEntries={["/dashboard/addons/wingman/profile"]}><Routes><Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} /></Routes></MemoryRouter>);
+const show = (hash = "") => render(<MemoryRouter initialEntries={[`/dashboard/addons/wingman/profile${hash}`]}><Routes><Route path="/dashboard/addons/:id/:page?" element={<AddonPage />} /></Routes></MemoryRouter>);
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("An add-on's page", () => {
+  it("scrolls once across polling, focus and save refreshes and once for a different part link", async () => {
+    vi.useFakeTimers();
+    let title = "Profile";
+    stub((c) => c.url.endsWith("/field") ? { data: { value: c.body.value } }
+      : c.url.includes("/pages/") ? { data: { ...page, title } } : { data: {} });
+    const paint = () => act(() => vi.advanceTimersToNextFrame());
+    await act(async () => { show("#addon-part-about"); });
+    const about = vi.fn();
+    const likes = vi.fn();
+    document.getElementById("addon-part-about")!.scrollIntoView = about;
+    document.getElementById("addon-part-likes")!.scrollIntoView = likes;
+    paint();
+    expect(about).toHaveBeenCalledTimes(1);
+    for (const nextTitle of ["First poll", "Second poll"]) {
+      title = nextTitle;
+      await act(() => vi.advanceTimersByTimeAsync(ADDON_REFRESH_MS));
+      paint();
+      expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    }
+    title = "Focus refresh";
+    await act(async () => { fireEvent.focus(window); });
+    paint();
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    title = "Save refresh";
+    const box = screen.getByLabelText("About you");
+    fireEvent.change(box, { target: { value: "New words." } });
+    await act(async () => { fireEvent.blur(box); });
+    paint();
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    expect(about).toHaveBeenCalledTimes(1);
+    expect(likes).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("link", { name: "Two" }));
+    paint();
+    expect(about).toHaveBeenCalledTimes(1);
+    expect(likes).toHaveBeenCalledTimes(1);
+    title = "Poll after navigation";
+    await act(() => vi.advanceTimersByTimeAsync(ADDON_REFRESH_MS));
+    paint();
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    expect(about).toHaveBeenCalledTimes(1);
+    expect(likes).toHaveBeenCalledTimes(1);
+  });
+
   it("draws every part kind, and an unknown kind as one plain line", async () => {
     stub((c) => ({ data: c.url.includes("/pages/") ? page : {} }));
     show();
     expect(await screen.findByRole("heading", { name: "Profile" }, WAIT)).toBeInTheDocument();
     expect(screen.getByLabelText("About you")).toHaveValue("Old words.");
     expect(screen.getByLabelText("Likes 2")).toHaveValue("jam");
-    expect(screen.getByText("Two")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Two" })).toHaveAttribute("href", "/dashboard/addons/wingman/profile#addon-part-likes");
     expect(screen.getByRole("link", { name: "Alex" })).toHaveAttribute("href", "/dashboard/people/c1");
     expect(screen.getByRole("link", { name: "Open the note" })).toHaveAttribute("href", "/dashboard/notes/n1");
     expect(screen.getByRole("button", { name: "Go now" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Apple" })).toBeChecked();
     expect(screen.getByText("Set up your profile.")).toBeVisible();
-    expect(screen.getByLabelText("About you")).toHaveAccessibleDescription("Use your own words.");
+    expect(screen.getByLabelText("About you")).not.toHaveAccessibleDescription();
+    expect(screen.queryByText("Use your own words.")).toBeNull();
     expect(screen.getByText(/not available in this version/)).toBeInTheDocument();
     expect(document.querySelector("b")).toBeNull();
   });
