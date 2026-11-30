@@ -70,47 +70,77 @@ status=0
 grep -Fxq 'the Docker AI fixture server has a network outside loopback' docker-error
 
 check_fixture_start() {
-  local case_name=$1 expected_status=$2 expected_output=$3 status=0 output
-  mkdir "$case_name"
+  local runtime=$1 case_name=$2 expected_status=$3 expected_output=$4 status=0 output
+  local evidence=$runtime-$case_name
+  mkdir "$evidence"
   output=$(GITHUB_STEP_SUMMARY= GODSPEED_SCENARIO_RESULTS= SCENARIO_INTERACTION= \
-    bash -euo pipefail -s -- "$case_name" <<'STARTUP'
+    bash -euo pipefail -s -- "$evidence" "$runtime" "$case_name" <<'STARTUP'
 SCENARIO=update-keeps-everything
 . ./scenario-lib.sh
 . ./fixture-ai.sh
+. ./update-keeps-everything-release.sh
 EVIDENCE=$1
+case_name=$3
 NODE=fixture_node
 elapsed=0
+trap 'status=$?; printf "after %s seconds\n" "$elapsed"; update_cleanup "$status"' EXIT
+
+mkfifo "$EVIDENCE/marker-argument"
+exec {marker_fd}<>"$EVIDENCE/marker-argument"
+
+fixture_writer() {
+  printf '%s\n' "$1" >&"$marker_fd"
+  exec sleep 20
+}
 
 fixture_node() {
   if [[ $1 == "$HERE/fixture-ai.mjs" ]]; then
-    exec sleep 20
+    fixture_writer "$3"
   fi
   node "$@"
 }
 
+python3() {
+  while [[ $1 != --ready ]]; do shift; done
+  fixture_writer "$2"
+}
+
 # Publish on the virtual clock so the test exercises the real poll without a scheduling race.
 sleep() {
+  if [[ $elapsed == 0 ]]; then
+    IFS= read -r -t 5 -u "$marker_fd" marker || exit 42
+  fi
   elapsed=$((elapsed + $1))
-  case "$1:$EVIDENCE:$elapsed" in
-    5:early:5 | 5:last-interval:10) printf '49152' >"$EVIDENCE/.fixture-port" ;;
-    5:empty:10) : >"$EVIDENCE/.fixture-port" ;;
+  case "$case_name:$elapsed" in
+    early:5 | last-interval:10) printf '49152' >"$marker" ;;
+    empty:10) : >"$marker" ;;
+    stopped:10)
+      printf '49152' >"$marker"
+      fixture_ai_stop ;;
   esac
 }
 
-fixture_ai_start
-printf '%s after %s seconds\n' "$FIXTURE_AI_URL" "$elapsed"
+if [[ $2 == python ]]; then
+  fixture_ai_start translation-cases.json
+else
+  fixture_ai_start
+fi
+printf '%s\n' "$FIXTURE_AI_URL"
 STARTUP
   ) || status=$?
   if [[ $status != "$expected_status" || $output != "$expected_output" ]]; then
-    printf 'Fixture startup (%s) exited %s: %s\n' "$case_name" "$status" "$output" >&2
+    printf 'Fixture startup (%s) exited %s: %s\n' "$evidence" "$status" "$output" >&2
     return 1
   fi
 }
 
-check_fixture_start early 0 'http://127.0.0.1:49152/v1 after 5 seconds'
-check_fixture_start last-interval 0 'http://127.0.0.1:49152/v1 after 10 seconds'
-check_fixture_start absent 1 'FAIL update-keeps-everything: the fixture AI did not start'
-check_fixture_start empty 1 'FAIL update-keeps-everything: the fixture AI did not start'
+for runtime in node python; do
+  check_fixture_start "$runtime" early 0 $'http://127.0.0.1:49152/v1\nafter 5 seconds'
+  check_fixture_start "$runtime" last-interval 0 $'http://127.0.0.1:49152/v1\nafter 10 seconds'
+  for case_name in absent empty stopped; do
+    check_fixture_start "$runtime" "$case_name" 1 $'FAIL update-keeps-everything: the fixture AI did not start\nafter 10 seconds'
+  done
+done
 
 for expected in 0 19; do
   status=0
