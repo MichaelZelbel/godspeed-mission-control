@@ -118,3 +118,17 @@ Phone 390: one column, 16px gutters from the page, section actions wrap under th
 # Search responsiveness
 
 The focused design read, preserved components, progressive states and verification plan for the 21 October search repair are in [DESIGN-search-performance.md](DESIGN-search-performance.md).
+
+## Wingman photos workbench
+
+Reading this as: a person already inside the notebook, preparing dating photos with Wingman, in Operate mode. Desktop and phone must both feel direct, visual and familiar.
+
+Brief (30 November 2026, approved mockups): replace only Wingman's Photos page with four clear states. First, add 1 to 5 recent reference photos in visual slots. One valid photo is enough; more angles are optional. Second, choose up to five useful photo scenes from visible cards. The defaults are First photo, Full-length and Dressed up. A real activity is added only when the person names it. Third, one button says exactly how many photos will be made. Fourth, generation stays on the same page with Ready, Making and Waiting states and finished photos appear inline with Keep and Remove. Use Wingman, never “we”. Do not add hosted-service privacy language, a right rail, face-position upload fields, identity questions, generic radio controls or guessed hobbies and possessions.
+
+Plan v1: reuse the existing dark notebook shell, sidebar, numbered Wingman navigation, Plus Jakarta Sans, DM Sans and semantic colour tokens. Replace the declaration cards only for `wingman/photos`. Use one horizontal four-step rail, five portrait slots, full-width scene rows, a compact progress panel and result cards. Continue to call the add-on's declared uploads, actions, scoped jobs and file actions.
+
+Review: this is an everyday app task, so the composition stays flat and uses hierarchy instead of decorative containers. Reference slots and scene choices are the visual evidence. The page makes no new generation, timing or privacy claim. Existing page declarations remain the source of truth, so a refresh, a running job and a finished job survive navigation exactly as before.
+
+Plan v2: the current stage is named above a single action-focused heading. On desktop the photo slots form five columns and scene choices are wide rows. On a 390px phone the slots form two columns, actions stack, labels remain readable and all interactive targets are at least 44px. Progress names the current item and every item state; finished files are visible below it. Reduced motion removes the loading spin without hiding the Making state.
+
+Desktop: Wingman / Photos; heading and one-sentence purpose; 4-step rail; five slots or scene rows or progress; primary action at lower right. Phone390: the same reading order in one column, two photo slots per row, no sideways scroll and no separate explanatory rail.

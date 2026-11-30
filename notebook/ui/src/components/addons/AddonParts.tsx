@@ -402,7 +402,7 @@ const waitExpired: ActionReply = {
   message: "The add-on is still working. Use the button again to check its latest state.",
 };
 
-type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
+export type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
 
 function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}, continuable = false) {
   const { slot, exchange, ownsSlot, publish } = useActionSlot(command ?? "", location);
@@ -550,6 +550,12 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     run, stop: () => changeJob(), form: slot.form,
     submit: (response: string) => waiting ? changeJob(response) : run({}, response),
   };
+}
+
+// Bespoke add-on views use the same scoped job lifecycle as the declaration renderer.
+// Keeping this as a thin wrapper means they do not invent a second action protocol.
+export function useAddonAction(api: Api, scope: JobScope, listing: JobListing, command?: string, continuable = false) {
+  return useManagedRun(api, scope, listing, command, {}, continuable);
 }
 
 function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: (answer: string) => void }) {

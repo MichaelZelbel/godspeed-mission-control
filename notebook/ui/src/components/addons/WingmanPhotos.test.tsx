@@ -1,0 +1,112 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import { WingmanPhotos } from "./WingmanPhotos";
+import type { Api, Part } from "./AddonParts";
+
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+const done = { state: "done" as const, message: "Done." };
+const api = (): Api => ({
+  save: vi.fn(),
+  actLegacy: vi.fn(async () => done),
+  job: vi.fn(async () => done),
+  act: vi.fn(async () => done),
+  observe: vi.fn(async () => null),
+  answer: vi.fn(async () => done),
+  stop: vi.fn(async () => done),
+  upload: vi.fn(async () => ({ state: "done", message: "Photo added." })),
+  refresh: vi.fn(),
+});
+const guide = { kind: "steps", id: "photo-guide", steps: [
+  { title: "1. Add photos", state: "current" },
+  { title: "2. Choose scenes", state: "todo" },
+  { title: "3. Make photos", state: "todo" },
+  { title: "4. Pick favorites", state: "todo" },
+] };
+const page = (parts: Part[], jobs: { part: string; job: string }[] = []) => ({ id: "photos", title: "Photos", parts, jobs });
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it("shows five visual reference slots and uploads directly from an empty slot", async () => {
+  const client = api();
+  render(<WingmanPhotos page={page([guide, {
+    kind: "files", id: "photo-references", files: [{
+      id: "ref-1", title: "Reference photo 1", preview: "/one.jpg", actions: [{ id: "remove", title: "Remove", confirm: true }],
+    }], uploads: [{ kind: "reference", title: "Add photo", url: "/upload" }],
+  }, { kind: "action", id: "photos-stage", action: "photos-stage", label: "Choose scenes" }])} api={client} />);
+
+  expect(screen.getByRole("heading", { name: "Make dating photos" })).toBeVisible();
+  expect(screen.getByText(/One is enough\. More angles can help\./)).toBeVisible();
+  expect(screen.getAllByRole("button", { name: /Add reference photo/ })).toHaveLength(4);
+  expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+
+  const photo = new File(["photo"], "me.jpg", { type: "image/jpeg" });
+  fireEvent.click(screen.getByRole("button", { name: "Add reference photo 2" }));
+  const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+  fireEvent.change(picker, { target: { files: [photo] } });
+  await waitFor(() => expect(client.upload).toHaveBeenCalledWith("/upload", photo));
+  expect(await screen.findByText("Photo added.")).toBeVisible();
+});
+
+it("shows named scene cards, accepts only a stated activity, and makes the selected count", async () => {
+  const client = api();
+  render(<WingmanPhotos page={page([guide,
+    { kind: "text", id: "photo-scene-help" },
+    { kind: "choice", id: "photo-idea-lead", action: "photo-answer", value: "yes", title: "Lead" },
+    { kind: "choice", id: "photo-idea-full-length", action: "photo-answer", value: "yes", title: "Full length" },
+    { kind: "choice", id: "photo-idea-dressed-up", action: "photo-answer", value: "yes", title: "Dressed up" },
+    { kind: "action", id: "photos-own", action: "photos-own", inputs: [{ id: "scene", label: "Scene" }] },
+    { kind: "action", id: "photos-stage", action: "photos-stage", label: "Back" },
+    { kind: "action", id: "photos-make", action: "photos-make", label: "Make" },
+  ])} api={client} />);
+
+  expect(screen.getByRole("heading", { name: "Choose the photos you want" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /First photo/ })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "Make 3 photos" })).toBeVisible();
+  expect(screen.queryByText(/laptop|headset|golf/i)).not.toBeInTheDocument();
+  expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("Add a real activity"), { target: { value: "Cooking dinner" } });
+  fireEvent.click(screen.getByRole("button", { name: "Choose activity" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledWith(
+    { part: "photos-own" }, { scene: "Cooking dinner" }, null, undefined, "photos-own",
+  ));
+});
+
+it("does not offer generation when no scene is selected", () => {
+  render(<WingmanPhotos page={page([guide,
+    { kind: "text", id: "photo-scene-help" },
+    { kind: "choice", id: "photo-idea-lead", action: "photo-answer", value: "no", title: "Lead" },
+    { kind: "action", id: "photos-make", action: "photos-make", label: "Make" },
+  ])} api={api()} />);
+  expect(screen.getByRole("button", { name: "Choose at least one" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /Make \d+ photos?/ })).not.toBeInTheDocument();
+});
+
+it("shows same-page progress, every item state, and inline review actions", () => {
+  const client = api();
+  render(<WingmanPhotos page={page([
+    { kind: "steps", id: "photo-progress", steps: [
+      { title: "First photo: Ready", state: "done" },
+      { title: "Full-length: Making", state: "current" },
+      { title: "Dressed up: Waiting", state: "todo" },
+    ] },
+    { kind: "action", id: "photos-make", action: "photos-make", continuable: true },
+    { kind: "files", id: "photos", files: [{
+      id: "photo-1", title: "First photo", preview: "/result.jpg", state: "Ready",
+      actions: [{ id: "keep", title: "Keep", confirm: false }, { id: "remove", title: "Remove", confirm: true }],
+    }] },
+  ], [{ part: "photos-make", job: "job-1" }])} api={client} />);
+
+  expect(screen.getByRole("heading", { name: "Making your dating photos" })).toBeVisible();
+  expect(screen.getByText("Making photo 2 of 3")).toBeVisible();
+  expect(screen.getAllByText("Ready").length).toBeGreaterThan(0);
+  expect(screen.getByText("making", { selector: "span.capitalize" })).toBeVisible();
+  expect(screen.getByText("waiting", { selector: "span.capitalize" })).toBeVisible();
+  expect(screen.getByRole("img", { name: "First photo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Keep First photo" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove First photo" })).toBeVisible();
+  expect(screen.getByText("You can leave this page. Your photos will stay here when they are ready.")).toBeVisible();
+});
