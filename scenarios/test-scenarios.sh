@@ -3827,27 +3827,58 @@ fi
 mkdir -p "$ISO/hermes-source"
 touch "$ISO/hermes-source/hermes_state.py"
 cat >"$ISO/hermes-drive" <<'EOF_DRIVE'
-#!/usr/bin/env bash
-set -eu
-[ "$2" = drive ]
-shift 2
-while [ "$#" -gt 0 ]; do
-  case $1 in --home) home=$2 ;; --out) out=$2 ;; esac
-  shift 2
-done
-test -f "$home/plugins/godspeed-reply/__init__.py"
-mkdir -p "$home/logs"
-cp "$TELEGRAM_REPLAY/turns.json" "$out"
-cp "$TELEGRAM_REPLAY/godspeed-reply.log" "$home/logs/godspeed-reply.log"
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+from shutil import copyfile
+from urllib.request import ProxyHandler, Request, build_opener
+
+parser = argparse.ArgumentParser()
+parser.add_argument("driver")
+parser.add_argument("action", choices=["drive"])
+for option in ("home", "source", "cases", "out"):
+    parser.add_argument("--" + option, type=Path, required=True)
+args = parser.parse_args()
+assert (args.home / "plugins/godspeed-reply/__init__.py").is_file()
+
+run_alias = args.out.parents[1]
+assert run_alias.is_symlink()
+assert str(run_alias.parent).startswith("/tmp/godspeed-scenario-paths.")
+Path(os.environ["TELEGRAM_ALIAS_RECORD"]).write_text(str(run_alias.parent))
+
+provider = json.loads((run_alias / "workspace/.godspeed/provider.json").read_text())
+opener = build_opener(ProxyHandler({}))
+for case in json.loads(args.cases.read_text()):
+    if case.get("source") == "cron":
+        continue
+    language = "German" if case["name"] == "chat-de" else "English"
+    body = {"model": provider["model"], "messages": [
+        {"role": "user", "content": f"Translate this text into {language}:\n\n{case['draft']}"}
+    ]}
+    request = Request(provider["url"], json.dumps(body).encode(), {
+        "Authorization": "Bearer " + provider["key"],
+        "Content-Type": "application/json",
+    })
+    with opener.open(request, timeout=5) as response:
+        assert json.load(response)["choices"][0]["message"]["content"] == case["translation"]
+
+replay = Path(os.environ["TELEGRAM_REPLAY"])
+(args.home / "logs").mkdir(exist_ok=True)
+copyfile(replay / "turns.json", args.out)
+copyfile(replay / "godspeed-reply.log", args.home / "logs/godspeed-reply.log")
 EOF_DRIVE
 chmod +x "$ISO/hermes-drive"
+telegram_work="$ISO/"'telegram back\slash%20'
 CODE=0
 OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_ROOT="$ISO/workspace-link" \
   GODSPEED_SCENARIO_HERMES_PYTHON="$ISO/hermes-drive" GODSPEED_SCENARIO_HERMES_SOURCE="$ISO/hermes-source" \
-  GODSPEED_SCENARIO_AI_KEY='' GODSPEED_SCENARIO_STAND_IN_PORT=0 TELEGRAM_REPLAY="$TL/good" \
+  GODSPEED_SCENARIO_AI_FIXTURE=1 GODSPEED_SCENARIO_WORK="$telegram_work" \
+  TELEGRAM_REPLAY="$TL/good" TELEGRAM_ALIAS_RECORD="$ISO/telegram-alias" \
   bash "$HERE/telegram-language.sh" local 2>"$ISO/telegram.log") || CODE=$?
 ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/telegram.log")
-if [ "$CODE" = 0 ] && [[ $OUT == 'PASS telegram-language: '* ]] &&
+if [ "$CODE" = 0 ] && [[ $OUT == 'PASS telegram-language: '*'(AI: fixture-only AI)'* ]] &&
     [ -s "$ISO_RUN/telegram-language/wire.log" ] &&
     [ -s "$ISO_RUN/telegram-language/install-trace.log" ] &&
     [ "$(git -C "$ISO_RUN/workspace" log -1 --format='%an <%ae> / %cn <%ce>')" = \
@@ -3859,6 +3890,16 @@ if [ "$CODE" = 0 ] && [[ $OUT == 'PASS telegram-language: '* ]] &&
 else
   bad "Telegram checkout failed to install, wire or replay its controlled drive: $OUT"
   cat "$ISO/telegram.log" >&2
+fi
+if [ -s "$ISO/telegram-alias" ]; then
+  telegram_alias=$(cat "$ISO/telegram-alias")
+  if [ ! -e "$telegram_alias" ] && [ ! -L "$telegram_alias" ]; then
+    ok 'Telegram fixture checkout removes its path aliases at exit'
+  else
+    bad "Telegram fixture checkout left its path aliases at $telegram_alias"
+  fi
+else
+  bad 'Telegram fixture checkout never recorded its path aliases'
 fi
 
 copy "$TL/good" "$byte_path/telegram-replay"

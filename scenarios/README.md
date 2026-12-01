@@ -108,10 +108,11 @@ The scenario prints the run directory to stderr and keeps it, with evidence in t
 after the scenario. Pass that evidence folder to the same script with `--check` to replay it.
 You can remove the run directory when you are finished.
 
-For reminder evidence from a single mode, repeat that mode when you replay. For example, replay
-the folder-only run above with the path printed to stderr as `run_dir`:
+For reminder evidence from a single mode, repeat that mode when you replay. Set `run_dir` to the
+path after `Local scenario run directory:` in stderr, then replay the folder-only run above:
 
 ```bash
+run_dir='/path/from/the/Local scenario run directory line'
 GODSPEED_SCENARIO_MODES=folder bash scenarios/reminder-closed-elsewhere.sh --check "$run_dir/reminder-closed-elsewhere"
 ```
 
