@@ -140,7 +140,7 @@ function automaticHarness(directory) {
   for (const [command, script] of Object.entries({
     curl: `case "$*" in
       *"/health") printf '%s\\n' "\${!#}" > "$HEALTH_URL" ;;
-      *"GET"*) echo '301 https://localhost/dashboard' ;;
+      *"GET"*) echo '308 https://localhost/dashboard' ;;
       *"POST"*) echo '308 https://localhost/dashboard' ;;
     esac`,
     npm: `mkdir -p "$3/node_modules/.bin"
@@ -262,9 +262,24 @@ test('the automatic runner and verifier use the harness CA and survive an invali
 
   const invitation = '/setup#invite=' + 'a'.repeat(64);
   let upstreamStatus = 600;
+  let loginAuth;
   const replies = [];
   let unfinishedSocket;
-  const upstream = https.createServer(wrongName, (req, res) => {
+  const upstream = https.createServer(wrongName, async (req, res) => {
+    if (loginAuth) {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      try {
+        const reply = await loginAuth.handle(req.url, req, JSON.parse(body));
+        replies.push(200);
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+      } catch (error) {
+        const status = error.status || 500;
+        replies.push(status);
+        res.writeHead(status).end();
+      }
+      return;
+    }
     replies.push(upstreamStatus);
     res.writeHead(upstreamStatus, { 'content-type': 'application/json' });
     if (upstreamStatus === 200) res.end(JSON.stringify({ path: invitation }));
@@ -320,14 +335,43 @@ test('the automatic runner and verifier use the harness CA and survive an invali
       const state = env.GODSPEED_TEST_INSTALL_STATE;
       const ticket = JSON.parse(fs.readFileSync(path.join(state, 'ticket.json'), 'utf8'));
       const jobFile = path.join(state, 'jobs', ticket.id + '.json');
-      const job = JSON.parse(fs.readFileSync(jobFile, 'utf8'));
-      const callback = 'http://host.docker.internal:' + healthURL.port + '/godspeed-install/api/ready/' + ticket.id;
-      assert.ok(fs.readFileSync(path.join(state, 'compose.yaml'), 'utf8').includes(callback));
-      const ready = await fetch(base + '/api/ready/' + ticket.id, {
-        method: 'POST', headers: { authorization: 'Bearer ' + job.callback },
-        body: JSON.stringify({ hostname: 'localhost', setup: 'b'.repeat(64) }),
+      const compose = fs.readFileSync(path.join(state, 'compose.yaml'), 'utf8');
+      const app = compose.split('\n  https:\n')[0];
+      const callbackToken = JSON.parse(app.match(/^      GODSPEED_INSTALL_CALLBACK: (.+)$/m)[1]);
+      const command = JSON.parse(app.match(/^    command:\n      - (.+)$/m)[1]).replaceAll('$$', '$');
+      // Run the generated shell setup and Node callback in the foreground with a scratch data volume.
+      const [callbackCommand, entrypoint] = command.split(' & exec ');
+      assert.equal(entrypoint, '/opt/godspeed/kit/docker/full-candidate/entrypoint.sh');
+      const setupFile = path.join(directory, '.install-setup-code');
+      const callbackHook = path.join(directory, 'callback.cjs');
+      fs.writeFileSync(callbackHook, `
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const read = fs.readFileSync;
+        fs.readFileSync = (file, ...args) =>
+          file === '/run/godspeed-vps-hostname' ? 'localhost\\n' : read(file, ...args);
+        const fetch = globalThis.fetch;
+        globalThis.fetch = async (input, options) => {
+          if (input === 'http://127.0.0.1:47831/health') return new Response(null);
+          assert.equal(input, ${JSON.stringify('http://host.docker.internal:' + healthURL.port + '/godspeed-install/api/ready/' + ticket.id)});
+          const url = new URL(input);
+          const response = await fetch(new URL(url.pathname + url.search, ${JSON.stringify(origin)}), options);
+          assert.equal(response.status, 202);
+          console.log(response.status);
+          return response;
+        };
+      `);
+      const result = await exec('sh', ['-ec', callbackCommand.replaceAll(
+        '/opt/data/full-candidate/.install-setup-code', '"$FIXTURE_SETUP_FILE"',
+      )], {
+        env: { ...env, GODSPEED_INSTALL_CALLBACK: callbackToken, FIXTURE_SETUP_FILE: setupFile,
+          NODE_OPTIONS: '--require ' + callbackHook, PATH: path.dirname(process.execPath) + path.delimiter + env.PATH },
+        timeout: 3500,
       });
-      assert.equal(ready.status, 202);
+      assert.equal(result.stdout.trim(), '202');
+      const saved = JSON.parse(fs.readFileSync(jobFile, 'utf8'));
+      assert.equal(saved.hostname, 'localhost');
+      assert.equal(saved.bootstrap, fs.readFileSync(setupFile, 'utf8'));
       return { ticket, jobFile };
     }
     async function expectFailure(reason) {
@@ -350,8 +394,9 @@ test('the automatic runner and verifier use the harness CA and survive an invali
     }
     const invitationFile = path.join(env.GODSPEED_TEST_INSTALL_STATE, 'invitation.txt');
     assert.equal(fs.existsSync(invitationFile), false);
-    for (const [status, suffix] of [[200, invitation], [409, '/login']]) {
-      upstreamStatus = status;
+    for (const suffix of [invitation, '/login']) {
+      const isInvitation = suffix === invitation;
+      upstreamStatus = 200;
       const { ticket, jobFile } = await bind();
       const poll = async () => {
         const response = await fetch(base + '/api/status/' + ticket.id, {
@@ -361,8 +406,18 @@ test('the automatic runner and verifier use the harness CA and survive an invali
         return response.json();
       };
       const saved = () => JSON.parse(fs.readFileSync(jobFile, 'utf8'));
+      if (!isInvitation) {
+        const authDirectory = path.join(directory, 'configured-auth');
+        fs.mkdirSync(authDirectory);
+        loginAuth = new WebAuth(authDirectory, { token: saved().bootstrap, remote: true });
+        const { path: setupPath } = loginAuth.invite();
+        await loginAuth.handle('/api/auth/setup', { method: 'POST', headers: {} }, {
+          invite: new URL(setupPath, 'https://localhost').hash.slice('#invite='.length),
+          username: 'synthetic-owner', password: 'synthetic-password-12',
+        });
+      }
       fs.mkdirSync(jobFile + '.tmp');
-      if (status === 200) {
+      if (isInvitation) {
         await expectFailure(/Could not save bootstrap readiness \(EISDIR\)/);
         assert.equal(fs.existsSync(invitationFile), false);
       } else {
@@ -372,7 +427,17 @@ test('the automatic runner and verifier use the harness CA and survive an invali
       assert.equal(saved().url, undefined);
       fs.rmdirSync(jobFile + '.tmp');
       const url = 'https://localhost' + suffix;
-      if (status === 200) {
+      if (isInvitation) {
+        // Allow the temporary write and obstruct only replacement of the final record.
+        const backup = jobFile + '.backup';
+        fs.renameSync(jobFile, backup);
+        fs.mkdirSync(jobFile);
+        await expectFailure(/Could not save bootstrap readiness \(EISDIR\)/);
+        assert.equal(fs.existsSync(invitationFile), false);
+        assert.equal(JSON.parse(fs.readFileSync(jobFile + '.tmp', 'utf8')).url, url);
+        assert.equal(JSON.parse(fs.readFileSync(backup, 'utf8')).state, 'starting');
+        fs.rmdirSync(jobFile);
+        fs.renameSync(backup, jobFile);
         await run('./verify-test.mjs');
         assert.equal(fs.readFileSync(invitationFile, 'utf8'), url);
       } else {
@@ -381,7 +446,7 @@ test('the automatic runner and verifier use the harness CA and survive an invali
       assert.equal(saved().state, 'ready');
       assert.equal(saved().url, url);
     }
-    assert.deepEqual(replies, [600, 200, 200, 409, 409]);
+    assert.deepEqual(replies, [600, 200, 200, 200, 409, 409]);
   } finally {
     runner.kill();
     upstream.close();

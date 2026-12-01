@@ -34,13 +34,12 @@ node docker/hostinger/installer/prepare-test.mjs
 # No user environment fields are allowed in the generated deployment.
 "${compose[@]}" config --variables --format json | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>{const names=Object.keys(JSON.parse(s)||{});if(names.length){console.error("Unexpected installation fields:",names.join(", "));process.exit(1);}})'
 # A stand-in for the host-network Traefik that Hostinger's Docker template runs on 80 and 443:
-# it passes HTTPS through to the server's own Caddy by its labels and sends plain HTTP to HTTPS.
+# it routes HTTP and passes HTTPS through to the fixture Caddy, which serves the redirect.
 traefik=$(docker run -d --network host \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17 \
   --providers.docker=true --providers.docker.exposedbydefault=false \
-  --entrypoints.web.address=:80 --entrypoints.web.http.redirections.entrypoint.to=websecure \
-  --entrypoints.web.http.redirections.entrypoint.scheme=https \
+  --entrypoints.web.address=:80 \
   --entrypoints.websecure.address=:443)
 "${compose[@]}" up -d --wait --wait-timeout 240
 name=$("${compose[@]}" ps -q godspeed)
@@ -67,8 +66,7 @@ fi
 export GODSPEED_VERIFY_INVITATION_URL
 GODSPEED_VERIFY_INVITATION_URL=$(cat "$GODSPEED_TEST_INSTALL_STATE/invitation.txt")
 export GODSPEED_VERIFY_ORIGIN=https://localhost
-# Traefik uses 301 for GET and a method-preserving 308 for POST.
-for redirect in 'GET 301' 'POST 308'; do
+for redirect in 'GET 308' 'POST 308'; do
   read -r method status <<< "$redirect"
   actual=$(curl --silent --show-error --request "$method" -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost/dashboard)
   expected="$status https://localhost/dashboard"
