@@ -146,9 +146,9 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
       phase = 'Could not read the bootstrap response within the size limit';
       const body = await readBounded(response);
       phase = 'Bootstrap response was not valid JSON';
-      const invitation = JSON.parse(body);
-      if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation?.path)) return testing ? 'Bootstrap returned an invalid invitation path' : undefined;
-      job.url = target + invitation.path; job.state = 'ready'; write(job);
+      const invitationPath = JSON.parse(body)?.path;
+      if (typeof invitationPath !== 'string' || !/^\/setup#invite=[a-f0-9]{64}$/.test(invitationPath)) return testing ? 'Bootstrap returned an invalid invitation path' : undefined;
+      job.url = target + invitationPath; job.state = 'ready'; write(job);
     } catch (error) {
       // Fixture diagnostics never include response bodies, credentials or exception messages.
       if (testing && !job.url) {

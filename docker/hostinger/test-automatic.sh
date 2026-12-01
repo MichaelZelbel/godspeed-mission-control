@@ -4,6 +4,7 @@ evidence="$PWD/docker/hostinger/evidence"
 mkdir -p "$evidence"
 export GODSPEED_TEST_INSTALL_STATE
 GODSPEED_TEST_INSTALL_STATE=$(mktemp -d)
+export GODSPEED_TEST_INSTALL_CA="$GODSPEED_TEST_INSTALL_STATE/caddy-root.crt"
 node --test docker/hostinger/installer/test.mjs
 node docker/hostinger/installer/runner.mjs &
 coordinator=$!
@@ -12,12 +13,14 @@ compose=(docker compose -f "$GODSPEED_TEST_INSTALL_STATE/compose.yaml")
 cleanup() {
   local status=$? removal_status=0
   "${compose[@]}" logs > "$evidence/containers.log" 2>&1 || true
-  "${compose[@]}" down --volumes >/dev/null 2>&1 || true
+  if [ -f "$GODSPEED_TEST_INSTALL_STATE/compose.yaml" ]; then
+    "${compose[@]}" down --volumes >/dev/null || removal_status=$?
+  fi
   kill "$coordinator" 2>/dev/null || true
   wait "$coordinator" 2>/dev/null || true
   if [ -n "$traefik" ]; then
     docker logs "$traefik" > "$evidence/traefik.log" 2>&1 || true
-    docker rm -f "$traefik" >/dev/null || removal_status=$?
+    docker rm -f "$traefik" >/dev/null || removal_status=$((removal_status != 0 ? removal_status : $?))
   fi
   exit "$((status != 0 ? status : removal_status))"
 }
@@ -41,7 +44,7 @@ traefik=$(docker run -d --network host \
   --entrypoints.websecure.address=:443)
 "${compose[@]}" up -d --wait --wait-timeout 240
 name=$("${compose[@]}" ps -q godspeed)
-ca="$GODSPEED_TEST_INSTALL_STATE/caddy-root.crt"
+ca="$GODSPEED_TEST_INSTALL_CA"
 ready=false
 for attempt in $(seq 1 90); do
   if last=$(

@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import https from 'node:https';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { composeFor } from './compose.mjs';
 import { createInstaller } from './server.mjs';
 import { WebAuth } from '../../../notebook/server/web-auth.mjs';
 
-async function fixture(bootstrap) {
+async function fixture(bootstrap = () => {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-installer-test-'));
   let now = Date.now(), auth;
   const root = path.join(directory, 'jobs');
@@ -17,7 +20,8 @@ async function fixture(bootstrap) {
   const fetcher = async (url, init) => {
     assert.equal(url, 'https://srv123456.hstgr.cloud/api/auth/bootstrap');
     assert.equal(init.redirect, 'error');
-    if (bootstrap) return bootstrap();
+    const reply = bootstrap();
+    if (reply !== undefined) return reply;
     try { return new Response(JSON.stringify(await auth.handle('/api/auth/bootstrap', { method: 'POST', headers: {} }, JSON.parse(init.body))), { status: 200 }); }
     catch (error) { return new Response('{}', { status: error.status || 400 }); }
   };
@@ -57,7 +61,12 @@ test('only the disposable Traefik deployment uses a local TLS issuer', () => {
 });
 
 test('private link prepares complete deployment without fields and opens real owner creation', async () => {
-  const f = await fixture();
+  let firstPoll = true;
+  const f = await fixture(() => {
+    if (!firstPoll) return;
+    firstPoll = false;
+    throw new Error('Temporary connection failure');
+  });
   try {
     const started = await f.request('/api/start', { body: {} }); assert.equal(started.status, 201);
     const ticket = started.data, job = f.service().jobs.get(ticket.id);
@@ -81,6 +90,8 @@ test('private link prepares complete deployment without fields and opens real ow
     assert.equal((await f.request('/api/ready/' + ticket.id, { key: job.callback, body: { hostname: 'srv123456.hstgr.cloud', setup: 'b'.repeat(64) } })).status, 202);
     assert.equal(job.bootstrap, setup); assert.equal((await f.request(configPath)).status, 404);
     const auth = f.setAuth(job);
+    const failed = await f.request('/api/status/' + ticket.id, { key: ticket.key });
+    assert.deepEqual(failed.data, { state: 'starting', bootstrapError: 'Bootstrap HTTPS request failed' });
     const ready = await f.request('/api/status/' + ticket.id, { key: ticket.key }); assert.equal(ready.data.state, 'ready');
     assert.match(ready.data.url, /^https:\/\/srv123456\.hstgr\.cloud\/setup#invite=[a-f0-9]{64}$/);
     const invite = new URL(ready.data.url).hash.slice('#invite='.length);
@@ -100,6 +111,8 @@ test('authenticated fixture polls report the current bootstrap failure without r
     [() => new Response('private data', { status: 503 }), 'Bootstrap returned HTTP 503'],
     [() => new Response('private data'), 'Bootstrap response was not valid JSON'],
     [() => Response.json({ path: '/private-data' }), 'Bootstrap returned an invalid invitation path'],
+    [() => Response.json({ path: ['/setup#invite=' + 'a'.repeat(64)] }), 'Bootstrap returned an invalid invitation path'],
+    [() => Response.json({ path: { toString: null } }), 'Bootstrap returned an invalid invitation path'],
   ];
   let attempt = 0;
   const f = await fixture(() => failures[attempt][0]());
@@ -121,9 +134,7 @@ test('authenticated fixture polls report the current bootstrap failure without r
   } finally { await f.close(); }
 });
 
-test('automatic check reports the final failed poll and preserves the primary exit status during cleanup', t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-automatic-test-'));
-  t.after(() => fs.rmSync(directory, { recursive: true }));
+function automaticHarness(directory) {
   const bin = path.join(directory, 'bin');
   fs.mkdirSync(bin);
   for (const [command, script] of Object.entries({
@@ -138,15 +149,25 @@ test('automatic check reports the final failed poll and preserves the primary ex
     sleep: 'exit 0',
     docker: `case "$1" in
       run) echo fixture-router ;;
-      rm) test "$*" = "rm -f fixture-router" || exit 99; echo "Cannot remove fixture router" >&2; exit 23 ;;
+      rm)
+        test "$*" = "rm -f fixture-router" || exit 99
+        echo "Removed fixture router" >> "$HARNESS_EVENTS"
+        if [ "$REMOVE_ERROR" = yes ]; then echo "Cannot remove fixture router" >&2; exit 23; fi ;;
       compose) case "$4" in
         config) if [ "$5" = --variables ]; then echo '{}'; fi ;;
         ps) echo fixture-server ;;
-        exec) echo fixture-ca ;;
+        exec) cat "$FIXTURE_CA" ;;
+        down)
+          echo "Tore down fixture Compose project" >> "$HARNESS_EVENTS"
+          if [ "$DOWN_ERROR" = yes ]; then echo "Cannot tear down fixture Compose project" >&2; exit 29; fi ;;
       esac ;;
     esac`,
     node: `case "$1" in
       -e) exec "$REAL_NODE" "$@" ;;
+      */runner.mjs) printf '%s\\n' "$GODSPEED_TEST_INSTALL_CA" > "$CA_DESTINATION" ;;
+      */prepare-test.mjs)
+        if [ "$PREPARE_ERROR" = yes ]; then exit 31; fi
+        touch "$GODSPEED_TEST_INSTALL_STATE/compose.yaml" ;;
       */verify-test.mjs)
         invitation="$GODSPEED_TEST_INSTALL_STATE/invitation.txt"
         if [ "$READY" = yes ]; then
@@ -168,22 +189,155 @@ test('automatic check reports the final failed poll and preserves the primary ex
   const harness = fileURLToPath(new URL('../test-automatic.sh', import.meta.url));
   fs.mkdirSync(path.join(directory, 'docker'));
   fs.copyFileSync(new URL('../../playwright-package.txt', import.meta.url), path.join(directory, 'docker/playwright-package.txt'));
-  const run = ready => {
+  return (ready, options = {}) => {
     const result = spawnSync('bash', [harness], {
       cwd: directory, encoding: 'utf8', timeout: 10000,
-      env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, TMPDIR: directory, REAL_NODE: process.execPath, READY: ready },
+      env: {
+        ...process.env, PATH: bin + path.delimiter + process.env.PATH, TMPDIR: directory,
+        REAL_NODE: process.execPath, READY: ready, REMOVE_ERROR: 'yes', DOWN_ERROR: 'no', PREPARE_ERROR: 'no',
+        FIXTURE_CA: path.join(directory, 'ca.pem'), CA_DESTINATION: path.join(directory, 'ca-destination'),
+        HARNESS_EVENTS: path.join(directory, 'harness-events'), ...options,
+      },
     });
     assert.ifError(result.error);
-    assert.match(result.stderr, /Cannot remove fixture router/);
     return result;
   };
-  const failed = run('no');
+}
+
+test('automatic check reports the final failed poll and preserves the primary exit status during cleanup', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-automatic-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  fs.writeFileSync(path.join(directory, 'ca.pem'), 'fixture-ca');
+  const run = automaticHarness(directory);
+  const failed = run('no', { DOWN_ERROR: 'yes' });
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stderr, /Last check said: ENOSPC writing invitation/);
   assert.doesNotMatch(failed.stderr, /First readiness failure/);
+  assert.match(failed.stderr, /Cannot tear down fixture Compose project/);
+  assert.match(failed.stderr, /Cannot remove fixture router/);
   const completed = run('yes');
   assert.equal(completed.status, 23, completed.stderr);
+  assert.match(completed.stderr, /Cannot remove fixture router/);
   assert.match(completed.stdout, /persistence and logout verified/);
+  const events = path.join(directory, 'harness-events');
+  fs.writeFileSync(events, '');
+  const teardownFailed = run('yes', { DOWN_ERROR: 'yes', REMOVE_ERROR: 'no' });
+  assert.equal(teardownFailed.status, 29, teardownFailed.stderr);
+  assert.match(teardownFailed.stderr, /Cannot tear down fixture Compose project/);
+  assert.match(fs.readFileSync(events, 'utf8'), /Removed fixture router/);
+  const bothFailed = run('yes', { DOWN_ERROR: 'yes' });
+  assert.equal(bothFailed.status, 29, bothFailed.stderr);
+  assert.match(bothFailed.stderr, /Cannot remove fixture router/);
+  fs.writeFileSync(events, '');
+  const prepareFailed = run('yes', { PREPARE_ERROR: 'yes' });
+  assert.equal(prepareFailed.status, 31, prepareFailed.stderr);
+  assert.equal(fs.readFileSync(events, 'utf8'), '');
+});
+
+test('the automatic runner and verifier use the harness CA and survive an invalid HTTPS response', { timeout: 20000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-automatic-tls-'));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  function certificate(name, hostname) {
+    const key = path.join(directory, name + '.key');
+    const cert = path.join(directory, name + '.pem');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+      '-nodes', '-days', '1', '-subj', '/CN=' + name, '-addext', 'subjectAltName=DNS:' + hostname,
+      '-keyout', key, '-out', cert], { stdio: 'pipe', timeout: 5000 });
+    return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+  }
+  const valid = certificate('trusted-localhost', 'localhost');
+  const wrongName = certificate('trusted-other', 'other.test');
+  const wrongSigner = certificate('untrusted-localhost', 'localhost');
+  const ca = Buffer.concat([valid.cert, wrongName.cert]);
+  fs.writeFileSync(path.join(directory, 'ca.pem'), ca);
+  const published = automaticHarness(directory)('yes', { REMOVE_ERROR: 'no' });
+  assert.equal(published.status, 0, published.stderr);
+  const caFile = fs.readFileSync(path.join(directory, 'ca-destination'), 'utf8').trim();
+  assert.deepEqual(fs.readFileSync(caFile), ca);
+
+  const invitation = '/setup#invite=' + 'a'.repeat(64);
+  let upstreamStatus = 600;
+  const replies = [];
+  const upstream = https.createServer(wrongName, (req, res) => {
+    replies.push(upstreamStatus);
+    res.writeHead(upstreamStatus, { 'content-type': 'application/json' });
+    if (upstreamStatus === 200) res.end(JSON.stringify({ path: invitation }));
+    else res.flushHeaders();
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const ports = path.join(directory, 'ports.cjs');
+  // Remap the fixture ports in the child processes so parallel jobs can use
+  // ephemeral listeners while the real HTTPS request still verifies localhost.
+  fs.writeFileSync(ports, `
+    const https = require('node:https');
+    const { Server } = require('node:net');
+    const request = https.request;
+    https.request = (url, options, callback) => request(url, { ...options, port: ${upstream.address().port} }, callback);
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function () {
+      return listen.call(this, 0, '127.0.0.1', () => console.log(this.address().port));
+    };
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => fetch(url.replace('http://localhost:8794', process.env.FIXTURE_ORIGIN), options);
+  `);
+  const env = {
+    ...process.env, GITHUB_ACTIONS: 'true', GODSPEED_TEST_INSTALL_CA: caFile,
+    GODSPEED_TEST_INSTALL_STATE: path.join(directory, 'runner-state'),
+  };
+  const script = name => fileURLToPath(new URL(name, import.meta.url));
+  const runner = spawn(process.execPath, ['--require', ports, script('./runner.mjs')], {
+    env, stdio: ['ignore', 'pipe', 'inherit'], timeout: 18000,
+  });
+  const closed = once(runner, 'close');
+  const exec = promisify(execFile);
+  try {
+    const [port] = await once(runner.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+    const origin = 'http://127.0.0.1:' + Number(port);
+    const base = origin + '/godspeed-install';
+    const run = name => exec(process.execPath, ['--require', ports, script(name)], {
+      env: { ...env, FIXTURE_ORIGIN: origin }, timeout: 5000,
+    });
+    async function bind() {
+      const started = await fetch(base + '/api/start', {
+        method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{}',
+      });
+      assert.equal(started.status, 201);
+      const ticket = await started.json();
+      const job = JSON.parse(fs.readFileSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'jobs', ticket.id + '.json')));
+      const ready = await fetch(base + '/api/ready/' + ticket.id, {
+        method: 'POST', headers: { authorization: 'Bearer ' + job.callback },
+        body: JSON.stringify({ hostname: 'localhost', setup: 'b'.repeat(64) }),
+      });
+      assert.equal(ready.status, 202);
+      fs.writeFileSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'ticket.json'), JSON.stringify(ticket));
+    }
+    async function expectFailure(reason) {
+      await assert.rejects(run('./verify-test.mjs'), error => {
+        assert.equal(error.code, 1, error.stderr);
+        assert.match(error.stderr, reason);
+        return true;
+      });
+    }
+    await bind();
+    await expectFailure(/Bootstrap HTTPS request failed \(ERR_TLS_CERT_ALTNAME_INVALID\)/);
+    upstream.setSecureContext(wrongSigner);
+    await expectFailure(/Bootstrap HTTPS request failed \(DEPTH_ZERO_SELF_SIGNED_CERT\)/);
+    upstream.setSecureContext(valid);
+    await expectFailure(/Error: Bootstrap HTTPS request failed\r?\n/);
+    assert.deepEqual(replies, [600]);
+    assert.equal(fs.existsSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'invitation.txt')), false);
+    upstreamStatus = 200;
+    await bind();
+    await run('./verify-test.mjs');
+    assert.deepEqual(replies, [600, 200]);
+    assert.equal(fs.readFileSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'invitation.txt'), 'utf8'), 'https://localhost' + invitation);
+  } finally {
+    runner.kill();
+    upstream.close();
+    upstream.closeAllConnections();
+    await closed;
+  }
 });
 
 test('wrong origin, guessed configuration, changed server and expired installation cannot claim ownership', async () => {
