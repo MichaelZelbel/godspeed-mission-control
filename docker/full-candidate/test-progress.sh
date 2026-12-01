@@ -3,7 +3,8 @@
 # the moment they are printed, so a hang right after a failure still names the failing test (grep is line-buffered because its output
 # is a pipe when CI captures it, and a block-buffered grep would show nothing until the process ended).
 TAP_SELECT='^not ok|^# (tests|pass|fail|cancelled)'
-SERVER_TEST_SCRATCH=/run/godspeed-server-tests
+# Fixtures that exercise path redaction rely on the usual /tmp prefix.
+SERVER_TEST_SCRATCH=/tmp/godspeed-server-tests
 server_test_progress() {
   tee "$1" | grep --line-buffered -E "$TAP_SELECT"
 }

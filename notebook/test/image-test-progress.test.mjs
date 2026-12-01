@@ -95,8 +95,8 @@ test('the real server-test call asks for exactly 1800 seconds overall and 180000
  assert.ok(!script.includes('run-tests.mjs'),'test.sh holds no second copy of the invocation');
  const mounted=script.match(/--tmpfs "\$(\w+):rw,exec,size=512m,mode=1777"/);
  assert.ok(mounted,'test.sh mounts bounded scratch space that can run fixture scripts');
- const configured=helperText.match(new RegExp('^'+mounted[1]+'=(/[^\\s]+)$','m'));
- assert.ok(configured,'test.sh and the server invocation share a scratch path');
+ const configured=helperText.match(new RegExp('^'+mounted[1]+'=(/tmp/[^\\s]+)$','m'));
+ assert.ok(configured,'test.sh and the server invocation share a path under /tmp');
  assert.equal(fs.readFileSync(scratch,'utf8'),configured[1],'the server exec sets TMPDIR to the mount');
 });
 
