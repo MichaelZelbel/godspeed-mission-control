@@ -104,15 +104,17 @@ Checkout runs of `reminder-closed-elsewhere`, `held-by-a-claim` and `telegram-la
 fresh workspace and use their own Git configuration and fixture author. The run directory is
 created under `GODSPEED_SCENARIO_WORK`, `RUNNER_TEMP` or `/tmp`, in that order. The scenario
 creates the work parent if it is missing.
-The scenario prints the run directory to stderr and keeps it, with evidence in the subfolder named
-after the scenario. Pass that evidence folder to the same script with `--check` to replay it.
+The scenario keeps the run directory and prints a Bash assignment after
+`Local scenario run directory:` on stderr. Copy the full `run_dir=...` assignment from your
+run into Bash, including any shell quoting. The evidence is in the subfolder named after
+the scenario. Pass that evidence folder to the same script with `--check` to replay it.
 You can remove the run directory when you are finished.
 
-For reminder evidence from a single mode, repeat that mode when you replay. Set `run_dir` to the
-path after `Local scenario run directory:` in stderr, then replay the folder-only run above:
+For reminder evidence from a single mode, repeat that mode when you replay. For the
+folder-only run above, use your own printed assignment in place of the first line:
 
 ```bash
-run_dir='/path/from/the/Local scenario run directory line'
+run_dir=/tmp/reminder-closed-elsewhere.example
 GODSPEED_SCENARIO_MODES=folder bash scenarios/reminder-closed-elsewhere.sh --check "$run_dir/reminder-closed-elsewhere"
 ```
 

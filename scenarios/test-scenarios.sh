@@ -3223,6 +3223,15 @@ checkout_scenario() { # [environment overrides...] bash <actor> local
     GODSPEED_SCENARIO_WORK="$ISO/work" GODSPEED_SCENARIO_PRODUCT="$ISO/product" "$@"
 }
 
+checkout_reported_run() {
+  local assignment run_dir
+  assignment=$(sed -n 's/^Local scenario run directory: //p' "$1")
+  [[ $assignment == run_dir=* && $assignment != *$'\n'* ]] || return 1
+  # Use the assignment printed by the checkout actor under test, as in the README.
+  eval "$assignment"
+  printf '%s' "$run_dir"
+}
+
 checkout_install_reached() { # <actor> <install log basename> <case> [environment overrides...]
   local actor=$1 log=$2 label=$3
   shift 3
@@ -3231,7 +3240,7 @@ checkout_install_reached() { # <actor> <install log basename> <case> [environmen
     case $assignment in GODSPEED_SCENARIO_WORK=*) work=${assignment#*=} ;; esac
   done
   out=$(checkout_scenario "$@" bash "$HERE/$actor.sh" local 2>"$ISO/actor.log") || code=$?
-  ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/actor.log")
+  ISO_RUN=$(checkout_reported_run "$ISO/actor.log") || ISO_RUN=
   if [ "$code" = 1 ] && [[ $out == "FAIL $actor: godspeed init failed in "* ]] &&
       [[ $ISO_RUN == "$work/$actor."* ]] &&
       grep -Fxq 'Godspeed Scenario <scenario@localhost> / Godspeed Scenario <scenario@localhost>' "$ISO_RUN/$actor/$log"; then
@@ -3333,6 +3342,19 @@ checkout_install_reached held-by-a-claim .install.log 'work parent with backslas
 checkout_refuses_before_evidence held-by-a-claim 'must be a new directory' \
   GODSPEED_SCENARIO_ROOT="$byte_path/"$'work\n'
 
+CODE=0
+OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$byte_path/"$'work\n' \
+  bash "$HERE/held-by-a-claim.sh" local 2>"$ISO/actor.log") || CODE=$?
+ISO_RUN=$(checkout_reported_run "$ISO/actor.log") || ISO_RUN=
+if [ "$CODE" = 0 ] && [[ $OUT == 'PASS held-by-a-claim: '* ]] &&
+    [[ $ISO_RUN == "$byte_path/"$'work\n/held-by-a-claim.'* ]] &&
+    bash "$HERE/held-by-a-claim.sh" --check "$ISO_RUN/held-by-a-claim"; then
+  ok 'the printed Bash assignment replays evidence under a newline and a non-UTF-8 byte'
+else
+  bad "could not replay checkout evidence from its printed assignment: $OUT"
+  cat "$ISO/actor.log" >&2
+fi
+
 mkdir "$ISO/saved-contender"
 printf 'another owner\n' >"$ISO/saved-contender/sentinel"
 CODE=0
@@ -3346,7 +3368,7 @@ OUT=$(checkout_scenario SCENARIO=held-by-a-claim bash -c '
   prepare_local_scenario "$target"
   fresh_evidence
 ' _ "$HERE/scenario-lib.sh" "$ISO/contender" "$ISO/saved-contender" 2>"$ISO/actor.log") || CODE=$?
-ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/actor.log")
+ISO_RUN=$(checkout_reported_run "$ISO/actor.log") || ISO_RUN=
 if [ "$CODE" = 1 ] && [[ $OUT == "FAIL held-by-a-claim: "*"must be a new directory" ]] &&
     [ -n "$ISO_RUN" ] && [ ! -e "$ISO_RUN/held-by-a-claim" ] &&
     diff -r "$ISO/saved-contender" "$ISO/contender"; then
@@ -3393,7 +3415,7 @@ CODE=0
 OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/work-alias" \
   GODSPEED_SCENARIO_ROOT="$ISO/home/godspeed-v2-fixture" GODSPEED_SCENARIO_MODES='connected folder' bash "$HERE/reminder-closed-elsewhere.sh" local \
   2>"$ISO/reminder.log") || CODE=$?
-ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/reminder.log")
+ISO_RUN=$(checkout_reported_run "$ISO/reminder.log") || ISO_RUN=
 if [ "$CODE" = 0 ] && [[ $OUT == 'PASS reminder-closed-elsewhere: '* ]] &&
     [[ $ISO_RUN == "$ISO/home/godspeed-v2-runs spaced/reminder-closed-elsewhere."* ]] &&
     [ -d "$ISO/home/godspeed-v2-fixture/.git" ] && [ -d "$ISO_RUN/computer-b/.git" ] && [ -d "$ISO_RUN/computer-d/.git" ] &&
@@ -3421,7 +3443,7 @@ CODE=0
 OUT=$(checkout_scenario SCENARIO_TEST_GIT="$(command -v git)" PATH="$ISO/folder-fault:$PATH" \
   GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/transport-alias" GODSPEED_SCENARIO_MODES='folder connected' \
   bash "$HERE/reminder-closed-elsewhere.sh" local 2>"$ISO/reminder.log") || CODE=$?
-ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/reminder.log")
+ISO_RUN=$(checkout_reported_run "$ISO/reminder.log") || ISO_RUN=
 if [ "$CODE" = 1 ] && [[ $OUT == "FAIL reminder-closed-elsewhere: the command for this scenario's own ssh could not be made" ]] &&
     [[ $ISO_RUN == "$ISO_TRANSPORT/reminder-closed-elsewhere."* ]] && [ -d "$ISO_RUN/computer-b/.git" ] &&
     grep -Fq 'I posted it at the town hall, receipt 4711' "$ISO_RUN/reminder-closed-elsewhere/connected-closings.txt" &&
@@ -3877,7 +3899,7 @@ OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_ROOT
   GODSPEED_SCENARIO_AI_FIXTURE=1 GODSPEED_SCENARIO_WORK="$telegram_work" \
   TELEGRAM_REPLAY="$TL/good" TELEGRAM_ALIAS_RECORD="$ISO/telegram-alias" \
   bash "$HERE/telegram-language.sh" local 2>"$ISO/telegram.log") || CODE=$?
-ISO_RUN=$(sed -n 's/^Local scenario run directory: //p' "$ISO/telegram.log")
+ISO_RUN=$(checkout_reported_run "$ISO/telegram.log") || ISO_RUN=
 if [ "$CODE" = 0 ] && [[ $OUT == 'PASS telegram-language: '*'(AI: fixture-only AI)'* ]] &&
     [ -s "$ISO_RUN/telegram-language/wire.log" ] &&
     [ -s "$ISO_RUN/telegram-language/install-trace.log" ] &&

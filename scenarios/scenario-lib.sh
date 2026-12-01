@@ -260,7 +260,7 @@ prepare_local_scenario() { # [explicit workspace]
     GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_SSH_VARIANT \
     GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
   export GIT_CONFIG_GLOBAL="$GODSPEED_SCENARIO_WORK/gitconfig" GIT_CONFIG_NOSYSTEM=1
-  say "Local scenario run directory: $run" ||
+  LC_ALL=C printf 'Local scenario run directory: run_dir=%q\n' "$run" >&2 ||
     fail "the local scenario run directory could not be reported"
   scenario_git_identity
   if [ -n "$root" ]; then
