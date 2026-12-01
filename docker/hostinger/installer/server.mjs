@@ -140,14 +140,14 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: job.bootstrap }), redirect: 'error', signal: AbortSignal.timeout(10000),
       });
       if (response.status === 409) { job.url = target + '/login'; job.state = 'ready'; write(job); return; }
-      if (!response.ok) return;
+      if (!response.ok) { console.error('DIAG finish status', response.status, (await response.text()).slice(0,200)); return; }
       // Read at most a few KB: a claimed server that floods the reply cannot grow the
       // coordinator's memory. An oversized reply throws and is caught below, so the next
       // poll simply retries. (7 October 2026)
       const invitation = JSON.parse(await readBounded(response));
       if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation.path)) return;
       job.url = target + invitation.path; job.state = 'ready'; write(job);
-    } catch { /* HTTPS may still be starting. The next poll retries without redeploying. */ }
+    } catch (e) { console.error('DIAG finish error', e && (e.stack || e.message), e && e.cause); }
   }
   const server = http.createServer(async (req, res) => {
     try {
