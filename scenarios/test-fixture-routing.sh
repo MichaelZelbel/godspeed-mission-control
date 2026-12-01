@@ -93,25 +93,29 @@ check_fixture_handoff() (
 check_fixture_start() {
   local runtime=$1 case_name=$2 expected_status=$3 expected_output=$4 status=0 output
   local evidence=$runtime-$case_name
+  local stopped_receipt=$evidence/worker-stopped
   mkdir "$evidence"
   output=$(GITHUB_STEP_SUMMARY= GODSPEED_SCENARIO_RESULTS= SCENARIO_INTERACTION= \
-    bash -euo pipefail -s -- "$evidence" "$runtime" "$case_name" <<'STARTUP'
+    bash -euo pipefail -s -- "$evidence" "$runtime" "$case_name" "$stopped_receipt" <<'STARTUP'
 SCENARIO=update-keeps-everything
 . ./scenario-lib.sh
 . ./fixture-ai.sh
 . ./update-keeps-everything-release.sh
 EVIDENCE=$1
 case_name=$3
+stopped_receipt=$4
 NODE=fixture_node
 elapsed=0
 trap 'status=$?; if [[ $BASHPID == $$ ]]; then printf "after %s seconds\n" "$elapsed"; update_cleanup "$status"; fi' EXIT
 
-mkfifo "$EVIDENCE/worker-started" "$EVIDENCE/worker-idle"
-exec {started_fd}<>"$EVIDENCE/worker-started"
-exec {idle_fd}<>"$EVIDENCE/worker-idle"
+started_fifo=$EVIDENCE/worker-started
+idle_fifo=$EVIDENCE/worker-idle
+mkfifo "$started_fifo" "$idle_fifo"
+exec {started_fd}<>"$started_fifo"
+exec {idle_fd}<>"$idle_fifo"
 
 fixture_worker() {
-  trap 'touch "$EVIDENCE/worker-stopped"; exit 143' TERM
+  trap 'touch "$stopped_receipt"; exit 143' TERM
   printf '%s\n' "$BASHPID" >&"$started_fd"
   read -r -t 10 -u "$idle_fd" || exit 42
   exit 42
@@ -139,7 +143,7 @@ sleep() {
     stopped:10)
       printf '49152' >"$marker"
       fixture_ai_stop
-      [[ -f $EVIDENCE/worker-stopped ]] || exit 42 ;;
+      [[ -f $stopped_receipt ]] || exit 42 ;;
   esac
 }
 
@@ -155,7 +159,7 @@ STARTUP
     printf 'Fixture startup (%s) exited %s: %s\n' "$evidence" "$status" "$output" >&2
     return 1
   fi
-  if [[ ! -f $evidence/worker-stopped ]]; then
+  if [[ ! -f $stopped_receipt ]]; then
     printf 'Fixture startup (%s) worker exited without handling TERM\n' "$evidence" >&2
     return 1
   fi
