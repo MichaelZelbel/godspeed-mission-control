@@ -135,19 +135,27 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
     if (job.url || !job.hostname || !job.bootstrap) return;
     const target = testing && job.hostname === 'localhost' ? 'https://localhost' : `https://${job.hostname}`;
     // Only a callback authenticated with the private configuration can set this host.
+    let phase = 'Bootstrap HTTPS request failed';
     try {
       const response = await fetcher(target + '/api/auth/bootstrap', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: job.bootstrap }), redirect: 'error', signal: AbortSignal.timeout(10000),
       });
       if (response.status === 409) { job.url = target + '/login'; job.state = 'ready'; write(job); return; }
-      if (!response.ok) return;
-      // Read at most a few KB: a claimed server that floods the reply cannot grow the
-      // coordinator's memory. An oversized reply throws and is caught below, so the next
-      // poll simply retries. (7 October 2026)
-      const invitation = JSON.parse(await readBounded(response));
-      if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation.path)) return;
+      if (!response.ok) return testing ? `Bootstrap returned HTTP ${response.status}` : undefined;
+      // Cap the reply before parsing so a claimed server cannot exhaust coordinator memory.
+      phase = 'Could not read the bootstrap response within the size limit';
+      const body = await readBounded(response);
+      phase = 'Bootstrap response was not valid JSON';
+      const invitation = JSON.parse(body);
+      if (!/^\/setup#invite=[a-f0-9]{64}$/.test(invitation?.path)) return testing ? 'Bootstrap returned an invalid invitation path' : undefined;
       job.url = target + invitation.path; job.state = 'ready'; write(job);
-    } catch { /* HTTPS may still be starting. The next poll retries without redeploying. */ }
+    } catch (error) {
+      // Fixture diagnostics never include response bodies, credentials or exception messages.
+      if (testing && !job.url) {
+        const code = error?.cause?.code ?? error?.code;
+        return typeof code === 'string' && /^[A-Z][A-Z_0-9]{0,63}$/.test(code) ? `${phase} (${code})` : phase;
+      }
+    }
   }
   const server = http.createServer(async (req, res) => {
     try {
@@ -224,9 +232,10 @@ export function createInstaller({ directory, origin, fetcher = fetch, now = Date
         const job = jobs.get(status[1]), key = req.headers.authorization?.replace(/^Bearer /, '');
         if (!job || expired(job) || !equal(job.browserHash, digest(key))) return send(res, 401, { error: 'This installation page has expired. Start a new installation.' });
         if (!busy.has(job.id)) {
-          const operation = finish(job).finally(() => busy.delete(job.id)); busy.set(job.id, operation); await operation;
-        } else await busy.get(job.id);
-        return send(res, 200, { state: job.state, ...(job.url ? { url: job.url } : {}) });
+          busy.set(job.id, finish(job).finally(() => busy.delete(job.id)));
+        }
+        const bootstrapError = await busy.get(job.id);
+        return send(res, 200, { state: job.state, ...(job.url ? { url: job.url } : {}), ...(bootstrapError ? { bootstrapError } : {}) });
       }
       send(res, 404, { error: 'Not found' });
     } catch { send(res, 400, { error: 'The installation request could not be completed. Please try again.' }); }

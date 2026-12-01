@@ -3,19 +3,21 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { composeFor } from './compose.mjs';
 import { createInstaller } from './server.mjs';
 import { WebAuth } from '../../../notebook/server/web-auth.mjs';
 
-async function fixture() {
+async function fixture(bootstrap) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-installer-test-'));
-  let now = Date.now(), auth, offline = false;
+  let now = Date.now(), auth;
   const root = path.join(directory, 'jobs');
   let service;
   const fetcher = async (url, init) => {
-    if (offline) throw Error('TLS not ready yet');
     assert.equal(url, 'https://srv123456.hstgr.cloud/api/auth/bootstrap');
     assert.equal(init.redirect, 'error');
+    if (bootstrap) return bootstrap();
     try { return new Response(JSON.stringify(await auth.handle('/api/auth/bootstrap', { method: 'POST', headers: {} }, JSON.parse(init.body))), { status: 200 }); }
     catch (error) { return new Response('{}', { status: error.status || 400 }); }
   };
@@ -32,7 +34,7 @@ async function fixture() {
   return {
     request, service: () => service, directory,
     setAuth(job) { const state = path.join(directory, 'auth'); fs.mkdirSync(state, { recursive: true }); auth = new WebAuth(state, { token: job.bootstrap, remote: true, now: () => now }); return auth; },
-    setOffline(value) { offline = value; }, advance(ms) { now += ms; },
+    advance(ms) { now += ms; },
     async restart() { await new Promise(r => service.server.close(r)); await start(); },
     async close() {
       await new Promise(r => service.server.close(r));
@@ -79,9 +81,6 @@ test('private link prepares complete deployment without fields and opens real ow
     assert.equal((await f.request('/api/ready/' + ticket.id, { key: job.callback, body: { hostname: 'srv123456.hstgr.cloud', setup: 'b'.repeat(64) } })).status, 202);
     assert.equal(job.bootstrap, setup); assert.equal((await f.request(configPath)).status, 404);
     const auth = f.setAuth(job);
-    f.setOffline(true);
-    const waiting = await f.request('/api/status/' + ticket.id, { key: ticket.key }); assert.deepEqual(waiting.data, { state: 'starting' });
-    f.setOffline(false);
     const ready = await f.request('/api/status/' + ticket.id, { key: ticket.key }); assert.equal(ready.data.state, 'ready');
     assert.match(ready.data.url, /^https:\/\/srv123456\.hstgr\.cloud\/setup#invite=[a-f0-9]{64}$/);
     const invite = new URL(ready.data.url).hash.slice('#invite='.length);
@@ -93,6 +92,98 @@ test('private link prepares complete deployment without fields and opens real ow
     const publicReply = JSON.stringify(resumed.data); for (const value of [job.bootstrap, job.callback, ticket.key]) assert.equal(publicReply.includes(value), false);
     assert.equal(fs.readFileSync(path.join(f.directory, 'jobs', job.id + '.json'), 'utf8').includes('127.0.0.1'), false);
   } finally { await f.close(); }
+});
+
+test('authenticated fixture polls report the current bootstrap failure without response details', async () => {
+  const failures = [
+    [() => { throw Object.assign(new Error('private data'), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' }); }, 'Bootstrap HTTPS request failed (ERR_TLS_CERT_ALTNAME_INVALID)'],
+    [() => new Response('private data', { status: 503 }), 'Bootstrap returned HTTP 503'],
+    [() => new Response('private data'), 'Bootstrap response was not valid JSON'],
+    [() => Response.json({ path: '/private-data' }), 'Bootstrap returned an invalid invitation path'],
+  ];
+  let attempt = 0;
+  const f = await fixture(() => failures[attempt][0]());
+  try {
+    const ticket = (await f.request('/api/start', { body: {} })).data;
+    const job = f.service().jobs.get(ticket.id);
+    assert.equal((await f.request('/api/ready/' + job.id, {
+      key: job.callback, body: { hostname: 'srv123456.hstgr.cloud', setup: 'a'.repeat(64) },
+    })).status, 202);
+    for (; attempt < failures.length; attempt++) {
+      const result = await f.request('/api/status/' + ticket.id, { key: ticket.key });
+      assert.deepEqual(result.data, { state: 'starting', bootstrapError: failures[attempt][1] });
+    }
+    const unauthorized = await f.request('/api/status/' + ticket.id, { key: 'wrong' });
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.data.bootstrapError, undefined);
+    const persisted = JSON.parse(fs.readFileSync(path.join(f.directory, 'jobs', job.id + '.json'), 'utf8'));
+    assert.equal(persisted.bootstrapError, undefined);
+  } finally { await f.close(); }
+});
+
+test('automatic check reports the final failed poll and preserves the primary exit status during cleanup', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-automatic-test-'));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const bin = path.join(directory, 'bin');
+  fs.mkdirSync(bin);
+  for (const [command, script] of Object.entries({
+    curl: `case "$*" in
+      *"GET"*) echo '301 https://localhost/dashboard' ;;
+      *"POST"*) echo '308 https://localhost/dashboard' ;;
+    esac`,
+    npm: `mkdir -p "$3/node_modules/.bin"
+      printf '#!/bin/bash\\nexit 0\\n' > "$3/node_modules/.bin/playwright"
+      chmod +x "$3/node_modules/.bin/playwright"`,
+    seq: 'printf "1\\n2\\n"',
+    sleep: 'exit 0',
+    docker: `case "$1" in
+      run) echo fixture-router ;;
+      rm) test "$*" = "rm -f fixture-router" || exit 99; echo "Cannot remove fixture router" >&2; exit 23 ;;
+      compose) case "$4" in
+        config) if [ "$5" = --variables ]; then echo '{}'; fi ;;
+        ps) echo fixture-server ;;
+        exec) echo fixture-ca ;;
+      esac ;;
+    esac`,
+    node: `case "$1" in
+      -e) exec "$REAL_NODE" "$@" ;;
+      */verify-test.mjs)
+        invitation="$GODSPEED_TEST_INSTALL_STATE/invitation.txt"
+        if [ "$READY" = yes ]; then
+          printf 'https://localhost/setup#invite=fixture' > "$invitation"
+          exit 0
+        fi
+        if [ -e "$invitation" ]; then
+          echo "ENOSPC writing invitation" >&2
+        else
+          printf 'https://local' > "$invitation"
+          echo "First readiness failure" >&2
+        fi
+        exit 1 ;;
+    esac`,
+  })) {
+    fs.writeFileSync(path.join(bin, command), '#!/bin/bash\n' + script, { mode: 0o755 });
+  }
+  // Run the real harness in scratch space so its evidence and state are isolated.
+  const harness = fileURLToPath(new URL('../test-automatic.sh', import.meta.url));
+  fs.mkdirSync(path.join(directory, 'docker'));
+  fs.copyFileSync(new URL('../../playwright-package.txt', import.meta.url), path.join(directory, 'docker/playwright-package.txt'));
+  const run = ready => {
+    const result = spawnSync('bash', [harness], {
+      cwd: directory, encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, TMPDIR: directory, REAL_NODE: process.execPath, READY: ready },
+    });
+    assert.ifError(result.error);
+    assert.match(result.stderr, /Cannot remove fixture router/);
+    return result;
+  };
+  const failed = run('no');
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /Last check said: ENOSPC writing invitation/);
+  assert.doesNotMatch(failed.stderr, /First readiness failure/);
+  const completed = run('yes');
+  assert.equal(completed.status, 23, completed.stderr);
+  assert.match(completed.stdout, /persistence and logout verified/);
 });
 
 test('wrong origin, guessed configuration, changed server and expired installation cannot claim ownership', async () => {
@@ -168,7 +259,7 @@ test('a claimed server flooding the callback reply cannot grow the coordinator m
     const status = await fetch(base + '/api/status/' + ticket.id, { headers: { authorization: 'Bearer ' + ticket.key } });
     assert.equal(status.status, 200);
     // The oversized reply is rejected, so no owner URL is adopted; the next poll just retries.
-    assert.deepEqual(await status.json(), { state: 'starting' });
+    assert.deepEqual(await status.json(), { state: 'starting', bootstrapError: 'Could not read the bootstrap response within the size limit' });
     assert.ok(calls >= 1);
     // The coordinator is still answering after the flood, i.e. it did not run out of memory.
     assert.equal((await fetch(base + '/health')).status, 200);

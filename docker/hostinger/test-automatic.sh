@@ -10,14 +10,16 @@ coordinator=$!
 traefik=''
 compose=(docker compose -f "$GODSPEED_TEST_INSTALL_STATE/compose.yaml")
 cleanup() {
+  local status=$? removal_status=0
   "${compose[@]}" logs > "$evidence/containers.log" 2>&1 || true
   "${compose[@]}" down --volumes >/dev/null 2>&1 || true
   kill "$coordinator" 2>/dev/null || true
   wait "$coordinator" 2>/dev/null || true
   if [ -n "$traefik" ]; then
     docker logs "$traefik" > "$evidence/traefik.log" 2>&1 || true
-    docker rm -f "$traefik" >/dev/null 2>&1 || true
+    docker rm -f "$traefik" >/dev/null || removal_status=$?
   fi
+  exit "$((status != 0 ? status : removal_status))"
 }
 trap cleanup EXIT
 for attempt in $(seq 1 20); do
@@ -39,12 +41,26 @@ traefik=$(docker run -d --network host \
   --entrypoints.websecure.address=:443)
 "${compose[@]}" up -d --wait --wait-timeout 240
 name=$("${compose[@]}" ps -q godspeed)
-last=''
+ca="$GODSPEED_TEST_INSTALL_STATE/caddy-root.crt"
+ready=false
 for attempt in $(seq 1 90); do
-  if last=$(node docker/hostinger/installer/verify-test.mjs 2>&1); then break; fi
+  if last=$(
+    exec 2>&1
+    if [ ! -s "$ca" ]; then
+      "${compose[@]}" exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$ca.tmp" &&
+        mv "$ca.tmp" "$ca" || exit "$?"
+    fi
+    node docker/hostinger/installer/verify-test.mjs
+  ); then
+    ready=true
+    break
+  fi
   sleep 2
 done
-test -s "$GODSPEED_TEST_INSTALL_STATE/invitation.txt" || { echo "The automatic invitation never became ready. Last check said: $last" >&2; exit 1; }
+if ! "$ready"; then
+  echo "The automatic invitation never became ready. Last check said: $last" >&2
+  exit 1
+fi
 export GODSPEED_VERIFY_INVITATION_URL
 GODSPEED_VERIFY_INVITATION_URL=$(cat "$GODSPEED_TEST_INSTALL_STATE/invitation.txt")
 export GODSPEED_VERIFY_ORIGIN=https://localhost
@@ -59,7 +75,8 @@ for redirect in 'GET 301' 'POST 308'; do
   fi
 done
 runtime=$(mktemp -d)
-npm install --prefix "$runtime" --no-audit --no-fund playwright@1.65.1 >/dev/null
+playwright_package=$(cat docker/playwright-package.txt)
+npm install --prefix "$runtime" --no-audit --no-fund "$playwright_package" >/dev/null
 "$runtime/node_modules/.bin/playwright" install --with-deps chromium >/dev/null
 export NODE_PATH="$runtime/node_modules"
 node docker/full-candidate/test-browser.cjs "$name" "$evidence"

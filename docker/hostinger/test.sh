@@ -27,7 +27,8 @@ done
 curl --silent --fail --insecure https://localhost/health >/dev/null
 test "$(curl --silent -o /dev/null -w '%{http_code}' http://localhost/dashboard)" = 308
 runtime=$(mktemp -d)
-npm install --prefix "$runtime" --no-audit --no-fund playwright@1.65.1 >/dev/null
+playwright_package=$(cat docker/playwright-package.txt)
+npm install --prefix "$runtime" --no-audit --no-fund "$playwright_package" >/dev/null
 "$runtime/node_modules/.bin/playwright" install --with-deps chromium >/dev/null
 export NODE_PATH="$runtime/node_modules"
 node docker/full-candidate/test-browser.cjs "$name" "$evidence"
