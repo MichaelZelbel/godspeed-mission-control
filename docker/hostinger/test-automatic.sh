@@ -47,6 +47,11 @@ if ! test -s "$GODSPEED_TEST_INSTALL_STATE/invitation.txt"; then
   echo "DIAG traefik routers:"; docker logs godspeed-test-traefik 2>&1 | tail -20
   docker inspect "$("${compose[@]}" ps -q https)" --format '{{json .Config.Labels}}'
   echo "DIAG job:"; cat "$GODSPEED_TEST_INSTALL_STATE"/jobs/*.json | sed -E 's/[a-f0-9]{64}/X/g'
+  echo "DIAG real code:"; code=$(node -e 'const fs=require("fs"),d=process.argv[1];for(const f of fs.readdirSync(d)){const j=JSON.parse(fs.readFileSync(d+"/"+f));if(j.bootstrap)console.log(j.bootstrap)}' "$GODSPEED_TEST_INSTALL_STATE/jobs")
+  envcode=$(docker exec "$name" sh -c 'cat /opt/data/full-candidate/.install-setup-code 2>/dev/null; echo; tr "\0" "\n" < /proc/1/environ | grep -c GODSPEED_ACCESS_TOKEN; ps -ef | head -20' 2>&1)
+  echo "file vs job same: $( [ "$(echo "$envcode" | head -1)" = "$code" ] && echo yes || echo no )"; echo "$envcode" | tail -n +2 | sed -E 's/[a-f0-9]{64}/X/g'
+  curl -sk -X POST -H 'content-type: application/json' -d "{\"token\":\"$code\"}" https://localhost/api/auth/bootstrap -w ' %{http_code}\n' | sed -E 's/[a-f0-9]{64}/X/g'
+  docker logs "$name" 2>&1 | grep -iE "setup|bootstrap|access|token|auth" | tail -15 | sed -E 's/[a-f0-9]{64}/X/g'
   echo "DIAG bootstrap via node:"; node -e 'const https=require("https");const r=https.request("https://localhost/api/auth/bootstrap",{method:"POST",headers:{"content-type":"application/json"},rejectUnauthorized:false,timeout:10000},res=>{let b="";res.on("data",c=>b+=c);res.on("end",()=>console.log(res.statusCode,b.slice(0,300)))});r.on("error",e=>console.log("err",e.message));r.end("{\"token\":\"x\"}")'
 fi
 test -s "$GODSPEED_TEST_INSTALL_STATE/invitation.txt" || { echo "The automatic invitation never became ready. Last check said: $last" >&2; exit 1; }
