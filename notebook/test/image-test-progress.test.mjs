@@ -93,7 +93,7 @@ test('the real server-test call asks for exactly 1800 seconds overall and 180000
  const script=fs.readFileSync(fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)),'utf8');
  assert.match(script,/run_server_tests "\$name" "\$evidence\/server-tests\.log" \|\| \{ server_test_failure_summary/,'test.sh makes this call and falls back to the summary');
  assert.ok(!script.includes('run-tests.mjs'),'test.sh holds no second copy of the invocation');
- const mounted=script.match(/--tmpfs "\$(\w+):rw,exec,size=512m,mode=1777"/);
+ const mounted=script.match(/--tmpfs "\$(\w+):rw,exec,size=1g,mode=1777"/);
  assert.ok(mounted,'test.sh mounts bounded scratch space that can run fixture scripts');
  const configured=helperText.match(new RegExp('^'+mounted[1]+'=(/tmp/[^\\s]+)$','m'));
  assert.ok(configured,'test.sh and the server invocation share a path under /tmp');
