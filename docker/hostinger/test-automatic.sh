@@ -32,7 +32,7 @@ docker run -d --name godspeed-test-traefik --network host \
   --providers.docker=true --providers.docker.exposedbydefault=false \
   --entrypoints.web.address=:80 --entrypoints.web.http.redirections.entrypoint.to=websecure \
   --entrypoints.web.http.redirections.entrypoint.scheme=https \
-  --entrypoints.websecure.address=:443 >/dev/null
+  --entrypoints.websecure.address=:443 --log.level=DEBUG >/dev/null
 "${compose[@]}" up -d --wait --wait-timeout 240
 name=$("${compose[@]}" ps -q godspeed)
 last=''
@@ -40,6 +40,15 @@ for attempt in $(seq 1 90); do
   if last=$(node docker/hostinger/installer/verify-test.mjs 2>&1); then break; fi
   sleep 2
 done
+if ! test -s "$GODSPEED_TEST_INSTALL_STATE/invitation.txt"; then
+  echo "DIAG curl health:"; curl -vk --max-time 10 https://localhost/health 2>&1 | tail -15
+  echo "DIAG curl 127:"; curl -vk --max-time 10 --resolve localhost:443:127.0.0.1 https://localhost/health 2>&1 | tail -5
+  echo "DIAG http:"; curl -s -o /dev/null -w '%{http_code}\n' http://localhost/dashboard
+  echo "DIAG traefik routers:"; docker logs godspeed-test-traefik 2>&1 | tail -20
+  docker inspect "$("${compose[@]}" ps -q https)" --format '{{json .Config.Labels}}'
+  echo "DIAG job:"; cat "$GODSPEED_TEST_INSTALL_STATE"/jobs/*.json | sed -E 's/[a-f0-9]{64}/X/g'
+  echo "DIAG bootstrap via node:"; node -e 'const https=require("https");const r=https.request("https://localhost/api/auth/bootstrap",{method:"POST",headers:{"content-type":"application/json"},rejectUnauthorized:false,timeout:10000},res=>{let b="";res.on("data",c=>b+=c);res.on("end",()=>console.log(res.statusCode,b.slice(0,300)))});r.on("error",e=>console.log("err",e.message));r.end("{\"token\":\"x\"}")'
+fi
 test -s "$GODSPEED_TEST_INSTALL_STATE/invitation.txt" || { echo "The automatic invitation never became ready. Last check said: $last" >&2; exit 1; }
 export GODSPEED_VERIFY_INVITATION_URL
 GODSPEED_VERIFY_INVITATION_URL=$(cat "$GODSPEED_TEST_INSTALL_STATE/invitation.txt")
