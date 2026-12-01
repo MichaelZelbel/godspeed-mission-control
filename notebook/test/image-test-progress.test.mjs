@@ -52,13 +52,16 @@ test('the failure summary of the fallback shows a non-zero cancelled count, the 
 const fakeDocker=(dir,body)=>{
  const bin=path.join(dir,'bin');fs.mkdirSync(bin,{recursive:true});
  // `docker exec ... <name> sh -c "<command>"`: run the command here, with a `node` that is the stand-in for the test run.
- fs.writeFileSync(path.join(bin,'docker'),'#!/bin/sh\nshift\nwhile [ "$1" != sh ]; do\n if [ "$1" = -e ]; then\n  case "$2" in TMPDIR=*) export "$2";; esac\n  shift\n fi\n shift\ndone\nshift\nPATH="'+bin.split(path.sep).join('/')+':$PATH"; export PATH\nexec sh "$@"\n',{mode:0o755});
+ fs.writeFileSync(path.join(bin,'docker'),'#!/bin/sh\nshift\nwhile [ "$1" != sh ]; do\n if [ "$1" = -e ]; then\n  case "$2" in TMPDIR=*) export "$2";; esac\n  shift\n fi\n shift\ndone\nshift\nexec sh "$@"\n',{mode:0o755});
  fs.writeFileSync(path.join(bin,'node'),'#!/bin/sh\n'+body,{mode:0o755});
  return bin.split(path.sep).join('/');
 };
 const callRun=(dir,env,{limitMs=30000}={})=>new Promise(resolve=>{
  const started=Date.now(),seen=[],log=path.join(dir,'server-tests.log').split(path.sep).join('/');
- const child=spawn(bash,['-c','set -o pipefail; . "$1"; run_server_tests godspeed-image-verification "$2"','x',helper,log],{stdio:['ignore','pipe','pipe'],env:{...process.env,SERVER_TEST_DOCKER:path.join(dir,'bin','docker').split(path.sep).join('/'),...env}});
+ const child=spawn(bash,['-c','set -o pipefail; . "$1"; run_server_tests godspeed-image-verification "$2"','x',helper,log],{
+  cwd:dir,stdio:['ignore','pipe','pipe'],
+  env:{...process.env,PATH:'./bin'+path.delimiter+process.env.PATH,SERVER_TEST_DOCKER:'./bin/docker',...env},
+ });
  child.stdout.on('data',chunk=>{for(const line of chunk.toString().split('\n').filter(Boolean))seen.push({line,at:Date.now()-started});});
  const timer=setTimeout(()=>child.kill('SIGKILL'),limitMs);
  child.on('close',code=>{clearTimeout(timer);resolve({code,seen,ended:Date.now()-started,log});});
@@ -83,7 +86,11 @@ test('test.sh gives the server tests executable scratch and defaults to exactly 
  fs.mkdirSync(path.join(dir,'notebook','bin'),{recursive:true});
  fs.copyFileSync(fileURLToPath(new URL('../bin/godspeed-docker-model.mjs',import.meta.url)),path.join(dir,'notebook','bin','godspeed-docker-model.mjs'));
  // Let the pre-server probes finish, then fail the stand-in runner to stop at the real server gate.
- const bin=fakeDocker(dir,`[ "$1" = scripts/run-tests.mjs ] || exit 0
+ const bin=fakeDocker(dir,`case "$1" in
+ */.godspeed/model.mjs) exec cat > host-model-request ;;
+ scripts/run-tests.mjs) ;;
+ *) exit 0 ;;
+esac
 printf '%s\\0' "$@" > runner-argv
 printf '%s' "$TMPDIR" > runner-scratch
 echo 'not ok 1 - stand-in server test'
@@ -94,11 +101,14 @@ exit 1
 case "$1" in
  run) printf '%s\\0' "$@" > launch-argv ;;
  exec)
+  if [ "$3" = ps ]; then
+    echo '/usr/local/sbin/tini-static --'
+    exit 0
+  fi
   case "$*" in
    *' node scripts/run-tests.mjs '*)
     printf '%s\\0' "$@" > exec-argv
     exec "$(dirname "$0")/docker-exec" "$@" ;;
-   *'ps -o args= -p 1') echo '/usr/local/sbin/tini-static --' ;;
    *'ps -eo stat='*) echo 0 ;;
    *'test-addon-model.mjs --serve') touch model-ready ;;
    *'test -f /tmp/godspeed-addon-model-ready.json') test -f model-ready ;;
@@ -108,24 +118,36 @@ case "$1" in
   esac ;;
 esac
 `,{mode:0o755});
- const result=spawnSync(bash,[script,'fixture-image'],{
+ const image='fixture-image';
+ // A relative PATH entry works even when the absolute temp path contains a colon.
+ const result=spawnSync(bash,['-c',`
+  for shim in docker node; do
+   if [ "$(command -v "$shim")" != "./bin/$shim" ]; then
+    echo "Missing verifier stand-in: $shim" >&2
+    exit 127
+   fi
+  done
+  exec "$BASH" "$@"
+ `,'verifier',script,image],{
   cwd:dir,encoding:'utf8',timeout:15000,
-  env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,TMPDIR:dir,SERVER_TEST_DOCKER:'',SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:''},
+  env:{...process.env,PATH:'./bin'+path.delimiter+process.env.PATH,TMPDIR:dir,SERVER_TEST_DOCKER:'',SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:''},
  });
  assert.ifError(result.error);
  assert.equal(result.status,1,result.stdout+result.stderr);
  assert.equal(result.stdout.match(/^not ok 1 - stand-in server test$/gm)?.length,2,result.stdout);
+ assert.ok(fs.statSync(path.join(dir,'host-model-request')).size>0,'the host-model stand-in reads the request');
  assert.ok(!fs.existsSync(path.join(dir,'docker','full-candidate','evidence','prompt-archive.log')),
   'a failed server run stops verification before the archive check');
  const readArgs=file=>fs.readFileSync(path.join(dir,file),'utf8').split('\0').slice(0,-1);
  const launch=readArgs('launch-argv');
+ assert.equal(launch.at(-1),image,'the fixture image is the final Docker launch argument');
  const exec=readArgs('exec-argv');
  assert.ok(launch.includes('--name'),'the server launch names its container');
  const container=launch[launch.indexOf('--name')+1];
  assert.equal(exec[exec.indexOf('sh')-1],container,'the test runner executes in the launched container');
  const scratch=fs.readFileSync(path.join(dir,'runner-scratch'),'utf8');
  assert.match(scratch,/^\/tmp\/[^\s]+$/,'the runner gets a scratch path under /tmp');
- const mounts=launch.flatMap((arg,index)=>arg==='--tmpfs'?[launch[index+1]]:[]);
+ const mounts=launch.slice(0,-1).flatMap((arg,index)=>arg==='--tmpfs'?[launch[index+1]]:[]);
  assert.deepEqual(mounts.filter(mount=>mount.startsWith(scratch+':')),[scratch+':rw,exec,size=1g,mode=1777'],
   'the server launch mounts bounded executable scratch at the runner TMPDIR');
  assert.match(exec.at(-1),/^timeout 1800 node /,'the overall limit defaults to 1800 seconds');
