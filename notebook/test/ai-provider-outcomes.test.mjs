@@ -17,6 +17,8 @@ import {mediaObjectName} from '../core/media-names.mjs';
 import {hash} from '../core/records/store.mjs';
 
 const KEY='sk-fictional-861-secret';
+const FAST_WATCH={afterMs:50,timeoutMs:300};
+const SCHEMA_REQUEST=['/api/functions/generate_collection_schema',{prompt:'A collection for the books I read'}];
 // Anything the provider said must stay behind: its wording, its status numbers, the key, a stack.
 const RAW=/HTTP|\b[1-5]\d\d\b|Model provider|provider wording|Incorrect API key|invalid_api_key|SyntaxError|\bat .*\.mjs|127\.0\.0\.1|localhost/;
 
@@ -25,7 +27,7 @@ const RAW=/HTTP|\b[1-5]\d\d\b|Model provider|provider wording|Incorrect API key|
 // It counts every request it receives (state.calls), so the route test can prove a function the
 // dispatch declares false never reaches it (#900).
 function standIn(watch){
-  const state={mode:'ok',calls:0,networkPostDelayMs:0};
+  const state={mode:'ok',calls:0,networkPostDelayMs:0,delayedDisconnectElapsedMs:0};
   const ERROR_BODIES={
     refused401:[401,{error:{message:'Incorrect API key provided: '+KEY+' (provider wording)'}}],
     refused403:[403,{error:{message:'Forbidden, provider wording '+KEY}}],
@@ -46,8 +48,12 @@ function standIn(watch){
     req.on('error',()=>{});
     if(state.mode==='network'){
       const socket=req.socket;
-      if(req.method==='POST'&&state.networkPostDelayMs){
-        const timer=setTimeout(()=>socket.destroy(),state.networkPostDelayMs);
+      if(req.method==='POST'&&req.url==='/v1/chat/completions'&&state.networkPostDelayMs){
+        const receivedAt=performance.now();
+        const timer=setTimeout(()=>{
+          socket.destroy();
+          state.delayedDisconnectElapsedMs=performance.now()-receivedAt;
+        },state.networkPostDelayMs);
         socket.once('close',()=>clearTimeout(timer));
       }else socket.destroy();
       return;
@@ -67,7 +73,7 @@ function standIn(watch){
   const set=mode=>{
     if(state.mode==='hang'&&mode!=='hang')server.closeAllConnections?.();
     // A fast probe can fail before the original connection reports its own error.
-    Object.assign(STALL_WATCH,mode==='hang'?{...watch,afterMs:50,timeoutMs:300}:watch);
+    Object.assign(STALL_WATCH,mode==='hang'?{...watch,...FAST_WATCH}:watch);
     state.mode=mode;
   };
   return {state,set,close,port:0,server,url:'',address:()=>''};
@@ -132,7 +138,7 @@ function fixturesFor(seeded){
     '/api/functions/analyze-media':()=>[{storage_path:seeded.picture,media_type:'image',original_filename:'picture.png'}],
     '/api/functions/analyze-pdf':()=>[{storage_path:seeded.pdf,media_type:'pdf',original_filename:'agreement.pdf'}],
     '/api/functions/classify-profile-fact':()=>[{text:'My favourite colour is green'}],
-    '/api/functions/generate_collection_schema':()=>[{prompt:'A collection for the books I read'}],
+    [SCHEMA_REQUEST[0]]:()=>[SCHEMA_REQUEST[1]],
     '/api/functions/weekly-review':()=>[{}],
     '/api/functions/generate-group-briefing':()=>[{group_id:group.id}],
     '/api/functions/suggest-group-members':()=>[{group_id:group.id}],
@@ -177,9 +183,11 @@ test('a delayed network disconnect uses the default stall watch and says the AI 
   ai.set('hang');
   ai.set('network');
   // Hold the POST past the fast watch's first probe. The fixture still drops a probe immediately.
-  ai.state.networkPostDelayMs=150;
-  const answer=await post('/api/functions/generate_collection_schema',{prompt:'A collection for the books I read'});
+  ai.state.networkPostDelayMs=FAST_WATCH.afterMs+100;
+  const answer=await post(...SCHEMA_REQUEST);
   assert.deepEqual({...STALL_WATCH},watch);
+  assert.ok(ai.state.delayedDisconnectElapsedMs>FAST_WATCH.afterMs,
+    'the fixture closed the completion socket after the fast watch would have started');
   assert.equal(answer.status,400);
   assert.equal(JSON.parse(answer.text).error,AI_UNREACHABLE);
 });
