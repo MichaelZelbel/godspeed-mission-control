@@ -139,6 +139,7 @@ function automaticHarness(directory) {
   fs.mkdirSync(bin);
   for (const [command, script] of Object.entries({
     curl: `case "$*" in
+      *"/health") printf '%s\\n' "\${!#}" > "$HEALTH_URL" ;;
       *"GET"*) echo '301 https://localhost/dashboard' ;;
       *"POST"*) echo '308 https://localhost/dashboard' ;;
     esac`,
@@ -196,7 +197,7 @@ function automaticHarness(directory) {
         ...process.env, PATH: bin + path.delimiter + process.env.PATH, TMPDIR: directory,
         REAL_NODE: process.execPath, READY: ready, REMOVE_ERROR: 'yes', DOWN_ERROR: 'no', PREPARE_ERROR: 'no',
         FIXTURE_CA: path.join(directory, 'ca.pem'), CA_DESTINATION: path.join(directory, 'ca-destination'),
-        HARNESS_EVENTS: path.join(directory, 'harness-events'), ...options,
+        HARNESS_EVENTS: path.join(directory, 'harness-events'), HEALTH_URL: path.join(directory, 'health-url'), ...options,
       },
     });
     assert.ifError(result.error);
@@ -252,17 +253,25 @@ test('the automatic runner and verifier use the harness CA and survive an invali
   fs.writeFileSync(path.join(directory, 'ca.pem'), ca);
   const published = automaticHarness(directory)('yes', { REMOVE_ERROR: 'no' });
   assert.equal(published.status, 0, published.stderr);
+  const healthURL = new URL(fs.readFileSync(path.join(directory, 'health-url'), 'utf8').trim());
+  assert.equal(healthURL.protocol, 'http:');
+  assert.equal(healthURL.hostname, 'localhost');
+  assert.equal(healthURL.pathname, '/godspeed-install/health');
   const caFile = fs.readFileSync(path.join(directory, 'ca-destination'), 'utf8').trim();
   assert.deepEqual(fs.readFileSync(caFile), ca);
 
   const invitation = '/setup#invite=' + 'a'.repeat(64);
   let upstreamStatus = 600;
   const replies = [];
+  let unfinishedSocket;
   const upstream = https.createServer(wrongName, (req, res) => {
     replies.push(upstreamStatus);
     res.writeHead(upstreamStatus, { 'content-type': 'application/json' });
     if (upstreamStatus === 200) res.end(JSON.stringify({ path: invitation }));
-    else res.flushHeaders();
+    else if (upstreamStatus === 600) {
+      unfinishedSocket = res.socket;
+      res.flushHeaders();
+    } else res.end();
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
@@ -270,16 +279,24 @@ test('the automatic runner and verifier use the harness CA and survive an invali
   // Remap the fixture ports in the child processes so parallel jobs can use
   // ephemeral listeners while the real HTTPS request still verifies localhost.
   fs.writeFileSync(ports, `
+    const assert = require('node:assert/strict');
     const https = require('node:https');
     const { Server } = require('node:net');
     const request = https.request;
     https.request = (url, options, callback) => request(url, { ...options, port: ${upstream.address().port} }, callback);
     const listen = Server.prototype.listen;
-    Server.prototype.listen = function () {
+    Server.prototype.listen = function (port, host) {
+      assert.equal(port, ${Number(healthURL.port)});
+      assert.equal(host, '0.0.0.0');
       return listen.call(this, 0, '127.0.0.1', () => console.log(this.address().port));
     };
     const fetch = globalThis.fetch;
-    globalThis.fetch = (url, options) => fetch(url.replace('http://localhost:8794', process.env.FIXTURE_ORIGIN), options);
+    globalThis.fetch = (input, options) => {
+      const url = new URL(input);
+      assert.equal(url.origin, ${JSON.stringify(healthURL.origin)});
+      if (options?.headers?.origin) assert.equal(options.headers.origin, url.origin);
+      return fetch(new URL(url.pathname + url.search, process.env.FIXTURE_ORIGIN), options);
+    };
   `);
   const env = {
     ...process.env, GITHUB_ACTIONS: 'true', GODSPEED_TEST_INSTALL_CA: caFile,
@@ -299,18 +316,19 @@ test('the automatic runner and verifier use the harness CA and survive an invali
       env: { ...env, FIXTURE_ORIGIN: origin }, timeout: 5000,
     });
     async function bind() {
-      const started = await fetch(base + '/api/start', {
-        method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{}',
-      });
-      assert.equal(started.status, 201);
-      const ticket = await started.json();
-      const job = JSON.parse(fs.readFileSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'jobs', ticket.id + '.json')));
+      await run('./prepare-test.mjs');
+      const state = env.GODSPEED_TEST_INSTALL_STATE;
+      const ticket = JSON.parse(fs.readFileSync(path.join(state, 'ticket.json'), 'utf8'));
+      const jobFile = path.join(state, 'jobs', ticket.id + '.json');
+      const job = JSON.parse(fs.readFileSync(jobFile, 'utf8'));
+      const callback = 'http://host.docker.internal:' + healthURL.port + '/godspeed-install/api/ready/' + ticket.id;
+      assert.ok(fs.readFileSync(path.join(state, 'compose.yaml'), 'utf8').includes(callback));
       const ready = await fetch(base + '/api/ready/' + ticket.id, {
         method: 'POST', headers: { authorization: 'Bearer ' + job.callback },
         body: JSON.stringify({ hostname: 'localhost', setup: 'b'.repeat(64) }),
       });
       assert.equal(ready.status, 202);
-      fs.writeFileSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'ticket.json'), JSON.stringify(ticket));
+      return { ticket, jobFile };
     }
     async function expectFailure(reason) {
       await assert.rejects(run('./verify-test.mjs'), error => {
@@ -326,12 +344,44 @@ test('the automatic runner and verifier use the harness CA and survive an invali
     upstream.setSecureContext(valid);
     await expectFailure(/Error: Bootstrap HTTPS request failed\r?\n/);
     assert.deepEqual(replies, [600]);
-    assert.equal(fs.existsSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'invitation.txt')), false);
-    upstreamStatus = 200;
-    await bind();
-    await run('./verify-test.mjs');
-    assert.deepEqual(replies, [600, 200]);
-    assert.equal(fs.readFileSync(path.join(env.GODSPEED_TEST_INSTALL_STATE, 'invitation.txt'), 'utf8'), 'https://localhost' + invitation);
+    assert.ok(unfinishedSocket);
+    if (!unfinishedSocket.destroyed) {
+      await once(unfinishedSocket, 'close', { signal: AbortSignal.timeout(2000) });
+    }
+    const invitationFile = path.join(env.GODSPEED_TEST_INSTALL_STATE, 'invitation.txt');
+    assert.equal(fs.existsSync(invitationFile), false);
+    for (const [status, suffix] of [[200, invitation], [409, '/login']]) {
+      upstreamStatus = status;
+      const { ticket, jobFile } = await bind();
+      const poll = async () => {
+        const response = await fetch(base + '/api/status/' + ticket.id, {
+          headers: { authorization: 'Bearer ' + ticket.key },
+        });
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const saved = () => JSON.parse(fs.readFileSync(jobFile, 'utf8'));
+      fs.mkdirSync(jobFile + '.tmp');
+      if (status === 200) {
+        await expectFailure(/Could not save bootstrap readiness \(EISDIR\)/);
+        assert.equal(fs.existsSync(invitationFile), false);
+      } else {
+        assert.deepEqual(await poll(), { state: 'starting', bootstrapError: 'Could not save bootstrap readiness (EISDIR)' });
+      }
+      assert.equal(saved().state, 'starting');
+      assert.equal(saved().url, undefined);
+      fs.rmdirSync(jobFile + '.tmp');
+      const url = 'https://localhost' + suffix;
+      if (status === 200) {
+        await run('./verify-test.mjs');
+        assert.equal(fs.readFileSync(invitationFile, 'utf8'), url);
+      } else {
+        assert.deepEqual(await poll(), { state: 'ready', url });
+      }
+      assert.equal(saved().state, 'ready');
+      assert.equal(saved().url, url);
+    }
+    assert.deepEqual(replies, [600, 200, 200, 409, 409]);
   } finally {
     runner.kill();
     upstream.close();

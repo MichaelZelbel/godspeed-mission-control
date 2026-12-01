@@ -28,4 +28,4 @@ const fetcher = async (url, init) => {
     req.end(init.body);
   });
 };
-createInstaller({ directory: directory + '/jobs', origin: 'http://host.docker.internal:8794/godspeed-install', testing: true, hostnameFile, fetcher, allowedOrigins: ['http://localhost:8794'] }).server.listen(8794, '0.0.0.0');
+createInstaller({ directory: directory + '/jobs', origin: 'http://host.docker.internal:8794/godspeed-install', testing: true, hostnameFile, fetcher }).server.listen(8794, '0.0.0.0');
