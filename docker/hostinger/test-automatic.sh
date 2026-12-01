@@ -34,7 +34,7 @@ GODSPEED_VERIFY_INVITATION_URL=$(cat "$GODSPEED_TEST_INSTALL_STATE/invitation.tx
 export GODSPEED_VERIFY_ORIGIN=https://localhost
 test "$(curl --silent -o /dev/null -w '%{http_code}' http://localhost/dashboard)" = 308
 runtime=$(mktemp -d)
-npm install --prefix "$runtime" --no-audit --no-fund playwright@1.56.1 >/dev/null
+npm install --prefix "$runtime" --no-audit --no-fund playwright@1.65.1 >/dev/null
 "$runtime/node_modules/.bin/playwright" install --with-deps chromium >/dev/null
 export NODE_PATH="$runtime/node_modules"
 node docker/full-candidate/test-browser.cjs "$name" "$evidence"

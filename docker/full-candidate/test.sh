@@ -112,7 +112,7 @@ docker run -d --name "$name-https" --network "$network" --memory=256m --cpus=1 \
   -p 127.0.0.1:48443:443 -v "$evidence/Caddyfile:/etc/caddy/Caddyfile:ro" \
   caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d >/dev/null
 runtime=$(mktemp -d)
-npm install --prefix "$runtime" --no-audit --no-fund playwright@1.56.1 >/dev/null
+npm install --prefix "$runtime" --no-audit --no-fund playwright@1.65.1 >/dev/null
 # On a GitHub runner whose apt mirror does not resolve, fall back to archive.ubuntu.com first (ci-apt-mirror.sh, issue #442).
 . docker/full-candidate/ci-apt-mirror.sh
 ci_apt_prepare
