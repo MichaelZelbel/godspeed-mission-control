@@ -9,7 +9,7 @@ const hostnameFile = directory + '/hostname'; fs.writeFileSync(hostnameFile, 'lo
 const fetcher = async (url, init) => {
   if (url !== 'https://localhost/api/auth/bootstrap') throw Error('Unrecognized fixture server');
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { method: init.method, headers: init.headers, rejectUnauthorized: false, timeout: 10000 }, res => {
+    const req = https.request(url, { method: init.method, headers: init.headers, servername: 'localhost', rejectUnauthorized: false, timeout: 10000 }, res => {
       let body = ''; res.on('data', chunk => body += chunk); res.on('end', () => resolve(new Response(body, { status: res.statusCode })));
     });
     req.on('error', reject); req.on('timeout', () => req.destroy(Error('Fixture timed out'))); req.end(init.body);
