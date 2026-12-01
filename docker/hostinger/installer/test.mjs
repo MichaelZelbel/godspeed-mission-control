@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { composeFor } from './compose.mjs';
 import { createInstaller } from './server.mjs';
 import { WebAuth } from '../../../notebook/server/web-auth.mjs';
 
@@ -41,6 +42,17 @@ async function fixture() {
     },
   };
 }
+
+test('only the disposable Traefik deployment uses a local TLS issuer', () => {
+  const job = { id: 'a'.repeat(64), callback: 'b'.repeat(64) };
+  const origin = 'https://install.example/godspeed-install';
+  const fixture = composeFor(job, { origin, testing: true });
+  assert.match(fixture, /tls internal/);
+  assert.doesNotMatch(fixture, /issuer acme/);
+  const production = composeFor(job, { origin });
+  assert.match(production, /issuer acme.*disable_http_challenge/);
+  assert.doesNotMatch(production, /tls internal/);
+});
 
 test('private link prepares complete deployment without fields and opens real owner creation', async () => {
   const f = await fixture();
