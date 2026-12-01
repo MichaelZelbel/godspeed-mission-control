@@ -103,7 +103,25 @@ test('the real server-test call: a failure shown at once, the hang cut at the bo
  for(const text of ['ok 1 - fine','not ok 2 - test/hangs.test.mjs','# a comment'])assert.ok(kept.includes(text),text+' is in the kept log');
 });
 
-test('test.sh gives the server tests executable scratch and defaults to exactly 1800 seconds overall and 180000 ms per test',t=>{
+test('the real server-test helper succeeds and test.sh has no direct runner invocation',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-image-run-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const bin=fakeDocker(dir,`printf '%s\\0' "$@" > runner-argv
+echo '# tests 1'
+echo '# pass 1'
+echo '# fail 0'
+echo '# cancelled 0'
+`);
+ const result=await callRun(dir,bin,{SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:''});
+ assert.equal(result.code,0);
+ assert.deepEqual(result.seen.map(entry=>entry.line),['# tests 1','# pass 1','# fail 0','# cancelled 0']);
+ assert.deepEqual(fs.readFileSync(path.join(dir,'runner-argv'),'utf8').split('\0'),
+  ['scripts/run-tests.mjs','--test-reporter=tap','--test-timeout=180000','test/*.test.mjs','']);
+ const script=fs.readFileSync(fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)),'utf8');
+ assert.match(script,/run_server_tests "\$name" "\$evidence\/server-tests\.log" \|\| \{ server_test_failure_summary/);
+ assert.ok(!script.includes('run-tests.mjs'),'test.sh holds no second copy of the invocation');
+});
+
+test('test.sh runs server tests at the committed limits with executable scratch and stops on failure',t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-image-run-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const script=fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)).split(path.sep).join('/');
  fs.mkdirSync(path.join(dir,'notebook','bin'),{recursive:true});
@@ -180,13 +198,15 @@ esac
  });
  const boundary=tokens.find(token=>token.kind==='positional');
  assert.deepEqual(launch.slice(boundary?.index??launch.length),[image],'the fixture image is the only argument after Docker launch options');
+ assert.equal(values.cpus,'2','the server launch is limited to 2 CPUs');
+ assert.equal(values.memory,'2g','the server launch is limited to 2 GiB');
  const exec=readArgs('exec-argv');
  assert.deepEqual(exec.slice(-6,-1),['-w','/opt/godspeed/kit/notebook',values.name,'sh','-c'],
   'the runner uses the notebook workdir in the launched container');
  const scratch=fs.readFileSync(path.join(dir,'runner-scratch'),'utf8');
  assert.match(scratch,/^\/tmp\/[^\s]+$/,'the runner gets a scratch path under /tmp');
  const mounts=values.tmpfs??[];
- assert.deepEqual(mounts.filter(mount=>mount.startsWith(scratch+':')),[scratch+':rw,exec,size=1g,mode=1777'],
+ assert.deepEqual(mounts.filter(mount=>mount.split(':',1)[0]===scratch),[scratch+':rw,exec,size=1g,mode=1777'],
   'the server launch mounts bounded executable scratch at the runner TMPDIR');
  assert.match(exec.at(-1),/^timeout 1800 node /,'the overall limit defaults to 1800 seconds');
  assert.deepEqual(readArgs('runner-argv'),['scripts/run-tests.mjs','--test-reporter=tap','--test-timeout=180000','test/*.test.mjs']);
