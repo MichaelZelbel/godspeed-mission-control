@@ -48,7 +48,7 @@ function standIn(watch){
     req.on('error',()=>{});
     if(state.mode==='network'){
       const socket=req.socket;
-      if(req.method==='POST'&&req.url==='/v1/chat/completions'&&state.networkPostDelayMs){
+      if(req.method==='POST'&&state.networkPostDelayMs){
         const receivedAt=performance.now();
         const timer=setTimeout(()=>{
           socket.destroy();
