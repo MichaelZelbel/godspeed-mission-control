@@ -77,27 +77,59 @@ test('the real server-test call: a failure shown at once, the hang cut at the bo
  for(const text of ['ok 1 - fine','not ok 2 - test/hangs.test.mjs','# a comment'])assert.ok(kept.includes(text),text+' is in the kept log');
 });
 
-test('the real server-test call asks for exactly 1800 seconds overall and 180000 ms per test, and test.sh uses it',async t=>{
+test('test.sh gives the server tests executable scratch and defaults to exactly 1800 seconds overall and 180000 ms per test',t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-image-run-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
- const argv=path.join(dir,'argv.txt').split(path.sep).join('/');
- const scratch=path.join(dir,'scratch.txt').split(path.sep).join('/');
- // The stand-in node records how it was called; `timeout` runs it, so the overall limit is the first thing it sees.
- fakeDocker(dir,"echo \"$@\" > "+argv+"\nprintf '%s' \"$TMPDIR\" > "+scratch+"\necho '# tests 1'\necho '# pass 1'\necho '# fail 0'\necho '# cancelled 0'\n");
- const result=await callRun(dir,{SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:'',TMPDIR:dir});
- assert.equal(result.code,0);
- // The glob is expanded by the shell, so what the runner gets is the test files in this folder.
- assert.ok(fs.readFileSync(argv,'utf8').startsWith('scripts/run-tests.mjs --test-reporter=tap --test-timeout=180000 test/'),'TAP is asked for by name and the per-test limit is 180000 ms by default');
- const helperText=fs.readFileSync(helper,'utf8');
- assert.ok(helperText.includes('timeout ${SERVER_TEST_OVERALL_LIMIT:-1800} node'),'the overall limit defaults to 1800 seconds');
- assert.ok(helperText.includes('--test-timeout=${SERVER_TEST_EACH_LIMIT_MS:-180000}'),'the per-test limit defaults to 180000 ms');
- const script=fs.readFileSync(fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)),'utf8');
- assert.match(script,/run_server_tests "\$name" "\$evidence\/server-tests\.log" \|\| \{ server_test_failure_summary/,'test.sh makes this call and falls back to the summary');
- assert.ok(!script.includes('run-tests.mjs'),'test.sh holds no second copy of the invocation');
- const mounted=script.match(/--tmpfs "\$(\w+):rw,exec,size=1g,mode=1777"/);
- assert.ok(mounted,'test.sh mounts bounded scratch space that can run fixture scripts');
- const configured=helperText.match(new RegExp('^'+mounted[1]+'=(/tmp/[^\\s]+)$','m'));
- assert.ok(configured,'test.sh and the server invocation share a path under /tmp');
- assert.equal(fs.readFileSync(scratch,'utf8'),configured[1],'the server exec sets TMPDIR to the mount');
+ const script=fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)).split(path.sep).join('/');
+ fs.mkdirSync(path.join(dir,'notebook','bin'),{recursive:true});
+ fs.copyFileSync(fileURLToPath(new URL('../bin/godspeed-docker-model.mjs',import.meta.url)),path.join(dir,'notebook','bin','godspeed-docker-model.mjs'));
+ // Let the pre-server probes finish, then fail the stand-in runner to stop at the real server gate.
+ const bin=fakeDocker(dir,`[ "$1" = scripts/run-tests.mjs ] || exit 0
+printf '%s\\0' "$@" > runner-argv
+printf '%s' "$TMPDIR" > runner-scratch
+echo 'not ok 1 - stand-in server test'
+exit 1
+`);
+ fs.renameSync(path.join(bin,'docker'),path.join(bin,'docker-exec'));
+ fs.writeFileSync(path.join(bin,'docker'),`#!/bin/sh
+case "$1" in
+ run) printf '%s\\0' "$@" > launch-argv ;;
+ exec)
+  case "$*" in
+   *' node scripts/run-tests.mjs '*)
+    printf '%s\\0' "$@" > exec-argv
+    exec "$(dirname "$0")/docker-exec" "$@" ;;
+   *'ps -o args= -p 1') echo '/usr/local/sbin/tini-static --' ;;
+   *'ps -eo stat='*) echo 0 ;;
+   *'test-addon-model.mjs --serve') touch model-ready ;;
+   *'test -f /tmp/godspeed-addon-model-ready.json') test -f model-ready ;;
+   *'process.kill(p.pid,'*) rm model-ready ;;
+   *'mc-mail.js setup --check') echo 'Hermes: the mail tool answers' ;;
+   *'mc-mail.js connect gmail-imap') echo '  docker exec -it -u hermes godspeed-image-verification connect gmail-imap' ;;
+  esac ;;
+esac
+`,{mode:0o755});
+ const result=spawnSync(bash,[script,'fixture-image'],{
+  cwd:dir,encoding:'utf8',timeout:15000,
+  env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,TMPDIR:dir,SERVER_TEST_DOCKER:'',SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:''},
+ });
+ assert.ifError(result.error);
+ assert.equal(result.status,1,result.stdout+result.stderr);
+ assert.equal(result.stdout.match(/^not ok 1 - stand-in server test$/gm)?.length,2,result.stdout);
+ assert.ok(!fs.existsSync(path.join(dir,'docker','full-candidate','evidence','prompt-archive.log')),
+  'a failed server run stops verification before the archive check');
+ const readArgs=file=>fs.readFileSync(path.join(dir,file),'utf8').split('\0').slice(0,-1);
+ const launch=readArgs('launch-argv');
+ const exec=readArgs('exec-argv');
+ assert.ok(launch.includes('--name'),'the server launch names its container');
+ const container=launch[launch.indexOf('--name')+1];
+ assert.equal(exec[exec.indexOf('sh')-1],container,'the test runner executes in the launched container');
+ const scratch=fs.readFileSync(path.join(dir,'runner-scratch'),'utf8');
+ assert.match(scratch,/^\/tmp\/[^\s]+$/,'the runner gets a scratch path under /tmp');
+ const mounts=launch.flatMap((arg,index)=>arg==='--tmpfs'?[launch[index+1]]:[]);
+ assert.deepEqual(mounts.filter(mount=>mount.startsWith(scratch+':')),[scratch+':rw,exec,size=1g,mode=1777'],
+  'the server launch mounts bounded executable scratch at the runner TMPDIR');
+ assert.match(exec.at(-1),/^timeout 1800 node /,'the overall limit defaults to 1800 seconds');
+ assert.deepEqual(readArgs('runner-argv'),['scripts/run-tests.mjs','--test-reporter=tap','--test-timeout=180000','test/*.test.mjs']);
 });
 
 test('a run that fails before any test result (docker exec: the container is not running) shows the last lines of its output and exits non-zero; a normal run stays TAP-only',async t=>{
