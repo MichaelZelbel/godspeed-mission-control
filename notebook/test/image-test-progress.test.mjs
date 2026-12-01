@@ -52,7 +52,7 @@ test('the failure summary of the fallback shows a non-zero cancelled count, the 
 const fakeDocker=(dir,body)=>{
  const bin=path.join(dir,'bin');fs.mkdirSync(bin,{recursive:true});
  // `docker exec ... <name> sh -c "<command>"`: run the command here, with a `node` that is the stand-in for the test run.
- fs.writeFileSync(path.join(bin,'docker'),'#!/bin/sh\nshift\nwhile [ "$1" != sh ]; do shift; done\nshift\nPATH="'+bin.split(path.sep).join('/')+':$PATH"; export PATH\nexec sh "$@"\n',{mode:0o755});
+ fs.writeFileSync(path.join(bin,'docker'),'#!/bin/sh\nshift\nwhile [ "$1" != sh ]; do\n if [ "$1" = -e ]; then\n  case "$2" in TMPDIR=*) export "$2";; esac\n  shift\n fi\n shift\ndone\nshift\nPATH="'+bin.split(path.sep).join('/')+':$PATH"; export PATH\nexec sh "$@"\n',{mode:0o755});
  fs.writeFileSync(path.join(bin,'node'),'#!/bin/sh\n'+body,{mode:0o755});
  return bin.split(path.sep).join('/');
 };
@@ -80,9 +80,10 @@ test('the real server-test call: a failure shown at once, the hang cut at the bo
 test('the real server-test call asks for exactly 1800 seconds overall and 180000 ms per test, and test.sh uses it',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-image-run-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const argv=path.join(dir,'argv.txt').split(path.sep).join('/');
+ const scratch=path.join(dir,'scratch.txt').split(path.sep).join('/');
  // The stand-in node records how it was called; `timeout` runs it, so the overall limit is the first thing it sees.
- fakeDocker(dir,"echo \"$@\" > "+argv+"\necho '# tests 1'\necho '# pass 1'\necho '# fail 0'\necho '# cancelled 0'\n");
- const result=await callRun(dir,{SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:''});
+ fakeDocker(dir,"echo \"$@\" > "+argv+"\nprintf '%s' \"$TMPDIR\" > "+scratch+"\necho '# tests 1'\necho '# pass 1'\necho '# fail 0'\necho '# cancelled 0'\n");
+ const result=await callRun(dir,{SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:'',TMPDIR:dir});
  assert.equal(result.code,0);
  // The glob is expanded by the shell, so what the runner gets is the test files in this folder.
  assert.ok(fs.readFileSync(argv,'utf8').startsWith('scripts/run-tests.mjs --test-reporter=tap --test-timeout=180000 test/'),'TAP is asked for by name and the per-test limit is 180000 ms by default');
@@ -92,6 +93,11 @@ test('the real server-test call asks for exactly 1800 seconds overall and 180000
  const script=fs.readFileSync(fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)),'utf8');
  assert.match(script,/run_server_tests "\$name" "\$evidence\/server-tests\.log" \|\| \{ server_test_failure_summary/,'test.sh makes this call and falls back to the summary');
  assert.ok(!script.includes('run-tests.mjs'),'test.sh holds no second copy of the invocation');
+ const mounted=script.match(/--tmpfs "\$(\w+):rw,size=512m,mode=1777"/);
+ assert.ok(mounted,'test.sh mounts bounded scratch space');
+ const configured=helperText.match(new RegExp('^'+mounted[1]+'=(/[^\\s]+)$','m'));
+ assert.ok(configured,'test.sh and the server invocation share a scratch path');
+ assert.equal(fs.readFileSync(scratch,'utf8'),configured[1],'the server exec sets TMPDIR to the mount');
 });
 
 test('a run that fails before any test result (docker exec: the container is not running) shows the last lines of its output and exits non-zero; a normal run stays TAP-only',async t=>{

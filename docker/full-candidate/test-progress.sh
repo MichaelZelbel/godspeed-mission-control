@@ -3,6 +3,7 @@
 # the moment they are printed, so a hang right after a failure still names the failing test (grep is line-buffered because its output
 # is a pipe when CI captures it, and a block-buffered grep would show nothing until the process ended).
 TAP_SELECT='^not ok|^# (tests|pass|fail|cancelled)'
+SERVER_TEST_SCRATCH=/run/godspeed-server-tests
 server_test_progress() {
   tee "$1" | grep --line-buffered -E "$TAP_SELECT"
 }
@@ -23,7 +24,7 @@ server_test_failure_summary() {
 # ends with the test's name instead of silently using up the job (6 November 2026: 35 minutes of nothing). The limits are variables
 # only so that a test can use short ones; the TAP reporter is asked for by name because Node's default is the spec reporter on a terminal; the defaults are the real ones. SERVER_TEST_DOCKER is the docker command (a test's stand-in).
 run_server_tests() { # <container> <evidence log>
-  "${SERVER_TEST_DOCKER:-docker}" exec -e GODSPEED_ORIGINAL_RUNTIME=off -w /opt/godspeed/kit/notebook "$1" \
+  "${SERVER_TEST_DOCKER:-docker}" exec -e "TMPDIR=$SERVER_TEST_SCRATCH" -e GODSPEED_ORIGINAL_RUNTIME=off -w /opt/godspeed/kit/notebook "$1" \
     sh -c "timeout ${SERVER_TEST_OVERALL_LIMIT:-1800} node scripts/run-tests.mjs --test-reporter=tap --test-timeout=${SERVER_TEST_EACH_LIMIT_MS:-180000} test/*.test.mjs" 2>&1 \
     | server_test_progress "$2"
 }

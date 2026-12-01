@@ -23,6 +23,7 @@ docker run -d --name "$name" --network "$network" --memory=2g --cpus=2 \
   --label com.docker.compose.config-hash=addon-model-verification \
   --label com.docker.compose.container-number=1 --label com.docker.compose.oneoff=False \
   --mount "type=volume,src=$volume,dst=/opt/data/full-candidate" \
+  --tmpfs "$SERVER_TEST_SCRATCH:rw,size=512m,mode=1777" \
   -e "GODSPEED_ACCESS_TOKEN=$GODSPEED_VERIFY_SETUP_CODE" -e GODSPEED_TELEGRAM_API=http://127.0.0.1:8081 \
   -e GODSPEED_PROMPT_HARVEST_FIRST=3 -e GODSPEED_PROMPT_HARVEST_EVERY=5 "$image" >/dev/null
 for attempt in $(seq 1 90); do
