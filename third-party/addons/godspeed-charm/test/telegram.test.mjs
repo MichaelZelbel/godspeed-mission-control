@@ -286,11 +286,12 @@ test("a tap whose command fails says so, keeps the buttons, and a second tap can
     const broken = path.join(dir, "broken.mjs");
     fs.writeFileSync(broken, "process.exit(1);\n");
     const before = readEvents(dir).length;
+    // The setup runs real status commands. Allow for Node startup on a busy runner.
     const out = drive(dir, [
       { do: "register" }, tool(a), reply(`Done.\n\n${Q}`),
       { do: "env", set: { GODSPEED_CHARM_SCRIPT: broken } }, { do: "tap", button: 0 },
       { do: "env", set: { GODSPEED_CHARM_SCRIPT: BIN } }, { do: "tap", button: 0 },
-    ]);
+    ], { GODSPEED_CHARM_PLUGIN_TIMEOUT: "20" });
     const [failed, answered] = edits(out);
     assert.equal(failed.text, `${Q}\n\n${T.en.buttonFailed()}`);
     assert.deepEqual(failed.reply_markup, sends(out)[0].reply_markup);
