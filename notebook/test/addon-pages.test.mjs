@@ -17,7 +17,7 @@ page.on('upgrade',(req,socket)=>{socket.end('HTTP/1.1 101 Switching Protocols\\r
 page.listen(Number(process.argv[2]),'127.0.0.1');
 `;
 const freePort=()=>new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const {port}=s.address();s.close(()=>resolve(port));});});
-const wait=async(check,ms=8000)=>{const end=Date.now()+ms;for(;;){const value=await check();if(value)return value;if(Date.now()>end)throw Error('timed out');await new Promise(r=>setTimeout(r,50));}};
+const wait=async(check,ms=8000)=>{const end=performance.now()+ms;for(;;){const value=await check();if(value)return value;if(performance.now()>end)throw Error('timed out');await new Promise(r=>setTimeout(r,50));}};
 function request(port,route,{method='GET',host,headers={},body}={}){
   return new Promise((resolve,reject)=>{
     const req=http.request({host:'127.0.0.1',port,path:route,method,headers:{...(host?{Host:host}:{}),...(body?{'Content-Type':'application/json'}:{}),...headers}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));});
@@ -101,14 +101,25 @@ test('a page file with a bad id or the notebook\'s own port is refused with one 
 
 test('the supervisor restarts a killed page no sooner than the gap, and follows the file when it changes or goes',async t=>{
   const {root,write,spec}=workspace('godspeed-addon-page-life-'),lines=[];
-  const pages=new AddonPages({root,ownPorts:()=>[],scan:50,restartGap:600,log:line=>lines.push(line)});
+  const restartGap=600;
+  const pages=new AddonPages({root,ownPorts:()=>[],scan:50,restartGap,log:line=>lines.push(line)});
   t.after(async()=>{await pages.close();fs.rmSync(root,{recursive:true,force:true});});
-  const first=await freePort();write('test',spec(first));pages.start();
+  const first=await freePort();write('test',spec(first));
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  pages.update();
+  const page=pages.pages.get('test');
   const get=(port)=>new Promise(resolve=>http.get({host:'127.0.0.1',port,path:'/'},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve(JSON.parse(text)));}).on('error',()=>resolve(null)));
   const one=await wait(()=>get(first));
-  const killedAt=Date.now();process.kill(one.pid);
+  process.kill(one.pid);
+  await wait(()=>page.child===null);
+  t.mock.timers.tick(restartGap-1);
+  pages.update();
+  assert.equal(page.child,null,'the supervisor started a child before the restart gap elapsed');
+  t.mock.timers.tick(1);
+  pages.start();
+  assert.ok(page.child,'the supervisor did not start a child at the restart gap');
+  t.mock.timers.reset();
   const two=await wait(async()=>{const seen=await get(first);return seen&&seen.pid!==one.pid&&seen;});
-  assert.ok(Date.now()-killedAt>=400,'restarted after '+(Date.now()-killedAt)+' ms');
   const second=await freePort();write('test',spec(second));
   const moved=await wait(()=>get(second));
   await wait(async()=>!alive(two.pid));
