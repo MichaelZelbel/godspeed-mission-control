@@ -17,7 +17,7 @@ import {mediaObjectName} from '../core/media-names.mjs';
 import {hash} from '../core/records/store.mjs';
 
 const KEY='sk-fictional-861-secret';
-const FAST_WATCH={afterMs:50,timeoutMs:300};
+const FAST_WATCH={afterMs:50,timeoutMs:300,everyMs:60000};
 const SCHEMA_REQUEST=['/api/functions/generate_collection_schema',{prompt:'A collection for the books I read'}];
 // Anything the provider said must stay behind: its wording, its status numbers, the key, a stack.
 const RAW=/HTTP|\b[1-5]\d\d\b|Model provider|provider wording|Incorrect API key|invalid_api_key|SyntaxError|\bat .*\.mjs|127\.0\.0\.1|localhost/;
@@ -73,7 +73,7 @@ function standIn(watch){
   const set=mode=>{
     if(state.mode==='hang'&&mode!=='hang')server.closeAllConnections?.();
     // A fast probe can fail before the original connection reports its own error.
-    Object.assign(STALL_WATCH,mode==='hang'?{...watch,...FAST_WATCH}:watch);
+    Object.assign(STALL_WATCH,mode==='network'?watch:FAST_WATCH);
     state.mode=mode;
   };
   return {state,set,close,port:0,server,url:'',address:()=>''};
@@ -86,6 +86,7 @@ async function notebook(t,env={}){
   // Skip retry delays in this test process so a retried 5xx fails at once.
   const waits=[...RETRY_WAITS],watch={...STALL_WATCH};
   RETRY_WAITS[0]=RETRY_WAITS[1]=0;
+  Object.assign(STALL_WATCH,FAST_WATCH);
   const {createService}=await import('../server/main.mjs');const service=await createService({root:path.join(root,'workspace'),port:0});
   const ai=standIn(watch);await new Promise(resolve=>ai.server.listen(0,'127.0.0.1',resolve));
   ai.url='http://127.0.0.1:'+ai.server.address().port+'/v1/chat/completions';
@@ -193,12 +194,14 @@ test('a delayed network disconnect uses the default stall watch and says the AI 
 });
 
 test('every AI route is driven through every outcome, and says its one plain sentence',async t=>{
+  const watch={...STALL_WATCH};
   const seededN=await seeded(t),fixtures=fixturesFor(seededN),run=seededN.run,AI_ROUTES=aiRoutes();
   assert.deepEqual(Object.keys(fixtures).sort(),[...AI_ROUTES].sort(),'the routes the test drives are exactly the ones the module lists');
   const connectionRoutes=['/api/backup-ai','/api/provider'];
   const index=seededN.service.domains.index;
   for(const mode of Object.keys(MODE_CAUSE)){
     seededN.ai.set(mode);
+    assert.deepEqual({...STALL_WATCH},mode==='network'?watch:FAST_WATCH,mode+' stall watch');
     // The backup's leg goes first: a connected main AI must not be the backup's own service, so the
     // backup connects against the localhost name of the same stand-in while the main is saved under
     // 127.0.0.1; the provider's own leg may then reconnect it.
