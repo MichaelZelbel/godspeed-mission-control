@@ -80,8 +80,12 @@ describe("saving a moment with an AI connected in Settings and no chat opened", 
     cleanups.push(notebook.close);
     const nativeFetch = fetch, routes: string[] = [];
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
-      if (String(url).startsWith("/api/")) routes.push(String(url));
-      return nativeFetch(String(url).startsWith("/api/") ? notebook.base + url : url, init);
+      if (!String(url).startsWith("/api/")) return nativeFetch(url, init);
+      routes.push(String(url));
+      // A stalled worker can try to reuse a socket the notebook already closed.
+      const headers = new Headers(init?.headers);
+      headers.set("Connection", "close");
+      return nativeFetch(notebook.base + url, { ...init, headers });
     });
 
     // A fresh notebook has no AI.
