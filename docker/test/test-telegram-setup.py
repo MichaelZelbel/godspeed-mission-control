@@ -219,6 +219,7 @@ runpy.run_path(program, run_name="__main__")
 
 def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, prepare=None, state=None,
                  hermes_config=None, block_http=False, scratch=None):
+    print("== %s" % name)
     tmp = tempfile.mkdtemp(prefix="tg-setup-", dir=scratch)
     attempts = Path(tmp) / "blocked-http"
     observer_error = None
@@ -226,7 +227,9 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
         try:
             attempts.write_text("", encoding="ascii")
         except OSError as exc:
-            observer_error = f"Could not create the Bot API attempt record: {exc}"
+            return {"rc": "not started", "subprocess_secs": 0.0, "stdout": "", "stderr": "",
+                    "log": "", "blocked_http": None,
+                    "observer_error": f"Could not create the Bot API attempt record: {exc}"}
     home, fakes = os.path.join(tmp, "home"), os.path.join(tmp, "fake")
     os.makedirs(home)
     os.makedirs(fakes)
@@ -270,23 +273,19 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
     env.update(extra_env or {})
     env["GODSPEED_TG_LOG"] = os.path.join(home, "logs", "godspeed-telegram-setup.log")
     argv = [sys.executable, "-c", BLOCK_HTTP, PROGRAM, str(attempts)] if block_http else [sys.executable, PROGRAM]
-    print("== %s" % name)
     t0 = time.time()
     try:
-        if observer_error:
-            rc, stdout, stderr, subprocess_secs = "not started", "", "", 0.0
-        else:
-            subprocess_start = time.monotonic()
+        subprocess_start = time.monotonic()
+        try:
             try:
-                try:
-                    p = subprocess.run(argv, env=env, capture_output=True, encoding="utf-8", errors="replace",
-                                       timeout=timeout)
-                finally:
-                    subprocess_secs = time.monotonic() - subprocess_start
-            except subprocess.TimeoutExpired as e:
-                rc, stdout, stderr = "timeout", captured_text(e.stdout), captured_text(e.stderr)
-            else:
-                rc, stdout, stderr = p.returncode, p.stdout, p.stderr
+                p = subprocess.run(argv, env=env, capture_output=True, encoding="utf-8", errors="replace",
+                                   timeout=timeout)
+            finally:
+                subprocess_secs = time.monotonic() - subprocess_start
+        except subprocess.TimeoutExpired as e:
+            rc, stdout, stderr = "timeout", captured_text(e.stdout), captured_text(e.stderr)
+        else:
+            rc, stdout, stderr = p.returncode, p.stdout, p.stderr
     finally:
         srv.shutdown()
     out = stdout + stderr
@@ -299,9 +298,7 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
             return ""
     blocked_http = 0
     if block_http:
-        if observer_error:
-            blocked_http = None
-        elif rc == OBSERVER_FAILURE:
+        if rc == OBSERVER_FAILURE:
             blocked_http, observer_error = None, "Could not record a Bot API attempt"
         else:
             try:
@@ -444,24 +441,19 @@ def test_endpoint_launch_delay():
 def test_endpoint_attempt_record_creation():
     first, second = "http://example.test/proxy", "ftp://127.0.0.1"
     output = StringIO()
-    write_text = Path.write_text
-    creation_failed = False
-
-    def fail_first_creation(path, *args, **kwargs):
-        nonlocal creation_failed
-        if path.name == "blocked-http" and not creation_failed:
-            creation_failed = True
-            raise OSError("injected attempt record creation failure")
-        return write_text(path, *args, **kwargs)
-
+    mkdtemp = tempfile.mkdtemp
     vectors = {"accepted": [], "rejected": [first, second],
                "ambiguous_numeric_ipv4": {"schemes": [], "hosts": []}}
-    with tempfile.TemporaryDirectory() as scratch, redirect_stdout(output), patch.dict(globals(), FAILS=0), \
-            patch.object(tempfile, "tempdir", scratch), patch.object(json, "load", return_value=vectors), \
-            patch.object(Path, "write_text", fail_first_creation), \
-            patch.object(subprocess, "run", wraps=subprocess.run) as run:
-        test_telegram_api_endpoint()
-        failures = FAILS
+    with tempfile.TemporaryDirectory() as scratch:
+        # A file in place of the first fixture directory blocks every write beneath it.
+        unusable = Path(scratch) / "unusable-fixture"
+        unusable.touch()
+        with redirect_stdout(output), patch.dict(globals(), FAILS=0), \
+                patch.object(json, "load", return_value=vectors), \
+                patch.object(tempfile, "mkdtemp", side_effect=[str(unusable), mkdtemp(dir=scratch)]), \
+                patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            test_telegram_api_endpoint()
+            failures = FAILS
     printed = output.getvalue()
     check("attempt record creation failure skips that child and the next endpoint still passes",
           run.call_count == 1 and failures == 3
@@ -469,8 +461,11 @@ def test_endpoint_attempt_record_creation():
           and f"FAIL  setup makes no Bot API requests: {first}" in printed
           and f"FAIL  setup logs the endpoint refusal: {first}" in printed
           and "status='not started' elapsed=0.000s requests=unavailable" in printed
-          and "injected attempt record creation failure" in printed
-          and f"PASS  setup makes no Bot API requests: {second}" in printed)
+          and "Could not create the Bot API attempt record:" in printed
+          and "unusable-fixture" in printed
+          and f"PASS  setup exits with code 1: {second}" in printed
+          and f"PASS  setup makes no Bot API requests: {second}" in printed
+          and f"PASS  setup logs the endpoint refusal: {second}" in printed)
 
 
 def test_endpoint_request_attempt():
@@ -508,6 +503,7 @@ def fail_attempt_append(file, mode="r", *args, **kwargs):
 
 setup = runpy.run_path({PROGRAM!r})
 setup["log"]({ENDPOINT_REFUSAL!r})
+print("completed child stdout marker")
 tg = setup["tg"]
 tg.__globals__["API"] = "https://example.test/other-destination"
 tg.__globals__["TOKEN"] = "123:synthetic"
@@ -538,7 +534,16 @@ raise SystemExit(1)
                   and result["rc"] == status and not result["fake"].requests
                   and f"PASS  setup logs the endpoint refusal: {endpoint}" in printed
                   and f"FAIL  setup makes no Bot API requests: {endpoint}" in printed
-                  and f"requests={count}\n" in printed and diagnostic in printed)
+                  and f"requests={count}\n" in printed)
+            if fault == "write":
+                stdout_line = next((line for line in printed.splitlines() if line.startswith("  stdout=")), "")
+                stderr_line = next((line for line in printed.splitlines() if line.startswith("  stderr=")), "")
+                marker = "completed child stdout marker"
+                check("completed endpoint diagnostics attribute stdout and stderr separately",
+                      marker in stdout_line and diagnostic not in stdout_line
+                      and diagnostic in stderr_line and marker not in stderr_line)
+            if fault == "read":
+                check("the endpoint verdict reports the attempt record read error", diagnostic in printed)
 
 
 def test_endpoint_subprocess_diagnostics():
