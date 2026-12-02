@@ -278,7 +278,7 @@ async function webDoor(service){
  };
 }
 
-test('the receiver on a server: a wrong token stores nothing, the right one keeps the day, nothing logs the token or the sender',async t=>{
+test('the receiver on a server: a wrong token stores nothing, the right one keeps the day, and logs keep the upload private',async t=>{
  const root=serverRoot('godspeed-phone-server-'),service=await createService({root,port:0,webPort:0}),logged=[];
  const originals={error:console.error,log:console.log,warn:console.warn};
  for(const name of Object.keys(originals))console[name]=(...args)=>logged.push(args.join(' '));
@@ -288,9 +288,10 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  for(const route of ['/ingest/'+token.slice(1),'/ingest/','/ingest','/ingest/'+token+'/x'])assert.equal((await request(port,route,{method:'POST',body:{data:{}}})).status,404,route);
  assert.equal((await request(port,'/ingest/'+token)).status,404);
  assert.equal(fs.existsSync(raw),false);
- const body={data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',123])])};
+ const stepCount=123;
+ const body={data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',stepCount])])};
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',body})).status,200);
- assert.equal(days(service.store)['2026-11-04 steps'],123);
+ assert.equal(days(service.store)['2026-11-04 steps'],stepCount);
  if(process.platform!=='win32'){
   assert.equal(fs.statSync(raw).mode&0o777,0o700);
   for(const file of fs.readdirSync(raw))assert.equal(fs.statSync(path.join(raw,file)).mode&0o777,0o600);
@@ -300,9 +301,16 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  const before=fs.readdirSync(raw).map(f=>fs.readFileSync(path.join(raw,f),'utf8'));
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',raw:'{"data":{"pad":"'+'x'.repeat(21*1024*1024)+'"}}'})).status,413);
  assert.deepEqual(fs.readdirSync(raw).map(f=>fs.readFileSync(path.join(raw,f),'utf8')),before);
- logged.push(startupTrace('index-published',at('2026-11-29T12:00:40.123Z')));
+ const stepDigits=String(stepCount),sender='127.0.0.1';
+ const timestamp=at(`2026-11-29T12:00:40.${stepDigits.padStart(3,'0')}Z`);
+ const trace=startupTrace('index-published',timestamp);
  const startupTimestamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (?=startup )/;
- assert.ok(!logged.some(line=>line.includes(token)||line.includes('127.0.0.1')||line.replace(startupTimestamp,'').includes('123')),logged.join('\n'));
+ const leaksPrivateData=line=>line.includes(token)||line.includes(sender)||line.replace(startupTimestamp,'').includes(stepDigits);
+ assert.equal(leaksPrivateData(trace),false,'a benign startup timestamp may contain the step count');
+ assert.equal(leaksPrivateData(`${trace} qty=${stepCount}`),true,'detects a logged step count');
+ assert.equal(leaksPrivateData(`${trace} route=/ingest/${token}`),true,'detects a logged ingest token');
+ assert.equal(leaksPrivateData(`${trace} remote=${sender}`),true,'detects a logged sender address');
+ assert.ok(!logged.some(leaksPrivateData),logged.join('\n'));
 });
 
 test('the next accepted upload closes the quiet-phone deadline before another daily check',async t=>{
