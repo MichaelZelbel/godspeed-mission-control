@@ -186,6 +186,9 @@ function ReferenceState({ page, api, part }: { page: Page; api: Api; part: Part 
           {file.preview ? <img src={file.preview} alt={file.title} className="h-full w-full object-cover" />
             : <div className="flex h-full items-center justify-center"><UserRound className="h-10 w-10 text-muted-foreground" /></div>}
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-3 pb-3 pt-10 text-xs font-medium text-white">Photo {index + 1}</div>
+          {file.download && <Button asChild size="sm" variant="outline" className="absolute left-2 top-2 h-8 px-2">
+            <a href={file.download} aria-label={`Download ${file.title}`}>Download</a>
+          </Button>}
           {removeAction && <div className="absolute right-2 top-2"><FileActionButton page={page} api={api} part={part} file={file} action={removeAction} iconOnly /></div>}
         </div>;
         return <button key={index} type="button" onClick={openPicker} disabled={!upload || uploading}

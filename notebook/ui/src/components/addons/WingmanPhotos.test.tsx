@@ -34,13 +34,14 @@ it("shows five visual reference slots and uploads directly from an empty slot", 
   const client = api();
   render(<WingmanPhotos page={page([guide, {
     kind: "files", id: "photo-references", files: [{
-      id: "ref-1", title: "Reference photo 1", preview: "/one.jpg", actions: [{ id: "remove", title: "Remove", confirm: true }],
+      id: "ref-1", title: "Reference photo 1", preview: "/one.jpg", download: "/download/ref-1", actions: [{ id: "remove", title: "Remove", confirm: true }],
     }], uploads: [{ kind: "reference", title: "Add photo", url: "/upload" }],
   }, { kind: "action", id: "photos-stage", action: "photos-stage", label: "Choose scenes" }])} api={client} />);
 
   expect(screen.getByRole("heading", { name: "Make dating photos" })).toBeVisible();
   expect(screen.getByText(/One is enough\. More angles can help\./)).toBeVisible();
   expect(screen.getAllByRole("button", { name: /Add reference photo/ })).toHaveLength(4);
+  expect(screen.getByRole("link", { name: "Download Reference photo 1" })).toHaveAttribute("href", "/download/ref-1");
   expect(screen.queryByRole("radio")).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Choose scenes" }));
