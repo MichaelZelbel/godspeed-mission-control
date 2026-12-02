@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page, type Route } from "playwright-core";
 import { startNotebook, type RealNotebook } from "@/test/real-notebook";
+import { WAIT } from "@/test/wait-limits";
 
 const UI_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const SHOTS = process.env.APP_BOARD_SHOTS;
@@ -177,9 +178,9 @@ describe("My apps pointer sorting", () => {
       await edit.click();
       await page.getByRole("dialog").getByRole("button", { name: "Remove app" }).click();
       await page.getByRole("alertdialog", { name: "Remove Feeld?" }).getByRole("button", { name: "Remove app" }).click();
-      await edit.waitFor({ state: "hidden" });
+      await edit.waitFor({ state: "hidden", timeout: WAIT.timeout });
       await page.getByRole("button", { name: "Undo", exact: true }).click();
-      await edit.waitFor({ state: "visible" });
+      await edit.waitFor({ state: "visible", timeout: WAIT.timeout });
       expect(commands.map(({ action, input }) => [action, input])).toEqual([
         ["app-remove", { app: "feeld" }], ["app-restore", { app: "feeld" }],
       ]);
