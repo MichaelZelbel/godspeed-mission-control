@@ -41,14 +41,16 @@ test("Settings' Sync now shows that answer",()=>{
   assert.match(button,/syncNow\?\.state==='not_connected'&&<p role="status">\{syncNow\.error\} \{syncNow\.detail\}<\/p>/);
 });
 
-const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Poll real subprocess I/O on wall time even when the sign-in deadline uses a test clock.
+const wallTimeout=setTimeout;
+const pause=ms=>new Promise(resolve=>wallTimeout(resolve,ms));
 const alive=pid=>{try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}};
 async function until(check,ms=2000){const end=Date.now()+ms;while(Date.now()<end){if(check())return true;await pause(25);}return check();}
 // A stand-in for `gh auth login --web`: prints its one-time code and waits, as gh does without a terminal.
-function signInWith(t,options={}){
+function signInWith(t){
   const pids=[];
   const run=(command,args,opts)=>{const child=spawn(process.execPath,['-e',"process.stderr.write('! First copy your one-time code: AB12-CD34\\nOpen https://github.com/login/device\\n');setInterval(()=>{},1000)"],opts);pids.push(child.pid);return child;};
-  const signIn=new GitHubSignIn({platform:'linux',env:{PATH:process.env.PATH},run,probe:command=>command==='gh'?{status:0,stdout:'',stderr:''}:{status:null,stdout:'',stderr:''},open:()=>{},...options});
+  const signIn=new GitHubSignIn({platform:'linux',env:{PATH:process.env.PATH},run,probe:command=>command==='gh'?{status:0,stdout:'',stderr:''}:{status:null,stdout:'',stderr:''},open:()=>{}});
   t.after(()=>{for(const pid of pids)if(alive(pid))process.kill(pid);});
   return {signIn,pids};
 }
@@ -59,11 +61,17 @@ async function connect(signIn){
 }
 
 test('a GitHub sign-in the Connect route starts ends at its named time limit, leaving no process',async t=>{
-  const {signIn,pids}=signInWith(t,{limitMs:300});
+  const limitMs=15*60*1000;
+  // Give the real child time to print its code before advancing the sign-in clock.
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {signIn,pids}=signInWith(t);
   await connect(signIn);
+  t.mock.timers.tick(limitMs-1);
+  assert.equal(signIn.status().state,'signing_in');
   assert.equal(pids.length,1);assert.equal(alive(pids[0]),true,'gh waits while the person types the code');
-  assert.ok(await until(()=>!alive(pids[0])),'the sign-in program is gone after the limit');
+  t.mock.timers.tick(1);
   assert.equal(signIn.status().state,'failed');assert.match(signIn.status().message,/not finished within 15 minutes/);
+  assert.ok(await until(()=>!alive(pids[0])),'the sign-in program is gone after the limit');
 });
 
 test('a GitHub sign-in still waiting when the notebook closes ends with it',async t=>{
