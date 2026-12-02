@@ -68,7 +68,7 @@ else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
 else if(verb==='action'&&rest[0]==='large-save'){
   fs.writeFileSync(w+'/received-save.json',fs.readFileSync(0,'utf8'));
-  console.log(JSON.stringify({state:'done',message:'Saved'}));
+  console.log(JSON.stringify({state:"done",message:'Saved'}));
 }
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
 else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfway',progress:0.5}));`;
