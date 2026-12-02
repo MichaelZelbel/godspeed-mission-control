@@ -39,6 +39,7 @@ type Board = Omit<typeof part, "actions"> & {
 };
 
 function show(initial: Board = part) {
+  vi.stubGlobal("crypto", webcrypto);
   const actLegacy = vi.fn().mockResolvedValue({ state: "done", message: "Wingman prepared a suggestion.", refresh: true });
   const api: Api = {
     actLegacy, act: vi.fn(), job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn().mockResolvedValue({ state: "done", message: "Photo added." }), save: vi.fn(), refresh: vi.fn(),
@@ -97,9 +98,11 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   expect(save.disabled).toBe(false);
   fireEvent.click(save);
   await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", {
-    app: "feeld", name: "Feeld", url: "https://feeld.co",
-    fields: JSON.stringify({ name: "Fictional Name", username: "michael", handle: "michael-vr", about: "English bio", "hidden-bio": "Changed private bio" }),
+    app: "feeld",
+    fields: JSON.stringify({ "hidden-bio": "Changed private bio" }),
     photos: JSON.stringify(["photo-two", "photo-one"]),
+    base: JSON.stringify({ "field:hidden-bio": createHash("sha256").update("Private bio").digest("hex"),
+      photos: createHash("sha256").update('["photo-one","photo-two"]').digest("hex") }),
   }), WAIT);
   expect(await within(sheet).findByText("Saved for Feeld", undefined, WAIT)).toBeDefined();
   expect(save.disabled).toBe(true);
@@ -148,9 +151,9 @@ it("drops a withdrawn photo from the open editor and saves the remaining draft o
   expect(button("Save Updated Feeld")).toHaveProperty("disabled", true);
 });
 
-it("renames with a small payload and follows refreshed text in untouched fields", async () => {
-  vi.stubGlobal("crypto", webcrypto);
-  const initial: Board = structuredClone({ ...part, actions: { ...part.actions, save: undefined, savePatch: "app-save-patch" } });
+it.each(["app-save", "app-save-patch"])("renames through %s with a small payload and follows refreshed text", async command => {
+  const initial: Board = structuredClone(part);
+  if (command === "app-save-patch") initial.actions.savePatch = command;
   const fields = initial.sections[0].apps[0].fields;
   for (let index = 0; index < 10; index++) {
     fields.push({ ...fields[3], id: `long-${index}`, label: `Long field ${index}`, value: "x".repeat(8000) });
@@ -168,7 +171,7 @@ it("renames with a small payload and follows refreshed text in untouched fields"
   expect(name).toHaveProperty("value", "My Feeld");
   expect(sheet.getByLabelText("About")).toHaveProperty("value", "New server bio");
   fireEvent.click(sheet.getByRole("button", { name: "Save My Feeld" }));
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", command, {
     app: "feeld", name: "My Feeld",
     base: JSON.stringify({ name: "c9475aaad637bfea4c702e294cc5abf55e60ac028c6f90a490c396d638d7feae" }),
   }), WAIT);
@@ -200,9 +203,8 @@ it("pauses Save for overlapping edits and retains both values and other drafts",
   expect(sheet.getByLabelText("Display name")).toHaveProperty("value", "");
   fireEvent.click(save);
   await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save", {
-    app: "feeld", name: "Feeld", url: "https://feeld.co",
-    fields: JSON.stringify({ name: "", username: "michael", handle: "michael-vr", about: "Server bio", "hidden-bio": "Private bio" }),
-    photos: JSON.stringify(["photo-one", "photo-two"]),
+    app: "feeld", fields: JSON.stringify({ name: "" }),
+    base: JSON.stringify({ "field:name": createHash("sha256").update("Fictional Name").digest("hex") }),
   }), WAIT);
 });
 

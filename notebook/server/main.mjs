@@ -1,3 +1,4 @@
+import {legacyAppSaveValues} from './legacy-app-save.mjs';
 import {AddonContinuations,reservedAttempt,listedJob,scopedAction} from './addon-continuations.mjs';
 import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,JOB_SCOPE_FIELDS,jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
@@ -897,12 +898,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const page=await addonNotebook.page(addonId,input.page,{strict:scope.file!==undefined});
           const part=page?.parts.find(p=>p.id===scope.part);
           const action=scopedAction(page,scope,input.action),command=action?.action;
-          const values=part?.kind==='files'
-            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
-            :input.input;
           if(!command)return missing();
           if(action.confirm&&input.confirmed!==true)return send(res,400,{error:'Confirm this action first.'});
           if(input.action!==undefined&&input.action!==command)return send(res,409,{error:'The add-on changed this action. Reload the page and try again.'});
+          let values=part.kind==='files'
+            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
+            :input.input;
+          if(part.kind==='app-board'&&command===part.actions.save&&command!==part.actions.savePatch&&
+            typeof values?.base==='string')values=legacyAppSaveValues(part,values);
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===values?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
           if(action.continuable){
             if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});

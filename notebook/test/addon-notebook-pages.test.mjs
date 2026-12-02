@@ -66,6 +66,10 @@ if(verb===${JSON.stringify(pagesVerb)}){const m=JSON.parse(fs.readFileSync(w+'/m
 else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
 else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
+else if(verb==='action'&&rest[0]==='large-save'){
+  fs.writeFileSync(w+'/received-save.json',fs.readFileSync(0,'utf8'));
+  console.log(JSON.stringify({state:'done',message:'Saved'}));
+}
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
 else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfway',progress:0.5}));`;
 const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'profile',title:'Profile',intro:'Set up your profile.',parts:[
@@ -397,6 +401,32 @@ test('app board move and save commands run through the authenticated action rout
     assert.equal(patched.status,200);
     assert.equal(patched.body.message,'Did apps-save-patch with '+JSON.stringify(patch));
     assert.equal((await action('apps-undeclared',{app:'feeld'})).status,404);
+  }finally{await w.close();}
+});
+
+test('a legacy app rename sends a small request and preserves the current large profile',async()=>{
+  const page=model(about);
+  const fields=Array.from({length:9},(_,i)=>({id:'field-'+i,value:String(i).repeat(8000)}));
+  page.pages[0].parts.push({kind:'app-board',id:'apps',
+    sections:[{id:'in-use',apps:[{id:'feeld',name:'Feeld',url:'https://example.com/',fields}]}],
+    actions:{save:'large-save'}});
+  const w=await world(page);
+  try{
+    const rename=name=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:'large-save',
+      input:{app:'feeld',name,base:JSON.stringify({name:hash('Feeld')})}});
+    const file=path.join(w.root,'received-save.json');
+    fields[0].value='Updated elsewhere';
+    fields.push({id:'extra',value:'x'.repeat(8000)});
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(page));
+    assert.equal((await rename('New name')).status,200);
+    const received=fs.readFileSync(file,'utf8');
+    assert.ok(Buffer.byteLength(received)>65536);
+    assert.deepEqual(JSON.parse(received),{app:'feeld',name:'New name',url:'https://example.com/',
+      fields:JSON.stringify(Object.fromEntries(fields.map(({id,value})=>[id,value]))),photos:'[]'});
+    page.pages[0].parts.at(-1).sections[0].apps[0].name='Changed elsewhere';
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(page));
+    assert.equal((await rename('Stale rename')).status,409);
+    assert.equal(fs.readFileSync(file,'utf8'),received);
   }finally{await w.close();}
 });
 

@@ -310,29 +310,22 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
     const keepAvailable = (ids: string[]) => ids.filter(id => available.has(id));
     const reported = keepAvailable(app.photoIds);
     const previous = keepAvailable(photoSelection.reported);
-    let saved = keepAvailable(photoSelection.saved);
+    const saved = samePhotos(previous, reported) ? keepAvailable(photoSelection.saved) : reported;
     let selected = keepAvailable(photoSelection.selected);
     let base = photoSelection.base && keepAvailable(photoSelection.base);
-    if (savePatch) {
-      const current = samePhotos(previous, reported) ? saved : reported;
-      if (samePhotos(selected, saved)) {
-        selected = current;
-        base = undefined;
-      } else {
-        base ??= saved;
-        // A newly appended upload can join both orders without discarding local edits.
-        if (samePhotos(base, current.slice(0, base.length))) {
-          selected = [...selected, ...current.slice(base.length).filter(id => !selected.includes(id))];
-          base = undefined;
-        }
-      }
-      saved = current;
-      if (samePhotos(selected, saved)) base = undefined;
+    const previousSaved = keepAvailable(photoSelection.saved);
+    if (samePhotos(selected, previousSaved)) {
+      selected = saved;
+      base = undefined;
     } else {
-      const added = reported.filter(id => !previous.includes(id) && !saved.includes(id));
-      selected = [...selected, ...added.filter(id => !selected.includes(id))];
-      saved = [...saved, ...added];
+      base ??= previousSaved;
+      // A newly appended upload can join both orders without discarding local edits.
+      if (samePhotos(base, saved.slice(0, base.length))) {
+        selected = [...selected, ...saved.slice(base.length).filter(id => !selected.includes(id))];
+        base = undefined;
+      }
     }
+    if (samePhotos(selected, saved)) base = undefined;
     setPhotoSelection({ files: part.files, reported: app.photoIds, selected, saved, base });
   }
   const server = appText(app);
@@ -354,7 +347,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   const dirty = text.drafts.size > 0 || photosChanged;
   const website = url ? httpUrl(url) : "";
   const saveCommand = savePatch ?? part.actions.save;
-  const photoControlsDisabled = Boolean(savePatch && saving);
+  const photoControlsDisabled = saving;
   const invalidWebsite = Boolean(url && !website && (!savePatch || text.drafts.has("url")));
   const selected = new Map(photos.map((id, index) => [id, index + 1]));
   const updateText = (key: string, label: string, value: string) => {
@@ -392,32 +385,25 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
     setSaving(true); setProblem(""); setFeedback("");
     try {
       const input: Record<string, string> = { app: app.id };
-      if (savePatch) {
-        const fields: [string, string][] = [];
-        const bases = new Map<string, string>();
-        for (const [key, draft] of text.drafts) {
-          if (key.startsWith("field:")) fields.push([key.slice(6), draft.value]);
-          else input[key] = draft.value;
-          bases.set(key, draft.base);
-        }
-        if (fields.length) input.fields = JSON.stringify(Object.fromEntries(fields));
-        if (photosChanged) {
-          input.photos = JSON.stringify(photos);
-          bases.set("photos", JSON.stringify(photoSelection.saved));
-        }
-        const encoder = new TextEncoder();
-        const hashes = await Promise.all([...bases].map(async ([key, value]) => {
-          const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
-          const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-          return [key, hex];
-        }));
-        input.base = JSON.stringify(Object.fromEntries(hashes));
-      } else {
-        input.name = name;
-        input.url = url;
-        input.fields = JSON.stringify(Object.fromEntries(app.fields.map(field => [field.id, inputValue(`field:${field.id}`)])));
-        input.photos = JSON.stringify(photos);
+      const fields: [string, string][] = [];
+      const bases = new Map<string, string>();
+      for (const [key, draft] of text.drafts) {
+        if (key.startsWith("field:")) fields.push([key.slice(6), draft.value]);
+        else input[key] = draft.value;
+        bases.set(key, draft.base);
       }
+      if (fields.length) input.fields = JSON.stringify(Object.fromEntries(fields));
+      if (photosChanged) {
+        input.photos = JSON.stringify(photos);
+        bases.set("photos", JSON.stringify(photoSelection.saved));
+      }
+      const encoder = new TextEncoder();
+      const hashes = await Promise.all([...bases].map(async ([key, value]) => {
+        const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+        const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+        return [key, hex];
+      }));
+      input.base = JSON.stringify(Object.fromEntries(hashes));
       const answer = await api.actLegacy(part.id!, saveCommand, input);
       const failed = actionProblem(answer);
       if (failed) throw new Error(failed);
@@ -434,18 +420,11 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
       });
       if (photosChanged) setPhotoSelection(current => {
         const available = new Set(current.files.map(file => file.id));
-        if (savePatch) {
-          const submitted = photos.filter(id => available.has(id));
-          const reportedBeforeSave = photoSelection.reported.filter(id => available.has(id));
-          const reported = current.reported.filter(id => available.has(id));
-          const saved = samePhotos(reported, reportedBeforeSave) ? submitted : current.saved;
-          return { ...current, selected: saved, saved, base: undefined };
-        }
-        const newlyReported = current.reported.filter(id => !photoSelection.reported.includes(id));
-        return {
-          ...current,
-          saved: [...photos, ...newlyReported.filter(id => !photos.includes(id))].filter(id => available.has(id)),
-        };
+        const submitted = photos.filter(id => available.has(id));
+        const reportedBeforeSave = photoSelection.reported.filter(id => available.has(id));
+        const reported = current.reported.filter(id => available.has(id));
+        const saved = samePhotos(reported, reportedBeforeSave) ? submitted : current.saved;
+        return { ...current, selected: saved, saved, base: undefined };
       });
       setFeedback(`Saved for ${name}`);
     } catch (error) {
