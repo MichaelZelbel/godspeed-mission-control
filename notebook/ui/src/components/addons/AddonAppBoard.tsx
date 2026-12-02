@@ -274,8 +274,13 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   const [name, setName] = useState(app.name);
   const [url, setUrl] = useState(app.url);
   const [fields, setFields] = useState<Record<string, string>>(() => Object.fromEntries(app.fields.map(field => [field.id, field.value])));
-  const [photos, setPhotos] = useState(app.photoIds);
-  const [base, setBase] = useState(() => ({ name: app.name, url: app.url, fields: Object.fromEntries(app.fields.map(field => [field.id, field.value])), photos: app.photoIds }));
+  const [photoSelection, setPhotoSelection] = useState(() => ({
+    files: part.files,
+    reported: app.photoIds,
+    selected: app.photoIds,
+    saved: app.photoIds,
+  }));
+  const [base, setBase] = useState(() => ({ name: app.name, url: app.url, fields: Object.fromEntries(app.fields.map(field => [field.id, field.value])) }));
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -283,10 +288,31 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   const [talking, setTalking] = useState<string>();
   const fileInput = useRef<HTMLInputElement>(null);
   const inputId = useId();
-  const dirty = JSON.stringify({ name, url, fields, photos }) !== JSON.stringify(base);
+  // Reconcile before rendering so the controls and Save use the same available photos.
+  if (photoSelection.files !== part.files || photoSelection.reported !== app.photoIds) {
+    const available = new Set(part.files.map(file => file.id));
+    const added = app.photoIds.filter(id => available.has(id) && !photoSelection.reported.includes(id) && !photoSelection.saved.includes(id));
+    const reconcile = (ids: string[]) => [
+      ...ids.filter(id => available.has(id)),
+      ...added.filter(id => !ids.includes(id)),
+    ];
+    setPhotoSelection({
+      files: part.files,
+      reported: app.photoIds,
+      selected: reconcile(photoSelection.selected),
+      saved: reconcile(photoSelection.saved),
+    });
+  }
+  const photos = photoSelection.selected;
+  const dirty = JSON.stringify({ name, url, fields }) !== JSON.stringify(base)
+    || JSON.stringify(photos) !== JSON.stringify(photoSelection.saved);
   const website = url ? httpUrl(url) : "";
   const selected = new Map(photos.map((id, index) => [id, index + 1]));
   const updateField = (id: string, value: string) => { setFields(current => ({ ...current, [id]: value })); setFeedback(""); };
+  const setPhotos = (update: (current: string[]) => string[]) => setPhotoSelection(current => ({
+    ...current,
+    selected: update(current.selected),
+  }));
   const togglePhoto = (id: string) => { setPhotos(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]); setFeedback(""); };
   const movePhoto = (id: string, by: number) => setPhotos(current => {
     const from = current.indexOf(id), to = from + by;
@@ -301,7 +327,15 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
       const answer = await api.actLegacy(part.id!, part.actions.save, { app: app.id, name, url, fields: JSON.stringify(fields), photos: JSON.stringify(photos) });
       const failed = actionProblem(answer);
       if (failed) throw new Error(failed);
-      setBase({ name, url, fields: { ...fields }, photos: [...photos] });
+      setBase({ name, url, fields: { ...fields } });
+      setPhotoSelection(current => {
+        const available = new Set(current.files.map(file => file.id));
+        const newlyReported = current.reported.filter(id => !photoSelection.reported.includes(id));
+        return {
+          ...current,
+          saved: [...photos, ...newlyReported.filter(id => !photos.includes(id))].filter(id => available.has(id)),
+        };
+      });
       setFeedback(`Saved for ${name}`);
     } catch (error) { setProblem(error instanceof Error ? error.message : "This app could not be saved."); }
     finally { setSaving(false); }
@@ -329,14 +363,6 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
     } catch (error) { setProblem(error instanceof Error ? error.message : "That photo could not be uploaded."); }
     finally { setUploading(false); if (fileInput.current) fileInput.current.value = ""; }
   };
-  useEffect(() => {
-    setBase(current => {
-      const added = app.photoIds.filter(id => !current.photos.includes(id));
-      if (!added.length) return current;
-      setPhotos(selected => [...selected, ...added.filter(id => !selected.includes(id))]);
-      return { ...current, photos: [...current.photos, ...added] };
-    });
-  }, [app.photoIds]);
   return <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent className="flex w-full flex-col p-0 sm:max-w-sm">
       <SheetHeader className="shrink-0 border-b px-4 py-4 text-left">
@@ -418,7 +444,7 @@ export function AddonAppBoard({ part: raw, api }: { part: Part; api: Api }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const signature = JSON.stringify(part.sections);
   useEffect(() => setSections(part.sections), [signature]); // eslint-disable-line react-hooks/exhaustive-deps
-  const app = useMemo(() => sections.flatMap(section => section.apps).find(item => item.id === editing), [editing, sections]);
+  const app = useMemo(() => part.sections.flatMap(section => section.apps).find(item => item.id === editing), [editing, part.sections]);
   const activeApp = useMemo(() => sections.flatMap(section => section.apps).find(item => item.id === activeId), [activeId, sections]);
   const start = (event: DragStartEvent) => {
     setActiveId(String(event.active.id));

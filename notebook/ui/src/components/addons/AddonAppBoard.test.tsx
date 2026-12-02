@@ -30,13 +30,14 @@ const part = {
   actions: { add: "app-add", move: "app-move", save: "app-save", remove: "app-remove", restore: "app-restore", talk: "app-talk", useText: "app-use-text" },
 };
 
-function show() {
+function show(initial = part) {
   const actLegacy = vi.fn().mockResolvedValue({ state: "done", message: "Wingman prepared a suggestion.", refresh: true });
   const api: Api = {
     actLegacy, act: vi.fn(), job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn().mockResolvedValue({ state: "done", message: "Photo added." }), save: vi.fn(), refresh: vi.fn(),
   };
-  render(<AddonPart addon="wingman" part={part} api={api} listing={{ parts: [part] }} />);
-  return { api, actLegacy };
+  const board = (next: typeof part) => <AddonPart addon="wingman" part={next} api={api} listing={{ parts: [next] }} />;
+  const { rerender } = render(board(initial));
+  return { api, actLegacy, refresh: (next: typeof part) => rerender(board(next)) };
 }
 
 it("shows the three sections, handle-only movement and Wingman's score-free assessment", () => {
@@ -102,4 +103,39 @@ it("adds an app with the exact name and URL", async () => {
   fireEvent.change(screen.getByLabelText("Website"), { target: { value: "https://www.joyclub.de" } });
   fireEvent.click(screen.getByRole("button", { name: "Add app" }));
   await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-add", { name: "Joyclub", url: "https://www.joyclub.de" }), WAIT);
+});
+
+it("drops a withdrawn photo from the open editor and saves the remaining draft order", async () => {
+  const initial = structuredClone(part);
+  const extraPhoto = (id: string, title: string) => ({ ...part.files[0], id, title });
+  initial.files.push(extraPhoto("photo-three", "Landscape"), extraPhoto("photo-four", "Outdoors"));
+  initial.sections[0].apps[0].photoIds.push("photo-three");
+
+  const { actLegacy, refresh } = show(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  const button = (name: string) => sheet.getByRole("button", { name });
+  fireEvent.click(button("Deselect Landscape"));
+  fireEvent.click(button("Select Outdoors"));
+  fireEvent.click(button("Move Outdoors earlier"));
+
+  const refreshed = structuredClone(initial);
+  refreshed.files.shift();
+  refreshed.files.push(extraPhoto("photo-five", "New upload"));
+  refreshed.sections[0].apps[0].photoIds = ["photo-two", "photo-three", "photo-five"];
+  refresh(refreshed);
+
+  expect(sheet.queryByRole("button", { name: "Deselect Portrait" })).toBeNull();
+  expect(button("Select Landscape").getAttribute("aria-pressed")).toBe("false");
+  fireEvent.change(sheet.getByRole("textbox", { name: "App name" }), { target: { value: "Updated Feeld" } });
+  fireEvent.click(button("Save Updated Feeld"));
+
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", expect.objectContaining({
+    name: "Updated Feeld",
+    photos: JSON.stringify(["photo-four", "photo-two", "photo-five"]),
+  })), WAIT);
+  expect(await sheet.findByText("Saved for Updated Feeld", undefined, WAIT)).toBeDefined();
+  expect(button("Move Outdoors earlier")).toHaveProperty("disabled", true);
+  expect(button("Move New upload later")).toHaveProperty("disabled", true);
+  expect(button("Save Updated Feeld")).toHaveProperty("disabled", true);
 });
