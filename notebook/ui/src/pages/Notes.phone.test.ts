@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,7 +70,7 @@ function labelProblems(page: Page, names: string[]) {
   }, names);
 }
 
-describe("forms with visible labels at a phone's width", () => {
+describe("rendered Notes and related pages", () => {
   let browser: Browser;
   let dist: string;
   let notebook: RealNotebook;
@@ -196,4 +196,52 @@ describe("forms with visible labels at a phone's width", () => {
       });
     }, 120_000);
   });
+
+  it("keeps the desktop note tree still when a wrapped title is hovered", async () => {
+    const insertNote = (title: string, is_pinned = false) => notebook.query({
+      table: "notes", operation: "insert", values: { title, is_pinned }, selection: "id", single: true,
+    });
+    const title = "Planning a weekend walk through the woods with friends";
+    const following = await insertNote("Pack lunch");
+    const note = await insertNote(title, true);
+
+    await inPage({ width: 1280, height: 900 }, "/dashboard/notes", async (page) => {
+      const row = page.locator(`a[href="/dashboard/notes/${note.id}"]`);
+      const followingRow = page.locator(`a[href="/dashboard/notes/${following.id}"]`);
+      const titleText = row.getByText(title, { exact: true });
+      await titleText.waitFor(WAIT);
+      await followingRow.waitFor(WAIT);
+
+      const measure = async () => ({
+        titleLines: await titleText.evaluate((el) => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          return Array.from(text.getClientRects(), (rect) => rect.toJSON());
+        }),
+        row: await row.boundingBox(),
+        followingRow: await followingRow.boundingBox(),
+      });
+
+      const evidence = process.env.NOTE_TREE_EVIDENCE_DIR;
+      const before = await measure();
+      expect(before.titleLines.length).toBeGreaterThan(1);
+      expect(before.followingRow!.y).toBeGreaterThanOrEqual(before.row!.y + before.row!.height);
+      if (evidence) {
+        const health = await page.request.get(`${notebook.base}/health`, WAIT);
+        expect(health.ok()).toBe(true);
+        writeFileSync(join(evidence, "notebook-health.json"), JSON.stringify(await health.json()) + "\n");
+        await page.screenshot({ ...WAIT, path: join(evidence, "note-tree-before.png") });
+      }
+
+      await row.hover(WAIT);
+      expect(await row.evaluate((el) => el.matches(":hover"))).toBe(true);
+      const hovered = await measure();
+      if (evidence) {
+        await page.screenshot({ ...WAIT, path: join(evidence, "note-tree-hover.png") });
+        writeFileSync(join(evidence, "note-tree-layout.json"), JSON.stringify({ before, hovered }, null, 2) + "\n");
+      }
+      expect(hovered).toEqual(before);
+      expect(await row.getAttribute("title")).toMatch(/ ago$/);
+    });
+  }, 30_000);
 });

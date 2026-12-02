@@ -445,6 +445,7 @@ const NoteRow = memo(function NoteRow({
       <ContextMenuTrigger asChild>
         <a
           href={`/dashboard/notes/${note.id}`}
+          title={showDate(note.updated_at, "ago")}
           draggable={canDrag}
           onDragStart={(event) => {
             if (multiActive && isMultiSelected && selectedIds.length > 1) {
@@ -471,7 +472,7 @@ const NoteRow = memo(function NoteRow({
             }
           }}
           className={cn(
-            "group flex min-h-7 w-full items-center gap-1.5 rounded-md pr-2 text-sm transition-colors hover:bg-accent/60",
+            "flex min-h-7 w-full items-center gap-1.5 rounded-md pr-2 text-sm transition-colors hover:bg-accent/60",
             canDrag && "cursor-grab active:cursor-grabbing",
             selectedId === note.id && !multiActive && "bg-accent text-accent-foreground",
             isMultiSelected && "bg-primary/10 hover:bg-primary/15",
@@ -496,9 +497,6 @@ const NoteRow = memo(function NoteRow({
           )}
           <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 break-words">{note.title || "Untitled"}</span>
-          <span className="hidden text-[10px] text-muted-foreground group-hover:inline">
-            {showDate(note.updated_at, "ago")}
-          </span>
           {note.is_pinned && <Pin className="h-3 w-3 shrink-0 text-primary" />}
           {note.is_favorite && <Star className="h-3 w-3 shrink-0 fill-warning text-warning" />}
           {note.is_trashed && <Trash2 className="h-3 w-3 shrink-0 text-destructive" />}
