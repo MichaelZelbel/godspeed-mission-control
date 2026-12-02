@@ -54,6 +54,7 @@ const APP_ACTIONS=['add','move','save','remove','restore','talk','useText'];
 
 function appBoardPart(raw){
   const files=filesPart(raw),apps=new Set();
+  const photoIds=files.files.map(file=>file.id),listedPhotos=new Set(photoIds);
   const sections=uniqueEntries(raw.sections,'id').slice(0,8).map(section=>({
     id:section.id,title:line(section.title,120)||section.id,empty:line(section.empty,300),
     apps:uniqueEntries(section.apps,'id').filter(app=>{
@@ -78,7 +79,7 @@ function appBoardPart(raw){
             role:turn?.role==='user'?'user':'assistant',text:block(turn?.text,2000),
           })).filter(turn=>turn.text.trim()),
         })),
-        photoIds:(Array.isArray(app.photoIds)?app.photoIds:files.files.map(file=>file.id)).filter(validId).slice(0,100),
+        photoIds:(Array.isArray(app.photoIds)?app.photoIds:photoIds).filter(id=>listedPhotos.has(id)).slice(0,100),
         formatAdvice:block(app.formatAdvice,1200),
       };
     }),

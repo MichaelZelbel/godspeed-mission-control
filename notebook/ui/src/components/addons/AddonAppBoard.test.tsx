@@ -13,6 +13,7 @@ const part = {
     { id: "in-use", title: "In use", empty: "No apps here.", apps: [{ id: "feeld", name: "Feeld", url: "https://feeld.co", source: "Suggested by Wingman",
       assessment: { why: "It fits the people you want to meet.", watch: "The local pool may be smaller.", checked: true, source: "feeld.co" },
       fields: [
+        { id: "name", label: "Display name", value: "Fictional Name", hint: "", language: "", proposal: "", conversation: [] },
         { id: "username", label: "Username", input: "text", value: "michael", hint: "", language: "", proposal: "", conversation: [] },
         { id: "handle", label: "Handle", value: "michael-vr", hint: "", language: "", proposal: "", conversation: [] },
         { id: "about", label: "About", input: "textarea", value: "English bio", hint: "", language: "English", proposal: "Deutscher Text", conversation: [] },
@@ -32,7 +33,7 @@ const part = {
 function show() {
   const actLegacy = vi.fn().mockResolvedValue({ state: "done", message: "Wingman prepared a suggestion.", refresh: true });
   const api: Api = {
-    actLegacy, act: vi.fn(), job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn(), save: vi.fn(), refresh: vi.fn(),
+    actLegacy, act: vi.fn(), job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn().mockResolvedValue({ state: "done", message: "Photo added." }), save: vi.fn(), refresh: vi.fn(),
   };
   render(<AddonPart addon="wingman" part={part} api={api} listing={{ parts: [part] }} />);
   return { api, actLegacy };
@@ -53,10 +54,12 @@ it("shows the three sections, handle-only movement and Wingman's score-free asse
 });
 
 it("opens the normal side sheet with field-scoped talk, all photos selected and save disabled until a change", async () => {
-  const { actLegacy } = show();
+  const { api, actLegacy } = show();
   fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
   const sheet = await screen.findByRole("dialog", undefined, WAIT);
   expect(within(sheet).getByRole("heading", { name: "Configure Feeld" })).toBeDefined();
+  expect(within(sheet).getByRole("textbox", { name: "App name" })).toHaveProperty("value", "Feeld");
+  expect(within(sheet).getByRole("textbox", { name: "Display name" })).toHaveProperty("value", "Fictional Name");
   const save = within(sheet).getByRole("button", { name: "Save Feeld" }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
   expect(within(sheet).getByRole("button", { name: "Deselect Portrait" }).getAttribute("aria-pressed")).toBe("true");
@@ -75,13 +78,19 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   fireEvent.click(within(sheet).getByRole("button", { name: "Send message about About" }));
   await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-talk", { app: "feeld", field: "about", message: "Make it German" }), WAIT);
 
+  const photo = new File(["photo"], "new.png", { type: "image/png" });
+  fireEvent.change(sheet.querySelector('input[type="file"]')!, { target: { files: [photo] } });
+  expect(await within(sheet).findByText("Photo added.", undefined, WAIT)).toBeDefined();
+  expect(api.upload).toHaveBeenCalledWith("/upload/photo", photo, { app: "feeld" });
+
+  fireEvent.click(within(sheet).getByRole("button", { name: "Move Full length earlier" }));
   fireEvent.change(within(sheet).getByLabelText("Hidden bio"), { target: { value: "Changed private bio" } });
   expect(save.disabled).toBe(false);
   fireEvent.click(save);
   await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", {
     app: "feeld", name: "Feeld", url: "https://feeld.co",
-    fields: JSON.stringify({ username: "michael", handle: "michael-vr", about: "English bio", "hidden-bio": "Changed private bio" }),
-    photos: JSON.stringify(["photo-one", "photo-two"]),
+    fields: JSON.stringify({ name: "Fictional Name", username: "michael", handle: "michael-vr", about: "English bio", "hidden-bio": "Changed private bio" }),
+    photos: JSON.stringify(["photo-two", "photo-one"]),
   }), WAIT);
   expect(await within(sheet).findByText("Saved for Feeld", undefined, WAIT)).toBeDefined();
   expect(save.disabled).toBe(true);

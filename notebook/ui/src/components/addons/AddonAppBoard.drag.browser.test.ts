@@ -24,7 +24,7 @@ const board = {
       { id: "candidate", title: "Candidate apps", empty: "No candidates yet.", apps: [app("hinge", "Hinge")] },
       { id: "parked", title: "Parked", empty: "Nothing parked.", apps: [] },
     ],
-    files: [], uploads: [], actions: { move: "app-move" },
+    files: [], uploads: [], actions: { move: "app-move", remove: "app-remove", restore: "app-restore" },
   }],
 };
 
@@ -81,15 +81,26 @@ describe("My apps pointer sorting", () => {
   async function open(width = 1280, height = 1000) {
     const context = await browser.newContext({ viewport: { width, height } });
     const page = await context.newPage();
+    let removed = false;
+    const commands: { action: string; input: Record<string, string> }[] = [];
     const answerAddon = async (route: Route) => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       if (path === "/api/addons") return route.fulfill({ contentType: "application/json", body: JSON.stringify({ addons: [{ id: "wingman", installed: true, name: "Wingman", pages: { title: "Dating", icon: "heart", pages: [{ id: "apps", title: "My apps" }] } }] }) });
-      if (path === "/api/addons/wingman/pages/apps") return route.fulfill({ contentType: "application/json", body: JSON.stringify(board) });
+      if (path === "/api/addons/wingman/pages/apps") {
+        const listing = structuredClone(board);
+        if (removed) listing.parts[0].sections[0].apps.shift();
+        return route.fulfill({ json: listing });
+      }
       if (path === "/api/addons/wingman/action") {
         const body = request.postDataJSON();
-        moves.push(body.input);
-        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ state: "done", message: "Moved.", refresh: false }) });
+        commands.push(body);
+        if (body.action === "app-move") {
+          moves.push(body.input);
+          return route.fulfill({ json: { state: "done", message: "Moved.", refresh: false } });
+        }
+        removed = body.action === "app-remove";
+        return route.fulfill({ json: { state: "done", message: removed ? "Removed." : "Restored.", refresh: true } });
       }
       return route.abort();
     };
@@ -97,7 +108,7 @@ describe("My apps pointer sorting", () => {
     await page.route("**/api/addons/**", answerAddon);
     await page.goto(`${notebook.base}/dashboard/addons/wingman/apps`);
     await settle(page);
-    return { page, context };
+    return { page, context, commands };
   }
 
   it("keeps the preview under a stepped pointer and persists the visually targeted section", async () => {
@@ -109,9 +120,19 @@ describe("My apps pointer sorting", () => {
       const parkedSection = await point(page, '[data-drop-section="parked"]');
       const candidate = { ...candidateSection, x: from.x };
       const parked = { ...parkedSection, x: from.x };
+      const source = page.locator('[data-app-row="feeld"]:not([data-drag-overlay])');
+      const sourceBox = await source.boundingBox();
+      expect(sourceBox).not.toBeNull();
+      const dragThrough = async (startY: number, endY: number) => {
+        for (let step = 1; step <= 14; step++) {
+          await page.mouse.move(from.x, startY + (endY - startY) * step / 14);
+          await page.evaluate(() => new Promise(requestAnimationFrame));
+          expect(await source.boundingBox()).toEqual(sourceBox);
+        }
+      };
       await page.mouse.move(from.x, from.y);
       await page.mouse.down();
-      await page.mouse.move(candidate.x, candidate.y, { steps: 14 });
+      await dragThrough(from.y, candidate.y);
       const preview = page.locator('[data-drag-overlay="true"]');
       await expect.poll(() => preview.count()).toBe(1);
       const previewBox = await preview.boundingBox();
@@ -121,11 +142,13 @@ describe("My apps pointer sorting", () => {
       expect(candidate.y).toBeGreaterThanOrEqual(previewBox!.y);
       expect(candidate.y).toBeLessThanOrEqual(previewBox!.y + previewBox!.height);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, "desktop-mid-drag.png"), fullPage: true });
-      await page.mouse.move(parked.x, parked.y, { steps: 14 });
+      await dragThrough(candidate.y, parked.y);
       await page.mouse.up();
       await expect.poll(() => moves.length).toBe(1);
       expect(moves[0]).toEqual({ app: "feeld", section: "parked", index: "0" });
 
+      const parkedRow = page.locator('[data-drop-section="parked"] [data-app-row="feeld"]');
+      expect(await parkedRow.count()).toBe(1);
       const parkedHandle = await point(page, 'button[aria-label="Drag Feeld to arrange it"]');
       await page.mouse.move(parkedHandle.x, parkedHandle.y);
       await page.mouse.down();
@@ -141,7 +164,25 @@ describe("My apps pointer sorting", () => {
       await page.keyboard.press("Escape");
       await page.waitForTimeout(100);
       expect(moves).toHaveLength(1);
+      expect(await parkedRow.count()).toBe(1);
+      expect(await preview.count()).toBe(0);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, "desktop-after.png"), fullPage: true });
+    } finally { await context.close(); }
+  }, 60_000);
+
+  it("removes an app with confirmation and restores it with Undo", async () => {
+    const { page, context, commands } = await open();
+    try {
+      const edit = page.getByRole("button", { name: "Edit Feeld" });
+      await edit.click();
+      await page.getByRole("dialog").getByRole("button", { name: "Remove app" }).click();
+      await page.getByRole("alertdialog", { name: "Remove Feeld?" }).getByRole("button", { name: "Remove app" }).click();
+      await edit.waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+      await edit.waitFor({ state: "visible" });
+      expect(commands.map(({ action, input }) => [action, input])).toEqual([
+        ["app-remove", { app: "feeld" }], ["app-restore", { app: "feeld" }],
+      ]);
     } finally { await context.close(); }
   }, 60_000);
 

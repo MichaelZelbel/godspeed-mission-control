@@ -176,7 +176,7 @@ function SortableApp({ app, section, index, info, setInfo, edit, assistantName }
     aria-label={`Drag ${app.name} to arrange it`} {...sortable.attributes} {...sortable.listeners}>
     <GripVertical className="h-5 w-5" aria-hidden="true" />
   </button>;
-  return <div ref={sortable.setNodeRef} style={{ transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition }}
+  return <div ref={sortable.setNodeRef} style={{ transform: sortable.isDragging ? undefined : CSS.Transform.toString(sortable.transform), transition: sortable.transition }}
     className={cn("w-full", sortable.isDragging && "opacity-25")}>
     <AppRow app={app} assistantName={assistantName} info={info} setInfo={setInfo} edit={edit} handle={handle} />
   </div>;
@@ -353,10 +353,10 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
         <section className="space-y-5" aria-labelledby={`${inputId}-text`}>
           <div><h2 id={`${inputId}-text`} className="font-display text-lg font-semibold">Profile text</h2><p className="mt-1 text-sm leading-6 text-muted-foreground">Keep the general text or adapt each field for this app.</p></div>
           {app.fields.map(field => <div key={field.id} className="space-y-3 border-t pt-5 first:border-t-0 first:pt-0">
-            <div className="flex items-baseline justify-between gap-3"><Label htmlFor={`${inputId}-${field.id}`}>{field.label}</Label>{field.language && <span className="text-sm text-muted-foreground">{field.language}</span>}</div>
+            <div className="flex items-baseline justify-between gap-3"><Label htmlFor={`${inputId}-field-${field.id}`}>{field.label}</Label>{field.language && <span className="text-sm text-muted-foreground">{field.language}</span>}</div>
             {singleLineField(field)
-              ? <Input id={`${inputId}-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateField(field.id, event.target.value)} />
-              : <Textarea id={`${inputId}-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateField(field.id, event.target.value)} />}
+              ? <Input id={`${inputId}-field-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateField(field.id, event.target.value)} />
+              : <Textarea id={`${inputId}-field-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateField(field.id, event.target.value)} />}
             <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal" aria-expanded={talking === field.id} onClick={() => setTalking(current => current === field.id ? undefined : field.id)}>
               <MessageSquare className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />{part.assistantName ? `Talk with ${part.assistantName} about ${field.label}` : `Talk about ${field.label}`}
             </Button>

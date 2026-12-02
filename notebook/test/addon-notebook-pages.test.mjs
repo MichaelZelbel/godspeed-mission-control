@@ -4,6 +4,7 @@ import childProcess,{execFile} from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
+import {readAddonPage} from '../shared/addon-wire.mjs';
 import {hash} from '../core/records/store.mjs';
 import {previewFields} from '../core/addon-field-preview.mjs';
 import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
@@ -370,12 +371,17 @@ test('app board move and save commands run through the authenticated action rout
   const page=model(about);
   page.pages[0].parts.push({kind:'app-board',id:'apps',instruction:'Drag apps to arrange them.',assistantName:'Wingman',
     sections:[{id:'in-use',title:'In use',apps:[
-      {id:'feeld',name:'Feeld',fields:[{id:'about',label:'About',input:'textarea',value:'Old text'}]},
+      {id:'feeld',name:'Feeld',photoIds:['second','removed','first'],fields:[{id:'about',label:'About',input:'textarea',value:'Old text'}]},
     ]}],
+    files:['first','second'].map(id=>({id,title:id,path:path.resolve(id+'.png'),mediaType:'image/png'})),
     actions:{move:'apps-move',save:'apps-save'}});
   const w=await world(page);
   try{
     const action=(command,input)=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:command,input});
+    const listing=await w.get('/api/addons/teston/pages/profile');
+    assert.equal(listing.status,200);
+    const board=readAddonPage(listing.body).parts.find(part=>part.id==='apps');
+    assert.deepEqual(board.sections[0].apps[0].photoIds,['second','first']);
     const moved=await action('apps-move',{app:'feeld',section:'parked',index:'0'});
     assert.equal(moved.status,200);
     assert.match(moved.body.message,/Did apps-move/);
