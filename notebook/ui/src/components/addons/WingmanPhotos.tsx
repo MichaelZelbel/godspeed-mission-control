@@ -326,14 +326,14 @@ function resultRows(rows: ProgressRow[], files: FileItem[]): ProgressRow[] {
 }
 
 function ResultCard({ page, api, part, file, title = file.title }: { page: Page; api: Api; part: Part; file: FileItem; title?: string }) {
-  const actions = file.actions ?? [];
   return <article className="overflow-hidden rounded-xl border border-border bg-card/45">
     {file.preview ? <img src={file.preview} alt={title} className="aspect-[4/5] w-full object-cover" />
       : <div className="flex aspect-[4/5] items-center justify-center bg-muted"><UserRound className="h-12 w-12 text-muted-foreground" /></div>}
     <div className="space-y-3 p-4">
       <div><h3 className="font-display font-semibold">{title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
       <div className="flex flex-wrap gap-2">
-        {actions.map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
+        {(file.actions ?? []).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
+        {file.download && <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>}
       </div>
     </div>
   </article>;
@@ -344,7 +344,10 @@ function ReadyResult({ page, api, part, file, title }: { page: Page; api: Api; p
     {file.preview ? <img src={file.preview} alt={title} className="h-28 w-24 rounded-lg object-cover" />
       : <div className="flex h-28 w-24 items-center justify-center rounded-lg bg-muted"><UserRound className="h-8 w-8 text-muted-foreground" /></div>}
     <div className="min-w-0 flex-1"><h3 className="font-display font-semibold">{title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
-    <div className="flex flex-wrap gap-2">{(file.actions ?? []).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}</div>
+    <div className="flex flex-wrap gap-2">
+      {(file.actions ?? []).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
+      {file.download && <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>}
+    </div>
   </article>;
 }
 

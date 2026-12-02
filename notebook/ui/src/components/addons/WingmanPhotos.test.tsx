@@ -203,12 +203,12 @@ it.each([
   ), WAIT);
 });
 
-it.each(["making", "favorites"] as const)("binds the %s preview and Remove to the declared generation", async (view) => {
+it.each(["making", "favorites"] as const)("binds the %s preview, Download and Remove to the declared generation", async (view) => {
   const client = api();
   vi.spyOn(window, "confirm").mockReturnValue(true);
   const title = "1. First photo";
   const files = ["previous", "current"].map(id => ({
-    id, title, preview: `/${id}.jpg`, state: "kept",
+    id, title, preview: `/${id}.jpg`, download: `/download/${id}`, state: "kept",
     actions: [{ id: "remove", title: "Remove", confirm: true }],
   }));
   const generation = (fileId: string, both: boolean) => page([
@@ -223,6 +223,7 @@ it.each(["making", "favorites"] as const)("binds the %s preview and Remove to th
   for (const id of ["previous", "current"]) {
     rerender(<WingmanPhotos page={generation(id, id === "current")} api={client} />);
     expect(screen.getByRole("img", { name: "New first photo" })).toHaveAttribute("src", `/${id}.jpg`);
+    expect(screen.getByRole("link", { name: `Download ${title}` })).toHaveAttribute("href", `/download/${id}`);
     fireEvent.click(screen.getByRole("button", { name: `Remove ${title}` }));
     await waitFor(() => expect(client.act).toHaveBeenLastCalledWith(
       { part: "photos", file: id, fileAction: "remove" }, {}, null, true, undefined,
@@ -233,6 +234,7 @@ it.each(["making", "favorites"] as const)("binds the %s preview and Remove to th
   rerender(<WingmanPhotos page={generation("current", false)} api={client} />);
   expect(screen.queryByRole("img", { name: "New first photo" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: `Remove ${title}` })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: `Download ${title}` })).not.toBeInTheDocument();
 });
 
 it("lists legacy files separately when the declaration has no scene file IDs", async () => {
