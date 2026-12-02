@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+scenario_dir=$PWD/scenarios
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # Use the real wrapper with disposable commands at the same paths the workflow uses.
 mkdir "$tmp/scenarios"
 cp scenarios/free-first.sh "$tmp/scenarios/"
-cp scenarios/{fixture-ai.sh,update-keeps-everything-release.sh,server-fixture-ai.sh} "$tmp/"
+cp scenarios/{scenario-lib.sh,fixture-ai.sh,update-keeps-everything-release.sh,server-fixture-ai.sh} "$tmp/"
 cd "$tmp"
 export GODSPEED_SCENARIO_AI_KEY=fake-live-key GODSPEED_SCENARIO_AI_MODEL=fake-paid-model
 export GODSPEED_SCENARIO_AI_URL=https://example.invalid GODSPEED_SCENARIO_AI_FREE_MODEL=fake-free-model
@@ -68,6 +69,111 @@ status=0
 [[ $status == 19 ]]
 [[ $(cat docker-calls) == $'recreate 1\ninspect container-1\ncredentials container-1\nrecreate 2\ninspect container-2' ]]
 grep -Fxq 'the Docker AI fixture server has a network outside loopback' docker-error
+
+check_fixture_handoff() (
+  SCENARIO=update-keeps-everything
+  GITHUB_STEP_SUMMARY= GODSPEED_SCENARIO_RESULTS=
+  . "$scenario_dir/scenario-lib.sh"
+  . "$scenario_dir/fixture-ai.sh"
+  . "$scenario_dir/update-keeps-everything-release.sh"
+  EVIDENCE=$tmp/$1-handoff
+  mkdir "$EVIDENCE"
+  NODE=$(command -v node)
+  trap 'update_cleanup "$?"' EXIT
+  if [[ $1 == python ]]; then
+    fixture_ai_start "$HERE/telegram-language-cases.json"
+  else
+    fixture_ai_start
+  fi
+  local port
+  port=$(cat "$EVIDENCE/.fixture-port")
+  [[ $port =~ ^[0-9]+$ && $FIXTURE_AI_URL == "http://127.0.0.1:$port/v1" ]]
+)
+
+check_fixture_start() {
+  local runtime=$1 case_name=$2 expected_status=$3 expected_output=$4 status=0 output
+  local evidence=$runtime-$case_name
+  local stopped_receipt=$evidence/worker-stopped
+  mkdir "$evidence"
+  output=$(GITHUB_STEP_SUMMARY= GODSPEED_SCENARIO_RESULTS= SCENARIO_INTERACTION= \
+    bash -euo pipefail -s -- "$evidence" "$runtime" "$case_name" "$stopped_receipt" <<'STARTUP'
+SCENARIO=update-keeps-everything
+. ./scenario-lib.sh
+. ./fixture-ai.sh
+. ./update-keeps-everything-release.sh
+EVIDENCE=$1
+case_name=$3
+stopped_receipt=$4
+NODE=fixture_node
+elapsed=0
+trap 'status=$?; if [[ $BASHPID == $$ ]]; then printf "after %s seconds\n" "$elapsed"; update_cleanup "$status"; fi' EXIT
+
+started_fifo=$EVIDENCE/worker-started
+idle_fifo=$EVIDENCE/worker-idle
+mkfifo "$started_fifo" "$idle_fifo"
+exec {started_fd}<>"$started_fifo"
+exec {idle_fd}<>"$idle_fifo"
+
+fixture_worker() {
+  trap 'touch "$stopped_receipt"; exit 143' TERM
+  printf '%s\n' "$BASHPID" >&"$started_fd"
+  read -r -t 10 -u "$idle_fd" || exit 42
+  exit 42
+}
+
+fixture_node() {
+  if [[ $1 == "$HERE/fixture-ai.mjs" ]]; then
+    fixture_worker
+  fi
+  node "$@"
+}
+
+python3() { fixture_worker; }
+
+# Advance virtual time only after the recorded child can handle TERM.
+sleep() {
+  local marker=$EVIDENCE/.fixture-port worker_pid
+  if [[ $elapsed == 0 ]]; then
+    read -r -t 5 -u "$started_fd" worker_pid && [[ $worker_pid == "$FIXTURE_AI_PID" ]] || exit 42
+  fi
+  elapsed=$((elapsed + $1))
+  case "$case_name:$elapsed" in
+    early:5 | last-interval:10) printf '49152' >"$marker" ;;
+    empty:10) : >"$marker" ;;
+    stopped:10)
+      printf '49152' >"$marker"
+      fixture_ai_stop
+      [[ -f $stopped_receipt ]] || exit 42 ;;
+  esac
+}
+
+if [[ $2 == python ]]; then
+  fixture_ai_start translation-cases.json
+else
+  fixture_ai_start
+fi
+printf '%s\n' "$FIXTURE_AI_URL"
+STARTUP
+  ) || status=$?
+  if [[ $status != "$expected_status" || $output != "$expected_output" ]]; then
+    printf 'Fixture startup (%s) exited %s: %s\n' "$evidence" "$status" "$output" >&2
+    return 1
+  fi
+  if [[ ! -f $stopped_receipt ]]; then
+    printf 'Fixture startup (%s) worker exited without handling TERM\n' "$evidence" >&2
+    return 1
+  fi
+}
+
+for runtime in node python; do
+  check_fixture_handoff "$runtime"
+  check_fixture_start "$runtime" early 0 $'http://127.0.0.1:49152/v1\nafter 5 seconds'
+  check_fixture_start "$runtime" last-interval 0 $'http://127.0.0.1:49152/v1\nafter 10 seconds'
+  for case_name in absent empty stopped; do
+    check_fixture_start "$runtime" "$case_name" 1 $'FAIL update-keeps-everything: the fixture AI did not start\nafter 10 seconds'
+  done
+done
+
 for expected in 0 19; do
   status=0
   timeout 5 bash -s -- "$expected" <<'CLEANUP' | cat >/dev/null || status=$?
@@ -85,4 +191,4 @@ CLEANUP
   read -r fixture_pid release_pid <cleanup-pids
   if kill -0 "$fixture_pid" 2>/dev/null || kill -0 "$release_pid" 2>/dev/null; then exit 1; fi
 done
-echo 'PASS fixture routing, Docker credential isolation and update cleanup'
+echo 'PASS fixture routing, Docker credential isolation, startup and update cleanup'

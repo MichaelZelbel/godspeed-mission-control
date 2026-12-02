@@ -227,7 +227,11 @@ def step_tap(s):
     if s.get("now"):
         os.environ["GODSPEED_CHARM_NOW"] = s["now"]
     sent = [c for c in CALLS if c["method"] == "send_message" and c.get("reply_markup")]
-    m = sent[s.get("message", -1)]
+    index = s.get("message", -1)
+    if not -len(sent) <= index < len(sent):
+        methods = [c["method"] for c in CALLS]
+        raise AssertionError(f"Tap needs button message {index}, but found {len(sent)}. Bot calls: {methods}")
+    m = sent[index]
     data = s.get("data") or m["reply_markup"][0][s.get("button", 0)]["data"]
     answered = []
 

@@ -17,6 +17,8 @@ import {mediaObjectName} from '../core/media-names.mjs';
 import {hash} from '../core/records/store.mjs';
 
 const KEY='sk-fictional-861-secret';
+const FAST_WATCH={afterMs:50,timeoutMs:300,everyMs:60000};
+const SCHEMA_REQUEST=['/api/functions/generate_collection_schema',{prompt:'A collection for the books I read'}];
 // Anything the provider said must stay behind: its wording, its status numbers, the key, a stack.
 const RAW=/HTTP|\b[1-5]\d\d\b|Model provider|provider wording|Incorrect API key|invalid_api_key|SyntaxError|\bat .*\.mjs|127\.0\.0\.1|localhost/;
 
@@ -24,8 +26,8 @@ const RAW=/HTTP|\b[1-5]\d\d\b|Model provider|provider wording|Incorrect API key|
 // either through is caught. "network" cuts the connection, "hang" takes it and never answers.
 // It counts every request it receives (state.calls), so the route test can prove a function the
 // dispatch declares false never reaches it (#900).
-function standIn(t){
-  const state={mode:'ok',calls:0};
+function standIn(watch){
+  const state={mode:'ok',calls:0,networkPostDelayMs:0,delayedDisconnectElapsedMs:0};
   const ERROR_BODIES={
     refused401:[401,{error:{message:'Incorrect API key provided: '+KEY+' (provider wording)'}}],
     refused403:[403,{error:{message:'Forbidden, provider wording '+KEY}}],
@@ -44,7 +46,18 @@ function standIn(t){
   const server=http.createServer((req,res)=>{
     state.calls++;
     req.on('error',()=>{});
-    if(state.mode==='network'){res.socket?.destroy();return;}
+    if(state.mode==='network'){
+      const socket=req.socket;
+      if(req.method==='POST'&&state.networkPostDelayMs){
+        const receivedAt=performance.now();
+        const timer=setTimeout(()=>{
+          socket.destroy();
+          state.delayedDisconnectElapsedMs=performance.now()-receivedAt;
+        },state.networkPostDelayMs);
+        socket.once('close',()=>clearTimeout(timer));
+      }else socket.destroy();
+      return;
+    }
     if(state.mode==='hang')return;
     req.resume();req.on('end',()=>{
       if(state.mode==='ok'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({choices:[{message:{content:'{"title":"Connected"}'}}]}));}
@@ -57,7 +70,12 @@ function standIn(t){
   });
   server.on('connection',socket=>{socket.on('error',()=>{});});
   const close=()=>{server.closeAllConnections?.();return new Promise(resolve=>server.close(resolve));};
-  const set=mode=>{if(state.mode==='hang'&&mode!=='hang')server.closeAllConnections?.();state.mode=mode;};
+  const set=mode=>{
+    if(state.mode==='hang'&&mode!=='hang')server.closeAllConnections?.();
+    // A fast probe can fail before the original connection reports its own error.
+    Object.assign(STALL_WATCH,mode==='network'?watch:FAST_WATCH);
+    state.mode=mode;
+  };
   return {state,set,close,port:0,server,url:'',address:()=>''};
 }
 
@@ -65,12 +83,12 @@ async function notebook(t,env={}){
   const names=['GODSPEED_ORIGINAL_RUNTIME','GODSPEED_ASSISTANT_CONFIG','GODSPEED_MODEL_URL','GODSPEED_MODEL_KEY','GODSPEED_MODEL'],saved=Object.fromEntries(names.map(n=>[n,process.env[n]]));
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-ai-outcomes-'));
   for(const n of names)delete process.env[n];process.env.GODSPEED_ASSISTANT_CONFIG=path.join(root,'no-assistant.json');Object.assign(process.env,env);
-  // The retries and the stall watch are shortened here, in this file's own process, so a retried 5xx
-  // fails at once and a provider that never answers stalls within a second instead of twenty.
+  // Skip retry delays in this test process so a retried 5xx fails at once.
   const waits=[...RETRY_WAITS],watch={...STALL_WATCH};
-  RETRY_WAITS[0]=RETRY_WAITS[1]=0;Object.assign(STALL_WATCH,{afterMs:50,timeoutMs:300,everyMs:60000});
+  RETRY_WAITS[0]=RETRY_WAITS[1]=0;
+  Object.assign(STALL_WATCH,FAST_WATCH);
   const {createService}=await import('../server/main.mjs');const service=await createService({root:path.join(root,'workspace'),port:0});
-  const ai=standIn(t);await new Promise(resolve=>ai.server.listen(0,'127.0.0.1',resolve));
+  const ai=standIn(watch);await new Promise(resolve=>ai.server.listen(0,'127.0.0.1',resolve));
   ai.url='http://127.0.0.1:'+ai.server.address().port+'/v1/chat/completions';
   ai.localUrl='http://localhost:'+ai.server.address().port+'/v1/chat/completions';
   t.after(async()=>{await service.close();await ai.close();RETRY_WAITS[0]=waits[0];RETRY_WAITS[1]=waits[1];Object.assign(STALL_WATCH,watch);for(const n of names)if(saved[n]===undefined)delete process.env[n];else process.env[n]=saved[n];fs.rmSync(root,{recursive:true,force:true});});
@@ -121,7 +139,7 @@ function fixturesFor(seeded){
     '/api/functions/analyze-media':()=>[{storage_path:seeded.picture,media_type:'image',original_filename:'picture.png'}],
     '/api/functions/analyze-pdf':()=>[{storage_path:seeded.pdf,media_type:'pdf',original_filename:'agreement.pdf'}],
     '/api/functions/classify-profile-fact':()=>[{text:'My favourite colour is green'}],
-    '/api/functions/generate_collection_schema':()=>[{prompt:'A collection for the books I read'}],
+    [SCHEMA_REQUEST[0]]:()=>[SCHEMA_REQUEST[1]],
     '/api/functions/weekly-review':()=>[{}],
     '/api/functions/generate-group-briefing':()=>[{group_id:group.id}],
     '/api/functions/suggest-group-members':()=>[{group_id:group.id}],
@@ -160,13 +178,30 @@ const shown=(route,answer)=>{
   return [body.error];
 };
 
+test('a delayed network disconnect uses the default stall watch and says the AI could not be reached',async t=>{
+  const watch={...STALL_WATCH};
+  const {ai,post}=await notebook(t);
+  ai.set('hang');
+  ai.set('network');
+  // Hold the POST past the fast watch's first probe. The fixture still drops a probe immediately.
+  ai.state.networkPostDelayMs=FAST_WATCH.afterMs+100;
+  const answer=await post(...SCHEMA_REQUEST);
+  assert.deepEqual({...STALL_WATCH},watch);
+  assert.ok(ai.state.delayedDisconnectElapsedMs>FAST_WATCH.afterMs,
+    'the fixture closed the completion socket after the fast watch would have started');
+  assert.equal(answer.status,400);
+  assert.equal(JSON.parse(answer.text).error,AI_UNREACHABLE);
+});
+
 test('every AI route is driven through every outcome, and says its one plain sentence',async t=>{
+  const watch={...STALL_WATCH};
   const seededN=await seeded(t),fixtures=fixturesFor(seededN),run=seededN.run,AI_ROUTES=aiRoutes();
   assert.deepEqual(Object.keys(fixtures).sort(),[...AI_ROUTES].sort(),'the routes the test drives are exactly the ones the module lists');
   const connectionRoutes=['/api/backup-ai','/api/provider'];
   const index=seededN.service.domains.index;
   for(const mode of Object.keys(MODE_CAUSE)){
     seededN.ai.set(mode);
+    assert.deepEqual({...STALL_WATCH},mode==='network'?watch:FAST_WATCH,mode+' stall watch');
     // The backup's leg goes first: a connected main AI must not be the backup's own service, so the
     // backup connects against the localhost name of the same stand-in while the main is saved under
     // 127.0.0.1; the provider's own leg may then reconnect it.
