@@ -26,6 +26,7 @@ export type AddonStep = {
   title: string;
   state: string;
   id?: string;
+  fileId?: string;
   status?: "done" | "making" | "waiting" | "failed";
   failure?: string;
   reason?: string;

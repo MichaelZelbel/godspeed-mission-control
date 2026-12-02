@@ -73,6 +73,7 @@ export function readAddonPage(value) {
 function validStepsPart(part) {
   return id(part.id) && entries(part.steps, step => text(step?.title) && text(step.state) &&
     (step.id === undefined || id(step.id)) &&
+    (step.fileId === undefined || id(step.fileId)) &&
     (step.status === undefined || ['done','making','waiting','failed'].includes(step.status)) &&
     (step.failure === undefined || boundedText(step.failure,80)) &&
     (step.reason === undefined || boundedText(step.reason,300)) &&

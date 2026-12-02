@@ -68,6 +68,7 @@ function part(raw,seen){
   if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({
     title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo',
     ...(validId(s?.id)?{id:s.id}:{}),
+    ...(validId(s?.fileId)?{fileId:s.fileId}:{}),
     ...(['done','making','waiting','failed'].includes(s?.status)?{status:s.status}:{}),
     ...(line(s?.failure,80)?{failure:line(s.failure,80)}:{}),
     ...(line(s?.reason)?{reason:line(s.reason)}:{}),

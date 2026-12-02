@@ -38,7 +38,7 @@ type PhotoStatus = "ready" | "making" | "waiting" | "failed";
 type ProgressRow = {
   id: string;
   title: string;
-  sourceTitle: string;
+  fileId?: string;
   status: PhotoStatus;
   reason?: string;
 };
@@ -52,13 +52,11 @@ const sceneTitle = (id: string, fallback: string) => ({
   "full-length": "Full-length",
   "dressed-up": "Dressed up",
 }[id] || fallback);
-const fileSceneTitle = (title: string) => title.replace(/^\s*\d+[.)]?\s*/, "").trim();
 const progressSceneTitle = (title: string) => {
-  const clean = fileSceneTitle(title);
+  const clean = cleanStepTitle(title).trim();
   const statusAt = clean.lastIndexOf(": ");
   return statusAt < 0 ? clean : clean.slice(0, statusAt).trim();
 };
-const sceneKey = (title: string) => title.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 function StatusText({ answer }: { answer: ReturnType<typeof useAddonAction>["answer"] }) {
   if (!answer?.message) return null;
@@ -307,7 +305,7 @@ function progressRows(page: Page): ProgressRow[] {
     return {
       id,
       title: sceneTitle(id, sourceTitle),
-      sourceTitle,
+      fileId: step.fileId,
       status,
       ...(step.reason ? { reason: step.reason } : {}),
     };
@@ -315,8 +313,16 @@ function progressRows(page: Page): ProgressRow[] {
 }
 
 function fileForScene(files: FileItem[], row: ProgressRow) {
-  const wanted = sceneKey(row.sourceTitle);
-  return files.find((file) => sceneKey(fileSceneTitle(file.title)) === wanted);
+  return row.status === "ready" ? files.find((file) => file.id === row.fileId) : undefined;
+}
+
+// Older declarations list the files without linking them to progress rows.
+function resultRows(rows: ProgressRow[], files: FileItem[]): ProgressRow[] {
+  if (rows.some((row) => row.fileId) || (rows.length && !rows.some((row) => row.status === "ready"))) return rows;
+  return [
+    ...rows.filter((row) => row.status !== "ready"),
+    ...files.map((file): ProgressRow => ({ id: file.id, fileId: file.id, title: file.title, status: "ready" })),
+  ];
 }
 
 function ResultCard({ page, api, part, file, title = file.title }: { page: Page; api: Api; part: Part; file: FileItem; title?: string }) {
@@ -350,8 +356,7 @@ function MakingState({ page, api, results }: { page: Page; api: Api; results?: P
   const ready = rows.filter((row) => row.status === "ready").length;
   const current = Math.min(rows.length || 1, ready + 1);
   const progress = rows.length ? Math.max(8, Math.round(((ready + (rows.some((row) => row.status === "making") ? .45 : 0)) / rows.length) * 100)) : 8;
-  const readyRows = rows.flatMap((row) => {
-    if (row.status !== "ready") return [];
+  const readyRows = resultRows(rows, files).flatMap((row) => {
     const file = fileForScene(files, row);
     return file ? [{ row, file }] : [];
   });
@@ -389,7 +394,7 @@ function MakingState({ page, api, results }: { page: Page; api: Api; results?: P
     </div>
     {results && readyRows.length > 0 && <div className="rounded-xl border border-border bg-card/45 p-4 sm:p-5">
       <h2 className="mb-4 font-display text-xl font-semibold">Ready photos ({readyRows.length})</h2>
-      <div>{readyRows.map(({ row, file }) => <ReadyResult key={row.id || file.id} page={page} api={api} part={results} file={file} title={row.title} />)}</div>
+      <div>{readyRows.map(({ row, file }) => <ReadyResult key={file.id} page={page} api={api} part={results} file={file} title={row.title} />)}</div>
     </div>}
   </section>;
 }
@@ -441,10 +446,10 @@ function ResultsState({ page, api, part, rows }: { page: Page; api: Api; part?: 
       <p className="mt-2 text-sm leading-6 text-muted-foreground sm:text-base">Keep the photos you want to use. Remove the rest.</p>
     </div>
     <PhotoSteps page={page} active={4} />
-    <div className="grid gap-4 sm:grid-cols-3">{rows.map((row) => {
+    <div className="grid gap-4 sm:grid-cols-3">{resultRows(rows, files).map((row) => {
       if (row.status === "failed") return <FailedResult key={row.id} page={page} api={api} row={row} />;
       const file = fileForScene(files, row);
-      return part && file ? <ResultCard key={row.id || file.id} page={page} api={api} part={part} file={file} title={row.title} /> : <PendingResult key={row.id || row.title} row={row} />;
+      return part && file ? <ResultCard key={file.id} page={page} api={api} part={part} file={file} title={row.title} /> : <PendingResult key={row.id || row.title} row={row} />;
     })}</div>
   </section>;
 }
@@ -462,7 +467,7 @@ export function WingmanPhotos({ page, api }: { page: Page; api: Api }) {
     {state === "references" && references && <ReferenceState page={page} api={api} part={references} />}
     {state === "scenes" && <SceneState page={page} api={api} />}
     {state === "making" && <MakingState page={page} api={api} results={results} />}
-    {state === "results" && <ResultsState page={page} api={api} part={results} rows={rows.length ? rows : (results?.files ?? []).map((file: FileItem) => ({ id: file.id, title: file.title, sourceTitle: file.title, status: "ready" as const }))} />}
+    {state === "results" && <ResultsState page={page} api={api} part={results} rows={rows} />}
     {state === "unknown" && <div className="rounded-xl border border-border bg-card p-5"><p role="status">Photos are not ready to show yet.</p></div>}
   </main>;
 }

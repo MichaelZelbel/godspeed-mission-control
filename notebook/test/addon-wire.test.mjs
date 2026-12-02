@@ -37,7 +37,7 @@ test('projected people rows validate declared discussions',()=>{
 
 test('photo progress metadata and fixed action input cross the public page wire',()=>{
   const progress={kind:'steps',id:'photo-progress',steps:[
-    {id:'lead',title:'First photo: Ready',status:'done',state:'done'},
+    {id:'lead',fileId:'generation-2-lead',title:'First photo: Ready',status:'done',state:'done'},
     {id:'dressed-up',title:'Dressed up: Could not make',status:'failed',failure:'checks',reason:'The face did not match.',state:'todo'},
   ]};
   const retry={kind:'action',id:'photos-redo-dressed-up',title:'Retry',action:'photos-redo-dressed-up',input:{scene:'dressed-up',app:''}};
@@ -45,6 +45,7 @@ test('photo progress metadata and fixed action input cross the public page wire'
   assert.equal(readAddonPage(page),page);
   for(const invalid of [
     {...progress,steps:[{...progress.steps[0],id:'bad id'}]},
+    {...progress,steps:[{...progress.steps[0],fileId:'bad id'}]},
     {...progress,steps:[{...progress.steps[0],status:'checking'}]},
     {...progress,steps:[{...progress.steps[0],reason:{html:'no'}}]},
     {...retry,input:{scene:'dressed-up',attempt:2}},

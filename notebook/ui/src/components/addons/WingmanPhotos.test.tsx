@@ -109,7 +109,7 @@ it("shows same-page progress, every item state, and inline review actions", asyn
   const client = api();
   render(<WingmanPhotos page={page([
     { kind: "steps", id: "photo-progress", steps: [
-      { id: "lead", title: "First photo: Ready", status: "done", state: "done" },
+      { id: "lead", fileId: "photo-1", title: "First photo: Ready", status: "done", state: "done" },
       { id: "full-length", title: "Full-length: Making", status: "making", state: "current" },
       { id: "dressed-up", title: "Dressed up: Waiting", status: "waiting", state: "todo" },
     ] },
@@ -144,8 +144,8 @@ it("shows every current-set result slot, the failure reason and its exact retry"
   render(<WingmanPhotos page={page([
     guide,
     { kind: "steps", id: "photo-progress", steps: [
-      { id: "lead", title: "First photo: Ready", status: "done", state: "done" },
-      { id: "full-length", title: "Full-length: Ready", status: "done", state: "done" },
+      { id: "lead", fileId: "photo-1", title: "First photo: Ready", status: "done", state: "done" },
+      { id: "full-length", fileId: "photo-2", title: "Full-length: Ready", status: "done", state: "done" },
       {
         id: "dressed-up", title: "Dressed up: Could not make (The face did not match.)",
         status: "failed", failure: "checks", reason: "The face did not match.", state: "todo",
@@ -200,5 +200,58 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: "Retry Dressed up" }));
   await waitFor(() => expect(client.act).toHaveBeenCalledExactlyOnceWith(
     { part: "photos-redo-dressed-up" }, { scene: "dressed-up", app: "" }, null, undefined, "photos-redo-dressed-up",
+  ), WAIT);
+});
+
+it.each(["making", "favorites"] as const)("binds the %s preview and Remove to the declared generation", async (view) => {
+  const client = api();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const title = "1. First photo";
+  const files = ["previous", "current"].map(id => ({
+    id, title, preview: `/${id}.jpg`, state: "kept",
+    actions: [{ id: "remove", title: "Remove", confirm: true }],
+  }));
+  const generation = (fileId: string, both: boolean) => page([
+    { kind: "steps", id: "photo-progress", steps: [
+      { id: "lead", fileId, title: "First photo: Ready", status: "done", state: "done" },
+      ...(view === "making" ? [{ id: "full-length", title: "Full-length: Waiting", state: "todo" }] : []),
+    ] },
+    { kind: "files", id: "photos", files: both ? files : [files[0]] },
+  ]);
+  const { rerender } = render(<WingmanPhotos page={generation("previous", false)} api={client} />);
+
+  for (const id of ["previous", "current"]) {
+    rerender(<WingmanPhotos page={generation(id, id === "current")} api={client} />);
+    expect(screen.getByRole("img", { name: "New first photo" })).toHaveAttribute("src", `/${id}.jpg`);
+    fireEvent.click(screen.getByRole("button", { name: `Remove ${title}` }));
+    await waitFor(() => expect(client.act).toHaveBeenLastCalledWith(
+      { part: "photos", file: id, fileAction: "remove" }, {}, null, true, undefined,
+    ), WAIT);
+    await waitFor(() => expect(screen.getByRole("button", { name: `Remove ${title}` })).toBeEnabled(), WAIT);
+  }
+
+  rerender(<WingmanPhotos page={generation("current", false)} api={client} />);
+  expect(screen.queryByRole("img", { name: "New first photo" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: `Remove ${title}` })).not.toBeInTheDocument();
+});
+
+it("lists legacy files separately when the declaration has no scene file IDs", async () => {
+  const client = api();
+  render(<WingmanPhotos page={page([
+    { kind: "steps", id: "photo-progress", steps: [
+      { id: "lead", title: "First photo: Ready", status: "done", state: "done" },
+    ] },
+    { kind: "files", id: "photos", files: ["previous", "current"].map(id => ({
+      id, title: "1. First photo", preview: `/${id}.jpg`,
+      actions: [{ id: "remove", title: "Remove", confirm: false }],
+    })) },
+  ])} api={client} />);
+
+  expect(screen.queryByRole("img", { name: "New first photo" })).not.toBeInTheDocument();
+  expect(screen.getAllByRole("img", { name: "1. First photo" }).map(img => img.getAttribute("src")))
+    .toEqual(["/previous.jpg", "/current.jpg"]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Remove 1. First photo" })[1]);
+  await waitFor(() => expect(client.act).toHaveBeenCalledExactlyOnceWith(
+    { part: "photos", file: "current", fileAction: "remove" }, {}, null, false, undefined,
   ), WAIT);
 });

@@ -299,7 +299,8 @@ test('step destinations and a page conversation survive validation while invalid
   );
   declaration.pages[0].parts.push({kind:'steps',id:'way',steps:[
     {id:'dressed-up',title:'Photos',state:'current',status:'failed',failure:'checks',reason:'The face did not match.',page:'photos',part:'photo-guide'},
-    {title:'Broken target',state:'todo',page:'../outside',part:'x'},
+    {title:'Ready photo',state:'done',fileId:'generation-2-lead'},
+    {title:'Broken target',state:'todo',fileId:'bad id',page:'../outside',part:'x'},
   ]});
   const w=await world(declaration);
   try{
@@ -317,6 +318,7 @@ test('step destinations and a page conversation survive validation while invalid
     assert.equal(Object.hasOwn(page.parts.find(part=>part.id==='invalid-fixed-input'),'input'),false);
     assert.deepEqual(page.parts.at(-1).steps,[
       {title:'Photos',state:'current',id:'dressed-up',status:'failed',failure:'checks',reason:'The face did not match.',page:'photos',part:'photo-guide'},
+      {title:'Ready photo',state:'done',fileId:'generation-2-lead'},
       {title:'Broken target',state:'todo'},
     ]);
   }finally{await w.close();}
