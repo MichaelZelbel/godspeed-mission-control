@@ -14,7 +14,7 @@ import importlib.machinery
 import importlib.util
 import concurrent.futures
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
 from pathlib import Path
@@ -183,7 +183,31 @@ def captured_text(stream):
     return stream or ""
 
 
-def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, prepare=None, state=None, hermes_config=None):
+def print_preview(text):
+    encoding = sys.stdout.encoding
+    print(text.encode(encoding, errors="backslashreplace").decode(encoding) if encoding else text)
+
+
+# Rejected endpoints replace the fake server's address, so intercept before urllib routes the request.
+BLOCK_HTTP = '''
+import runpy
+import sys
+import urllib.request
+
+attempts = sys.argv.pop()
+
+def block_request(*args, **kwargs):
+    with open(attempts, "a", encoding="ascii") as record:
+        record.write("request\\n")
+    raise OSError("HTTP is blocked in the endpoint refusal check")
+
+urllib.request.urlopen = block_request
+runpy.run_path(sys.argv.pop(), run_name="__main__")
+'''
+
+
+def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, prepare=None, state=None,
+                 hermes_config=None, block_http=False):
     tmp = tempfile.mkdtemp(prefix="tg-setup-")
     home, fakes = os.path.join(tmp, "home"), os.path.join(tmp, "fake")
     os.makedirs(home)
@@ -226,11 +250,14 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
     env.pop("GODSPEED_TG_BROWSER_TZ", None)
     env.pop("GODSPEED_TG_NOTEBOOK_URL", None)
     env.update(extra_env or {})
+    env["GODSPEED_TG_LOG"] = os.path.join(home, "logs", "godspeed-telegram-setup.log")
+    attempts = os.path.join(tmp, "blocked-http")
+    argv = [sys.executable, "-c", BLOCK_HTTP, PROGRAM, attempts] if block_http else [sys.executable, PROGRAM]
     print("== %s" % name)
     t0 = time.time()
     subprocess_start = time.monotonic()
     try:
-        p = subprocess.run([sys.executable, PROGRAM], env=env, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         subprocess_secs = time.monotonic() - subprocess_start
         rc, stdout, stderr = "timeout", captured_text(e.stdout), captured_text(e.stderr)
@@ -251,7 +278,8 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
          "to": lambda uid: [m["text"] for m in fk.sent if m["chat_id"] == uid],
          "env": read(home, ".hermes", ".env"),
          "state": json.loads(read(home, ".godspeed", "telegram-setup.json") or "{}"),
-         "log": read(home, "logs", "godspeed-telegram-setup.log"),
+         "log": read(env["GODSPEED_TG_LOG"]),
+         "blocked_http": len(read(attempts).splitlines()),
          "runs": json.loads(read(fakes, "setup-runs.json") or "[]"),
          "hermes": read(fakes, "hermes-calls"), "gh": read(fakes, "gh-calls"),
          "hermes_sent": read(fakes, "hermes-sent"), "env_extra": env,
@@ -260,7 +288,7 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
          "connect": json.loads(read(fakes, "connect-runs.json") or "[]"),
          "workspace": os.path.join(tmp, "workspace")}
     if rc != 0:
-        print(out[-3000:])
+        print_preview(out[-3000:])
     return r
 
 
@@ -314,7 +342,7 @@ ENDPOINT_REFUSAL = "requires HTTPS or a loopback"
 
 
 def check_endpoint_refusal(endpoint, result):
-    requests = len(result["fake"].requests)
+    requests = result["blocked_http"] + len(result["fake"].requests)
     checks = (
         ("setup exits with code 1", result["rc"] == 1),
         ("setup makes no Bot API requests", requests == 0),
@@ -324,7 +352,12 @@ def check_endpoint_refusal(endpoint, result):
         check(f"{label}: {endpoint}", passed)
     if not all(passed for _, passed in checks):
         print(f"  status={result['rc']!r} elapsed={result['subprocess_secs']:.3f}s requests={requests}")
-        print(f"  stdout={result['stdout'][-3000:]!r}\n  stderr={result['stderr'][-3000:]!r}")
+        print_preview(f"  stdout={result['stdout'][-3000:]!r}\n  stderr={result['stderr'][-3000:]!r}")
+
+
+def run_endpoint_refusal(endpoint):
+    return scenario_run("an unsafe Telegram endpoint", {"users": USERS, "start": []},
+                        extra_env={"GODSPEED_TELEGRAM_API": endpoint}, block_http=True)
 
 
 def test_telegram_api_endpoint():
@@ -347,37 +380,101 @@ def test_telegram_api_endpoint():
         except ValueError:
             parser_rejected = True
         check("an unsafe Telegram endpoint is rejected: %s" % endpoint, parser_rejected)
-        r = scenario_run("an unsafe Telegram endpoint", {"users": USERS, "start": []},
-                         extra_env={"GODSPEED_TELEGRAM_API": endpoint})
-        check_endpoint_refusal(endpoint, r)
+        check_endpoint_refusal(endpoint, run_endpoint_refusal(endpoint))
+
+
+def test_endpoint_launch_delay():
+    endpoint = "http://example.test/proxy"
+    run = subprocess.run
+
+    def run_after_delay(argv, *, timeout, **kwargs):
+        delay = 6
+        if timeout <= delay:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return run(argv, timeout=timeout - delay, **kwargs)
+
+    with tempfile.TemporaryDirectory() as scratch:
+        inherited_log = Path(scratch) / "inherited.log"
+        with patch.object(subprocess, "run", side_effect=run_after_delay), \
+                patch.dict(os.environ, GODSPEED_TG_LOG=str(inherited_log)):
+            result = run_endpoint_refusal(endpoint)
+        check_endpoint_refusal(endpoint, result)
+        check("the refusal log stays inside the scenario", not inherited_log.exists())
+
+
+def test_endpoint_request_attempt():
+    endpoint = "http://example.test/proxy"
+    with tempfile.TemporaryDirectory() as scratch:
+        program = Path(scratch) / "setup.py"
+        program.write_text(f'''
+import os
+from pathlib import Path
+import urllib.request
+
+class NoNetwork:
+    def open(self, *args, **kwargs):
+        raise AssertionError("request escaped the refusal observer")
+
+urllib.request.install_opener(NoNetwork())
+try:
+    urllib.request.urlopen(os.environ["GODSPEED_TELEGRAM_API"] + "/bot123:synthetic/getMe")
+except OSError:
+    pass
+log = Path(os.environ["GODSPEED_TG_LOG"])
+log.parent.mkdir()
+log.write_text({ENDPOINT_REFUSAL!r}, encoding="utf-8")
+raise SystemExit(1)
+''', encoding="utf-8")
+        with patch.dict(globals(), PROGRAM=str(program)):
+            result = run_endpoint_refusal(endpoint)
+    output = StringIO()
+    with redirect_stdout(output), patch.dict(globals(), FAILS=0):
+        check_endpoint_refusal(endpoint, result)
+        failures = FAILS
+    printed = output.getvalue()
+    check("a blocked request to another destination fails only the zero-request check",
+          failures == 1 and not result["fake"].requests
+          and f"FAIL  setup makes no Bot API requests: {endpoint}" in printed
+          and "requests=1" in printed)
 
 
 def test_endpoint_timeout_after_refusal():
     endpoint = "http://example.test/proxy"
+    now = 0
+
+    def shutdown():
+        nonlocal now
+        now += 9
 
     def timeout_after_refusal(argv, *, env, timeout, **kwargs):
-        log = Path(env["HOME"]) / "logs" / "godspeed-telegram-setup.log"
+        nonlocal now
+        now += 6
+        log = Path(env["GODSPEED_TG_LOG"])
         log.parent.mkdir()
         log.write_text(ENDPOINT_REFUSAL, encoding="utf-8")
         raise subprocess.TimeoutExpired(argv, timeout, output=ENDPOINT_REFUSAL.encode(), stderr=b"partial stderr: \xff")
 
-    output = StringIO()
-    with patch.object(subprocess, "run", side_effect=timeout_after_refusal), redirect_stdout(output):
-        result = scenario_run("an unsafe Telegram endpoint", {"users": USERS, "start": []},
-                              extra_env={"GODSPEED_TELEGRAM_API": endpoint})
-        with patch.dict(globals(), FAILS=0):
-            check_endpoint_refusal(endpoint, result)
-            failures = FAILS
-    printed = output.getvalue()
+    with TextIOWrapper(BytesIO(), encoding="ascii") as output, redirect_stdout(output), \
+            patch.object(fake_telegram, "serve") as serve, patch.object(time, "monotonic", lambda: now), \
+            patch.object(subprocess, "run", side_effect=timeout_after_refusal), patch.dict(globals(), FAILS=0):
+        serve.return_value.server_address = ("127.0.0.1", 1)
+        serve.return_value.shutdown.side_effect = shutdown
+        result = run_endpoint_refusal(endpoint)
+        check_endpoint_refusal(endpoint, result)
+        failures = FAILS
+        output.flush()
+        printed = output.buffer.getvalue().decode("ascii")
     check("a timeout after refusal fails only the endpoint exit check",
           failures == 1
           and f"FAIL  setup exits with code 1: {endpoint}" in printed
           and f"PASS  setup makes no Bot API requests: {endpoint}" in printed
           and f"PASS  setup logs the endpoint refusal: {endpoint}" in printed)
     check("endpoint timeout diagnostics retain status, timing, requests, stdout and stderr",
-          f"status='timeout' elapsed={result['subprocess_secs']:.3f}s requests=0" in printed
+          now == 15 and "status='timeout' elapsed=6.000s requests=0" in printed
           and f"stdout={ENDPOINT_REFUSAL!r}" in printed
-          and "stderr='partial stderr: �'" in printed)
+          and "partial stderr: \\ufffd\n" in printed
+          and "stderr='partial stderr: \\ufffd'" in printed
+          and result["stderr"] == "partial stderr: \ufffd")
 
 
 def test_happy():
@@ -1084,6 +1181,8 @@ def test_fake_api_record_is_atomic():
 if __name__ == "__main__":
     test_codes()
     test_telegram_api_endpoint()
+    test_endpoint_launch_delay()
+    test_endpoint_request_attempt()
     test_endpoint_timeout_after_refusal()
     test_happy()
     test_snags()
