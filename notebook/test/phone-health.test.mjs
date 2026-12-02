@@ -13,7 +13,7 @@ import {QueryService} from '../core/query.mjs';
 import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
-import {createService} from '../server/main.mjs';
+import {createService,startupTrace} from '../server/main.mjs';
 import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
@@ -300,7 +300,9 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  const before=fs.readdirSync(raw).map(f=>fs.readFileSync(path.join(raw,f),'utf8'));
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',raw:'{"data":{"pad":"'+'x'.repeat(21*1024*1024)+'"}}'})).status,413);
  assert.deepEqual(fs.readdirSync(raw).map(f=>fs.readFileSync(path.join(raw,f),'utf8')),before);
- assert.ok(!logged.some(line=>line.includes(token)||line.includes('127.0.0.1')||line.includes('123')),logged.join('\n'));
+ logged.push(startupTrace('index-published',at('2026-11-29T12:00:40.123Z')));
+ const startupTimestamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (?=startup )/;
+ assert.ok(!logged.some(line=>line.includes(token)||line.includes('127.0.0.1')||line.replace(startupTimestamp,'').includes('123')),logged.join('\n'));
 });
 
 test('the next accepted upload closes the quiet-phone deadline before another daily check',async t=>{
