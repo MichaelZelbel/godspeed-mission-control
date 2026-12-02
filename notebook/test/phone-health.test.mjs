@@ -306,10 +306,12 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  const trace=startupTrace('index-published',timestamp);
  const startupTimestamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (?=startup )/;
  const leaksPrivateData=line=>line.includes(token)||line.includes(sender)||line.replace(startupTimestamp,'').includes(stepDigits);
+ assert.ok(trace.match(startupTimestamp)?.[0].includes(stepDigits),'the startup timestamp must contain the posted step count');
  assert.equal(leaksPrivateData(trace),false,'a benign startup timestamp may contain the step count');
- assert.equal(leaksPrivateData(`${trace} qty=${stepCount}`),true,'detects a logged step count');
- assert.equal(leaksPrivateData(`${trace} route=/ingest/${token}`),true,'detects a logged ingest token');
- assert.equal(leaksPrivateData(`${trace} remote=${sender}`),true,'detects a logged sender address');
+ for(const [field,detail] of [['step count',`qty=${stepDigits}`],['ingest token',`route=/ingest/${token}`],['sender address',`remote=${sender}`]]){
+  assert.equal(leaksPrivateData(`${trace} ${detail}`),true,`detects a logged ${field} in a startup trace`);
+  assert.equal(leaksPrivateData(`Godspeed Mission Control: a phone upload was not kept: ${detail}`),true,`detects a logged ${field} in an ordinary diagnostic`);
+ }
  assert.ok(!logged.some(leaksPrivateData),logged.join('\n'));
 });
 
