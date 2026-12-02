@@ -54,6 +54,9 @@ test('an app board keeps literal app data and only authenticated file URLs',()=>
     actions:{add:'app-add',move:'app-move',save:'app-save',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'}};
   const page={id:'apps',title:'My apps',parts:[part]};
   assert.equal(readAddonPage(page),page);
+  const patchPage={...page,parts:[{...part,actions:{savePatch:'app-save-patch'}}]};
+  assert.equal(readAddonPage(patchPage),patchPage);
+  assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{savePatch:'has spaces'}}]}));
   assert.throws(()=>readAddonPage({...page,parts:[{...part,sections:[{...part.sections[0],apps:[{...part.sections[0].apps[0],photoIds:['not-listed']}]}]}]}));
   assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{...part.actions,save:'has spaces'}}]}));
 });

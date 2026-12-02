@@ -82,7 +82,7 @@ type AppItem = {
 type AppSection = { id: string; title: string; empty: string; apps: AppItem[] };
 type AppFile = { id: string; title: string; preview?: string; download: string };
 type UploadDeclaration = { kind: string; title: string; url: string };
-type Commands = Partial<Record<"add" | "move" | "save" | "remove" | "restore" | "talk" | "useText", string>>;
+type Commands = Partial<Record<"add" | "move" | "save" | "savePatch" | "remove" | "restore" | "talk" | "useText", string>>;
 type BoardPart = Part & {
   instruction: string;
   assistantName: string;
@@ -204,7 +204,7 @@ function Section({ section, info, setInfo, edit, assistantName }: {
   </section>;
 }
 
-function FieldConversation({ app, field, assistantName, partId, command, useCommand, api, onUse }: {
+function FieldConversation({ app, field, assistantName, partId, command, useCommand, api, useDisabled, onUsing, onUse }: {
   app: AppItem;
   field: AppField;
   assistantName: string;
@@ -212,6 +212,8 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
   command?: string;
   useCommand?: string;
   api: Api;
+  useDisabled: boolean;
+  onUsing: (using: boolean) => void;
   onUse: (value: string) => void;
 }) {
   const [message, setMessage] = useState("");
@@ -235,7 +237,8 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
     } finally { setSending(false); }
   };
   const useText = async () => {
-    if (!proposal || !useCommand || sending) return;
+    if (!proposal || !useCommand || sending || useDisabled) return;
+    onUsing(true);
     setSending(true); setProblem("");
     try {
       const answer = await api.actLegacy(partId, useCommand, { app: app.id, field: field.id });
@@ -245,7 +248,7 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
       setProposal("");
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "That text could not be used.");
-    } finally { setSending(false); }
+    } finally { setSending(false); onUsing(false); }
   };
   return <div className="space-y-3 rounded-lg bg-muted/35 p-3">
     <p className="text-sm font-medium">Only changing: {field.label}</p>
@@ -257,7 +260,7 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
     {proposal && <div className="space-y-2 rounded-lg border bg-background p-3">
       <p className="text-sm font-semibold">{assistantName ? `${assistantName}'s suggestion` : "Suggestion"}</p>
       <p className="whitespace-pre-wrap text-base leading-7">{proposal}</p>
-      <Button type="button" size="sm" variant="outline" className="min-h-11" disabled={sending || !useCommand} onClick={() => void useText()}>Use this text</Button>
+      <Button type="button" size="sm" variant="outline" className="min-h-11" disabled={sending || useDisabled || !useCommand} onClick={() => void useText()}>Use this text</Button>
     </div>}
     <div className="flex gap-2">
       <Input aria-label={`Message ${assistantName || "the add-on"} about ${field.label}`} value={message} onChange={event => setMessage(event.target.value)}
@@ -270,18 +273,31 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
   </div>;
 }
 
+type TextDraft = { base: string; value: string; label: string };
+const samePhotos = (left: string[], right: string[]) =>
+  left.length === right.length && left.every((id, index) => id === right[index]);
+const appText = (app: AppItem) => new Map([
+  ["name", app.name],
+  ["url", app.url],
+  ...app.fields.map(field => [`field:${field.id}`, field.value] as const),
+]);
+
 function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part: BoardPart; api: Api; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [name, setName] = useState(app.name);
-  const [url, setUrl] = useState(app.url);
-  const [fields, setFields] = useState<Record<string, string>>(() => Object.fromEntries(app.fields.map(field => [field.id, field.value])));
+  const { savePatch } = part.actions;
+  const [text, setText] = useState(() => ({
+    app,
+    saved: new Map<string, string>(),
+    drafts: new Map<string, TextDraft>(),
+  }));
   const [photoSelection, setPhotoSelection] = useState(() => ({
     files: part.files,
     reported: app.photoIds,
     selected: app.photoIds,
     saved: app.photoIds,
+    base: undefined as string[] | undefined,
   }));
-  const [base, setBase] = useState(() => ({ name: app.name, url: app.url, fields: Object.fromEntries(app.fields.map(field => [field.id, field.value])) }));
   const [saving, setSaving] = useState(false);
+  const [usingProposal, setUsingProposal] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [problem, setProblem] = useState("");
@@ -291,28 +307,79 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   // Reconcile before rendering so the controls and Save use the same available photos.
   if (photoSelection.files !== part.files || photoSelection.reported !== app.photoIds) {
     const available = new Set(part.files.map(file => file.id));
-    const added = app.photoIds.filter(id => available.has(id) && !photoSelection.reported.includes(id) && !photoSelection.saved.includes(id));
-    const reconcile = (ids: string[]) => [
-      ...ids.filter(id => available.has(id)),
-      ...added.filter(id => !ids.includes(id)),
-    ];
-    setPhotoSelection({
-      files: part.files,
-      reported: app.photoIds,
-      selected: reconcile(photoSelection.selected),
-      saved: reconcile(photoSelection.saved),
-    });
+    const keepAvailable = (ids: string[]) => ids.filter(id => available.has(id));
+    const reported = keepAvailable(app.photoIds);
+    const previous = keepAvailable(photoSelection.reported);
+    let saved = keepAvailable(photoSelection.saved);
+    let selected = keepAvailable(photoSelection.selected);
+    let base = photoSelection.base && keepAvailable(photoSelection.base);
+    if (savePatch) {
+      const current = samePhotos(previous, reported) ? saved : reported;
+      if (samePhotos(selected, saved)) {
+        selected = current;
+        base = undefined;
+      } else {
+        base ??= saved;
+        // A newly appended upload can join both orders without discarding local edits.
+        if (samePhotos(base, current.slice(0, base.length))) {
+          selected = [...selected, ...current.slice(base.length).filter(id => !selected.includes(id))];
+          base = undefined;
+        }
+      }
+      saved = current;
+      if (samePhotos(selected, saved)) base = undefined;
+    } else {
+      const added = reported.filter(id => !previous.includes(id) && !saved.includes(id));
+      selected = [...selected, ...added.filter(id => !selected.includes(id))];
+      saved = [...saved, ...added];
+    }
+    setPhotoSelection({ files: part.files, reported: app.photoIds, selected, saved, base });
   }
+  const server = appText(app);
+  if (text.app !== app) {
+    const previous = appText(text.app);
+    const saved = new Map([...text.saved].filter(([key]) => server.get(key) === previous.get(key)));
+    const drafts = new Map([...text.drafts].filter(([key, draft]) =>
+      draft.value !== (saved.get(key) ?? server.get(key))));
+    setText({ ...text, app, saved, drafts });
+  }
+  const currentValue = (key: string) => text.saved.get(key) ?? server.get(key);
+  const inputValue = (key: string) => text.drafts.get(key)?.value ?? currentValue(key) ?? "";
+  const name = inputValue("name");
+  const url = inputValue("url");
+  const conflicts = [...text.drafts].filter(([key, draft]) => currentValue(key) !== draft.base);
   const photos = photoSelection.selected;
-  const dirty = JSON.stringify({ name, url, fields }) !== JSON.stringify(base)
-    || JSON.stringify(photos) !== JSON.stringify(photoSelection.saved);
+  const photosChanged = !samePhotos(photos, photoSelection.saved);
+  const photoConflict = photosChanged && photoSelection.base !== undefined && !samePhotos(photoSelection.base, photoSelection.saved);
+  const dirty = text.drafts.size > 0 || photosChanged;
   const website = url ? httpUrl(url) : "";
+  const saveCommand = savePatch ?? part.actions.save;
+  const photoControlsDisabled = Boolean(savePatch && saving);
+  const invalidWebsite = Boolean(url && !website && (!savePatch || text.drafts.has("url")));
   const selected = new Map(photos.map((id, index) => [id, index + 1]));
-  const updateField = (id: string, value: string) => { setFields(current => ({ ...current, [id]: value })); setFeedback(""); };
-  const setPhotos = (update: (current: string[]) => string[]) => setPhotoSelection(current => ({
-    ...current,
-    selected: update(current.selected),
-  }));
+  const updateText = (key: string, label: string, value: string) => {
+    if (saving) return;
+    setText(state => {
+      const current = state.saved.get(key) ?? appText(state.app).get(key);
+      const drafts = new Map(state.drafts);
+      if (value === current) drafts.delete(key);
+      else drafts.set(key, { base: drafts.get(key)?.base ?? current ?? "", value, label });
+      return { ...state, drafts };
+    });
+    setFeedback("");
+  };
+  const resolveConflict = (key: string, draft: TextDraft, base?: string) => {
+    setText(state => {
+      const drafts = new Map(state.drafts);
+      if (base === undefined) drafts.delete(key);
+      else drafts.set(key, { ...draft, base });
+      return { ...state, drafts };
+    });
+  };
+  const setPhotos = (update: (current: string[]) => string[]) => setPhotoSelection(current => {
+    const selected = update(current.selected);
+    return { ...current, selected, base: samePhotos(selected, current.saved) ? undefined : current.base };
+  });
   const togglePhoto = (id: string) => { setPhotos(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]); setFeedback(""); };
   const movePhoto = (id: string, by: number) => setPhotos(current => {
     const from = current.indexOf(id), to = from + by;
@@ -320,16 +387,60 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
     const next = [...current]; [next[from], next[to]] = [next[to], next[from]]; return next;
   });
   const save = async () => {
-    if (!dirty || !part.actions.save || saving) return;
-    if (url && !website) { setProblem("Use an http or https website address."); return; }
+    if (!dirty || conflicts.length || photoConflict || !saveCommand || saving || usingProposal) return;
+    if (invalidWebsite) { setProblem("Use an http or https website address."); return; }
     setSaving(true); setProblem(""); setFeedback("");
     try {
-      const answer = await api.actLegacy(part.id!, part.actions.save, { app: app.id, name, url, fields: JSON.stringify(fields), photos: JSON.stringify(photos) });
+      const input: Record<string, string> = { app: app.id };
+      if (savePatch) {
+        const fields: [string, string][] = [];
+        const bases = new Map<string, string>();
+        for (const [key, draft] of text.drafts) {
+          if (key.startsWith("field:")) fields.push([key.slice(6), draft.value]);
+          else input[key] = draft.value;
+          bases.set(key, draft.base);
+        }
+        if (fields.length) input.fields = JSON.stringify(Object.fromEntries(fields));
+        if (photosChanged) {
+          input.photos = JSON.stringify(photos);
+          bases.set("photos", JSON.stringify(photoSelection.saved));
+        }
+        const encoder = new TextEncoder();
+        const hashes = await Promise.all([...bases].map(async ([key, value]) => {
+          const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
+          const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+          return [key, hex];
+        }));
+        input.base = JSON.stringify(Object.fromEntries(hashes));
+      } else {
+        input.name = name;
+        input.url = url;
+        input.fields = JSON.stringify(Object.fromEntries(app.fields.map(field => [field.id, inputValue(`field:${field.id}`)])));
+        input.photos = JSON.stringify(photos);
+      }
+      const answer = await api.actLegacy(part.id!, saveCommand, input);
       const failed = actionProblem(answer);
       if (failed) throw new Error(failed);
-      setBase({ name, url, fields: { ...fields } });
-      setPhotoSelection(current => {
+      setText(state => {
+        const saved = new Map(state.saved);
+        const drafts = new Map(state.drafts);
+        const latest = appText(state.app);
+        for (const [key, submitted] of text.drafts) {
+          // Keep the accepted value visible while waiting for the refreshed page.
+          if (latest.get(key) === server.get(key)) saved.set(key, submitted.value);
+          drafts.delete(key);
+        }
+        return { ...state, saved, drafts };
+      });
+      if (photosChanged) setPhotoSelection(current => {
         const available = new Set(current.files.map(file => file.id));
+        if (savePatch) {
+          const submitted = photos.filter(id => available.has(id));
+          const reportedBeforeSave = photoSelection.reported.filter(id => available.has(id));
+          const reported = current.reported.filter(id => available.has(id));
+          const saved = samePhotos(reported, reportedBeforeSave) ? submitted : current.saved;
+          return { ...current, selected: saved, saved, base: undefined };
+        }
         const newlyReported = current.reported.filter(id => !photoSelection.reported.includes(id));
         return {
           ...current,
@@ -337,7 +448,9 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
         };
       });
       setFeedback(`Saved for ${name}`);
-    } catch (error) { setProblem(error instanceof Error ? error.message : "This app could not be saved."); }
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "This app could not be saved.");
+    }
     finally { setSaving(false); }
   };
   const remove = async () => {
@@ -372,8 +485,8 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
       <div className="min-h-0 flex-1 space-y-7 overflow-y-auto px-4 pb-24 pt-5 text-base [scroll-padding-bottom:6rem]">
         <section className="space-y-4" aria-labelledby={`${inputId}-details`}>
           <h2 id={`${inputId}-details`} className="font-display text-lg font-semibold">App details</h2>
-          <div className="space-y-2"><Label htmlFor={`${inputId}-name`}>App name</Label><Input id={`${inputId}-name`} className="min-h-11" value={name} onChange={event => { setName(event.target.value); setFeedback(""); }} /></div>
-          <div className="space-y-2"><Label htmlFor={`${inputId}-url`}>Website</Label><Input id={`${inputId}-url`} className="min-h-11" type="url" inputMode="url" value={url} onChange={event => { setUrl(event.target.value); setFeedback(""); }} />
+          <div className="space-y-2"><Label htmlFor={`${inputId}-name`}>App name</Label><Input id={`${inputId}-name`} className="min-h-11" value={name} disabled={saving} onChange={event => updateText("name", "App name", event.target.value)} /></div>
+          <div className="space-y-2"><Label htmlFor={`${inputId}-url`}>Website</Label><Input id={`${inputId}-url`} className="min-h-11" type="url" inputMode="url" value={url} disabled={saving} onChange={event => updateText("url", "Website", event.target.value)} />
             {website && <a className="inline-flex min-h-11 items-center gap-2 text-sm text-primary underline underline-offset-4" href={website} target="_blank" rel="noreferrer">Open website <ExternalLink className="h-4 w-4" aria-hidden="true" /></a>}</div>
         </section>
         <section className="space-y-5" aria-labelledby={`${inputId}-text`}>
@@ -381,12 +494,12 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
           {app.fields.map(field => <div key={field.id} className="space-y-3 border-t pt-5 first:border-t-0 first:pt-0">
             <div className="flex items-baseline justify-between gap-3"><Label htmlFor={`${inputId}-field-${field.id}`}>{field.label}</Label>{field.language && <span className="text-sm text-muted-foreground">{field.language}</span>}</div>
             {singleLineField(field)
-              ? <Input id={`${inputId}-field-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateField(field.id, event.target.value)} />
-              : <Textarea id={`${inputId}-field-${field.id}`} value={fields[field.id] ?? ""} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateField(field.id, event.target.value)} />}
+              ? <Input id={`${inputId}-field-${field.id}`} value={inputValue(`field:${field.id}`)} disabled={saving} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateText(`field:${field.id}`, field.label, event.target.value)} />
+              : <Textarea id={`${inputId}-field-${field.id}`} value={inputValue(`field:${field.id}`)} disabled={saving} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateText(`field:${field.id}`, field.label, event.target.value)} />}
             <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal" aria-expanded={talking === field.id} onClick={() => setTalking(current => current === field.id ? undefined : field.id)}>
               <MessageSquare className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />{part.assistantName ? `Talk with ${part.assistantName} about ${field.label}` : `Talk about ${field.label}`}
             </Button>
-            {talking === field.id && <FieldConversation app={app} field={field} assistantName={part.assistantName} partId={part.id!} command={part.actions.talk} useCommand={part.actions.useText} api={api} onUse={value => updateField(field.id, value)} />}
+            {talking === field.id && <FieldConversation app={app} field={field} assistantName={part.assistantName} partId={part.id!} command={part.actions.talk} useCommand={part.actions.useText} api={api} useDisabled={saving || usingProposal} onUsing={setUsingProposal} onUse={value => updateText(`field:${field.id}`, field.label, value)} />}
           </div>)}
         </section>
         <section className="space-y-4" aria-labelledby={`${inputId}-photos`}>
@@ -396,15 +509,15 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
             {part.files.map(file => {
               const order = selected.get(file.id), checked = order !== undefined;
               return <div key={file.id} className={cn("relative overflow-hidden rounded-xl border", checked && "border-primary ring-1 ring-primary")}>
-                <button type="button" className="block w-full text-left" aria-pressed={checked} aria-label={`${checked ? "Deselect" : "Select"} ${file.title}`} onClick={() => togglePhoto(file.id)}>
+                <button type="button" className="block w-full text-left" disabled={photoControlsDisabled} aria-pressed={checked} aria-label={`${checked ? "Deselect" : "Select"} ${file.title}`} onClick={() => togglePhoto(file.id)}>
                   {file.preview ? <img src={file.preview} alt={file.title} className="aspect-[4/5] w-full object-cover" /> : <div className="flex aspect-[4/5] items-center justify-center bg-muted text-sm text-muted-foreground">{file.title}</div>}
                   <span className="absolute left-2 top-2 flex size-7 items-center justify-center rounded-full border bg-background text-xs font-semibold shadow-sm">{checked ? <><Check className="h-3.5 w-3.5" /><span className="sr-only">Selected {order}</span></> : ""}</span>
                   {checked && <span className="absolute right-2 top-2 flex size-7 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground" aria-label={`Order ${order}`}>{order}</span>}
                 </button>
                 <div className="grid grid-cols-2 border-t bg-background p-1">
                   {checked && <>
-                    <Button type="button" size="icon" variant="ghost" className="size-11 justify-self-center" disabled={order === 1} aria-label={`Move ${file.title} earlier`} onClick={() => movePhoto(file.id, -1)}><ChevronLeft className="h-4 w-4" /></Button>
-                    <Button type="button" size="icon" variant="ghost" className="size-11 justify-self-center" disabled={order === photos.length} aria-label={`Move ${file.title} later`} onClick={() => movePhoto(file.id, 1)}><ChevronRight className="h-4 w-4" /></Button>
+                    <Button type="button" size="icon" variant="ghost" className="size-11 justify-self-center" disabled={photoControlsDisabled || order === 1} aria-label={`Move ${file.title} earlier`} onClick={() => movePhoto(file.id, -1)}><ChevronLeft className="h-4 w-4" /></Button>
+                    <Button type="button" size="icon" variant="ghost" className="size-11 justify-self-center" disabled={photoControlsDisabled || order === photos.length} aria-label={`Move ${file.title} later`} onClick={() => movePhoto(file.id, 1)}><ChevronRight className="h-4 w-4" /></Button>
                   </>}
                   <Button asChild size="sm" variant="ghost" className="col-span-2 min-h-11">
                     <a href={file.download} aria-label={`Download ${file.title}`}><Download className="mr-2 h-4 w-4" aria-hidden="true" />Download</a>
@@ -413,8 +526,8 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
               </div>;
             })}
           </div>
-          {part.uploads[0] && <><input ref={fileInput} className="sr-only" type="file" accept="image/*" onChange={event => void upload(event.target.files?.[0])} />
-            <Button type="button" variant="outline" className="min-h-11" disabled={uploading} onClick={() => fileInput.current?.click()}>{uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{uploading ? "Adding photo…" : "Upload another photo"}</Button></>}
+          {part.uploads[0] && <><input ref={fileInput} className="sr-only" type="file" accept="image/*" disabled={photoControlsDisabled} onChange={event => void upload(event.target.files?.[0])} />
+            <Button type="button" variant="outline" className="min-h-11" disabled={photoControlsDisabled || uploading} onClick={() => fileInput.current?.click()}>{uploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{uploading ? "Adding photo…" : "Upload another photo"}</Button></>}
         </section>
         <AlertDialog>
           <AlertDialogTrigger asChild><Button type="button" variant="ghost" className="min-h-11 text-destructive" disabled={!part.actions.remove}><Trash2 className="mr-2 h-4 w-4" />Remove app</Button></AlertDialogTrigger>
@@ -422,9 +535,37 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
         </AlertDialog>
       </div>
       <div className="shrink-0 border-t bg-background px-4 py-3">
+        {(conflicts.length > 0 || photoConflict) && <div role="alert" className="mb-3 max-h-48 space-y-3 overflow-y-auto text-sm">
+          <p>Save is paused. Review the changes made while you were editing.</p>
+          {conflicts.map(([key, draft]) => {
+            const current = currentValue(key);
+            return <div key={key} className="space-y-2">
+              <p className="font-semibold">{draft.label}</p>
+              <dl className="grid grid-cols-2 gap-2 break-words">
+                <div><dt>Current value</dt><dd className="whitespace-pre-wrap">{current === undefined ? "(field removed)" : current || "(empty)"}</dd></div>
+                <div><dt>Your draft</dt><dd className="whitespace-pre-wrap">{draft.value || "(empty)"}</dd></div>
+              </dl>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => resolveConflict(key, draft)}>Use current value</Button>
+                {current !== undefined && <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => resolveConflict(key, draft, current)}>Keep my draft</Button>}
+              </div>
+            </div>;
+          })}
+          {photoConflict && <div className="space-y-2">
+            <p className="font-semibold">Photo selection</p>
+            <dl className="grid grid-cols-2 gap-2 break-words">
+              <div><dt>Current photos</dt><dd>{photoSelection.saved.map(id => part.files.find(file => file.id === id)?.title).join(", ") || "(none)"}</dd></div>
+              <div><dt>Your photos</dt><dd>{photos.map(id => part.files.find(file => file.id === id)?.title).join(", ") || "(none)"}</dd></div>
+            </dl>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setPhotos(() => photoSelection.saved)}>Use current photos</Button>
+              <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => setPhotoSelection(current => ({ ...current, base: undefined }))}>Keep my photo selection</Button>
+            </div>
+          </div>}
+        </div>}
         {problem && <p role="alert" className="mb-2 text-sm text-destructive">{problem}</p>}
         {feedback && <p role="status" className="mb-2 text-sm text-muted-foreground">{feedback}</p>}
-        <Button type="button" className="min-h-11 w-full" disabled={!dirty || !name.trim() || Boolean(url && !website) || !part.actions.save || saving} onClick={() => void save()}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Save {name || "app"}</Button>
+        <Button type="button" className="min-h-11 w-full" disabled={!dirty || conflicts.length > 0 || photoConflict || !name.trim() || invalidWebsite || !saveCommand || saving || usingProposal} onClick={() => void save()}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Save {name || "app"}</Button>
       </div>
     </SheetContent>
   </Sheet>;

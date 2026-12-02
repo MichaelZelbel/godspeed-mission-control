@@ -50,7 +50,7 @@ function filesPart(raw){
   };
 }
 
-const APP_ACTIONS=['add','move','save','remove','restore','talk','useText'];
+const APP_ACTIONS=['add','move','save','savePatch','remove','restore','talk','useText'];
 
 function appBoardPart(raw){
   const files=filesPart(raw),apps=new Set();

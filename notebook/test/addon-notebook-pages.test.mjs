@@ -374,7 +374,7 @@ test('app board move and save commands run through the authenticated action rout
       {id:'feeld',name:'Feeld',photoIds:['second','removed','first'],fields:[{id:'about',label:'About',input:'textarea',value:'Old text'}]},
     ]}],
     files:['first','second'].map(id=>({id,title:id,path:path.resolve(id+'.png'),mediaType:'image/png'})),
-    actions:{move:'apps-move',save:'apps-save'}});
+    actions:{move:'apps-move',save:'apps-save',savePatch:'apps-save-patch'}});
   const w=await world(page);
   try{
     const action=(command,input)=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:command,input});
@@ -382,14 +382,20 @@ test('app board move and save commands run through the authenticated action rout
     assert.equal(listing.status,200);
     const board=readAddonPage(listing.body).parts.find(part=>part.id==='apps');
     assert.deepEqual(board.sections[0].apps[0].photoIds,['second','first']);
+    assert.deepEqual(board.actions,{move:'apps-move',save:'apps-save',savePatch:'apps-save-patch'});
     const moved=await action('apps-move',{app:'feeld',section:'parked',index:'0'});
     assert.equal(moved.status,200);
     assert.match(moved.body.message,/Did apps-move/);
     assert.match(moved.body.message,/\"section\":\"parked\"/);
-    const saved=await action('apps-save',{app:'feeld',name:'Feeld',url:'https://feeld.co',fields:'{\"about\":\"New text\"}',photos:'[]'});
+    const full={app:'feeld',name:'Feeld',url:'',fields:JSON.stringify({about:'New text'}),photos:'["second","first"]'};
+    const saved=await action('apps-save',full);
     assert.equal(saved.status,200);
-    assert.match(saved.body.message,/Did apps-save/);
-    assert.match(saved.body.message,/\"name\":\"Feeld\"/);
+    assert.equal(saved.body.message,'Did apps-save with '+JSON.stringify(full));
+    const patch={app:'feeld',fields:JSON.stringify({about:'New text'}),photos:'[]',
+      base:JSON.stringify({'field:about':hash('Old text'),photos:hash('["second","first"]')})};
+    const patched=await action('apps-save-patch',patch);
+    assert.equal(patched.status,200);
+    assert.equal(patched.body.message,'Did apps-save-patch with '+JSON.stringify(patch));
     assert.equal((await action('apps-undeclared',{app:'feeld'})).status,404);
   }finally{await w.close();}
 });

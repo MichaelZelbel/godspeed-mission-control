@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 
+import { createHash, webcrypto } from "node:crypto";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WAIT } from "@/test/wait-limits";
 import { AddonPart, type Api } from "./AddonParts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 const part = {
   kind: "app-board", id: "apps", title: "", instruction: "Drag apps to arrange them.", assistantName: "Wingman",
@@ -30,14 +34,18 @@ const part = {
   actions: { add: "app-add", move: "app-move", save: "app-save", remove: "app-remove", restore: "app-restore", talk: "app-talk", useText: "app-use-text" },
 };
 
-function show(initial = part) {
+type Board = Omit<typeof part, "actions"> & {
+  actions: Omit<typeof part.actions, "save"> & { save?: string; savePatch?: string };
+};
+
+function show(initial: Board = part) {
   const actLegacy = vi.fn().mockResolvedValue({ state: "done", message: "Wingman prepared a suggestion.", refresh: true });
   const api: Api = {
     actLegacy, act: vi.fn(), job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn().mockResolvedValue({ state: "done", message: "Photo added." }), save: vi.fn(), refresh: vi.fn(),
   };
-  const board = (next: typeof part) => <AddonPart addon="wingman" part={next} api={api} listing={{ parts: [next] }} />;
+  const board = (next: Board) => <AddonPart addon="wingman" part={next} api={api} listing={{ parts: [next] }} />;
   const { rerender } = render(board(initial));
-  return { api, actLegacy, refresh: (next: typeof part) => rerender(board(next)) };
+  return { api, actLegacy, refresh: (next: Board) => rerender(board(next)) };
 }
 
 it("shows the three sections, handle-only movement and Wingman's score-free assessment", () => {
@@ -139,3 +147,203 @@ it("drops a withdrawn photo from the open editor and saves the remaining draft o
   expect(button("Move New upload later")).toHaveProperty("disabled", true);
   expect(button("Save Updated Feeld")).toHaveProperty("disabled", true);
 });
+
+it("renames with a small payload and follows refreshed text in untouched fields", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const initial: Board = structuredClone({ ...part, actions: { ...part.actions, save: undefined, savePatch: "app-save-patch" } });
+  const fields = initial.sections[0].apps[0].fields;
+  for (let index = 0; index < 10; index++) {
+    fields.push({ ...fields[3], id: `long-${index}`, label: `Long field ${index}`, value: "x".repeat(8000) });
+  }
+  expect(new TextEncoder().encode(JSON.stringify(initial)).length).toBeGreaterThan(65536);
+  const { actLegacy, refresh } = show(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  const name = sheet.getByLabelText("App name");
+  fireEvent.change(name, { target: { value: "My Feeld" } });
+
+  const next = structuredClone(initial);
+  next.sections[0].apps[0].fields[3].value = "New server bio";
+  refresh(next);
+  expect(name).toHaveProperty("value", "My Feeld");
+  expect(sheet.getByLabelText("About")).toHaveProperty("value", "New server bio");
+  fireEvent.click(sheet.getByRole("button", { name: "Save My Feeld" }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
+    app: "feeld", name: "My Feeld",
+    base: JSON.stringify({ name: "c9475aaad637bfea4c702e294cc5abf55e60ac028c6f90a490c396d638d7feae" }),
+  }), WAIT);
+  expect(await sheet.findByText("Saved for My Feeld", undefined, WAIT)).toBeDefined();
+});
+
+it("pauses Save for overlapping edits and retains both values and other drafts", async () => {
+  const { actLegacy, refresh } = show();
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  const about = sheet.getByLabelText("About");
+  fireEvent.change(about, { target: { value: "My bio" } });
+  fireEvent.change(sheet.getByLabelText("Display name"), { target: { value: "" } });
+
+  const next = structuredClone(part);
+  next.sections[0].apps[0].fields[3].value = "Server bio";
+  refresh(next);
+  const conflict = within(sheet.getByRole("alert"));
+  expect(conflict.getByText("Server bio")).toBeDefined();
+  expect(conflict.getByText("My bio")).toBeDefined();
+  expect(about).toHaveProperty("value", "My bio");
+  const save = sheet.getByRole("button", { name: "Save Feeld" });
+  expect(save).toHaveProperty("disabled", true);
+  fireEvent.click(save);
+  expect(actLegacy).not.toHaveBeenCalled();
+
+  fireEvent.click(conflict.getByRole("button", { name: "Use current value" }));
+  expect(about).toHaveProperty("value", "Server bio");
+  expect(sheet.getByLabelText("Display name")).toHaveProperty("value", "");
+  fireEvent.click(save);
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save", {
+    app: "feeld", name: "Feeld", url: "https://feeld.co",
+    fields: JSON.stringify({ name: "", username: "michael", handle: "michael-vr", about: "Server bio", "hidden-bio": "Private bio" }),
+    photos: JSON.stringify(["photo-one", "photo-two"]),
+  }), WAIT);
+});
+
+it("prefers the patch command and hashes the raw rebased text and ordered photo baseline", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const initial = { ...part, actions: { ...part.actions, savePatch: "app-save-patch" } };
+  const { actLegacy, refresh } = show(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  fireEvent.change(sheet.getByLabelText("Website"), { target: { value: "" } });
+  fireEvent.change(sheet.getByLabelText("About"), { target: { value: "My bio" } });
+  fireEvent.click(sheet.getByRole("button", { name: "Move Full length earlier" }));
+
+  const next = structuredClone(initial);
+  next.sections[0].apps[0].fields[3].value = "  Café\nline two  ";
+  refresh(next);
+  const save = sheet.getByRole("button", { name: "Save Feeld" });
+  expect(save).toHaveProperty("disabled", true);
+  expect(actLegacy).not.toHaveBeenCalled();
+  fireEvent.click(within(sheet.getByRole("alert")).getByRole("button", { name: "Keep my draft" }));
+  fireEvent.click(save);
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
+    app: "feeld", url: "",
+    fields: JSON.stringify({ about: "My bio" }),
+    photos: JSON.stringify(["photo-two", "photo-one"]),
+    base: JSON.stringify({
+      url: "a3a0f32a668c4cc734d56493903d63b99db10daaa76c504cf1787963bf1829e5",
+      "field:about": "9c59155b009bace803236f8e3cf2c79ea7a8d61cbfd05e6b2dd2403b9a84a1e9",
+      photos: "224373bf898028f826cf3fac2bffe95b0e1e6baab16943dc77aa598231556102",
+    }),
+  }), WAIT);
+});
+
+it.each(["reorder", "deselect"] as const)("resolves a concurrent photo %s against the refreshed order", async change => {
+  vi.stubGlobal("crypto", webcrypto);
+  const initial = structuredClone({ ...part, actions: { ...part.actions, savePatch: "app-save-patch" } });
+  initial.files.push({ ...part.files[0], id: "photo-three", title: "Landscape" });
+  const { actLegacy, refresh } = show(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  const button = (name: string) => sheet.getByRole("button", { name });
+  fireEvent.click(button("Select Landscape"));
+  fireEvent.change(sheet.getByLabelText("App name"), { target: { value: "My Feeld" } });
+
+  const next = structuredClone(initial);
+  const reported = change === "reorder" ? ["photo-two", "photo-one"] : ["photo-two"];
+  next.sections[0].apps[0].photoIds = reported;
+  refresh(next);
+  expect(button("Save My Feeld")).toHaveProperty("disabled", true);
+  expect(sheet.getByText("Portrait, Full length, Landscape")).toBeDefined();
+  expect(sheet.getByText(change === "reorder" ? "Full length, Portrait" : "Full length", { selector: "dd" })).toBeDefined();
+
+  fireEvent.click(button(change === "reorder" ? "Keep my photo selection" : "Use current photos"));
+  if (change === "deselect") {
+    expect(button("Select Portrait")).toHaveProperty("disabled", false);
+    expect(button("Select Landscape")).toHaveProperty("disabled", false);
+  }
+  fireEvent.click(button("Save My Feeld"));
+  const base: Record<string, string> = { name: createHash("sha256").update("Feeld").digest("hex") };
+  const photos = change === "reorder" ? { photos: JSON.stringify(["photo-one", "photo-two", "photo-three"]) } : {};
+  if (change === "reorder") base.photos = createHash("sha256").update(JSON.stringify(reported)).digest("hex");
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
+    app: "feeld", name: "My Feeld", ...photos, base: JSON.stringify(base),
+  }), WAIT);
+  expect(await sheet.findByText("Saved for My Feeld", undefined, WAIT)).toBeDefined();
+});
+
+it("drops a withdrawn photo from the patch draft and hashes the remaining server order", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const initial = structuredClone({ ...part, actions: { ...part.actions, savePatch: "app-save-patch" } });
+  initial.files.push({ ...part.files[0], id: "photo-three", title: "Landscape" });
+  const { actLegacy, refresh } = show(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  fireEvent.click(sheet.getByRole("button", { name: "Select Landscape" }));
+  const next = structuredClone(initial);
+  next.files.shift();
+  next.sections[0].apps[0].photoIds = ["photo-two"];
+  refresh(next);
+  expect(sheet.queryByRole("button", { name: /Portrait/ })).toBeNull();
+  fireEvent.click(sheet.getByRole("button", { name: "Save Feeld" }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
+    app: "feeld", photos: JSON.stringify(["photo-two", "photo-three"]),
+    base: JSON.stringify({ photos: createHash("sha256").update('["photo-two"]').digest("hex") }),
+  }), WAIT);
+  expect(await sheet.findByText("Saved for Feeld", undefined, WAIT)).toBeDefined();
+});
+
+it.each(["refresh before response", "refresh after response", "failure"] as const)(
+  "pauses text editing while Save is in flight (%s)", async outcome => {
+    vi.stubGlobal("crypto", webcrypto);
+    const initial = structuredClone({ ...part, actions: { ...part.actions, savePatch: "app-save-patch" } });
+    const { actLegacy, refresh } = show(initial);
+    let finish!: (value: { state: string; message?: string }) => void;
+    actLegacy.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+    const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+    const name = sheet.getByLabelText("App name");
+    const website = sheet.getByLabelText("Website");
+    const username = sheet.getByLabelText("Username");
+    const about = sheet.getByLabelText("About");
+    fireEvent.click(sheet.getByRole("button", { name: "Talk with Wingman about About" }));
+    const useProposal = sheet.getByRole("button", { name: "Use this text" });
+    const photo = sheet.getByRole("button", { name: "Deselect Portrait" });
+    fireEvent.change(name, { target: { value: "my feeld" } });
+    fireEvent.change(about, { target: { value: "My bio" } });
+    const save = sheet.getByRole("button", { name: "Save my feeld" });
+    fireEvent.click(save);
+    await waitFor(() => expect(actLegacy).toHaveBeenCalledTimes(1), WAIT);
+    for (const control of [name, website, username, about, useProposal, photo, save]) {
+      expect(control).toHaveProperty("disabled", true);
+    }
+    fireEvent.click(useProposal);
+    expect(actLegacy).toHaveBeenCalledTimes(1);
+    expect(name).toHaveProperty("value", "my feeld");
+    expect(about).toHaveProperty("value", "My bio");
+
+    if (outcome === "failure") {
+      finish({ state: "failed", message: "Save failed." });
+      expect(await sheet.findByText("Save failed.", undefined, WAIT)).toBeDefined();
+      expect(name).toHaveProperty("value", "my feeld");
+      expect(about).toHaveProperty("value", "My bio");
+      expect(save).toHaveProperty("disabled", false);
+    } else {
+      const next = structuredClone(initial);
+      next.sections[0].apps[0].name = "My Feeld";
+      next.sections[0].apps[0].fields[3].value = "My bio";
+      if (outcome === "refresh before response") refresh(next);
+      finish({ state: "done" });
+      expect(await sheet.findByText("Saved for my feeld", undefined, WAIT)).toBeDefined();
+      if (outcome === "refresh after response") {
+        expect(name).toHaveProperty("value", "my feeld");
+        refresh(next);
+      }
+      expect(name).toHaveProperty("value", "My Feeld");
+      expect(about).toHaveProperty("value", "My bio");
+      expect(sheet.queryByText(/Save is paused/)).toBeNull();
+      expect(sheet.getByRole("button", { name: "Save My Feeld" })).toHaveProperty("disabled", true);
+    }
+    for (const control of [name, website, username, about, useProposal, photo]) {
+      expect(control).toHaveProperty("disabled", false);
+    }
+  },
+);
