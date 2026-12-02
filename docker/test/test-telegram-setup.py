@@ -13,8 +13,11 @@
 import importlib.machinery
 import importlib.util
 import concurrent.futures
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
+from pathlib import Path
 import shlex
 import subprocess
 import sys
@@ -22,6 +25,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -173,6 +177,12 @@ print("Filed the goal and the clock")
 '''
 
 
+def captured_text(stream):
+    if isinstance(stream, bytes):
+        return stream.decode(errors="replace")
+    return stream or ""
+
+
 def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, prepare=None, state=None, hermes_config=None):
     tmp = tempfile.mkdtemp(prefix="tg-setup-")
     home, fakes = os.path.join(tmp, "home"), os.path.join(tmp, "fake")
@@ -218,12 +228,17 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
     env.update(extra_env or {})
     print("== %s" % name)
     t0 = time.time()
+    subprocess_start = time.monotonic()
     try:
         p = subprocess.run([sys.executable, PROGRAM], env=env, capture_output=True, text=True, timeout=timeout)
-        rc, out = p.returncode, p.stdout + p.stderr
     except subprocess.TimeoutExpired as e:
-        rc, out = "timeout", (e.stdout or "") if isinstance(e.stdout, str) else ""
+        subprocess_secs = time.monotonic() - subprocess_start
+        rc, stdout, stderr = "timeout", captured_text(e.stdout), captured_text(e.stderr)
+    else:
+        subprocess_secs = time.monotonic() - subprocess_start
+        rc, stdout, stderr = p.returncode, p.stdout, p.stderr
     srv.shutdown()
+    out = stdout + stderr
 
     def read(*parts):
         try:
@@ -232,6 +247,7 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
         except OSError:
             return ""
     r = {"rc": rc, "out": out, "secs": time.time() - t0, "fake": fk, "home": home, "fakes": fakes, "ended": time.time(),
+         "subprocess_secs": subprocess_secs, "stdout": stdout, "stderr": stderr,
          "to": lambda uid: [m["text"] for m in fk.sent if m["chat_id"] == uid],
          "env": read(home, ".hermes", ".env"),
          "state": json.loads(read(home, ".godspeed", "telegram-setup.json") or "{}"),
@@ -294,6 +310,23 @@ def test_codes():
         print("NOTE  no time zone database on this computer (pip install tzdata), so city names are not checked here")
 
 
+ENDPOINT_REFUSAL = "requires HTTPS or a loopback"
+
+
+def check_endpoint_refusal(endpoint, result):
+    requests = len(result["fake"].requests)
+    checks = (
+        ("setup exits with code 1", result["rc"] == 1),
+        ("setup makes no Bot API requests", requests == 0),
+        ("setup logs the endpoint refusal", ENDPOINT_REFUSAL in result["log"]),
+    )
+    for label, passed in checks:
+        check(f"{label}: {endpoint}", passed)
+    if not all(passed for _, passed in checks):
+        print(f"  status={result['rc']!r} elapsed={result['subprocess_secs']:.3f}s requests={requests}")
+        print(f"  stdout={result['stdout'][-3000:]!r}\n  stderr={result['stderr'][-3000:]!r}")
+
+
 def test_telegram_api_endpoint():
     print("== validating the token-bearing Telegram endpoint")
     m = load("tg_setup_endpoint", PROGRAM)
@@ -310,14 +343,41 @@ def test_telegram_api_endpoint():
     for endpoint in rejected:
         try:
             m.telegram_api(endpoint)
-            rejected = False
+            parser_rejected = False
         except ValueError:
-            rejected = True
-        check("an unsafe Telegram endpoint is rejected: %s" % endpoint, rejected)
+            parser_rejected = True
+        check("an unsafe Telegram endpoint is rejected: %s" % endpoint, parser_rejected)
         r = scenario_run("an unsafe Telegram endpoint", {"users": USERS, "start": []},
-                         extra_env={"GODSPEED_TELEGRAM_API": endpoint}, timeout=5)
-        check("an unsafe endpoint fails setup without a Bot API request: %s" % endpoint,
-              r["rc"] != 0 and not r["fake"].requests and "requires HTTPS or a loopback" in r["log"])
+                         extra_env={"GODSPEED_TELEGRAM_API": endpoint})
+        check_endpoint_refusal(endpoint, r)
+
+
+def test_endpoint_timeout_after_refusal():
+    endpoint = "http://example.test/proxy"
+
+    def timeout_after_refusal(argv, *, env, timeout, **kwargs):
+        log = Path(env["HOME"]) / "logs" / "godspeed-telegram-setup.log"
+        log.parent.mkdir()
+        log.write_text(ENDPOINT_REFUSAL, encoding="utf-8")
+        raise subprocess.TimeoutExpired(argv, timeout, output=ENDPOINT_REFUSAL.encode(), stderr=b"partial stderr: \xff")
+
+    output = StringIO()
+    with patch.object(subprocess, "run", side_effect=timeout_after_refusal), redirect_stdout(output):
+        result = scenario_run("an unsafe Telegram endpoint", {"users": USERS, "start": []},
+                              extra_env={"GODSPEED_TELEGRAM_API": endpoint})
+        with patch.dict(globals(), FAILS=0):
+            check_endpoint_refusal(endpoint, result)
+            failures = FAILS
+    printed = output.getvalue()
+    check("a timeout after refusal fails only the endpoint exit check",
+          failures == 1
+          and f"FAIL  setup exits with code 1: {endpoint}" in printed
+          and f"PASS  setup makes no Bot API requests: {endpoint}" in printed
+          and f"PASS  setup logs the endpoint refusal: {endpoint}" in printed)
+    check("endpoint timeout diagnostics retain status, timing, requests, stdout and stderr",
+          f"status='timeout' elapsed={result['subprocess_secs']:.3f}s requests=0" in printed
+          and f"stdout={ENDPOINT_REFUSAL!r}" in printed
+          and "stderr='partial stderr: �'" in printed)
 
 
 def test_happy():
@@ -1024,6 +1084,7 @@ def test_fake_api_record_is_atomic():
 if __name__ == "__main__":
     test_codes()
     test_telegram_api_endpoint()
+    test_endpoint_timeout_after_refusal()
     test_happy()
     test_snags()
     test_found_repo()
