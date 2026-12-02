@@ -174,3 +174,31 @@ it("shows every current-set result slot, the failure reason and its exact retry"
     { part: "photos-redo-dressed-up" }, { scene: "dressed-up", app: "" }, null, undefined, "photos-redo-dressed-up",
   ), WAIT);
 });
+
+
+it.each([
+  { status: "making", heading: "Making your dating photos" },
+  { status: "waiting", heading: "Making your dating photos" },
+  { status: "failed", heading: "Pick your favorites" },
+] as const)("shows a failed scene and its scoped retry when another scene is $status and there are no result files", async ({ status, heading }) => {
+  const client = api();
+  render(<WingmanPhotos page={page([
+    { kind: "steps", id: "photo-progress", steps: [
+      { id: "lead", title: "First photo", status, state: status === "making" ? "current" : "todo" },
+      { id: "dressed-up", title: "Dressed up", status: "failed", reason: "The face did not match.", state: "todo" },
+    ] },
+    { kind: "action", id: "photos-redo-lead", label: "Retry First photo", action: "photos-redo-lead" },
+    {
+      kind: "action", id: "photos-redo-dressed-up", action: "photos-redo-dressed-up",
+      label: "Retry Dressed up", input: { scene: "dressed-up", app: "" },
+    },
+  ])} api={client} />);
+
+  expect(screen.getByRole("heading", { name: heading })).toBeVisible();
+  expect(screen.getByText("The face did not match.")).toBeVisible();
+  expect(Boolean(screen.queryByRole("button", { name: "Retry First photo" }))).toBe(status === "failed");
+  fireEvent.click(screen.getByRole("button", { name: "Retry Dressed up" }));
+  await waitFor(() => expect(client.act).toHaveBeenCalledExactlyOnceWith(
+    { part: "photos-redo-dressed-up" }, { scene: "dressed-up", app: "" }, null, undefined, "photos-redo-dressed-up",
+  ), WAIT);
+});

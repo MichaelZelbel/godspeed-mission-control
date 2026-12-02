@@ -372,12 +372,17 @@ function MakingState({ page, api, results }: { page: Page; api: Api; results?: P
         <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${progress}%` }} />
       </div>
       <ol className="mt-5 divide-y divide-border">
-        {rows.map((row, index) => <li key={`${row.id || row.title}-${index}`} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
-          <span className={cn("flex h-8 w-8 items-center justify-center rounded-full", row.status === "ready" ? "bg-emerald-500/15 text-emerald-400" : row.status === "making" ? "bg-primary/15 text-primary" : row.status === "failed" ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground") }>
+        {rows.map((row, index) => <li key={`${row.id || row.title}-${index}`} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+          <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full", row.status === "ready" ? "bg-emerald-500/15 text-emerald-400" : row.status === "making" ? "bg-primary/15 text-primary" : row.status === "failed" ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground") }>
             {row.status === "ready" ? <CheckCircle2 className="h-4 w-4" /> : row.status === "making" ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : row.status === "failed" ? <CircleAlert className="h-4 w-4" /> : <Clock3 className="h-4 w-4" />}
           </span>
-          <span className="min-w-0 flex-1 font-medium">{row.title}</span>
-          <span className="text-xs font-medium capitalize text-muted-foreground">{row.status}</span>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-h-8 items-center justify-between gap-3">
+              <span className="font-medium">{row.title}</span>
+              <span className="text-xs font-medium capitalize text-muted-foreground">{row.status}</span>
+            </div>
+            {row.status === "failed" && <FailureDetails page={page} api={api} row={row} />}
+          </div>
         </li>)}
       </ol>
       {run}
@@ -397,8 +402,15 @@ function MakingAction({ page, api, part }: { page: Page; api: Api; part: Part })
   </div>;
 }
 
-function FailedResult({ page, api, row }: { page: Page; api: Api; row: ProgressRow }) {
+function FailureDetails({ page, api, row }: { page: Page; api: Api; row: ProgressRow }) {
   const retry = find(page, `photos-redo-${row.id}`);
+  return <div className="space-y-3">
+    {row.reason && <p className="text-sm leading-5 text-muted-foreground">{row.reason}</p>}
+    {retry && <ActionButton page={page} api={api} part={retry} className="min-h-11">{retry.label || `Retry ${row.title}`}</ActionButton>}
+  </div>;
+}
+
+function FailedResult({ page, api, row }: { page: Page; api: Api; row: ProgressRow }) {
   return <article className="overflow-hidden rounded-xl border border-destructive/35 bg-card/45">
     <div className="flex aspect-[4/5] items-center justify-center bg-destructive/5">
       <CircleAlert className="h-12 w-12 text-destructive" />
@@ -407,9 +419,8 @@ function FailedResult({ page, api, row }: { page: Page; api: Api; row: ProgressR
       <div>
         <h3 className="font-display font-semibold">{row.title}</h3>
         <p className="mt-1 text-xs font-medium text-destructive">Could not make</p>
-        {row.reason && <p className="mt-2 text-sm leading-5 text-muted-foreground">{row.reason}</p>}
       </div>
-      {retry && <ActionButton page={page} api={api} part={retry}>{retry.label || `Retry ${row.title}`}</ActionButton>}
+      <FailureDetails page={page} api={api} row={row} />
     </div>
   </article>;
 }
@@ -421,8 +432,8 @@ function PendingResult({ row }: { row: ProgressRow }) {
   </article>;
 }
 
-function ResultsState({ page, api, part, rows }: { page: Page; api: Api; part: Part; rows: ProgressRow[] }) {
-  const files: FileItem[] = part.files ?? [];
+function ResultsState({ page, api, part, rows }: { page: Page; api: Api; part?: Part; rows: ProgressRow[] }) {
+  const files: FileItem[] = part?.files ?? [];
   return <section aria-labelledby="wingman-photo-results" className="space-y-6">
     <div>
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Step 4 of 4</p>
@@ -433,7 +444,7 @@ function ResultsState({ page, api, part, rows }: { page: Page; api: Api; part: P
     <div className="grid gap-4 sm:grid-cols-3">{rows.map((row) => {
       if (row.status === "failed") return <FailedResult key={row.id} page={page} api={api} row={row} />;
       const file = fileForScene(files, row);
-      return file ? <ResultCard key={row.id || file.id} page={page} api={api} part={part} file={file} title={row.title} /> : <PendingResult key={row.id || row.title} row={row} />;
+      return part && file ? <ResultCard key={row.id || file.id} page={page} api={api} part={part} file={file} title={row.title} /> : <PendingResult key={row.id || row.title} row={row} />;
     })}</div>
   </section>;
 }
@@ -451,7 +462,7 @@ export function WingmanPhotos({ page, api }: { page: Page; api: Api }) {
     {state === "references" && references && <ReferenceState page={page} api={api} part={references} />}
     {state === "scenes" && <SceneState page={page} api={api} />}
     {state === "making" && <MakingState page={page} api={api} results={results} />}
-    {state === "results" && results && <ResultsState page={page} api={api} part={results} rows={rows.length ? rows : (results.files ?? []).map((file: FileItem) => ({ id: file.id, title: file.title, sourceTitle: file.title, status: "ready" as const }))} />}
+    {state === "results" && <ResultsState page={page} api={api} part={results} rows={rows.length ? rows : (results?.files ?? []).map((file: FileItem) => ({ id: file.id, title: file.title, sourceTitle: file.title, status: "ready" as const }))} />}
     {state === "unknown" && <div className="rounded-xl border border-border bg-card p-5"><p role="status">Photos are not ready to show yet.</p></div>}
   </main>;
 }
