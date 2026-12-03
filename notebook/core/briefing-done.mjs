@@ -69,7 +69,7 @@ const NEXT_FILLER=new Set(['a','an','and','at','for','in','it','more','next','no
 // Null when every "Next:" line in the note opens with an action verb and says what it acts on,
 // otherwise the request the writer gets for its one rewrite. A note without a "Next:" line, and a
 // "Today:" line (often the weather or the day's plan, not an action), are not asked about here.
-const nextHead=line=>line.replace(/[*_`]/g,'').trim().match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
+export const nextHead=line=>line.replace(/[*_`]/g,'').trim().match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
 export const hasNextLine=text=>String(text||'').split(/\r?\n/).some(line=>nextHead(line));
 export function nextLineError(text){
  for(const line of String(text||'').split(/\r?\n/)){

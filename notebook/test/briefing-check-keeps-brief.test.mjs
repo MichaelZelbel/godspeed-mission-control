@@ -6,6 +6,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import http from 'node:http';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
 import {Store, hash} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
+import {briefing} from '../core/briefing.mjs';
 import {createService} from '../server/main.mjs';
 
 const CALENDAR='Nothing from the calendar needs attention.';
@@ -68,66 +69,127 @@ const ACTION='Next: open the checklist and tick off one item.';
 const INTERNAL_ACTION='Next: open work/checklist.md and tick off one item.';
 const GOAL_ACTION='Next: Ask Godspeed to work on Read the fictional reading list and show you one concrete result today.';
 const CHECKED_WORK='Finished and checked: Write the fictional checklist.';
-const RECOVERY_CHECKS=['source-facts','plain-words-and-delivery'];
-const refusedCheck={'source refusal':'source-facts','delivery refusal':'plain-words-and-delivery'};
+const SOURCE='source-facts',DELIVERY='plain-words-and-delivery';
+const NOW=new Date('2026-11-10T06:00:00Z');
+const LINK='https://fictional.invalid/garden-club';
+const refusedCheck={'source refusal':SOURCE,'delivery refusal':DELIVERY,
+ 'truthy source refusal':SOURCE,'truthy delivery refusal':DELIVERY,
+ 'retained source finding':SOURCE,'retained delivery finding':DELIVERY};
+const finding=(sentence,reason)=>({passed:false,reason,rejection_scope:'non-source',rejected_source_ids:[],findings:[{sentence,problem:'wording',reason}]});
 
-for(const outcome of ['accepted','source refusal','delivery refusal','provider error','voice rule','no goal','surviving action'])
+for(const outcome of ['accepted','body cut','unheaded rewrite','source refusal','delivery refusal',
+ 'truthy source refusal','truthy delivery refusal','retained source finding','retained delivery finding',
+ 'source provider error','delivery provider error','source receipt error','delivery receipt error',
+ 'voice rule','duplicate','no goal','surviving action','amended publication','amended rehearsal'])
 test('after the final action cut, the goal action is '+outcome,async t=>{
  const {root,store,query}=workspace(t);
  const [goal]=query.rows('goals');
  if(outcome==='no goal')store.save('goals',{...goal,status:'proposed'});
  if(outcome==='voice rule')fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-PHRASE: one concrete result\n```\n');
- store.save('work_items',{title:'Write the fictional checklist',state:'verified',goal_id:goal.id,verified_at:new Date().toISOString()});
+ const duplicate=outcome==='duplicate';
+ const aged=outcome==='amended publication';
+ const work=duplicate?'':CHECKED_WORK;
+ const garden=SAME+(aged?' '+LINK:'');
+ const body=[work,garden,OTHER].filter(Boolean).join('\n\n');
+ if(duplicate)store.save('notes',{title:'Existing brief',source_app:'morning-brief',brief_day:'2026-11-10',content:body+'\n\n'+GOAL_ACTION,created_at:'2026-11-10T05:30:00Z'});
+ else store.save('work_items',{title:'Write the fictional checklist',state:'verified',goal_id:goal.id,verified_at:NOW.toISOString()});
+ if(aged){
+  const topic=store.save('watch_topics',{title:'Fictional garden club news',url:LINK,include_in_brief:true,next_run_at:'2099-01-01T00:00:00Z'});
+  store.save('watch_observations',{topic_id:topic.id,url:LINK,status:200,content:SAME,observed_at:'2026-11-09T20:00:00Z',changed:true,comparison:{published:'2026-11-05'}});
+ }
 
- const recoveryChecks=[],draftPhases=[];
- let sentenceRepairs=0;
+ const recoveryChecks=[],draftPhases=[],normalChecks=[];
  const kept=outcome==='surviving action'?'\n\nNext: skim the reading list.':'';
+ const orphan=outcome==='body cut';
+ const internal=orphan?INTERNAL_ACTION.slice(6):INTERNAL_ACTION;
+ const amended=outcome.startsWith('amended ');
+ const rehearsal=outcome==='amended rehearsal';
+ const providerError=outcome.endsWith('provider error'),receiptError=outcome.endsWith('receipt error');
+ const failedCheck=outcome.startsWith('source ')?SOURCE:DELIVERY;
+ const accepted=['accepted','body cut','unheaded rewrite'].includes(outcome)||amended;
+ const retainedRefusal=outcome.startsWith('retained ');
+ if(amended){
+  fs.mkdirSync(path.join(root,'work'),{recursive:true});
+  fs.writeFileSync(path.join(root,'work','promises'),'Broken fictional promise folder');
+ }
+ if(receiptError){
+  const save=store.saveAsync.bind(store);
+  store.saveAsync=async(table,fields)=>{
+   if(table==='job_receipts'&&fields.check===failedCheck&&fields.draft_hash===hash(body+'\n\n'+GOAL_ACTION))throw Error('ENOSPC: fixture storage path');
+   return save(table,fields);
+  };
+ }
+ let sentenceRepairs=0;
  const provider=async input=>{
   if(input.kind==='morning-brief'){
    draftPhases.push(input.phase);
-   return SAME+'\n\n'+OTHER+'\n\n'+ACTION+kept;
+   return garden+'\n\n'+OTHER+'\n\n'+ACTION+kept;
   }
   if(input.kind==='brief-sentence-repair'){
    sentenceRepairs++;
-   return {sentence:INTERNAL_ACTION};
+   return {sentence:orphan||outcome==='unheaded rewrite'?INTERNAL_ACTION.slice(6):INTERNAL_ACTION};
   }
   const {draft}=input.context;
   if(draft.includes(GOAL_ACTION)){
    recoveryChecks.push(input.check);
-   if(outcome==='provider error'&&input.check==='plain-words-and-delivery')throw Error('Fixture delivery review unavailable');
-   if(input.check===refusedCheck[outcome])return {passed:false,reason:'The replacement did not pass review.'};
-  }
-  const sentence=[ACTION,INTERNAL_ACTION].find(line=>draft.includes(line));
-  if(sentence&&input.check==='plain-words-and-delivery')return {passed:false,reason:'The checklist is not reachable.',rejection_scope:'non-source',rejected_source_ids:[],findings:[{sentence,problem:'wording',reason:'The checklist is not reachable.'}]};
+   if(providerError&&input.check===failedCheck)throw Error('Fixture review unavailable');
+   if(input.check===refusedCheck[outcome]){
+    if(retainedRefusal)return finding(SAME,'The meeting day is unsupported.');
+    if(outcome.startsWith('truthy '))return JSON.stringify({passed:'false',reason:'The replacement did not pass review.'});
+    return finding(GOAL_ACTION,'The replacement did not pass review.');
+   }
+  }else normalChecks.push(input.check);
+  const original=orphan?ACTION.slice(6):ACTION;
+  const sentence=[original,internal].find(line=>draft.includes(line));
+  if(sentence&&input.check===DELIVERY)return finding(sentence,'The checklist is not reachable.');
   return {passed:true};
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-action-cut'},{store,settings:{}});
- const saved=store.get('notes',result.record_id);
- const repair=store.get('job_receipts',saved.cut_receipt_id);
- const expected=[CHECKED_WORK,SAME,OTHER].join('\n\n')+kept+(outcome==='accepted'?'\n\n'+GOAL_ACTION:'');
- assert.equal(saved.content,expected);
+ const result=await briefing({id:'brief-action-cut',rehearsal},{store,query,provider,now:NOW});
+ const records=rehearsal?new Store(result.rehearsal_workspace):store;
+ const modelText=(retainedRefusal?[CHECKED_WORK,OTHER].join('\n\n'):body)+kept+(accepted?'\n\n'+GOAL_ACTION:'');
+ const published=aged?modelText.replace(LINK,LINK+' It is from 5 November.')+'\n\nThis brief is thin today: nothing waits for your decision; only 0 fresh news items came in since 8 November.':modelText;
+ const expected=(amended?'Your promises could not be checked today.\n\n':'')+published;
+ const saved=rehearsal?null:store.get('notes',result.record_id);
+ const ids=rehearsal?result.verification_ids:[saved.verification_id,saved.delivery_verification_id];
+ const evidence=ids.map(id=>records.get('job_receipts',id));
+ const repair=rehearsal?records.get('job_receipts',evidence[0].cut_receipt_id):store.get('job_receipts',saved.cut_receipt_id);
+ assert.equal(rehearsal?result.draft_hash:saved.content,rehearsal?hash(expected):expected);
  assert.equal(result.cut,true);
  assert.equal(result.fallback,undefined);
  assert.deepEqual(draftPhases,['write','one-rewrite']);
  assert.equal(sentenceRepairs,1);
- assert.deepEqual(recoveryChecks,['voice rule','no goal','surviving action'].includes(outcome)?[]:RECOVERY_CHECKS);
- assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['rewrite',ACTION],['drop-sentence',INTERNAL_ACTION]]);
- assert.equal(repair.repaired_hash,hash(saved.content));
- if(outcome==='accepted'){
-  for(const [field,check] of [['verification_id','source-facts'],['delivery_verification_id','plain-words-and-delivery']]){
-   const receipt=store.get('job_receipts',saved[field]);
-   assert.equal(receipt.check,check);
+ const noRecovery=['voice rule','duplicate','no goal','surviving action'].includes(outcome);
+ assert.deepEqual(normalChecks,[SOURCE,DELIVERY,SOURCE,DELIVERY,SOURCE,DELIVERY]);
+ assert.deepEqual(recoveryChecks,noRecovery?[]:(providerError||receiptError)&&failedCheck===SOURCE?[SOURCE]:normalChecks.slice(0,2));
+ assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['rewrite',orphan?ACTION.slice(6):ACTION],['drop-sentence',internal],...(retainedRefusal?[['drop-sentence',SAME]]:[])]);
+ assert.equal(repair.repaired_hash,hash(modelText));
+ if(retainedRefusal)assert.ok(repair.recheck_reasons.includes('The meeting day is unsupported.'));
+ assert.equal(repair.error,providerError?'An action recovery check did not complete.':receiptError?'Could not save an action recovery check receipt.':undefined);
+ if(accepted){
+  assert.equal(repair.state,'verified');
+  if(amended){
+   assert.equal(evidence[0].kind,'brief-final-check');
+   assert.equal(evidence[0].id,evidence[1].id);
+   assert.equal(evidence[0].draft_hash,hash(expected));
+   assert.equal(evidence[0].cut_receipt_id,repair.id);
+  }
+  const exact=amended?[evidence[0].verification_id,evidence[0].delivery_verification_id].map(id=>records.get('job_receipts',id)):evidence;
+  assert.deepEqual(exact.map(receipt=>receipt.check),[SOURCE,DELIVERY]);
+  for(const receipt of exact){
    assert.equal(receipt.state,'verified');
-   assert.equal(receipt.draft_hash,hash(saved.content));
+   assert.equal(receipt.draft_hash,hash(modelText));
   }
  }else{
   assert.equal(repair.state,'dropped-after-recheck');
-  assert.equal(saved.verification_id,repair.id);
-  assert.equal(saved.delivery_verification_id,repair.id);
+  assert.deepEqual(ids,[repair.id,repair.id]);
  }
- const [notification]=query.rows('notifications').filter(n=>n.status==='ready');
- assert.equal(notification.record_id,saved.id);
- assert.equal(notification.verification_id,saved.verification_id);
+ const ready=query.rows('notifications').filter(n=>n.status==='ready');
+ if(rehearsal){assert.equal(ready.length,0);assert.equal(briefs(query).length,0);}
+ else{
+  assert.equal(ready.length,1);
+  assert.equal(ready[0].record_id,saved.id);
+  assert.equal(ready[0].verification_id,saved.verification_id);
+ }
 });
 
 test('when the source check refuses every sentence, the honest note is saved and the routine exits 0',async t=>{
