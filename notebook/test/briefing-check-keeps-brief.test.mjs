@@ -287,6 +287,72 @@ test('the first-day reader can act after a final cut with '+name,async t=>{
  assertReaderAction(saved.content);
 });
 
+for(const [name,firstDraft] of [
+ ['no action',SAME],
+ ['a voice cut',SAME+'\n\nNext: Review the forbidden checklist.'],
+ ['a list action cut by voice',SAME+'\n\nToday:\n- Review the forbidden checklist.'],
+ ['a bare carriage return',SAME+'\rNext: Review the fictional menu.'],
+ ['factual residue',SAME+'\n\nNext: Review the forbidden checklist. The schedule is full.'],
+]){
+ test('saved first-day action after '+name,async t=>{
+  const {root,store,query}=workspace(t);
+  fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-WORD: forbidden\n```\n');
+  store.save('work_items',{title:'Write the fictional checklist',state:'verified',verified_at:NOW.toISOString()});
+  const result=await briefing({id:'recover-action'},{store,query,now:NOW,provider:async input=>{
+   if(input.kind==='morning-brief')return firstDraft+'\n\n'+OTHER;
+   return {passed:true};
+  }});
+  const saved=store.get('notes',result.record_id);
+  assertReaderAction(saved.content);
+  assert.doesNotMatch(saved.content,/forbidden|\r/);
+  for(const part of [CHECKED_WORK,SAME,OTHER,...(name==='factual residue'?['The schedule is full.']:[])])assert.ok(saved.content.includes(part),saved.content);
+  assert.equal(briefs(query).length,1);
+  const ready=query.rows('notifications').find(n=>n.status==='ready');
+  assert.equal(ready.record_id,saved.id);
+  assert.equal(store.get('job_receipts',ready.verification_id).draft_hash,hash(saved.content));
+ });
+}
+
+test('a second cut replaces a refused moved instruction and preserves an independent fact',async t=>{
+ const {store,query}=workspace(t);
+ store.save('work_items',{title:'Write the fictional checklist',state:'verified',verified_at:NOW.toISOString()});
+ const moved='Next: Review the fictional menu.',fact='The kitchen is open.';
+ const result=await briefing({id:'moved-instruction-refused'},{store,query,now:NOW,provider:async input=>{
+  if(input.kind==='morning-brief')return [ACTION,'**Next:** Review the fictional menu. '+fact,OTHER].join('\n\n');
+  if(input.kind==='brief-sentence-repair')return {sentence:INTERNAL_ACTION};
+  if(input.check!==DELIVERY)return {passed:true};
+  const {draft}=input.context;
+  if(draft.includes(ACTION))return finding(ACTION,'No reachable checklist.');
+  if(draft.includes(INTERNAL_ACTION))return finding(INTERNAL_ACTION,'Internal path.');
+  if(draft.includes(moved))return finding(moved,'The menu is unavailable.');
+  return {passed:true};
+ }});
+ const saved=store.get('notes',result.record_id);
+ assertReaderAction(saved.content);
+ for(const part of [CHECKED_WORK,GOAL_ACTION,fact,OTHER])assert.ok(saved.content.includes(part),saved.content);
+ assert.doesNotMatch(saved.content,/review the fictional menu/i);
+ assert.equal(store.get('job_receipts',saved.verification_id).draft_hash,hash(saved.content));
+});
+
+test('a completed source refusal survives interrupted required sentence recheck',async t=>{
+ const {store,query}=workspace(t);
+ const disputed=store.save('deadlines',{title:'Submit fictional disputed form',status:'open',due_at:'2026-11-12T12:00:00Z'});
+ const kept=store.save('deadlines',{title:'Submit fictional eligible form',status:'open',due_at:'2026-11-13T12:00:00Z'});
+ const result=await briefing({id:'interrupted-recheck'},{store,query,now:NOW,provider:async input=>{
+  if(input.kind==='morning-brief')return [CALENDAR,REST].join('\n\n');
+  if(input.kind==='brief-sentence-repair')return {sentence:disputed.title+'.'};
+  if(input.context.draft.includes(CALENDAR))return input.check===DELIVERY?finding(CALENDAR,'Remove the calendar claim.'):{passed:true};
+  if(input.check===DELIVERY)throw Error('Fixture delivery review interrupted');
+  return {...finding(disputed.title+'.','Disputed obligation.'),rejection_scope:'source-claims',rejected_source_ids:[disputed.id]};
+ }});
+ const saved=store.get('notes',result.record_id),receipt=store.get('job_receipts',saved.verification_id);
+ assert.equal(receipt.kind,'brief-factual-fallback');
+ assert.deepEqual(receipt.rejected_source_ids,[disputed.id]);
+ assert.ok(receipt.all_reasons.includes('Disputed obligation.'));
+ assert.ok(!saved.content.includes(disputed.title),saved.content);
+ assert.ok(saved.content.includes(kept.title),saved.content);
+});
+
 const FIRST='A fictional claim needs review.';
 const FIRST_SPACED='A fictional  claim needs review.';
 const SECOND='Another claim needs review.';
@@ -312,7 +378,9 @@ test('both recovery refusals reach the published cut when the second receipt fai
 
 async function refusalCase(t,{phase='action recovery',check,recreated,receiptError,unlocated,paraphrase,dual}){
  const {store,query}=workspace(t);
- const work=store.save('work_items',{title:'Write the fictional checklist',state:'verified',verified_at:NOW.toISOString()});
+ store.save('work_items',{title:'Write the fictional checklist',state:'verified',verified_at:NOW.toISOString()});
+ const disputed=store.save('deadlines',{title:'Submit fictional disputed form',status:'open',due_at:'2026-11-12T12:00:00Z'});
+ const eligible=store.save('deadlines',{title:'Submit fictional eligible form',status:'open',due_at:'2026-11-13T12:00:00Z'});
  const prose=recreated?FIRST+'\n\n'+SECOND+' '+FIRST_SPACED:dual?FIRST+'\n\n'+SECOND:FIRST;
  const intact=phase==='sentence recheck'?'Next: '+KEEP_ACTION:null;
  const recoveryBody=[CHECKED_WORK,SAME,prose,OTHER,GOAL_ACTION].join('\n\n');
@@ -324,7 +392,7 @@ async function refusalCase(t,{phase='action recovery',check,recreated,receiptErr
   };
  }
  const refusal=()=>{
-  if(unlocated)return {...finding(FIRST,'Unlocated claim refusal.'),rejection_scope:'source-claims',rejected_source_ids:[work.id],
+  if(unlocated)return {...finding(FIRST,'Unlocated claim refusal.'),rejection_scope:'source-claims',rejected_source_ids:[disputed.id],
    findings:paraphrase?[{sentence:'A paraphrase outside the brief.',problem:'wording'}]:undefined};
   const verdict=finding(FIRST,'First claim refused.',recreated?.[0]);
   if(recreated)verdict.findings.push(...finding(SECOND,'Second claim refused.',recreated[1]).findings);
@@ -349,13 +417,18 @@ async function refusalCase(t,{phase='action recovery',check,recreated,receiptErr
   }
   return {passed:true};
  }});
- const ready=query.rows('notifications').find(n=>n.status==='ready');
+ const ready=query.rows('notifications').find(n=>n.status==='ready'&&n.record_id===result.record_id);
  const saved=store.get('notes',ready.record_id);
  const repair=query.rows('job_receipts').find(r=>r.kind==='brief-repair');
  assert.equal(ready.record_id,result.record_id);
  assert.ok(!saved.content.includes(FIRST)&&!saved.content.includes(SECOND),saved.content);
  assert.ok(repair.recheck_reasons.includes(unlocated?'Unlocated claim refusal.':'First claim refused.'));
- if(unlocated)assert.ok(repair.recheck_reasons.some(reason=>reason.includes(check+' action recovery check')));
+ if(unlocated){
+  assert.ok(repair.recheck_reasons.some(reason=>reason.includes(check+' action recovery check')));
+  assert.deepEqual(store.get('job_receipts',saved.verification_id).rejected_source_ids,[disputed.id]);
+  assert.ok(!saved.content.includes(disputed.title),saved.content);
+  assert.ok(saved.content.includes(eligible.title),saved.content);
+ }
  if(receiptError)assert.match(repair.error,/Could not save an action recovery check receipt/);
  if(unlocated||recreated&&recreated.join('/')!=='wording/core-unsupported'){
   assert.equal(result.fallback,true);

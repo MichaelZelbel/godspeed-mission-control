@@ -19,7 +19,7 @@ import {waitingSteps} from './waiting-steps.mjs';
 import {localPath} from './local-path.mjs';
 import {currentHealth,healthSafeReply,unknownHealthColumns,PHONE_VIA} from './health-inputs.mjs';
 import {cycleOperation} from './cycle-operations.mjs';
-import {finishedWork,finishedLine,plainTitle,nextLineError,hasNextLine,nextHead,savedActionHeading,readsAsAction,hasListedAction} from './briefing-done.mjs';
+import {finishedWork,finishedLine,plainTitle,nextLineError,hasNextLine,savedActionHeading,readsAsAction,hasListedAction} from './briefing-done.mjs';
 import {addonCommand} from './native-personal.mjs';
 import {dayOf} from './trackers.mjs';
 import {linkFacts,ownerRelationships,newestOnly,fieldList} from './world-facts.mjs';
@@ -102,10 +102,15 @@ export function missingBriefAnswer(store,message){
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
 export function savedBriefAnswer(store,message){return asksForTodaysBrief(message)?savedBriefToday(store).note:null;}
 
+function hasVisibleAction(text){
+ const lines=text.split('\n'),first=lines.map(savedActionHeading).find(head=>head?.plain);
+ return !!first&&readsAsAction(first.body)||hasListedAction(lines);
+}
+
 function restoreVisibleAction(text,goalNext){
  const lines=text.split('\n'),headings=lines.map(savedActionHeading);
  const first=headings.findIndex(head=>head?.plain);
- if((first>=0&&readsAsAction(headings[first].body))||hasListedAction(lines))return null;
+ if(hasVisibleAction(text))return null;
  const survivor=headings.findIndex(head=>head&&readsAsAction(head.body));
  const action=survivor<0?goalNext():headings[survivor].line;
  if(!action)return null;
@@ -115,7 +120,7 @@ function restoreVisibleAction(text,goalNext){
   if(!lines[survivor]?.trim()&&!lines[survivor-1]?.trim())lines.splice(survivor,1);
  }
  const assembled=[lines.slice(0,insertAt).join('\n').trimEnd(),action,lines.slice(insertAt).join('\n').trimStart()].filter(Boolean).join('\n\n');
- return {text:assembled,addedAction:survivor<0?action:null};
+ return {text:assembled,addedAction:survivor<0?action:null,moved:survivor<0?null:{from:text.split('\n')[survivor],to:action}};
 }
 
 export async function briefing(job,{store,query,provider,now=new Date(),notices}){
@@ -307,7 +312,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The note that says the full brief could not be written. It carries the lines the program writes
  // and checks word for word, and the checked contribution only when no review left its sources in
  // doubt; it states nothing else from the sources. null when every wording breaks a rule.
- const honestNote=unidentified=>{
+ const honestNote=(unidentified,rejectedIds)=>{
   if(unidentified)context.contribution=null;
   const c=context.contribution,own=[context.done_line,context.cycle_heads_up,context.charm_line,...(c?[c.content,c.link]:[])].filter(Boolean);
   // A malformed review cannot safely tell us which drafted claims to retain. A current goal and a
@@ -316,7 +321,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // concrete to begin (#656).
   const clean=value=>typeof value==='string'&&value.trim()&&value.length<=500&&!/[\r\n\u0000-\u001f]/.test(value)?value.trim():null;
   const goal=context.goals.find(row=>clean(row.title));
-  const due=context.deadlines.filter(row=>deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()&&clean(row.title)).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at))[0];
+  const due=context.deadlines.filter(row=>!rejectedIds.has(String(row.id))&&deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()&&clean(row.title)).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at))[0];
   const next=goal&&due?'Next: open '+clean(due.title)+' and choose the first step to finish before '+(due.native_file?String(due.due_at).slice(0,10):dayOf(new Date(due.due_at),due.timezone||zone))+'.':null;
   for(const opening of ['Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.','The full note for '+today+' could not be written. A repair item is open.']){
    const action=passes(opening,next)||passes(opening,goalNext());
@@ -359,8 +364,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The writer is asked for a "Next:" line but a free model sometimes puts its step under another heading, and the first-day brief is judged on a concrete next action. A missing line is supplied here, before the checks, so their receipts hash the final text. It is never a gate: an existing line is kept whatever its verb (#449) and a refused line leaves the note as written.
  const withNext=text=>{
   if(!text||hasNextLine(text))return text;
-  const line=passes(text,goalNext());
-  return line?text.trimEnd()+'\n\n'+line:text;
+  const assembled=restoreVisibleAction(text,goalNext);
+  return assembled&&!codeGate(assembled.text).length?assembled.text:text;
  };
  const requiredLines=()=>[...healthSummaryLines,unknownWeekLine,context.done_line,context.cycle_heads_up,context.charm_line].filter(Boolean);
  const protectedLines=()=>{const c=context.contribution;return [...requiredLines(),...(c?[...c.content.split(/\r?\n/),c.link]:[])];};
@@ -370,9 +375,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // rewrites or drops that sentence, a core-unsupported one cuts its item. The repaired text is
  // checked again. If the final drop costs the brief its action, only a checked replacement can
  // go back in. When repair cannot save the brief, the factual fallback takes over.
- const repairFlagged=async(text,findings)=>{
-  const changes=[],reasons=[];
-  const hadAction=text.split(/\r?\n/).some(line=>nextHead(line)?.[1]||readsAsAction(savedActionHeading(line)?.body||''));
+ const repairFlagged=async(text,findings,voiceCut)=>{
+  const changes=(voiceCut?.cut??[]).map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})),reasons=[],requiredReviews=[];
   const rewriteWithModel=async(sentence,item,reason)=>{
    const raw=await provider({kind:'brief-sentence-repair',context:{sources:context,draft:text,item,sentence,reason},contract:'Rewrite only this one sentence so it says only what the sources support, in the same language and voice. Keep the item’s subject and the decision or fact it carries. Add no link, number or name the sentence and sources do not already have. Return JSON {sentence:string}; an empty string when no supported version exists.'});
    try{const value=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;const replacement=typeof value?.sentence==='string'?value.sentence.trim():'';
@@ -397,14 +401,17 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    return restored;
   };
   const save=fields=>store.saveAsync('job_receipts',{kind:'brief-repair',job_id:job.id,source_hash:hash(context),changes,draft_hash:hash(text),finished_at:new Date().toISOString(),...fields});
-  let recoveryError,recheckRefusals=[];
+  let recoveryError,requiredRecheck=false;
   try{
-   const repaired=await settle(text,findings,rewriteWithModel);
-   const [facts,reader]=await verifyBrief(repaired),failing=[facts,reader].filter(r=>r.verdict.passed!==true);
-   if(!failing.length){const receipt=await save({state:'verified',repaired_hash:hash(repaired)});return {text:repaired,check:facts.receipt,deliveryCheck:reader.receipt,receipt};}
-   reasons.push(...failureReasons([facts,reader]));allReasons.push(...reasons);
+   const repaired=voiceCut?.text??await settle(text,findings,rewriteWithModel);
+   if(!voiceCut){requiredRecheck=true;await verifyBrief(repaired,requiredReviews);requiredRecheck=false;}
+   const failing=requiredReviews.filter(r=>r.verdict.passed!==true);
+   if(!voiceCut&&!failing.length&&hasVisibleAction(repaired)){
+    const [facts,reader]=requiredReviews,receipt=await save({state:'verified',repaired_hash:hash(repaired)});
+    return {text:repaired,check:facts.receipt,deliveryCheck:reader.receipt,receipt};
+   }
+   reasons.push(...failureReasons(requiredReviews));allReasons.push(...reasons);
    if(!failing.every(r=>validFindings(r.verdict.findings,repaired))){failing.forEach(collectRejections);await save({state:'failed',repaired_hash:hash(repaired),recheck_reasons:reasons,error:'The recheck failed without naming its sentences'});return null;}
-   recheckRefusals=failing;
    const recheckFindings=failing.flatMap(r=>r.verdict.findings);
    const stillRefused=(body,list)=>list.some(({sentence})=>body.includes(sentence));
    const drop=async(source,list,otherFindings=[])=>{
@@ -412,17 +419,12 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
     if(stillRefused(settled,[...recheckFindings,...list,...otherFindings]))throw Error('The repaired note still contains refused text');
     return settled;
    };
-   let finalText=await drop(repaired,recheckFindings);
-   let candidate=finalText,recovery,addedAction;
-   if(hadAction){
-    const assembled=restoreVisibleAction(finalText,goalNext);
-    if(assembled&&(!assembled.addedAction||!ruleRefusals(assembled.addedAction,voice).length)&&!codeGate(assembled.text).length&&!stillRefused(assembled.text,recheckFindings)){
-     candidate=assembled.text;
-     addedAction=assembled.addedAction;
-    }
-   }
-   if(candidate!==finalText){
-    const reviews=[];
+   let finalText=failing.length?await drop(repaired,recheckFindings):repaired;
+   let recovery;
+   const assembled=restoreVisibleAction(finalText,goalNext);
+   const usable=assembled&&(!assembled.addedAction||!ruleRefusals(assembled.addedAction,voice).length)&&!codeGate(assembled.text).length&&!stillRefused(assembled.text,recheckFindings);
+   if(usable){
+    const {text:candidate,addedAction,moved}=assembled,reviews=[];
     try{
      await verifyBrief(candidate,reviews);
      if(reviews.every(review=>review.verdict.passed===true)){
@@ -443,9 +445,17 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
      reasons.push(...refused);allReasons.push(...refused);
      const located=validFindings(findings,candidate);
      if(located)recoveryFindings.push(...findings);
-     const disputed=located?findings.filter(f=>!addedAction?.includes(f.sentence)||finalText.includes(f.sentence)):[];
-     if(located&&!disputed.length)continue;
+     const disputed=located?findings.filter(f=>!addedAction?.includes(f.sentence)||finalText.includes(f.sentence)).map(f=>{
+      if(!moved||!moved.to.includes(f.sentence)||moved.from.includes(f.sentence))return f;
+      const body=savedActionHeading(moved.to).body;
+      const start=moved.to.indexOf(body),end=moved.to.indexOf(f.sentence)+f.sentence.length;
+      const originalBody=moved.from.indexOf(body);
+      const originalEnd=originalBody+end-start;
+      const sentence=originalBody>=0&&end>start&&end<moved.to.length?moved.from.slice(0,originalEnd):moved.from;
+      return {...f,sentence};
+     }):[];
      collectRejections(review);
+     if(located&&!disputed.length&&review.verdict.rejection_scope==='non-source')continue;
      if(!located||!validFindings(disputed,finalText)){
       const message='The '+review.check+' action recovery check failed without naming its sentences';
       reasons.push(message);allReasons.push(message);
@@ -454,21 +464,67 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
      for(const finding of disputed)if(!retainedFindings.has(finding.sentence)||finding.problem==='core-unsupported')retainedFindings.set(finding.sentence,finding);
     }
     if(unlocated)throw Error('The action recovery check failed without naming its sentences');
-    if(retainedFindings.size)finalText=await drop(finalText,[...retainedFindings.values()],recoveryFindings);
+    if(retainedFindings.size){
+     finalText=await drop(finalText,[...retainedFindings.values()],recoveryFindings);
+     if(moved&&!hasVisibleAction(finalText)){
+      const replacement=restoreVisibleAction(finalText,goalNext);
+      if(!replacement||codeGate(replacement.text).length||stillRefused(replacement.text,[...recheckFindings,...recoveryFindings,...retainedFindings.values()]))throw Error('The remaining draft has no concrete next action');
+      const finalReviews=[];
+      try{await verifyBrief(replacement.text,finalReviews);}
+      catch{throw Error('The replacement action check did not complete');}
+      finally{
+       finalReviews.forEach(collectRejections);
+       const refused=failureReasons(finalReviews);
+       reasons.push(...refused);allReasons.push(...refused);
+      }
+      if(finalReviews.some(review=>review.verdict.passed!==true))throw Error('The replacement action was refused');
+      const [facts,reader]=finalReviews;
+      recovery={check:facts.receipt,deliveryCheck:reader.receipt};
+      finalText=replacement.text;
+     }
+    }
+   }
+   if(voiceCut&&!recovery&&hasVisibleAction(text))throw Error('The voice cut left no checked next action');
+   if(!voiceCut&&!failing.length&&finalText===repaired&&!recovery){
+    const [facts,reader]=requiredReviews,receipt=await save({state:'verified',repaired_hash:hash(repaired),recheck_reasons:reasons});
+    return {text:repaired,check:facts.receipt,deliveryCheck:reader.receipt,receipt};
    }
    const receipt=await save({state:recovery?'verified':'dropped-after-recheck',repaired_hash:hash(finalText),recheck_reasons:reasons,...(recoveryError?{error:recoveryError}:{})});
    return {text:finalText,check:receipt,deliveryCheck:receipt,...recovery,receipt,dropped:true};
   }catch(error){
-   recheckRefusals.forEach(collectRejections);
-   await save({state:'failed',error:[recoveryError,error.message].filter(Boolean).join(' '),...(reasons.length?{recheck_reasons:reasons}:{})});
+   if(requiredRecheck){
+    const refused=failureReasons(requiredReviews);
+    reasons.push(...refused);allReasons.push(...refused);
+   }
+   requiredReviews.forEach(collectRejections);
+   await save({state:'failed',error:[recoveryError,requiredRecheck?'The required sentence recheck did not complete.':error.message].filter(Boolean).join(' '),...(reasons.length?{recheck_reasons:reasons}:{})});
    return null;
   }
+ };
+ const useFactualFallback=async()=>{
+  const rejected=draft,reasons=[...feedback];let honest=null;
+  try{
+   if(invalidReviews.length)throw Error('Could not make a checked factual fallback: '+[...new Map(invalidReviews.map(review=>[review.check,review.reason])).entries()].map(([check,reason])=>check+': '+reason).join('; '));
+   draft=factualFallback(rejectedIds);
+  }catch(error){
+   // The short honest note states no fact from the sources, so no check can refuse it for a
+   // claim about something it did not read (#491). Only when even it breaks a rule is the brief
+   // not saved, with the reason.
+   const note=honestNote(invalidReviews.length>0,rejectedIds);
+   if(!note){
+    await store.saveAsync('job_receipts',{kind:'brief-factual-fallback',job_id:job.id,state:'failed',source_hash:hash(context),rejected_draft:rejected,rejected_hash:hash(rejected),reasons,all_reasons:allReasons,fallback_error:error.message,finished_at:new Date().toISOString()});
+    throw error;
+   }
+   draft=note;honest=error.message;
+  }
+  const receipt=await store.saveAsync('job_receipts',{kind:'brief-factual-fallback',job_id:job.id,state:'verified',source_hash:hash(context),draft_hash:hash(draft),rejected_draft:rejected,rejected_hash:hash(rejected),reasons,all_reasons:allReasons,rejected_source_ids:[...rejectedIds],...(honest?{honest_note:true,fallback_error:honest,checks:['no source facts','voice','required lines','duplicate']}:{checks:['visible sources','voice','required lines','duplicate','length']}),finished_at:new Date().toISOString()});
+  check=receipt;deliveryCheck=receipt;fallback={day:today,refusals:reasons,cut:[],draft_hash:hash(rejected),checked:true};cutReceipt=receipt;
  };
  for(let attempt=0;attempt<2;attempt++){
   const raw=await provider({kind:'morning-brief',phase:attempt?'one-rewrite':'write',context:{...context,...(attempt?{rejected_draft:modelDraft,check_feedback:feedback}:{})},contract:writerContract+(attempt?' Correct the rejected note using these exact failure reasons. This is the single permitted rewrite. Keep every numbered item and the decision or fact it carries. Change only the sentences the reasons name. Leave an item out only when a reason says its core fact is unsupported.':'')});
   let healthError=null;
-  try{modelDraft=healthSafeReply(raw,'text',health);}catch(error){healthError=error.message;modelDraft='';}
-  draft=[...healthSummaryLines,unknownWeekLine,doneFirst(withNext(modelDraft))].filter(Boolean).join('\n\n');
+  try{modelDraft=healthSafeReply(raw,'text',health).replace(/\r\n?/g,'\n');}catch(error){healthError=error.message;modelDraft='';}
+  draft=[...healthSummaryLines,unknownWeekLine,withNext(doneFirst(modelDraft))].filter(Boolean).join('\n\n');
   const code=[...(healthError?[healthError]:[]),...codeGate(draft)],[facts,reader]=await verifyBrief(draft);
   // The "Next:" line's verb is a request on the first draft only (owner, PR #449, 12 November 2026):
   // it may ask for the one rewrite, and whatever the rewrite says is kept, never cut or replaced for it.
@@ -489,29 +545,20 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
      const repaired=await repairFlagged(draft,failing.flatMap(r=>r.verdict.findings));
      if(repaired){draft=repaired.text;check=repaired.check;deliveryCheck=repaired.deliveryCheck;if(repaired.dropped)cutReceipt=repaired.receipt;break;}
     }
-    const rejected=draft,reasons=[...feedback];let honest=null;
-    try{
-     if(invalidReviews.length)throw Error('Could not make a checked factual fallback: '+[...new Map(invalidReviews.map(review=>[review.check,review.reason])).entries()].map(([check,reason])=>check+': '+reason).join('; '));
-     draft=factualFallback(rejectedIds);
-    }catch(error){
-     // The short honest note states no fact from the sources, so no check can refuse it for a
-     // claim about something it did not read (#491). Only when even it breaks a rule is the brief
-     // not saved, with the reason.
-     const note=honestNote(invalidReviews.length>0);
-     if(!note){
-      await store.saveAsync('job_receipts',{kind:'brief-factual-fallback',job_id:job.id,state:'failed',source_hash:hash(context),rejected_draft:rejected,rejected_hash:hash(rejected),reasons,all_reasons:allReasons,fallback_error:error.message,finished_at:new Date().toISOString()});
-      throw error;
-     }
-     draft=note;honest=error.message;
-    }
-    const receipt=await store.saveAsync('job_receipts',{kind:'brief-factual-fallback',job_id:job.id,state:'verified',source_hash:hash(context),draft_hash:hash(draft),rejected_draft:rejected,rejected_hash:hash(rejected),reasons,all_reasons:allReasons,rejected_source_ids:[...rejectedIds],...(honest?{honest_note:true,fallback_error:honest,checks:['no source facts','voice','required lines','duplicate']}:{checks:['visible sources','voice','required lines','duplicate','length']}),finished_at:new Date().toISOString()});
-    check=receipt;deliveryCheck=receipt;fallback={day:today,refusals:reasons,cut:[],draft_hash:hash(rejected),checked:true};cutReceipt=receipt;break;
+    await useFactualFallback();break;
    }
    check=facts.receipt;deliveryCheck=reader.receipt;
    const required=requiredLines(),c=context.contribution;
    const cut=cutRefused(draft,voice,protectedLines()),{text,missing}=restoreRequired(cut.text);
    const remaining=codeGate(text);
    if(!remaining.length&&ownLinesOf(text).length){
+    if(!hasVisibleAction(text)&&restoreVisibleAction(text,goalNext)){
+     const recovered=await repairFlagged(draft,[],{text,cut:cut.cut});
+     if(!recovered){await useFactualFallback();break;}
+     if(recovered.text!==text){
+      draft=recovered.text;check=recovered.check;deliveryCheck=recovered.deliveryCheck;cutReceipt=recovered.receipt;break;
+     }
+    }
     cutReceipt=await store.saveAsync('job_receipts',{kind:'brief-cut',job_id:job.id,state:'verified',errors:code,cut:cut.cut,restored:missing,draft_hash:hash(draft),kept_hash:hash(text),finished_at:new Date().toISOString()});
     draft=text;break;
    }
@@ -543,7 +590,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // The checked brief is already deliverable: a failure in this optional step leaves it as it was.
   try{
    const raw=await provider({kind:'morning-brief',phase:'thin-repair',context:{...context,thin_draft:draft,missing:{action_artifacts:thin.missing_actions,news:missingNews}},contract:writerContract+' The checked note in thin_draft gives the owner nothing to decide and too little fresh news. Write it again, keeping what it says, and add the decisions and news in missing.'});
-   const repaired=[...healthSummaryLines,unknownWeekLine,doneFirst(withNext(healthSafeReply(raw,'text',health)))].filter(Boolean).join('\n\n');
+   const repaired=[...healthSummaryLines,unknownWeekLine,withNext(doneFirst(healthSafeReply(raw,'text',health).replace(/\r\n?/g,'\n')))].filter(Boolean).join('\n\n');
    if(!codeGate(repaired).length){
     const [facts,reader]=await verifyBrief(repaired);
     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=repaired;check=facts.receipt;deliveryCheck=reader.receipt;thin=thinCheck(draft,context);thinRepair=thin.thin?'still-thin':'passed';}

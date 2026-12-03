@@ -69,7 +69,7 @@ const NEXT_FILLER=new Set(['a','an','and','at','for','in','it','more','next','no
 // Null when every "Next:" line in the note opens with an action verb and says what it acts on,
 // otherwise the request the writer gets for its one rewrite. A note without a "Next:" line, and a
 // "Today:" line (often the weather or the day's plan, not an action), are not asked about here.
-export const nextHead=line=>line.replace(/[*_`]/g,'').trim().match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
+const nextHead=line=>line.replace(/[*_`]/g,'').trim().match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
 export const hasNextLine=text=>String(text||'').split(/\r?\n/).some(line=>nextHead(line));
 export function nextLineError(text){
  for(const line of String(text||'').split(/\r?\n/)){
@@ -99,8 +99,12 @@ export function savedActionHeading(line){
 
 export function readsAsAction(body){
  const words=body.toLowerCase().match(/[a-z]+/g)||[];
- const verb=NEXT_VERBS.includes(words[0])?0:words.findIndex(word=>INLINE_ACTION_VERBS.has(word));
- return verb>=0&&words.slice(verb+1).some(word=>!NEXT_FILLER.has(word));
+ // A time phrase can introduce an instruction. A verb-shaped noun in a factual
+ // sentence (such as "The schedule is full") does not make it an instruction.
+ const timed=/^(?:after|before|at|by|on|when|once|this|today|tomorrow)\b[^.!?]*,\s*(.+)/i.exec(body);
+ const instruction=timed?timed[1].toLowerCase().match(/[a-z]+/g)||[]:words;
+ const verb=(timed?INLINE_ACTION_VERBS.has(instruction[0]):NEXT_VERBS.includes(instruction[0]))?0:-1;
+ return verb>=0&&instruction.slice(verb+1).some(word=>!NEXT_FILLER.has(word));
 }
 
 const LIST_STEP=/^(?:\d+[.)]|[-*\u2022])\s+(.+)$/;

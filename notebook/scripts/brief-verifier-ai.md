@@ -30,10 +30,10 @@ Connect Settings to `http://127.0.0.1:43123/v1` with any non-empty key and model
 binds only to loopback. A missing planned reply returns HTTP 500 instead of silently inventing one.
 Complete bounded inputs for H-04, H-05, H-06, and H-18 are in `brief-verifier-plans/`.
 
-If the last sentence cut leaves no readable next action, the notebook can move a surviving
+If a sentence or voice cut leaves no readable next action, the notebook can move a surviving
 instruction into view or use an action from a saved goal. Plan two more `brief-verification` replies
 for that assembled note. Match `source-facts` first and
-`plain-words-and-delivery` second. Both need a saved JSON boolean `"passed": true` verdict before the assembled note can go out.
+`plain-words-and-delivery` second. Both need a saved JSON boolean `"passed": true` verdict before the assembled note can go out. Copy the refused sentence exactly from the assembled draft, including its heading if the heading is part of the finding. The notebook maps a finding on a normalized heading back to the original instruction. A finding that names only the shared body can be cut directly. If removing a moved instruction leaves no visible next action, the notebook checks a goal-backed replacement once and uses its checked factual fallback if that attempt fails.
 A refusal of the replacement alone or a check that returns an error before the routine deadline
 leaves the shorter note eligible for delivery when no completed review disputes it. Findings on
 retained prose can lead to another cut. If the cut cannot clear the refused prose or a completed
