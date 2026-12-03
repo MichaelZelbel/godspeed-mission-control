@@ -5,7 +5,7 @@
 // passes the short honest note is saved, built from no fact of the sources. Everything here is made up.
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import http from 'node:http';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
-import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
+import {Store, hash} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {createService} from '../server/main.mjs';
 
 const CALENDAR='Nothing from the calendar needs attention.';
@@ -62,6 +62,72 @@ test('a refused sentence inside a paragraph goes alone, and the paragraph keeps 
  assert.equal(repair.state,'verified',repair.error);
  assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['drop-sentence',CALENDAR]]);
  assert.equal(briefs(query).length,1);assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
+});
+
+const ACTION='Next: open the checklist and tick off one item.';
+const INTERNAL_ACTION='Next: open work/checklist.md and tick off one item.';
+const GOAL_ACTION='Next: Ask Godspeed to work on Read the fictional reading list and show you one concrete result today.';
+const CHECKED_WORK='Finished and checked: Write the fictional checklist.';
+const RECOVERY_CHECKS=['source-facts','plain-words-and-delivery'];
+const refusedCheck={'source refusal':'source-facts','delivery refusal':'plain-words-and-delivery'};
+
+for(const outcome of ['accepted','source refusal','delivery refusal','provider error','voice rule','no goal','surviving action'])
+test('after the final action cut, the goal action is '+outcome,async t=>{
+ const {root,store,query}=workspace(t);
+ const [goal]=query.rows('goals');
+ if(outcome==='no goal')store.save('goals',{...goal,status:'proposed'});
+ if(outcome==='voice rule')fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-PHRASE: one concrete result\n```\n');
+ store.save('work_items',{title:'Write the fictional checklist',state:'verified',goal_id:goal.id,verified_at:new Date().toISOString()});
+
+ const recoveryChecks=[],draftPhases=[];
+ let sentenceRepairs=0;
+ const kept=outcome==='surviving action'?'\n\nNext: skim the reading list.':'';
+ const provider=async input=>{
+  if(input.kind==='morning-brief'){
+   draftPhases.push(input.phase);
+   return SAME+'\n\n'+OTHER+'\n\n'+ACTION+kept;
+  }
+  if(input.kind==='brief-sentence-repair'){
+   sentenceRepairs++;
+   return {sentence:INTERNAL_ACTION};
+  }
+  const {draft}=input.context;
+  if(draft.includes(GOAL_ACTION)){
+   recoveryChecks.push(input.check);
+   if(outcome==='provider error'&&input.check==='plain-words-and-delivery')throw Error('Fixture delivery review unavailable');
+   if(input.check===refusedCheck[outcome])return {passed:false,reason:'The replacement did not pass review.'};
+  }
+  const sentence=[ACTION,INTERNAL_ACTION].find(line=>draft.includes(line));
+  if(sentence&&input.check==='plain-words-and-delivery')return {passed:false,reason:'The checklist is not reachable.',rejection_scope:'non-source',rejected_source_ids:[],findings:[{sentence,problem:'wording',reason:'The checklist is not reachable.'}]};
+  return {passed:true};
+ };
+ const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-action-cut'},{store,settings:{}});
+ const saved=store.get('notes',result.record_id);
+ const repair=store.get('job_receipts',saved.cut_receipt_id);
+ const expected=[CHECKED_WORK,SAME,OTHER].join('\n\n')+kept+(outcome==='accepted'?'\n\n'+GOAL_ACTION:'');
+ assert.equal(saved.content,expected);
+ assert.equal(result.cut,true);
+ assert.equal(result.fallback,undefined);
+ assert.deepEqual(draftPhases,['write','one-rewrite']);
+ assert.equal(sentenceRepairs,1);
+ assert.deepEqual(recoveryChecks,['voice rule','no goal','surviving action'].includes(outcome)?[]:RECOVERY_CHECKS);
+ assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['rewrite',ACTION],['drop-sentence',INTERNAL_ACTION]]);
+ assert.equal(repair.repaired_hash,hash(saved.content));
+ if(outcome==='accepted'){
+  for(const [field,check] of [['verification_id','source-facts'],['delivery_verification_id','plain-words-and-delivery']]){
+   const receipt=store.get('job_receipts',saved[field]);
+   assert.equal(receipt.check,check);
+   assert.equal(receipt.state,'verified');
+   assert.equal(receipt.draft_hash,hash(saved.content));
+  }
+ }else{
+  assert.equal(repair.state,'dropped-after-recheck');
+  assert.equal(saved.verification_id,repair.id);
+  assert.equal(saved.delivery_verification_id,repair.id);
+ }
+ const [notification]=query.rows('notifications').filter(n=>n.status==='ready');
+ assert.equal(notification.record_id,saved.id);
+ assert.equal(notification.verification_id,saved.verification_id);
 });
 
 test('when the source check refuses every sentence, the honest note is saved and the routine exits 0',async t=>{

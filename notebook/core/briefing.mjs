@@ -342,8 +342,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const ownLinesOf=text=>text.split(/\r?\n/).filter(l=>l.trim()&&!protectedLines().some(p=>p.trim()===l.trim()));
  // Repair of the sentences the checks flagged on the rewritten draft (#387): a wording finding
  // rewrites or drops that sentence, a core-unsupported one cuts its item. The repaired text is
- // checked again; what is still flagged then is dropped without another model call. null when it
- // cannot be repaired, and the factual fallback takes over as before.
+ // checked again. If the final drop costs the brief its action, only a checked replacement can
+ // go back in. When repair cannot save the brief, the factual fallback takes over.
  const repairFlagged=async(text,findings)=>{
   const changes=[];
   const rewriteWithModel=async(sentence,item,reason)=>{
@@ -360,14 +360,28 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   };
   const save=fields=>store.saveAsync('job_receipts',{kind:'brief-repair',job_id:job.id,source_hash:hash(context),changes,draft_hash:hash(text),finished_at:new Date().toISOString(),...fields});
   try{
-   let repaired=await settle(text,findings,rewriteWithModel);
+   const repaired=await settle(text,findings,rewriteWithModel);
    const facts=await verify(repaired,'source-facts'),reader=await verify(repaired,'plain-words-and-delivery'),failing=[facts,reader].filter(r=>r.verdict.passed!==true);
    if(!failing.length){const receipt=await save({state:'verified',repaired_hash:hash(repaired)});return {text:repaired,check:facts.receipt,deliveryCheck:reader.receipt,receipt};}
    const reasons=failureReasons([facts,reader]);allReasons.push(...reasons);
    if(!failing.every(r=>validFindings(r.verdict.findings,repaired))){failing.forEach(collectRejections);await save({state:'failed',repaired_hash:hash(repaired),recheck_reasons:reasons,error:'The recheck failed without naming its sentences'});return null;}
-   repaired=await settle(repaired,failing.flatMap(r=>r.verdict.findings),async()=>'');
-   const receipt=await save({state:'dropped-after-recheck',repaired_hash:hash(repaired),recheck_reasons:reasons});
-   return {text:repaired,check:receipt,deliveryCheck:receipt,receipt,dropped:true};
+   const dropped=await settle(repaired,failing.flatMap(r=>r.verdict.findings),async()=>'');
+   const candidate=hasNextLine(repaired)?withNext(dropped):dropped;
+   let recovery;
+   if(candidate!==dropped){
+    try{
+     const candidateFacts=await verify(candidate,'source-facts');
+     const candidateDelivery=await verify(candidate,'plain-words-and-delivery');
+     if(candidateFacts.verdict.passed===true&&candidateDelivery.verdict.passed===true){
+      recovery={check:candidateFacts.receipt,deliveryCheck:candidateDelivery.receipt};
+     }
+    }catch{
+     // An unavailable check leaves the salvaged brief deliverable.
+    }
+   }
+   const finalText=recovery?candidate:dropped;
+   const receipt=await save({state:recovery?'verified':'dropped-after-recheck',repaired_hash:hash(finalText),recheck_reasons:reasons});
+   return {text:finalText,check:receipt,deliveryCheck:receipt,...recovery,receipt,dropped:true};
   }catch(error){await save({state:'failed',error:error.message});return null;}
  };
  for(let attempt=0;attempt<2;attempt++){
