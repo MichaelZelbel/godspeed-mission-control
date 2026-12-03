@@ -318,14 +318,14 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // Which sentences failed, so that repair touches only those (#387).
  const findingsRule=' When a sentence fails, also return findings:[{sentence,problem,reason}] with sentence copied exactly from the draft; problem is "core-unsupported" when the item’s main fact (its subject, decision or number) has no support in the sources, else "wording" (an invented detail, tone or phrasing).';
  class VerificationReceiptError extends Error {}
- const verify=async(text,check)=>{const freshness=' health_freshness.days is authoritative. Code rendered every unknown phone column as “so far” with its stopped time. A settled manual or Food-tracker column is known and may be used.';const raw=await provider({kind:'brief-verification',check,context:{sources:context,draft:text},contract:(check==='source-facts'?'Check this exact draft against its actual dated sources and previous notes. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. If source claims are rejected, set rejection_scope to "source-claims" and list every exact source record id. If the failure is about missing content, clarity, usefulness, or another non-source condition, set rejection_scope to "non-source" and rejected_source_ids to []. Fail unsupported claims, stale health, invented outcomes, absent health sentence and unchanged advice. Read the underlying records, not only a collected summary. Fail a sentence that says the owner (you) travels, attends or is away when the event’s own description, a day_notes note or a people fact names someone else, even when a collected summary says "with" the owner. List those record ids. Do not rewrite or send.':'Independently read this as a tired person seeing none of the work. Check clear meaning, usefulness, actual reachable decision artifacts, one current health sentence, no jargon or internal codes, and no repeated unanswered advice. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. Use "source-claims" and exact source ids only when rejecting claims from saved records; use "non-source" and [] for every other failure. Do not rewrite or send.')+findingsRule+freshness+ownLines+doneNote});
+ const verify=async(text,check,reviews)=>{const freshness=' health_freshness.days is authoritative. Code rendered every unknown phone column as “so far” with its stopped time. A settled manual or Food-tracker column is known and may be used.';const raw=await provider({kind:'brief-verification',check,context:{sources:context,draft:text},contract:(check==='source-facts'?'Check this exact draft against its actual dated sources and previous notes. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. If source claims are rejected, set rejection_scope to "source-claims" and list every exact source record id. If the failure is about missing content, clarity, usefulness, or another non-source condition, set rejection_scope to "non-source" and rejected_source_ids to []. Fail unsupported claims, stale health, invented outcomes, absent health sentence and unchanged advice. Read the underlying records, not only a collected summary. Fail a sentence that says the owner (you) travels, attends or is away when the event’s own description, a day_notes note or a people fact names someone else, even when a collected summary says "with" the owner. List those record ids. Do not rewrite or send.':'Independently read this as a tired person seeing none of the work. Check clear meaning, usefulness, actual reachable decision artifacts, one current health sentence, no jargon or internal codes, and no repeated unanswered advice. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. Use "source-claims" and exact source ids only when rejecting claims from saved records; use "non-source" and [] for every other failure. Do not rewrite or send.')+findingsRule+freshness+ownLines+doneNote});
   let verdict;try{verdict=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;}catch{verdict={passed:false,reason:'Briefing check returned no valid verdict'};}if(!verdict||typeof verdict!=='object')verdict={passed:false,reason:'Briefing check returned no verdict'};
-  let receipt;
-  try{receipt=await store.saveAsync('job_receipts',{kind:check==='source-facts'?'brief-verification':'brief-delivery-verification',check,job_id:job.id,state:verdict.passed===true?'verified':'failed',source_hash:hash(context),draft_hash:hash(text),verdict,finished_at:new Date().toISOString()});}catch(error){throw new VerificationReceiptError(error.message,{cause:error});}
-  return {verdict,receipt,draft:text};
+  const review={verdict,check,draft:text};
+  reviews.push(review);
+  try{review.receipt=await store.saveAsync('job_receipts',{kind:check==='source-facts'?'brief-verification':'brief-delivery-verification',check,job_id:job.id,state:verdict.passed===true?'verified':'failed',source_hash:hash(context),draft_hash:hash(text),verdict,finished_at:new Date().toISOString()});}catch(error){throw new VerificationReceiptError(error.message,{cause:error});}
  };
  const verifyBrief=async(text,reviews=[])=>{
-  for(const name of ['source-facts','plain-words-and-delivery'])reviews.push(await verify(text,name));
+  for(const name of ['source-facts','plain-words-and-delivery'])await verify(text,name,reviews);
   return reviews;
  };
  let draft,modelDraft,check,deliveryCheck,feedback=[],cutReceipt=null,fallback=null;const allReasons=[],rejectedIds=new Set(),invalidReviews=[];
@@ -333,8 +333,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const collectRejections=review=>{
   if(review.verdict.passed===true)return;
   const {rejection_scope:scope,rejected_source_ids:ids=[]}=review.verdict;
-  if(!['source-claims','non-source'].includes(scope)||!Array.isArray(ids)||(scope==='source-claims'&&!ids.length)||(scope==='non-source'&&ids.length)){invalidReviews.push({check:review.receipt.check,reason:review.verdict.reason||'No accepted evidence'});return;}
-  for(const id of ids){if(knownIds.has(String(id)))rejectedIds.add(String(id));else invalidReviews.push({check:review.receipt.check,reason:'Unknown source id '+String(id)});}
+  if(!['source-claims','non-source'].includes(scope)||!Array.isArray(ids)||(scope==='source-claims'&&!ids.length)||(scope==='non-source'&&ids.length)){invalidReviews.push({check:review.check,reason:review.verdict.reason||'No accepted evidence'});return;}
+  for(const id of ids){if(knownIds.has(String(id)))rejectedIds.add(String(id));else invalidReviews.push({check:review.check,reason:'Unknown source id '+String(id)});}
  };
  const failureReasons=reviews=>reviews.filter(r=>r.verdict.passed!==true).flatMap(r=>[r.verdict.reason||'No accepted evidence',...(validFindings(r.verdict.findings,r.draft)?r.verdict.findings.map(f=>'Flagged sentence "'+f.sentence+'" ('+f.problem+'): '+String(f.reason||'')):[])]);
  // The lines Godspeed requires word for word, and the text with any of them a cut lost put back.
@@ -356,18 +356,21 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // go back in. When repair cannot save the brief, the factual fallback takes over.
  const repairFlagged=async(text,findings)=>{
   const changes=[],reasons=[];
-  const actionLines=text.split(/\r?\n/).filter(line=>nextHead(line)?.[1]);
+  const headedLines=text.split(/\r?\n/).filter(line=>nextHead(line)?.[1]);
+  // An earlier heading that does not open with an action can hide the actual step from a reader.
+  const firstAction=headedLines.findIndex(line=>!nextLineError(line));
+  const earlierHeadings=new Set(headedLines.slice(0,Math.max(0,firstAction)));
+  const actionLines=headedLines.filter(line=>!earlierHeadings.has(line));
   const rewriteWithModel=async(sentence,item,reason)=>{
    const raw=await provider({kind:'brief-sentence-repair',context:{sources:context,draft:text,item,sentence,reason},contract:'Rewrite only this one sentence so it says only what the sources support, in the same language and voice. Keep the item’s subject and the decision or fact it carries. Add no link, number or name the sentence and sources do not already have. Return JSON {sentence:string}; an empty string when no supported version exists.'});
    try{const value=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;const replacement=typeof value?.sentence==='string'?value.sentence.trim():'';
     return replacement&&actionLines.some(line=>line.trim()===sentence.trim())&&!nextHead(replacement)?'Next: '+replacement:replacement;}catch{return '';}
   };
-  const settle=async(source,list,rewrite,{removeEmptyNext=false}={})=>{
+  const settle=async(source,list,rewrite,finalDrop=false)=>{
    const protectedText=protectedLines();
-   const applied=await applyFindings(source,list,{protectedLines:protectedText,voice,rewrite});
+   const applied=await applyFindings(source,list,{protectedLines:protectedText,voice,rewrite,finalDrop});
    changes.push(...applied.changes);
-   const body=removeEmptyNext?applied.text.split(/\r?\n/).filter(line=>nextHead(line)?.[1]!==''||protectedText.some(required=>required.trim()===line.trim())).join('\n'):applied.text;
-   const cut=cutRefused(body,voice,protectedText);
+   const cut=cutRefused(applied.text,voice,protectedText);
    changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
    const restored=restoreRequired(cut.text).text,errors=codeGate(restored);
    if(errors.length)throw Error('The repaired note fails its checks: '+errors.join('; '));
@@ -375,16 +378,26 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    return restored;
   };
   const save=fields=>store.saveAsync('job_receipts',{kind:'brief-repair',job_id:job.id,source_hash:hash(context),changes,draft_hash:hash(text),finished_at:new Date().toISOString(),...fields});
+  let recoveryError;
   try{
    const repaired=await settle(text,findings,rewriteWithModel);
    const [facts,reader]=await verifyBrief(repaired),failing=[facts,reader].filter(r=>r.verdict.passed!==true);
    if(!failing.length){const receipt=await save({state:'verified',repaired_hash:hash(repaired)});return {text:repaired,check:facts.receipt,deliveryCheck:reader.receipt,receipt};}
    reasons.push(...failureReasons([facts,reader]));allReasons.push(...reasons);
    if(!failing.every(r=>validFindings(r.verdict.findings,repaired))){failing.forEach(collectRejections);await save({state:'failed',repaired_hash:hash(repaired),recheck_reasons:reasons,error:'The recheck failed without naming its sentences'});return null;}
-   const drop=async(source,list)=>settle(source,list,async()=>'',{removeEmptyNext:actionLines.length>0});
+   const drop=async(source,list)=>settle(source,list,async()=>'',true);
    let finalText=await drop(repaired,failing.flatMap(r=>r.verdict.findings));
-   const candidate=actionLines.length?withNext(finalText):finalText;
-   let recovery,error;
+   let candidate=finalText,recovery;
+   if(actionLines.length&&!finalText.split(/\r?\n/).some(line=>nextHead(line)?.[1]&&!earlierHeadings.has(line))){
+    const action=goalNext();
+    if(action&&!ruleRefusals(action,voice).length){
+     const shadow=/^[^\S\r\n]*(?:next|today)(?:[^\S\r\n]+(?:today|step|action))?[^\S\r\n]*:/im.exec(finalText);
+     const assembled=shadow
+      ?finalText.slice(0,shadow.index).trimEnd()+'\n\n'+action+'\n\n'+finalText.slice(shadow.index).trimStart()
+      :finalText+'\n\n'+action;
+     if(!codeGate(assembled.trim()).length)candidate=assembled.trim();
+    }
+   }
    if(candidate!==finalText){
     const reviews=[];
     try{
@@ -395,7 +408,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
       finalText=candidate;
      }
     }catch(cause){
-     error=cause instanceof VerificationReceiptError?'Could not save an action recovery check receipt.':'An action recovery check did not complete.';
+     recoveryError=cause instanceof VerificationReceiptError?'Could not save an action recovery check receipt.':'An action recovery check did not complete.';
     }
     const retainedFindings=new Map();
     for(const review of reviews){
@@ -407,11 +420,14 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
      reasons.push(...refused);allReasons.push(...refused);
      for(const finding of retained)if(!retainedFindings.has(finding.sentence)||finding.problem==='core-unsupported')retainedFindings.set(finding.sentence,finding);
     }
-    if(retainedFindings.size)finalText=await drop(finalText,[...retainedFindings.values()]);
+    if(retainedFindings.size){
+     finalText=await drop(finalText,[...retainedFindings.values()]);
+     if([...retainedFindings.keys()].some(sentence=>finalText.includes(sentence)))throw Error('The repaired note still contains refused text');
+    }
    }
-   const receipt=await save({state:recovery?'verified':'dropped-after-recheck',repaired_hash:hash(finalText),recheck_reasons:reasons,...(error?{error}:{})});
+   const receipt=await save({state:recovery?'verified':'dropped-after-recheck',repaired_hash:hash(finalText),recheck_reasons:reasons,...(recoveryError?{error:recoveryError}:{})});
    return {text:finalText,check:receipt,deliveryCheck:receipt,...recovery,receipt,dropped:true};
-  }catch(error){await save({state:'failed',error:error.message,...(reasons.length?{recheck_reasons:reasons}:{})});return null;}
+  }catch(error){await save({state:'failed',error:[recoveryError,error.message].filter(Boolean).join(' '),...(reasons.length?{recheck_reasons:reasons}:{})});return null;}
  };
  for(let attempt=0;attempt<2;attempt++){
   const raw=await provider({kind:'morning-brief',phase:attempt?'one-rewrite':'write',context:{...context,...(attempt?{rejected_draft:modelDraft,check_feedback:feedback}:{})},contract:writerContract+(attempt?' Correct the rejected note using these exact failure reasons. This is the single permitted rewrite. Keep every numbered item and the decision or fact it carries. Change only the sentences the reasons name. Leave an item out only when a reason says its core fact is unsupported.':'')});

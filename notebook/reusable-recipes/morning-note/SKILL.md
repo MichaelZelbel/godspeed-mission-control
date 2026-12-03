@@ -68,7 +68,7 @@ Keep uncertainty and the difference between preparation, permission, execution, 
 
 The pipeline checks voice, sources, dates, numbers, links, repeated advice and exact choices, then gives the writer one rewrite with actual reasons. A wording finding rewrites or drops only its sentence; an item is cut only when its core fact is unsupported. Judges do not manufacture facts. If both drafts fail review, the installed routine may save a shorter note built only from visible checked records after its mechanical checks pass; otherwise a failing gate stays undelivered, with a concrete authorized repair or an honest necessary user action.
 
-If the final sentence cut removes the only next action, the notebook can offer one replacement based on a saved goal. It checks the full note with the replacement once for source facts and once for delivery. Both checks must explicitly approve it. A refusal of the replacement alone leaves the shorter note eligible for delivery. If a check flags prose that would remain, the notebook cuts that prose or uses its factual fallback.
+If the final sentence cut removes the only next action, the notebook can offer one replacement based on a saved goal. It checks the full note with the replacement once for source facts and once for delivery. The assembled note needs saved approvals from both checks. A refusal of the replacement alone leaves the shorter note eligible for delivery. If a check flags prose that would remain, the notebook cuts that prose. If the cut fails, the factual fallback can independently build the same goal action from saved records. Its fallback receipt records the checks that ran.
 
 ## Retain the actual result
 

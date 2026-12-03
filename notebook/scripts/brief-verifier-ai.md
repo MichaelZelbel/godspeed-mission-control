@@ -32,11 +32,13 @@ Complete bounded inputs for H-04, H-05, H-06, and H-18 are in `brief-verifier-pl
 
 If the last sentence cut removes the only next action and a saved goal supplies a replacement,
 plan two more `brief-verification` replies for the assembled note. Match `source-facts` first and
-`plain-words-and-delivery` second. Both need a JSON boolean `"passed": true` to keep the replacement.
+`plain-words-and-delivery` second. Both need a saved JSON boolean `"passed": true` verdict before the assembled note can go out.
 A refusal of the replacement alone or a check that returns an error before the routine deadline
 leaves the shorter note eligible for delivery. Findings on retained prose can lead to another cut
-or the factual fallback. The installed routine can stop the job before publication if the checks
-use up its remaining time.
+or, if the cut fails, the separately checked factual fallback. That fallback can build the same
+goal action from saved records even if a reviewer refused the assembled note. Its fallback
+receipt records the checks that ran. The installed routine can stop the job before publication
+if the checks use up its remaining time.
 
 When a verifier also needs prepared notebook state, it can keep its private public-API setup in a
 JSON array and execute it against a running loopback notebook:

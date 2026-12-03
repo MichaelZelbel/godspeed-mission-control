@@ -72,15 +72,27 @@ const CHECKED_WORK='Finished and checked: Write the fictional checklist.';
 const SOURCE='source-facts',DELIVERY='plain-words-and-delivery';
 const NOW=new Date('2026-11-10T06:00:00Z');
 const LINK='https://fictional.invalid/garden-club';
-const refusedCheck={'source refusal':SOURCE,'delivery refusal':DELIVERY,
+const refusedCheck={'amended refusal':DELIVERY,'source refusal':SOURCE,'delivery refusal':DELIVERY,
  'truthy source refusal':SOURCE,'truthy delivery refusal':DELIVERY,
  'retained source finding':SOURCE,'retained delivery finding':DELIVERY};
-const finding=(sentence,reason)=>({passed:false,reason,rejection_scope:'non-source',rejected_source_ids:[],findings:[{sentence,problem:'wording',reason}]});
+const finding=(sentence,reason,problem='wording')=>({passed:false,reason,rejection_scope:'non-source',rejected_source_ids:[],findings:[{sentence,problem,reason}]});
 
-for(const outcome of ['accepted','body cut','unheaded rewrite','source refusal','delivery refusal',
+const repeatedCases=Object.fromEntries([SOURCE,DELIVERY].flatMap(check=>['wording','core-unsupported'].map(problem=>[
+ 'repeated '+check+' '+problem,{check,problem},
+])));
+const failureCases={
+ 'retained source refusal with source receipt error':{check:SOURCE,receiptError:true,failedCheck:SOURCE},
+ 'retained delivery refusal with delivery receipt error':{check:DELIVERY,receiptError:true},
+ 'retained protected line with delivery provider error':{check:SOURCE,failedCut:true},
+ 'retained protected line with delivery receipt error':{check:SOURCE,receiptError:true,failedCut:true},
+ 'retained source refusal with delivery provider error':{check:SOURCE},
+};
+const shadowHeadings=['Today','Today today','Today step','Today action','Next','Next today','Next step','Next action'];
+for(const outcome of ['accepted','body cut','trailing prose','unheaded rewrite',...shadowHeadings,'source refusal','delivery refusal',
  'truthy source refusal','truthy delivery refusal','retained source finding','retained delivery finding',
  'source provider error','delivery provider error','source receipt error','delivery receipt error',
- 'voice rule','duplicate','no goal','surviving action','amended publication','amended rehearsal'])
+ 'voice rule','duplicate','no goal','surviving action','amended publication','amended rehearsal','amended refusal',
+ ...Object.keys(repeatedCases),...Object.keys(failureCases)])
 test('after the final action cut, the goal action is '+outcome,async t=>{
  const {root,store,query}=workspace(t);
  const [goal]=query.rows('goals');
@@ -89,10 +101,15 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
  const duplicate=outcome==='duplicate';
  const aged=outcome==='amended publication';
  const work=duplicate?'':CHECKED_WORK;
- const garden=SAME+(aged?' '+LINK:'');
+ const shadow=shadowHeadings.includes(outcome)?outcome+': The sky is grey.':null;
+ const repeated=repeatedCases[outcome],failure=failureCases[outcome];
+ const failedCut=!!failure?.failedCut;
+ const copies=repeated?SAME+' '+SAME+'\n'+SAME+'\n\n1. '+SAME+'\n2. '+SAME:SAME;
+ const garden=(shadow?shadow+'\n\n':'')+copies+(aged?' '+LINK:'');
  const body=[work,garden,OTHER].filter(Boolean).join('\n\n');
+ let checkedWork;
  if(duplicate)store.save('notes',{title:'Existing brief',source_app:'morning-brief',brief_day:'2026-11-10',content:body+'\n\n'+GOAL_ACTION,created_at:'2026-11-10T05:30:00Z'});
- else store.save('work_items',{title:'Write the fictional checklist',state:'verified',goal_id:goal.id,verified_at:NOW.toISOString()});
+ else checkedWork=store.save('work_items',{title:'Write the fictional checklist',state:'verified',goal_id:goal.id,verified_at:NOW.toISOString()});
  if(aged){
   const topic=store.save('watch_topics',{title:'Fictional garden club news',url:LINK,include_in_brief:true,next_run_at:'2099-01-01T00:00:00Z'});
   store.save('watch_observations',{topic_id:topic.id,url:LINK,status:200,content:SAME,observed_at:'2026-11-09T20:00:00Z',changed:true,comparison:{published:'2026-11-05'}});
@@ -100,14 +117,15 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
 
  const recoveryChecks=[],draftPhases=[],normalChecks=[];
  const kept=outcome==='surviving action'?'\n\nNext: skim the reading list.':'';
- const orphan=outcome==='body cut';
+ const orphan=['body cut','trailing prose'].includes(outcome);
+ const trailing=outcome==='trailing prose'?' The checklist exists.':'';
  const internal=orphan?INTERNAL_ACTION.slice(6):INTERNAL_ACTION;
  const amended=outcome.startsWith('amended ');
  const rehearsal=outcome==='amended rehearsal';
- const providerError=outcome.endsWith('provider error'),receiptError=outcome.endsWith('receipt error');
- const failedCheck=outcome.startsWith('source ')?SOURCE:DELIVERY;
- const accepted=['accepted','body cut','unheaded rewrite'].includes(outcome)||amended;
- const retainedRefusal=outcome.startsWith('retained ');
+ const providerError=outcome.endsWith('provider error'),receiptError=failure?.receiptError||outcome.endsWith('receipt error');
+ const failedCheck=failure?.failedCheck||(outcome.startsWith('source ')?SOURCE:DELIVERY);
+ const accepted=['accepted','body cut','trailing prose','unheaded rewrite'].includes(outcome)||!!shadow||amended&&outcome!=='amended refusal';
+ const retainedRefusal=outcome.startsWith('retained ')||!!repeated;
  if(amended){
   fs.mkdirSync(path.join(root,'work'),{recursive:true});
   fs.writeFileSync(path.join(root,'work','promises'),'Broken fictional promise folder');
@@ -123,7 +141,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
  const provider=async input=>{
   if(input.kind==='morning-brief'){
    draftPhases.push(input.phase);
-   return garden+'\n\n'+OTHER+'\n\n'+ACTION+kept;
+   return garden+'\n\n'+OTHER+'\n\n'+ACTION+trailing+kept;
   }
   if(input.kind==='brief-sentence-repair'){
    sentenceRepairs++;
@@ -133,7 +151,15 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
   if(draft.includes(GOAL_ACTION)){
    recoveryChecks.push(input.check);
    if(providerError&&input.check===failedCheck)throw Error('Fixture review unavailable');
-   if(input.check===refusedCheck[outcome]){
+   if(input.check===(repeated?.check||failure?.check||refusedCheck[outcome])){
+    if(failedCut){
+     const refusal=finding(CHECKED_WORK,'The required line is flagged.');
+     refusal.rejection_scope='source-claims';
+     refusal.rejected_source_ids=[checkedWork.id];
+     refusal.findings.push(...finding(GOAL_ACTION,'The replacement did not pass review.').findings);
+     return refusal;
+    }
+    if(repeated)return finding(SAME,'The meeting day is unsupported.',repeated.problem);
     if(retainedRefusal)return finding(SAME,'The meeting day is unsupported.');
     if(outcome.startsWith('truthy '))return JSON.stringify({passed:'false',reason:'The replacement did not pass review.'});
     return finding(GOAL_ACTION,'The replacement did not pass review.');
@@ -145,8 +171,20 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
   return {passed:true};
  };
  const result=await briefing({id:'brief-action-cut',rehearsal},{store,query,provider,now:NOW});
+ if(failedCut){
+  assert.equal(result.fallback,true);
+  const saved=store.get('notes',result.record_id);
+  const repair=query.rows('job_receipts').find(r=>r.kind==='brief-repair');
+  assert.equal(repair.state,'failed');
+  assert.equal(repair.error,(providerError?'An action recovery check did not complete.':'Could not save an action recovery check receipt.')+' A flagged sentence is in a line Godspeed requires word for word');
+  assert.ok(repair.recheck_reasons.includes('The required line is flagged.'));
+  assert.equal(store.get('job_receipts',saved.verification_id).kind,'brief-factual-fallback');
+  assert.ok(saved.content.includes(GOAL_ACTION));
+  return;
+ }
  const records=rehearsal?new Store(result.rehearsal_workspace):store;
- const modelText=(retainedRefusal?[CHECKED_WORK,OTHER].join('\n\n'):body)+kept+(accepted?'\n\n'+GOAL_ACTION:'');
+ const salvage=(retainedRefusal?[CHECKED_WORK,OTHER].join('\n\n'):body)+(trailing?'\n\n'+trailing.trim():'')+kept;
+ const modelText=shadow?salvage.replace(shadow,GOAL_ACTION+'\n\n'+shadow):salvage+(accepted?'\n\n'+GOAL_ACTION:'');
  const published=aged?modelText.replace(LINK,LINK+' It is from 5 November.')+'\n\nThis brief is thin today: nothing waits for your decision; only 0 fresh news items came in since 8 November.':modelText;
  const expected=(amended?'Your promises could not be checked today.\n\n':'')+published;
  const saved=rehearsal?null:store.get('notes',result.record_id);
@@ -161,7 +199,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
  const noRecovery=['voice rule','duplicate','no goal','surviving action'].includes(outcome);
  assert.deepEqual(normalChecks,[SOURCE,DELIVERY,SOURCE,DELIVERY,SOURCE,DELIVERY]);
  assert.deepEqual(recoveryChecks,noRecovery?[]:(providerError||receiptError)&&failedCheck===SOURCE?[SOURCE]:normalChecks.slice(0,2));
- assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['rewrite',orphan?ACTION.slice(6):ACTION],['drop-sentence',internal],...(retainedRefusal?[['drop-sentence',SAME]]:[])]);
+ assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['rewrite',orphan?ACTION.slice(6):ACTION],['drop-sentence',internal],...(repeated?Array.from({length:5},(_,i)=>[i>=3&&repeated.problem==='core-unsupported'?'cut-item':'drop-sentence',SAME]):retainedRefusal?[['drop-sentence',SAME]]:[])]);
  assert.equal(repair.repaired_hash,hash(modelText));
  if(retainedRefusal)assert.ok(repair.recheck_reasons.includes('The meeting day is unsupported.'));
  assert.equal(repair.error,providerError?'An action recovery check did not complete.':receiptError?'Could not save an action recovery check receipt.':undefined);
@@ -181,7 +219,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
   }
  }else{
   assert.equal(repair.state,'dropped-after-recheck');
-  assert.deepEqual(ids,[repair.id,repair.id]);
+  if(!amended)assert.deepEqual(ids,[repair.id,repair.id]);
  }
  const ready=query.rows('notifications').filter(n=>n.status==='ready');
  if(rehearsal){assert.equal(ready.length,0);assert.equal(briefs(query).length,0);}
@@ -189,6 +227,13 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
   assert.equal(ready.length,1);
   assert.equal(ready[0].record_id,saved.id);
   assert.equal(ready[0].verification_id,saved.verification_id);
+  if(outcome==='amended refusal'){
+   const publishedCheck=store.get('job_receipts',ready[0].verification_id);
+   assert.equal(publishedCheck.kind,'brief-final-check');
+   assert.equal(publishedCheck.draft_hash,hash(saved.content));
+   assert.equal(publishedCheck.cut_receipt_id,repair.id);
+   assert.deepEqual([publishedCheck.verification_id,publishedCheck.delivery_verification_id],[repair.id,repair.id]);
+  }
  }
 });
 
