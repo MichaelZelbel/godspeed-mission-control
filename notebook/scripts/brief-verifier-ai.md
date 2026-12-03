@@ -30,12 +30,14 @@ Connect Settings to `http://127.0.0.1:43123/v1` with any non-empty key and model
 binds only to loopback. A missing planned reply returns HTTP 500 instead of silently inventing one.
 Complete bounded inputs for H-04, H-05, H-06, and H-18 are in `brief-verifier-plans/`.
 
-If the last sentence cut removes the only next action and a saved goal supplies a replacement,
-plan two more `brief-verification` replies for the assembled note. Match `source-facts` first and
+If the last sentence cut leaves no readable next action, the notebook can move a surviving
+instruction into view or use an action from a saved goal. Plan two more `brief-verification` replies
+for that assembled note. Match `source-facts` first and
 `plain-words-and-delivery` second. Both need a saved JSON boolean `"passed": true` verdict before the assembled note can go out.
 A refusal of the replacement alone or a check that returns an error before the routine deadline
-leaves the shorter note eligible for delivery. Findings on retained prose can lead to another cut
-or, if the cut fails, the separately checked factual fallback. That fallback can build the same
+leaves the shorter note eligible for delivery when no completed review disputes it. Findings on
+retained prose can lead to another cut. If the cut cannot clear the refused prose or a completed
+refusal cannot be located, the separately checked factual fallback takes over. That fallback can build the same
 goal action from saved records even if a reviewer refused the assembled note. Its fallback
 receipt records the checks that ran. The installed routine can stop the job before publication
 if the checks use up its remaining time.

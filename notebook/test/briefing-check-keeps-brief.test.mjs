@@ -4,6 +4,7 @@
 // with no brief at all. Now the refused sentence is dropped and the rest is saved, and when nothing
 // passes the short honest note is saved, built from no fact of the sources. Everything here is made up.
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {runInNewContext} from 'node:vm';
 import http from 'node:http';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
 import {Store, hash} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {briefing} from '../core/briefing.mjs';
@@ -124,7 +125,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
  const rehearsal=outcome==='amended rehearsal';
  const providerError=outcome.endsWith('provider error'),receiptError=failure?.receiptError||outcome.endsWith('receipt error');
  const failedCheck=failure?.failedCheck||(outcome.startsWith('source ')?SOURCE:DELIVERY);
- const accepted=['accepted','body cut','trailing prose','unheaded rewrite'].includes(outcome)||!!shadow||amended&&outcome!=='amended refusal';
+ const accepted=['accepted','body cut','trailing prose','unheaded rewrite'].includes(outcome)||outcome==='surviving action'||!!shadow||amended&&outcome!=='amended refusal';
  const retainedRefusal=outcome.startsWith('retained ')||!!repeated;
  if(amended){
   fs.mkdirSync(path.join(root,'work'),{recursive:true});
@@ -161,7 +162,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
     }
     if(repeated)return finding(SAME,'The meeting day is unsupported.',repeated.problem);
     if(retainedRefusal)return finding(SAME,'The meeting day is unsupported.');
-    if(outcome.startsWith('truthy '))return JSON.stringify({passed:'false',reason:'The replacement did not pass review.'});
+    if(outcome.startsWith('truthy '))return JSON.stringify({...finding(GOAL_ACTION,'The replacement did not pass review.'),passed:'false'});
     return finding(GOAL_ACTION,'The replacement did not pass review.');
    }
   }else normalChecks.push(input.check);
@@ -184,7 +185,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
  }
  const records=rehearsal?new Store(result.rehearsal_workspace):store;
  const salvage=(retainedRefusal?[CHECKED_WORK,OTHER].join('\n\n'):body)+(trailing?'\n\n'+trailing.trim():'')+kept;
- const modelText=shadow?salvage.replace(shadow,GOAL_ACTION+'\n\n'+shadow):salvage+(accepted?'\n\n'+GOAL_ACTION:'');
+ const modelText=outcome==='surviving action'?salvage.replace(kept,'\n\n'+GOAL_ACTION+kept):shadow?salvage.replace(shadow,GOAL_ACTION+'\n\n'+shadow):salvage+(accepted?'\n\n'+GOAL_ACTION:'');
  const published=aged?modelText.replace(LINK,LINK+' It is from 5 November.')+'\n\nThis brief is thin today: nothing waits for your decision; only 0 fresh news items came in since 8 November.':modelText;
  const expected=(amended?'Your promises could not be checked today.\n\n':'')+published;
  const saved=rehearsal?null:store.get('notes',result.record_id);
@@ -196,7 +197,7 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
  assert.equal(result.fallback,undefined);
  assert.deepEqual(draftPhases,['write','one-rewrite']);
  assert.equal(sentenceRepairs,1);
- const noRecovery=['voice rule','duplicate','no goal','surviving action'].includes(outcome);
+ const noRecovery=['voice rule','duplicate','no goal'].includes(outcome);
  assert.deepEqual(normalChecks,[SOURCE,DELIVERY,SOURCE,DELIVERY,SOURCE,DELIVERY]);
  assert.deepEqual(recoveryChecks,noRecovery?[]:(providerError||receiptError)&&failedCheck===SOURCE?[SOURCE]:normalChecks.slice(0,2));
  assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['rewrite',orphan?ACTION.slice(6):ACTION],['drop-sentence',internal],...(repeated?Array.from({length:5},(_,i)=>[i>=3&&repeated.problem==='core-unsupported'?'cut-item':'drop-sentence',SAME]):retainedRefusal?[['drop-sentence',SAME]]:[])]);
@@ -236,6 +237,141 @@ test('after the final action cut, the goal action is '+outcome,async t=>{
   }
  }
 });
+
+const scenario=fs.readFileSync(new URL('../../scenarios/first-day.sh',import.meta.url),'utf8');
+const actionPredicate=scenario.slice(scenario.indexOf('const nextLine=brief'),scenario.indexOf('const manifest=JSON.parse'));
+function assertReaderAction(brief){
+ assert.ok(actionPredicate.includes('the saved brief has no concrete next action'));
+ runInNewContext(actionPredicate,{brief,fail:message=>assert.fail(message)});
+}
+
+const CUT_BODY=INTERNAL_ACTION.slice(6), ORIGINAL_BODY=ACTION.slice(6);
+const KEEP_ACTION='Review the fictional menu.';
+const relocated=[...shadowHeadings.flatMap(heading=>['',' The sky is grey.'].map(body=>[
+ 'shadow '+heading+JSON.stringify(body),heading+':'+body+'\n\nNext: '+KEEP_ACTION,[],
+])),...shadowHeadings.slice(4).flatMap(heading=>[
+ ...['**','__','`'].map(mark=>['decorated '+mark+heading,mark+heading+':'+mark+' '+KEEP_ACTION,[]]),
+ ['edited '+heading,heading+': The sky is grey. '+CALENDAR,[CALENDAR]],
+ ...['wording','core-unsupported'].map(problem=>[
+  'same line '+heading+' '+problem,heading+': '+ORIGINAL_BODY+' '+KEEP_ACTION,[],problem,
+ ]),
+]),['inline action','Next: After lunch, review the fictional menu.',[]],
+ ['list action','Today:\n- Review the fictional menu.',[]],
+ ['fully decorated action','**Next: '+KEEP_ACTION+'**',[]]];
+for(const [name,extra,otherCuts,problem] of relocated)
+test('the first-day reader can act after a final cut with '+name,async t=>{
+ const {store,query}=workspace(t);
+ store.save('work_items',{title:'Write the fictional checklist',state:'verified',verified_at:NOW.toISOString()});
+ const result=await briefing({id:'reader-action-cut'},{store,query,now:NOW,provider:async input=>{
+  if(input.kind==='morning-brief')return [SAME,OTHER,problem?extra:[ACTION,extra].join('\n\n')].join('\n\n');
+  if(input.kind==='brief-sentence-repair')return {sentence:CUT_BODY};
+  const {draft}=input.context;
+  if(input.check===DELIVERY&&draft.includes(ORIGINAL_BODY))return finding(ORIGINAL_BODY,'No reachable checklist.');
+  if(input.check===DELIVERY&&draft.includes(CUT_BODY)){
+   const refusal=finding(CUT_BODY,'An internal path is still unreachable.',problem);
+   refusal.findings.push(...otherCuts.map(sentence=>finding(sentence,'No calendar record.').findings[0]));
+   return refusal;
+  }
+  return {passed:true};
+ }});
+ const ready=query.rows('notifications').find(n=>n.status==='ready');
+ const saved=store.get('notes',ready.record_id);
+ assert.equal(ready.record_id,result.record_id);
+ assert.equal(store.get('job_receipts',ready.verification_id).repaired_hash??store.get('job_receipts',ready.verification_id).draft_hash,hash(saved.content));
+ for(const part of [CHECKED_WORK,SAME,OTHER])assert.ok(saved.content.includes(part),saved.content);
+ for(const part of [ORIGINAL_BODY,CUT_BODY,...otherCuts])assert.ok(!saved.content.includes(part),saved.content);
+ if(extra.includes(KEEP_ACTION)){
+  assert.equal(saved.content.split(KEEP_ACTION).length,2,saved.content);
+  assert.ok(!saved.content.includes(GOAL_ACTION),saved.content);
+ }
+ assertReaderAction(saved.content);
+});
+
+const FIRST='A fictional claim needs review.';
+const FIRST_SPACED='A fictional  claim needs review.';
+const SECOND='Another claim needs review.';
+for(const phase of ['sentence recheck','action recovery']){
+ for(const check of [SOURCE,DELIVERY]){
+  for(const [firstProblem,secondProblem] of [['wording','wording'],['core-unsupported','wording'],['core-unsupported','core-unsupported'],['wording','core-unsupported']])
+   test('settled text keeps refusals absent after '+phase+' '+check+' '+firstProblem+' then '+secondProblem,async t=>{
+    await refusalCase(t,{phase,check,recreated:[firstProblem,secondProblem]});
+   });
+ }
+}
+for(const check of [SOURCE,DELIVERY]){
+ for(const receiptError of [false,true]){
+  for(const paraphrase of [false,true])
+   test('unlocated '+check+' refusal survives recovery with receipt error '+receiptError+' and paraphrase '+paraphrase,async t=>{
+    await refusalCase(t,{check,receiptError,unlocated:true,paraphrase});
+   });
+ }
+}
+test('both recovery refusals reach the published cut when the second receipt fails',async t=>{
+ await refusalCase(t,{dual:true,receiptError:true,check:DELIVERY});
+});
+
+async function refusalCase(t,{phase='action recovery',check,recreated,receiptError,unlocated,paraphrase,dual}){
+ const {store,query}=workspace(t);
+ const work=store.save('work_items',{title:'Write the fictional checklist',state:'verified',verified_at:NOW.toISOString()});
+ const prose=recreated?FIRST+'\n\n'+SECOND+' '+FIRST_SPACED:dual?FIRST+'\n\n'+SECOND:FIRST;
+ const intact=phase==='sentence recheck'?'Next: '+KEEP_ACTION:null;
+ const recoveryBody=[CHECKED_WORK,SAME,prose,OTHER,GOAL_ACTION].join('\n\n');
+ if(receiptError){
+  const save=store.saveAsync.bind(store);
+  store.saveAsync=async(table,fields)=>{
+   if(table==='job_receipts'&&fields.check===check&&fields.draft_hash===hash(recoveryBody))throw Error('Fixture receipt unavailable');
+   return save(table,fields);
+  };
+ }
+ const refusal=()=>{
+  if(unlocated)return {...finding(FIRST,'Unlocated claim refusal.'),rejection_scope:'source-claims',rejected_source_ids:[work.id],
+   findings:paraphrase?[{sentence:'A paraphrase outside the brief.',problem:'wording'}]:undefined};
+  const verdict=finding(FIRST,'First claim refused.',recreated?.[0]);
+  if(recreated)verdict.findings.push(...finding(SECOND,'Second claim refused.',recreated[1]).findings);
+  return verdict;
+ };
+ const result=await briefing({id:'settled-refusals'},{store,query,now:NOW,provider:async input=>{
+  if(input.kind==='morning-brief')return [SAME,prose,OTHER,ACTION,intact].filter(Boolean).join('\n\n');
+  if(input.kind==='brief-sentence-repair')return {sentence:INTERNAL_ACTION};
+  const {draft}=input.context;
+  if(draft.includes(ACTION)&&input.check===DELIVERY)return finding(ACTION,'No reachable checklist.');
+  if(draft.includes(INTERNAL_ACTION)){
+   if(phase==='sentence recheck'&&input.check===check){
+    const verdict=refusal();
+    verdict.findings.push(...finding(INTERNAL_ACTION,'Internal path.').findings);
+    return verdict;
+   }
+   if(input.check===DELIVERY&&phase!=='sentence recheck')return finding(INTERNAL_ACTION,'Internal path.');
+  }
+  if(draft.includes(GOAL_ACTION)&&phase==='action recovery'){
+   if(dual)return input.check===SOURCE?refusal():finding(SECOND,'Second claim refused.');
+   if(input.check===check)return refusal();
+  }
+  return {passed:true};
+ }});
+ const ready=query.rows('notifications').find(n=>n.status==='ready');
+ const saved=store.get('notes',ready.record_id);
+ const repair=query.rows('job_receipts').find(r=>r.kind==='brief-repair');
+ assert.equal(ready.record_id,result.record_id);
+ assert.ok(!saved.content.includes(FIRST)&&!saved.content.includes(SECOND),saved.content);
+ assert.ok(repair.recheck_reasons.includes(unlocated?'Unlocated claim refusal.':'First claim refused.'));
+ if(unlocated)assert.ok(repair.recheck_reasons.some(reason=>reason.includes(check+' action recovery check')));
+ if(receiptError)assert.match(repair.error,/Could not save an action recovery check receipt/);
+ if(unlocated||recreated&&recreated.join('/')!=='wording/core-unsupported'){
+  assert.equal(result.fallback,true);
+  assert.equal(repair.state,'failed');
+  assert.match(repair.error,unlocated?/without naming its sentences/:/still contains refused text/);
+ }else{
+  assert.equal(result.fallback,undefined);
+  assert.ok(repair.recheck_reasons.some(reason=>reason.includes('Second claim refused.')));
+  if(intact)assertReaderAction(saved.content);
+  if(dual){
+   assert.equal(saved.content,[CHECKED_WORK,SAME,OTHER].join('\n\n'));
+   assert.equal(ready.verification_id,repair.id);
+   assert.equal(repair.repaired_hash,hash(saved.content));
+  }
+ }
+}
 
 test('when the source check refuses every sentence, the honest note is saved and the routine exits 0',async t=>{
  const {root,store}=workspace(t);

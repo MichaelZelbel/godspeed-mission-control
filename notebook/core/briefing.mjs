@@ -19,7 +19,7 @@ import {waitingSteps} from './waiting-steps.mjs';
 import {localPath} from './local-path.mjs';
 import {currentHealth,healthSafeReply,unknownHealthColumns,PHONE_VIA} from './health-inputs.mjs';
 import {cycleOperation} from './cycle-operations.mjs';
-import {finishedWork,finishedLine,plainTitle,nextLineError,hasNextLine,nextHead} from './briefing-done.mjs';
+import {finishedWork,finishedLine,plainTitle,nextLineError,hasNextLine,nextHead,savedActionHeading,readsAsAction,hasListedAction} from './briefing-done.mjs';
 import {addonCommand} from './native-personal.mjs';
 import {dayOf} from './trackers.mjs';
 import {linkFacts,ownerRelationships,newestOnly,fieldList} from './world-facts.mjs';
@@ -101,6 +101,22 @@ export function missingBriefAnswer(store,message){
 // Today's saved briefing when the message only asks for it, else null. Every chat answers such a
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
 export function savedBriefAnswer(store,message){return asksForTodaysBrief(message)?savedBriefToday(store).note:null;}
+
+function restoreVisibleAction(text,goalNext){
+ const lines=text.split('\n'),headings=lines.map(savedActionHeading);
+ const first=headings.findIndex(head=>head?.plain);
+ if((first>=0&&readsAsAction(headings[first].body))||hasListedAction(lines))return null;
+ const survivor=headings.findIndex(head=>head&&readsAsAction(head.body));
+ const action=survivor<0?goalNext():headings[survivor].line;
+ if(!action)return null;
+ const insertAt=Math.min(first<0?lines.length:first,survivor<0?lines.length:survivor);
+ if(survivor>=0){
+  lines.splice(survivor,1);
+  if(!lines[survivor]?.trim()&&!lines[survivor-1]?.trim())lines.splice(survivor,1);
+ }
+ const assembled=[lines.slice(0,insertAt).join('\n').trimEnd(),action,lines.slice(insertAt).join('\n').trimStart()].filter(Boolean).join('\n\n');
+ return {text:assembled,addedAction:survivor<0?action:null};
+}
 
 export async function briefing(job,{store,query,provider,now=new Date(),notices}){
  if(job.rehearsal){
@@ -356,21 +372,24 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // go back in. When repair cannot save the brief, the factual fallback takes over.
  const repairFlagged=async(text,findings)=>{
   const changes=[],reasons=[];
-  const headedLines=text.split(/\r?\n/).filter(line=>nextHead(line)?.[1]);
-  // An earlier heading that does not open with an action can hide the actual step from a reader.
-  const firstAction=headedLines.findIndex(line=>!nextLineError(line));
-  const earlierHeadings=new Set(headedLines.slice(0,Math.max(0,firstAction)));
-  const actionLines=headedLines.filter(line=>!earlierHeadings.has(line));
+  const hadAction=text.split(/\r?\n/).some(line=>nextHead(line)?.[1]||readsAsAction(savedActionHeading(line)?.body||''));
   const rewriteWithModel=async(sentence,item,reason)=>{
    const raw=await provider({kind:'brief-sentence-repair',context:{sources:context,draft:text,item,sentence,reason},contract:'Rewrite only this one sentence so it says only what the sources support, in the same language and voice. Keep the item’s subject and the decision or fact it carries. Add no link, number or name the sentence and sources do not already have. Return JSON {sentence:string}; an empty string when no supported version exists.'});
    try{const value=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;const replacement=typeof value?.sentence==='string'?value.sentence.trim():'';
-    return replacement&&actionLines.some(line=>line.trim()===sentence.trim())&&!nextHead(replacement)?'Next: '+replacement:replacement;}catch{return '';}
+    return replacement&&savedActionHeading(sentence)?.body&&!savedActionHeading(replacement)?'Next: '+replacement:replacement;}catch{return '';}
   };
   const settle=async(source,list,rewrite,finalDrop=false)=>{
    const protectedText=protectedLines();
    const applied=await applyFindings(source,list,{protectedLines:protectedText,voice,rewrite,finalDrop});
    changes.push(...applied.changes);
-   const cut=cutRefused(applied.text,voice,protectedText);
+   const lines=applied.text.split('\n');
+   const cleaned=finalDrop?lines.filter((line,i)=>{
+    const heading=savedActionHeading(line);
+    if(!heading||heading.body||protectedText.includes(line.trim()))return true;
+    const following=lines.slice(i+1).find(next=>next.trim());
+    return /^(?:\d+[.)]|[-*\u2022])\s/.test(following?.trim()||'');
+   }).join('\n'):applied.text;
+   const cut=cutRefused(cleaned,voice,protectedText);
    changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
    const restored=restoreRequired(cut.text).text,errors=codeGate(restored);
    if(errors.length)throw Error('The repaired note fails its checks: '+errors.join('; '));
@@ -378,24 +397,28 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    return restored;
   };
   const save=fields=>store.saveAsync('job_receipts',{kind:'brief-repair',job_id:job.id,source_hash:hash(context),changes,draft_hash:hash(text),finished_at:new Date().toISOString(),...fields});
-  let recoveryError;
+  let recoveryError,recheckRefusals=[];
   try{
    const repaired=await settle(text,findings,rewriteWithModel);
    const [facts,reader]=await verifyBrief(repaired),failing=[facts,reader].filter(r=>r.verdict.passed!==true);
    if(!failing.length){const receipt=await save({state:'verified',repaired_hash:hash(repaired)});return {text:repaired,check:facts.receipt,deliveryCheck:reader.receipt,receipt};}
    reasons.push(...failureReasons([facts,reader]));allReasons.push(...reasons);
    if(!failing.every(r=>validFindings(r.verdict.findings,repaired))){failing.forEach(collectRejections);await save({state:'failed',repaired_hash:hash(repaired),recheck_reasons:reasons,error:'The recheck failed without naming its sentences'});return null;}
-   const drop=async(source,list)=>settle(source,list,async()=>'',true);
-   let finalText=await drop(repaired,failing.flatMap(r=>r.verdict.findings));
-   let candidate=finalText,recovery;
-   if(actionLines.length&&!finalText.split(/\r?\n/).some(line=>nextHead(line)?.[1]&&!earlierHeadings.has(line))){
-    const action=goalNext();
-    if(action&&!ruleRefusals(action,voice).length){
-     const shadow=/^[^\S\r\n]*(?:next|today)(?:[^\S\r\n]+(?:today|step|action))?[^\S\r\n]*:/im.exec(finalText);
-     const assembled=shadow
-      ?finalText.slice(0,shadow.index).trimEnd()+'\n\n'+action+'\n\n'+finalText.slice(shadow.index).trimStart()
-      :finalText+'\n\n'+action;
-     if(!codeGate(assembled.trim()).length)candidate=assembled.trim();
+   recheckRefusals=failing;
+   const recheckFindings=failing.flatMap(r=>r.verdict.findings);
+   const stillRefused=(body,list)=>list.some(({sentence})=>body.includes(sentence));
+   const drop=async(source,list,otherFindings=[])=>{
+    const settled=await settle(source,list,async()=>'',true);
+    if(stillRefused(settled,[...recheckFindings,...list,...otherFindings]))throw Error('The repaired note still contains refused text');
+    return settled;
+   };
+   let finalText=await drop(repaired,recheckFindings);
+   let candidate=finalText,recovery,addedAction;
+   if(hadAction){
+    const assembled=restoreVisibleAction(finalText,goalNext);
+    if(assembled&&(!assembled.addedAction||!ruleRefusals(assembled.addedAction,voice).length)&&!codeGate(assembled.text).length&&!stillRefused(assembled.text,recheckFindings)){
+     candidate=assembled.text;
+     addedAction=assembled.addedAction;
     }
    }
    if(candidate!==finalText){
@@ -411,23 +434,35 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
      recoveryError=cause instanceof VerificationReceiptError?'Could not save an action recovery check receipt.':'An action recovery check did not complete.';
     }
     const retainedFindings=new Map();
+    const recoveryFindings=[];
+    let unlocated=false;
     for(const review of reviews){
-     if(review.verdict.passed===true||!Array.isArray(review.verdict.findings))continue;
-     const retained=review.verdict.findings.filter(f=>validFindings([f],finalText));
-     if(!retained.length)continue;
-     collectRejections(review);
-     const refused=failureReasons([{...review,verdict:{...review.verdict,findings:retained}}]);
+     if(review.verdict.passed===true)continue;
+     const findings=review.verdict.findings;
+     const refused=failureReasons([review]);
      reasons.push(...refused);allReasons.push(...refused);
-     for(const finding of retained)if(!retainedFindings.has(finding.sentence)||finding.problem==='core-unsupported')retainedFindings.set(finding.sentence,finding);
+     const located=validFindings(findings,candidate);
+     if(located)recoveryFindings.push(...findings);
+     const disputed=located?findings.filter(f=>!addedAction?.includes(f.sentence)||finalText.includes(f.sentence)):[];
+     if(located&&!disputed.length)continue;
+     collectRejections(review);
+     if(!located||!validFindings(disputed,finalText)){
+      const message='The '+review.check+' action recovery check failed without naming its sentences';
+      reasons.push(message);allReasons.push(message);
+      unlocated=true;continue;
+     }
+     for(const finding of disputed)if(!retainedFindings.has(finding.sentence)||finding.problem==='core-unsupported')retainedFindings.set(finding.sentence,finding);
     }
-    if(retainedFindings.size){
-     finalText=await drop(finalText,[...retainedFindings.values()]);
-     if([...retainedFindings.keys()].some(sentence=>finalText.includes(sentence)))throw Error('The repaired note still contains refused text');
-    }
+    if(unlocated)throw Error('The action recovery check failed without naming its sentences');
+    if(retainedFindings.size)finalText=await drop(finalText,[...retainedFindings.values()],recoveryFindings);
    }
    const receipt=await save({state:recovery?'verified':'dropped-after-recheck',repaired_hash:hash(finalText),recheck_reasons:reasons,...(recoveryError?{error:recoveryError}:{})});
    return {text:finalText,check:receipt,deliveryCheck:receipt,...recovery,receipt,dropped:true};
-  }catch(error){await save({state:'failed',error:[recoveryError,error.message].filter(Boolean).join(' '),...(reasons.length?{recheck_reasons:reasons}:{})});return null;}
+  }catch(error){
+   recheckRefusals.forEach(collectRejections);
+   await save({state:'failed',error:[recoveryError,error.message].filter(Boolean).join(' '),...(reasons.length?{recheck_reasons:reasons}:{})});
+   return null;
+  }
  };
  for(let attempt=0;attempt<2;attempt++){
   const raw=await provider({kind:'morning-brief',phase:attempt?'one-rewrite':'write',context:{...context,...(attempt?{rejected_draft:modelDraft,check_feedback:feedback}:{})},contract:writerContract+(attempt?' Correct the rejected note using these exact failure reasons. This is the single permitted rewrite. Keep every numbered item and the decision or fact it carries. Change only the sentences the reasons name. Leave an item out only when a reason says its core fact is unsupported.':'')});

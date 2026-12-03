@@ -81,6 +81,47 @@ export function nextLineError(text){
  return null;
 }
 
+const SAVED_ACTION_HEAD=/^((?:next|today)(?:\s+(?:today|step|action))?)\s*:/i;
+const INLINE_ACTION_VERBS=new Set(['add','arrange','book','buy','call','check','collect','complete','create','gather','make','organize','pack','prepare','replace','review','schedule','set','store','test','update','write']);
+
+export function savedActionHeading(line){
+ const trimmed=line.trim();
+ const plain=SAVED_ACTION_HEAD.exec(trimmed);
+ const head=plain||SAVED_ACTION_HEAD.exec(trimmed.slice(0,trimmed.indexOf(':')+1).replace(/[*_`]/g,''));
+ if(!head)return null;
+ const colon=trimmed.indexOf(':');
+ const tail=trimmed.slice(colon+1);
+ const opening=!plain&&trimmed.match(/^[*_`]+/)?.[0];
+ const wrapped=opening&&!trimmed.slice(opening.length,colon).trimEnd().endsWith(opening)&&!tail.startsWith(opening)&&tail.endsWith(opening);
+ const body=(wrapped?tail.slice(0,-opening.length):tail).replace(plain?/^\s*/:/^[*_`]*\s*/,'').trimEnd();
+ return {plain:!!plain,body,line:plain?line:head[1]+': '+body};
+}
+
+export function readsAsAction(body){
+ const words=body.toLowerCase().match(/[a-z]+/g)||[];
+ const verb=NEXT_VERBS.includes(words[0])?0:words.findIndex(word=>INLINE_ACTION_VERBS.has(word));
+ return verb>=0&&words.slice(verb+1).some(word=>!NEXT_FILLER.has(word));
+}
+
+const LIST_STEP=/^(?:\d+[.)]|[-*\u2022])\s+(.+)$/;
+const LIST_ACTION_VERBS=new Set([...INLINE_ACTION_VERBS,'open','tick','fill','mark','read','send','tell','answer','choose','decide','pick','count','list','print','sign','save','order','ask','reply','measure','label','put','keep','start','finish','note']);
+
+export function hasListedAction(lines){
+ let aboutNext=false;
+ for(const line of lines){
+  const text=line.trim();
+  if(!text)continue;
+  const step=LIST_STEP.exec(text);
+  if(!step){
+   aboutNext=/\b(?:next|steps?|what would help|to do|do today|today|first|action)\b/i.test(text);
+   continue;
+  }
+  const words=step[1].toLowerCase().match(/[a-z]+/g)||[];
+  if(aboutNext&&LIST_ACTION_VERBS.has(words[0])&&words.slice(1).some(word=>!NEXT_FILLER.has(word)))return true;
+ }
+ return false;
+}
+
 // The one line the brief carries for them, or null when nothing was finished.
 export function finishedLine(titles){
  if(!titles?.length)return null;

@@ -1,7 +1,7 @@
 // What a morning briefing does with a sentence that breaks the user's writing rules: it loses that
 // sentence, never the whole briefing (issue #117). No check here is new; these are the briefing's
 // own code checks (an em dash, the voice rules of profile/voice.md) asked about one piece of text.
-import {nextHead} from './briefing-done.mjs';
+import {savedActionHeading,readsAsAction} from './briefing-done.mjs';
 import {checkVoice} from './voice-check.mjs';
 
 const EM_DASH='—';
@@ -112,9 +112,10 @@ export async function applyFindings(text,findings,{protectedLines=[],voice=null,
    }
    const line=lines[at],indent=line.match(/^\s*/)[0];
    const start=line.indexOf(finding.sentence);
-   const cutAction=finalDrop&&nextHead(line)&&start>line.indexOf(':')&&start<sentencesOf(line)[0].length;
+   const cutAction=finalDrop&&savedActionHeading(line)&&start>line.indexOf(':')&&start<sentencesOf(line)[0].length;
    let rest=line.replace(finding.sentence,'').replace(/\s{2,}/g,' ').trim();
-   if(cutAction&&nextHead(rest))rest=rest.slice(rest.indexOf(':')+1).replace(/^[*_`]+(?=\s|$)/,'').trim();
+   const heading=cutAction&&savedActionHeading(rest);
+   if(heading&&heading.body&&!readsAsAction(heading.body))rest=heading.body;
    lines[at]=rest?indent+rest:'';
    if(!lines[at].trim())cut.add(at);
    const emptied=lines.slice(item.start,item.end).every((l,i)=>!(i===0?l.replace(ITEM_MARKER,''):l).trim());
