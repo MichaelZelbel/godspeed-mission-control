@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -48,6 +49,24 @@ interface PersonDetailProps {
   person: Person;
   people: Person[];
   onClose: () => void;
+  openingTab?: "profile" | "conversation";
+  tabNavigationKey?: string;
+  addonReturnPath?: string;
+}
+
+function WingmanDateBadge({ person }: { person: Person }) {
+  const wingman = person.metadata?.wingman;
+  if (person.relationship !== "dating" || !wingman || typeof wingman !== "object" || Array.isArray(wingman)) return null;
+
+  const primaryApp = "app" in wingman && typeof wingman.app === "string" ? wingman.app.trim() : "";
+  const otherApps = Object.keys(person.app_mappings ?? {}).filter(app => app.trim() && app !== primaryApp);
+  const apps = primaryApp ? [primaryApp, ...otherApps] : otherApps;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant="outline">Wingman date</Badge>
+      {apps.map(app => <Badge key={app} variant="secondary" className="break-all">{app}</Badge>)}
+    </div>
+  );
 }
 
 /**
@@ -57,7 +76,7 @@ interface PersonDetailProps {
  * the Profile/Groups/Conversation/Timeline/Documents tabs. Mounted with a
  * `key={person.id}` by the page so switching people resets all local state.
  */
-export function PersonDetail({ person, people, onClose }: PersonDetailProps) {
+export function PersonDetail({ person, people, onClose, openingTab, tabNavigationKey, addonReturnPath }: PersonDetailProps) {
   const { user } = useAuth();
   const isMobile = useIsMobile();
   // When the tree is not beside this pane (below PANE_BREAKPOINT), the back button leads to it (#887).
@@ -72,10 +91,14 @@ export function PersonDetail({ person, people, onClose }: PersonDetailProps) {
   const [newAlias, setNewAlias] = useState("");
   const [editingNotes, setEditingNotes] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
-  const [activePersonTab, setActivePersonTab] = useState("profile");
+  const [activePersonTab, setActivePersonTab] = useState<string>(openingTab ?? "profile");
   const [conversationContext, setConversationContext] = useState("");
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergePrefillId, setMergePrefillId] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    setActivePersonTab(openingTab ?? "profile");
+  }, [openingTab, tabNavigationKey]);
 
   // Record a view whenever a person is opened (throttled inside the hook —
   // skips if already touched within 5 minutes). This component only mounts for
@@ -175,16 +198,21 @@ export function PersonDetail({ person, people, onClose }: PersonDetailProps) {
     <div className="flex h-full min-h-0 flex-col">
       <SEOHead title={`${shownName} - People - Godspeed Mission Control`} noIndex />
 
-      {stacked && (
+      {(stacked || addonReturnPath) && (
         <div className="flex items-center gap-1 border-b border-border px-2 py-1.5 shrink-0">
-          <Button
+          {stacked && <Button
             variant="ghost"
             size="sm"
             className="h-8 gap-1 px-2 text-xs"
             onClick={onClose}
           >
             <ChevronLeft className="h-4 w-4" /> People
-          </Button>
+          </Button>}
+          {addonReturnPath && (
+            <Button asChild variant="ghost" size="sm" className="h-8 gap-1 px-2 text-xs">
+              <Link to={addonReturnPath}><ChevronLeft className="h-4 w-4" /> Back to add-on page</Link>
+            </Button>
+          )}
         </div>
       )}
 
@@ -228,6 +256,7 @@ export function PersonDetail({ person, people, onClose }: PersonDetailProps) {
                         <span className="min-w-0 break-words [overflow-wrap:anywhere]">{shownName}</span>
                       )}
                     </CardTitle>
+                    <WingmanDateBadge person={person} />
 
                     {/* Aliases */}
                     <div className="flex items-center gap-2 flex-wrap">

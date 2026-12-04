@@ -1,4 +1,4 @@
-import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
+import {addonIdPattern as idPattern,addonJobPattern as jobPattern,addonPersonTab,jobScope} from '../shared/addon-routes.mjs';
 import {readActionReply,readDiscussions,validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import {visibleRows} from './visibility.mjs';
 import fs from 'node:fs';
@@ -16,6 +16,8 @@ export const addonRevision=record=>record?JSON.stringify([record.commit,record.c
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
+const peopleRowKeys=new Set(['id','discussions','name','person','note','open_tab','app','stage']);
+const appSlug=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function uniqueEntries(value,key){
   const entries=list(value);
@@ -72,9 +74,17 @@ function part(raw,seen){
       if(!Array.isArray(raw.people))throw Error(PAGES_FAILED);
       out.people=raw.people.map(row=>{
         if(typeof row?.id!=='string'||!row.id.trim()||ids.has(row.id)||
-           Object.keys(row).length!==2||!Object.hasOwn(row,'discussions'))throw Error(PAGES_FAILED);
+           Object.keys(row).some(key=>!peopleRowKeys.has(key)))throw Error(PAGES_FAILED);
         ids.add(row.id);
-        return {id:row.id,discussions:readDiscussions(row.discussions)};
+        const note=line(row.note),open_tab=addonPersonTab(row.open_tab);
+        const app=typeof row.app==='string'&&appSlug.test(row.app)?row.app:undefined;
+        return {
+          id:row.id,
+          discussions:Object.hasOwn(row,'discussions')?readDiscussions(row.discussions):[],
+          ...(note?{note}:{}),
+          ...(open_tab?{open_tab}:{}),
+          ...(app?{app}:{}),
+        };
       });
     }
   }
@@ -88,12 +98,12 @@ function part(raw,seen){
 export function projectPeople(query,part){
   return query.withSnapshot(()=>{
     const {property,value}=part.filter;
-    const declarations=new Map(part.people?.map(row=>[row.id,row.discussions]));
+    const declarations=new Map(part.people?.map(({id,...details})=>[id,details]));
     const visible=declarations.size?new Set(visibleRows(query,'contacts').map(person=>person.id)):new Set();
     return query.rows('contacts').filter(person=>!person.is_trashed&&!person.merged_into&&property&&value&&
       String(person.metadata?.[property]??person[property]??'')===value).map(({id,name})=>{
-      const discussions=visible.has(id)?declarations.get(id):undefined;
-      return {id,name,...(discussions?.length?{discussions}:{})};
+      const {discussions,...presentation}=declarations.get(id)??{};
+      return {id,name,...presentation,...(discussions?.length&&visible.has(id)?{discussions}:{})};
     });
   });
 }

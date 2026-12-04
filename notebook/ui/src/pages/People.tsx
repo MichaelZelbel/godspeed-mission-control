@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { addonPagePath } from "@/lib/addon-pages";
+import { addonIdPattern, addonPersonTab } from "../../../shared/addon-routes.mjs";
 import { SEOHead } from "@/components/SEOHead";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -47,7 +49,13 @@ import {
 export default function People() {
   const { id: routePersonId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { key: navigationKey, state } = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const openingTab = routePersonId ? addonPersonTab(searchParams.get("tab")) : undefined;
+  const origin: { addon?: unknown; page?: unknown } | undefined = state?.fromAddon;
+  const addonReturnPath = typeof origin?.addon === "string" && addonIdPattern.test(origin.addon) &&
+    typeof origin.page === "string" && addonIdPattern.test(origin.page)
+    ? addonPagePath(origin.addon, origin.page) : undefined;
   // A person beside the tree needs a wide window; below PANE_BREAKPOINT the person takes the whole
   // pane, as on a phone, and the tree's back button leads back (#887).
   const stacked = !usePanesTogether();
@@ -313,7 +321,8 @@ export default function People() {
         ) : selectedPersonId && selectedQuery.isError ? (
           <p role="alert" className="p-8">Could not load this person. <button onClick={() => selectedQuery.refetch()}>Retry</button></p>
         ) : selectedPerson ? (
-          <PersonDetail key={selectedPerson.id} person={selectedPerson} people={people} onClose={closePerson} />
+          <PersonDetail key={selectedPerson.id} person={selectedPerson} people={people} onClose={closePerson}
+            openingTab={openingTab} tabNavigationKey={openingTab ? navigationKey : undefined} addonReturnPath={addonReturnPath} />
         ) : (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">

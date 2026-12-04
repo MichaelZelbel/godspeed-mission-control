@@ -418,6 +418,7 @@ test('empty People filters show nobody and notes in Trash cannot be opened',asyn
 
 test('people discussions project only onto eligible matching contacts',async t=>{
   const declaration=model(about),parts=declaration.pages[0].parts,people=parts[2];
+  people.filter.value='dating';
   const calls=[];
   const w=await world(declaration,async input=>{
     calls.push(input);
@@ -425,10 +426,21 @@ test('people discussions project only onto eligible matching contacts',async t=>
   });
   t.after(w.close);
   const save=(name,relationship,extra={})=>w.service.store.save('contacts',{name,relationship,...extra});
-  const a=save('Ada','date'),b=save('Bea','date',{ai_visibility:'hidden'}),c=save('Cam','friend');
+  const a=save('Ada','dating'),b=save('Bea','dating',{ai_visibility:'hidden'}),c=save('Cam','friend');
+  const legacy=save('Legacy contact','dating');
+  const mara=save('Mara Klein','dating',{
+    metadata:{wingman:{version:1,id:'p-4a5b6c',app:'feeld',stage:'date-planned'}},
+    app_mappings:{feeld:{display_name:'Starling'},discord:{display_name:'mara.k'}},
+  });
   const topic={id:'prepare',title:'<b>Prepare</b>',prompt:'Plan with Ada.'};
-  people.people=[{id:a.id,discussions:[topic]},{id:b.id,discussions:[{...topic,prompt:'Hidden prompt'}]},
-    {id:c.id,discussions:[{...topic,prompt:'Unmatched prompt'}]}];
+  const note='Feeld · date planned · your turn · date on 2026-12-12, 19:00, Café Nord';
+  people.people=[
+    {id:a.id,discussions:[topic],note:'Ada display line'},
+    {id:b.id,discussions:[{...topic,prompt:'Hidden prompt'}],note:'  Owner-only\nline ',open_tab:'unknown',app:'<b>feeld</b>'},
+    {id:c.id,discussions:[{...topic,prompt:'Unmatched prompt'}],note:'Unmatched line'},
+    {id:legacy.id,discussions:[topic]},
+    {id:mara.id,person:'p-4a5b6c',name:'Producer name',note,open_tab:'conversation',app:'feeld',stage:'date-planned'},
+  ];
   const load=async()=>{
     fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
     return w.get('/api/addons/teston/pages/profile');
@@ -436,7 +448,10 @@ test('people discussions project only onto eligible matching contacts',async t=>
   const {status,body}=await load();
   assert.equal(status,200);
   assert.deepEqual(new Map(body.parts[2].people.map(person=>[person.id,person])),new Map([
-    [a.id,{id:a.id,name:'Ada',discussions:[topic]}],[b.id,{id:b.id,name:'Bea'}],
+    [a.id,{id:a.id,name:'Ada',note:'Ada display line',discussions:[topic]}],
+    [b.id,{id:b.id,name:'Bea',note:'Owner-only line'}],
+    [legacy.id,{id:legacy.id,name:'Legacy contact',discussions:[topic]}],
+    [mara.id,{id:mara.id,name:'Mara Klein',note,open_tab:'conversation',app:'feeld'}],
   ]));
   assert.doesNotMatch(JSON.stringify(body),/Hidden prompt|Unmatched prompt/);
   const discuss=(person,extra={})=>w.post('/api/functions/addon-chat',{
@@ -445,6 +460,7 @@ test('people discussions project only onto eligible matching contacts',async t=>
   });
   assert.deepEqual(await discuss(a.id),{status:200,body:{data:{reply:'Discussion reply'},error:null}});
   assert.deepEqual(calls[0].context.discussion,{...topic,person:{id:a.id,name:'Ada'}});
+  assert.doesNotMatch(JSON.stringify(calls[0]),/Ada display line|date planned|Owner-only line|Unmatched line|Producer name/);
   assert.notEqual((await discuss(b.id)).status,200);
   assert.notEqual((await discuss(a.id,{field:'about'})).status,200);
   assert.equal(calls.length,1);
@@ -457,6 +473,9 @@ test('people discussions project only onto eligible matching contacts',async t=>
   people.people.push(people.people[0]);
   assert.equal((await load()).status,503);
   people.people.pop();
+  people.people[0].html='<p>bad</p>';
+  assert.equal((await load()).status,503);
+  delete people.people[0].html;
   people.people[0].discussions=[{...topic,html:'<p>bad</p>'}];
   assert.equal((await load()).status,503);
 });

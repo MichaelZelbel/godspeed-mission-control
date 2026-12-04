@@ -13,6 +13,7 @@ export interface Person {
   notes: string | null;
   tags: string[];
   aliases: string[];
+  relationship?: string | null;
   app_mappings: Record<string, { display_name?: string }>;
   metadata: Record<string, unknown>;
   merged_into: string | null;
@@ -140,7 +141,7 @@ export function usePerson(id: string | null) {
     enabled: !!user && !!id,
     queryFn: async ({ signal }) => {
       const { data, error } = await (supabase as any).from("contacts")
-        .select(PEOPLE_COLUMNS).eq("user_id", user!.id).eq("id", id)
+        .select(`${PEOPLE_COLUMNS}, relationship`).eq("user_id", user!.id).eq("id", id)
         .is("merged_into", null).abortSignal(signal).maybeSingle();
       if (error) throw error;
       return data ? normalizePerson(data) : null;

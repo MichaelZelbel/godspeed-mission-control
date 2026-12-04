@@ -346,12 +346,18 @@ The add-on's catalog entry (`third-party/addons/catalog.json`) names two optiona
 - Page and part ids use `a-z`, `0-9` and `-`. The page shows its optional `intro` above the parts. The page opens at `/dashboard/addons/<id>/<page>`. The menu entry shows `menu.title` and an icon from a short list (`book-heart`, `briefcase`, `camera`, `heart`, `sparkles`, `star`, `video`; any other name is a puzzle piece). It exists only while the add-on is added and its `pages` answers; an open notebook refreshes the menu on focus and every 15 seconds. When it detects removal, the open add-on page offers a link back to the notebook.
 - Set optional page-level `walk: false` to hide Lead me through, ignore incoming `?guide=1`, and leave the page out of walkthrough links from chat. `walk: true` or omitting the setting keeps guided help available on eligible pages. The page detail response includes the setting when it is a boolean. Field discussion and page chat remain available.
 - Part kinds: `steps` (`steps: [{title, state: done|current|todo}]`), `text` and `list` (`label`, `hint`, `guide`, `bind`), `choice` (`text`, `choices: [{id, title}]`, `value` for the selected id, `action`), `note` (`note`: a path under `notebook/`), `people` (`filter: {property, value}`: the people whose property has that value), `action` (`action`, `label`, `inputs`). A kind the notebook does not know shows as one plain line. Everything is shown as text; HTML or script from an add-on is never drawn or run.
-- A `people` part can associate discussions with existing contacts, for example
+- A `people` part can associate display details and discussions with existing contacts, for example
   `"people": [{"id":"<contact id>","discussions":[{"id":"prepare","title":"Prepare for the date","prompt":"Help reflect on this person's interests."}]}]`.
-  The filter still selects the contacts, and the notebook supplies their names and profile links.
-  A contact hidden from Godspeed keeps its profile link and loses its discussion buttons.
-  Each outer association row has exactly two keys, `id` and `discussions`, and each contact ID may
-  appear in only one row per `people` part. Put all of that contact's topics in that row. Each list
+  The filter still selects the contacts, and the notebook supplies their names and person links.
+  Each association row requires a nonblank record `id`, which may appear only once per `people` part.
+  Optional fields are `note`, `open_tab`, `app`, `discussions`, `name`, `person`, and `stage`.
+  The notebook uses the record's name and does not display `person` or `stage` separately.
+  A nonblank `note` appears as one line beneath the name. An `app` slug with lowercase letters and
+  digits in hyphen-separated segments appears as a pill, except for `other`.
+  Use `open_tab: "profile"` or `open_tab: "conversation"` to open a specific tab. Other values are ignored.
+  The page response includes the usable `note`, `open_tab`, and `app` values on matching rows.
+  A contact hidden from Godspeed keeps its person link and display details and loses its discussion buttons.
+  Put all of a contact's topics in that row's optional `discussions` list. Each list
   has up to five discussions. Each inner discussion object has exactly `id`, `title` and `prompt`:
   a discussion ID, a nonblank title of at most 120 characters and a nonblank prompt of at most 500
   characters. Discussion IDs are unique within a list. A page can repeat a person and discussion
