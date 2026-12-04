@@ -24,26 +24,32 @@ export function Chat({ personId, personName, conversationContext }: ChatProps) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [loading, setLoading] = useState(false);
-  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyStatus, setHistoryStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [historyAttempt, retryHistory] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    let current = true;
+    setHistoryStatus("loading");
     const loadHistory = async () => {
-      setLoadingHistory(true);
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return setLoadingHistory(false);
-      const { data } = await supabase
-        .from("conversation_messages" as any)
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) throw new Error("Could not read the current user.");
+      if (!current) return;
+      const { data, error } = await supabase
+        .from("conversation_messages")
         .select("role, content")
         .eq("user_id", user.id)
         .eq("person_id", personId)
         .order("created_at", { ascending: true });
-      setMessages(data?.length ? data as unknown as ChatMessage[] : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
-      setLoadingHistory(false);
+      if (error || !Array.isArray(data)) throw new Error("Could not read conversation history.");
+      if (!current) return;
+      setMessages(data.length ? data : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
+      setHistoryStatus("ready");
     };
-    loadHistory();
-  }, [personId, personName]);
+    void loadHistory().catch(() => { if (current) setHistoryStatus("error"); });
+    return () => { current = false; };
+  }, [personId, personName, historyAttempt]);
 
   const scrollToBottom = useCallback(() => {
     const viewport = scrollRef.current?.querySelector("[data-radix-scroll-area-viewport]") as HTMLElement | null;
@@ -102,8 +108,22 @@ export function Chat({ personId, personName, conversationContext }: ChatProps) {
         </Button>
       </CardHeader>
       <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-        <ScrollArea ref={scrollRef} className="min-h-0 flex-1 pr-4"><ChatMessages messages={messages} loading={loading} loadingHistory={loadingHistory} /></ScrollArea>
-        <div className="border-t pt-3"><ChatInput input={input} setInput={setInput} onSend={sendMessage} loading={loading} attachments={attachments} onAddAttachment={(a) => setAttachments((prev) => [...prev, a])} onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))} /></div>
+        {historyStatus === "error" ? (
+          <div>
+            <p role="alert">Could not load conversation history.</p>
+            <Button variant="outline" onClick={() => {
+              setHistoryStatus("loading");
+              retryHistory(attempt => attempt + 1);
+            }}>Retry history</Button>
+          </div>
+        ) : (
+          <ScrollArea ref={scrollRef} className="min-h-0 flex-1 pr-4">
+            <ChatMessages messages={messages} loading={loading} loadingHistory={historyStatus === "loading"} />
+          </ScrollArea>
+        )}
+        {historyStatus === "ready" && (
+          <div className="border-t pt-3"><ChatInput input={input} setInput={setInput} onSend={sendMessage} loading={loading} attachments={attachments} onAddAttachment={(a) => setAttachments((prev) => [...prev, a])} onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))} /></div>
+        )}
       </CardContent>
     </Card>
   );

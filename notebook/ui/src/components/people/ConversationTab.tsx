@@ -36,21 +36,32 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const appliedContextRef = useRef("");
 
+  const [settingsStatus, setSettingsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [settingsAttempt, retrySettings] = useState(0);
+
   useEffect(() => {
+    let current = true;
     const load = async () => {
-      const { data } = await supabase
-        .from("contacts" as any)
+      const { data, error } = await supabase
+        .from("contacts")
         .select("conversation_context, conversation_intent, conversation_preset_tone, conversation_custom_tone, conversation_updated_at")
         .eq("id", personId)
         .single();
-      setContext((data as any)?.conversation_context || "");
-      setIntent((data as any)?.conversation_intent || "");
-      setPresetTone((data as any)?.conversation_preset_tone || "");
-      setCustomTone((data as any)?.conversation_custom_tone || "");
-      setLastUpdated((data as any)?.conversation_updated_at || null);
+      if (!current) return;
+      if (error || !data) {
+        setSettingsStatus("error");
+        return;
+      }
+      setContext(data.conversation_context || "");
+      setIntent(data.conversation_intent || "");
+      setPresetTone(data.conversation_preset_tone || "");
+      setCustomTone(data.conversation_custom_tone || "");
+      setLastUpdated(data.conversation_updated_at || null);
+      setSettingsStatus("ready");
     };
-    load();
-  }, [personId]);
+    void load().catch(() => { if (current) setSettingsStatus("error"); });
+    return () => { current = false; };
+  }, [personId, settingsAttempt]);
 
   useEffect(() => {
     if (initialContext && initialContext !== appliedContextRef.current) {
@@ -95,7 +106,17 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-      <div className="space-y-4">
+      {settingsStatus === "loading" && <p role="status">Loading conversation settings...</p>}
+      {settingsStatus === "error" && (
+        <div>
+          <p role="alert">Could not load conversation settings.</p>
+          <Button variant="outline" onClick={() => {
+            setSettingsStatus("loading");
+            retrySettings(attempt => attempt + 1);
+          }}>Retry settings</Button>
+        </div>
+      )}
+      {settingsStatus === "ready" && <div className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="conversation-context">Context <span className="text-xs font-normal text-muted-foreground">optional</span></Label>
           <Textarea id="conversation-context" value={context} maxLength={5000} rows={10} placeholder="Paste a chat excerpt, diary note, or describe what's happening." onChange={(e) => { const value = e.target.value.slice(0, 5000); setContext(value); debouncedSave({ conversation_context: value }); }} onBlur={() => blurSave({ conversation_context: context })} />
@@ -128,7 +149,7 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
             </div>
           </CardContent>
         </Card>
-      </div>
+      </div>}
       <Chat personId={personId} personName={personName} conversationContext={{ context, intent, presetTone, customTone }} />
     </div>
   );
