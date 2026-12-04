@@ -28,6 +28,9 @@ const metric=(name,units,...points)=>({name,units,data:points.map(([date,qty,ext
 const upload=(metrics=[],workouts=[])=>({metrics,workouts});
 const days=store=>Object.fromEntries(store.list('health_observations').map(r=>[r.observed_on+' '+r.metric,r.value]));
 const D='2026-11-04';
+// The receiver stamps an upload with the time it arrives. These uploads are dated D, so the server's clock is
+// frozen the day after, as the quiet-phone test below does; on the real date D falls out of the 30-day raw window.
+const UPLOAD_NOW='2026-11-05T12:00:00Z';
 
 test('overlapping windows count each point once, and kJ becomes kcal',()=>{
  const store=setup(),steps=[[D+' 08:00:00 +0100',100],[D+' 09:00:00 +0100',200],[D+' 10:00:00 +0100',300]];
@@ -206,9 +209,9 @@ test('an upload that cannot be published is not kept in the raw files either',()
 });
 
 test('an upload whose rollback also fails is kept and answered as pending, not as not kept',async t=>{
- const root=serverRoot('godspeed-phone-rollback-'),service=await createService({root,port:0,webPort:0}),logged=[],error=console.error;
+ process.env.GODSPEED_NOW=UPLOAD_NOW;const root=serverRoot('godspeed-phone-rollback-'),service=await createService({root,port:0,webPort:0}),logged=[],error=console.error;
  console.error=(...args)=>logged.push(args.join(' '));
- t.after(async()=>{console.error=error;await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{delete process.env.GODSPEED_NOW;console.error=error;await service.close();fs.rmSync(root,{recursive:true,force:true});});
  const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),dir=rawFolder(service.store.state),truncate=fs.truncateSync;
  const send=value=>request(service.address.port,'/ingest/'+token,{method:'POST',body:{data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',value])])}});
  assert.equal((await send(48151)).status,200);
@@ -224,9 +227,9 @@ test('an upload whose rollback also fails is kept and answered as pending, not a
 });
 
 test('an upload that is not kept answers 500 and logs neither its value nor the token',async t=>{
- const root=serverRoot('godspeed-phone-notkept-'),service=await createService({root,port:0,webPort:0}),logged=[],error=console.error;
+ process.env.GODSPEED_NOW=UPLOAD_NOW;const root=serverRoot('godspeed-phone-notkept-'),service=await createService({root,port:0,webPort:0}),logged=[],error=console.error;
  console.error=(...args)=>logged.push(args.join(' '));
- t.after(async()=>{console.error=error;await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{delete process.env.GODSPEED_NOW;console.error=error;await service.close();fs.rmSync(root,{recursive:true,force:true});});
  const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim();
  service.store.commit=()=>{throw new Error('disk full');};
  const sent=await request(service.address.port,'/ingest/'+token,{method:'POST',body:{data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',73519])])}});
@@ -279,10 +282,10 @@ async function webDoor(service){
 }
 
 test('the receiver on a server: a wrong token stores nothing, the right one keeps the day, and logs keep the upload private',async t=>{
- const root=serverRoot('godspeed-phone-server-'),service=await createService({root,port:0,webPort:0}),logged=[];
+ process.env.GODSPEED_NOW=UPLOAD_NOW;const root=serverRoot('godspeed-phone-server-'),service=await createService({root,port:0,webPort:0}),logged=[];
  const originals={error:console.error,log:console.log,warn:console.warn};
  for(const name of Object.keys(originals))console[name]=(...args)=>logged.push(args.join(' '));
- t.after(async()=>{Object.assign(console,originals);await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{delete process.env.GODSPEED_NOW;Object.assign(console,originals);await service.close();fs.rmSync(root,{recursive:true,force:true});});
  const port=service.address.port,token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),raw=rawFolder(service.store.state);
  assert.equal((await request(port,'/ingest/health')).status,200);
  for(const route of ['/ingest/'+token.slice(1),'/ingest/','/ingest','/ingest/'+token+'/x'])assert.equal((await request(port,route,{method:'POST',body:{data:{}}})).status,404,route);
