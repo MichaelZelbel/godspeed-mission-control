@@ -42,15 +42,10 @@ if(verb==='pages'){
   }
   const jobs=listing==='other'?[{part:'other',job:'other-attempt'}]:listing==='listed'&&slot()?[{...slot().scope,job:slot().job}]:[];
   response({format:1,pages:[{id:'photos',title:'Your photos',...(listing==='omitted'?{}:{jobs}),parts:[
-    {kind:'files',id:'set',title:'Pictures',description:'Square, the shape Feeld uses, your main app.',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
+    {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest',continuable:read('continuable.json',false)},
     {kind:'action',id:'other',action:'other',label:'Other action'},
-    {kind:'steps',id:'photo-guide',steps:[{id:'results',title:'Your photos',state:'current'},
-      {id:'making',title:'Make photos',state:'todo',reason:'Choose scenes first'}]},
-    {kind:'action',id:'photos-forget-dressed-up',action:'photos-forget-dressed-up',input:{round:'round-1',scene:'dressed-up'}},
-    {kind:'action',id:'photos-download-all',action:'photos-download-all',label:'Download all photos'},
-
   ]}]});
 }else if(verb==='action'){
   const input=JSON.parse(fs.readFileSync(0,'utf8'));
@@ -121,10 +116,6 @@ if(verb==='pages'){
     }
     write('quick-'+input.answer+'.json',input.answer);
     response({state:'done',message:input.answer});
-  }else if(id==='photos-download-all'){
-    fs.writeFileSync(path.join(own,'photos.zip'),'archive');
-    write('no-archive.json',false);
-    response({state:'done',message:'Archive ready.',refresh:true,file:path.join(own,'photos.zip')});
   }else if(id==='save-photo'){
     response(input.answer?{state:'done',message:'Kept '+input.file+': '+input.answer}:{state:'ask',message:'Why keep '+input.file+'?'});
   }else response({state:'done',message:id+' '+input.file});
@@ -235,9 +226,8 @@ test('the local notebook opens listed photos and archives without a web cookie',
 test('only current listed files are served and selectors cannot dispatch obsolete actions',async t=>{
   const w=await world(t);
   const photo=path.join(w.own,'image.png');
-  fs.writeFileSync(photo,'picture');
-  w.write('no-archive.json',true);
-  const entry={id:'one',title:'On the beach',state:'',path:photo,mediaType:'image/png',shape:'1:1',actions:[
+  fs.writeFileSync(photo,'picture');fs.writeFileSync(path.join(w.own,'photos.zip'),'archive');
+  const entry={id:'one',title:'On the beach',state:'Kept',path:photo,mediaType:'image/png',actions:[
     {id:'keep',title:'Keep',action:'save-photo',confirm:true},{id:'drop',title:'Drop',action:'erase-photo'},
   ]};
   const link=path.join(w.own,'link.png');fs.symlinkSync(photo,link);
@@ -249,12 +239,6 @@ test('only current listed files are served and selectors cannot dispatch obsolet
   assert.equal((await w.web(files+'/item/one',{headers:{'x-godspeed-pair-key':'unused'}})).status,401);
   const model=readAddonPage(await (await w.request(page)).json()), listing=model.parts[0];
   assert.equal(listing.files[0].preview,files+'/item/one');
-  assert.equal(listing.files[0].shape,'1:1');
-  assert.equal(listing.description,'Square, the shape Feeld uses, your main app.');
-  assert.equal(model.parts.find(part=>part.id==='photo-guide').steps[1].reason,'Choose scenes first');
-  assert.deepEqual(model.parts.find(part=>part.id==='photos-forget-dressed-up').input,{round:'round-1',scene:'dressed-up'});
-  assert.equal(listing.downloadAll,undefined);
-
   assert.equal(listing.files.find(f=>f.id==='svg').preview,undefined);
   assert.ok(!JSON.stringify(model).includes(w.own));
   assert.ok(!JSON.stringify(model).includes('save-photo'));
@@ -268,13 +252,7 @@ test('only current listed files are served and selectors cannot dispatch obsolet
   assert.equal(range.status,206);
   assert.match(range.headers.get('content-disposition'),/^attachment/);
   assert.equal(await range.text(),'pic');
-  const prepared=await (await w.request(api+'/action',{body:{page:'photos',part:'photos-download-all',previous:null,input:{}}})).json();
-  assert.equal(prepared.state,'done');
-  assert.equal(prepared.refresh,true);
-  assert.ok(!JSON.stringify(prepared).includes(w.own));
-  const refreshed=readAddonPage(await (await w.request(page)).json());
-  const archiveUrl=refreshed.parts[0].downloadAll.url;
-  const archive=await w.request(archiveUrl);
+  const archive=await w.request(listing.downloadAll.url);
   assert.equal(archive.headers.get('content-disposition'),'attachment; filename="photos.zip"');
   assert.equal(await archive.text(),'archive');
   for(const id of ['missing','ambiguous','link'])assert.equal((await w.request(files+'/item/'+id)).status,404);
@@ -285,7 +263,7 @@ test('only current listed files are served and selectors cannot dispatch obsolet
   assert.equal((await (await act('keep',true,{answer:'Good light'})).json()).message,'Kept one: Good light');
   assert.equal((await act('drop')).status,400);
   assert.equal((await (await act('drop',true)).json()).message,'erase-photo one');
-  for(const [url,withdraw] of [[listing.files[0].preview,()=>w.write('files.json',[])],[archiveUrl,()=>w.write('no-archive.json',true)]]){
+  for(const [url,withdraw] of [[listing.files[0].preview,()=>w.write('files.json',[])],[listing.downloadAll.url,()=>w.write('no-archive.json',true)]]){
     w.write('hold-next.json',true);
     w.write('listing-held.json',false);
     w.write('release-listing.json',false);

@@ -1,10 +1,16 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Download,
+  ArrowLeft,
   Check,
+  CheckCircle2,
+  CircleAlert,
+  Clock3,
+  LoaderCircle,
   Plus,
+  Shirt,
+  Sparkles,
   UserRound,
-  Trash2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +20,6 @@ import {
   type AddonStep,
   type Api,
   type JobListing,
-  type ListedJob,
   type Part,
 } from "./AddonParts";
 import type { PublicFileAction } from "../../../../shared/addon-wire.mjs";
@@ -23,14 +28,35 @@ type Page = JobListing & { id: string; title: string; intro?: string; parts: Par
 type FileItem = {
   id: string;
   title: string;
-  shape?: "1:1" | "4:5";
+  state?: string;
   preview?: string;
   download?: string;
   actions?: PublicFileAction[];
 };
 
+type PhotoStatus = "ready" | "making" | "waiting" | "failed";
+type ProgressRow = {
+  id: string;
+  title: string;
+  fileId?: string;
+  status: PhotoStatus;
+  reason?: string;
+};
+
 const find = (page: Page, id: string) => page.parts.find((part) => part.id === id);
+const findAll = (page: Page, prefix: string) => page.parts.filter((part) => part.id?.startsWith(prefix));
 const cleanStepTitle = (title: string) => title.replace(/^\s*\d+[.)]?\s*/, "");
+const activityTitle = (part: Part) => String(part.title || "Your activity").replace(/^Use\s+/i, "");
+const sceneTitle = (id: string, fallback: string) => ({
+  lead: "New first photo",
+  "full-length": "Full-length",
+  "dressed-up": "Dressed up",
+}[id] || fallback);
+const progressSceneTitle = (title: string) => {
+  const clean = cleanStepTitle(title).trim();
+  const statusAt = clean.lastIndexOf(": ");
+  return statusAt < 0 ? clean : clean.slice(0, statusAt).trim();
+};
 
 function StatusText({ answer }: { answer: ReturnType<typeof useAddonAction>["answer"] }) {
   if (!answer?.message) return null;
@@ -40,43 +66,55 @@ function StatusText({ answer }: { answer: ReturnType<typeof useAddonAction>["ans
   )}>{answer.message}</p>;
 }
 
-function ActionButton({ part, page, api, children, className, variant = "default", iconLabel }: {
+function ActionButton({ part, page, api, children, className, variant = "default", input, disabled }: {
   part: Part;
   page: Page;
   api: Api;
   children?: ReactNode;
   className?: string;
   variant?: "default" | "outline" | "ghost";
-  iconLabel?: string;
+  input?: Record<string, string>;
+  disabled?: boolean;
 }) {
   const action = useAddonAction(api, { part: part.id! }, page, part.action, part.continuable === true);
   return <div className="space-y-2">
-    <Button type="button" aria-label={iconLabel} title={iconLabel} variant={variant} className={className} disabled={action.running}
-      onClick={() => void action.run(part.input ?? {})}>
+    <Button type="button" variant={variant} className={className} disabled={action.running || disabled}
+      onClick={() => void action.run(input ?? part.input ?? {})}>
       {children ?? part.label ?? part.title}
     </Button>
     <StatusText answer={action.answer} />
   </div>;
 }
 
-function PhotoSteps({ steps, disabled, go }: { steps: AddonStep[]; disabled: boolean; go: (step: AddonStep) => void }) {
-  return <nav aria-label="Photo steps" className="space-y-3 rounded-xl border bg-card p-5">
-    <h2 className="font-semibold">Make dating photos</h2>
-    <ol className="grid gap-2 sm:grid-cols-4">
-      {steps.map((step, index) => <li key={step.id}>
-        <button type="button" aria-current={step.state === "current" ? "step" : undefined} disabled={disabled || !!step.reason}
-          className={cn("flex min-h-[72px] w-full flex-col gap-1 rounded-lg border p-2 text-left disabled:text-muted-foreground",
-            step.state === "current" && "border-primary bg-primary/15")}
-          onClick={() => go(step)}>
-          <span className="flex items-center gap-2 font-semibold">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs" aria-hidden="true">
-              {step.state === "done" ? <Check className="size-4" /> : index + 1}
-            </span>
-            {cleanStepTitle(step.title)}
-          </span>
-          <span className="pl-8 text-xs text-muted-foreground">{step.state === "current" ? "You are here" : step.reason || (step.state === "done" ? "Ready" : "No content yet")}</span>
-        </button>
-      </li>)}
+function PhotoSteps({ page, active }: { page: Page; active: number }) {
+  const declared = find(page, "photo-guide")?.steps;
+  const fallback = ["Add photos", "Choose scenes", "Make photos", "Pick favorites"];
+  const labels = fallback.map((label, index) => cleanStepTitle(String(declared?.[index]?.title || label)));
+  return <nav aria-label="Photo steps" className="py-1">
+    <ol className="grid grid-cols-4 gap-0">
+      {labels.map((label, index) => {
+        const number = index + 1;
+        const done = number < active;
+        const current = number === active;
+        return <li key={label} className="relative min-w-0 text-center">
+          {index > 0 && <span aria-hidden="true" className={cn(
+            "absolute left-0 right-1/2 top-[15px] h-px",
+            number <= active ? "bg-primary" : "bg-border",
+          )} />}
+          {index < labels.length - 1 && <span aria-hidden="true" className={cn(
+            "absolute left-1/2 right-0 top-[15px] h-px",
+            number < active ? "bg-primary" : "bg-border",
+          )} />}
+          <span aria-current={current ? "step" : undefined} className={cn(
+            "relative z-10 mx-auto flex h-8 w-8 items-center justify-center rounded-full border text-xs font-semibold",
+            done || current ? "border-primary bg-primary text-primary-foreground" : "border-border bg-background text-muted-foreground",
+          )}>{done ? <Check className="h-4 w-4" /> : number}</span>
+          <span className={cn(
+            "mt-2 block px-1 text-[11px] leading-4 sm:text-xs",
+            current ? "font-semibold text-foreground" : "text-muted-foreground",
+          )}>{label}</span>
+        </li>;
+      })}
     </ol>
   </nav>;
 }
@@ -91,26 +129,17 @@ function FileActionButton({ page, api, part, file, action, iconOnly = false }: {
 }) {
   const run = useAddonAction(api, { part: part.id!, file: file.id, fileAction: action.id }, page, undefined, action.continuable);
   const label = `${action.title} ${file.title}`;
-  const [confirming, setConfirming] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (confirming) cancel.current?.focus(); }, [confirming]);
-  const close = () => { setConfirming(false); trigger.current?.focus(); };
+  const invoke = () => {
+    if (action.confirm && !window.confirm(`${label}?`)) return;
+    void run.run({}, undefined, action.confirm);
+  };
   return <div className="space-y-1">
-    <Button ref={trigger} type="button" size={iconOnly ? "icon" : "sm"} variant="outline" disabled={run.running}
-      className={iconOnly ? "h-10 w-10" : "h-auto min-h-10 whitespace-normal px-2"}
-      aria-label={label} title={iconOnly ? action.title : undefined} aria-expanded={action.confirm ? confirming : undefined}
-      onClick={() => action.confirm ? setConfirming(true) : void run.run({})}>
-      {iconOnly ? <Trash2 className="h-4 w-4" /> : action.title}
+    <Button type="button" size={iconOnly ? "icon" : "sm"} variant="outline" disabled={run.running}
+      className={iconOnly ? "h-8 w-8 rounded-full border-white/20 bg-black/55 text-white hover:bg-black/75" : "min-w-20"}
+      aria-label={label} onClick={invoke}>
+      {iconOnly ? <X className="h-4 w-4" /> : action.title}
     </Button>
-    {confirming && <div role="group" aria-label="Remove this photo?" className="space-y-2 rounded-lg border bg-card p-2">
-      <p className="text-sm">Remove this photo?</p>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="destructive" onClick={() => { close(); void run.run({}, undefined, true); }}>Remove</Button>
-        <Button ref={cancel} type="button" size="sm" variant="outline" onClick={close}>Keep it</Button>
-      </div>
-    </div>}
-    <StatusText answer={run.answer} />
+    {!iconOnly && <StatusText answer={run.answer} />}
   </div>;
 }
 
@@ -121,6 +150,7 @@ function ReferenceState({ page, api, part }: { page: Page; api: Api; part: Part 
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState<{ text: string; failed: boolean }>();
+  const stage = find(page, "photos-stage");
   const remove = (file: FileItem) => file.actions?.find((action) => /remove|delete/i.test(`${action.id} ${action.title}`));
   const openPicker = () => input.current?.click();
   const choose = async (file?: File) => {
@@ -137,219 +167,313 @@ function ReferenceState({ page, api, part }: { page: Page; api: Api; part: Part 
       if (input.current) input.current.value = "";
     }
   };
-  return <section className={panel} aria-labelledby="wingman-photo-references">
-    <h2 id="wingman-photo-references" className="text-lg font-semibold">1. Add photos of you</h2>
-    <p className="text-sm text-muted-foreground">One clear face photo is enough. A full-length photo helps with whole-body pictures. Up to five.</p>
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-      {Array.from({ length: files.length + Number(!!upload) }, (_, index) => {
+  return <section aria-labelledby="wingman-photo-references" className="space-y-6">
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Step 1 of 4</p>
+      <h1 id="wingman-photo-references" className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Make dating photos</h1>
+      <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">
+        Add 1 to 5 recent photos where your face is easy to see. One is enough. More angles can help.
+      </p>
+    </div>
+    <PhotoSteps page={page} active={1} />
+    <div className="rounded-2xl border border-border bg-card/30 p-3 sm:p-4">
+    <h2 className="mb-4 font-display text-xl font-semibold sm:text-2xl">Your reference photos</h2>
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      {Array.from({ length: 5 }, (_, index) => {
         const file = files[index];
         const removeAction = file && remove(file);
-        if (file) return <div key={file.id} className="relative rounded-xl border border-border bg-card">
-          {file.preview ? <img src={file.preview} alt={file.title} className="aspect-square w-full rounded-t-xl object-cover" />
-            : <div className="flex aspect-square items-center justify-center"><UserRound className="h-10 w-10 text-muted-foreground" /></div>}
-          <div className="flex flex-wrap items-start gap-2 p-2">
-            <span className="mr-auto text-sm">{file.title}</span>
-            <DownloadPhoto file={file} />
-            {removeAction && <FileActionButton page={page} api={api} part={part} file={file} action={removeAction} iconOnly />}
-          </div>
+        if (file) return <div key={file.id} className="group relative aspect-[4/5] overflow-hidden rounded-xl border border-border bg-card">
+          {file.preview ? <img src={file.preview} alt={file.title} className="h-full w-full object-cover" />
+            : <div className="flex h-full items-center justify-center"><UserRound className="h-10 w-10 text-muted-foreground" /></div>}
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-3 pb-3 pt-10 text-xs font-medium text-white">Photo {index + 1}</div>
+          {file.download && <Button asChild size="sm" variant="outline" className="absolute left-2 top-2 h-8 px-2">
+            <a href={file.download} aria-label={`Download ${file.title}`}>Download</a>
+          </Button>}
+          {removeAction && <div className="absolute right-2 top-2"><FileActionButton page={page} api={api} part={part} file={file} action={removeAction} iconOnly /></div>}
         </div>;
         return <button key={index} type="button" onClick={openPicker} disabled={!upload || uploading}
-          aria-label={files.length ? "Add another photo" : "Add a photo"}
+          aria-label={`Add reference photo ${index + 1}`}
           className="flex aspect-[4/5] min-h-32 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card/35 text-muted-foreground transition-colors hover:border-primary hover:text-primary disabled:opacity-50">
           <span className="flex h-9 w-9 items-center justify-center rounded-full border border-current"><Plus className="h-4 w-4" /></span>
-          <span className="text-sm">{uploading ? "Adding photo…" : files.length ? "Add another photo" : "Add a photo"}</span>
+          <span className="text-xs font-medium">Add photo</span>
         </button>;
       })}
-    </div>
+    </div></div>
     <input ref={input} id={inputId} className="sr-only" type="file" accept="image/*" disabled={!upload || uploading}
       onChange={(event) => void choose(event.target.files?.[0])} />
     {message && <p role={message.failed ? "alert" : "status"} className={cn("text-sm", message.failed ? "text-destructive" : "text-muted-foreground")}>{message.text}</p>}
-    {!!find(page, "photos")?.files?.length && <p className="rounded-lg bg-primary/10 p-3 text-sm">New photos are added to the {find(page, "photos")?.files.length} you already have.</p>}
+    <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
+      {files.length < 5 && <Button type="button" variant="outline" disabled={!upload || uploading} onClick={openPicker}>
+        <Plus className="mr-2 h-4 w-4" />{uploading ? "Adding photo..." : "Add another"}
+      </Button>}
+      {stage && <ActionButton page={page} api={api} part={stage} className="sm:ml-auto" input={{ ...(stage.input ?? {}), stage: "scenes" }}>
+        Choose scenes
+      </ActionButton>}
+    </div>
   </section>;
 }
 
-function SceneChoice({ page, api, part }: { page: Page; api: Api; part: Part }) {
-  const action = useAddonAction(api, { part: part.id! }, page, part.action);
-  return <li className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-background p-3">
-    <div><h3>{part.title}</h3>{part.text && <p className="text-xs text-muted-foreground">{part.text}</p>}</div>
-    <div className="flex gap-2">
-      {(part.choices as { id: string; title: string }[]).filter((choice) => choice.id !== "undo").map(({ id: value, title: label }) => <Button key={value} type="button" className="rounded-full"
-        variant={part.value === value ? "default" : "outline"} aria-pressed={part.value === value} disabled={action.running}
-        onClick={() => void action.run({ choice: part.value === value ? "undo" : value })}>{label}</Button>)}
-    </div>
-    <StatusText answer={action.answer} />
-  </li>;
+const sceneDetails: Record<string, { title: string; description: string; icon: ReactNode }> = {
+  lead: { title: "First photo", description: "Close-up, looking at the camera, in natural light.", icon: <UserRound className="h-7 w-7" /> },
+  "full-length": { title: "Full-length", description: "A clear view of you from head to toe.", icon: <Sparkles className="h-7 w-7" /> },
+  "dressed-up": { title: "Dressed up", description: "What you would really wear on a date.", icon: <Shirt className="h-7 w-7" /> },
+};
+
+function SceneChoice({ page, api, part, image }: { page: Page; api: Api; part: Part; image?: string }) {
+  const key = part.id?.replace(/^photo-idea-/, "") || "";
+  const detail = sceneDetails[key] ?? { title: activityTitle(part), description: "A real activity you chose.", icon: <Sparkles className="h-7 w-7" /> };
+  const selected = part.value === "yes" || part.selected === true;
+  const action = useAddonAction(api, { part: part.id! }, page, part.action, part.continuable === true);
+  return <button type="button" aria-pressed={selected} disabled={action.running}
+    onClick={() => void action.run({ choice: selected ? "no" : "yes" })}
+    className={cn(
+      "flex w-full items-center gap-4 rounded-xl border p-3 text-left transition-colors sm:p-4",
+      selected ? "border-primary bg-primary/8" : "border-border bg-card/45 hover:border-muted-foreground",
+      action.running && "opacity-60",
+    )}>
+    <span className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-muted-foreground">
+      {image && key === "lead" ? <img src={image} alt="" className="h-full w-full object-cover" /> : detail.icon}
+    </span>
+    <span className="min-w-0 flex-1">
+      <span className="block font-display text-base font-semibold sm:text-lg">{detail.title}</span>
+      <span className="mt-1 block text-sm leading-5 text-muted-foreground">{detail.description}</span>
+    </span>
+    <span aria-hidden="true" className={cn(
+      "flex h-6 w-6 shrink-0 items-center justify-center rounded-md border",
+      selected ? "border-primary bg-primary text-primary-foreground" : "border-border",
+    )}>{selected && <Check className="h-4 w-4" />}</span>
+  </button>;
 }
 
 function ActivityChoice({ page, api, part }: { page: Page; api: Api; part: Part }) {
+  const field = part.inputs?.[0];
   const [value, setValue] = useState("");
   const action = useAddonAction(api, { part: part.id! }, page, part.action, part.continuable === true);
   return <div className="rounded-xl border border-dashed border-border bg-card/30 p-4">
-    <label className="font-display text-base font-semibold" htmlFor="wingman-real-activity">Your own idea</label>
+    <label className="font-display text-base font-semibold" htmlFor="wingman-real-activity">Add a real activity</label>
+    <p className="mt-1 text-sm text-muted-foreground">Choose something you genuinely do and want shown.</p>
     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
       <Input id="wingman-real-activity" value={value} onChange={(event) => setValue(event.target.value)}
-        placeholder="For example, cooking for friends" className="min-h-11" />
+        placeholder="Describe your activity" className="min-h-11" />
       <Button type="button" variant="outline" disabled={!value.trim() || action.running}
-        onClick={() => void action.run({ text: value.trim() })}>Add idea</Button>
+        onClick={() => void action.run({ [field?.id || "scene"]: value.trim() })}>Choose activity</Button>
     </div>
     <StatusText answer={action.answer} />
   </div>;
 }
 
 function SceneState({ page, api }: { page: Page; api: Api }) {
-  const help = find(page, "photo-scene-help");
+  const sceneParts = findAll(page, "photo-idea-");
+  const references = find(page, "photo-references")?.files as FileItem[] | undefined;
   const own = find(page, "photos-own");
-  return <section className={panel}>
-    <h2 className="text-lg font-semibold">{help?.title}</h2>
-    <p className="text-sm text-muted-foreground">{help?.description}</p>
-    <ul className="space-y-2">
-      {help?.steps?.map((step) => <li key={step.id} className="flex justify-between rounded-lg border bg-background p-3">{step.title}<span className="text-sm text-primary">Made</span></li>)}
-      {page.parts.filter((part) => part.id?.startsWith("photo-idea-")).map((part) => <SceneChoice key={part.id} page={page} api={api} part={part} />)}
-    </ul>
-    {own && <ActivityChoice page={page} api={api} part={own} />}
-    {help?.hint && <p className="text-sm text-muted-foreground">{help.hint}</p>}
+  const back = find(page, "photos-stage");
+  const make = find(page, "photos-make") ?? find(page, "photo-make-stage");
+  const selected = sceneParts.filter((part) => part.value === "yes" || part.selected === true).length;
+  const count = Math.min(5, selected);
+  return <section aria-labelledby="wingman-photo-scenes" className="space-y-6">
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Step 2 of 4</p>
+      <h1 id="wingman-photo-scenes" className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Choose the photos you want</h1>
+      <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground sm:text-base">Choose up to five. Add an activity only when it is real for you.</p>
+    </div>
+    <PhotoSteps page={page} active={2} />
+    <div className="space-y-3 rounded-2xl border border-border bg-card/30 p-3 sm:p-4">
+      {sceneParts.map((part) => <SceneChoice key={part.id} page={page} api={api} part={part} image={references?.[0]?.preview} />)}
+      {own && <ActivityChoice page={page} api={api} part={own} />}
+    </div>
+    <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-start sm:justify-between">
+      {back && <ActionButton page={page} api={api} part={back} variant="ghost" className="justify-start px-0 hover:bg-transparent"
+        input={{ ...(back.input ?? {}), stage: "references" }}>
+        <ArrowLeft className="mr-2 h-4 w-4" />Back to photos
+      </ActionButton>}
+      {make && <ActionButton page={page} api={api} part={make} className="sm:ml-auto" input={make.input ?? {}} disabled={count === 0}>
+        {count === 0 ? "Choose at least one" : <>Make {count} {count === 1 ? "photo" : "photos"}</>}
+      </ActionButton>}
+    </div>
   </section>;
 }
 
-const panel = "space-y-4 rounded-xl border bg-card p-5";
-
-function DownloadPhoto({ file }: { file: FileItem }) {
-  return file.download ? <Button asChild size="icon" variant="outline" className="h-10 w-10">
-    <a href={file.download} aria-label={`Download ${file.title}`} title="Download"><Download className="size-4" /></a>
-  </Button> : null;
+function progressRows(page: Page): ProgressRow[] {
+  const steps = find(page, "photo-progress")?.steps ?? [];
+  return steps.map((step: AddonStep) => {
+    const text = String(step.title || "Photo");
+    const id = String(step.id || "");
+    const declared = String(step.status || "").toLowerCase();
+    const status: PhotoStatus = declared === "done" ? "ready"
+      : declared === "failed" ? "failed"
+        : declared === "making" || declared === "checking" ? "making"
+          : declared === "waiting" ? "waiting"
+            : step.state === "done" ? "ready" : step.state === "current" ? "making" : "waiting";
+    const sourceTitle = progressSceneTitle(text);
+    return {
+      id,
+      title: sceneTitle(id, sourceTitle),
+      fileId: step.fileId,
+      status,
+      ...(step.reason ? { reason: step.reason } : {}),
+    };
+  });
 }
 
-function MakingState({ page, api, part, visible }: { page: Page; api: Api; part: Part; visible: boolean }) {
-  const run = useAddonAction(api, { part: part.id! }, page, part.action);
-  const make = find(page, "photo-make-stage");
-  const progress = find(page, "photo-progress");
-  if (!visible || !make) return null;
-  return <section className={panel}>
-    <h2 className="text-lg font-semibold">{make.title}</h2>
-    <p className="text-sm text-muted-foreground">{make.description} You can leave this page while your photos are made.</p>
-    {progress ? <>
-      <ul className="space-y-2">{progress.steps?.map((step) => <li key={step.id} className="flex justify-between gap-2 rounded-lg border bg-background p-3">
-        {step.title}<span className="text-sm capitalize text-muted-foreground">{step.reason || step.status}</span>
-      </li>)}</ul>
-      <p className="text-sm text-muted-foreground">Each photo appears in step 4 as soon as it is ready.</p>
-    </> : <>
-      <ul className="list-disc space-y-1 pl-5">{make.steps?.map((step) => <li key={step.id}>{step.title}</li>)}</ul>
-      {make.hint && <p className="text-sm text-muted-foreground">{make.hint}</p>}
-      <Button type="button" disabled={run.running || !!make.hint} onClick={() => void run.run(part.input ?? {})}>{part.label}</Button>
-    </>}
-    {run.showStop && <Button type="button" variant="outline" disabled={!run.canStop} onClick={() => void run.stop()}>Stop</Button>}
-    <StatusText answer={run.answer} />
+function fileForScene(files: FileItem[], row: ProgressRow) {
+  return row.status === "ready" ? files.find((file) => file.id === row.fileId) : undefined;
+}
+
+// Older declarations list the files without linking them to progress rows.
+function resultRows(rows: ProgressRow[], files: FileItem[]): ProgressRow[] {
+  if (rows.some((row) => row.fileId) || (rows.length && !rows.some((row) => row.status === "ready"))) return rows;
+  return [
+    ...rows.filter((row) => row.status !== "ready"),
+    ...files.map((file): ProgressRow => ({ id: file.id, fileId: file.id, title: file.title, status: "ready" })),
+  ];
+}
+
+function ResultCard({ page, api, part, file, title = file.title }: { page: Page; api: Api; part: Part; file: FileItem; title?: string }) {
+  return <article className="overflow-hidden rounded-xl border border-border bg-card/45">
+    {file.preview ? <img src={file.preview} alt={title} className="aspect-[4/5] w-full object-cover" />
+      : <div className="flex aspect-[4/5] items-center justify-center bg-muted"><UserRound className="h-12 w-12 text-muted-foreground" /></div>}
+    <div className="space-y-3 p-4">
+      <div><h3 className="font-display font-semibold">{title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
+      <div className="flex flex-wrap gap-2">
+        {(file.actions ?? []).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
+        {file.download && <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>}
+      </div>
+    </div>
+  </article>;
+}
+
+function ReadyResult({ page, api, part, file, title }: { page: Page; api: Api; part: Part; file: FileItem; title: string }) {
+  return <article className="flex flex-col gap-3 border-t border-border py-4 first:border-t-0 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
+    {file.preview ? <img src={file.preview} alt={title} className="h-28 w-24 rounded-lg object-cover" />
+      : <div className="flex h-28 w-24 items-center justify-center rounded-lg bg-muted"><UserRound className="h-8 w-8 text-muted-foreground" /></div>}
+    <div className="min-w-0 flex-1"><h3 className="font-display font-semibold">{title}</h3>{file.state && <p className="mt-1 text-xs text-muted-foreground">{file.state}</p>}</div>
+    <div className="flex flex-wrap gap-2">
+      {(file.actions ?? []).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
+      {file.download && <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>}
+    </div>
+  </article>;
+}
+
+function MakingState({ page, api, results }: { page: Page; api: Api; results?: Part }) {
+  const rows = progressRows(page);
+  const files: FileItem[] = results?.files ?? [];
+  const make = find(page, "photos-make");
+  const run = make ? <MakingAction page={page} api={api} part={make} /> : null;
+  const ready = rows.filter((row) => row.status === "ready").length;
+  const current = Math.min(rows.length || 1, ready + 1);
+  const progress = rows.length ? Math.max(8, Math.round(((ready + (rows.some((row) => row.status === "making") ? .45 : 0)) / rows.length) * 100)) : 8;
+  const readyRows = resultRows(rows, files).flatMap((row) => {
+    const file = fileForScene(files, row);
+    return file ? [{ row, file }] : [];
+  });
+  return <section aria-labelledby="wingman-photo-making" className="space-y-6">
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Step 3 of 4</p>
+      <h1 id="wingman-photo-making" className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Making your dating photos</h1>
+      <p className="mt-2 text-sm leading-6 text-muted-foreground sm:text-base">You can leave this page. Your photos will stay here when they are ready.</p>
+    </div>
+    <PhotoSteps page={page} active={3} />
+    <div className="rounded-xl border border-border bg-card/45 p-4 sm:p-5">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="font-display text-lg font-semibold">Making photo {current} of {rows.length || 1}</h2>
+        <span className="text-xs text-muted-foreground">{ready} ready</span>
+      </div>
+      <div role="progressbar" aria-label="Photo generation progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}
+        className="mt-4 h-2 overflow-hidden rounded-full bg-muted">
+        <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${progress}%` }} />
+      </div>
+      <ol className="mt-5 divide-y divide-border">
+        {rows.map((row, index) => <li key={`${row.id || row.title}-${index}`} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+          <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full", row.status === "ready" ? "bg-emerald-500/15 text-emerald-400" : row.status === "making" ? "bg-primary/15 text-primary" : row.status === "failed" ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground") }>
+            {row.status === "ready" ? <CheckCircle2 className="h-4 w-4" /> : row.status === "making" ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" /> : row.status === "failed" ? <CircleAlert className="h-4 w-4" /> : <Clock3 className="h-4 w-4" />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-h-8 items-center justify-between gap-3">
+              <span className="font-medium">{row.title}</span>
+              <span className="text-xs font-medium capitalize text-muted-foreground">{row.status}</span>
+            </div>
+            {row.status === "failed" && <FailureDetails page={page} api={api} row={row} />}
+          </div>
+        </li>)}
+      </ol>
+      {run}
+    </div>
+    {results && readyRows.length > 0 && <div className="rounded-xl border border-border bg-card/45 p-4 sm:p-5">
+      <h2 className="mb-4 font-display text-xl font-semibold">Ready photos ({readyRows.length})</h2>
+      <div>{readyRows.map(({ row, file }) => <ReadyResult key={file.id} page={page} api={api} part={results} file={file} title={row.title} />)}</div>
+    </div>}
   </section>;
 }
 
-function DownloadAll({ page, api, part, listing }: { page: Page; api: Api; part: Part; listing: Part }) {
-  const run = useAddonAction(api, { part: part.id! }, page, part.action);
-  const url = listing.downloadAll?.url;
-  const [requested, setRequested] = useState(false);
-  const link = useRef<HTMLAnchorElement>(null);
-  const [unavailable, setUnavailable] = useState(false);
-  useEffect(() => {
-    if (!requested || run.running) return;
-    if (run.answer?.state === "failed") {
-      setRequested(false);
-      return;
-    }
-    if (run.answer?.state !== "done") return;
-    if (url) {
-      link.current?.click();
-      setRequested(false);
-      return;
-    }
-    const timeout = window.setTimeout(() => {
-      setRequested(false);
-      setUnavailable(true);
-    }, 10000);
-    return () => window.clearTimeout(timeout);
-  }, [requested, run.answer, run.running, url]);
-  return <div className="space-y-1">
-    <Button type="button" disabled={run.running || requested || !listing.files?.length} onClick={() => {
-      setUnavailable(false);
-      setRequested(true);
-      void run.run({});
-    }}><Download className="mr-2 size-4" />{part.label}</Button>
-    {url && <a className="block text-sm underline" ref={link} href={url}>{listing.downloadAll.title}</a>}
-    <StatusText answer={run.answer} />
-    {unavailable && !url && <p role="alert" className="text-sm text-destructive">The download link did not arrive. Try again.</p>}
-    {requested && run.answer?.state === "done" && !url && <p role="status" className="text-sm">Waiting for the download link…</p>}
+function MakingAction({ page, api, part }: { page: Page; api: Api; part: Part }) {
+  const action = useAddonAction(api, { part: part.id! }, page, part.action, part.continuable === true);
+  return <div className="mt-4 space-y-2">
+    <StatusText answer={action.answer} />
+    {action.showStop && <Button type="button" variant="outline" size="sm" disabled={!action.canStop} onClick={() => void action.stop()}>Stop</Button>}
   </div>;
 }
 
-function ResultsState({ page, api, part, more }: { page: Page; api: Api; part: Part; more: () => void }) {
-  const files: FileItem[] = part.files ?? [];
-  const download = find(page, "photos-download-all");
-  return <section className={panel}>
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div><h2 className="text-lg font-semibold">{part.title}</h2><p className="max-w-sm text-sm text-muted-foreground">{part.description}</p></div>
-      {download && <DownloadAll page={page} api={api} part={download} listing={part} />}
+function FailureDetails({ page, api, row }: { page: Page; api: Api; row: ProgressRow }) {
+  const retry = find(page, `photos-redo-${row.id}`);
+  return <div className="space-y-3">
+    {row.reason && <p className="text-sm leading-5 text-muted-foreground">{row.reason}</p>}
+    {retry && <ActionButton page={page} api={api} part={retry} className="min-h-11">{retry.label || `Retry ${row.title}`}</ActionButton>}
+  </div>;
+}
+
+function FailedResult({ page, api, row }: { page: Page; api: Api; row: ProgressRow }) {
+  return <article className="overflow-hidden rounded-xl border border-destructive/35 bg-card/45">
+    <div className="flex aspect-[4/5] items-center justify-center bg-destructive/5">
+      <CircleAlert className="h-12 w-12 text-destructive" />
     </div>
-    <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))]">
-      {files.map((file) => <article key={file.id} className="overflow-hidden rounded-xl border bg-background">
-        {file.preview && <img src={file.preview} alt={file.title} className={cn("w-full object-contain", file.shape === "1:1" ? "aspect-square" : "aspect-[4/5]")} />}
-        <div className="space-y-2 p-3">
-          <h3 className="font-semibold">{file.title}</h3>
-          <div className="flex flex-wrap items-start gap-2">
-            {file.actions?.filter((action) => !action.confirm).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} />)}
-            <DownloadPhoto file={file} />
-            {file.actions?.filter((action) => action.confirm).map((action) => <FileActionButton key={action.id} page={page} api={api} part={part} file={file} action={action} iconOnly />)}
-          </div>
-        </div>
-      </article>)}
-      {find(page, "photo-failures")?.steps?.map((step) => {
-        const retry = find(page, `photos-redo-${step.id}`);
-        const forget = find(page, `photos-forget-${step.id}`);
-        return <article key={step.id} className="flex min-h-64 flex-col justify-center gap-2 rounded-xl border border-dashed border-amber-700/60 bg-amber-950/20 p-4">
-          <h3 className="font-semibold">{step.title}</h3>
-          <p className="text-sm text-amber-200">{step.reason}</p>
-          <div className="flex gap-2">
-            {retry && <ActionButton page={page} api={api} part={retry} />}
-            {forget && <ActionButton page={page} api={api} part={forget} variant="outline" className="h-10 w-10" iconLabel={forget.label}><Trash2 className="size-4" /></ActionButton>}
-          </div>
-        </article>;
-      })}
-      <button type="button" onClick={more} className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-xl border border-dashed hover:border-primary">
-        <Plus />Make more photos<span className="text-sm text-muted-foreground">Choose more scenes</span>
-      </button>
+    <div className="space-y-3 p-4">
+      <div>
+        <h3 className="font-display font-semibold">{row.title}</h3>
+        <p className="mt-1 text-xs font-medium text-destructive">Could not make</p>
+      </div>
+      <FailureDetails page={page} api={api} row={row} />
     </div>
+  </article>;
+}
+
+function PendingResult({ row }: { row: ProgressRow }) {
+  return <article className="overflow-hidden rounded-xl border border-border bg-card/45">
+    <div className="flex aspect-[4/5] items-center justify-center bg-muted"><Clock3 className="h-12 w-12 text-muted-foreground" /></div>
+    <div className="space-y-1 p-4"><h3 className="font-display font-semibold">{row.title}</h3><p className="text-xs capitalize text-muted-foreground">{row.status}</p></div>
+  </article>;
+}
+
+function ResultsState({ page, api, part, rows }: { page: Page; api: Api; part?: Part; rows: ProgressRow[] }) {
+  const files: FileItem[] = part?.files ?? [];
+  return <section aria-labelledby="wingman-photo-results" className="space-y-6">
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Step 4 of 4</p>
+      <h1 id="wingman-photo-results" className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Pick your favorites</h1>
+      <p className="mt-2 text-sm leading-6 text-muted-foreground sm:text-base">Keep the photos you want to use. Remove the rest.</p>
+    </div>
+    <PhotoSteps page={page} active={4} />
+    <div className="grid gap-4 sm:grid-cols-3">{resultRows(rows, files).map((row) => {
+      if (row.status === "failed") return <FailedResult key={row.id} page={page} api={api} row={row} />;
+      const file = fileForScene(files, row);
+      return part && file ? <ResultCard key={file.id} page={page} api={api} part={part} file={file} title={row.title} /> : <PendingResult key={row.id || row.title} row={row} />;
+    })}</div>
   </section>;
 }
 
-function WatchRedo({ page, api, job }: { page: Page; api: Api; job: ListedJob }) {
-  useAddonAction(api, job, page);
-  return null;
-}
-
 export function WingmanPhotos({ page, api }: { page: Page; api: Api }) {
-  const steps = find(page, "photo-guide")?.steps ?? [];
-  const stage = steps.findIndex((step) => step.state === "current");
-  const current = steps[stage]?.id;
   const references = find(page, "photo-references");
+  const scenes = find(page, "photo-scene-help") || findAll(page, "photo-idea-").length > 0;
+  const progress = find(page, "photo-progress");
   const results = find(page, "photos");
-  const make = find(page, "photos-make");
-  const navigation = find(page, "photos-stage");
-  const run = useAddonAction(api, { part: "photos-stage" }, page, navigation?.action);
-  const go = (step?: AddonStep) => {
-    if (navigation && step?.id && !step.reason) void run.run({ stage: step.id });
-  };
-  const previous = steps[stage - 1];
-  const next = steps[stage + 1];
-  return <main className="mx-auto w-full max-w-[800px] space-y-4 px-4 py-8 sm:px-5">
-    <header className="space-y-1"><h1 className="text-2xl font-bold">{page.title}</h1><p className="text-muted-foreground">{page.intro}</p></header>
-    <PhotoSteps steps={steps} disabled={run.running || !navigation} go={go} />
-    {current === "references" && references && <ReferenceState page={page} api={api} part={references} />}
-    {current === "scenes" && <SceneState page={page} api={api} />}
-    {make && <MakingState page={page} api={api} part={make} visible={current === "making"} />}
-    {current === "results" && results && <ResultsState page={page} api={api} part={results} more={() => go(steps[1])} />}
-    {page.jobs?.filter((job) => job.fileAction === "redo" ? current !== "results"
-      : job.part.startsWith("photos-redo-") && (current !== "results" || !find(page, "photo-failures")?.steps?.some((step) => `photos-redo-${step.id}` === job.part))).map((job) => <WatchRedo key={job.job} page={page} api={api} job={job} />)}
-    <div className="flex flex-wrap justify-between gap-2">
-      {previous && <Button variant="outline" onClick={() => go(previous)} disabled={run.running}>← Back: {cleanStepTitle(previous.title)}</Button>}
-      {next && <Button className="ml-auto" onClick={() => go(next)} disabled={run.running || !!next.reason} title={next.reason}>Next: {cleanStepTitle(next.title)} →</Button>}
-    </div>
-    <StatusText answer={run.answer} />
+  const rows = useMemo(() => progressRows(page), [page]);
+  const stillMaking = rows.some((row) => row.status === "making" || row.status === "waiting");
+  const state = useMemo(() => progress ? (stillMaking ? "making" : "results") : references ? "references" : scenes ? "scenes" : results ? "results" : "unknown", [progress, stillMaking, references, scenes, results]);
+  return <main className="mx-auto w-full max-w-[980px] p-4 pb-12 sm:p-6 lg:px-8">
+    <div className="mb-6 text-xs font-medium text-muted-foreground"><span className="text-foreground">Wingman</span><span className="mx-2">/</span>Photos</div>
+    {state === "references" && references && <ReferenceState page={page} api={api} part={references} />}
+    {state === "scenes" && <SceneState page={page} api={api} />}
+    {state === "making" && <MakingState page={page} api={api} results={results} />}
+    {state === "results" && <ResultsState page={page} api={api} part={results} rows={rows} />}
+    {state === "unknown" && <div className="rounded-xl border border-border bg-card p-5"><p role="status">Photos are not ready to show yet.</p></div>}
   </main>;
 }
