@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { personLabel } from "@/components/timeline/people";
@@ -664,6 +664,7 @@ function StepsPart({ part, addon }: { part: Part; addon: string }) {
 }
 
 function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: string }) {
+  const { search, hash } = useLocation();
   const people = part.people ?? [];
   return people.length ? (
     <ul className="space-y-2">
@@ -673,7 +674,7 @@ function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: s
         const app = person.app === "other" ? undefined : person.app;
         const link = (
           <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}${tab ? `?tab=${tab}` : ""}`}
-            state={page ? { fromAddon: { addon, page } } : undefined}>
+            state={page ? { fromAddon: { addon, page, search, hash } } : undefined}>
             {name}
           </Link>
         );

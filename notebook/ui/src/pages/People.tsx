@@ -54,10 +54,12 @@ export default function People() {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = addonPersonTab(searchParams.get("tab"));
   const openingTab = routePersonId ? requestedTab : undefined;
-  const origin: { addon?: unknown; page?: unknown } | undefined = state?.fromAddon;
+  const origin: { addon?: unknown; page?: unknown; search?: unknown; hash?: unknown } | undefined = state?.fromAddon;
+  const returnSearch = typeof origin?.search === "string" && origin.search.startsWith("?") ? origin.search : "";
+  const returnHash = typeof origin?.hash === "string" && origin.hash.startsWith("#") ? origin.hash : "";
   const addonReturnPath = typeof origin?.addon === "string" && addonIdPattern.test(origin.addon) &&
     typeof origin.page === "string" && addonIdPattern.test(origin.page)
-    ? addonPagePath(origin.addon, origin.page) : undefined;
+    ? `${addonPagePath(origin.addon, origin.page)}${returnSearch}${returnHash}` : undefined;
   // A person beside the tree needs a wide window; below PANE_BREAKPOINT the person takes the whole
   // pane, as on a phone, and the tree's back button leads back (#887).
   const stacked = !usePanesTogether();

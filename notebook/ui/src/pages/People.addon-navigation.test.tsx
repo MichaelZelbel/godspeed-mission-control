@@ -3,7 +3,7 @@ import { dehydrate, hydrate, QueryClient, QueryClientProvider } from "@tanstack/
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { WAIT } from "@/test/wait-limits";
-import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes, parsePath, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AddonPart, type Api, type Part } from "@/components/addons/AddonParts";
 import type { Person } from "@/hooks/usePeople";
@@ -121,6 +121,14 @@ function PersonRoute() {
   </>;
 }
 
+function GuidedDatesRoute() {
+  const { pathname, search, hash } = useLocation();
+  return <>
+    <output aria-label="Dates address">{pathname}{search}{hash}</output>
+    <AddonPart part={part} api={api} addon="wingman" page="dates" listing={{}} />
+  </>;
+}
+
 function view(path = addonPath, { cachedBeforeUpgrade = false, fromAddon = false } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 300_000 } } });
   if (cachedBeforeUpgrade) {
@@ -132,12 +140,11 @@ function view(path = addonPath, { cachedBeforeUpgrade = false, fromAddon = false
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[{
-        pathname: path.split("?")[0],
-        search: path.includes("?") ? `?${path.split("?")[1]}` : "",
+        ...parsePath(path),
         state: fromAddon ? { fromAddon: { addon: "wingman", page: "dates" } } : undefined,
       }]}>
         <Routes>
-          <Route path={addonPath} element={<AddonPart part={part} api={api} addon="wingman" page="dates" listing={{}} />} />
+          <Route path={addonPath} element={<GuidedDatesRoute />} />
           <Route path="/dashboard/people/:id?" element={<PersonRoute />} />
         </Routes>
       </MemoryRouter>
@@ -188,6 +195,17 @@ it.each([false, true])("opens the requested tab and returns to Dates (stacked: %
   expect(link("Back to add-on page")).toHaveAttribute("href", addonPath);
   open("Back to add-on page");
   expect(link(mara.name)).toBeVisible();
+});
+
+it("returns to the guided Dates address and section", async () => {
+  const guidedAddress = `${addonPath}?guide=1#addon-part-dates`;
+  view(guidedAddress);
+  open(mara.name);
+  await screen.findByText("Wingman date", undefined, WAIT);
+  selected("Conversation");
+  expect(link("Back to add-on page")).toHaveAttribute("href", guidedAddress);
+  open("Back to add-on page");
+  expect(screen.getByLabelText("Dates address")).toHaveTextContent(guidedAddress);
 });
 
 it.each([
