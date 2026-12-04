@@ -7,8 +7,8 @@ Run with the assistant's own Python, the one that can import its modules:
 
 WHAT IT DOES AND DOES NOT DO. A voice note in a chat is understood by the assistant itself: it
 reads which service is to do it from its own settings (stt.provider, and the model at
-stt.elevenlabs.model_id - the keys notebook/core/voice-replies.mjs writes and
-tools/transcription_tools.py reads), and then calls that service. This asks the assistant's own
+stt.elevenlabs.model_id - the keys notebook/core/voice-replies.mjs writes and the Hermes
+transcription dispatcher reads), and then calls that service. This asks the assistant's own
 modules for both halves: the settings decide, and the assistant's own ElevenLabs transcription does
 the work, with the key out of the assistant's .env, where Settings saved it. It does not run a
 gateway and does not need a chat account, which is why the scenario needs no Telegram.
@@ -100,6 +100,9 @@ def main():
     ap.add_argument("--call", required=True)
     a = ap.parse_args()
 
+    os.environ["HERMES_HOME"] = os.path.abspath(a.home)
+    # Hermes resolves the key itself on newer installs. Use the key saved in this profile.
+    os.environ.pop("ELEVENLABS_API_KEY", None)
     if a.source:
         sys.path.insert(0, a.source)
     # Hermes 0.22 keeps no venv: its own packages are found only once its own bootstrap has run, as
@@ -122,14 +125,16 @@ def main():
         fail("the assistant has no ElevenLabs key in its .env, so a voice note could not be sent")
 
     try:
-        from tools.transcription_cloud import _transcribe_elevenlabs as transcribe
-        from tools.transcription_common import DEFAULT_ELEVENLABS_STT_MODEL as default_model
-        from tools.transcription_tools import _BUILTIN_MODEL_KEYS as model_keys
+        # Hermes keeps this dispatcher import for older callers. On newer installs it resolves
+        # to speech.transcription.transcriber, which is what the gateway imports directly.
+        from tools.transcription_tools import _BUILTIN_MODEL_KEYS, _transcribe_elevenlabs as transcribe
     except ImportError as error:
         fail("the assistant's own transcription could not be loaded with this Python: %s" % error)
 
-    section, key_name = model_keys["elevenlabs"][0], model_keys["elevenlabs"][1]
+    section, key_name, default_model = _BUILTIN_MODEL_KEYS["elevenlabs"][:3]
     model = config_value(config, ["stt", section, key_name]) or default_model
+    sys.stderr.write("Hermes transcription resolved to %s.%s at %s\n" %
+                     (transcribe.__module__, transcribe.__name__, inspect.getfile(transcribe)))
     arguments, answer = call_with(transcribe, a.audio, key, model)
 
     text = answer
