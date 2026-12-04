@@ -1,6 +1,7 @@
+import {readAddonPage} from '../shared/addon-page.mts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readAddonPage,readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
+import {readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
 
 for(const [name,read,extra] of [
   ['choices',readChoices,{}],

@@ -1,9 +1,7 @@
 import {addonIdPattern,addonJobPattern} from './addon-routes.mjs';
-import {validPersonPresentation} from './addon-people.mts';
 
 const text = value => typeof value === 'string';
 const id = value => text(value) && addonIdPattern.test(value);
-const entries = (value, valid) => Array.isArray(value) && value.every(valid);
 
 const boundedText = (value, max) => text(value) && value.length <= max && value.trim().length > 0;
 
@@ -21,6 +19,7 @@ function readOptions(value, discussion) {
 }
 
 export const readChoices = value => readOptions(value, false);
+/** @returns {import('./addon-people.mts').PersonDiscussion[]} */
 export const readDiscussions = value => readOptions(value, true);
 
 /** @typedef {{person:string,id:string}} DiscussionSelector */
@@ -52,37 +51,6 @@ export function validJobScope(value) {
     (value.file === undefined && value.fileAction === undefined) ||
     (id(value.file) && id(value.fileAction))
   );
-}
-
-/** @typedef {import('./addon-people.mts').ProjectedPersonRow} ProjectedPersonRow */
-/** @returns {row is ProjectedPersonRow} */
-function validProjectedPersonRow(row) {
-  return validPersonPresentation(row) && (row.discussions === undefined || Boolean(readDiscussions(row.discussions)));
-}
-
-export function readAddonPage(value) {
-  if (id(value?.id) && text(value.title) &&
-      (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
-      entries(value.parts, part => text(part?.kind) &&
-        (part.continuable === undefined || typeof part.continuable === 'boolean') &&
-        (part.kind !== 'files' || validFilesPart(part)) &&
-        (part.kind !== 'steps' || validStepsPart(part)) &&
-        (part.kind !== 'people' || entries(part.people, validProjectedPersonRow))) &&
-      (value.jobs === undefined || entries(value.jobs, job => validJobScope(job) && validJobId(job.job)))) return value;
-  throw new Error('The add-on returned a page the notebook could not read.');
-}
-
-function validStepsPart(part) {
-  return id(part.id) && entries(part.steps, step => text(step?.title) && text(step.state) &&
-    ((step.page === undefined && step.part === undefined) || (id(step.page) && id(step.part))));
-}
-
-function validFilesPart(part) {
-  return id(part.id) && entries(part.files, file => id(file?.id) && text(file.title) && text(file.state) &&
-    text(file.download) && (file.preview === undefined || text(file.preview)) &&
-    entries(file.actions, action => { try { readPublicFileAction(action); return true; } catch { return false; } }) &&
-    entries(part.uploads, upload => id(upload?.kind) && text(upload.title) && text(upload.url)) &&
-    (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url))));
 }
 
 /** @typedef {{state:'done'|'failed'|'working'|'ask',message:string,refresh?:boolean,job?:string,phase?:string,progress?:number,choices?:Array<{id:string,title:string}>}} ActionReply */

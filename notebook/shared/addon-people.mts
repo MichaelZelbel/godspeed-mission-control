@@ -5,36 +5,48 @@ export function addonPersonTab(value: unknown): AddonPersonTab | undefined {
   return Object.values(PERSON_TABS).find(tab => tab === value);
 }
 
-type PersonPresentation = { note?: string; open_tab?: AddonPersonTab; app?: string };
+const isText = (value: unknown): value is string => typeof value === 'string';
+const isTab = (value: unknown): value is AddonPersonTab => addonPersonTab(value) !== undefined;
+const isAppSlug = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+
+const presentationFields = { note: isText, open_tab: isTab, app: isAppSlug };
+type Guarded<T> = T extends (value: unknown) => value is infer Value ? Value : never;
+type PersonPresentation = {
+  [Key in keyof typeof presentationFields]?: Guarded<(typeof presentationFields)[Key]>;
+};
+
+export type PersonDiscussion = { id: string; title: string; prompt: string };
 
 export type ProjectedPersonRow = PersonPresentation & {
   id: string;
   name: string;
-  discussions?: { id: string; title: string; prompt: string }[];
+  discussions?: PersonDiscussion[];
 };
 
-export function isPersonAppSlug(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+export const peopleRowKeys = new Set([
+  'id', 'name', 'discussions', 'person', 'stage', ...Object.keys(presentationFields),
+]);
+
+export function readPersonPresentation(row: Record<string, unknown>, line: (value: unknown) => string): PersonPresentation {
+  const values = { ...row, note: line(row.note) };
+  return Object.fromEntries(Object.entries(presentationFields)
+    .filter(([key, valid]) => values[key] !== '' && valid(values[key]))
+    .map(([key]) => [key, values[key]]));
 }
 
 export function validPersonPresentation(value: unknown): value is Omit<ProjectedPersonRow, 'discussions'> {
   if (!value || typeof value !== 'object') return false;
-  const row = value as Record<string, unknown>;
-  return typeof row.id === 'string' && !!row.id.trim() && typeof row.name === 'string' &&
-    (row.note === undefined || typeof row.note === 'string') &&
-    (row.open_tab === undefined || addonPersonTab(row.open_tab) !== undefined) &&
-    (row.app === undefined || isPersonAppSlug(row.app));
+  const row: Record<string, unknown> = { ...value };
+  return isText(row.id) && !!row.id.trim() && isText(row.name) &&
+    Object.entries(presentationFields).every(([key, valid]) => row[key] === undefined || valid(row[key]));
 }
 
 export function projectPersonRow(
-  id: string, name: string, presentation: PersonPresentation, discussions: ProjectedPersonRow['discussions'],
+  id: string, name: unknown, presentation: PersonPresentation, discussions: ProjectedPersonRow['discussions'],
 ): ProjectedPersonRow {
-  const { note, open_tab, app } = presentation;
   return {
-    id, name,
-    ...(note ? { note } : {}),
-    ...(open_tab ? { open_tab } : {}),
-    ...(app ? { app } : {}),
+    ...presentation, id, name: isText(name) ? name : '',
     ...(discussions ? { discussions } : {}),
   };
 }

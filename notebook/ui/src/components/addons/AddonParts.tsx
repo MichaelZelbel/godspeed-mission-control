@@ -18,12 +18,12 @@ import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { openAddonChat } from "./AddonChatDock";
 import { addonPagePath } from "@/lib/addon-pages";
 import type { ActionReply, PublicFileAction } from "../../../../shared/addon-wire.mjs";
-import type { ProjectedPersonRow } from "../../../../shared/addon-people.mts";
+import type { AddonPartModel } from "../../../../shared/addon-page.mts";
 import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
-export type Part = { kind: string; id?: string; title?: string; binding?: string; people?: ProjectedPersonRow[]; [key: string]: any };
+export type Part = AddonPartModel;
 export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type { JobScope } from "../../../../shared/addon-routes.mjs";

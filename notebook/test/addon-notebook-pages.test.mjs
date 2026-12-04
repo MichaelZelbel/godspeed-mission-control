@@ -1,3 +1,4 @@
+import {readAddonPage} from '../shared/addon-page.mts';
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import childProcess,{execFile} from 'node:child_process';
@@ -428,6 +429,10 @@ test('people discussions project only onto eligible matching contacts',async t=>
   const save=(name,relationship,extra={})=>w.service.store.save('contacts',{name,relationship,...extra});
   const a=save('Ada','dating'),b=save('Bea','dating',{ai_visibility:'hidden'}),c=save('Cam','friend');
   const legacy=save('Legacy contact','dating');
+  const nameless=[
+    w.service.store.save('contacts',{relationship:'dating'}),
+    ...[null,42,{first:'Mara'},['Mara'],''].map(name=>save(name,'dating')),
+  ];
   const mara=save('Mara Klein','dating',{
     metadata:{wingman:{version:1,id:'p-4a5b6c',app:'feeld',stage:'date-planned'}},
     app_mappings:{feeld:{display_name:'Starling'},discord:{display_name:'mara.k'}},
@@ -447,11 +452,13 @@ test('people discussions project only onto eligible matching contacts',async t=>
   };
   const {status,body}=await load();
   assert.equal(status,200);
-  assert.deepEqual(new Map(body.parts[2].people.map(person=>[person.id,person])),new Map([
+  const decoded=readAddonPage(body);
+  assert.deepEqual(new Map(decoded.parts[2].people.map(person=>[person.id,person])),new Map([
     [a.id,{id:a.id,name:'Ada',note:'Ada display line',open_tab:'profile',discussions:[topic]}],
     [b.id,{id:b.id,name:'Bea',note:'Owner-only line'}],
     [legacy.id,{id:legacy.id,name:'Legacy contact',discussions:[topic]}],
     [mara.id,{id:mara.id,name:'Mara Klein',note,open_tab:'conversation',app:'feeld'}],
+    ...nameless.map(({id})=>[id,{id,name:''}]),
   ]));
   assert.doesNotMatch(JSON.stringify(body),/Hidden prompt|Unmatched prompt/);
   const discuss=(person,extra={})=>w.post('/api/functions/addon-chat',{

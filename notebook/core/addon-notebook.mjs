@@ -1,5 +1,5 @@
 import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
-import {addonPersonTab,isPersonAppSlug,projectPersonRow} from '../shared/addon-people.mts';
+import {peopleRowKeys,readPersonPresentation,projectPersonRow} from '../shared/addon-people.mts';
 import {readActionReply,readDiscussions,validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import {visibleRows} from './visibility.mjs';
 import fs from 'node:fs';
@@ -17,7 +17,6 @@ export const addonRevision=record=>record?JSON.stringify([record.commit,record.c
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
-const peopleRowKeys=new Set(['id','discussions','name','person','note','open_tab','app','stage']);
 
 function uniqueEntries(value,key){
   const entries=list(value);
@@ -76,14 +75,10 @@ function part(raw,seen){
         if(typeof row?.id!=='string'||!row.id.trim()||ids.has(row.id)||
            Object.keys(row).some(key=>!peopleRowKeys.has(key)))throw Error(PAGES_FAILED);
         ids.add(row.id);
-        const note=line(row.note),open_tab=addonPersonTab(row.open_tab);
-        const app=isPersonAppSlug(row.app)?row.app:undefined;
         return {
           id:row.id,
           discussions:Object.hasOwn(row,'discussions')?readDiscussions(row.discussions):[],
-          ...(note?{note}:{}),
-          ...(open_tab?{open_tab}:{}),
-          ...(app?{app}:{}),
+          ...readPersonPresentation(row,line),
         };
       });
     }
