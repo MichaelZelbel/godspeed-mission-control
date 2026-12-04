@@ -6,6 +6,8 @@ export function addonPersonTab(value: unknown): AddonPersonTab | undefined {
 }
 
 const isText = (value: unknown): value is string => typeof value === 'string';
+export const isPeopleRecordId = (value: unknown): value is string => isText(value) && !!value.trim();
+
 const isTab = (value: unknown): value is AddonPersonTab => addonPersonTab(value) !== undefined;
 const isAppSlug = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
@@ -38,7 +40,7 @@ export function readPersonPresentation(row: Record<string, unknown>, line: (valu
 export function validPersonPresentation(value: unknown): value is Omit<ProjectedPersonRow, 'discussions'> {
   if (!value || typeof value !== 'object') return false;
   const row: Record<string, unknown> = { ...value };
-  return isText(row.id) && !!row.id.trim() && isText(row.name) &&
+  return isPeopleRecordId(row.id) && isText(row.name) &&
     Object.entries(presentationFields).every(([key, valid]) => row[key] === undefined || valid(row[key]));
 }
 

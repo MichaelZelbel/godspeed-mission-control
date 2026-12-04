@@ -1,5 +1,5 @@
 import {addonIdPattern as idPattern,addonJobPattern as jobPattern,jobScope} from '../shared/addon-routes.mjs';
-import {peopleRowKeys,readPersonPresentation,projectPersonRow} from '../shared/addon-people.mts';
+import {isPeopleRecordId,peopleRowKeys,readPersonPresentation,projectPersonRow} from '../shared/addon-people.mts';
 import {readActionReply,readDiscussions,validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import {visibleRows} from './visibility.mjs';
 import fs from 'node:fs';
@@ -72,7 +72,7 @@ function part(raw,seen){
       const ids=new Set();
       if(!Array.isArray(raw.people))throw Error(PAGES_FAILED);
       out.people=raw.people.map(row=>{
-        if(typeof row?.id!=='string'||!row.id.trim()||ids.has(row.id)||
+        if(!isPeopleRecordId(row?.id)||ids.has(row.id)||
            Object.keys(row).some(key=>!peopleRowKeys.has(key)))throw Error(PAGES_FAILED);
         ids.add(row.id);
         return {

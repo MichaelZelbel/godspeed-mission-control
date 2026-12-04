@@ -53,4 +53,3 @@ function validFilesPart(part: Record<string, unknown>) {
     entries(part.uploads, upload => record(upload) && id(upload.kind) && text(upload.title) && text(upload.url)) &&
     (part.downloadAll === undefined || (record(part.downloadAll) && text(part.downloadAll.title) && text(part.downloadAll.url))));
 }
-

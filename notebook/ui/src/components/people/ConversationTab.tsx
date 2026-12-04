@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Brain, Heart, Shield, Sparkles, Waves } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
@@ -75,7 +75,7 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
     return () => { current = false; };
   }, [personId, settingsAttempt]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (settingsStatus === "ready" && initialContext && initialContext !== appliedContextRef.current) {
       appliedContextRef.current = initialContext;
       setContext((prev) => initialContext + (prev ? `\n\n${prev}` : ""));
