@@ -57,6 +57,29 @@ it("shows five visual reference slots and uploads directly from an empty slot", 
   expect(await screen.findByText("Photo added.", undefined, WAIT)).toBeVisible();
 });
 
+it("keeps a refused reference removal and its reason beside the photo after refresh", async () => {
+  const client = api();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.mocked(client.act).mockResolvedValue({ state: "failed", message: "Wingman could not remove this photo." });
+  const referencePage = () => page([{
+    kind: "files", id: "photo-references", files: [{
+      id: "ref-1", title: "Reference photo 1", preview: "/one.jpg", download: "/download/ref-1",
+      actions: [{ id: "remove", title: "Remove", confirm: true }],
+    }],
+  }]);
+  const { rerender } = render(<WingmanPhotos page={referencePage()} api={client} />);
+
+  fireEvent.click(screen.getByRole("button", { name: "Remove Reference photo 1" }));
+  expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent("Wingman could not remove this photo.");
+  expect(client.act).toHaveBeenCalledExactlyOnceWith(
+    { part: "photo-references", file: "ref-1", fileAction: "remove" }, {}, null, true, undefined,
+  );
+  rerender(<WingmanPhotos page={referencePage()} api={client} />);
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(screen.getByRole("img", { name: "Reference photo 1" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Download Reference photo 1" })).toHaveAttribute("href", "/download/ref-1");
+});
+
 it("shows named scene cards, accepts only a stated activity, and makes the selected count", async () => {
   const client = api();
   render(<WingmanPhotos page={page([guide,
@@ -233,17 +256,33 @@ it.each(["making", "favorites"] as const)("binds the %s preview, Download and Re
   }
 
   rerender(<WingmanPhotos page={generation("current", false)} api={client} />);
+  expect(screen.getByText("unavailable")).toBeVisible();
+  if (view === "making") expect(screen.getByText("0 ready")).toBeVisible();
   expect(screen.queryByRole("img", { name: "New first photo" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: `Remove ${title}` })).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: `Download ${title}` })).not.toBeInTheDocument();
 });
 
-it("lists legacy files separately when the declaration has no scene file IDs", async () => {
-  const client = api();
+it.each(["making", "favorites"] as const)("hides older photos when the %s run has no file IDs", (view) => {
   render(<WingmanPhotos page={page([
     { kind: "steps", id: "photo-progress", steps: [
       { id: "lead", title: "First photo: Ready", status: "done", state: "done" },
+      ...(view === "making" ? [{ id: "full-length", title: "Full-length: Waiting", state: "todo" }] : []),
     ] },
+    { kind: "files", id: "photos", files: [
+      { id: "previous", title: "1. First photo", preview: "/previous.jpg", download: "/download/previous" },
+    ] },
+  ])} api={api()} />);
+
+  expect(screen.getByText("unavailable")).toBeVisible();
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Download/ })).not.toBeInTheDocument();
+  if (view === "making") expect(screen.getByText("0 ready")).toBeVisible();
+});
+
+it("lists standalone legacy files with their individual actions", async () => {
+  const client = api();
+  render(<WingmanPhotos page={page([
     { kind: "files", id: "photos", files: ["previous", "current"].map(id => ({
       id, title: "1. First photo", preview: `/${id}.jpg`,
       actions: [{ id: "remove", title: "Remove", confirm: false }],
