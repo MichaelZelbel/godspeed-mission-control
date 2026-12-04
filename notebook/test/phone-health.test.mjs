@@ -13,7 +13,7 @@ import {QueryService} from '../core/query.mjs';
 import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
-import {createService} from '../server/main.mjs';
+import {createService,startupTrace} from '../server/main.mjs';
 import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
@@ -281,7 +281,7 @@ async function webDoor(service){
  };
 }
 
-test('the receiver on a server: a wrong token stores nothing, the right one keeps the day, nothing logs the token or the sender',async t=>{
+test('the receiver on a server: a wrong token stores nothing, the right one keeps the day, and logs keep the upload private',async t=>{
  process.env.GODSPEED_NOW=UPLOAD_NOW;const root=serverRoot('godspeed-phone-server-'),service=await createService({root,port:0,webPort:0}),logged=[];
  const originals={error:console.error,log:console.log,warn:console.warn};
  for(const name of Object.keys(originals))console[name]=(...args)=>logged.push(args.join(' '));
@@ -291,9 +291,10 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  for(const route of ['/ingest/'+token.slice(1),'/ingest/','/ingest','/ingest/'+token+'/x'])assert.equal((await request(port,route,{method:'POST',body:{data:{}}})).status,404,route);
  assert.equal((await request(port,'/ingest/'+token)).status,404);
  assert.equal(fs.existsSync(raw),false);
- const body={data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',123])])};
+ const stepCount=123;
+ const body={data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',stepCount])])};
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',body})).status,200);
- assert.equal(days(service.store)['2026-11-04 steps'],123);
+ assert.equal(days(service.store)['2026-11-04 steps'],stepCount);
  if(process.platform!=='win32'){
   assert.equal(fs.statSync(raw).mode&0o777,0o700);
   for(const file of fs.readdirSync(raw))assert.equal(fs.statSync(path.join(raw,file)).mode&0o777,0o600);
@@ -303,7 +304,18 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  const before=fs.readdirSync(raw).map(f=>fs.readFileSync(path.join(raw,f),'utf8'));
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',raw:'{"data":{"pad":"'+'x'.repeat(21*1024*1024)+'"}}'})).status,413);
  assert.deepEqual(fs.readdirSync(raw).map(f=>fs.readFileSync(path.join(raw,f),'utf8')),before);
- assert.ok(!logged.some(line=>line.includes(token)||line.includes('127.0.0.1')||line.includes('123')),logged.join('\n'));
+ const stepDigits=String(stepCount),sender='127.0.0.1';
+ const timestamp=at(`2026-11-29T12:00:40.${stepDigits.padStart(3,'0')}Z`);
+ const trace=startupTrace('index-published',timestamp);
+ const startupTimestamp=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (?=startup )/;
+ const leaksPrivateData=line=>line.includes(token)||line.includes(sender)||line.replace(startupTimestamp,'').includes(stepDigits);
+ assert.ok(trace.match(startupTimestamp)?.[0].includes(stepDigits),'the startup timestamp must contain the posted step count');
+ assert.equal(leaksPrivateData(trace),false,'a benign startup timestamp may contain the step count');
+ for(const [field,detail] of [['step count',`qty=${stepDigits}`],['ingest token',`route=/ingest/${token}`],['sender address',`remote=${sender}`]]){
+  assert.equal(leaksPrivateData(`${trace} ${detail}`),true,`detects a logged ${field} in a startup trace`);
+  assert.equal(leaksPrivateData(`Godspeed Mission Control: a phone upload was not kept: ${detail}`),true,`detects a logged ${field} in an ordinary diagnostic`);
+ }
+ assert.ok(!logged.some(leaksPrivateData),logged.join('\n'));
 });
 
 test('the next accepted upload closes the quiet-phone deadline before another daily check',async t=>{
