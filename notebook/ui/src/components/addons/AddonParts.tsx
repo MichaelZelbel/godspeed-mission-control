@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { personLabel } from "@/components/timeline/people";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -667,12 +668,13 @@ function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: s
   return people.length ? (
     <ul className="space-y-2">
       {people.map(person => {
+        const name = personLabel(person);
         const tab = person.open_tab;
         const app = person.app === "other" ? undefined : person.app;
         const link = (
           <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}${tab ? `?tab=${tab}` : ""}`}
             state={page ? { fromAddon: { addon, page } } : undefined}>
-            {person.name}
+            {name}
           </Link>
         );
         return (
@@ -688,8 +690,8 @@ function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: s
             ) : link}
             {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
               className="h-auto min-h-10 max-w-full whitespace-normal break-all text-left"
-              aria-label={`${title} for ${person.name}`}
-              onClick={() => openAddonChat(addon, page, { label: `${person.name} · ${title}`, discussion: { person: person.id, id } })}
+              aria-label={`${title} for ${name}`}
+              onClick={() => openAddonChat(addon, page, { label: `${name} · ${title}`, discussion: { person: person.id, id } })}
             >{title}</Button>)}
           </li>
         );

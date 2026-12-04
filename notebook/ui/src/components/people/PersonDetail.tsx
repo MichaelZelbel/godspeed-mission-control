@@ -92,7 +92,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
   const [editingNotes, setEditingNotes] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
   const [activePersonTab, setActivePersonTab] = useState<string>(openingTab ?? PERSON_TABS.profile);
-  const [conversationContext, setConversationContext] = useState("");
+  const [pendingReflection, setPendingReflection] = useState("");
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergePrefillId, setMergePrefillId] = useState<string | null>(null);
 
@@ -383,7 +383,8 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
             </TabsContent>
 
             <TabsContent value={PERSON_TABS.conversation} className="mt-0">
-              <ConversationTab personId={person.id} personName={shownName} initialContext={conversationContext} />
+              <ConversationTab personId={person.id} personName={shownName} pendingReflection={pendingReflection}
+                consumeReflection={() => setPendingReflection("")} />
             </TabsContent>
 
             <TabsContent value="timeline" className="mt-0">
@@ -392,7 +393,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
                 personName={shownName}
                 people={people.map((p) => ({ id: p.id, name: personLabel(p), relationship: null }))}
                 onAskMira={(context) => {
-                  setConversationContext(context);
+                  setPendingReflection(context);
                   setActivePersonTab(PERSON_TABS.conversation);
                 }}
               />

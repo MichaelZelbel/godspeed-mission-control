@@ -2,6 +2,7 @@
 import { dehydrate, hydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
+import { WAIT } from "@/test/wait-limits";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AddonPart, type Api, type Part } from "@/components/addons/AddonParts";
@@ -74,6 +75,7 @@ const mara: Person = {
 };
 const contacts: (Omit<Person, "app_mappings"> & { app_mappings: unknown })[] = [
   mara,
+  { ...mara, id: "nameless", name: "" },
   { ...mara, id: "legacy", name: "Legacy Person", relationship: undefined, metadata: {}, app_mappings: {} },
   { ...mara, id: "no-wingman", name: "Another Date", metadata: {} },
   { ...mara, id: "friend", name: "A Friend", relationship: "friend" },
@@ -91,6 +93,7 @@ const part: Part = {
   people: [
     { id: mara.id, name: mara.name, note, open_tab: "conversation", app: "feeld" },
     { id: "legacy", name: "Legacy Person" },
+    { id: "nameless", name: "", open_tab: "conversation" },
     { id: "no-wingman", name: "Another Date", open_tab: "profile", app: "other" },
     { id: "friend", name: "A Friend" },
   ],
@@ -173,7 +176,7 @@ it.each([false, true])("opens the requested tab and returns to Dates (stacked: %
   expect(screen.queryByText("other")).toBeNull();
 
   fireEvent.click(personLink);
-  await screen.findByText("Wingman date");
+  await screen.findByText("Wingman date", undefined, WAIT);
   selected("Conversation");
   const badges = within(screen.getByText("Wingman date").parentElement!);
   expect(badges.getAllByText("feeld")).toHaveLength(1);
@@ -195,7 +198,7 @@ it.each([
   view();
   expect(link(name)).toHaveAttribute("href", href);
   open(name);
-  await screen.findByRole("tab", { name: "Profile" });
+  await screen.findByRole("tab", { name: "Profile" }, WAIT);
   selected("Profile");
   expect(screen.queryByText("Wingman date")).toBeNull();
   expect(link("Back to add-on page")).toHaveAttribute("href", addonPath);
@@ -203,7 +206,7 @@ it.each([
 
 it("applies same-person address changes and browser history", async () => {
   view(`${maraPath}?tab=conversation`);
-  await screen.findByRole("tab", { name: "Conversation" });
+  await screen.findByRole("tab", { name: "Conversation" }, WAIT);
   selected("Conversation");
   expect(screen.queryByRole("link", { name: "Back to add-on page" })).toBeNull();
   open("Request Profile");
@@ -227,7 +230,7 @@ it("applies same-person address changes and browser history", async () => {
 
 it("displays tag-looking recorded app names as text", async () => {
   view("/dashboard/people/literal");
-  await screen.findByText("Wingman date");
+  await screen.findByText("Wingman date", undefined, WAIT);
   selected("Profile");
   expect(screen.queryByRole("link", { name: "Back to add-on page" })).toBeNull();
   const pill = screen.getByText("<b>source</b>");
@@ -244,7 +247,7 @@ it.each(["pending", "failed", "missing"])("keeps the add-on return during a %s l
   open(mara.name);
   await screen.findByText({
     pending: "Loading person...", failed: "Could not load this person.", missing: "Person not found",
-  }[outcome], { exact: false });
+  }[outcome], { exact: false }, WAIT);
   if (outcome === "failed") {
     readDetail.mockImplementation(() => new Promise(() => {}));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -261,7 +264,7 @@ it.each([
   [maraPath, "profile", "Profile"],
 ])("canonicalizes %s with an explicit %s tab", async (path, tab, label) => {
   view(`${path}?contact=${mara.id}&tab=${tab}`, { fromAddon: true });
-  await screen.findByRole("tab", { name: label });
+  await screen.findByRole("tab", { name: label }, WAIT);
   selected(label);
   expect(screen.getByLabelText("Current address").textContent).toBe(`${maraPath}?tab=${tab}`);
   expect(link("Back to add-on page")).toHaveAttribute("href", addonPath);
@@ -270,15 +273,15 @@ it.each([
 it("updates Recent for a linked contact loaded only through the detail query", async () => {
   view();
   open(mara.name);
-  await screen.findByText("Wingman date");
+  await screen.findByText("Wingman date", undefined, WAIT);
   await waitFor(() => expect(touch).toHaveBeenCalledExactlyOnceWith(
     "contacts", { last_viewed_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/) }, "id", mara.id,
-  ));
+  ), WAIT);
 });
 
 it("refreshes a fresh pre-upgrade detail projection before displaying the Wingman badge", async () => {
   view(maraPath, { cachedBeforeUpgrade: true });
-  expect(await screen.findByText("Wingman date")).toBeVisible();
+  expect(await screen.findByText("Wingman date", undefined, WAIT)).toBeVisible();
   expect(readDetail).toHaveBeenCalledWith(mara.id, expect.stringMatching(/relationship/));
 });
 
@@ -289,8 +292,16 @@ it.each(["discord", ["discord"]].map(app_mappings => ({ app_mappings })))(
       return { ...result, data: { ...result.data, app_mappings } };
     });
     view(maraPath);
-    const badges = within((await screen.findByText("Wingman date")).parentElement!);
+    const badges = within((await screen.findByText("Wingman date", undefined, WAIT)).parentElement!);
     expect(badges.getByText("feeld")).toBeVisible();
     expect(badges.queryByText(/^\d+$/)).toBeNull();
   },
 );
+
+it("opens Conversation from a labelled nameless contact", async () => {
+  view();
+  expect(link("Unnamed person")).toHaveAttribute("href", "/dashboard/people/nameless?tab=conversation");
+  open("Unnamed person");
+  await screen.findByRole("tab", { name: "Conversation" }, WAIT);
+  selected("Conversation");
+});

@@ -5,8 +5,10 @@ import { cn } from "@/lib/utils";
 import { chatMarkdownComponents, chatMarkdownPlugins } from "@/lib/chat-markdown";
 import { BRAND } from "@/lib/brand";
 
+export const CHAT_ROLES = ["user", "assistant"] as const;
+
 export interface ChatMessage {
-  role: "user" | "assistant";
+  role: typeof CHAT_ROLES[number];
   content: string;
   attachments?: { name: string; size: number }[];
   /** Notes this turn created, rendered as links to the new note. */

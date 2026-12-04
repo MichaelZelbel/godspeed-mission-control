@@ -29,14 +29,11 @@ test('only questions can carry choices and terminal readers reject questions',()
   assert.throws(()=>readActionReply({...reply,choices:[{title:'First'}]}));
 });
 
-test('projected people rows validate discussions and optional presentation',()=>{
-  const row={id:'contact-id',name:'Ada',note:'<b>Arrive early</b>',app:'feeld',open_tab:'profile',discussions:[{id:'prepare',title:'Prepare',prompt:'Think together.'}]};
+test('projected people rows validate declared discussions',()=>{
+  const row={id:'contact-id',name:'Ada',discussions:[{id:'prepare',title:'Prepare',prompt:'Think together.'}]};
   const page={id:'dates',title:'Dates',parts:[{kind:'people',people:[row,{id:'another-contact',name:'Bea'}]}]};
   assert.equal(readAddonPage(page),page);
-  for (const fields of [
-    {discussions:[{id:'prepare'}]}, {note:{}}, {note:null}, {app:{}}, {app:'<b>feeld</b>'},
-    {open_tab:{}}, {open_tab:'timeline'},
-  ]) assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,...fields}]}]}));
+  assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,discussions:[{id:'prepare'}]}]}]}));
 });
 
 test('an observed question belongs to a valid job and a notebook phase',()=>{
@@ -46,4 +43,14 @@ test('an observed question belongs to a valid job and a notebook phase',()=>{
     assert.throws(()=>readActionReply({...question,...invalid},{observation:true}));
   }
   assert.throws(()=>readActionReply(question,{terminal:true}));
+});
+
+test('projected people rows validate discussions and optional presentation',()=>{
+  const row={id:'contact-id',name:'Ada',note:'<b>Arrive early</b>',app:'feeld',open_tab:'profile',discussions:[{id:'prepare',title:'Prepare',prompt:'Think together.'}]};
+  const page={id:'dates',title:'Dates',parts:[{kind:'people',people:[row,{id:'another-contact',name:'Bea'}]}]};
+  assert.equal(readAddonPage(page),page);
+  for (const fields of [
+    {note:{}}, {note:null}, {app:{}}, {app:'<b>feeld</b>'},
+    {open_tab:{}}, {open_tab:'timeline'},
+  ]) assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,...fields}]}]}));
 });

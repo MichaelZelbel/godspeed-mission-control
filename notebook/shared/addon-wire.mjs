@@ -5,22 +5,27 @@ const id = value => text(value) && addonIdPattern.test(value);
 
 const boundedText = (value, max) => text(value) && value.length <= max && value.trim().length > 0;
 
-function readOptions(value, discussion) {
-  const keys = discussion ? ['id','title','prompt'] : ['id','title'];
+const choiceFields = { id, title: value => boundedText(value, 120) };
+const discussionFields = { ...choiceFields, prompt: value => boundedText(value, 500) };
+
+/** @typedef {Record<keyof typeof discussionFields, string>} PersonDiscussion */
+
+function readOptions(value, fields) {
+  const validators = Object.entries(fields);
   const seen = new Set();
   if (!Array.isArray(value) || value.length > 5 || !value.every(row => {
-    if (!row || typeof row !== 'object' || Object.keys(row).length !== keys.length ||
-        !keys.every(key => Object.hasOwn(row, key)) || !id(row.id) || seen.has(row.id) ||
-        !boundedText(row.title, 120) || discussion && !boundedText(row.prompt, 500)) return false;
+    if (!row || typeof row !== 'object' || Object.keys(row).length !== validators.length ||
+        !validators.every(([key, valid]) => Object.hasOwn(row, key) && valid(row[key])) ||
+        seen.has(row.id)) return false;
     seen.add(row.id);
     return true;
   })) throw new Error('The add-on returned invalid choices or discussions.');
   return value;
 }
 
-export const readChoices = value => readOptions(value, false);
-/** @returns {import('./addon-people.mts').PersonDiscussion[]} */
-export const readDiscussions = value => readOptions(value, true);
+export const readChoices = value => readOptions(value, choiceFields);
+/** @returns {PersonDiscussion[]} */
+export const readDiscussions = value => readOptions(value, discussionFields);
 
 /** @typedef {{person:string,id:string}} DiscussionSelector */
 /** @returns {DiscussionSelector} */

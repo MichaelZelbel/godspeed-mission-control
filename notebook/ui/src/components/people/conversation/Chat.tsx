@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ChatInput, type ChatAttachment } from "./ChatInput";
-import { ChatMessages, type ChatMessage } from "./ChatMessages";
+import { ChatMessages, CHAT_ROLES, type ChatMessage } from "./ChatMessages";
 import { BRAND } from "@/lib/brand";
 
 interface ChatProps {
@@ -18,17 +18,16 @@ interface ChatProps {
     status: "ready";
     context: { context: string; intent: string; presetTone: string; customTone: string };
   };
-  showContext: boolean;
   retrySettings: () => void;
 }
 
 function validSavedMessage(value: unknown): value is Pick<ChatMessage, "role" | "content"> {
   if (!value || typeof value !== "object") return false;
   const row: Record<string, unknown> = { ...value };
-  return (row.role === "user" || row.role === "assistant") && typeof row.content === "string";
+  return CHAT_ROLES.some(role => role === row.role) && typeof row.content === "string";
 }
 
-export function Chat({ personId, personName, settings, showContext, retrySettings }: ChatProps) {
+export function Chat({ personId, personName, settings, retrySettings }: ChatProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -140,17 +139,6 @@ export function Chat({ personId, personName, settings, showContext, retrySetting
             <p role="alert">Could not load conversation settings.</p>
             <Button variant="outline" onClick={retrySettings}>Retry settings</Button>
           </div>
-        )}
-        {fullscreen && settings.status === "ready" && (
-          <details open={showContext}>
-            <summary>Conversation settings</summary>
-            <dl className="max-h-40 overflow-auto whitespace-pre-wrap text-sm">
-              <dt>Context</dt><dd>{settings.context.context}</dd>
-              <dt>Your Intent</dt><dd>{settings.context.intent}</dd>
-              <dt>Quick Tone</dt><dd>{settings.context.presetTone}</dd>
-              <dt>Custom Tone</dt><dd>{settings.context.customTone}</dd>
-            </dl>
-          </details>
         )}
         {canCompose && (
           <div className="border-t pt-3"><ChatInput input={input} setInput={setInput} onSend={sendMessage} loading={loading} attachments={attachments} onAddAttachment={(a) => setAttachments((prev) => [...prev, a])} onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))} /></div>

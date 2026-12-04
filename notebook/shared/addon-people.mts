@@ -1,3 +1,5 @@
+import type { PersonDiscussion } from "./addon-wire.mjs";
+
 export const PERSON_TABS = { profile: 'profile', conversation: 'conversation' } as const;
 export type AddonPersonTab = (typeof PERSON_TABS)[keyof typeof PERSON_TABS];
 
@@ -18,7 +20,7 @@ type PersonPresentation = {
   [Key in keyof typeof presentationFields]?: Guarded<(typeof presentationFields)[Key]>;
 };
 
-export type PersonDiscussion = { id: string; title: string; prompt: string };
+export type { PersonDiscussion } from "./addon-wire.mjs";
 
 export type ProjectedPersonRow = PersonPresentation & {
   id: string;
