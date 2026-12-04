@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { dehydrate, hydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,7 +21,7 @@ vi.mock("@/hooks/usePeople", async (original) => ({
   usePeople: () => ({ data: [], total: 0 }),
   usePinnedPeople: () => ({ data: [] }),
   useCreatePerson: mutation, useDeletePerson: mutation, useToggleFavoritePerson: mutation,
-  useUpdatePerson: mutation, useTouchPersonViewed: () => ({ mutate: touch }),
+  useUpdatePerson: mutation,
 }));
 vi.mock("@/hooks/usePeopleSync", () => ({ usePeopleSync: () => ({ triggerPeopleSync: vi.fn() }) }));
 vi.mock("@/hooks/useGroups", () => ({
@@ -38,7 +38,8 @@ vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner"
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     rpc: vi.fn(async () => ({ data: [], error: null })),
-    from: () => ({
+    from: (table: string) => ({
+      update: (values: unknown) => ({ eq: (field: string, id: string) => touch(table, values, field, id) }),
       select(selection: string) {
         let id: string;
         const query = {
@@ -146,7 +147,10 @@ const open = (name: string) => fireEvent.click(link(name));
 const selected = (name: string) => expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
 const switchTab = (name: string) => fireEvent.keyDown(screen.getByRole("tab", { name }), { key: "Enter" });
 
-beforeEach(() => { readDetail.mockImplementation(readProjectedContact); });
+beforeEach(() => {
+  readDetail.mockImplementation(readProjectedContact);
+  touch.mockResolvedValue({ error: null });
+});
 
 afterEach(() => {
   cleanup();
@@ -177,7 +181,6 @@ it.each([false, true])("opens the requested tab and returns to Dates (stacked: %
   expect(Boolean(screen.queryByRole("button", { name: "People" }))).toBe(stacked);
   switchTab("Profile");
   selected("Profile");
-  expect(touch).toHaveBeenCalledExactlyOnceWith(mara.id);
   expect(changePerson).not.toHaveBeenCalled();
   expect(link("Back to add-on page")).toHaveAttribute("href", addonPath);
   open("Back to add-on page");
@@ -262,6 +265,15 @@ it.each([
   selected(label);
   expect(screen.getByLabelText("Current address").textContent).toBe(`${maraPath}?tab=${tab}`);
   expect(link("Back to add-on page")).toHaveAttribute("href", addonPath);
+});
+
+it("updates Recent for a linked contact loaded only through the detail query", async () => {
+  view();
+  open(mara.name);
+  await screen.findByText("Wingman date");
+  await waitFor(() => expect(touch).toHaveBeenCalledExactlyOnceWith(
+    "contacts", { last_viewed_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/) }, "id", mara.id,
+  ));
 });
 
 it("refreshes a fresh pre-upgrade detail projection before displaying the Wingman badge", async () => {

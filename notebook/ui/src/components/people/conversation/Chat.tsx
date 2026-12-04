@@ -5,7 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ChatInput, type ChatAttachment } from "./ChatInput";
 import { ChatMessages, type ChatMessage } from "./ChatMessages";
@@ -14,10 +14,21 @@ import { BRAND } from "@/lib/brand";
 interface ChatProps {
   personId: string;
   personName: string;
-  conversationContext: { context: string; intent: string; presetTone: string; customTone: string };
+  settings: { status: "loading" | "error" } | {
+    status: "ready";
+    context: { context: string; intent: string; presetTone: string; customTone: string };
+  };
+  showContext: boolean;
+  retrySettings: () => void;
 }
 
-export function Chat({ personId, personName, conversationContext }: ChatProps) {
+function validSavedMessage(value: unknown): value is Pick<ChatMessage, "role" | "content"> {
+  if (!value || typeof value !== "object") return false;
+  const row: Record<string, unknown> = { ...value };
+  return (row.role === "user" || row.role === "assistant") && typeof row.content === "string";
+}
+
+export function Chat({ personId, personName, settings, showContext, retrySettings }: ChatProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -42,9 +53,9 @@ export function Chat({ personId, personName, conversationContext }: ChatProps) {
         .eq("user_id", user.id)
         .eq("person_id", personId)
         .order("created_at", { ascending: true });
-      if (error || !Array.isArray(data)) throw new Error("Could not read conversation history.");
+      if (error || !Array.isArray(data) || !data.every(validSavedMessage)) throw new Error("Could not read conversation history.");
       if (!current) return;
-      setMessages(data.length ? data : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
+      setMessages(data.length ? data.map(({ role, content }) => ({ role, content })) : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
       setHistoryStatus("ready");
     };
     void loadHistory().catch(() => { if (current) setHistoryStatus("error"); });
@@ -58,8 +69,10 @@ export function Chat({ personId, personName, conversationContext }: ChatProps) {
 
   useEffect(() => { const timer = setTimeout(scrollToBottom, 50); return () => clearTimeout(timer); }, [messages, loading, scrollToBottom]);
 
+  const conversationContext = settings.status === "ready" ? settings.context : undefined;
+  const canCompose = historyStatus === "ready" && !!conversationContext;
   const sendMessage = async () => {
-    if (loading || (!input.trim() && attachments.length === 0)) return;
+    if (historyStatus !== "ready" || !conversationContext || loading || (!input.trim() && attachments.length === 0)) return;
     const userMessage = input.trim() || `Please review the attached document${attachments.length > 1 ? "s" : ""}.`;
     const currentAttachments = attachments;
     setInput("");
@@ -121,12 +134,38 @@ export function Chat({ personId, personName, conversationContext }: ChatProps) {
             <ChatMessages messages={messages} loading={loading} loadingHistory={historyStatus === "loading"} />
           </ScrollArea>
         )}
-        {historyStatus === "ready" && (
+        {settings.status === "loading" && <p role="status">Loading conversation settings...</p>}
+        {settings.status === "error" && (
+          <div>
+            <p role="alert">Could not load conversation settings.</p>
+            <Button variant="outline" onClick={retrySettings}>Retry settings</Button>
+          </div>
+        )}
+        {fullscreen && settings.status === "ready" && (
+          <details open={showContext}>
+            <summary>Conversation settings</summary>
+            <dl className="max-h-40 overflow-auto whitespace-pre-wrap text-sm">
+              <dt>Context</dt><dd>{settings.context.context}</dd>
+              <dt>Your Intent</dt><dd>{settings.context.intent}</dd>
+              <dt>Quick Tone</dt><dd>{settings.context.presetTone}</dd>
+              <dt>Custom Tone</dt><dd>{settings.context.customTone}</dd>
+            </dl>
+          </details>
+        )}
+        {canCompose && (
           <div className="border-t pt-3"><ChatInput input={input} setInput={setInput} onSend={sendMessage} loading={loading} attachments={attachments} onAddAttachment={(a) => setAttachments((prev) => [...prev, a])} onRemoveAttachment={(i) => setAttachments((prev) => prev.filter((_, idx) => idx !== i))} /></div>
         )}
       </CardContent>
     </Card>
   );
 
-  return <>{content}<Dialog open={fullscreen} onOpenChange={setFullscreen}><DialogContent className="max-w-5xl p-0">{content}</DialogContent></Dialog></>;
+  return <>
+    {!fullscreen && content}
+    <Dialog open={fullscreen} onOpenChange={setFullscreen}>
+      <DialogContent className="max-w-5xl p-0" aria-describedby={undefined}>
+        <DialogTitle className="sr-only">Conversation with {personName}</DialogTitle>
+        {content}
+      </DialogContent>
+    </Dialog>
+  </>;
 }

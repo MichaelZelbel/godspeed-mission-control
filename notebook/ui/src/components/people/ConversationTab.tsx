@@ -20,6 +20,17 @@ const TONES = [
   { label: "Sincere", value: "sincere", icon: Shield },
 ];
 
+const SETTINGS_FIELDS = [
+  "conversation_context", "conversation_intent", "conversation_preset_tone",
+  "conversation_custom_tone", "conversation_updated_at",
+] as const;
+
+function validSettings(value: unknown): value is Partial<Record<typeof SETTINGS_FIELDS[number], string | null>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const row: Record<string, unknown> = { ...value };
+  return SETTINGS_FIELDS.every(field => row[field] == null || typeof row[field] === "string");
+}
+
 interface ConversationTabProps {
   personId: string;
   personName: string;
@@ -34,6 +45,7 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
   const [customTone, setCustomTone] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
+  const contextEdited = useRef(false);
   const appliedContextRef = useRef("");
 
   const [settingsStatus, setSettingsStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -44,11 +56,11 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
     const load = async () => {
       const { data, error } = await supabase
         .from("contacts")
-        .select("conversation_context, conversation_intent, conversation_preset_tone, conversation_custom_tone, conversation_updated_at")
+        .select(SETTINGS_FIELDS.join(", "))
         .eq("id", personId)
         .single();
       if (!current) return;
-      if (error || !data) {
+      if (error || !validSettings(data)) {
         setSettingsStatus("error");
         return;
       }
@@ -64,15 +76,15 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
   }, [personId, settingsAttempt]);
 
   useEffect(() => {
-    if (initialContext && initialContext !== appliedContextRef.current) {
-      setContext((prev) => initialContext + (prev ? `\n\n${prev}` : ""));
+    if (settingsStatus === "ready" && initialContext && initialContext !== appliedContextRef.current) {
       appliedContextRef.current = initialContext;
+      setContext((prev) => initialContext + (prev ? `\n\n${prev}` : ""));
     }
-  }, [initialContext]);
+  }, [initialContext, settingsStatus]);
 
   const save = useCallback(async (updates: Record<string, string | null>, showToast = false) => {
     const payload = { ...updates, conversation_updated_at: new Date().toISOString() };
-    const { error } = await supabase.from("contacts" as any).update(payload).eq("id", personId);
+    const { error } = await supabase.from("contacts").update(payload).eq("id", personId);
     if (error) {
       toast({ variant: "destructive", title: "Save failed", description: error.message });
       return;
@@ -89,7 +101,7 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
   const clearFields = async () => {
     // A pending debounced save would write the old text back after the clear.
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    const { error } = await supabase.from("contacts" as any).update({ conversation_context: null, conversation_intent: null, conversation_preset_tone: null, conversation_custom_tone: null, conversation_updated_at: null }).eq("id", personId);
+    const { error } = await supabase.from("contacts").update({ conversation_context: null, conversation_intent: null, conversation_preset_tone: null, conversation_custom_tone: null, conversation_updated_at: null }).eq("id", personId);
     if (error) {
       // Emptying the fields anyway would show a clear that never reached the database.
       toast({ variant: "destructive", title: "Clear failed", description: error.message });
@@ -106,20 +118,14 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-      {settingsStatus === "loading" && <p role="status">Loading conversation settings...</p>}
-      {settingsStatus === "error" && (
-        <div>
-          <p role="alert">Could not load conversation settings.</p>
-          <Button variant="outline" onClick={() => {
-            setSettingsStatus("loading");
-            retrySettings(attempt => attempt + 1);
-          }}>Retry settings</Button>
-        </div>
-      )}
       {settingsStatus === "ready" && <div className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="conversation-context">Context <span className="text-xs font-normal text-muted-foreground">optional</span></Label>
-          <Textarea id="conversation-context" value={context} maxLength={5000} rows={10} placeholder="Paste a chat excerpt, diary note, or describe what's happening." onChange={(e) => { const value = e.target.value.slice(0, 5000); setContext(value); debouncedSave({ conversation_context: value }); }} onBlur={() => blurSave({ conversation_context: context })} />
+          <Textarea id="conversation-context" value={context} maxLength={5000} rows={10} placeholder="Paste a chat excerpt, diary note, or describe what's happening." onChange={(e) => { const value = e.target.value.slice(0, 5000); contextEdited.current = true; setContext(value); debouncedSave({ conversation_context: value }); }} onBlur={() => {
+            if (!contextEdited.current) return;
+            contextEdited.current = false;
+            blurSave({ conversation_context: context });
+          }} />
           <div className="flex justify-between text-xs text-muted-foreground"><span>Saved to {personName} only</span><span>{context.length} / 5,000</span></div>
         </div>
         <div className="space-y-2">
@@ -150,7 +156,16 @@ export function ConversationTab({ personId, personName, initialContext = "" }: C
           </CardContent>
         </Card>
       </div>}
-      <Chat personId={personId} personName={personName} conversationContext={{ context, intent, presetTone, customTone }} />
+      <Chat personId={personId} personName={personName}
+        settings={settingsStatus === "ready"
+          ? { status: "ready", context: { context, intent, presetTone, customTone } }
+          : { status: settingsStatus }}
+        showContext={!!initialContext}
+        retrySettings={() => {
+          setSettingsStatus("loading");
+          retrySettings(attempt => attempt + 1);
+        }}
+      />
     </div>
   );
 }

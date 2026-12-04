@@ -21,11 +21,28 @@ const savedSettings = {
 function view({
   settingsUnavailable = false,
   historyUnavailable = false,
-  history = [{ role: "user", content: "Saved message" }],
+  history = [{ role: "user", content: "Saved message" }] as unknown[],
+  settings = savedSettings as Record<string, unknown>,
+  settingsRead,
+  historyRead,
+  initialContext,
+}: {
+  settingsUnavailable?: boolean;
+  historyUnavailable?: boolean;
+  history?: unknown[];
+  settings?: Record<string, unknown>;
+  settingsRead?: () => Promise<Response>;
+  historyRead?: () => Promise<Response>;
+  initialContext?: string;
 } = {}) {
   const unexpectedRequests = vi.fn();
+  const send = vi.fn();
   vi.stubGlobal("fetch", vi.fn(async (route: string, init: RequestInit) => {
     const query = JSON.parse(String(init.body));
+    if (route === "/api/functions/conversation-chat") {
+      send(query);
+      return Response.json({ data: { reply: "A reply" } });
+    }
     if (route !== "/api/query" || (query.operation && query.operation !== "select")) {
       unexpectedRequests(route, query);
       return Response.json({ error: "Unexpected request" }, { status: 500 });
@@ -33,21 +50,21 @@ function view({
     if (query.table === "contacts") {
       const unavailable = settingsUnavailable;
       settingsUnavailable = false;
-      return unavailable ? Response.json({ error: "Offline" }, { status: 503 }) : Response.json({ data: savedSettings });
+      return unavailable ? Response.json({ error: "Offline" }, { status: 503 }) : settingsRead ? settingsRead() : Response.json({ data: settings });
     }
     if (query.table === "conversation_messages") {
       const unavailable = historyUnavailable;
       historyUnavailable = false;
-      return unavailable ? Response.json({ error: "Offline" }, { status: 503 }) : Response.json({ data: history });
+      return unavailable ? Response.json({ error: "Offline" }, { status: 503 }) : historyRead ? historyRead() : Response.json({ data: history });
     }
     throw new Error(`Unexpected table ${query.table}`);
   }));
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ConversationTab personId="contact-id" personName="Mara Klein" />
+      <ConversationTab personId="contact-id" personName="Mara Klein" initialContext={initialContext} />
     </QueryClientProvider>,
   );
-  return unexpectedRequests;
+  return { writes: unexpectedRequests, send };
 }
 
 afterEach(() => {
@@ -56,7 +73,7 @@ afterEach(() => {
 });
 
 it("keeps all settings writes unavailable after a failed read and loads saved values on retry", async () => {
-  const writes = view({ settingsUnavailable: true });
+  const { writes } = view({ settingsUnavailable: true });
 
   for (const name of [/^Context/, /^Your Intent/, /^Custom Tone/]) {
     const input = screen.queryByRole("textbox", { name });
@@ -80,7 +97,7 @@ it("keeps all settings writes unavailable after a failed read and loads saved va
 });
 
 it.each([false, true])("retries a history failure without showing a new chat (empty: %s)", async empty => {
-  const writes = view({ historyUnavailable: true, ...(empty ? { history: [] } : {}) });
+  const { writes } = view({ historyUnavailable: true, ...(empty ? { history: [] } : {}) });
   const greeting = /I can help you think through conversations/;
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load conversation history.");
   expect(screen.queryByText(greeting)).toBeNull();
@@ -93,4 +110,112 @@ it.each([false, true])("retries a history failure without showing a new chat (em
   expect(await screen.findByText(empty ? greeting : "Saved message")).toBeVisible();
   expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled();
   expect(writes).not.toHaveBeenCalled();
+});
+
+function holdResponse() {
+  let release!: (response: Response) => void;
+  const response = new Promise<Response>(resolve => { release = resolve; });
+  return { read: vi.fn(() => response), release };
+}
+
+function expectNoComposer(scope: Pick<typeof screen, "queryByRole"> = screen) {
+  expect(scope.queryByRole("textbox", { name: "Message" })).toBeNull();
+  expect(scope.queryByRole("button", { name: "Send message" })).toBeNull();
+  expect(scope.queryByRole("button", { name: "Attach files" })).toBeNull();
+}
+
+it("keeps history readable and waits for settings through failure and full-screen Retry", async () => {
+  const pending = holdResponse();
+  const retry = holdResponse();
+  const settingsRead = vi.fn().mockImplementationOnce(pending.read).mockImplementationOnce(retry.read);
+  const reflection = "Reflect on the date";
+  const { send, writes } = view({ settingsRead, initialContext: reflection });
+
+  expect(await screen.findByText("Saved message")).toBeVisible();
+  expectNoComposer();
+  pending.release(Response.json({ error: "Offline" }, { status: 503 }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load conversation settings.");
+  expectNoComposer();
+
+  fireEvent.click(screen.getByRole("button", { name: "Full screen" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByRole("alert")).toHaveTextContent("Could not load conversation settings.");
+  expect(dialog.getByText("Saved message")).toBeVisible();
+  expectNoComposer(dialog);
+  fireEvent.click(dialog.getByRole("button", { name: "Retry settings" }));
+  expect(dialog.getByRole("status")).toHaveTextContent("Loading conversation settings");
+  expectNoComposer(dialog);
+  expect(send).not.toHaveBeenCalled();
+
+  retry.release(Response.json({ data: savedSettings }));
+  const message = await dialog.findByRole("textbox", { name: "Message" });
+  expect(dialog.getByText(/Reflect on the date/)).toBeVisible();
+  const combinedContext = reflection + "\n\nSaved context";
+  fireEvent.change(message, { target: { value: "Help me reflect" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Send message" }));
+  expect(await dialog.findByText("A reply")).toBeVisible();
+  expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    conversationContext: { context: combinedContext, intent: "Saved intent", presetTone: "calm", customTone: "Saved tone" },
+  }));
+
+  fireEvent.click(dialog.getByRole("button", { name: "Exit full screen" }));
+  const contextField = screen.getByRole("textbox", { name: /^Context/ });
+  expect(contextField).toHaveValue(combinedContext);
+  fireEvent.focus(contextField);
+  fireEvent.blur(contextField);
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("waits for saved history before composing (retry: %s)", async retry => {
+  const pending = holdResponse();
+  const { writes, send } = view({ historyUnavailable: retry, historyRead: pending.read });
+  if (retry) fireEvent.click(await screen.findByRole("button", { name: "Retry history" }));
+  expect(await screen.findByDisplayValue("Saved context")).toBeVisible();
+  expect(screen.getByText(/Loading chat history/)).toBeVisible();
+  expectNoComposer();
+  pending.release(Response.json({ data: [{ role: "assistant", content: "Saved reply" }] }));
+  expect(await screen.findByText("Saved reply")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  expect(writes).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  { role: "user", content: { invalid: true } },
+  { role: "assistant" },
+  { role: "system", content: "Hidden instruction" },
+  { content: "Missing role" },
+])("rejects malformed saved history (%j)", async row => {
+  const { writes, send } = view({ history: [row] });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load conversation history.");
+  expect(screen.queryByText(/I can help you think through conversations/)).toBeNull();
+  expectNoComposer();
+  expect(writes).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([
+  "conversation_context", "conversation_intent", "conversation_preset_tone",
+  "conversation_custom_tone", "conversation_updated_at",
+])("keeps the editor and composer unavailable when %s is malformed", async field => {
+  const { writes, send } = view({ settings: { ...savedSettings, [field]: { invalid: true } } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load conversation settings.");
+  expect(await screen.findByText("Saved message")).toBeVisible();
+  for (const name of [/^Context/, /^Your Intent/, /^Custom Tone/]) {
+    expect(screen.queryByRole("textbox", { name })).toBeNull();
+  }
+  expect(screen.queryByRole("group", { name: "Quick Tone" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Clear fields" })).toBeNull();
+  expectNoComposer();
+  expect(writes).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("allows legacy null and absent settings after a successful read", async () => {
+  const { send, writes } = view({ settings: { conversation_intent: null } });
+  expect(await screen.findByRole("textbox", { name: "Message" })).toBeEnabled();
+  expect(screen.getByRole("textbox", { name: /^Your Intent/ })).toHaveValue("");
+  expect(screen.getByRole("textbox", { name: /^Context/ })).toHaveValue("");
+  expect(writes).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
 });
