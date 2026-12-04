@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Maximize2, Minimize2, Sparkles } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -38,6 +38,23 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
   const [historyAttempt, retryHistory] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inlineScrollTop = useRef<number | undefined>(undefined);
+  const getViewport = useCallback(
+    () => scrollRef.current?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]"),
+    [],
+  );
+
+  const toggleFullscreen = () => {
+    if (!fullscreen) inlineScrollTop.current = getViewport()?.scrollTop;
+    setFullscreen(!fullscreen);
+  };
+
+  useLayoutEffect(() => {
+    if (fullscreen || inlineScrollTop.current === undefined) return;
+    const viewport = getViewport();
+    if (viewport) viewport.scrollTop = inlineScrollTop.current;
+    inlineScrollTop.current = undefined;
+  }, [fullscreen, getViewport]);
 
   useEffect(() => {
     let current = true;
@@ -62,9 +79,9 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
   }, [personId, personName, historyAttempt]);
 
   const scrollToBottom = useCallback(() => {
-    const viewport = scrollRef.current?.querySelector("[data-radix-scroll-area-viewport]") as HTMLElement | null;
+    const viewport = getViewport();
     viewport?.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
-  }, []);
+  }, [getViewport]);
 
   useEffect(() => { const timer = setTimeout(scrollToBottom, 50); return () => clearTimeout(timer); }, [messages, loading, scrollToBottom]);
 
@@ -115,7 +132,7 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
     <Card className="flex h-[620px] flex-col">
       <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
         <CardTitle className="flex items-center gap-2 text-base"><Sparkles className="h-4 w-4 text-primary" /> {BRAND.personaName} with {personName}</CardTitle>
-        <Button aria-label={fullscreen ? "Exit full screen" : "Full screen"} variant="ghost" size="icon" onClick={() => setFullscreen((value) => !value)}>
+        <Button aria-label={fullscreen ? "Exit full screen" : "Full screen"} variant="ghost" size="icon" onClick={toggleFullscreen}>
           {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
         </Button>
       </CardHeader>
