@@ -172,7 +172,7 @@ function SortableApp({ app, section, index, info, setInfo, edit, assistantName }
   assistantName: string;
 }) {
   const sortable = useSortable({ id: app.id, data: { section, index } });
-  const handle = <button type="button" className="flex size-11 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
+  const handle = <button type="button" className="flex size-11 shrink-0 touch-none cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted active:cursor-grabbing"
     aria-label={`Drag ${app.name} to arrange it`} {...sortable.attributes} {...sortable.listeners}>
     <GripVertical className="h-5 w-5" aria-hidden="true" />
   </button>;

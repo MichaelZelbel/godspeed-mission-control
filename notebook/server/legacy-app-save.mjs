@@ -1,3 +1,4 @@
+import {originalAppFieldValue} from '../core/addon-notebook.mjs';
 import {hash} from '../core/records/store.mjs';
 
 const invalid=()=>Object.assign(new Error('Send valid app edits.'),{status:400});
@@ -21,7 +22,7 @@ export function legacyAppSaveValues(part,input){
   const app=part.sections.flatMap(section=>section.apps).find(app=>app.id===input.app);
   if(!app)throw conflict();
   const base=readRecord(input.base);
-  const fields=new Map(app.fields.map(field=>[field.id,field.value]));
+  const fields=new Map(app.fields.map(field=>[field.id,field]));
   const edits=Object.entries(input.fields===undefined?{}:readRecord(input.fields));
   const check=(key,current)=>{
     if(!Object.hasOwn(base,key))throw invalid();
@@ -29,8 +30,7 @@ export function legacyAppSaveValues(part,input){
   };
   for(const [id,value] of edits){
     if(!fields.has(id))throw conflict();
-    check('field:'+id,fields.get(id));
-    fields.set(id,value);
+    check('field:'+id,fields.get(id).value);
   }
   for(const key of ['name','url']){
     if(input[key]===undefined)continue;
@@ -45,6 +45,9 @@ export function legacyAppSaveValues(part,input){
   }
   return {
     app:app.id,name:input.name??app.name,url:input.url??app.url,
-    fields:JSON.stringify(Object.fromEntries(fields)),photos:input.photos??JSON.stringify(app.photoIds),
+    fields:JSON.stringify(Object.fromEntries([
+      ...app.fields.map(field=>[field.id,originalAppFieldValue(field)]),
+      ...edits,
+    ])),photos:input.photos??JSON.stringify(app.photoIds),
   };
 }

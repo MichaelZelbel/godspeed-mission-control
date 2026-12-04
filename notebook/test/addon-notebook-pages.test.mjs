@@ -424,9 +424,12 @@ test('a legacy app rename sends a small request and preserves the current large 
     assert.equal(board.sections[0].apps[0].fields.length,9);
     const file=path.join(w.root,'received-save.json');
     const listing=path.join(w.root,'model.json');
-    fields[0].value='Updated elsewhere'.padEnd(8000,'!');
+    fields[0].value='Updated elsewhere'.padEnd(8001,'!');
     app.photoIds=['third','first','second'];
     fs.writeFileSync(listing,JSON.stringify(page));
+    const refreshed=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.equal(refreshed.parts.find(p=>p.id==='apps').sections[0].apps[0].fields[0].value,fields[0].value.slice(0,8000));
+    assert.ok(!JSON.stringify(refreshed).includes(fields[0].value));
 
     const hold=path.join(w.root,'hold-save'),started=path.join(w.root,'save-started');
     fs.writeFileSync(hold,'');

@@ -79,8 +79,8 @@ describe("My apps pointer sorting", () => {
     if (dist) rmSync(dist, { recursive: true, force: true });
   });
 
-  async function open(width = 1280, height = 1000) {
-    const context = await browser.newContext({ viewport: { width, height } });
+  async function open(width = 1280, height = 1000, hasTouch = false) {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch });
     const page = await context.newPage();
     let removed = false;
     const commands: { action: string; input: Record<string, string> }[] = [];
@@ -168,6 +168,37 @@ describe("My apps pointer sorting", () => {
       expect(await parkedRow.count()).toBe(1);
       expect(await preview.count()).toBe(0);
       if (SHOTS) await page.screenshot({ path: join(SHOTS, "desktop-after.png"), fullPage: true });
+    } finally { await context.close(); }
+  }, 60_000);
+
+  it("moves an app with a phone touch drag while its source row stays put", async () => {
+    const { page, context, commands } = await open(390, 844, true);
+    try {
+      const destination = '[data-drop-section="candidate"]';
+      await page.locator(destination).evaluate(section => section.scrollIntoView({ block: "center" }));
+      const from = await point(page, 'button[aria-label="Drag Feeld to arrange it"]');
+      const target = await point(page, destination);
+      const source = page.locator('[data-app-row="feeld"]:not([data-drag-overlay])');
+      const sourceOffset = () => source.evaluate(row => {
+        const box = row.getBoundingClientRect();
+        const section = row.closest("[data-drop-section]")!.getBoundingClientRect();
+        return { x: box.x - section.x, y: box.y - section.y, width: box.width, height: box.height };
+      });
+      const originalOffset = await sourceOffset();
+      expect(from.y).toBeGreaterThan(0);
+      expect(target.y).toBeLessThan(844);
+      const session = await context.newCDPSession(page);
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+      for (let step = 1; step <= 14; step++) {
+        const y = from.y + (target.y - from.y) * step / 14;
+        await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y }] });
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        expect(await sourceOffset()).toEqual(originalOffset);
+      }
+      await expect.poll(() => page.locator('[data-drag-overlay="true"]').count()).toBe(1);
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => commands.map(({ action, input }) => [action, input.section]))
+        .toEqual([["app-move", "candidate"]]);
     } finally { await context.close(); }
   }, 60_000);
 

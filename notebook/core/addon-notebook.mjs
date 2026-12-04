@@ -50,6 +50,10 @@ function filesPart(raw){
   };
 }
 
+// Keep full values available to the legacy Save command without adding them to the page payload.
+const originalAppFieldValues=new WeakMap();
+export const originalAppFieldValue=field=>originalAppFieldValues.get(field)??field.value;
+
 const APP_ACTIONS=['add','move','save','savePatch','remove','restore','talk','useText'];
 
 function appBoardPart(raw){
@@ -71,14 +75,18 @@ function appBoardPart(raw){
         fields:list(app.fields).slice(0,20).filter(field=>{
           if(!validId(field?.id)||fields.has(field.id))return false;
           fields.add(field.id);return true;
-        }).map(field=>({
-          id:field.id,label:line(field.label,120)||field.id,value:block(field.value),hint:line(field.hint,300),
-          ...(['text','textarea'].includes(field.input)?{input:field.input}:{}),
-          language:line(field.language,80),proposal:block(field.proposal),
-          conversation:list(field.conversation).slice(-20).map(turn=>({
-            role:turn?.role==='user'?'user':'assistant',text:block(turn?.text,2000),
-          })).filter(turn=>turn.text.trim()),
-        })),
+        }).map(field=>{
+          const display={
+            id:field.id,label:line(field.label,120)||field.id,value:block(field.value),hint:line(field.hint,300),
+            ...(['text','textarea'].includes(field.input)?{input:field.input}:{}),
+            language:line(field.language,80),proposal:block(field.proposal),
+            conversation:list(field.conversation).slice(-20).map(turn=>({
+              role:turn?.role==='user'?'user':'assistant',text:block(turn?.text,2000),
+            })).filter(turn=>turn.text.trim()),
+          };
+          if(typeof field.value==='string'&&field.value.length>display.value.length)originalAppFieldValues.set(display,field.value);
+          return display;
+        }),
         photoIds:(Array.isArray(app.photoIds)?app.photoIds:photoIds).filter(id=>listedPhotos.has(id)).slice(0,100),
         formatAdvice:block(app.formatAdvice,1200),
       };
