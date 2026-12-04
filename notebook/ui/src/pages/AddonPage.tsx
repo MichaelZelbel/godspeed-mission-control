@@ -259,8 +259,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   // this page closes so its draft, original binding and save state can return.
   const omitted = new Map([...boundParts].filter(([key]) => !parts.has(key)));
   const wingmanPhotos = id === "wingman" && page?.id === "photos" && page.parts.some(part =>
-    part.id === "photo-guide" || part.id === "photo-references" || part.id === "photo-scene-help" ||
-    part.id === "photo-progress" || part.id === "photos",
+    part.id === "photo-guide" && part.steps?.some(step => step.id && step.state === "current"),
   );
   const content = wingmanPhotos ? <>
     <SEOHead title="Wingman photos" />

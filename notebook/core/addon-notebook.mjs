@@ -35,6 +35,7 @@ function filesPart(raw){
   return {
     files:uniqueEntries(raw.files,'id').filter(file=>localPath(file.path)).map(file=>({
       id:file.id,title:line(file.title,120)||file.id,state:line(file.state),path:file.path,mediaType:line(file.mediaType,80),
+      ...(["1:1","4:5"].includes(file.shape)?{shape:file.shape}:{}),
       actions:uniqueEntries(file.actions,'id').filter(item=>validId(item.action)).map(item=>({
         id:item.id,title:line(item.title,120)||item.id,action:item.action,
         confirm:item.confirm===true||item.id==='drop'||item.action==='drop',
@@ -64,6 +65,10 @@ function part(raw,seen){
       if(validId(raw[key]))out[key]=raw[key];
       else out.aiHookInvalid=true;
     }
+  }
+  if(kind==='steps'||kind==='files'){
+    if(line(raw.description))out.description=line(raw.description);
+    if(kind==='steps'&&line(raw.hint))out.hint=line(raw.hint);
   }
   if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({
     title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo',

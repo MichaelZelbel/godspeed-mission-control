@@ -61,6 +61,7 @@ export function readAddonPage(value) {
       entries(value.parts, part => text(part?.kind) &&
         (part.continuable === undefined || typeof part.continuable === 'boolean') &&
         (part.input === undefined || stringRecord(part.input)) &&
+        (part.description === undefined || boundedText(part.description,300)) &&
         (part.kind !== 'files' || validFilesPart(part)) &&
         (part.kind !== 'steps' || validStepsPart(part)) &&
         (part.kind !== 'people' || entries(part.people, person =>
@@ -82,7 +83,7 @@ function validStepsPart(part) {
 
 function validFilesPart(part) {
   return id(part.id) && entries(part.files, file => id(file?.id) && text(file.title) && text(file.state) &&
-    text(file.download) && (file.preview === undefined || text(file.preview)) &&
+    (file.shape === undefined || ["1:1","4:5"].includes(file.shape)) && text(file.download) && (file.preview === undefined || text(file.preview)) &&
     entries(file.actions, action => { try { readPublicFileAction(action); return true; } catch { return false; } }) &&
     entries(part.uploads, upload => id(upload?.kind) && text(upload.title) && text(upload.url)) &&
     (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url))));

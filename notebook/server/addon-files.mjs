@@ -10,9 +10,10 @@ const previews=new Set(['image/jpeg','image/png','image/webp','image/gif','image
 export function publicFiles(part,base){
   return {
     kind:part.kind,id:part.id,title:part.title,
-    files:part.files.map(({id,title,state,mediaType,actions})=>{
+    ...(part.description?{description:part.description}:{}),
+    files:part.files.map(({id,title,state,mediaType,actions,shape})=>{
       const url=itemUrl(base,id);
-      return {id,title,state,download:url+'?'+downloadParam+'=1',...(previews.has(mediaType)?{preview:url}:{}),
+      return {id,title,state,...(shape?{shape}:{}),download:url+'?'+downloadParam+'=1',...(previews.has(mediaType)?{preview:url}:{}),
         actions:actions.map(({id,title,confirm,continuable})=>readPublicFileAction({id,title,confirm,...(continuable===undefined?{}:{continuable})}))};
     }),
     uploads:part.uploads.map(({kind,title})=>({kind,title,url:uploadUrl(base,kind)})),
