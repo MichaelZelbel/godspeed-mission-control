@@ -134,10 +134,14 @@ export function usePinnedPeople(recentLimit = 15) {
   return { ...query, data: query.data ?? [] };
 }
 
+// Earlier detail entries omitted relationship and can still be fresh after an upgrade.
+const personDetailKey = (userId: string | undefined, id: string | null) =>
+  ["contacts", userId, "person", id, 2] as const;
+
 export function usePerson(id: string | null) {
   const { user } = useAuth();
   return useQuery<Person | null>({
-    queryKey: ["contacts", user?.id, "person", id],
+    queryKey: personDetailKey(user?.id, id),
     enabled: !!user && !!id,
     queryFn: async ({ signal }) => {
       const { data, error } = await (supabase as any).from("contacts")
@@ -296,7 +300,7 @@ export function useTouchPersonViewed() {
     mutationFn: async (id: string) => {
       const queryKey = ["contacts", user?.id];
       const people = qc.getQueryData<Person[]>(queryKey);
-      const person = qc.getQueryData<Person>([...queryKey, "person", id]) ?? people?.find((p) => p.id === id);
+      const person = qc.getQueryData<Person>(personDetailKey(user?.id, id)) ?? people?.find((p) => p.id === id);
       if (!shouldTouchLoadedPerson(person, new Date())) {
         return null;
       }

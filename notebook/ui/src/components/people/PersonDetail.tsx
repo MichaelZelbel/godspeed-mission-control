@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { PERSON_TABS, type AddonPersonTab } from "../../../../shared/addon-people.mts";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -22,7 +22,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ChevronLeft, Loader2, Merge, Pencil, Plus, Star, Trash2, User, X } from "lucide-react";
+import { Loader2, Merge, Pencil, Plus, Star, Trash2, User, X } from "lucide-react";
 
 import { ContactProfileTab } from "@/components/people/ContactProfileTab";
 import { MergePersonDialog } from "@/components/people/MergePersonDialog";
@@ -36,7 +36,7 @@ import { PersonDocuments } from "@/components/people/PersonDocuments";
 import { PersonGroupsTab } from "@/components/people/PersonGroupsTab";
 import { personLabel } from "@/components/timeline/people";
 import { AiVisibilityButton } from "@/components/common/AiVisibilityButton";
-import { useIsMobile, usePanesTogether } from "@/hooks/use-mobile";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   useUpdatePerson,
   useDeletePerson,
@@ -49,9 +49,8 @@ interface PersonDetailProps {
   person: Person;
   people: Person[];
   onClose: () => void;
-  openingTab?: "profile" | "conversation";
+  openingTab?: AddonPersonTab;
   tabNavigationKey?: string;
-  addonReturnPath?: string;
 }
 
 function WingmanDateBadge({ person }: { person: Person }) {
@@ -59,7 +58,10 @@ function WingmanDateBadge({ person }: { person: Person }) {
   if (person.relationship !== "dating" || !wingman || typeof wingman !== "object" || Array.isArray(wingman)) return null;
 
   const primaryApp = "app" in wingman && typeof wingman.app === "string" ? wingman.app.trim() : "";
-  const otherApps = Object.keys(person.app_mappings ?? {}).filter(app => app.trim() && app !== primaryApp);
+  const mappings = person.app_mappings;
+  const otherApps = mappings && typeof mappings === "object" && !Array.isArray(mappings)
+    ? Object.keys(mappings).filter(app => app.trim() && app !== primaryApp)
+    : [];
   const apps = primaryApp ? [primaryApp, ...otherApps] : otherApps;
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -76,11 +78,9 @@ function WingmanDateBadge({ person }: { person: Person }) {
  * the Profile/Groups/Conversation/Timeline/Documents tabs. Mounted with a
  * `key={person.id}` by the page so switching people resets all local state.
  */
-export function PersonDetail({ person, people, onClose, openingTab, tabNavigationKey, addonReturnPath }: PersonDetailProps) {
+export function PersonDetail({ person, people, onClose, openingTab, tabNavigationKey }: PersonDetailProps) {
   const { user } = useAuth();
   const isMobile = useIsMobile();
-  // When the tree is not beside this pane (below PANE_BREAKPOINT), the back button leads to it (#887).
-  const stacked = !usePanesTogether();
   const toggleFavorite = useToggleFavoritePerson();
   const touchPersonViewed = useTouchPersonViewed();
   const updatePerson = useUpdatePerson();
@@ -91,13 +91,13 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
   const [newAlias, setNewAlias] = useState("");
   const [editingNotes, setEditingNotes] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string | null>(null);
-  const [activePersonTab, setActivePersonTab] = useState<string>(openingTab ?? "profile");
+  const [activePersonTab, setActivePersonTab] = useState<string>(openingTab ?? PERSON_TABS.profile);
   const [conversationContext, setConversationContext] = useState("");
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergePrefillId, setMergePrefillId] = useState<string | null>(null);
 
   useLayoutEffect(() => {
-    setActivePersonTab(openingTab ?? "profile");
+    setActivePersonTab(openingTab ?? PERSON_TABS.profile);
   }, [openingTab, tabNavigationKey]);
 
   // Record a view whenever a person is opened (throttled inside the hook —
@@ -195,26 +195,8 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
   const notes = isEditing ? editingNotes! : (person.notes || "");
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <SEOHead title={`${shownName} - People - Godspeed Mission Control`} noIndex />
-
-      {(stacked || addonReturnPath) && (
-        <div className="flex items-center gap-1 border-b border-border px-2 py-1.5 shrink-0">
-          {stacked && <Button
-            variant="ghost"
-            size="sm"
-            className="h-8 gap-1 px-2 text-xs"
-            onClick={onClose}
-          >
-            <ChevronLeft className="h-4 w-4" /> People
-          </Button>}
-          {addonReturnPath && (
-            <Button asChild variant="ghost" size="sm" className="h-8 gap-1 px-2 text-xs">
-              <Link to={addonReturnPath}><ChevronLeft className="h-4 w-4" /> Back to add-on page</Link>
-            </Button>
-          )}
-        </div>
-      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl p-4 sm:p-6">
@@ -377,14 +359,14 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
           <ContactTopicsPanel contactId={person.id} contactName={shownName} />
           <Tabs value={activePersonTab} onValueChange={setActivePersonTab} className="space-y-4">
             <TabsList className="flex flex-wrap h-auto">
-              <TabsTrigger value="profile">Profile</TabsTrigger>
+              <TabsTrigger value={PERSON_TABS.profile}>Profile</TabsTrigger>
               <TabsTrigger value="groups">Groups</TabsTrigger>
-              <TabsTrigger value="conversation">Conversation</TabsTrigger>
+              <TabsTrigger value={PERSON_TABS.conversation}>Conversation</TabsTrigger>
               <TabsTrigger value="timeline">Timeline</TabsTrigger>
               <TabsTrigger value="documents">Documents</TabsTrigger>
             </TabsList>
 
-            <TabsContent value="profile" className="mt-0 space-y-4">
+            <TabsContent value={PERSON_TABS.profile} className="mt-0 space-y-4">
               <ContactProfileTab
                 contactId={person.id}
                 contactName={shownName}
@@ -400,7 +382,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
               <PersonGroupsTab personId={person.id} />
             </TabsContent>
 
-            <TabsContent value="conversation" className="mt-0">
+            <TabsContent value={PERSON_TABS.conversation} className="mt-0">
               <ConversationTab personId={person.id} personName={shownName} initialContext={conversationContext} />
             </TabsContent>
 
@@ -411,7 +393,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
                 people={people.map((p) => ({ id: p.id, name: personLabel(p), relationship: null }))}
                 onAskMira={(context) => {
                   setConversationContext(context);
-                  setActivePersonTab("conversation");
+                  setActivePersonTab(PERSON_TABS.conversation);
                 }}
               />
             </TabsContent>

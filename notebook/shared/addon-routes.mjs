@@ -3,8 +3,6 @@ const jobId = '[A-Za-z0-9._-]{1,80}';
 const root = '/api/addons';
 export const addonIdPattern = new RegExp('^'+id+'$');
 export const addonJobPattern = new RegExp('^'+jobId+'$');
-/** @param {unknown} value @returns {'profile' | 'conversation' | undefined} */
-export const addonPersonTab = value => value === 'profile' || value === 'conversation' ? value : undefined;
 const paths = {files:'files',item:'item',upload:'upload',archive:'archive',stop:'stop',answer:'answer'};
 const pages = 'pages';
 const job = 'job';

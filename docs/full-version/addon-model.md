@@ -352,8 +352,9 @@ The add-on's catalog entry (`third-party/addons/catalog.json`) names two optiona
   Each association row requires a nonblank record `id`, which may appear only once per `people` part.
   Optional fields are `note`, `open_tab`, `app`, `discussions`, `name`, `person`, and `stage`.
   The notebook uses the record's name and does not display `person` or `stage` separately.
-  A nonblank `note` appears as one line beneath the name. An `app` slug with lowercase letters and
-  digits in hyphen-separated segments appears as a pill, except for `other`.
+  The notebook collapses whitespace in a `note` to single spaces, trims it, and keeps the first
+  300 UTF-16 code units. A nonblank result appears as one line beneath the name. An `app` slug with
+  lowercase letters and digits in hyphen-separated segments appears as a pill, except for `other`.
   Use `open_tab: "profile"` or `open_tab: "conversation"` to open a specific tab. Other values are ignored.
   The page response includes the usable `note`, `open_tab`, and `app` values on matching rows.
   A contact hidden from Godspeed keeps its person link and display details and loses its discussion buttons.

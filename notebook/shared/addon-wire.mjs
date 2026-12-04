@@ -1,4 +1,5 @@
 import {addonIdPattern,addonJobPattern} from './addon-routes.mjs';
+import {validPersonPresentation} from './addon-people.mts';
 
 const text = value => typeof value === 'string';
 const id = value => text(value) && addonIdPattern.test(value);
@@ -53,6 +54,12 @@ export function validJobScope(value) {
   );
 }
 
+/** @typedef {import('./addon-people.mts').ProjectedPersonRow} ProjectedPersonRow */
+/** @returns {row is ProjectedPersonRow} */
+function validProjectedPersonRow(row) {
+  return validPersonPresentation(row) && (row.discussions === undefined || Boolean(readDiscussions(row.discussions)));
+}
+
 export function readAddonPage(value) {
   if (id(value?.id) && text(value.title) &&
       (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
@@ -60,9 +67,7 @@ export function readAddonPage(value) {
         (part.continuable === undefined || typeof part.continuable === 'boolean') &&
         (part.kind !== 'files' || validFilesPart(part)) &&
         (part.kind !== 'steps' || validStepsPart(part)) &&
-        (part.kind !== 'people' || entries(part.people, person =>
-          text(person?.id) && !!person.id.trim() && text(person.name) &&
-          (person.discussions === undefined || readDiscussions(person.discussions))))) &&
+        (part.kind !== 'people' || entries(part.people, validProjectedPersonRow))) &&
       (value.jobs === undefined || entries(value.jobs, job => validJobScope(job) && validJobId(job.job)))) return value;
   throw new Error('The add-on returned a page the notebook could not read.');
 }

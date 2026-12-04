@@ -435,7 +435,7 @@ test('people discussions project only onto eligible matching contacts',async t=>
   const topic={id:'prepare',title:'<b>Prepare</b>',prompt:'Plan with Ada.'};
   const note='Feeld · date planned · your turn · date on 2026-12-12, 19:00, Café Nord';
   people.people=[
-    {id:a.id,discussions:[topic],note:'Ada display line'},
+    {id:a.id,discussions:[topic],note:'Ada display line',open_tab:'profile'},
     {id:b.id,discussions:[{...topic,prompt:'Hidden prompt'}],note:'  Owner-only\nline ',open_tab:'unknown',app:'<b>feeld</b>'},
     {id:c.id,discussions:[{...topic,prompt:'Unmatched prompt'}],note:'Unmatched line'},
     {id:legacy.id,discussions:[topic]},
@@ -448,7 +448,7 @@ test('people discussions project only onto eligible matching contacts',async t=>
   const {status,body}=await load();
   assert.equal(status,200);
   assert.deepEqual(new Map(body.parts[2].people.map(person=>[person.id,person])),new Map([
-    [a.id,{id:a.id,name:'Ada',note:'Ada display line',discussions:[topic]}],
+    [a.id,{id:a.id,name:'Ada',note:'Ada display line',open_tab:'profile',discussions:[topic]}],
     [b.id,{id:b.id,name:'Bea',note:'Owner-only line'}],
     [legacy.id,{id:legacy.id,name:'Legacy contact',discussions:[topic]}],
     [mara.id,{id:mara.id,name:'Mara Klein',note,open_tab:'conversation',app:'feeld'}],
