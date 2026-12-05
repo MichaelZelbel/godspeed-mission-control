@@ -2,11 +2,11 @@
 # The gate for the proving scenarios (scenarios/README.md).
 #
 # A scenario's acting part needs a throwaway machine, a stage to install and, for two of them, a key
-# of its own; its CHECKING part needs nothing but files, and that is where its judgement lives. So
-# every case here builds a folder standing in for what one scenario saw on a machine - one that
+# of its own; its CHECKING part needs nothing but files, and that is where its judgement lives. Most
+# cases here build a folder standing in for what one scenario saw on a machine - one that
 # should pass, and one per failure the scenario names - and asks the scenario itself what it makes
-# of it, by the one line it prints and the code it leaves. What this proves is therefore what the
-# scenarios do, and not what some machine happened to be like on the day.
+# of it, by the one line it prints and the code it leaves. Checkout isolation cases also exercise
+# the acting part with disposable local fixtures.
 #
 # The last section holds them all to the same shape: bash reads them, a folder that is not there is
 # one FAIL line, and no stage ref at all says how they are called instead of pretending to run.
@@ -1442,6 +1442,18 @@ E=$TMP/closed-elsewhere
 closed_elsewhere_good "$E/good"
 passes "a reminder closed on the other computer, both ways of syncing, and no git of the scenario's own" \
   reminder-closed-elsewhere "$E/good" "is closed on the first"
+
+for mode in connected folder; do
+  copy "$E/good" "$E/$mode-only"
+  case $mode in connected) other=folder ;; folder) other=connected ;; esac
+  rm "$E/$mode-only/$other-"*
+  case $mode in
+    connected) wording='Checked pairs joined the way Settings connects a repository.';;
+    folder) wording='Checked pairs joined in folder mode with notebook/ only through git@github.com:';;
+  esac
+  GODSPEED_SCENARIO_MODES=$mode passes "$mode-only evidence has a verdict for the pair it checked" \
+    reminder-closed-elsewhere "$E/$mode-only" "$wording"
+done
 
 refuses "a run that kept nothing at all" reminder-closed-elsewhere "$E/never-written" \
   "there is nothing at"
@@ -3173,6 +3185,275 @@ else
   if grep -qF "candidate/2.0.0-beta.10" "$ROOT/scenarios/$WN.ps1"; then ok "$WN starts from candidate/2.0.0-beta.10"; else bad "$WN does not name candidate/2.0.0-beta.10"; fi
 fi
 
+section checkout-isolation
+ISO=$TMP/checkout-isolation
+mkdir -p "$ISO/home/godspeed-v2/.git" "$ISO/work/held-by-a-claim" \
+  "$ISO/empty" "$ISO/product/notebook/bin" "$ISO/product/starter-godspeed"
+printf 'developer workspace\n' >"$ISO/home/godspeed-v2/AGENTS.md"
+printf 'keep earlier evidence\n' >"$ISO/work/held-by-a-claim/sentinel"
+cp -a "$ISO/home/godspeed-v2" "$ISO/saved-workspace"
+ln -s "$ISO/home/godspeed-v2" "$ISO/workspace-link"
+ln -s "$ISO/product" "$ISO/product-link"
+ln -s "$ISO/absent" "$ISO/dangling"
+printf 'existing file\n' >"$ISO/file"
+cat >"$ISO/user.gitconfig" <<'EOF_CONFIG'
+[user]
+  name = Developer Sentinel
+  email = developer@example.invalid
+[commit]
+  gpgsign = true
+[gpg]
+  program = /nonexistent-signing-program
+EOF_CONFIG
+cp "$ISO/user.gitconfig" "$ISO/saved-config"
+cat >"$ISO/product/notebook/bin/godspeed.mjs" <<'EOF_PRODUCT'
+import {execFileSync} from 'node:child_process';
+const git = (...args) => execFileSync('git', ['-C', process.env.GODSPEED_WORKSPACE, ...args], {encoding: 'utf8'}).trim();
+git('commit', '--allow-empty', '-qm', 'Fixture installation');
+console.log(git('log', '-1', '--format=%an <%ae> / %cn <%ce>'));
+process.exit(42);
+EOF_PRODUCT
+
+checkout_scenario() { # [environment overrides...] bash <actor> local
+  env HOME="$ISO/home" GIT_CONFIG_GLOBAL="$ISO/user.gitconfig" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=true \
+    GIT_CONFIG_PARAMETERS="'commit.gpgsign'='true' 'gpg.program'='/nonexistent-signing-program'" \
+    GIT_DIR="$ISO/home/godspeed-v2/.git" GIT_INDEX_FILE="$ISO/developer-index" \
+    GIT_AUTHOR_NAME=Developer GIT_COMMITTER_EMAIL=developer@example.invalid \
+    GODSPEED_SCENARIO_WORK="$ISO/work" GODSPEED_SCENARIO_PRODUCT="$ISO/product" "$@"
+}
+
+checkout_reported_run() {
+  local assignment run_dir
+  assignment=$(sed -n 's/^Local scenario run directory: //p' "$1")
+  [[ $assignment == run_dir=* && $assignment != *$'\n'* ]] || return 1
+  # Use the assignment printed by the checkout actor under test, as in the README.
+  eval "$assignment"
+  printf '%s' "$run_dir"
+}
+
+checkout_install_reached() { # <actor> <install log basename> <case> [environment overrides...]
+  local actor=$1 log=$2 label=$3
+  shift 3
+  local out code=0 work=$ISO/work assignment
+  for assignment in "$@"; do
+    case $assignment in GODSPEED_SCENARIO_WORK=*) work=${assignment#*=} ;; esac
+  done
+  out=$(checkout_scenario "$@" bash "$HERE/$actor.sh" local 2>"$ISO/actor.log") || code=$?
+  ISO_RUN=$(checkout_reported_run "$ISO/actor.log") || ISO_RUN=
+  if [ "$code" = 1 ] && [[ $out == "FAIL $actor: godspeed init failed in "* ]] &&
+      [[ $ISO_RUN == "$work/$actor."* ]] &&
+      grep -Fxq 'Godspeed Scenario <scenario@localhost> / Godspeed Scenario <scenario@localhost>' "$ISO_RUN/$actor/$log"; then
+    ok "$label reaches the fixture commit with private Git identity"
+  else
+    bad "$label did not reach the fixture commit: $out"
+    cat "$ISO/actor.log" >&2
+  fi
+}
+
+checkout_install_reached held-by-a-claim .install.log 'default held-claim checkout'
+ISO_FIRST=$ISO_RUN
+checkout_install_reached held-by-a-claim .install.log 'second default held-claim checkout'
+if [ "$ISO_FIRST" != "$ISO_RUN" ] && [ -d "$ISO_FIRST/workspace/.git" ] &&
+    [ -s "$ISO_FIRST/held-by-a-claim/.install.log" ] && [ -d "$ISO_RUN/workspace/.git" ]; then
+  ok 'default checkout runs keep separate workspaces and evidence'
+else
+  bad 'a second default checkout shared or lost fixture state'
+fi
+checkout_install_reached held-by-a-claim .install.log 'explicit new workspace' GODSPEED_SCENARIO_ROOT="$ISO/new"
+if [ -d "$ISO/new/.git" ]; then ok 'explicit new workspace is used'; else bad 'explicit new workspace was ignored'; fi
+checkout_install_reached held-by-a-claim .install.log 'checkout with a missing work directory' \
+  GODSPEED_SCENARIO_WORK="$ISO/new-work/nested"
+checkout_install_reached held-by-a-claim .install.log 'checkout with a missing workspace parent' \
+  GODSPEED_SCENARIO_ROOT="$ISO/new-parent/nested/workspace"
+if [ -d "$ISO/new-parent/nested/workspace/.git" ]; then
+  ok 'checkout uses the explicit workspace under a new parent'
+else
+  bad 'checkout missed the explicit workspace under a new parent'
+fi
+checkout_install_reached reminder-closed-elsewhere folder-install-a.log 'folder checkout' \
+  GODSPEED_SCENARIO_MODES=folder GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
+checkout_install_reached reminder-closed-elsewhere connected-install-a.log 'connected checkout with explicit root' \
+  GODSPEED_SCENARIO_MODES=connected GODSPEED_SCENARIO_ROOT="$ISO/connected"
+if [ -d "$ISO/connected/.git" ]; then ok 'connected checkout uses its explicit root'; else bad 'connected checkout discarded its explicit root'; fi
+
+checkout_refuses_before_evidence() { # <actor> <diagnostic> [environment overrides...]
+  local actor=$1 diagnostic=$2 out code=0
+  shift 2
+  out=$(checkout_scenario "$@" bash "$HERE/$actor.sh" local 2>"$ISO/actor.log") || code=$?
+  if [ "$code" = 1 ] && [[ $out == "FAIL $actor: "*"$diagnostic" ]] &&
+      ! grep -q '^Local scenario run directory:' "$ISO/actor.log"; then
+    ok "$actor refuses $(printf '%q ' "$@")before fixture setup"
+  else
+    bad "$actor did not refuse $(printf '%q ' "$@")before fixture setup: $out"
+  fi
+}
+for target in home/godspeed-v2 empty workspace-link dangling file; do
+  # The default workspace has a separate diagnostic from other existing targets.
+  diagnostic='must be a new directory'
+  if [ "$target" = home/godspeed-v2 ]; then diagnostic='inside the developer workspace or product checkout'; fi
+  checkout_refuses_before_evidence held-by-a-claim "$diagnostic" GODSPEED_SCENARIO_ROOT="$ISO/$target"
+done
+for alias in workspace-link product-link; do
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_ROOT="$ISO/$alias/new"
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_WORK="$ISO/$alias"
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_ROOT="$ISO/$alias/missing/nested/workspace"
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_WORK="$ISO/$alias/missing/nested"
+  if [ -e "$ISO/$alias/missing" ]; then bad "checkout created a parent under $alias"; fi
+done
+checkout_refuses_before_evidence held-by-a-claim 'must be outside the explicit workspace' \
+  GODSPEED_SCENARIO_ROOT="$ISO/overlap" GODSPEED_SCENARIO_WORK="$ISO/overlap/runs"
+for tree in home/godspeed-v2 product; do
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_WORK="/$ISO/$tree"
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    GODSPEED_SCENARIO_ROOT="/$ISO/$tree/new"
+  for destination in GODSPEED_SCENARIO_WORK="$ISO/$tree" GODSPEED_SCENARIO_ROOT="$ISO/$tree/new"; do
+    checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+      HOME="/$ISO/home" GODSPEED_SCENARIO_PRODUCT="/$ISO/product" "$destination"
+  done
+done
+mkdir "$ISO/linked-home" "$ISO/physical-workspace"
+ln -s "/$ISO/physical-workspace" "$ISO/linked-home/godspeed-v2"
+for destination in GODSPEED_SCENARIO_WORK="$ISO/physical-workspace" GODSPEED_SCENARIO_ROOT="$ISO/physical-workspace/new"; do
+  checkout_refuses_before_evidence held-by-a-claim 'inside the developer workspace or product checkout' \
+    HOME="$ISO/linked-home" "$destination"
+done
+checkout_refuses_before_evidence reminder-closed-elsewhere 'must be a new directory' \
+  GODSPEED_SCENARIO_MODES=connected GODSPEED_SCENARIO_ROOT="$ISO/workspace-link"
+# Run a real fixture through the byte-preserving handoff, including symlink resolution.
+byte_path="$ISO/"$'path\\%20\xff'
+mkdir "$byte_path"
+mkdir "$byte_path/"$'work\n'
+cp -a "$ISO/product" "$byte_path/product"
+ln -s "$byte_path/product" "$ISO/byte-product"
+checkout_install_reached held-by-a-claim .install.log 'product alias with backslash and non-UTF-8 byte' \
+  GODSPEED_SCENARIO_PRODUCT="$ISO/byte-product"
+checkout_install_reached held-by-a-claim .install.log 'explicit root with backslash and non-UTF-8 byte' \
+  GODSPEED_SCENARIO_ROOT="$byte_path/new"
+if [ -d "$byte_path/new/.git" ]; then ok 'byte pathname owns the fixture'; else bad 'fixture missed the byte pathname'; fi
+checkout_install_reached held-by-a-claim .install.log 'HOME with backslash and non-UTF-8 byte' HOME="$byte_path"
+checkout_install_reached held-by-a-claim .install.log 'work parent with backslash and non-UTF-8 byte' \
+  GODSPEED_SCENARIO_WORK="$byte_path"
+checkout_refuses_before_evidence held-by-a-claim 'must be a new directory' \
+  GODSPEED_SCENARIO_ROOT="$byte_path/"$'work\n'
+
+CODE=0
+OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$byte_path/"$'work\n' \
+  bash "$HERE/held-by-a-claim.sh" local 2>"$ISO/actor.log") || CODE=$?
+ISO_RUN=$(checkout_reported_run "$ISO/actor.log") || ISO_RUN=
+if [ "$CODE" = 0 ] && [[ $OUT == 'PASS held-by-a-claim: '* ]] &&
+    [[ $ISO_RUN == "$byte_path/"$'work\n/held-by-a-claim.'* ]] &&
+    bash "$HERE/held-by-a-claim.sh" --check "$ISO_RUN/held-by-a-claim"; then
+  ok 'the printed Bash assignment replays evidence under a newline and a non-UTF-8 byte'
+else
+  bad "could not replay checkout evidence from its printed assignment: $OUT"
+  cat "$ISO/actor.log" >&2
+fi
+
+mkdir "$ISO/saved-contender"
+printf 'another owner\n' >"$ISO/saved-contender/sentinel"
+CODE=0
+OUT=$(checkout_scenario SCENARIO=held-by-a-claim bash -c '
+  . "$1"
+  target=$2 saved=$3
+  git() {
+    if [ ! -e "$target" ]; then cp -R "$saved" "$target" || return; fi
+    command git "$@"
+  }
+  prepare_local_scenario "$target"
+  fresh_evidence
+' _ "$HERE/scenario-lib.sh" "$ISO/contender" "$ISO/saved-contender" 2>"$ISO/actor.log") || CODE=$?
+ISO_RUN=$(checkout_reported_run "$ISO/actor.log") || ISO_RUN=
+if [ "$CODE" = 1 ] && [[ $OUT == "FAIL held-by-a-claim: "*"must be a new directory" ]] &&
+    [ -n "$ISO_RUN" ] && [ ! -e "$ISO_RUN/held-by-a-claim" ] &&
+    diff -r "$ISO/saved-contender" "$ISO/contender"; then
+  ok 'checkout refuses a competing workspace created during private Git setup'
+else
+  bad "checkout missed a competing workspace or began fixture setup: $OUT"
+fi
+for failure in allocation identity announcement; do
+  CODE=0
+  OUT=$(checkout_scenario SCENARIO=held-by-a-claim bash -c '
+    . "$1"
+    case $3 in
+      allocation) mktemp() { return 1; } ;;
+      identity) git() { return 1; } ;;
+      announcement) exec 2>&- ;;
+    esac
+    prepare_local_scenario "$2"
+  ' _ "$HERE/scenario-lib.sh" "$ISO/retry" "$failure" 2>"$ISO/actor.log") || CODE=$?
+  if [ "$CODE" = 1 ] && [[ $OUT == 'FAIL held-by-a-claim: '* ]] && [ ! -e "$ISO/retry" ]; then
+    ok "checkout setup reports $failure failure and leaves the explicit workspace available"
+  else
+    bad "checkout setup consumed the explicit workspace or missed the $failure failure: $OUT"
+  fi
+done
+
+checkout_refuses_before_evidence telegram-language 'inside the developer workspace or product checkout' \
+  GODSPEED_SCENARIO_WORK="$ISO/workspace-link"
+if diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
+    cmp "$ISO/saved-config" "$ISO/user.gitconfig" && [ ! -e "$ISO/developer-index" ] &&
+    grep -Fxq 'keep earlier evidence' "$ISO/work/held-by-a-claim/sentinel"; then
+  ok 'checkout setup preserved the developer workspace, Git config and earlier evidence'
+else
+  bad 'checkout setup changed a developer sentinel or earlier evidence'
+fi
+
+# Exercise both real clones and the two transports through a work alias with a spaced target.
+mkdir -p "$ISO/home/godspeed-v2-runs spaced/computer-b" "$ISO/home/godspeed-v2-runs spaced/computer-d"
+ln -s "$ISO/home/godspeed-v2-runs spaced" "$ISO/work-alias"
+for computer in b d; do
+  printf 'caller-owned computer %s\n' "$computer" >"$ISO/home/godspeed-v2-runs spaced/computer-$computer/sentinel"
+  cp -a "$ISO/home/godspeed-v2-runs spaced/computer-$computer" "$ISO/saved-computer-$computer"
+done
+CODE=0
+OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/work-alias" \
+  GODSPEED_SCENARIO_ROOT="$ISO/home/godspeed-v2-fixture" GODSPEED_SCENARIO_MODES='connected folder' bash "$HERE/reminder-closed-elsewhere.sh" local \
+  2>"$ISO/reminder.log") || CODE=$?
+ISO_RUN=$(checkout_reported_run "$ISO/reminder.log") || ISO_RUN=
+if [ "$CODE" = 0 ] && [[ $OUT == 'PASS reminder-closed-elsewhere: '* ]] &&
+    [[ $ISO_RUN == "$ISO/home/godspeed-v2-runs spaced/reminder-closed-elsewhere."* ]] &&
+    [ -d "$ISO/home/godspeed-v2-fixture/.git" ] && [ -d "$ISO_RUN/computer-b/.git" ] && [ -d "$ISO_RUN/computer-d/.git" ] &&
+    diff -r "$ISO/saved-computer-b" "$ISO/home/godspeed-v2-runs spaced/computer-b" &&
+    diff -r "$ISO/saved-computer-d" "$ISO/home/godspeed-v2-runs spaced/computer-d" &&
+    diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
+    cmp "$ISO/saved-config" "$ISO/user.gitconfig"; then
+  ok 'both reminder clones stay in the private run behind a work alias, with all sentinels intact'
+else
+  bad "reminder checkout did not complete both private clones: $OUT"
+  cat "$ISO/reminder.log" >&2
+fi
+
+# Exercise the real Node preload and Git rewrite on the resolved path, then fail only folder setup.
+ISO_TRANSPORT="$ISO/"'back\slash%20'
+mkdir "$ISO_TRANSPORT" "$ISO/folder-fault"
+ln -s "$ISO_TRANSPORT" "$ISO/transport-alias"
+cat >"$ISO/folder-fault/git" <<'EOF_GIT'
+#!/usr/bin/env bash
+if [ "$1" = rev-parse ] && [ "${2:-}" = --sq-quote ]; then exit 1; fi
+exec "$SCENARIO_TEST_GIT" "$@"
+EOF_GIT
+chmod +x "$ISO/folder-fault/git"
+CODE=0
+OUT=$(checkout_scenario SCENARIO_TEST_GIT="$(command -v git)" PATH="$ISO/folder-fault:$PATH" \
+  GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_WORK="$ISO/transport-alias" GODSPEED_SCENARIO_MODES='folder connected' \
+  bash "$HERE/reminder-closed-elsewhere.sh" local 2>"$ISO/reminder.log") || CODE=$?
+ISO_RUN=$(checkout_reported_run "$ISO/reminder.log") || ISO_RUN=
+if [ "$CODE" = 1 ] && [[ $OUT == "FAIL reminder-closed-elsewhere: the command for this scenario's own ssh could not be made" ]] &&
+    [[ $ISO_RUN == "$ISO_TRANSPORT/reminder-closed-elsewhere."* ]] && [ -d "$ISO_RUN/computer-b/.git" ] &&
+    grep -Fq 'I posted it at the town hall, receipt 4711' "$ISO_RUN/reminder-closed-elsewhere/connected-closings.txt" &&
+    diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" && cmp "$ISO/saved-config" "$ISO/user.gitconfig"; then
+  ok 'reversed reminder selection carries the connected closing through a backslash and percent path before a folder setup failure'
+else
+  bad "the folder setup fault prevented connected evidence or did not fail: $OUT"
+  cat "$ISO/reminder.log" >&2
+fi
+
 # =========================================== the stand-in for the private GitHub repository (issue #125)
 # `godspeed sync folder notebook` refuses a repository whose ignore file lacks NOTEBOOK.md and
 # assistant-state/, so both stand-ins must come with one.
@@ -3564,6 +3845,88 @@ else
   bad "the driver failed the capture or scheduled chat checks"
 fi
 fi
+
+mkdir -p "$ISO/hermes-source"
+touch "$ISO/hermes-source/hermes_state.py"
+cat >"$ISO/hermes-drive" <<'EOF_DRIVE'
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+from pathlib import Path
+from shutil import copyfile
+from urllib.request import ProxyHandler, Request, build_opener
+
+parser = argparse.ArgumentParser()
+parser.add_argument("driver")
+parser.add_argument("action", choices=["drive"])
+for option in ("home", "source", "cases", "out"):
+    parser.add_argument("--" + option, type=Path, required=True)
+args = parser.parse_args()
+assert (args.home / "plugins/godspeed-reply/__init__.py").is_file()
+
+run_alias = args.out.parents[1]
+assert run_alias.is_symlink()
+assert str(run_alias.parent).startswith("/tmp/godspeed-scenario-paths.")
+Path(os.environ["TELEGRAM_ALIAS_RECORD"]).write_text(str(run_alias.parent))
+
+provider = json.loads((run_alias / "workspace/.godspeed/provider.json").read_text())
+opener = build_opener(ProxyHandler({}))
+for case in json.loads(args.cases.read_text()):
+    if case.get("source") == "cron":
+        continue
+    language = "German" if case["name"] == "chat-de" else "English"
+    body = {"model": provider["model"], "messages": [
+        {"role": "user", "content": f"Translate this text into {language}:\n\n{case['draft']}"}
+    ]}
+    request = Request(provider["url"], json.dumps(body).encode(), {
+        "Authorization": "Bearer " + provider["key"],
+        "Content-Type": "application/json",
+    })
+    with opener.open(request, timeout=5) as response:
+        assert json.load(response)["choices"][0]["message"]["content"] == case["translation"]
+
+replay = Path(os.environ["TELEGRAM_REPLAY"])
+(args.home / "logs").mkdir(exist_ok=True)
+copyfile(replay / "turns.json", args.out)
+copyfile(replay / "godspeed-reply.log", args.home / "logs/godspeed-reply.log")
+EOF_DRIVE
+chmod +x "$ISO/hermes-drive"
+telegram_work="$ISO/"'telegram back\slash%20'
+CODE=0
+OUT=$(checkout_scenario GODSPEED_SCENARIO_PRODUCT="$ROOT" GODSPEED_SCENARIO_ROOT="$ISO/workspace-link" \
+  GODSPEED_SCENARIO_HERMES_PYTHON="$ISO/hermes-drive" GODSPEED_SCENARIO_HERMES_SOURCE="$ISO/hermes-source" \
+  GODSPEED_SCENARIO_AI_FIXTURE=1 GODSPEED_SCENARIO_WORK="$telegram_work" \
+  TELEGRAM_REPLAY="$TL/good" TELEGRAM_ALIAS_RECORD="$ISO/telegram-alias" \
+  bash "$HERE/telegram-language.sh" local 2>"$ISO/telegram.log") || CODE=$?
+ISO_RUN=$(checkout_reported_run "$ISO/telegram.log") || ISO_RUN=
+if [ "$CODE" = 0 ] && [[ $OUT == 'PASS telegram-language: '*'(AI: fixture-only AI)'* ]] &&
+    [ -s "$ISO_RUN/telegram-language/wire.log" ] &&
+    [ -s "$ISO_RUN/telegram-language/install-trace.log" ] &&
+    [ "$(git -C "$ISO_RUN/workspace" log -1 --format='%an <%ae> / %cn <%ce>')" = \
+      'Godspeed Scenario <scenario@localhost> / Godspeed Scenario <scenario@localhost>' ] &&
+    cmp "$TL/good/turns.json" "$ISO_RUN/telegram-language/turns.json" &&
+    diff -r "$ISO/saved-workspace" "$ISO/home/godspeed-v2" &&
+    cmp "$ISO/saved-config" "$ISO/user.gitconfig"; then
+  ok 'Telegram checkout installs and wires the plugin, then judges controlled drive evidence with both sentinels intact'
+else
+  bad "Telegram checkout failed to install, wire or replay its controlled drive: $OUT"
+  cat "$ISO/telegram.log" >&2
+fi
+if [ -s "$ISO/telegram-alias" ]; then
+  telegram_alias=$(cat "$ISO/telegram-alias")
+  if [ ! -e "$telegram_alias" ] && [ ! -L "$telegram_alias" ]; then
+    ok 'Telegram fixture checkout removes its path aliases at exit'
+  else
+    bad "Telegram fixture checkout left its path aliases at $telegram_alias"
+  fi
+else
+  bad 'Telegram fixture checkout never recorded its path aliases'
+fi
+
+copy "$TL/good" "$byte_path/telegram-replay"
+passes "Telegram evidence can be replayed from a path with a backslash and a non-UTF-8 byte" \
+  telegram-language "$byte_path/telegram-replay" "three English journal messages with a German draft were sent in English"
 
 copy "$TL/good" "$TL/german-question"
 sed -i 's/"sent": "Saved. What does done look like?"/"sent": "Gespeichert. Woran merkst du, dass es fertig ist?"/' "$TL/german-question/turns.json"

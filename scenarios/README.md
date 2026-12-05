@@ -100,6 +100,32 @@ installation steps are done by `local_install_into` in `scenario-lib.sh`. The wo
 either variable. A sync round that has to end
 synced (`sync_round`) is asked again until `GODSPEED_SCENARIO_ROUND_DEADLINE` seconds (180) have passed.
 
+Checkout runs of `reminder-closed-elsewhere`, `held-by-a-claim` and `telegram-language` make a
+fresh workspace and use their own Git configuration and fixture author. The run directory is
+created under `GODSPEED_SCENARIO_WORK`, `RUNNER_TEMP` or `/tmp`, in that order. The scenario
+creates the work parent if it is missing.
+The scenario keeps the run directory and prints a Bash assignment after
+`Local scenario run directory:` on stderr. Copy the full `run_dir=...` assignment from your
+run into Bash, including any shell quoting. The evidence is in the subfolder named after
+the scenario. Pass that evidence folder to the same script with `--check` to replay it.
+You can remove the run directory when you are finished.
+
+For reminder evidence from a single mode, repeat that mode when you replay. For the
+folder-only run above, use your own printed assignment in place of the first line:
+
+```bash
+run_dir=/tmp/reminder-closed-elsewhere.example
+GODSPEED_SCENARIO_MODES=folder bash scenarios/reminder-closed-elsewhere.sh --check "$run_dir/reminder-closed-elsewhere"
+```
+
+`held-by-a-claim` and the connected pair of `reminder-closed-elsewhere` also accept
+`GODSPEED_SCENARIO_ROOT`. Give them a new path outside your `~/godspeed-v2` and the product
+checkout. The scenario creates missing parent directories and reserves the workspace itself
+exclusively. An existing target, including an empty directory or symlink, is refused before
+initialization. Choose a work parent outside those trees and outside the explicit workspace.
+An explicit fixture stays at the path you supplied. Remove it separately when you are finished,
+or choose a new path for the next run.
+
 ## How one is run
 
 ```

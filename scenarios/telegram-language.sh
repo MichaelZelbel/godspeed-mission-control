@@ -99,7 +99,7 @@ fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/st
       2>"$EVIDENCE/stand-in.log" &
     STAND_IN_PID=$!
     # shellcheck disable=SC2064
-    trap "kill $STAND_IN_PID 2>/dev/null" EXIT
+    trap 'kill "$STAND_IN_PID" 2>/dev/null; cleanup_local_scenario_paths' EXIT
     url="http://127.0.0.1:$STAND_IN_PORT/v1/chat/completions" key=stand-in model=stand-in
     echo "stand-in AI" >"$EVIDENCE/ai.txt"
     sleep 1
@@ -109,17 +109,13 @@ fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/st
 }
 
 act() {
-  fixture_ai_clear_inputs
   fresh_evidence
   local python source
   if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
-    local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
-    GODSPEED_SCENARIO_ROOT=$work/telegram-language-mission-control
     install_paths
-    rm -rf "$ROOT" "$work/telegram-language-assistant"
     local_install_into "$ROOT" "$NOTEBOOK_PORT" "$EVIDENCE/install-trace.log"
     need_node
-    HERMES=$work/telegram-language-assistant
+    HERMES=$GODSPEED_SCENARIO_WORK/telegram-language-assistant
     mkdir -p "$HERMES"
     say "The assistant wired by the product's own wire-assistant.mjs into $HERMES"
     GODSPEED_WORKSPACE="$ROOT" GODSPEED_PORT="$NOTEBOOK_PORT" GODSPEED_DEVICE=local \
@@ -331,11 +327,26 @@ check() { # <evidence folder>
   pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), three English journal messages with a German draft were sent in English, English, German, English in one chat each followed its message, and a cron delivery was sent as drafted; the plugin logged 6 corrections, 1 scheduled and 7 lines for 7 replies"
 }
 
-if [ "$CHECK_ONLY" = yes ]; then
-  install_paths
-  check "$EVIDENCE"
-else
+act_and_check() {
   act
   fixture_ai_require_matches translate-j1 translate-j2 translate-j3 translate-chat-en-1 translate-chat-de translate-chat-en-2
   check "$EVIDENCE"
+}
+
+if [ "$CHECK_ONLY" = yes ]; then
+  prepare_local_scenario_replay
+  install_paths
+  check "$EVIDENCE"
+else
+  fixture_ai_clear_inputs
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    prepare_local_scenario
+  fi
+  if fixture_ai_requested && [ -n "$SCENARIO_PATH_ALIASES" ]; then
+    # The fixture installs its own EXIT trap. Let it stop in the subshell
+    # before the outer shell removes the aliases, even if startup fails.
+    (act_and_check)
+  else
+    act_and_check
+  fi
 fi

@@ -93,7 +93,9 @@ one_pair() { # <mode> <A root> <A port> <B root> <B port> <stand-in folder>
   local mode=$1 a=$2 a_port=$3 b=$4 b_port=$5 bare=$6 address
 
   phase "$mode-install-a"
-  rm -rf "$a" "$b"
+  if [ -z "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    rm -rf "$a" "$b"
+  fi
   install_the_stage_line_into "$a" "$a_port" "$EVIDENCE/$mode-install-a.log"
   # This installation's own Node, the one the product itself runs on.
   RUNTIME=$(runtime_of "$a")
@@ -166,6 +168,11 @@ one_pair() { # <mode> <A root> <A port> <B root> <B port> <stand-in folder>
 }
 
 act() {
+  local requested=''
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    case " $MODES " in *" connected "*) requested=${GODSPEED_SCENARIO_ROOT:-} ;; esac
+    prepare_local_scenario "$requested"
+  fi
   fresh_evidence
   install_paths
   git_calls_shim "$EVIDENCE/git-calls.txt"
@@ -182,7 +189,7 @@ act() {
 
 # ----------------------------------------------------------------------------------- the judging
 check() { # <evidence folder>
-  local folder=$1 mode slug title evidence row state closed_by git_calls carried joined built=''
+  local folder=$1 step mode slug title evidence row state closed_by git_calls carried joined built='' joins=()
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a reminder closed elsewhere"
   need_node
   kept_all "$folder" "what the two computers did and what git did" what.txt git-calls.txt
@@ -220,10 +227,12 @@ check() { # <evidence folder>
         https://github.com/*.git | https://github.com/*/* | git@github.com:*) ;;
         *) fail "the $mode pair joined the address \"$joined\", and a mission control carrying its own notebook joins a private GitHub repository: the stand-in has to be one the product takes as GitHub" ;;
       esac
+      joins+=("in folder mode with notebook/ only through $joined")
     else
       want_json "$folder/$mode-sync-config.json" enabled true "how the $mode pair was joined"
       grep -q '"repository"' "$folder/$mode-sync-config.json" &&
         fail "the $mode pair was joined in folder mode, and this half is about a repository connected the way Settings connects one"
+      joins+=("the way Settings connects a repository")
     fi
 
     # The first computer says it is closed, although it was closed on the other one.
@@ -265,10 +274,11 @@ check() { # <evidence folder>
     fail "no git call at all was made in the sync rounds that carry the closing, so nothing was carried by the product's own sync"
 
   [ -z "${GODSPEED_SCENARIO_PRODUCT:-}" ] || built=" (in the builder's copy, from $GODSPEED_SCENARIO_PRODUCT, halves: $MODES)"
-  pass "a reminder added on one computer and closed on the other with \"$evidence\" is closed on the first, both joined the way Settings connects a repository and in folder mode with notebook/ only, that one through the GitHub address $joined; its due today no longer names \"$title\", and the scenario ran no git of its own in any step - only the notebook's own sync did, $carried calls in the rounds that carried the closing${built:-}"
+  pass "a reminder added on one computer and closed on the other with \"$evidence\" is closed on the first. Checked pairs joined ${joins[0]}${joins[1]:+ and ${joins[1]}}. The first computer's due today no longer names \"$title\", and the scenario ran no git of its own in any step - only the notebook's own sync did, $carried calls in the rounds that carried the closing${built:-}"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then
+  prepare_local_scenario_replay
   install_paths
   check "$EVIDENCE"
 else
