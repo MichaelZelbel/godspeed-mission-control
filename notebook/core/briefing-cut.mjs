@@ -1,6 +1,7 @@
 // What a morning briefing does with a sentence that breaks the user's writing rules: it loses that
 // sentence, never the whole briefing (issue #117). No check here is new; these are the briefing's
 // own code checks (an em dash, the voice rules of profile/voice.md) asked about one piece of text.
+import {savedActionHeading,readsAsAction} from './briefing-done.mjs';
 import {checkVoice} from './voice-check.mjs';
 
 const EM_DASH='—';
@@ -86,34 +87,42 @@ function usableRewrite(replacement,sentence,voice){
 // Items keep their numbers, on the item's first remaining line, so an exact supplied numbered list stays exact. A finding inside a line
 // Godspeed requires word for word throws: the caller then falls back as before.
 // rewrite(sentence,itemText,reason) resolves to the new sentence or ''.
-export async function applyFindings(text,findings,{protectedLines=[],voice=null,rewrite}){
+export async function applyFindings(text,findings,{protectedLines=[],voice=null,rewrite,finalDrop=false}){
  const lines=text.split(/\r?\n/),keep=new Set(protectedLines.map(l=>l.trim()).filter(Boolean)),items=draftItems(text),changes=[];
  const cut=new Set(),lastDrop=new Map();
  const itemOf=i=>items.find(item=>item.start<=i&&i<item.end);
  const itemText=item=>lines.slice(item.start,item.end).join('\n');
  for(const finding of [...findings].sort((a,b)=>(b.problem==='core-unsupported')-(a.problem==='core-unsupported'))){
-  const at=lines.findIndex((line,i)=>!cut.has(i)&&line.includes(finding.sentence));
-  if(at<0){if(lines.some((line,i)=>cut.has(i)&&line.includes(finding.sentence)))continue;throw Error('A flagged sentence is not on one line of the draft');}
-  if(keep.has(lines[at].trim()))throw Error('A flagged sentence is in a line Godspeed requires word for word');
-  const item=itemOf(at),first=lines[item.start].trim(),reason=String(finding.reason||'');
-  // A numbered item is about one thing, so an unsupported core fact takes the item. A plain
-  // paragraph can carry several things; its unsupported sentence goes alone, without a rewrite (#500).
-  if(finding.problem==='core-unsupported'&&NUMBERED_LINE.test(lines[item.start])){
-   if(lines.slice(item.start,item.end).some(l=>keep.has(l.trim())))throw Error('A flagged item holds a line Godspeed requires word for word');
-   for(let i=item.start;i<item.end;i++)cut.add(i);
-   changes.push({action:'cut-item',item:first,sentence:finding.sentence,reason});continue;
-  }
-  const replacement=finding.problem==='core-unsupported'?'':String(await rewrite(finding.sentence,itemText(item),reason)||'').trim();
-  if(usableRewrite(replacement,finding.sentence,voice)){
-   lines[at]=lines[at].replace(finding.sentence,()=>replacement);
-   changes.push({action:'rewrite',item:first,sentence:finding.sentence,replacement,reason});continue;
-  }
-  {const indent=lines[at].match(/^\s*/)[0],rest=lines[at].slice(indent.length).replace(finding.sentence,'').replace(/\s{2,}/g,' ').trim();lines[at]=rest?indent+rest:'';}
-  if(!lines[at].trim())cut.add(at);
-  const emptied=lines.slice(item.start,item.end).every((l,i)=>!(i===0?l.replace(ITEM_MARKER,''):l).trim());
-  const change={action:'drop-sentence',item:first,sentence:finding.sentence,reason,...(emptied?{item_emptied:true}:{})};
-  changes.push(change);lastDrop.set(item.start,change);
-  if(emptied)for(let i=item.start;i<item.end;i++)cut.add(i);
+  do {
+   const at=lines.findIndex((line,i)=>!cut.has(i)&&line.includes(finding.sentence));
+   if(at<0){if(lines.some((line,i)=>cut.has(i)&&line.includes(finding.sentence))||finalDrop&&changes.some(change=>change.sentence===finding.sentence))break;throw Error('A flagged sentence is not on one line of the draft');}
+   if(keep.has(lines[at].trim()))throw Error('A flagged sentence is in a line Godspeed requires word for word');
+   const item=itemOf(at),first=lines[item.start].trim(),reason=String(finding.reason||'');
+   // A numbered item is about one thing, so an unsupported core fact takes the item. A plain
+   // paragraph can carry several things; its unsupported sentence goes alone, without a rewrite (#500).
+   if(finding.problem==='core-unsupported'&&NUMBERED_LINE.test(lines[item.start])){
+    if(lines.slice(item.start,item.end).some(l=>keep.has(l.trim())))throw Error('A flagged item holds a line Godspeed requires word for word');
+    for(let i=item.start;i<item.end;i++)cut.add(i);
+    changes.push({action:'cut-item',item:first,sentence:finding.sentence,reason});continue;
+   }
+   const replacement=finding.problem==='core-unsupported'?'':String(await rewrite(finding.sentence,itemText(item),reason)||'').trim();
+   if(usableRewrite(replacement,finding.sentence,voice)){
+    lines[at]=lines[at].replace(finding.sentence,()=>replacement);
+    changes.push({action:'rewrite',item:first,sentence:finding.sentence,replacement,reason});continue;
+   }
+   const line=lines[at],indent=line.match(/^\s*/)[0];
+   const start=line.indexOf(finding.sentence);
+   const cutAction=finalDrop&&savedActionHeading(line)&&start>line.indexOf(':')&&start<sentencesOf(line)[0].length;
+   let rest=line.replace(finding.sentence,'').replace(/\s{2,}/g,' ').trim();
+   const heading=cutAction&&savedActionHeading(rest);
+   if(heading&&heading.body&&!readsAsAction(heading.body))rest=heading.body;
+   lines[at]=rest?indent+rest:'';
+   if(!lines[at].trim())cut.add(at);
+   const emptied=lines.slice(item.start,item.end).every((l,i)=>!(i===0?l.replace(ITEM_MARKER,''):l).trim());
+   const change={action:'drop-sentence',item:first,sentence:finding.sentence,reason,...(emptied?{item_emptied:true}:{})};
+   changes.push(change);lastDrop.set(item.start,change);
+   if(emptied)for(let i=item.start;i<item.end;i++)cut.add(i);
+  }while(finalDrop&&lines.some((line,i)=>!cut.has(i)&&line.includes(finding.sentence)));
  }
  for(const item of items){
   if(cut.has(item.start)||lines[item.start].replace(ITEM_MARKER,'').trim())continue;
