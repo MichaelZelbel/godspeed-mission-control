@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Brain, Heart, Shield, Sparkles, Waves } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
@@ -47,7 +47,8 @@ export function ConversationTab({ personId, personName, pendingReflection, consu
   const [customTone, setCustomTone] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
-  const contextEdited = useRef(false);
+  const contextRevision = useRef(0);
+  const savedContextRevision = useRef(0);
   const [reflection, setReflection] = useState("");
 
   const [settingsStatus, setSettingsStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -84,16 +85,24 @@ export function ConversationTab({ personId, personName, pendingReflection, consu
     }
   }, [pendingReflection, consumeReflection, settingsStatus]);
 
-  const save = useCallback(async (updates: Record<string, string | null>, showToast = false) => {
+  const writeSettings = async (updates: Record<string, string | null>) => {
+    const { data, error } = await supabase.from("contacts").update(updates)
+      .eq("id", personId).single();
+    return error?.message || (data?.id !== personId ? "Could not update this contact." : null);
+  };
+
+  const save = async (updates: Record<string, string | null>, showToast = false) => {
+    const revision = contextRevision.current;
     const payload = { ...updates, conversation_updated_at: new Date().toISOString() };
-    const { error } = await supabase.from("contacts").update(payload).eq("id", personId);
-    if (error) {
-      toast({ variant: "destructive", title: "Save failed", description: error.message });
+    const problem = await writeSettings(payload);
+    if (problem) {
+      toast({ variant: "destructive", title: "Save failed", description: problem });
       return;
     }
+    if ("conversation_context" in updates) savedContextRevision.current = revision;
     setLastUpdated(payload.conversation_updated_at);
     if (showToast) toast({ title: "Saved" });
-  }, [personId, toast]);
+  };
 
   const debouncedSave = (updates: Record<string, string | null>) => {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
@@ -103,13 +112,13 @@ export function ConversationTab({ personId, personName, pendingReflection, consu
   const clearFields = async () => {
     // A pending debounced save would write the old text back after the clear.
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    const { error } = await supabase.from("contacts").update(Object.fromEntries(SETTINGS_FIELDS.map(field => [field, null]))).eq("id", personId);
-    if (error) {
+    const problem = await writeSettings(Object.fromEntries(SETTINGS_FIELDS.map(field => [field, null])));
+    if (problem) {
       // Emptying the fields anyway would show a clear that never reached the database.
-      toast({ variant: "destructive", title: "Clear failed", description: error.message });
+      toast({ variant: "destructive", title: "Clear failed", description: problem });
       return;
     }
-    contextEdited.current = false;
+    savedContextRevision.current = contextRevision.current;
     setReflection("");
     setContext(""); setIntent(""); setPresetTone(""); setCustomTone(""); setLastUpdated(null);
     toast({ title: "Conversation fields cleared" });
@@ -132,9 +141,8 @@ export function ConversationTab({ personId, personName, pendingReflection, consu
         </section>}
         <div className="space-y-2">
           <Label htmlFor="conversation-context">Context <span className="text-xs font-normal text-muted-foreground">optional</span></Label>
-          <Textarea id="conversation-context" value={context} maxLength={5000} rows={10} placeholder="Paste a chat excerpt, diary note, or describe what's happening." onChange={(e) => { const value = e.target.value.slice(0, 5000); contextEdited.current = true; setContext(value); debouncedSave({ conversation_context: value }); }} onBlur={() => {
-            if (!contextEdited.current) return;
-            contextEdited.current = false;
+          <Textarea id="conversation-context" value={context} maxLength={5000} rows={10} placeholder="Paste a chat excerpt, diary note, or describe what's happening." onChange={(e) => { const value = e.target.value.slice(0, 5000); contextRevision.current += 1; setContext(value); debouncedSave({ conversation_context: value }); }} onBlur={() => {
+            if (contextRevision.current === savedContextRevision.current) return;
             blurSave({ conversation_context: context });
           }} />
           <div className="flex justify-between text-xs text-muted-foreground"><span>Saved to {personName} only</span><span>{context.length} / 5,000</span></div>

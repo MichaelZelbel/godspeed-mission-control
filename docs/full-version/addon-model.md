@@ -351,6 +351,7 @@ The add-on's catalog entry (`third-party/addons/catalog.json`) names two optiona
   The filter still selects the contacts, and the notebook supplies their names and person links.
   Each association row requires a nonblank record `id`, which may appear only once per `people` part.
   Optional fields are `note`, `open_tab`, `app`, `discussions`, `name`, `person`, and `stage`.
+  Any other key in an association row causes the notebook to reject the entire page declaration.
   The notebook uses the record's name and does not display `person` or `stage` separately.
   The notebook collapses whitespace in a `note` to single spaces, trims it, and keeps the first
   300 UTF-16 code units. A nonblank result appears as one line beneath the name. An `app` slug with

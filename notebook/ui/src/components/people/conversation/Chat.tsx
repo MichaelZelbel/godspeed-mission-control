@@ -69,21 +69,26 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
         .eq("user_id", user.id)
         .eq("person_id", personId)
         .order("created_at", { ascending: true });
-      if (error || !Array.isArray(data) || !data.every(validSavedMessage)) throw new Error("Could not read conversation history.");
+      if (error || !Array.isArray(data)) throw new Error("Could not read conversation history.");
       if (!current) return;
-      setMessages(data.length ? data.map(({ role, content }) => ({ role, content })) : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
-      setHistoryStatus("ready");
+      const readable = data.filter(validSavedMessage);
+      setMessages(data.length ? readable.map(({ role, content }) => ({ role, content })) : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
+      setHistoryStatus(readable.length === data.length ? "ready" : "error");
     };
     void loadHistory().catch(() => { if (current) setHistoryStatus("error"); });
     return () => { current = false; };
   }, [personId, personName, historyAttempt]);
 
-  const scrollToBottom = useCallback(() => {
+  useEffect(() => {
     const viewport = getViewport();
-    viewport?.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
-  }, [getViewport]);
-
-  useEffect(() => { const timer = setTimeout(scrollToBottom, 50); return () => clearTimeout(timer); }, [messages, loading, scrollToBottom]);
+    if (!viewport) return;
+    const timer = setTimeout(() => {
+      if (viewport === getViewport()) {
+        viewport.scrollTo({ top: viewport.scrollHeight, behavior: "smooth" });
+      }
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [messages, loading, getViewport]);
 
   const conversationContext = settings.status === "ready" ? settings.context : undefined;
   const canCompose = historyStatus === "ready" && !!conversationContext;
@@ -137,7 +142,7 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
         </Button>
       </CardHeader>
       <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
-        {historyStatus === "error" ? (
+        {historyStatus === "error" && (
           <div>
             <p role="alert">Could not load conversation history.</p>
             <Button variant="outline" onClick={() => {
@@ -145,7 +150,8 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
               retryHistory(attempt => attempt + 1);
             }}>Retry history</Button>
           </div>
-        ) : (
+        )}
+        {(historyStatus !== "error" || messages.length > 0) && (
           <ScrollArea ref={scrollRef} className="min-h-0 flex-1 pr-4">
             <ChatMessages messages={messages} loading={loading} loadingHistory={historyStatus === "loading"} />
           </ScrollArea>

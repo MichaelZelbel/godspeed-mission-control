@@ -5,6 +5,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import "@testing-library/jest-dom/vitest";
 import { WAIT } from "@/test/wait-limits";
 import { afterEach, expect, it, vi } from "vitest";
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+
 import { ConversationTab } from "./ConversationTab";
 vi.mock("@/components/ui/scroll-area", async () => {
   const { forwardRef } = await import("react");
@@ -28,6 +31,7 @@ function view({
   settingsRead,
   historyRead,
   initialContext,
+  writeProblem,
 }: {
   settingsUnavailable?: boolean;
   historyUnavailable?: boolean;
@@ -36,6 +40,7 @@ function view({
   settingsRead?: () => Promise<Record<string, unknown> | null>;
   historyRead?: () => Promise<Response>;
   initialContext?: string;
+  writeProblem?: () => Response | undefined;
 } = {}) {
   const writes = vi.fn();
   const send = vi.fn();
@@ -47,8 +52,11 @@ function view({
     }
     if (route === "/api/query" && query.table === "contacts" && query.operation === "update") {
       writes(query.values);
+      expect(query.single).toBe(true);
+      const problem = writeProblem?.();
+      if (problem) return problem;
       Object.assign(settings, query.values);
-      return Response.json({ data: [] });
+      return Response.json({ data: { id: "contact-id", ...settings }, count: 1 });
     }
     if (route !== "/api/query" || (query.operation && query.operation !== "select")) {
       writes(route, query);
@@ -89,6 +97,7 @@ function view({
 
 afterEach(() => {
   cleanup();
+  toast.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -290,4 +299,80 @@ it("consumes each Timeline action once and sends only the current draft", async 
     conversationContext: expect.objectContaining({ context: reflection + "\n\nSaved context" }),
   }));
   expect(writes).not.toHaveBeenCalled();
+});
+
+
+it("keeps readable history around damaged rows and enables chat after a healthy retry", async () => {
+  const valid = [{ role: "user", content: "Before" }, { role: "assistant", content: "After" }];
+  const historyRead = vi.fn()
+    .mockResolvedValueOnce(Response.json({ data: [valid[0], { role: "user", content: 3 }, valid[1]] }))
+    .mockResolvedValueOnce(Response.json({ data: valid }));
+  view({ historyRead });
+
+  expect(await screen.findByText("After", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("Before")).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load conversation history.");
+  expectNoComposer();
+  fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
+  expect(await screen.findByRole("textbox", { name: "Message" }, WAIT)).toBeEnabled();
+});
+
+it("retries a failed Context edit on the next blur without needing another change", async () => {
+  const settings = { ...savedSettings };
+  const writeProblem = vi.fn().mockReturnValueOnce(Response.json({ error: "Offline" }, { status: 503 }));
+  const { writes } = view({ settings, writeProblem });
+  const context = await screen.findByRole("textbox", { name: /^Context/ }, WAIT);
+  fireEvent.blur(context);
+  expect(writes).not.toHaveBeenCalled();
+  fireEvent.change(context, { target: { value: "Edited context" } });
+  fireEvent.blur(context);
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Save failed" })), WAIT);
+  expect(settings.conversation_context).toBe("Saved context");
+
+  fireEvent.focus(context);
+  fireEvent.blur(context);
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Saved" })), WAIT);
+  expect(writes).toHaveBeenCalledTimes(2);
+  expect(settings.conversation_context).toBe("Edited context");
+});
+
+it("preserves the form and draft when no record was updated, then persists a confirmed clear", async () => {
+  const settings = { ...savedSettings, conversation_updated_at: "2026-10-01T12:00:00Z" };
+  const noContact = () => Response.json({ data: [], count: 0 });
+  const writeProblem = vi.fn().mockImplementationOnce(noContact).mockImplementationOnce(noContact);
+  const { writes } = view({ settings, writeProblem, initialContext: "Keep my reflection" });
+  expect(await screen.findByText("Keep my reflection", undefined, WAIT)).toBeVisible();
+
+  const context = screen.getByRole("textbox", { name: /^Context/ });
+  fireEvent.change(context, { target: { value: "Unsaved context" } });
+  fireEvent.blur(context);
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Save failed" })), WAIT);
+  expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Saved" }));
+  expect(settings.conversation_updated_at).toBe("2026-10-01T12:00:00Z");
+
+  const clear = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Clear fields" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clear" }, WAIT));
+  };
+  await clear();
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Clear failed" })), WAIT);
+  expect(context).toHaveValue("Unsaved context");
+  expect(screen.getByText("Keep my reflection")).toBeVisible();
+
+  await clear();
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: "Conversation fields cleared" })), WAIT);
+  const cleared = {
+    conversation_context: null, conversation_intent: null, conversation_preset_tone: null,
+    conversation_custom_tone: null, conversation_updated_at: null,
+  };
+  expect(writes).toHaveBeenLastCalledWith(cleared);
+  expect(settings).toEqual(cleared);
+  fireEvent.click(screen.getByRole("button", { name: "Toggle Conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Toggle Conversation" }));
+  expect(await screen.findByText("Not saved yet", undefined, WAIT)).toBeVisible();
+  expect(screen.getByRole("textbox", { name: /^Context/ })).toHaveValue("");
+  expect(screen.getByRole("textbox", { name: /^Your Intent/ })).toHaveValue("");
+  expect(screen.getByRole("textbox", { name: /^Custom Tone/ })).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Calm" })).not.toHaveClass("bg-primary");
+  expect(screen.queryByText("Keep my reflection")).toBeNull();
 });
