@@ -16,6 +16,12 @@ export const addonRevision=record=>record?JSON.stringify([record.commit,record.c
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
+const stringRecord=value=>{
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const entries=Object.entries(value);
+  if(entries.length>8||entries.some(([key,item])=>!validId(key)||typeof item!=='string'||item.length>1000))return null;
+  return Object.fromEntries(entries);
+};
 
 function uniqueEntries(value,key){
   const entries=list(value);
@@ -61,6 +67,11 @@ function part(raw,seen){
   }
   if(kind==='steps')out.steps=list(raw.steps).slice(0,50).map(s=>({
     title:line(s?.title),state:['done','current','todo'].includes(s?.state)?s.state:'todo',
+    ...(validId(s?.id)?{id:s.id}:{}),
+    ...(validId(s?.fileId)?{fileId:s.fileId}:{}),
+    ...(['done','making','waiting','failed'].includes(s?.status)?{status:s.status}:{}),
+    ...(line(s?.failure,80)?{failure:line(s.failure,80)}:{}),
+    ...(line(s?.reason)?{reason:line(s.reason)}:{}),
     ...(validId(s?.page)&&validId(s?.part)?{page:s.page,part:s.part}:{}),
   }));
   if(kind==='choice'){out.text=line(raw.text,1000);out.choices=list(raw.choices).slice(0,12).map(c=>({id:line(c?.id,80),title:line(c?.title,120)})).filter(c=>c.id);out.value=line(raw.value,80);out.action=idPattern.test(raw.action||'')?raw.action:'';}
@@ -78,7 +89,11 @@ function part(raw,seen){
       });
     }
   }
-  if(kind==='action'){out.action=idPattern.test(raw.action||'')?raw.action:'';out.label=line(raw.label,80)||out.title;out.inputs=list(raw.inputs).slice(0,8).map(i=>({id:line(i?.id,80),label:line(i?.label,120)})).filter(i=>i.id);}
+  if(kind==='action'){
+    out.action=idPattern.test(raw.action||'')?raw.action:'';out.label=line(raw.label,80)||out.title;
+    out.inputs=list(raw.inputs).slice(0,8).map(i=>({id:line(i?.id,80),label:line(i?.label,120)})).filter(i=>i.id);
+    const input=stringRecord(raw.input);if(input)out.input=input;
+  }
   if(kind==='action'&&out.action&&raw.jobBacked===true)out.jobBacked=true;
   if(out.action&&raw.continuable===true)out.continuable=true;
   if(kind==='files')Object.assign(out,filesPart(raw));

@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-r
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AddonPart, fieldLabel, type AddonEditor, type Api, type ListedJob, type Part } from "@/components/addons/AddonParts";
+import { WingmanPhotos } from "@/components/addons/WingmanPhotos";
 import { type PageDrafts, useAddonDrafts, useAddonPresentation, useAddonProposalState } from "@/components/addons/AddonDrafts";
 import type { Draft } from "@/components/addons/AddonProposalState";
 import type { AddonChatContext, AddonChatTarget } from "@/components/chat/GlobalAIChatFAB";
@@ -257,7 +258,16 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
   // A declaration may omit a field during recovery. Keep its editor alive until
   // this page closes so its draft, original binding and save state can return.
   const omitted = new Map([...boundParts].filter(([key]) => !parts.has(key)));
-  const content = (
+  const wingmanPhotos = id === "wingman" && page?.id === "photos" && page.parts.some(part =>
+    part.id === "photo-guide" || part.id === "photo-references" || part.id === "photo-scene-help" ||
+    part.id === "photo-progress" || part.id === "photos",
+  );
+  const content = wingmanPhotos ? <>
+    <SEOHead title="Wingman photos" />
+    {error && <p role="alert" className="mx-auto max-w-5xl px-4 pt-4 text-muted-foreground sm:px-6">{error}</p>}
+    {refreshWarning && <p role="alert" className="mx-auto max-w-5xl px-4 pt-4 sm:px-6">Saved. Reload this page to see the new values.</p>}
+    <WingmanPhotos page={page} api={api} />
+  </> : (
     <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
       <SEOHead title={page?.title || "Add-on"} />
       {error && <p role="alert" className="text-muted-foreground">{error}</p>}

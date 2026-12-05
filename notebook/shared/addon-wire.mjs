@@ -5,6 +5,8 @@ const id = value => text(value) && addonIdPattern.test(value);
 const entries = (value, valid) => Array.isArray(value) && value.every(valid);
 
 const boundedText = (value, max) => text(value) && value.length <= max && value.trim().length > 0;
+const stringRecord = value => value && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).length <= 8 && Object.entries(value).every(([key,item]) => id(key) && text(item) && item.length <= 1000);
 
 function readOptions(value, discussion) {
   const keys = discussion ? ['id','title','prompt'] : ['id','title'];
@@ -58,6 +60,7 @@ export function readAddonPage(value) {
       (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
       entries(value.parts, part => text(part?.kind) &&
         (part.continuable === undefined || typeof part.continuable === 'boolean') &&
+        (part.input === undefined || stringRecord(part.input)) &&
         (part.kind !== 'files' || validFilesPart(part)) &&
         (part.kind !== 'steps' || validStepsPart(part)) &&
         (part.kind !== 'people' || entries(part.people, person =>
@@ -69,6 +72,11 @@ export function readAddonPage(value) {
 
 function validStepsPart(part) {
   return id(part.id) && entries(part.steps, step => text(step?.title) && text(step.state) &&
+    (step.id === undefined || id(step.id)) &&
+    (step.fileId === undefined || id(step.fileId)) &&
+    (step.status === undefined || ['done','making','waiting','failed'].includes(step.status)) &&
+    (step.failure === undefined || boundedText(step.failure,80)) &&
+    (step.reason === undefined || boundedText(step.reason,300)) &&
     ((step.page === undefined && step.part === undefined) || (id(step.page) && id(step.part))));
 }
 

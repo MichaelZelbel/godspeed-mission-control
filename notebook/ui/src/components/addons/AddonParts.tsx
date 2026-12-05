@@ -22,7 +22,26 @@ import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
-export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
+export type AddonStep = {
+  title: string;
+  state: string;
+  id?: string;
+  fileId?: string;
+  status?: "done" | "making" | "waiting" | "failed";
+  failure?: string;
+  reason?: string;
+  page?: string;
+  part?: string;
+};
+export type Part = {
+  kind: string;
+  id?: string;
+  title?: string;
+  binding?: string;
+  steps?: AddonStep[];
+  input?: Record<string, string>;
+  [key: string]: any;
+};
 export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type { JobScope } from "../../../../shared/addon-routes.mjs";
@@ -402,7 +421,7 @@ const waitExpired: ActionReply = {
   message: "The add-on is still working. Use the button again to check its latest state.",
 };
 
-type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
+export type JobListing = { jobs?: ListedJob[]; parts?: Part[] };
 
 function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: JobListing, command?: string, location: ActionLocation = {}, continuable = false) {
   const { slot, exchange, ownsSlot, publish } = useActionSlot(command ?? "", location);
@@ -550,6 +569,12 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     run, stop: () => changeJob(), form: slot.form,
     submit: (response: string) => waiting ? changeJob(response) : run({}, response),
   };
+}
+
+// Bespoke add-on views use the same scoped job lifecycle as the declaration renderer.
+// Keeping this as a thin wrapper means they do not invent a second action protocol.
+export function useAddonAction(api: Api, scope: JobScope, listing: JobListing, command?: string, continuable = false) {
+  return useManagedRun(api, scope, listing, command, {}, continuable);
 }
 
 function ActionAnswer({ answer, submit }: { answer: ActionReply | null; submit: (answer: string) => void }) {

@@ -293,9 +293,14 @@ test('menu titles stay complete and malformed known parts fall back to unsupport
 test('step destinations and a page conversation survive validation while invalid destinations do not',async()=>{
   const declaration=model({note:'Dating Profile.md',section:'About'});
   declaration.pages[0].chat={label:'Talk to Godspeed about a date',prompt:'I want help with a person or date.'};
+  declaration.pages[0].parts.push(
+    {kind:'action',id:'photos-redo-dressed-up',action:'photos-redo-dressed-up',label:'Retry Dressed up',input:{scene:'dressed-up',app:''},jobBacked:true},
+    {kind:'action',id:'invalid-fixed-input',action:'invalid-fixed-input',label:'Invalid',input:{scene:'dressed-up',attempt:2}},
+  );
   declaration.pages[0].parts.push({kind:'steps',id:'way',steps:[
-    {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
-    {title:'Broken target',state:'todo',page:'../outside',part:'x'},
+    {id:'dressed-up',title:'Photos',state:'current',status:'failed',failure:'checks',reason:'The face did not match.',page:'photos',part:'photo-guide'},
+    {title:'Ready photo',state:'done',fileId:'generation-2-lead'},
+    {title:'Broken target',state:'todo',fileId:'bad id',page:'../outside',part:'x'},
   ]});
   const w=await world(declaration);
   try{
@@ -309,8 +314,11 @@ test('step destinations and a page conversation survive validation while invalid
       if(typeof walk==='boolean')assert.equal(detail.walk,walk);
       else assert.equal(Object.hasOwn(detail,'walk'),false);
     }
+    assert.deepEqual(page.parts.find(part=>part.id==='photos-redo-dressed-up').input,{scene:'dressed-up',app:''});
+    assert.equal(Object.hasOwn(page.parts.find(part=>part.id==='invalid-fixed-input'),'input'),false);
     assert.deepEqual(page.parts.at(-1).steps,[
-      {title:'Photos',state:'current',page:'photos',part:'photo-guide'},
+      {title:'Photos',state:'current',id:'dressed-up',status:'failed',failure:'checks',reason:'The face did not match.',page:'photos',part:'photo-guide'},
+      {title:'Ready photo',state:'done',fileId:'generation-2-lead'},
       {title:'Broken target',state:'todo'},
     ]);
   }finally{await w.close();}
