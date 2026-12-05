@@ -1,3 +1,4 @@
+import {readAddonPage} from '../shared/addon-page.mts';
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import childProcess,{execFile} from 'node:child_process';
@@ -783,4 +784,68 @@ test('malformed AI hooks disable help without removing manual text or list saves
       })).status,200);
     }
   }finally{await w.close();}
+});
+
+test('installed People rows project optional presentation without changing discussion context',async t=>{
+  const declaration=model(about),parts=declaration.pages[0].parts,people=parts[2];
+  people.filter.value='dating';
+  const calls=[];
+  const w=await world(declaration,async input=>{
+    calls.push(input);
+    return {reply:'Discussion reply',field_changes:[{field:'about',value:'An edit'}]};
+  });
+  t.after(w.close);
+  const save=(name,relationship,extra={})=>w.service.store.save('contacts',{name,relationship,...extra});
+  const a=save('Ada','dating'),b=save('Bea','dating',{ai_visibility:'hidden'}),c=save('Cam','friend');
+  const legacy=save('Legacy contact','dating');
+  const nameless=[
+    w.service.store.save('contacts',{relationship:'dating'}),
+    ...[null,42,{first:'Mara'},['Mara'],''].map(name=>save(name,'dating')),
+  ];
+  const mara=save('Mara Klein','dating',{
+    metadata:{wingman:{version:1,id:'p-4a5b6c',app:'feeld',stage:'date-planned'}},
+    app_mappings:{feeld:{display_name:'Starling'},discord:{display_name:'mara.k'}},
+  });
+  const topic={id:'prepare',title:'<b>Prepare</b>',prompt:'Plan with Ada.'};
+  const note='Feeld · date planned · your turn · date on 2026-12-12, 19:00, Café Nord';
+  people.people=[
+    {id:a.id,discussions:[topic],note:'Ada display line',open_tab:'profile'},
+    {id:b.id,discussions:[{...topic,prompt:'Hidden prompt'}],note:'  Owner-only\nline ',open_tab:'unknown',app:'<b>feeld</b>'},
+    {id:c.id,discussions:[{...topic,prompt:'Unmatched prompt'}],note:'Unmatched line'},
+    {id:legacy.id,discussions:[topic]},
+    {id:mara.id,person:'p-4a5b6c',name:'Producer name',note,open_tab:'conversation',app:'feeld',stage:'date-planned'},
+  ];
+  const load=async()=>{
+    fs.writeFileSync(path.join(w.root,'model.json'),JSON.stringify(declaration));
+    return w.get('/api/addons/teston/pages/profile');
+  };
+  const {status,body}=await load();
+  assert.equal(status,200);
+  const decoded=readAddonPage(body);
+  assert.deepEqual(new Map(decoded.parts[2].people.map(person=>[person.id,person])),new Map([
+    [a.id,{id:a.id,name:'Ada',note:'Ada display line',open_tab:'profile',discussions:[topic]}],
+    [b.id,{id:b.id,name:'Bea',note:'Owner-only line'}],
+    [legacy.id,{id:legacy.id,name:'Legacy contact',discussions:[topic]}],
+    [mara.id,{id:mara.id,name:'Mara Klein',note,open_tab:'conversation',app:'feeld'}],
+    ...nameless.map(({id})=>[id,{id,name:''}]),
+  ]));
+  assert.doesNotMatch(JSON.stringify(body),/Hidden prompt|Unmatched prompt/);
+  const discuss=(person,extra={})=>w.post('/api/functions/addon-chat',{
+    addon:'teston',page:'profile',message:"Please show me today's brief.",
+    discussion:{person,id:topic.id},...extra,
+  });
+  assert.deepEqual(await discuss(a.id),{status:200,body:{data:{reply:'Discussion reply'},error:null}});
+  assert.deepEqual(calls[0].context.discussion,{...topic,person:{id:a.id,name:'Ada'}});
+  assert.doesNotMatch(JSON.stringify(calls[0]),/Ada display line|date planned|Owner-only line|Unmatched line|Producer name/);
+  assert.notEqual((await discuss(b.id)).status,200);
+  assert.notEqual((await discuss(a.id,{field:'about'})).status,200);
+  assert.equal(calls.length,1);
+  const duplicate={...people,id:'another',people:[{id:a.id,discussions:[topic]}]};
+  parts.push(duplicate);
+  assert.equal((await load()).status,200);
+  duplicate.people[0].discussions=[{...topic,prompt:'Conflict'}];
+  assert.equal((await load()).status,503);
+  parts.pop();
+  people.people[0].html='<p>bad</p>';
+  assert.equal((await load()).status,503);
 });

@@ -1,6 +1,7 @@
+import {readAddonPage} from '../shared/addon-page.mts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readAddonPage,readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
+import {readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
 
 for(const [name,read,extra] of [
   ['choices',readChoices,{}],
@@ -42,4 +43,14 @@ test('an observed question belongs to a valid job and a notebook phase',()=>{
     assert.throws(()=>readActionReply({...question,...invalid},{observation:true}));
   }
   assert.throws(()=>readActionReply(question,{terminal:true}));
+});
+
+test('projected people rows validate discussions and optional presentation',()=>{
+  const row={id:'contact-id',name:'Ada',note:'<b>Arrive early</b>',app:'feeld',open_tab:'profile',discussions:[{id:'prepare',title:'Prepare',prompt:'Think together.'}]};
+  const page={id:'dates',title:'Dates',parts:[{kind:'people',people:[row,{id:'another-contact',name:'Bea'}]}]};
+  assert.equal(readAddonPage(page),page);
+  for (const fields of [
+    {note:{}}, {note:null}, {app:{}}, {app:'<b>feeld</b>'},
+    {open_tab:{}}, {open_tab:'timeline'},
+  ]) assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,...fields}]}]}));
 });
