@@ -1,3 +1,4 @@
+import {legacyAppSaveValues} from './legacy-app-save.mjs';
 import {AddonContinuations,reservedAttempt,listedJob,scopedAction} from './addon-continuations.mjs';
 import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,JOB_SCOPE_FIELDS,jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
@@ -23,7 +24,7 @@ import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
 import { SyncRunner } from '../core/sync/runner.mjs';
 import {GitHubSignIn,connectRecordSync} from '../core/sync/github-sign-in.mjs';
 import {Addons,readAdded,watchAdded} from '../core/addons-install.mjs';
-import {publicFiles,openListedFile,fileHeaders,handOffUpload} from './addon-files.mjs';
+import {publicFiles,publicPartFiles,openListedFile,fileHeaders,handOffUpload} from './addon-files.mjs';
 import {validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import {AddonNotebook,projectPeople} from '../core/addon-notebook.mjs';
 import {readField,readListField,writeField,noteOf,listItems} from '../core/addon-fields.mjs';
@@ -436,10 +437,22 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if(file.size>MEDIA_UPLOAD_MAX_BYTES)throw Object.assign(new Error(tooLarge),{status:413});
     return {form,file};
   }
+  function addonUploadInput(form){
+    const input={},entries=[...form.entries()].filter(([key])=>key!=='file');
+    if(entries.length>8)throw Object.assign(new Error('That upload has too many details.'),{status:400});
+    for(const [key,value] of entries){
+      if(!addonIdPattern.test(key)||typeof value!=='string'||value.length>1000||Object.hasOwn(input,key)){
+        throw Object.assign(new Error('That upload has invalid details.'),{status:400});
+      }
+      input[key]=value;
+    }
+    return input;
+  }
 
   // Acknowledged jobs can be followed by the button that started them until the notebook restarts.
   const acknowledgedJobs=new Map();
   const startingJobs=new Map();
+  const savingLegacyApps=new Set();
   const continuations=new AddonContinuations(store,addonNotebook);
   await continuations.retireInstallations();
   async function scopedJob(res,addonId,pageId,scope,jobId,request,missing){
@@ -786,18 +799,18 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const [,addonId,pageId,partId,,fileId,kind]=filesMatch;
         const missing=()=>send(res,404,{error:'That file or upload is no longer listed.'});
         if(req.method==='POST'&&kind){
-          const {file}=await multipartFile(req,`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB.`);
+          const {form,file}=await multipartFile(req,`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB.`);
           const page=await addonNotebook.page(addonId,pageId,{strict:true});
-          const upload=page?.parts.find(p=>p.kind==='files'&&p.id===partId)?.uploads.find(u=>u.kind===kind);
+          const upload=page?.parts.find(p=>p.id===partId)?.uploads?.find(u=>u.kind===kind);
           if(!upload)return missing();
           if(res.destroyed)return;
-          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file));
+          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file,addonUploadInput(form)));
         }
         if(req.method==='GET'&&!kind){
           const signedIn=()=>auth.authorized(req);
           if(!signedIn())return send(res,401,{error:'Sign in to view or download add-on files.',code:auth.cookie(req)?'SESSION_EXPIRED':'SIGN_IN_REQUIRED'});
           const select=page=>{
-            const part=page?.parts.find(p=>p.kind==='files'&&p.id===partId);
+            const part=page?.parts.find(p=>(p.kind==='files'||p.kind==='app-board')&&p.id===partId);
             return fileId?part?.files.find(f=>f.id===fileId):part?.downloadAll;
           };
           const file=select(await addonNotebook.page(addonId,pageId,{strict:true}));
@@ -834,6 +847,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const visible=addonFieldAccess(query,page);
           const parts=page.parts.map(p=>{
             if(p.kind==='files')return publicFiles(p,fileBase(route,p.id));
+            if(p.kind==='app-board')return {...p,...publicPartFiles(p,fileBase(route,p.id))};
             if(p.bind){
               const aiVisible=visible.has(p.id);
               const bound={...p,binding:bindingOf(p.bind),aiVisible,aiEligible:aiVisible&&!p.aiHookInvalid};
@@ -884,13 +898,32 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!validJobScope(scope))return missing();
           const page=await addonNotebook.page(addonId,input.page,{strict:scope.file!==undefined});
           const part=page?.parts.find(p=>p.id===scope.part);
-          const action=scopedAction(page,scope),command=action?.action;
-          const values=part?.kind==='files'
-            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
-            :input.input;
+          const action=scopedAction(page,scope,input.action),command=action?.action;
           if(!command)return missing();
           if(action.confirm&&input.confirmed!==true)return send(res,400,{error:'Confirm this action first.'});
           if(input.action!==undefined&&input.action!==command)return send(res,409,{error:'The add-on changed this action. Reload the page and try again.'});
+          const values=part.kind==='files'
+            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
+            :input.input;
+          if(part.kind==='app-board'&&command===part.actions.save&&command!==part.actions.savePatch&&
+            typeof values?.base==='string'){
+            if(savingLegacyApps.has(addonId))return send(res,409,{error:'Another app is being saved. Try again.'});
+            savingLegacyApps.add(addonId);
+            try{
+              const installed=addonNotebook.installed(addonId);
+              if(!installed)return missing();
+              const revision=addonNotebook.revision(installed);
+              // Read again inside the save lock. The action lookup may have read
+              // the listing before another save finished updating the profile.
+              const current=await addonNotebook.page(addonId,page.id,{strict:true});
+              const board=current?.parts.find(p=>p.id===scope.part&&p.kind==='app-board');
+              if(board?.actions.save!==command||board?.actions.savePatch===command)return missing();
+              const answer=await addonNotebook.action(addonId,command,legacyAppSaveValues(board,values),{revision});
+              return answer?send(res,200,answer):missing();
+            }finally{
+              savingLegacyApps.delete(addonId);
+            }
+          }
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===values?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
           if(action.continuable){
             if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});

@@ -5,11 +5,13 @@ import {atomic} from '../core/records/store.mjs';
 import {jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import {validJobId,validJobPhase,validJobScope} from '../shared/addon-wire.mjs';
 
-export function scopedAction(page,scope){
+export function scopedAction(page,scope,requested){
   const part=page?.parts.find(p=>p.id===scope.part);
   if(part?.kind==='files'){
     return part.files.find(file=>file.id===scope.file)?.actions.find(action=>action.id===scope.fileAction);
   }
+  if(scope.file===undefined&&part?.kind==='app-board'&&typeof requested==='string'&&
+     Object.values(part.actions??{}).includes(requested))return {action:requested};
   if(scope.file===undefined&&part?.action)return part;
 }
 

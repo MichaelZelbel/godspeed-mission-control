@@ -4,6 +4,7 @@ import childProcess,{execFile} from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {promisify} from 'node:util';
 import {createService} from '../server/main.mjs';
+import {readAddonPage} from '../shared/addon-wire.mjs';
 import {hash} from '../core/records/store.mjs';
 import {previewFields} from '../core/addon-field-preview.mjs';
 import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
@@ -65,6 +66,15 @@ if(verb===${JSON.stringify(pagesVerb)}){const m=JSON.parse(fs.readFileSync(w+'/m
 else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
 else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
+else if(verb==='action'&&rest[0]==='large-save'){
+  const input=fs.readFileSync(0,'utf8');
+  if(fs.existsSync(w+'/hold-save')&&JSON.parse(input).name==='New name'){
+    fs.writeFileSync(w+'/save-started','');
+    for(let i=0;i<200&&fs.existsSync(w+'/hold-save');i++)await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  fs.writeFileSync(w+'/received-save.json',input);
+  console.log(JSON.stringify({state:"done",message:'Saved'}));
+}
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
 else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfway',progress:0.5}));`;
 const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'profile',title:'Profile',intro:'Set up your profile.',parts:[
@@ -363,6 +373,90 @@ test('tagged actions validate choices and reject a stale action tag',async()=>{
       assert.equal(stale.status,409);
       assert.match(stale.body.error,/changed this action/);
     }
+  }finally{await w.close();}
+});
+
+test('app board move and save commands run through the authenticated action route',async()=>{
+  const page=model(about);
+  page.pages[0].parts.push({kind:'app-board',id:'apps',instruction:'Drag apps to arrange them.',assistantName:'Wingman',
+    sections:[{id:'in-use',title:'In use',apps:[
+      {id:'feeld',name:'Feeld',photoIds:['second','removed','first'],fields:[{id:'about',label:'About',input:'textarea',value:'Old text'}]},
+    ]}],
+    files:['first','second'].map(id=>({id,title:id,path:path.resolve(id+'.png'),mediaType:'image/png'})),
+    actions:{move:'apps-move',save:'apps-save',savePatch:'apps-save-patch'}});
+  const w=await world(page);
+  try{
+    const action=(command,input)=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:command,input});
+    const listing=await w.get('/api/addons/teston/pages/profile');
+    assert.equal(listing.status,200);
+    const board=readAddonPage(listing.body).parts.find(part=>part.id==='apps');
+    assert.deepEqual(board.sections[0].apps[0].photoIds,['second','first']);
+    assert.deepEqual(board.actions,{move:'apps-move',save:'apps-save',savePatch:'apps-save-patch'});
+    const moved=await action('apps-move',{app:'feeld',section:'parked',index:'0'});
+    assert.equal(moved.status,200);
+    assert.match(moved.body.message,/Did apps-move/);
+    assert.match(moved.body.message,/\"section\":\"parked\"/);
+    const full={app:'feeld',name:'Feeld',url:'',fields:JSON.stringify({about:'New text'}),photos:'["second","first"]'};
+    const saved=await action('apps-save',full);
+    assert.equal(saved.status,200);
+    assert.equal(saved.body.message,'Did apps-save with '+JSON.stringify(full));
+    const patch={app:'feeld',fields:JSON.stringify({about:'New text'}),photos:'[]',
+      base:JSON.stringify({'field:about':hash('Old text'),photos:hash('["second","first"]')})};
+    const patched=await action('apps-save-patch',patch);
+    assert.equal(patched.status,200);
+    assert.equal(patched.body.message,'Did apps-save-patch with '+JSON.stringify(patch));
+    assert.equal((await action('apps-undeclared',{app:'feeld'})).status,404);
+  }finally{await w.close();}
+});
+
+test('a legacy app rename sends a small request and preserves the current large profile',async()=>{
+  const page=model(about);
+  const fields=Array.from({length:9},(_,i)=>({id:'field-'+i,value:String(i).repeat(8000)}));
+  const app={id:'feeld',name:'Feeld',url:'https://example.com/',fields,photoIds:['first','second']};
+  page.pages[0].parts.push({kind:'app-board',id:'apps',sections:[{id:'in-use',apps:[app]}],
+    files:['first','second','third'].map(id=>({id,path:path.resolve(id+'.png')})),actions:{save:'large-save'}});
+  const w=await world(page);
+  try{
+    const submit=input=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:'large-save',
+      input:{app:'feeld',...input}});
+    const rename=name=>submit({name,base:JSON.stringify({name:hash('Feeld')})});
+    const board=readAddonPage((await w.get('/api/addons/teston/pages/profile')).body).parts.find(p=>p.id==='apps');
+    assert.equal(board.sections[0].apps[0].fields.length,9);
+    const file=path.join(w.root,'received-save.json');
+    const listing=path.join(w.root,'model.json');
+    fields[0].value='Updated elsewhere'.padEnd(8001,'!');
+    app.photoIds=['third','first','second'];
+    fs.writeFileSync(listing,JSON.stringify(page));
+    const refreshed=(await w.get('/api/addons/teston/pages/profile')).body;
+    assert.equal(refreshed.parts.find(p=>p.id==='apps').sections[0].apps[0].fields[0].value,fields[0].value.slice(0,8000));
+    assert.ok(!JSON.stringify(refreshed).includes(fields[0].value));
+
+    const hold=path.join(w.root,'hold-save'),started=path.join(w.root,'save-started');
+    fs.writeFileSync(hold,'');
+    const saving=rename('New name');
+    try{
+      for(let i=0;i<100&&!fs.existsSync(started);i++)await new Promise(resolve=>setTimeout(resolve,25));
+      assert.ok(fs.existsSync(started));
+      const parallel=await submit({fields:JSON.stringify({'field-1':'Parallel edit'}),
+        base:JSON.stringify({'field:field-1':hash(fields[1].value)})});
+      assert.equal(parallel.status,409);
+      assert.equal(fs.existsSync(file),false);
+    }finally{
+      fs.rmSync(hold,{force:true});
+      assert.equal((await saving).status,200);
+    }
+
+    const received=fs.readFileSync(file,'utf8');
+    assert.ok(Buffer.byteLength(received)>65536);
+    assert.deepEqual(JSON.parse(received),{app:'feeld',name:'New name',url:app.url,
+      fields:JSON.stringify(Object.fromEntries(fields.map(({id,value})=>[id,value]))),photos:JSON.stringify(app.photoIds)});
+    app.name='Changed elsewhere';
+    fs.writeFileSync(listing,JSON.stringify(page));
+    assert.equal((await rename('Stale rename')).status,409);
+    const oversized=await rename('x'.repeat(65536));
+    assert.equal(oversized.status,400);
+    assert.match(oversized.body.error,/Request is too large/);
+    assert.equal(fs.readFileSync(file,'utf8'),received);
   }finally{await w.close();}
 });
 

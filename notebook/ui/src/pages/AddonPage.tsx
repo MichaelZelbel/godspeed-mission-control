@@ -158,6 +158,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     },
     actLegacy: async (part, action, input) => {
       const r = await send(`${toApi(id)}/action`, { page: pageId, part, action, input });
+      if (r.status === 409 && input.base !== undefined) refresh();
       if (!r.ok) throw new Error(r.data.error || "That did not work.");
       refresh();
       return readActionReply(r.data);
@@ -197,9 +198,10 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
       if (!r.ok) throw new Error(r.data.error || "The job could not be stopped.");
       return readActionReply(r.data, { observation: true });
     },
-    upload: async (url, file) => {
+    upload: async (url, file, input) => {
       const form = new FormData();
       form.set("file", file);
+      for (const [key, value] of Object.entries(input ?? {})) form.set(key, value);
       const r = await send(url, form);
       if (!r.ok) throw new Error(r.data.error || "That upload did not work.");
       const reply = readActionReply(r.data, { terminal: true });
@@ -271,7 +273,7 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
           })}>{page.chat.label}</Button>}
           {!error && page.parts.length === 0 && !page.intro && <p className="text-muted-foreground">This add-on has nothing to show on this page yet.</p>}
           {!error && help.walk}
-          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files"].includes(part.kind) ? null
+          {[...parts, ...omitted].map(([key, part]) => error && !isBound(part) && !["action", "choice", "files", "app-board"].includes(part.kind) ? null
             : <AddonPart key={key} part={part} listing={page} api={api} addon={id} page={page.id} hidden={omitted.has(key)} drafts={drafts} draftKey={key} actions={presentation.actions} help={isBound(part) && part.id && !omitted.has(key) ? help.field(part.id) : undefined} />)}
           {help.saveFeedback}
           {help.controls}
