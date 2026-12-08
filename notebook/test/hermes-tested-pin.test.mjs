@@ -54,6 +54,12 @@ test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the teste
     assert.equal(run.length,1,file);
     assert.match(run[0],/bash -s -- --non-interactive --commit "\$KB_HERMES_COMMIT"/,file);
     assert.ok(source.indexOf(run[0])<source.indexOf('bash -c "$SCRIPT"'),file+': Hermes is installed before the shared installer runs');
+    // Hermes' installer stops without Git, and the shared installer that adds Git runs later, so a
+    // fresh Ubuntu desktop gets Git first, and a computer still without it stops with a sentence.
+    const git=source.indexOf('apt-get install -y git');
+    assert.ok(git>0&&git<source.indexOf(run[0]),file+': Git is installed before Hermes');
+    assert.match(source,/command -v git >\/dev\/null 2>&1 \|\| [^\n]*Hermes needs Git/,file);
+    assert.doesNotMatch(source,/C compiler/,file+': the failure says what Hermes\' installer said, not a guess');
     assert.doesNotMatch(source,new RegExp(tested.commit),file+' does not copy the commit');
   }
 });

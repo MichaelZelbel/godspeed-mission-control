@@ -142,11 +142,24 @@ export PATH="$HOME/.local/bin:$PATH"
 # installer uses); it then finds Hermes already here and leaves it alone. Stops, rather than
 # going on unpinned, when it cannot.
 if [ -n "${KB_HERMES_COMMIT:-}" ] && ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
-  echo "Installing Hermes (the version this Godspeed was tested with)..." >&2
-  curl -fsSL https://hermes-agent.nousresearch.com/install.sh 2>/dev/null | bash -s -- --non-interactive --commit "$KB_HERMES_COMMIT" >/dev/null 2>&1 || true
-  if ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
-    stop "Nothing else was installed, because Hermes (the version this Godspeed was tested with) could not be installed. Check that this computer has internet and a C compiler, then paste the Godspeed line again."
+  # Hermes' installer needs Git, and the shared installer that adds Git runs after this, so a
+  # fresh Ubuntu desktop (which has no Git) gets it here the way the shared installer does it:
+  # apt-get, through sudo unless this is root. A Mac's Git comes from Hermes' own installer,
+  # through the Homebrew checked above.
+  if ! command -v git >/dev/null 2>&1 && [ "$(uname -s)" != Darwin ] && command -v apt-get >/dev/null 2>&1; then
+    echo "Installing Git (Hermes needs it)..." >&2
+    as_root=sudo; [ "$(id -u)" -ne 0 ] || as_root=''
+    { $as_root apt-get update -y >/dev/null && $as_root apt-get install -y git >/dev/null; } || true
   fi
+  command -v git >/dev/null 2>&1 || stop "Nothing else was installed, because Hermes needs Git, which is not on this computer and could not be installed. Install it (on Ubuntu or Debian: sudo apt-get install -y git), then paste the Godspeed line again."
+  echo "Installing Hermes (the version this Godspeed was tested with)..." >&2
+  hermes_log=$(mktemp)
+  curl -fsSL https://hermes-agent.nousresearch.com/install.sh 2>/dev/null | bash -s -- --non-interactive --commit "$KB_HERMES_COMMIT" >"$hermes_log" 2>&1 || true
+  if ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+    said=$( { grep -v '^[[:space:]]*$' "$hermes_log" || true; } | tail -n 1 | tr -d '\033' | sed 's/\[[0-9;]*m//g'); rm -f "$hermes_log"
+    stop "Nothing else was installed, because Hermes (the version this Godspeed was tested with) could not be installed${said:+. Its installer said: $said}. Paste the Godspeed line again once that is fixed."
+  fi
+  rm -f "$hermes_log"
 fi
 ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$engine_commit/setup-godspeed.sh
 STARTER=https://github.com/MichaelZelbel/godspeed-mission-control.git
