@@ -72,3 +72,30 @@ test('the gateway chat receives the workspace without the direct CLI flag',async
  assert.equal(seen.length,1);
  assert.equal(seen[0][seen[0].indexOf('--in')+1],'w');
 });
+
+test('person chat carries a Timeline reflection and settings to both native modes',async()=>{
+ const {nativeAgent}=await import('../core/native-agent.mjs'),{EventEmitter}=await import('node:events'),{PassThrough}=await import('node:stream');
+ const seen=[];
+ const ask=nativeAgent({executable:'hermes',home:'h',cwd:'w',spawnProcess:(_exe,args)=>{
+  const child=new EventEmitter();child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();
+  child.stdin.on('data',input=>queueMicrotask(()=>{
+   seen.push(String(input));
+   if(args.includes('--format')){
+    child.stderr.write('error: unrecognized arguments: --format stream-json');child.emit('close',2);
+   }else{
+    child.stdout.write('plain answer');child.emit('close',0);
+   }
+  }));
+  return child;
+ }});
+ const settings={context:'Reflect on this moment\n\nSaved context',intent:'Understand this',presetTone:'calm',customTone:'Warm'};
+ assert.deepEqual(await ask({message:'Help me reflect',contact_id:'contact-1',conversationContext:settings}),{reply:'plain answer'});
+ assert.equal(seen.length,2);
+ for(const input of seen){
+  assert.match(input,/^Help me reflect\n/);
+  const marker='User-supplied context for this conversation: ';
+  const contextLine=input.split('\n').find(line=>line.startsWith(marker));
+  assert.ok(contextLine);
+  assert.deepEqual(JSON.parse(contextLine.slice(marker.length)),settings);
+ }
+});

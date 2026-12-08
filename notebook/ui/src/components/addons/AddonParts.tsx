@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Check, Circle, Plus, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { personLabel } from "@/components/timeline/people";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,11 +19,12 @@ import { NOTE_AUTOSAVE_MS } from "@/lib/autosave";
 import { openAddonChat } from "./AddonChatDock";
 import { addonPagePath } from "@/lib/addon-pages";
 import type { ActionReply, PublicFileAction } from "../../../../shared/addon-wire.mjs";
+import type { AddonPartModel } from "../../../../shared/addon-page.mts";
 import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
-export type Part = { kind: string; id?: string; title?: string; binding?: string; [key: string]: any };
+export type Part = AddonPartModel;
 export const fieldLabel = (part: Part) => String(part.label || part.title || (part.kind === "list" ? "List" : "Text"));
 export type SaveResult<T> = { state: "saved"; value: T; base?: string; warning?: string } | { state: "conflict"; current: T; base?: string };
 export type { JobScope } from "../../../../shared/addon-routes.mjs";
@@ -661,20 +663,40 @@ function StepsPart({ part, addon }: { part: Part; addon: string }) {
   );
 }
 
-type PersonRow = { id: string; name: string; discussions?: { id: string; title: string }[] };
-
 function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: string }) {
-  const people: PersonRow[] = part.people ?? [];
+  const { search, hash } = useLocation();
+  const people = part.people ?? [];
   return people.length ? (
     <ul className="space-y-2">
-      {people.map(person => <li key={person.id} className="flex flex-wrap items-center gap-2">
-        <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}`}>{person.name}</Link>
-        {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
-          className="h-auto min-h-10 max-w-full whitespace-normal break-all text-left"
-          aria-label={`${title} for ${person.name}`}
-          onClick={() => openAddonChat(addon, page, { label: `${person.name} · ${title}`, discussion: { person: person.id, id } })}
-        >{title}</Button>)}
-      </li>)}
+      {people.map(person => {
+        const name = personLabel(person);
+        const tab = person.open_tab;
+        const app = person.app === "other" ? undefined : person.app;
+        const link = (
+          <Link className="underline" to={`/dashboard/people/${encodeURIComponent(person.id)}${tab ? `?tab=${tab}` : ""}`}
+            state={page ? { fromAddon: { addon, page, search, hash } } : undefined}>
+            {name}
+          </Link>
+        );
+        return (
+          <li key={person.id} className="flex flex-wrap items-center gap-2">
+            {person.note || app ? (
+              <div className="min-w-0 max-w-full">
+                <div className="flex flex-wrap items-center gap-2">
+                  {link}
+                  {app && <Badge variant="secondary" className="min-w-0 break-all">{app}</Badge>}
+                </div>
+                {person.note && <p className="truncate text-sm text-muted-foreground" title={person.note}>{person.note}</p>}
+              </div>
+            ) : link}
+            {page && person.discussions?.map(({ id, title }) => <Button key={id} type="button" variant="outline"
+              className="h-auto min-h-10 max-w-full whitespace-normal break-all text-left"
+              aria-label={`${title} for ${name}`}
+              onClick={() => openAddonChat(addon, page, { label: `${name} · ${title}`, discussion: { person: person.id, id } })}
+            >{title}</Button>)}
+          </li>
+        );
+      })}
     </ul>
   ) : <p className="text-sm text-muted-foreground">Nobody here yet.</p>;
 }
