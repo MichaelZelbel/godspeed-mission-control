@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import net from 'node:net';import {spawn,spawnSync} from 'node:child_process';
-import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,KEEP_BELOW,TEMP_DAYS} from '../core/disk-keeper.mjs';
+import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,KEEP_BELOW,TEMP_DAYS} from '../core/disk-keeper.mjs';
 
 // THE DISK KEEPER (8 December 2026) on throwaway folders: a made-up temporary folder, mission
 // control, assistant home and add-on. The disk's reading, the running programs and Docker are
@@ -16,12 +16,12 @@ const linuxOnly={skip:process.platform!=='linux'&&'needs Linux'};
 
 function fixture(t){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-disk-keeper-'));t.after(()=>fs.rmSync(base,{recursive:true,force:true,maxRetries:3}));
- const dirs={base,root:path.join(base,'godspeed'),home:path.join(base,'hermes'),tmp:path.join(base,'tmp'),osHome:path.join(base,'person'),kit:path.join(base,'kit')};
+ const dirs={base,root:path.join(base,'godspeed'),home:path.join(base,'hermes'),tmp:path.join(base,'tmp'),osHome:path.join(base,'person'),kit:path.join(base,'kit'),sys:path.join(base,'usr-local-lib')};
  for(const d of Object.values(dirs))fs.mkdirSync(d,{recursive:true});
  return Object.fromEntries(Object.entries(dirs).map(([k,v])=>[k,fs.realpathSync(v)]));
 }
 // One run on the fixture. Defaults: a desktop, no program has anything open, the disk at 50%.
-const run=(f,over={})=>keepDisk({root:f.root,home:f.home,kit:f.kit,tmpdir:f.tmp,osHome:f.osHome,now:NOW,platform:'linux',uid:undefined,openPaths:()=>new Set(),env:{PATH:''},percent:()=>50,run:()=>{throw Error('Docker must not run here');},...over});
+const run=(f,over={})=>keepDisk({root:f.root,home:f.home,kit:f.kit,tmpdir:f.tmp,osHome:f.osHome,systemAddons:f.sys,passwd:new Map(),now:NOW,platform:'linux',uid:undefined,openPaths:()=>new Set(),env:{PATH:''},percent:()=>50,run:()=>{throw Error('Docker must not run here');},...over});
 // The paths a program has open, with every folder above each, as linuxOpenPaths answers.
 const openAt=(...paths)=>()=>{const open=new Set();for(let p of paths)while(!open.has(p)){open.add(p);const up=path.dirname(p);if(up===p)break;p=up;}return open;};
 
@@ -141,52 +141,119 @@ test('Godspeed\'s own leftovers: old rehearsal copies and update copies beyond t
  assert.match(keeperLog(result),/morning brief rehearsal copies: freed .* in 1 copy[\s\S]*beyond the newest 3: freed .* in 2/);
 });
 
-test('add-on declared space: only entries of the declared folder that match, past the add-on\'s own age rule',t=>{
- const f=fixture(t),work=path.join(f.base,'forge','.archon','workspaces');
- fs.mkdirSync(path.join(f.root,'.godspeed','rebuildable'),{recursive:true});
- fs.writeFileSync(path.join(f.root,'.godspeed','rebuildable','forge.json'),JSON.stringify({format:1,folders:[{path:work,entries:'*/*/worktrees/*',older_than_days:5,what:'the Forge\'s work copies of your projects'}]}));
- const oldWorktree=oldTree(path.join(work,'owner','repo','worktrees','pr-1'),6),youngWorktree=oldTree(path.join(work,'owner','repo','worktrees','pr-2'),4);
- const source=oldTree(path.join(work,'owner','repo','source'),60),outside=oldTree(path.join(f.base,'forge','.archon','config'),60);
- const result=run(f);
- assert.ok(gone(oldWorktree),'a work copy past five days goes');assert.ok(there(youngWorktree),'a younger one stays');
- assert.ok(there(source),'what does not match the entries stays');assert.ok(there(outside),'nothing outside the declared folder is touched');
- assert.match(keeperLog(result),/the Forge's work copies of your projects \(forge\): freed .* in 1 entry/);
+// The Forge's disk-keeper.json as it ships (godspeed-forge, disk-keeper.json), its settings file moved into the fixture.
+const forgeFile=settings=>({format:1,addon:'godspeed-forge',about:'The folders the Forge can make again.',
+ account:{settings,key:'server.factory_user'},
+ rebuildable:[
+  {path:'~/.archon/workspaces/*/*/worktrees/*',older_than_days:3,what:'factory work copies: one folder per lap of the factory; the project\'s own clone (source), its logs and its state are not in this list',never_while:'a process has it as its working folder or has a file open in it, or a run of the factory is running, waiting or paused on it'},
+  {path:'~/.archon/temp/*',older_than_days:3,what:'scratch folders the factory\'s tools make while they work'},
+  {path:'~/factory-driver/candidates/*',older_than_days:1,what:'the temporary copy of a release candidate that the checks run in; the step removes it itself when the checks end'},
+ ]});
+const writeJson=(p,data)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,JSON.stringify(data));return p;};
+
+test('add-on declared space: the Forge\'s own file empties only its account\'s old work copies, scratch and candidates',t=>{
+ const f=fixture(t),forgeHome=path.join(f.base,'srv','godspeed-forge'),owner=fs.lstatSync(f.base).uid;
+ const settings=writeJson(path.join(f.base,'etc','godspeed-forge','driver.json'),{server:{factory_user:'godspeed-forge'}});
+ writeJson(path.join(f.sys,'godspeed-forge','disk-keeper.json'),forgeFile(settings));
+ const accounts=new Map([['godspeed-forge',{name:'godspeed-forge',uid:owner,home:forgeHome}]]);
+ const repo=path.join(forgeHome,'.archon','workspaces','owner','repo');
+ const lap1=oldTree(path.join(repo,'worktrees','lap-1'),4),lap2=oldTree(path.join(repo,'worktrees','lap-2'),2),lap3=oldTree(path.join(repo,'worktrees','lap-3'),10);
+ const source=oldTree(path.join(repo,'source'),60),logs=oldTree(path.join(repo,'logs'),60);
+ const scratchOld=oldTree(path.join(forgeHome,'.archon','temp','scratch-1'),5),scratchNew=oldTree(path.join(forgeHome,'.archon','temp','scratch-2'),1);
+ const candidate=oldTree(path.join(forgeHome,'factory-driver','candidates','c-1'),2);
+ const someoneElse=oldTree(path.join(f.osHome,'.archon','workspaces','o','r','worktrees','w'),30);
+ const result=run(f,{passwd:accounts,openPaths:openAt(path.join(lap3,'a.txt'))});
+ assert.ok(gone(lap1),'a work copy past three days goes');assert.ok(there(lap2),'a younger one stays');
+ assert.ok(there(lap3),'one a program has open stays, whatever never_while says');
+ assert.ok(there(source)&&there(logs),'the project\'s own clone and its logs are not in the list');
+ assert.ok(gone(scratchOld)&&there(scratchNew));assert.ok(gone(candidate),'a candidate copy past one day goes');
+ assert.ok(there(someoneElse),'~/ is the Forge\'s account, never another account\'s home');
+ const log=keeperLog(result);
+ assert.match(log,/factory work copies \(godspeed-forge, ~\/\.archon\/workspaces\/\*\/\*\/worktrees\/\*\): freed .* in 1 entry/);
+ assert.match(log,/the temporary copy of a release candidate that the checks run in \(godspeed-forge/);
+ const declared=readDeclarations(f.root,{osHome:f.osHome,platform:'linux',uid:undefined,passwd:accounts,systemAddons:f.sys});
+ assert.deepEqual(declared.problems,[]);
+ assert.deepEqual(declared.folders.map(d=>[d.base,d.parts.join('/'),d.days,d.name]),[
+  [path.join(forgeHome,'.archon','workspaces'),'*/*/worktrees/*',3,'factory work copies'],
+  [path.join(forgeHome,'.archon','temp'),'*',3,'scratch folders the factory\'s tools make while they work'],
+  [path.join(forgeHome,'factory-driver','candidates'),'*',1,'the temporary copy of a release candidate that the checks run in'],
+ ]);
 });
 
-test('add-on declared space: a shipped declaration reads paths from its own folder and may not reach the mission control',t=>{
+test('add-on declared space: ~/ is the keeper\'s own home without an account, or when the account\'s settings file is not there',t=>{
+ const f=fixture(t);
+ writeJson(path.join(f.osHome,'.godspeed','addons','cachey','disk-keeper.json'),{format:1,addon:'cachey',rebuildable:[{path:'~/.cache/cachey/*',older_than_days:2,what:'cachey\'s downloads'}]});
+ writeJson(path.join(f.root,'.godspeed','addons','missing','disk-keeper.json'),{format:1,addon:'missing',account:{settings:path.join(f.base,'no','such.json'),key:'server.factory_user'},rebuildable:[{path:'~/.cache/missing/*',older_than_days:2}]});
+ writeJson(path.join(f.root,'.godspeed','rebuildable','ghost.json'),{format:1,addon:'ghost',account:'nobody-here',rebuildable:[{path:'~/.cache/ghost/*',older_than_days:2}]});
+ const cacheyOld=oldTree(path.join(f.osHome,'.cache','cachey','a'),3),cacheyNew=oldTree(path.join(f.osHome,'.cache','cachey','b'),1);
+ const missingOld=oldTree(path.join(f.osHome,'.cache','missing','a'),3),ghost=oldTree(path.join(f.osHome,'.cache','ghost','a'),30);
+ const log=keeperLog(run(f,{passwd:new Map()}));
+ assert.ok(gone(cacheyOld)&&there(cacheyNew));assert.ok(gone(missingOld));
+ assert.ok(there(ghost));assert.match(log,/ghost: ~\/\.cache\/ghost\/\* was left alone: there is no account nobody-here on this computer/);
+});
+
+test('add-on declared space: what a file may not reach, and files Godspeed cannot use',t=>{
  const f=fixture(t),addon=path.join(f.root,'.godspeed','addons','video');
- fs.mkdirSync(addon,{recursive:true});
- fs.writeFileSync(path.join(addon,'rebuildable.json'),JSON.stringify({format:1,folders:[{path:'cache',older_than_days:2,what:'the video add-on\'s renders'},{path:'../../../notebook',older_than_days:1,what:'a mistake'},{path:'.',older_than_days:1,what:'its own program'}]}));
+ writeJson(path.join(addon,'disk-keeper.json'),{format:1,addon:'video',rebuildable:[{path:'cache/*',older_than_days:2,what:'the video add-on\'s renders'},{path:'*',older_than_days:1,what:'its own program'},{path:'../../../notebook/*',older_than_days:1}]});
  const render=oldTree(path.join(addon,'cache','render-1'),3),note=file(path.join(f.root,'notebook','Notes','n.md'),400),program=file(path.join(addon,'bin','video.mjs'),30);
- fs.mkdirSync(path.join(f.root,'.godspeed','rebuildable'),{recursive:true});
- for(const [name,body] of Object.entries({
-  'root.json':{format:1,folders:[{path:path.parse(f.base).root,older_than_days:1}]},
-  'above.json':{format:1,folders:[{path:f.base,older_than_days:1}]},
-  'relative.json':{format:1,folders:[{path:'cache',older_than_days:1}]},
-  'no-age.json':{format:1,folders:[{path:path.join(f.base,'x')}]},
-  'escape.json':{format:1,folders:[{path:path.join(f.base,'x'),entries:'../*',older_than_days:1}]},
-  'Bad Name.json':{format:1,folders:[{path:path.join(f.base,'x'),older_than_days:1}]},
- }))fs.writeFileSync(path.join(f.root,'.godspeed','rebuildable',name),JSON.stringify(body));
  const stale=oldTree(path.join(f.base,'x','old'),30);
- const result=run(f);
- assert.ok(gone(render),'the add-on\'s own old render goes');assert.ok(there(note),'the notebook is never reached');assert.ok(there(stale));
+ const written=path.join(f.root,'.godspeed','rebuildable');
+ for(const [name,body] of Object.entries({
+  'sneaky.json':{format:1,addon:'sneaky',rebuildable:[{path:f.root.replace(/\\/g,'/')+'/notebook/*',older_than_days:1}]},
+  'above.json':{format:1,addon:'above',rebuildable:[{path:f.base.replace(/\\/g,'/')+'/*',older_than_days:1}]},
+  'relative.json':{format:1,addon:'relative',rebuildable:[{path:'cache/*',older_than_days:1}]},
+  'no-age.json':{format:1,addon:'no-age',rebuildable:[{path:f.base.replace(/\\/g,'/')+'/x/*'}]},
+  'escape.json':{format:1,addon:'escape',rebuildable:[{path:f.base.replace(/\\/g,'/')+'/x/../*',older_than_days:1}]},
+  'no-star.json':{format:1,addon:'no-star',rebuildable:[{path:f.base.replace(/\\/g,'/')+'/x/old',older_than_days:1}]},
+  'named.json':{format:1,addon:'someone-else',rebuildable:[{path:f.base.replace(/\\/g,'/')+'/x/*',older_than_days:1}]},
+  'old-shape.json':{format:1,folders:[{path:f.base.replace(/\\/g,'/')+'/x',entries:'*',older_than_days:1}]},
+  'Bad Name.json':{format:1,addon:'Bad Name',rebuildable:[{path:f.base.replace(/\\/g,'/')+'/x/*',older_than_days:1}]},
+ }))writeJson(path.join(written,name),body);
+ const result=run(f,{platform:process.platform==='win32'?'win32':'linux'});
+ assert.ok(gone(render),'the add-on\'s own old render goes');assert.ok(there(note),'the notebook is never reached');assert.ok(there(stale),'nothing in x was ever allowed');
+ assert.ok(there(program),'an add-on cannot declare its own folder\'s top');
  const log=keeperLog(result);
- assert.match(log,/video: .*notebook was left alone: it is inside your mission control/);
- assert.ok(there(program),'an add-on cannot declare its own program folder');assert.match(log,/video: .*video was left alone: it is inside your mission control/);
- assert.match(log,/root: .* was left alone: it is the top of a disk/);
+ assert.match(log,/video: \* needs a fixed folder and then a \*/);assert.match(log,/video: \.\.\/\.\.\/\.\.\/notebook\/\* has a part Godspeed cannot read/);
+ assert.match(log,/sneaky: .*notebook was left alone: it is inside your mission control/);
  assert.match(log,/above: .* was left alone: it holds Godspeed's own files or your home/);
- assert.match(log,/relative: cache is not a full path/);assert.match(log,/no-age: .* has no age rule/);assert.match(log,/escape: .* has entries Godspeed cannot read/);
- assert.equal(readDeclarations(f.root).folders.filter(d=>d.addon==='Bad Name').length,0);
+ assert.match(log,/relative: cache\/\* is not a full path/);assert.match(log,/no-age: .* has no age rule/);
+ assert.match(log,/escape: .* has a part Godspeed cannot read/);assert.match(log,/no-star: .* needs a fixed folder and then a \*/);
+ assert.match(log,/named: .* names the add-on "someone-else", not named/);assert.match(log,/old-shape: .* is not format 1 with a rebuildable list/);
+ assert.doesNotMatch(log,/Bad Name/);
 });
 
 test('add-on declared space: a link in the declared folder is never followed',t=>{
  const f=fixture(t),work=path.join(f.base,'cache');fs.mkdirSync(work);
- fs.mkdirSync(path.join(f.root,'.godspeed','rebuildable'),{recursive:true});
- fs.writeFileSync(path.join(f.root,'.godspeed','rebuildable','cachey.json'),JSON.stringify({format:1,folders:[{path:work,entries:'*/*',older_than_days:1}]}));
+ writeJson(path.join(f.root,'.godspeed','rebuildable','cachey.json'),{format:1,addon:'cachey',rebuildable:[{path:work.replace(/\\/g,'/')+'/*/*',older_than_days:1}]});
  const precious=oldTree(path.join(f.base,'precious','keep'),30);
  try{fs.symlinkSync(path.join(f.base,'precious'),path.join(work,'link'),'junction');}catch{return t.skip('no links here');}
- run(f);
+ run(f,{platform:process.platform==='win32'?'win32':'linux'});
  assert.ok(there(precious));
+});
+
+test('add-on declared space: a file others may change is not used, and only root cleans another account\'s home',linuxOnly,t=>{
+ const f=fixture(t),uid=process.getuid();
+ const open=writeJson(path.join(f.root,'.godspeed','rebuildable','open.json'),{format:1,addon:'open',rebuildable:[{path:f.base+'/x/*',older_than_days:1}]});
+ fs.chmodSync(open,0o666);
+ const x=oldTree(path.join(f.base,'x','old'),30);
+ const otherHome=path.join(f.base,'other');
+ writeJson(path.join(f.root,'.godspeed','rebuildable','other.json'),{format:1,addon:'other',account:'other-account',rebuildable:[{path:'~/work/*',older_than_days:1}]});
+ const theirs=oldTree(path.join(otherHome,'work','w'),30);
+ const accounts=new Map([['other-account',{name:'other-account',uid:uid+1,home:otherHome}]]);
+ const log=keeperLog(run(f,{uid,passwd:accounts}));
+ assert.ok(there(x));assert.match(log,/open: .* may be changed by other accounts, so it was not used/);
+ if(uid!==0){assert.ok(there(theirs));assert.match(log,/other: ~\/work\/\* belongs to the account other-account, which only root may clean/);}
+});
+
+test('the accounts are read from /etc/passwd as Linux writes it',()=>{
+ const p=path.join(os.tmpdir(),`passwd-${process.pid}`);
+ fs.writeFileSync(p,'root:x:0:0:root:/root:/bin/bash\ngodspeed-forge:x:998:998::/var/lib/godspeed-forge:/usr/sbin/nologin\nbroken line\nnohome:x:5:5::/:/bin/sh\n');
+ try{
+  const accounts=readAccounts(p);
+  assert.deepEqual([...accounts.keys()],['root','godspeed-forge']);
+  assert.deepEqual(accounts.get('godspeed-forge'),{name:'godspeed-forge',uid:998,home:'/var/lib/godspeed-forge'});
+ }finally{fs.rmSync(p,{force:true});}
+ assert.equal(readAccounts(p).size,0,'no file, no accounts');
 });
 
 test('Docker and the package caches: only on a server, only while the disk is still 80% full, and only what Docker can make again',t=>{
@@ -220,7 +287,7 @@ test('what takes the space is measured once per place and named by what it is',t
  const f=fixture(t);
  file(path.join(f.root,'notebook','big.bin'),1,'x'.repeat(5000));file(path.join(f.home,'sessions','s.json'),1,'x'.repeat(3000));
  file(path.join(f.home,'scenario-big-1','blob'),1,'x'.repeat(9000));file(path.join(f.tmp,'young','y'),1,'x'.repeat(100));
- const declared=[{path:path.join(f.base,'forge'),what:'the Forge\'s work copies of your projects'}];file(path.join(f.base,'forge','w'),1,'x'.repeat(7000));
+ const declared=[{base:path.join(f.base,'forge'),name:'the Forge\'s work copies of your projects'}];file(path.join(f.base,'forge','w'),1,'x'.repeat(7000));
  const top=biggestPlaces(spacePlaces({root:f.root,home:f.home,server:false,tmpdir:f.tmp,declared}));
  assert.deepEqual(top.map(p=>[p.what,p.bytes]),[['the scenario-big-1 folder of your assistant',9000],['the Forge\'s work copies of your projects',7000],['your notebook',5000]]);
 });

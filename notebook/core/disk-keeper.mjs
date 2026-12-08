@@ -26,9 +26,9 @@ import {pruneOlderUpgradeCopies} from './upgrade-copies.mjs';
 //   2. Godspeed's own leftovers: the nightly cleanup's places (cleanup.mjs, 30 days), the morning
 //      brief's rehearsal copies after REHEARSAL_DAYS days, and copies made before updates beyond the
 //      newest UPGRADE_COPIES_KEPT (upgrade-copies.mjs, which keeps fewer after an update that worked).
-//   3. what installed add-ons declared rebuildable (rebuildable.json; the contract add-on authors
-//      read is docs/full-version/addon-model.md, "Space an add-on can give back"): only entries of a
-//      declared folder, only past the add-on's own age rule, never outside that folder.
+//   3. what installed add-ons declared they can make again (disk-keeper.json; the contract add-on
+//      authors read is docs/full-version/addon-model.md, "Space an add-on can give back"): only entries
+//      matching a declared path, only past the add-on's own age rule, never outside that path.
 //   4. on a server still at or above KEEP_BELOW: Docker's build cache older than a week and its
 //      dangling images (never a volume, a container, or an image with a name or in use).
 //   5. on a server still at or above KEEP_BELOW: npm's and bun's download caches.
@@ -36,7 +36,6 @@ import {pruneOlderUpgradeCopies} from './upgrade-copies.mjs';
 // a .env, a configuration or a key: nothing outside the places above is ever looked at.
 export const KEEP_BELOW=80,TELL_AT=85;
 export const TEMP_DAYS=7,REHEARSAL_DAYS=7,UPGRADE_COPIES_KEPT=3;
-export const DECLARATION='rebuildable.json';
 const DAY=86400000;
 const kitRoot=fileURLToPath(new URL('../../',import.meta.url));
 
@@ -234,42 +233,107 @@ function sweepOwn(context){
 }
 
 // ADD-ON DECLARED SPACE (docs/full-version/addon-model.md, "Space an add-on can give back"). An add-on
-// says which of its folders hold data that can always be made again, in a file rebuildable.json:
-//   {"format":1,"folders":[{"path":"/home/forge/.archon/workspaces","entries":"*/*/worktrees/*",
-//     "older_than_days":7,"what":"the Forge's work copies of your projects"}]}
-// shipped at the top of its folder when Godspeed fetched it (.godspeed/addons/<id>/, where a relative
-// path is read from that folder), or written by its own installer to .godspeed/rebuildable/<id>.json
-// in the mission control (paths absolute there). Entries are the paths under the folder that match
-// entries ("*" by default, at most four parts, * standing for any part of a name).
+// lists what it can always make again in a file disk-keeper.json, the shape the Forge ships:
+//   {"format":1,"addon":"godspeed-forge",
+//    "account":{"settings":"/etc/godspeed-forge/driver.json","key":"server.factory_user"},
+//    "rebuildable":[{"path":"~/.archon/workspaces/*/*/worktrees/*","older_than_days":3,"what":"factory work copies: ..."}]}
+// The file sits in the add-on's own folder: in the mission control's .godspeed/addons/<id>/, in the
+// person's ~/.godspeed/addons/<id>/, or on Linux in /usr/local/lib/<id>/ (an add-on installed for the
+// whole server); or an installer writes it to .godspeed/rebuildable/<id>.json in the mission control.
+// A path is full, or starts with ~/ (the home of the add-on's account), or, in a file in the add-on's
+// folder, is read from that folder. At least one fixed folder comes before the first *, each * stands
+// for one name or part of one and never for more than one folder level, and what the last part
+// matches is removed whole once nothing in it changed for older_than_days days. never_while is words
+// for people: the keeper always applies its own checks (in use, links, other file systems, owner).
+export const DECLARATION='disk-keeper.json';
+export const SYSTEM_ADDONS='/usr/local/lib';
 const ADDON_ID=/^[a-z0-9][a-z0-9-]{0,39}$/;
+const ACCOUNT_NAME=/^[a-z_][a-z0-9_.-]{0,31}$/i;
 const PATTERN_PART=/^[A-Za-z0-9._*@+-]{1,100}$/;
-export function readDeclarations(root){
- const found=[],problems=[];
- const take=(id,file,base)=>{
-  let data;try{data=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){if(error.code!=='ENOENT')problems.push(`${id}: ${DECLARATION} could not be read`);return;}
-  if(data?.format!==1||!Array.isArray(data.folders)){problems.push(`${id}: ${DECLARATION} is not format 1 with a list of folders`);return;}
-  for(const folder of data.folders.slice(0,20)){
-   const days=folder?.older_than_days,entries=folder?.entries===undefined?'*':folder.entries;
-   const what=typeof folder?.what==='string'?folder.what.replace(/\s+/g,' ').trim().slice(0,120):'';
-   const parts=typeof entries==='string'?entries.split('/'):[];
-   if(typeof folder?.path!=='string'||!folder.path||folder.path.includes('\0')){problems.push(`${id}: a folder without a path`);continue;}
-   if(!base&&!path.isAbsolute(folder.path)){problems.push(`${id}: ${folder.path} is not a full path`);continue;}
-   if(!Number.isInteger(days)||days<1||days>3650){problems.push(`${id}: ${folder.path} has no age rule of 1 to 3650 days`);continue;}
-   if(!parts.length||parts.length>4||parts.some(part=>!PATTERN_PART.test(part)||part==='.'||part==='..')){problems.push(`${id}: ${folder.path} has entries Godspeed cannot read`);continue;}
-   found.push({addon:id,path:path.resolve(base||'/',folder.path),parts,days,what:what||`what ${id} can make again`,own:base});
-  }
- };
- const addons=path.join(root,'.godspeed','addons');
- for(const id of readdir(addons)||[]){
-  const folder=path.join(addons,id);
-  if(ADDON_ID.test(id)&&lstat(folder)?.isDirectory())take(id,path.join(folder,DECLARATION),folder);
+const words=(text,most)=>typeof text==='string'?text.replace(/\s+/g,' ').trim().slice(0,most):'';
+
+// A file the keeper acts on must belong to it or to root and be writable by nobody else. Windows has
+// no such owner and mode here, and there the folders it is read from are the person's own.
+const trusted=(s,uid,platform)=>platform==='win32'||uid===undefined||((s.uid===0||s.uid===uid)&&(s.mode&0o002)===0);
+
+// The accounts of a Linux computer: name -> {name, uid, home}.
+export function readAccounts(file='/etc/passwd'){
+ const accounts=new Map();
+ let text;try{text=fs.readFileSync(file,'utf8');}catch{return accounts;}
+ for(const line of text.split('\n')){
+  const [name,,uid,,,home]=line.split(':');
+  if(ACCOUNT_NAME.test(name||'')&&/^\d+$/.test(uid||'')&&path.posix.isAbsolute(home||'')&&home!=='/')accounts.set(name,{name,uid:Number(uid),home});
  }
+ return accounts;
+}
+
+// Whose home ~/ means: the account the file names, as a name or read from the add-on's own settings
+// file, else the account the keeper runs as (also when that settings file or its key is not there,
+// the way the Forge itself falls back). {name, uid, home} or {problem}.
+function declaredAccount(account,{uid,platform,osHome,accounts}){
+ const own={name:null,uid,home:osHome};
+ if(account===undefined)return own;
+ let name=account;
+ if(account&&typeof account==='object'){
+  const {settings,key}=account;
+  if(typeof settings!=='string'||!path.isAbsolute(settings)||typeof key!=='string'||!key)return {problem:'its account is not a full path to a settings file and a key in it'};
+  let s;try{s=fs.statSync(settings);}catch{return own;}
+  if(!s.isFile()||!trusted(s,uid,platform))return {problem:`${settings} may be changed by other accounts, so the account it names was not used`};
+  let data;try{data=JSON.parse(fs.readFileSync(settings,'utf8'));}catch{return {problem:`${settings} could not be read`};}
+  name=key.split('.').reduce((value,part)=>value&&typeof value==='object'?value[part]:undefined,data);
+  if(name===undefined||name===null||name==='')return own;
+ }
+ if(typeof name!=='string'||!ACCOUNT_NAME.test(name))return {problem:'its account is not an account name'};
+ if(platform!=='linux')return {problem:'another account is looked up on Linux only'};
+ return accounts().get(name)||{problem:`there is no account ${name} on this computer`};
+}
+
+// Where installed add-ons keep their file: [{id, file, own}], own being the folder a relative path is read from.
+export function declarationFiles({root,osHome=os.homedir(),platform=process.platform,systemAddons=SYSTEM_ADDONS}){
+ const files=[],seen=new Set();
+ const take=(id,file,own)=>{const r=real(file);if(r&&!seen.has(r)&&lstat(r)?.isFile()){seen.add(r);files.push({id,file:r,own});}};
+ const addonFolders=parent=>{for(const id of readdir(parent)||[]){const own=path.join(parent,id);if(ADDON_ID.test(id)&&lstat(own)?.isDirectory())take(id,path.join(own,DECLARATION),own);}};
+ addonFolders(path.join(root,'.godspeed','addons'));
+ if(osHome)addonFolders(path.join(osHome,'.godspeed','addons'));
+ if(platform==='linux'&&systemAddons)addonFolders(systemAddons);
  const written=path.join(root,'.godspeed','rebuildable');
- for(const name of readdir(written)||[]){
-  const id=name.replace(/\.json$/,'');
-  if(name.endsWith('.json')&&ADDON_ID.test(id)&&lstat(path.join(written,name))?.isFile())take(id,path.join(written,name),null);
+ for(const name of readdir(written)||[]){const id=name.replace(/\.json$/,'');if(name.endsWith('.json')&&ADDON_ID.test(id))take(id,path.join(written,name),null);}
+ return files;
+}
+
+// Every folder the installed add-ons declared, and what in their files could not be used.
+// Each folder: {addon, pattern, base (the fixed folder before the first *), parts, days, what, name (for the owner), own, account}.
+export function readDeclarations(root,{osHome=os.homedir(),platform=process.platform,uid=process.getuid?.(),passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS}={}){
+ const folders=[],problems=[];
+ // passwd: the accounts file, or the accounts themselves (a Map, as readAccounts answers).
+ let known=null;const accounts=()=>known??=(passwd instanceof Map?passwd:readAccounts(passwd));
+ for(const {id,file,own} of declarationFiles({root,osHome,platform,systemAddons})){
+  const problem=text=>problems.push(`${id}: ${text}`);
+  const s=lstat(file);
+  if(!trusted(s,uid,platform)){problem(`${file} may be changed by other accounts, so it was not used`);continue;}
+  let data;try{data=JSON.parse(fs.readFileSync(file,'utf8'));}catch{problem(`${file} could not be read`);continue;}
+  if(data?.format!==1||!Array.isArray(data.rebuildable)){problem(`${file} is not format 1 with a rebuildable list`);continue;}
+  if(data.addon!==id){problem(`${file} names the add-on ${JSON.stringify(data.addon)}, not ${id}`);continue;}
+  let account;const who=()=>account??=declaredAccount(data.account,{uid,platform,osHome,accounts});
+  for(const item of data.rebuildable.slice(0,20)){
+   const pattern=item?.path,days=item?.older_than_days;
+   if(typeof pattern!=='string'||!pattern||pattern.includes('\0')){problem('an entry without a path');continue;}
+   if(!Number.isInteger(days)||days<1||days>3650){problem(`${pattern} has no age rule of 1 to 3650 days`);continue;}
+   const p=platform==='win32'?pattern.replace(/\\/g,'/'):pattern;
+   let start,rest,mine=null;
+   if(p.startsWith('~/')){mine=who();if(mine.problem){problem(`${pattern} was left alone: ${mine.problem}`);continue;}start=mine.home;rest=p.slice(2);}
+   else if(path.isAbsolute(p)){start=path.parse(p).root;rest=p.slice(start.length);}
+   else if(own){start=own;rest=p;}
+   else{problem(`${pattern} is not a full path`);continue;}
+   const segments=rest.split('/'),first=segments.findIndex(part=>part.includes('*')),parts=segments.slice(first);
+   if(segments.some(part=>!part||part==='.'||part==='..')){problem(`${pattern} has a part Godspeed cannot read`);continue;}
+   if(first<1){problem(`${pattern} needs a fixed folder and then a * for what may go`);continue;}
+   if(parts.length>4||parts.some(part=>!PATTERN_PART.test(part))){problem(`${pattern} has a part Godspeed cannot read`);continue;}
+   const what=words(item.what,300)||`what ${id} can make again`;
+   folders.push({addon:id,pattern,base:path.join(start,...segments.slice(0,first)),parts,days,what,name:words(what.split(/[:;]/)[0],100),own,account:mine});
+  }
  }
- return {folders:found,problems};
+ return {folders,problems};
 }
 const glob=part=>new RegExp('^'+part.replace(/[.+@-]/g,'\\$&').replace(/\*/g,'.*')+'$');
 // The entries of a declared folder: real folders all the way down, on its own file system.
@@ -287,21 +351,28 @@ function declaredEntries(base,parts,dev){
  return level;
 }
 function sweepAddons(context){
- const {root,now,busy,platform,refuse}=context,report=emptyStep('addons','what add-ons can make again');
- const {folders,problems}=readDeclarations(root);
+ const {root,now,busy,platform,refuse,uid}=context,report=emptyStep('addons','what add-ons can make again');
+ const {folders,problems}=readDeclarations(root,context);
  report.notes.push(...problems);
  for(const folder of folders){
-  const declared=lstat(folder.path);
-  if(!declared){continue;}
-  if(!declared.isDirectory()){report.notes.push(`${folder.addon}: ${folder.path} is not a folder, so it was left alone`);continue;}
-  const base=real(folder.path);
-  const why=refuse(base,{allowInside:folder.own&&real(folder.own)});
-  if(why){report.notes.push(`${folder.addon}: ${folder.path} was left alone: ${why}`);continue;}
+  const declared=lstat(folder.base);
+  if(!declared)continue;
+  if(!declared.isDirectory()){report.notes.push(`${folder.addon}: ${folder.base} is not a folder, so it was left alone`);continue;}
+  const base=real(folder.base),account=folder.account,accountHome=account&&(real(account.home)||account.home);
+  const why=refuse(base,{allowInside:folder.own&&real(folder.own)})||(accountHome&&sameOrInside(accountHome,base)?'it holds the whole home folder of the add-on\'s account':null);
+  if(why){report.notes.push(`${folder.addon}: ${folder.base} was left alone: ${why}`);continue;}
+  // Whose entries may go: in an account's home only that account's; elsewhere anyone's when the
+  // keeper is root, else only the keeper's own.
+  let owner=uid===0?undefined:uid;
+  if(account){
+   if(uid!==undefined&&uid!==0&&account.uid!==uid){report.notes.push(`${folder.addon}: ${folder.pattern} belongs to the account ${account.name}, which only root may clean`);continue;}
+   owner=account.uid;
+  }
   const part=emptyStep('addon',folder.what);
-  for(const entry of declaredEntries(base,folder.parts,declared.dev))removeEntry(entry,{dev:declared.dev,cutoff:now-folder.days*DAY,busy,platform,report:part});
+  for(const entry of declaredEntries(base,folder.parts,declared.dev))removeEntry(entry,{dev:declared.dev,cutoff:now-folder.days*DAY,busy,uid:owner,platform,report:part});
   report.bytes+=part.bytes;report.files+=part.files;report.entries+=part.entries;
-  for(const [why,count] of Object.entries(part.kept))report.kept[why]=(report.kept[why]||0)+count;
-  report.notes.push(`${folder.what} (${folder.addon}): freed ${sizeWords(part.bytes)} in ${part.entries} entr${part.entries===1?'y':'ies'}`);
+  for(const [reason,count] of Object.entries(part.kept))report.kept[reason]=(report.kept[reason]||0)+count;
+  report.notes.push(`${folder.name} (${folder.addon}, ${folder.pattern}): freed ${sizeWords(part.bytes)} in ${part.entries} entr${part.entries===1?'y':'ies'}`);
  }
  return report;
 }
@@ -358,9 +429,9 @@ function sweepCaches(context){
 // Runs the steps in order and says what each freed. The last two run only on a server whose disk is
 // still at or above KEEP_BELOW after the first three. A step that fails is reported and the rest still run.
 export function keepDisk({root,home,server=false,kit=kitRoot,now=Date.now(),platform=process.platform,uid=process.getuid?.(),
- tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes}){
+ tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes,passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS}){
  root=path.resolve(root);home=home?path.resolve(home):null;
- const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
+ const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,passwd,systemAddons,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
  const reading=()=>{try{return percent(root);}catch{return null;}};
  const before=reading(),steps=[];
  const step=(name,sweep)=>{try{steps.push(sweep(context));}catch(error){steps.push({...emptyStep(name,name),failed:true,notes:['stopped early: '+String(error?.message||error).split('\n')[0]]});}};
@@ -412,7 +483,7 @@ export function spacePlaces({root,home,server,platform=process.platform,tmpdir=o
  const children=(area,names,fallback)=>{const r=real(area);if(r)for(const name of readdir(r)||[])add(path.join(r,name),names[name]||fallback(name));};
  children(root,MISSION_CONTROL_NAMES,name=>`the ${name} folder of your mission control`);
  if(home)children(home,HOME_NAMES,name=>`the ${name} folder of your assistant`);
- for(const folder of declared)add(folder.path,folder.what);
+ for(const folder of declared)add(folder.base,folder.name);
  for(const folder of tempFolders({server,platform,tmpdir}))add(folder,'temporary files that are in use or less than a week old');
  if(server&&platform==='linux'){
   add('/var/lib/docker','Docker\'s programs and their data');add('/var/lib/containerd','Docker\'s programs and their data, in containerd');

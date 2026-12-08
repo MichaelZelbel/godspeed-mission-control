@@ -240,40 +240,59 @@ leftovers, and what installed add-ons declared. An add-on whose data can grow, s
 of repositories, build outputs or renders, declares the folders that hold only such data, and
 Godspeed removes their old entries. Nothing else of the add-on is ever touched.
 
-The declaration is a file named `rebuildable.json`:
+The declaration is a file named `disk-keeper.json`. Godspeed reads it from the add-on's own folder:
 
-- at the top of the add-on's own folder, when Godspeed fetched it (`.godspeed/addons/<id>/rebuildable.json`).
-  A relative path in it is read from that folder;
-- or, for an add-on installed by its own line, written by its installer to
-  `.godspeed/rebuildable/<add-on>.json` in the mission control (`<add-on>`: small letters, digits and
-  dashes). Paths in it are full paths.
+- `.godspeed/addons/<id>/disk-keeper.json` in the mission control, when Godspeed fetched the add-on;
+- `~/.godspeed/addons/<id>/disk-keeper.json` in the home of the account Godspeed runs as;
+- `/usr/local/lib/<id>/disk-keeper.json` on Linux, for an add-on installed for the whole server;
+- or `.godspeed/rebuildable/<id>.json` in the mission control, when an installer writes it there.
+
+`<id>` is the add-on's name in small letters, digits and dashes, and the file's `addon` must be the
+same. This is the Forge's file:
 
 ```json
-{"format":1,"folders":[
-  {"path":"/home/your-add-on/.archon/workspaces","entries":"*/*/worktrees/*","older_than_days":7,
-   "what":"your-add-on's work copies of your projects"}
-]}
+{ "format": 1, "addon": "godspeed-forge",
+  "about": "The folders the Forge can make again.",
+  "account": { "settings": "/etc/godspeed-forge/driver.json", "key": "server.factory_user" },
+  "rebuildable": [
+    { "path": "~/.archon/workspaces/*/*/worktrees/*", "older_than_days": 3,
+      "what": "factory work copies: one folder per lap of the factory",
+      "never_while": "a process has it as its working folder or has a file open in it" },
+    { "path": "~/.archon/temp/*", "older_than_days": 3, "what": "scratch folders the factory's tools make while they work" }
+  ] }
 ```
 
-- `path`: the folder. It must exist and be a real folder, not a link.
-- `entries` (optional, `*` by default): which paths under the folder are judged one by one, at
-  most four parts separated by `/`; `*` stands for any part of a name. Only these are ever removed,
-  each as a whole.
+- `rebuildable`: at most 20 entries. Each `path` is a full path, a path starting with `~/`, or, in
+  a file in the add-on's own folder, a path read from that folder. It names at least one fixed folder
+  and then the entries that may go: each `*` stands for one name or part of one, never for more
+  than one folder level, and at most four parts follow the fixed folder. What the last part matches
+  is removed whole. `.` and `..` are refused.
+- `~/` is the home of the add-on's `account`. `account` is an account name, or a settings file of
+  the add-on (a full path) and the dotted key in it that names the account, read each time. Without
+  `account`, or when that settings file or key is not there, `~/` is the home of the account
+  Godspeed runs as. Another account is looked up in `/etc/passwd`, on Linux only, and in its home
+  only that account's own entries are removed, and only when Godspeed runs as root.
 - `older_than_days`: an entry goes only when nothing in it was written for this many days (1 to 3650).
-- `what`: plain words for what the folder holds. They appear in Godspeed's log and, when the disk
-  is still full after everything that can go went, in the one notice the owner gets about what
-  holds the space.
+- `what`: plain words for what the entries are. The words before the first `:` or `;` name them
+  in the one notice the owner gets when the disk is still full after everything that can go went;
+  all of it goes in Godspeed's log.
+- `about` and `never_while` are words for people. Godspeed always applies its own checks below,
+  whatever they say.
 
 An entry stays when anything in it is newer than the rule, when a running program has anything in
-it open (Linux reads `/proc`; on Windows a folder in use cannot be claimed), when it holds a socket,
-a pipe, a device or another file system, or when it is a link. Links are never followed and other
-file systems are never entered. A folder that is the top of a disk, that holds the mission control,
-the assistant's home, Godspeed itself or the person's home, or that lies inside the mission control
-(other than inside the add-on's own fetched folder), is refused, and the log says why. A declaration
-Godspeed cannot read is left out and named in the log; it never stops the other steps.
+it open or works in it (Linux reads `/proc`; on Windows a folder in use cannot be claimed), when it
+holds a socket, a pipe, a device or another file system, when it is a link, or when it belongs to
+another account than the one allowed. Links are never followed and other file systems are never
+entered. A fixed folder that holds the mission control, the assistant's home, Godspeed itself, the
+person's home or the account's whole home, or that lies inside the mission control (other than
+inside the add-on's own fetched folder), is refused, and the log says why. Godspeed cannot see a run
+the add-on has paused: the age rule is what keeps it, so pick one longer than a pause lasts.
 
-Declare only data the add-on makes again by itself when it is missing. An uninstall should remove
-its file in `.godspeed/rebuildable/`.
+A file Godspeed cannot read, a file others may change (on Linux and macOS it must belong to root or
+to Godspeed's account and not be writable by everyone) and an entry it cannot use are left out and
+named in the log; they never stop the other steps. Declare only data the add-on makes again by
+itself when it is missing. An uninstall removes the file with the add-on's folder, and the one in
+`.godspeed/rebuildable/` if its installer wrote one there.
 
 ## A web address for an add-on
 
