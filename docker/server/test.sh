@@ -388,10 +388,10 @@ check "the server's disk keeper parses" bash -n docker/server/disk-keeper.sh
 KB="$WORK/keeper"; mkdir -p "$KB/bin" "$KB/run-systemd"
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$KB/systemctl-calls" > "$KB/bin/systemctl"; chmod 755 "$KB/bin/systemctl"
 check "the install sets up its daily systemd timer, as root, from this folder" lib "PATH=$KB/bin:\$PATH; GODSPEED_RAW=$ROOT_URL; GODSPEED_SYSTEMD_DIR=$KB/units; GODSPEED_SYSTEMD_RUN=$KB/run-systemd; GODSPEED_CRON_DIR=$KB/cron; mkdir -p $KB/cron && echo old > $KB/cron/godspeed-disk-keeper && install_disk_keeper \
-  && bash -n \"\$DIR/.godspeed/disk-keeper.sh\" && grep -qx 'OnCalendar=\*-\*-\* 03:20:00' $KB/units/godspeed-disk-keeper.timer && grep -qx 'Persistent=true' $KB/units/godspeed-disk-keeper.timer \
+  && bash -n \"\$DIR/.godspeed/disk-keeper.sh\" && grep -qx 'OnCalendar=\*-\*-\* 03:20:00' $KB/units/godspeed-disk-keeper.timer && grep -qx 'Persistent=true' $KB/units/godspeed-disk-keeper.timer && grep -qxF \"ConditionPathExists=\$DIR/.godspeed/disk-keeper.sh\" $KB/units/godspeed-disk-keeper.service \
   && grep -qF \"ExecStart=\$(command -v bash) \\\"\$DIR/.godspeed/disk-keeper.sh\\\"\" $KB/units/godspeed-disk-keeper.service && grep -qF \"Environment=\\\"GODSPEED_DIR=\$DIR\\\"\" $KB/units/godspeed-disk-keeper.service \
   && grep -qx 'enable --now godspeed-disk-keeper.timer' $KB/systemctl-calls && [ ! -e $KB/cron/godspeed-disk-keeper ]"
-check "and a cron line where the server has no systemd" lib "GODSPEED_RAW=$ROOT_URL; GODSPEED_SYSTEMD_RUN=$KB/no-systemd; GODSPEED_CRON_DIR=$KB/cron; install_disk_keeper && grep -qE '^20 3 \* \* \* root GODSPEED_DIR=.* .*bash .*/\.godspeed/disk-keeper\.sh >/dev/null 2>&1$' $KB/cron/godspeed-disk-keeper"
+check "and a cron line where the server has no systemd" lib "GODSPEED_RAW=$ROOT_URL; GODSPEED_SYSTEMD_RUN=$KB/no-systemd; GODSPEED_CRON_DIR=$KB/cron; install_disk_keeper && grep -qE '^20 3 \* \* \* root test -f .*/\.godspeed/disk-keeper\.sh && GODSPEED_DIR=.* .*bash .*/\.godspeed/disk-keeper\.sh >/dev/null 2>&1$' $KB/cron/godspeed-disk-keeper"
 check "and it is set up after godspeed-update, so every install and update has it" bash -c "grep -A1 '^  install_update_command ||' docker/server/install.sh | grep -q '^  install_disk_keeper ||'"
 
 # Its run, in a server of its own: a folder standing for /, a /proc of its own, a stand-in for Docker

@@ -334,7 +334,8 @@ install_update_command() {
 # The server's own disk keeper (docker/server/disk-keeper.sh, 8 December 2026): Godspeed's keeper
 # inside the container cannot reach this server's /tmp, its Docker or the images an update leaves
 # behind, so this one does, as root once a day: systemd's timer where the server has systemd,
-# otherwise a line in /etc/cron.d. It is kept in this folder, so running this line again updates it.
+# otherwise a line in /etc/cron.d. It is kept in this folder, so running this line again updates it,
+# and once the folder is gone (the server's Godspeed removed) the timer finds nothing to run.
 install_disk_keeper() {
   local units="${GODSPEED_SYSTEMD_DIR:-/etc/systemd/system}" crond="${GODSPEED_CRON_DIR:-/etc/cron.d}"
   local keeper="$DIR/.godspeed/disk-keeper.sh" bash_path
@@ -346,7 +347,7 @@ install_disk_keeper() {
   if [ -d "${GODSPEED_SYSTEMD_RUN:-/run/systemd/system}" ] && command -v systemctl >/dev/null 2>&1; then
     mkdir -p "$units" || return 1
     printf '%s\n' '[Unit]' "Description=Godspeed Mission Control frees old temporary files and Docker leftovers on this server" \
-      'After=docker.service' '' '[Service]' 'Type=oneshot' "Environment=\"GODSPEED_DIR=$DIR\"" \
+      'After=docker.service' "ConditionPathExists=$keeper" '' '[Service]' 'Type=oneshot' "Environment=\"GODSPEED_DIR=$DIR\"" \
       "ExecStart=$bash_path \"$keeper\"" 'Nice=19' 'IOSchedulingClass=idle' > "$units/godspeed-disk-keeper.service" || return 1
     printf '%s\n' '[Unit]' "Description=Once a day: Godspeed Mission Control's disk keeper for this server" '' \
       '[Timer]' 'OnCalendar=*-*-* 03:20:00' 'RandomizedDelaySec=1800' 'Persistent=true' '' \
@@ -354,8 +355,8 @@ install_disk_keeper() {
     systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now godspeed-disk-keeper.timer >/dev/null 2>&1 || return 1
     rm -f "$crond/godspeed-disk-keeper"
   elif [ -d "$crond" ]; then
-    printf '# Godspeed Mission Control: frees old temporary files and Docker leftovers once a day (%s).\n20 3 * * * root GODSPEED_DIR=%q %q %q >/dev/null 2>&1\n' \
-      "$keeper" "$DIR" "$bash_path" "$keeper" > "$crond/godspeed-disk-keeper"
+    printf '# Godspeed Mission Control: frees old temporary files and Docker leftovers once a day (%s).\n20 3 * * * root test -f %q && GODSPEED_DIR=%q %q %q >/dev/null 2>&1\n' \
+      "$keeper" "$keeper" "$DIR" "$bash_path" "$keeper" > "$crond/godspeed-disk-keeper"
   else
     return 1
   fi
