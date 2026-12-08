@@ -1881,7 +1881,7 @@ export function NoteEditor({ chatOpen:showChat=false, note, onNoteDeleted, showL
               ed.view.focus();
             }}
             placeholder="Untitled"
-            className="block w-full min-w-0 resize-none overflow-hidden break-words [overflow-wrap:anywhere] text-2xl font-bold font-display bg-transparent border-none outline-none placeholder:text-muted-foreground/40"
+            className="block w-full min-w-0 resize-none overflow-hidden break-words [overflow-wrap:anywhere] text-2xl font-bold font-display bg-transparent border-none outline-none placeholder:text-muted-foreground/95"
             disabled={note.is_trashed || note.is_external}
           />
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
@@ -1936,7 +1936,7 @@ export function NoteEditor({ chatOpen:showChat=false, note, onNoteDeleted, showL
                 triggerGitHubSync(note.id);
               }, 800);
             }}
-            className="w-full flex-1 min-h-0 bg-transparent border-none outline-none resize-none font-mono text-sm text-foreground placeholder:text-muted-foreground/40"
+            className="w-full flex-1 min-h-0 bg-transparent border-none outline-none resize-none font-mono text-sm text-foreground placeholder:text-muted-foreground/95"
             placeholder="Markdown source…"
             disabled={note.is_trashed || note.is_external}
           />

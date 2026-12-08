@@ -12,7 +12,7 @@ import {aiRoutes,answerCause,diagnosticCause,plainAIError,connectionTestError} f
 import {AI_DISPATCH} from '../core/domains.mjs';
 import {AI_REFUSED,AI_UNREACHABLE,AI_STALLED,AI_NO_CREDIT,AI_BUSY,AI_UNREADABLE,
   KEY_REFUSED,CONNECT_UNREACHABLE,AI_SERVICE_FAILED,AI_REQUEST_LIMITED,AI_REQUEST_REJECTED,CONNECT_NO_CREDIT} from '../core/no-ai.mjs';
-import {RETRY_WAITS,STALL_WATCH} from '../core/runtime.mjs';
+import {RETRY_WAITS,STALL_WATCH,CONNECTION_TEST_BUDGET} from '../core/runtime.mjs';
 import {mediaObjectName} from '../core/media-names.mjs';
 import {hash} from '../core/records/store.mjs';
 
@@ -359,4 +359,17 @@ test('a route that wrapped the provider\'s raw words in its own text is still wo
   // attached (#861 review R6): a plain 4xx, the wrong model name, says what to check.
   const settings=connectionTestError(Object.assign(new Error('Model provider failed with HTTP 400: The model fictional-model does not exist'),{aiStatus:400}));
   assert.equal(settings.message,AI_REQUEST_REJECTED);
+});
+
+test('Test and connect gives up on an AI that never answers within its short budget and says so',async t=>{
+  const {ai,post}=await notebook(t);
+  const budget=CONNECTION_TEST_BUDGET.ms;CONNECTION_TEST_BUDGET.ms=400;t.after(()=>{CONNECTION_TEST_BUDGET.ms=budget;});
+  ai.set('hang');
+  for(const route of ['/api/provider']){
+    const started=Date.now();
+    const answer=await post(route,{url:ai.url,key:KEY,model:'fictional-model',routines:false});
+    assert.ok(Date.now()-started<5000,route+' answered within the short budget, not the ten-minute chat budget');
+    assert.equal(answer.status,400,route);
+    assert.equal(JSON.parse(answer.text).error,AI_STALLED,route);
+  }
 });
