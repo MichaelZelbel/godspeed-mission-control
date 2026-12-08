@@ -86,7 +86,8 @@ test('a factual fallback uses visible facts, not hidden or sensitive records',as
  store.save('health_observations',{metric:'Fictional visible energy',value:6,observed_at:new Date().toISOString()});store.save('health_observations',{metric:'Hidden fictional mood',value:3,observed_at:new Date().toISOString(),ai_visibility:'hidden'});store.save('health_observations',{metric:'Sensitive fictional symptom',value:4,observed_at:new Date().toISOString(),is_sensitive:true});
  const provider=async input=>input.kind==='brief-verification'?reviewFailure(input):'Rejected private model prose.';
  const result=await run(provider,query,store,'brief-factual-visible'),saved=store.get('notes',result.record_id).content;
- assert.match(saved,/Fictional visible energy: 6/);assert.doesNotMatch(saved,/Hidden fictional|Sensitive fictional/);
+ // The fallback tells no health value, only that nothing in the record needs them (8 December 2026).
+ assert.match(saved,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(saved,/Hidden fictional|Sensitive fictional|Fictional visible energy/);
 });
 
 // When the factual fallback cannot keep to the rules, the short honest note goes out in a wording
@@ -213,7 +214,7 @@ test('fallback names an obligation by the installation day, not the UTC day',asy
  assert.match(content,/^Pay the fictional rent is due on Sunday 7 November( 2027)?\.$/m);
 });
 
-test('fallback chooses the latest verified work and fresh health by their recorded times',async()=>{
+test('fallback chooses the latest verified work by its recorded time, and tells no health value',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  store.save('work_items',{kind:'draft',title:'Newer fictional approval',state:'verified',verification:{at:'2026-11-06T12:00:00Z'}});
  store.save('work_items',{kind:'draft',title:'Older fictional outline',state:'verified',verification:{at:'2026-11-05T12:00:00Z'}});
@@ -222,16 +223,16 @@ test('fallback chooses the latest verified work and fresh health by their record
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-time-order'),content=store.get('notes',result.record_id).content;
  assert.match(content,/Newer fictional approval/);assert.doesNotMatch(content,/Older fictional outline/);
- assert.match(content,/Fictional energy: 7/);assert.doesNotMatch(content,/Fictional headache/);
+ assert.match(content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(content,/Fictional headache|Fictional energy/);
 });
 
-test('fallback skips an unrenderable latest health value for a checked fresh observation',async()=>{
+test('fallback tells no health value, readable or not, and still says the record needs nothing today',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  const now=Date.now();store.save('health_observations',{metric:'Fictional energy',value:7,observed_at:new Date(now-1000).toISOString()});
  store.save('health_observations',{metric:'Fictional headache',value:'Moderate in the fictional afternoon, then improving',observed_at:new Date(now).toISOString()});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-usable-health'),content=store.get('notes',result.record_id).content;
- assert.match(content,/Fictional energy: 7/);assert.doesNotMatch(content,/Fictional headache/);
+ assert.match(content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(content,/Fictional headache|Fictional energy/);
 });
 
 test('fallback omits snoozed and not-yet-started obligations',async()=>{
@@ -369,7 +370,7 @@ test('the factual fallback names only visible facts, never hidden or sensitive o
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-visible-only'),content=store.get('notes',result.record_id).content;
  assert.equal(result.fallback,true);
- assert.match(content,/Prepare a fictional guide/);assert.match(content,/Fictional visible energy: 6/);
+ assert.match(content,/Prepare a fictional guide/);assert.match(content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(content,/Fictional visible energy/);
  assert.doesNotMatch(content,/hidden|sensitive/i);
 });
 

@@ -48,3 +48,15 @@ export function roundDecision(root,day){
  const links=[...new Set([...line.matchAll(LINKS)].map(m=>m[0].replace(/[.,;:!?]+$/,'')))];
  return {id:'next-action-'+day,day,source:'routines/next-action/'+day+'/decision.md',file:true,state:'selected',card,for_you:forYou,nothing:!line,line,links};
 }
+
+// A round that offers numbered choices ("1. Spend 15 minutes answering everyone waiting. 2. Go to
+// the book evening. Reply with the numbers you want: <link>"): its first choice, which is its main
+// one, as one action ("Spend 15 minutes answering everyone waiting."). null when the line is one
+// action already. A brief that squeezed all three into one "Next:" line was refused as too long, or
+// as "one move" when there were three (8 December 2026).
+export function firstChoice(line){
+ const m=/^\s*1[.)]\s+(.+?)\s+2[.)]\s+\S/.exec(String(line||''));
+ if(!m)return null;
+ const first=m[1].replace(LINKS,' ').replace(/\s+/g,' ').trim().replace(/[\s,;:]+$/,'');
+ return first?(/[.!?]$/.test(first)?first:first+'.'):null;
+}

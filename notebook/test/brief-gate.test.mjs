@@ -29,7 +29,9 @@ test('brief sources are prepared before writing and a failed judgment delivers c
  store.save('health_observations',{metric:'Fictional energy',value:6,observed_at:new Date().toISOString()});
  const provider=async i=>{calls.push(i);return i.kind==='brief-verification'?JSON.stringify(readerFails(i,'Invented result absent from sources')):'Fictional energy improved to 10.';};
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief'},{store,settings:{}});
- const note=store.get('notes',result.record_id);assert.equal(result.fallback,true);assert.match(note.content,/Fictional energy: 6/);assert.doesNotMatch(note.content,/improved to 10/);
+ const note=store.get('notes',result.record_id);assert.equal(result.fallback,true);assert.doesNotMatch(note.content,/improved to 10/);
+ // The fallback tells no health value: a routine number is what the person's rules refuse (8 December 2026).
+ assert.match(note.content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(note.content,/Fictional energy/);
  assert.ok(calls.find(i=>i.kind==='morning-brief').context.health.some(h=>h.value===6));assert.ok(query.rows('job_receipts').some(r=>r.kind==='brief-delivery-verification'&&r.state==='failed'));
 });
 

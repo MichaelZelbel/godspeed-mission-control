@@ -83,7 +83,11 @@ test('the days the phone sent only part of are one sentence, and the short fallb
 // The daily round's decision, in the words a real round writes it: its card's id, the numbered
 // steps and where to answer.
 const FOR_YOU='ship-list-2026-12-05: 1. Spend 15 minutes answering everyone waiting. 2. Go to the fictional book evening on 11 December. Reply with the numbers you want: https://fictional.invalid/moves.html';
-const ROUND_NEXT='Next: 1. Spend 15 minutes answering everyone waiting. 2. Go to the fictional book evening on 11 December. Reply with the numbers you want: https://fictional.invalid/moves.html';
+// The round offers numbered choices, so the program writes the "Next:" line: its first choice, with
+// its link. Until 8 December 2026 the line was the whole list, which the checks refused as too long.
+const ROUND_NEXT='Next: Spend 15 minutes answering everyone waiting. https://fictional.invalid/moves.html';
+// A round whose line is one action keeps the line as the round wrote it.
+const ONE_ACTION='Reply to the fictional landlord about the lease: https://fictional.invalid/lease.html';
 function decide(root,day,forYou=FOR_YOU,{whole=null}={}){
  const folder=path.join(root,'routines','next-action',day);fs.mkdirSync(folder,{recursive:true});
  fs.writeFileSync(path.join(folder,'decision.md'),whole??'# Decision '+day+'\n\n## Scoreboard\n\nfictional-goal: 0 this week, 0 a week ago.\n\n## For you today\n\n'+forYou+'\n\n## Not done and why\n\nNothing.\n\n## Next decision\n\nLook at the fictional replies first.\n');
@@ -94,7 +98,7 @@ test('the "Next:" line is built on what today\'s daily round chose for the perso
  for(const [name,draft,next] of [
   ['a goal step in its place','Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.',ROUND_NEXT],
   ['no "Next:" line','Two fictional steps are ready for you.',ROUND_NEXT],
-  ['the writer\'s own line with the round\'s link','Two fictional steps are ready for you.\n\n'+OWN,OWN],
+  ['the writer\'s own line with the round\'s link','Two fictional steps are ready for you.\n\n'+OWN,ROUND_NEXT],
  ]){
   const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
   let writes=0,seen=null,contract='';
@@ -104,12 +108,28 @@ test('the "Next:" line is built on what today\'s daily round chose for the perso
   assert.equal(seen.current_decision.for_you,FOR_YOU);assert.equal(seen.current_decision.nothing,false);assert.equal(seen.current_decision.card,'ship-list-2026-12-05');
   assert.ok(seen.action_artifacts.some(a=>a.kind==='daily-round-choice'&&a.link==='https://fictional.invalid/moves.html'&&a.content===FOR_YOU));
   assert.match(contract,/today’s daily round chose for the owner/);
-  // The round's own line opens with "1. Spend", a word the verb request does not know: a line the
-  // program puts in is never asked about, and no rewrite is asked for where the link sits.
+  // The program writes the line from the round's first choice, the writer is told so, and a line
+  // the program puts in is never asked about: no rewrite is asked for where the link sits.
+  assert.equal(seen.next_line,ROUND_NEXT,name);assert.match(contract,/When next_line is a line, the program puts it in the note itself/);
   assert.equal(writes,1,name+': no rewrite');assert.equal(result.fallback,undefined,name);
   assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
   const final=query.rows('job_receipts').find(row=>row.kind==='brief-final-check');
   assert.equal(final.has_action,true,'something waits for the person\'s decision');assert.ok(!(final.reasons||[]).includes('nothing waits for your decision'));
+ }
+});
+
+test('a round whose line is one action keeps it as the round wrote it, and the writer\'s own line with its link',async t=>{
+ const OWN='Next: write to the fictional landlord about the lease today: https://fictional.invalid/lease.html';
+ for(const [name,draft,next] of [
+  ['a goal step in its place','Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.','Next: '+ONE_ACTION],
+  ['no "Next:" line','Two fictional steps are ready for you.','Next: '+ONE_ACTION],
+  ['the writer\'s own line with the round\'s link','Two fictional steps are ready for you.\n\n'+OWN,OWN],
+ ]){
+  const {root,store,query}=workspace(t);decide(root,today,ONE_ACTION);
+  let seen=null;const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;return draft;};
+  const content=noteOf(store,await briefing({id:'brief-promise-one-action'},{store,query,provider,now}));
+  assert.equal(seen.next_line,null,name);
+  assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
  }
 });
 
@@ -142,10 +162,11 @@ test('a card the person already answered is not asked again, and one still waiti
 
 test('a round line that breaks a writing rule is not the fallback\'s next step',async t=>{
  const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
- fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-WORD: evening\n```\n');
+ // "waiting" is in the round's first choice, so the line built from it breaks the rule as well.
+ fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-WORD: waiting\n```\n');
  const provider=async input=>readerFails(input)||'A fictional draft the reader refuses.';
  const result=await briefing({id:'brief-promise-round-rule'},{store,query,provider,now}),content=noteOf(store,result);
- assert.equal(result.fallback,true);assert.doesNotMatch(content,/evening/);
+ assert.equal(result.fallback,true);assert.doesNotMatch(content,/waiting/);
  assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),['Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.']);
 });
 
@@ -361,7 +382,7 @@ test('in a crowded week the 08:00 reminders leave out what the brief sent, and a
  }
 });
 
-test('the short fallback says each line once, health and dates in plain words, never a field name',async t=>{
+test('the short fallback says each line once, health and dates in plain words, never a field name or a readout',async t=>{
  const {store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
  store.save('work_items',{id:'W-fictional-done',kind:'legacy-work',state:'verified',legacy_fields:{ID:'W-fictional-done',STATUS:'verified',WHAT:'Prepare the fictional talk opening'},legacy_log:[{date:'2026-12-06',event:'FILED',rest:'by a test'},{date:'2026-12-07',event:'VERIFIED',rest:'check passed'}]});
  store.save('health_observations',{metric:'protein_g',value:25.5,via:'manual',observed_at:'2026-12-08T06:00:00Z'});
@@ -372,23 +393,51 @@ test('the short fallback says each line once, health and dates in plain words, n
  const result=await briefing({id:'brief-promise-plain-fallback'},{store,query,provider:failing,now}),content=noteOf(store,result),lines=content.split('\n');
  assert.equal(result.fallback,true,content);
  const done=lines.filter(line=>line.startsWith('Finished and checked:'));assert.equal(done.length,1,'the finished work line once: '+content);
- assert.doesNotMatch(content,/protein_g|resting_hr|A recorded health observation/,content);
- assert.ok(lines.includes('On Tuesday 8 December, you ate 25.5 g of protein.'),content);
+ // A routine number is what the person's rules refuse, and the fallback cannot tell one that matters.
+ assert.doesNotMatch(content,/protein|resting_hr|25\.5|61|A recorded health observation/,content);
+ assert.ok(lines.includes('Nothing in your health record needs you today.'),content);
  assert.doesNotMatch(content,/A dated obligation/,content);
  assert.ok(lines.includes('Renew the fictional pass is due on Sunday 20 December.'),content);
  assert.equal(content.split('Make room on the fictional server').length-1,1,'said once, by its date line: '+content);
 });
 
+test('a too-long sentence is named with the limit, and a cut never leaves the note without its "Next:" line',async t=>{
+ const LINK='https://fictional.invalid/lease.html';
+ const LONG='Next: write to the fictional landlord about the lease today and tell him which of the three dates in his letter suit you best '+LINK;
+ const {root,store,query}=workspace(t);decide(root,today,ONE_ACTION);
+ fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nMAX-SENTENCE-WORDS: 14\n```\n');
+ const feedback=[];
+ const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;feedback.push(...(input.context.check_feedback||[]));return 'Two fictional steps are ready for you.\n\n'+LONG;};
+ const result=await briefing({id:'brief-promise-long-next'},{store,query,provider,now}),content=noteOf(store,result);
+ // The rewrite is told which sentence and what the limit is, not only "failed: 14".
+ assert.ok(feedback.some(reason=>reason.includes('The sentence "'+LONG.replace(' '+LINK,'')+'" has 24 words; the writing rules allow at most 14. Split or shorten it.')),feedback.join('\n'));
+ // It was still too long, so the cut took it; the round's own line is put back, its link said once.
+ assert.equal(result.fallback,undefined,content);
+ assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),['Next: '+ONE_ACTION],content);
+ assert.equal(content.split(LINK).length-1,1,content);assert.ok(!content.split('\n').some(line=>line.trim()===LINK),content);
+});
+
+test('the health sentence says what the record means for the owner, never a readout',async t=>{
+ const {store,query}=workspace(t);let contract='';
+ const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;contract=input.contract;return 'Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.';};
+ await briefing({id:'brief-promise-health-contract'},{store,query,provider,now});
+ assert.match(contract,/what health_latest, the newest day whose values are known, means for what the owner should do/);
+ assert.match(contract,/never a bare readout of numbers/);
+ assert.match(contract,/nothing in the health record needs them today, with no numbers/);
+});
+
 test('the round\'s link is said once, on the "Next:" line',async t=>{
- const LINK='https://fictional.invalid/moves.html';
+ // A round whose line is one action, so the writer's own "Next:" line is kept.
+ const LINK='https://fictional.invalid/lease.html';
  for(const [name,draft,next] of [
-  ['the link on the line after the writer\'s "Next:"','Two fictional steps are ready.\n\nNext: reply with the numbers you want:\n'+LINK,'Next: reply with the numbers you want: '+LINK],
-  ['the link again after a "Next:" line that has it','Two fictional steps are ready.\n\nNext: reply with the numbers you want: '+LINK+'\n\n'+LINK,'Next: reply with the numbers you want: '+LINK],
+  ['the link on the line after the writer\'s "Next:"','Two fictional steps are ready.\n\nNext: write to the landlord about the lease:\n'+LINK,'Next: write to the landlord about the lease: '+LINK],
+  ['the link again after a "Next:" line that has it','Two fictional steps are ready.\n\nNext: write to the landlord about the lease: '+LINK+'\n\n'+LINK,'Next: write to the landlord about the lease: '+LINK],
+  ['a numbered round: the program\'s line, its link once','Two fictional steps are ready.\n\nNext: reply with the numbers you want: https://fictional.invalid/moves.html\n\nhttps://fictional.invalid/moves.html',ROUND_NEXT],
  ]){
-  const {root,store,query}=workspace(t);decide(root,today);
+  const {root,store,query}=workspace(t);decide(root,today,/numbered/.test(name)?FOR_YOU:ONE_ACTION);
   const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;return draft;};
   const result=await briefing({id:'brief-promise-link'},{store,query,provider,now}),content=noteOf(store,result);
-  assert.equal(content.split(LINK).length-1,1,name+': '+content);
+  assert.equal(content.split(/numbered/.test(name)?'https://fictional.invalid/moves.html':LINK).length-1,1,name+': '+content);
   assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
  }
 });

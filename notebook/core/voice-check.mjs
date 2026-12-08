@@ -18,3 +18,24 @@ export function checkVoice(text,profile,{longForm=false}={}){
  }
  return {configured:true,passed:!hits.some(hit=>!hit.advisory),hits};
 }
+// What a failed voice check found, in words a writer can act on: the sentence or line and the rule,
+// one entry per hit that counts (8 December 2026: a brief's rewrite was told only "failed: 28", so it
+// could not tell which sentence was too long, and the note went out without its "Next:" line).
+export function describeVoiceHits(text,hits){
+ const lines=String(text||'').split(/\r?\n/),out=[];
+ for(const hit of hits||[]){
+  if(hit.advisory)continue;
+  const line=String(lines[hit.line-1]||'').trim(),prose=line.replace(/`[^`]*`/g,'').replace(/https?:\/\/\S+/g,'');
+  let said;
+  if(hit.rule==='MAX-SENTENCE-WORDS'){
+   const max=Number(hit.value);
+   said=prose.split(/(?<=[.!?])\s+/).map(s=>s.trim()).filter(s=>s.split(/\s+/).filter(Boolean).length>max).map(s=>'The sentence "'+s+'" has '+s.split(/\s+/).filter(Boolean).length+' words; the writing rules allow at most '+max+'. Split or shorten it.').join(' ');
+  }
+  else if(hit.rule==='BANNED-CHAR')said='The line "'+line+'" uses "'+hit.value+'", which the writing rules forbid. Write it without that character.';
+  else if(hit.rule==='BANNED-PHRASE')said='The line "'+line+'" uses the phrase "'+hit.value+'", which the writing rules forbid. Say it another way.';
+  else if(hit.rule==='BANNED-WORD')said='The line "'+line+'" uses the word "'+hit.value+'", which the writing rules forbid. Say it another way.';
+  else if(hit.rule==='BANNED-OPENER')said='The note opens with "'+hit.value+'", which the writing rules forbid. Open it another way.';
+  if(said&&!out.includes(said))out.push(said);
+ }
+ return out;
+}
