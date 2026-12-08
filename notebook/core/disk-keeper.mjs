@@ -34,6 +34,10 @@ import {pruneOlderUpgradeCopies} from './upgrade-copies.mjs';
 //   5. on a server still at or above KEEP_BELOW: npm's and bun's download caches.
 // It never touches the mission control's own files, the notebook, the newest backups, a database,
 // a .env, a configuration or a key: nothing outside the places above is ever looked at.
+//
+// Inside a container (the one-line Docker server install) it reaches only the container. The server
+// around it has a keeper of its own with the same rules (docker/server/disk-keeper.sh, a daily timer
+// the install sets up), which leaves its figures in .godspeed/host-disk.json (readHostDisk).
 export const KEEP_BELOW=80,TELL_AT=85;
 export const TEMP_DAYS=7,REHEARSAL_DAYS=7,UPGRADE_COPIES_KEPT=3;
 const DAY=86400000;
@@ -236,6 +240,19 @@ export function tempFolders({server,platform=process.platform,tmpdir=os.tmpdir()
  return out;
 }
 
+// UNDER A TEST the keeper sweeps only temporary folders the test made itself and marked with
+// TEST_TEMP_MARK; given any other (the computer's own temporary folder, /tmp, /var/tmp, the test
+// run's shared folder), it stops before any step runs. On 8 December 2026 tests that left a server's
+// folders at their default swept this computer's C:\tmp, which is what Node makes of /tmp on Windows.
+// A test is a file run by node --test (NODE_TEST_CONTEXT), anything the notebook's test runner
+// starts (GODSPEED_TEST_RUN_DIR), or a *.test.mjs file run on its own.
+export const TEST_TEMP_MARK='.godspeed-test-temp';
+export const underTest=(env=process.env,argv=process.argv)=>Boolean(env.NODE_TEST_CONTEXT||env.GODSPEED_TEST_RUN_DIR||/\.test\.[cm]?js$/.test(argv[1]||''));
+function checkTestTemp(folders){
+ const unmarked=folders.filter(folder=>!lstat(path.join(folder,TEST_TEMP_MARK))?.isFile());
+ if(unmarked.length)throw new Error('Under a test the disk keeper sweeps only temporary folders the test made and marked with '+TEST_TEMP_MARK+', and it was given '+unmarked.join(', ')+', so nothing was swept.');
+}
+
 function sweepTemp(context){
  const {server,platform,uid,now,busy,refuse,tmpdir,systemTemp}=context,report=emptyStep('temp','temporary files');
  // Root on a server may clear everybody's entries; anyone else clears only their own.
@@ -245,6 +262,7 @@ function sweepTemp(context){
   if(why){report.notes.push(`${folder} was left alone: ${why}`);continue;}
   const dev=lstat(folder).dev;
   for(const name of readdir(folder)||[]){
+   if(name===TEST_TEMP_MARK)continue;
    if(SYSTEM_TEMP.some(pattern=>pattern.test(name))){keep(report,'the system\'s own');continue;}
    removeEntry(path.join(folder,name),{dev,cutoff:now-TEMP_DAYS*DAY,busy,uid:owner,platform,report,keeper:uid,run:context.run});
   }
@@ -472,6 +490,7 @@ function sweepCaches(context){
 export function keepDisk({root,home,server=false,kit=kitRoot,now=Date.now(),platform=process.platform,uid=process.getuid?.(),
  tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes,passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS,systemTemp=SYSTEM_TEMP_FOLDERS}){
  root=path.resolve(root);home=home?path.resolve(home):null;
+ if(underTest())checkTestTemp(tempFolders({server,platform,tmpdir,systemTemp}));
  const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,passwd,systemAddons,systemTemp,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
  const reading=()=>{try{return percent(root);}catch{return null;}};
  const before=reading(),steps=[];
@@ -516,6 +535,23 @@ export function writeKeeperRecord(root,record,write){
 }
 export const rememberRun=(record,result,by)=>({...record,runs:[...record.runs,{at:result.at,by,freed:result.freed,before:result.before,after:result.after}]});
 export const freedSince=(record,since)=>record.runs.filter(r=>Date.parse(r.at)>=since).reduce((sum,r)=>sum+(Number(r.freed)||0),0);
+
+// THE SERVER AROUND THE CONTAINER. On the one-line Docker install its own keeper
+// (docker/server/disk-keeper.sh) leaves what it saw here once a day: how full the server's disk is,
+// what it freed this week and what holds the space there. Figures older than a day and a half, or
+// from the future, are not used, so a keeper that stopped never speaks for the disk.
+export const HOST_DISK='host-disk.json';
+const HOST_FRESH_MS=36*3600000;
+export function readHostDisk(root,now=Date.now()){
+ let data;try{data=JSON.parse(fs.readFileSync(path.join(root,'.godspeed',HOST_DISK),'utf8'));}catch{return null;}
+ const at=Date.parse(data?.at);
+ if(data?.format!==1||!Number.isFinite(at)||now-at>HOST_FRESH_MS||at-now>3600000)return null;
+ const percent=Number.isInteger(data.percent)&&data.percent>=0&&data.percent<=100?data.percent:null;
+ const places=(Array.isArray(data.places)?data.places:[])
+  .filter(p=>typeof p?.what==='string'&&p.what.length>0&&p.what.length<=200&&Number.isFinite(p.bytes)&&p.bytes>0)
+  .slice(0,20).map(p=>({path:null,what:p.what,bytes:p.bytes}));
+ return {at:data.at,percent,freed:Number.isFinite(data.freed_week)&&data.freed_week>0?data.freed_week:0,places};
+}
 
 // WHAT TAKES THE SPACE, for the owner, named by what it is: each folder directly in the mission
 // control and in the assistant's home, each folder an add-on declared, the temporary folders, and on a

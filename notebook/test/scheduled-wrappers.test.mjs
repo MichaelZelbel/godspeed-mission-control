@@ -24,8 +24,11 @@ test('the nightly cleanup wrapper removes an old run file and logs it',needs,t=>
  const old=path.join(root,'routines','research','2026-01-01','answer.txt');
  fs.mkdirSync(path.dirname(old),{recursive:true});fs.writeFileSync(old,'x');
  const long=new Date(Date.now()-60*86400000);fs.utimesSync(old,long,long);
- // Its home is the test's own folder, so the disk keeper never reads this computer's add-ons.
- const r=run(STARTING_ROUTINES.find(s=>s.key==='cleanup').script,{HOME:root,USERPROFILE:root});
+ // Its home and its temporary folder are the test's own, so the disk keeper never reads this
+ // computer's add-ons and never sweeps its temporary folder; the folder carries the mark the keeper
+ // asks of every temporary folder it sweeps under a test.
+ const tmp=path.join(root,'tmp');fs.mkdirSync(tmp);fs.writeFileSync(path.join(tmp,'.godspeed-test-temp'),'');
+ const r=run(STARTING_ROUTINES.find(s=>s.key==='cleanup').script,{HOME:root,USERPROFILE:root,TMPDIR:tmp,TEMP:tmp,TMP:tmp});
  assert.equal(r.status,0,r.stderr);
  assert.ok(!fs.existsSync(old));
  assert.match(r.stderr,/research: freed .* in 1 file/);

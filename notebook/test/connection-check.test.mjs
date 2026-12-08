@@ -468,6 +468,23 @@ test('the disk check goes on when a part fails, and says nothing it could not re
  for(const day of [D1,D2])await assert.rejects(checkDisk({store:other,home:'/srv/hermes',day,...disk}),/the keeper's record/);
  assert.equal(diskNotices(other).length,0,'without a record of having told, it never tells every day');
 });
+test('in a container, the server around it counts: its fuller disk, what its keeper freed and what holds the space there',async t=>{
+ const {store}=fixture(t),{runs,disk}=diskStandIns({reading:60,after:60,freed:0});
+ const at=Date.parse(D2+'T05:00:00Z'),clock=()=>at,file=path.join(store.root,'.godspeed','host-disk.json');
+ fs.mkdirSync(path.dirname(file),{recursive:true});
+ fs.writeFileSync(file,JSON.stringify({format:1,at:new Date(at-2*3600000).toISOString(),percent:91,freed_week:5*GB,
+  places:[{what:'the server\'s temporary files that are in use or less than a week old',bytes:200*GB},{what:'Docker\'s build cache',bytes:GB}]}));
+ const result=await checkDisk({store,home:'/srv/hermes',day:D2,clock,...disk});
+ assert.equal(runs.length,1,'the server\'s disk at 91% runs the keeper in here too');
+ assert.deepEqual(result,{percent:91,ran:true,told:true});
+ const [notice]=diskNotices(store);
+ assert.match(notice.text,/disk is 91% full/);assert.match(notice.text,/already removed 5\.0 GB/,'what the server\'s keeper freed this week');
+ assert.match(notice.text,/the server's temporary files that are in use or less than a week old \(200 GB\), the Forge's work copies of your projects \(103 GB\) and Docker's programs and their data \(49 GB\)/);
+ // A day and a half later without a new figure, the server's old one no longer speaks for the disk.
+ const stale=fixture(t).store;fs.mkdirSync(path.join(stale.root,'.godspeed'),{recursive:true});fs.copyFileSync(file,path.join(stale.root,'.godspeed','host-disk.json'));
+ assert.deepEqual(await checkDisk({store:stale,home:'/srv/hermes',day:D3,clock:()=>at+40*3600000,...disk}),{percent:60,ran:false,told:false});
+ assert.equal(runs.length,1);
+});
 test('the routine entry point checks the disk only on a server install',async t=>{
  const {root}=fixture(t);const home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-connection-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const read=[],disk={percent:()=>{read.push(1);return 50;},keep:()=>{throw Error('no keeper below 80%');}};

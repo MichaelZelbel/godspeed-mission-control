@@ -32,6 +32,9 @@ expect_out() { local what="$1" pat="$2" out; shift 2; out="$("$@" 2>&1)"; if pri
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# Everything here runs as a test: the server's disk keeper then sweeps only temporary folders a check
+# made and marked itself, never this machine's own /tmp (the C:\tmp incident, 8 December 2026).
+export GODSPEED_TEST_RUN_DIR="$WORK"
 
 # A file:// address for a folder, which is how every download here is pointed at this checkout or
 # at a stage folder made below. On Git Bash curl is a Windows program and cannot open a POSIX
@@ -378,6 +381,96 @@ expect_out "a certificate that never comes says: ports 80 and 443, then run agai
   'could not get its security certificate for https://203-0-113-7\.sslip\.io within 1 minute\. .*ports 80 and 443.*run this line again' \
   lib "CERT_WAIT=2; HTTPS_PORT=$port; wait_certificate 203-0-113-7.sslip.io"
 check "the certificate wait exits 1, without a stack trace" bash -c "! GODSPEED_INSTALL_LIB=1 bash -c 'source $ROOT/docker/server/install.sh; CERT_WAIT=1; HTTPS_PORT=$port; wait_certificate localhost' 2>&1 | grep -qiE 'trace|line [0-9]+:'"
+
+# --- The server's own disk keeper (docker/server/disk-keeper.sh, 8 December 2026) ----------------
+# Its daily timer, set up by the install: systemd's where there is systemd, a cron line elsewhere.
+check "the server's disk keeper parses" bash -n docker/server/disk-keeper.sh
+KB="$WORK/keeper"; mkdir -p "$KB/bin" "$KB/run-systemd"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$KB/systemctl-calls" > "$KB/bin/systemctl"; chmod 755 "$KB/bin/systemctl"
+check "the install sets up its daily systemd timer, as root, from this folder" lib "PATH=$KB/bin:\$PATH; GODSPEED_RAW=$ROOT_URL; GODSPEED_SYSTEMD_DIR=$KB/units; GODSPEED_SYSTEMD_RUN=$KB/run-systemd; GODSPEED_CRON_DIR=$KB/cron; mkdir -p $KB/cron && echo old > $KB/cron/godspeed-disk-keeper && install_disk_keeper \
+  && bash -n \"\$DIR/.godspeed/disk-keeper.sh\" && grep -qx 'OnCalendar=\*-\*-\* 03:20:00' $KB/units/godspeed-disk-keeper.timer && grep -qx 'Persistent=true' $KB/units/godspeed-disk-keeper.timer \
+  && grep -qF \"ExecStart=\$(command -v bash) \\\"\$DIR/.godspeed/disk-keeper.sh\\\"\" $KB/units/godspeed-disk-keeper.service && grep -qF \"Environment=\\\"GODSPEED_DIR=\$DIR\\\"\" $KB/units/godspeed-disk-keeper.service \
+  && grep -qx 'enable --now godspeed-disk-keeper.timer' $KB/systemctl-calls && [ ! -e $KB/cron/godspeed-disk-keeper ]"
+check "and a cron line where the server has no systemd" lib "GODSPEED_RAW=$ROOT_URL; GODSPEED_SYSTEMD_RUN=$KB/no-systemd; GODSPEED_CRON_DIR=$KB/cron; install_disk_keeper && grep -qE '^20 3 \* \* \* root GODSPEED_DIR=.* .*bash .*/\.godspeed/disk-keeper\.sh >/dev/null 2>&1$' $KB/cron/godspeed-disk-keeper"
+check "and it is set up after godspeed-update, so every install and update has it" bash -c "grep -A1 '^  install_update_command ||' docker/server/install.sh | grep -q '^  install_disk_keeper ||'"
+
+# Its run, in a server of its own: a folder standing for /, a /proc of its own, a stand-in for Docker
+# that only notes what it is asked, and one for setpriv that notes the account and runs the rest.
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ] && command -v python3 >/dev/null 2>&1; then
+  KB="$(cd "$KB" && pwd -P)"; H="$KB/host" KD="$KB/dir" P="$KB/proc"   # real paths, the way the keeper reads them
+  mkdir -p "$H/tmp" "$H/var/tmp" "$H/var/log" "$H/home/forge" "$KD" "$P/4242/fd"
+  : > "$H/tmp/.godspeed-test-temp"; : > "$H/var/tmp/.godspeed-test-temp"
+  printf 'GODSPEED_SERVER_IMAGE=ghcr.io/michaelzelbel/godspeed-mission-control@sha256:named\n' > "$KD/.env"; : > "$KD/compose.yaml"
+  cat > "$KB/bin/docker" <<'DOCKER'
+#!/bin/bash
+printf '%s\n' "$*" >> "$KEEPER_CALLS"
+case "$1 $2" in
+  "ps -aq") echo c1 ;;
+  "inspect -f") echo sha256:running ;;
+  "image inspect") echo sha256:named ;;
+  "image ls") printf '%s\n' \
+    'sha256:running ghcr.io/michaelzelbel/godspeed-mission-control:<none> ghcr.io/michaelzelbel/godspeed-mission-control@sha256:running' \
+    'sha256:named ghcr.io/michaelzelbel/godspeed-mission-control:<none> ghcr.io/michaelzelbel/godspeed-mission-control@sha256:named' \
+    'sha256:old ghcr.io/michaelzelbel/godspeed-mission-control:v2-sha-old ghcr.io/michaelzelbel/godspeed-mission-control@sha256:old' ;;
+  "system df") printf 'Images|2.5GB\nBuild Cache|1.5GB\nLocal Volumes|9GB\n' ;;
+  "compose -p") cat > "$KEEPER_TOLD" ;;
+esac
+exit 0
+DOCKER
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$KEEPER_SETPRIV"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$KB/bin/setpriv"
+  chmod 755 "$KB/bin/docker" "$KB/bin/setpriv"
+  old() { mkdir -p "$(dirname "$1")"; [ -e "$1" ] || printf 'x%.0s' $(seq 1 "${2:-100}") > "$1"; }
+  age() { find "$1" -depth -exec touch -h -d '10 days ago' {} +; }   # nothing in it for ten days
+  old "$H/tmp/old-checkout/a/b.txt" 5000; age "$H/tmp/old-checkout"
+  old "$H/tmp/old-with-new/old.txt"; age "$H/tmp/old-with-new"; old "$H/tmp/old-with-new/new.txt"
+  old "$H/tmp/fresh/x"
+  old "$H/tmp/systemd-private-abc/x"; age "$H/tmp/systemd-private-abc"
+  ln -s /etc "$H/tmp/link-old"; touch -h -d '10 days ago' "$H/tmp/link-old"
+  mkdir -p "$H/tmp/with-pipe"; mkfifo "$H/tmp/with-pipe/p"; age "$H/tmp/with-pipe"
+  old "$H/tmp/busy/sub/f"; age "$H/tmp/busy"; ln -s "$H/tmp/busy/sub" "$P/4242/cwd"
+  old "$H/var/tmp/open.log"; age "$H/var/tmp/open.log"; ln -s "$H/var/tmp/open.log (deleted)" "$P/4242/fd/3"
+  old "$H/tmp/lib-old/x.so"; age "$H/tmp/lib-old"; printf '7f00-7f01 r-xp 00000000 08:01 42 %s\n' "$H/tmp/lib-old/x.so" > "$P/4242/maps"
+  old "$H/tmp/unreadable/inner/f"; age "$H/tmp/unreadable"; chmod 000 "$H/tmp/unreadable/inner"
+  old "$H/home/forge/work.bin" 3000
+  keeper() { env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$H" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" KEEPER_SETPRIV="$KB/setpriv-calls" "$@" bash "$ROOT/docker/server/disk-keeper.sh"; }
+  out="$(keeper GODSPEED_DISK_PERCENT=70 2>&1)"
+  check "an entry nothing in for a week goes" test ! -e "$H/tmp/old-checkout"
+  check "one with anything newer in it stays, and so does a new one" test -e "$H/tmp/old-with-new/old.txt" -a -e "$H/tmp/fresh/x"
+  check "the system's own entries, links and a folder holding a pipe stay" test -e "$H/tmp/systemd-private-abc/x" -a -L "$H/tmp/link-old" -a -p "$H/tmp/with-pipe/p"
+  check "what a running program works in, has open or has mapped stays" test -e "$H/tmp/busy/sub/f" -a -e "$H/var/tmp/open.log" -a -e "$H/tmp/lib-old/x.so"
+  chmod 700 "$H/tmp/unreadable/inner"
+  check "a tree with a folder it cannot read stays" test -e "$H/tmp/unreadable/inner/f"
+  check "and the test's own marks stay" test -e "$H/tmp/.godspeed-test-temp" -a -e "$H/var/tmp/.godspeed-test-temp"
+  check "the log says what it freed and kept" bash -c 'grep -qE "the server.s temporary files: freed [0-9.]+ KB in 1 entry; kept .*in use" <<<"$1" && grep -q "written recently" <<<"$1" && grep -q "the system.s own" <<<"$1" && grep -q "not readable" <<<"$1"' _ "$out"
+  check "an earlier Godspeed version no container uses goes, by its name" grep -qx 'image rm -- ghcr.io/michaelzelbel/godspeed-mission-control:v2-sha-old' "$KB/calls"
+  check "never the one that runs or the one the install names" bash -c "! grep -qE 'image rm -- .*@sha256:(running|named)' '$KB/calls'"
+  check "below 80% Docker's cache and images without a name stay" bash -c "! grep -qE '^(builder prune|image prune)' '$KB/calls'"
+  check "the container hears the disk and what was freed, and below 85% no places" python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d['format']==1 and d['percent']==70 and d['freed_week']>=5000 and d['places']==[]))" "$KB/told.json"
+  check "through its own account in its own folder" grep -q 'exec -T --user hermes godspeed sh -c .* _ /opt/data/full-candidate/workspace/.godspeed$' "$KB/calls"
+  : > "$KB/calls"
+  old "$H/tmp/theirs/f" 2000; age "$H/tmp/theirs"
+  out="$(keeper GODSPEED_DISK_PERCENT=90 GODSPEED_KEEPER_UID=0 2>&1)"
+  check "as root, another account's tree goes as that account, never walked by root" bash -c "[ ! -e '$H/tmp/theirs' ] && grep -qx -- '--reuid=$(id -u) --regid=$(id -g) --clear-groups -- rm -rf --one-file-system -- $H/tmp/theirs' '$KB/setpriv-calls'"
+  check "at 80% or more: Docker's build cache older than a week and its images without a name" bash -c "grep -qx 'builder prune -f --filter until=168h' '$KB/calls' && grep -qx 'image prune -f' '$KB/calls' && ! grep -qE 'volume|system prune|prune -a' '$KB/calls'"
+  check "at 85% or more the container hears what holds the space here" python3 -c "import json,sys; d=json.load(open(sys.argv[1])); w=[p['what'] for p in d['places']]; sys.exit(not (d['percent']==90 and w[0]=='the programs Docker keeps on this server' and d['places'][0]['bytes']==2500000000 and 'the files of the account forge' in w and 'Docker\'s build cache' in w))" "$KB/told.json"
+  : > "$KB/calls"; : > "$KD/compose.yaml.before"
+  keeper GODSPEED_DISK_PERCENT=70 >/dev/null 2>&1
+  check "while an install runs, no image is removed" bash -c "! grep -q '^image rm' '$KB/calls'"
+  rm -f "$KD/compose.yaml.before"
+  # Under a test it sweeps only what a test made and marked: an unmarked folder, or this machine's own
+  # /tmp when no other is given, stops it before anything. The second run could not remove a thing
+  # even if that stop failed: it takes itself for an account that owns nothing and reads an empty /proc.
+  mkdir -p "$KB/unmarked/tmp"; old "$KB/unmarked/tmp/old/f"; age "$KB/unmarked/tmp/old"; : > "$KB/calls"
+  out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/unmarked" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
+  check "under a test, a temporary folder the test did not mark stops it before anything" bash -c "[ $rc = 3 ] && [ -e '$KB/unmarked/tmp/old/f' ] && [ ! -s '$KB/calls' ] && grep -q 'marked with .godspeed-test-temp' <<<\"\$1\"" _ "$out"
+  mkdir -p "$KB/empty-proc"
+  out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_PROC="$KB/empty-proc" GODSPEED_KEEPER_UID=4242424 KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
+  check "and so does this machine's own /tmp, left at its default" bash -c "[ $rc = 3 ] && grep -q 'given /tmp' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
+  out="$(env -u GODSPEED_TEST_RUN_DIR PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/unmarked" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" GODSPEED_DISK_PERCENT=50 bash docker/server/disk-keeper.sh 2>&1)"
+  check "outside a test the same folder is swept" test ! -e "$KB/unmarked/tmp/old"
+else
+  echo "SKIP  the server's disk keeper's run (needs Linux, python3 and an account other than root)"
+fi
 
 # With internet: the name really points back at the address, and this machine's address is found.
 if command -v getent >/dev/null 2>&1 && getent hosts sslip.io >/dev/null 2>&1; then

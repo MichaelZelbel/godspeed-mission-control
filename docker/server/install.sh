@@ -331,6 +331,36 @@ install_update_command() {
   } > "$command_dir/godspeed-update" && chmod 755 "$command_dir/godspeed-update"
 }
 
+# The server's own disk keeper (docker/server/disk-keeper.sh, 8 December 2026): Godspeed's keeper
+# inside the container cannot reach this server's /tmp, its Docker or the images an update leaves
+# behind, so this one does, as root once a day: systemd's timer where the server has systemd,
+# otherwise a line in /etc/cron.d. It is kept in this folder, so running this line again updates it.
+install_disk_keeper() {
+  local units="${GODSPEED_SYSTEMD_DIR:-/etc/systemd/system}" crond="${GODSPEED_CRON_DIR:-/etc/cron.d}"
+  local keeper="$DIR/.godspeed/disk-keeper.sh" bash_path
+  bash_path="$(command -v bash)" || return 1
+  mkdir -p "$DIR/.godspeed" || return 1
+  curl -fsSL "$GODSPEED_RAW/docker/server/disk-keeper.sh" -o "$keeper.new" && bash -n "$keeper.new" \
+    || { rm -f "$keeper.new"; return 1; }
+  mv -f "$keeper.new" "$keeper" && chmod 700 "$keeper" || return 1
+  if [ -d "${GODSPEED_SYSTEMD_RUN:-/run/systemd/system}" ] && command -v systemctl >/dev/null 2>&1; then
+    mkdir -p "$units" || return 1
+    printf '%s\n' '[Unit]' "Description=Godspeed Mission Control frees old temporary files and Docker leftovers on this server" \
+      'After=docker.service' '' '[Service]' 'Type=oneshot' "Environment=\"GODSPEED_DIR=$DIR\"" \
+      "ExecStart=$bash_path \"$keeper\"" 'Nice=19' 'IOSchedulingClass=idle' > "$units/godspeed-disk-keeper.service" || return 1
+    printf '%s\n' '[Unit]' "Description=Once a day: Godspeed Mission Control's disk keeper for this server" '' \
+      '[Timer]' 'OnCalendar=*-*-* 03:20:00' 'RandomizedDelaySec=1800' 'Persistent=true' '' \
+      '[Install]' 'WantedBy=timers.target' > "$units/godspeed-disk-keeper.timer" || return 1
+    systemctl daemon-reload >/dev/null 2>&1 && systemctl enable --now godspeed-disk-keeper.timer >/dev/null 2>&1 || return 1
+    rm -f "$crond/godspeed-disk-keeper"
+  elif [ -d "$crond" ]; then
+    printf '# Godspeed Mission Control: frees old temporary files and Docker leftovers once a day (%s).\n20 3 * * * root GODSPEED_DIR=%q %q %q >/dev/null 2>&1\n' \
+      "$keeper" "$DIR" "$bash_path" "$keeper" > "$crond/godspeed-disk-keeper"
+  else
+    return 1
+  fi
+}
+
 # A new version that does not start: the one that ran before, with its own compose file, is
 # started again. Until #456 the new one was left failing with no way back.
 PREVIOUS_IMAGE=""
@@ -676,6 +706,7 @@ main() {
   compose up -d >>"$LOG" 2>&1
   install_model_command || stop "Godspeed runs, but its connection for add-ons could not be installed. Check this server can reach github.com, then run this installer again."
   install_update_command || step "The command godspeed-update could not be installed now; running this line again installs it."
+  install_disk_keeper || step "The daily cleanup of this server's temporary files and Docker leftovers could not be set up now; running this line again sets it up."
   step "Getting the security certificate for https://$host (up to $(minutes "$CERT_WAIT"))."
   wait_certificate "$host"
 

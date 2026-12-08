@@ -1,9 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import net from 'node:net';import {spawn,spawnSync} from 'node:child_process';
-import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,tempFolders,SYSTEM_TEMP_FOLDERS,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,KEEP_BELOW,TEMP_DAYS} from '../core/disk-keeper.mjs';
+import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,tempFolders,SYSTEM_TEMP_FOLDERS,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,readHostDisk,underTest,KEEP_BELOW,TEMP_DAYS,TEST_TEMP_MARK} from '../core/disk-keeper.mjs';
 
 // THE DISK KEEPER (8 December 2026) on throwaway folders: a made-up temporary folder, mission
 // control, assistant home and add-on. The disk's reading, the running programs and Docker are
 // stand-ins, so nothing here ever looks at this computer's own temporary folder, processes or Docker.
+// The made-up temporary folder carries the mark (TEST_TEMP_MARK) without which the keeper, under a
+// test, refuses to sweep anything at all: the last test below proves that refusal.
 const NOW=Date.parse('2026-12-08T02:45:00Z'),DAY=86400000;
 const old=(days=TEMP_DAYS+1)=>new Date(NOW-days*DAY);
 const age=(p,days)=>{const at=old(days);fs.utimesSync(p,at,at);return p;};
@@ -18,6 +20,7 @@ function fixture(t){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-disk-keeper-'));t.after(()=>fs.rmSync(base,{recursive:true,force:true,maxRetries:3}));
  const dirs={base,root:path.join(base,'godspeed'),home:path.join(base,'hermes'),tmp:path.join(base,'tmp'),osHome:path.join(base,'person'),kit:path.join(base,'kit'),sys:path.join(base,'usr-local-lib')};
  for(const d of Object.values(dirs))fs.mkdirSync(d,{recursive:true});
+ fs.writeFileSync(path.join(dirs.tmp,TEST_TEMP_MARK),'');
  return Object.fromEntries(Object.entries(dirs).map(([k,v])=>[k,fs.realpathSync(v)]));
 }
 // One run on the fixture. Defaults: a desktop, no program has anything open, the disk at 50%.
@@ -146,6 +149,8 @@ test('the temporary folders: the person\'s own everywhere, and on a Linux server
 
 test('a temporary folder that holds the mission control, a home or the program is never swept',t=>{
  const f=fixture(t);
+ // Marked as the test's own, so what stops the keeper here is its own refusal, not the test guard.
+ for(const folder of [f.base,f.root])fs.writeFileSync(path.join(folder,TEST_TEMP_MARK),'');
  const stale=oldTree(path.join(f.base,'week-old'));
  const result=run(f,{tmpdir:f.base});
  assert.ok(there(stale),'the folder above the mission control is no temporary folder');
@@ -349,4 +354,40 @@ test('the keeper\'s record adds up what this week freed',()=>{
  record=rememberRun(record,{at:new Date(NOW).toISOString(),freed:11,before:88,after:86},'check');
  assert.equal(freedSince(record,NOW-7*DAY),18);
  assert.equal(KEEP_BELOW,80);
+});
+
+test('under a test the keeper sweeps only a temporary folder the test made and marked, never this computer\'s own',t=>{
+ const f=fixture(t),unmarked=path.join(f.base,'unmarked');fs.mkdirSync(unmarked);
+ const mine=oldTree(path.join(f.tmp,'week-old')),theirs=oldTree(path.join(unmarked,'week-old'));
+ assert.ok(underTest(),'this file runs as a test');
+ assert.ok(underTest({NODE_TEST_CONTEXT:'child-v8'},[])&&underTest({GODSPEED_TEST_RUN_DIR:'/x'},[])&&underTest({},['node','/x/disk-keeper.test.mjs']));
+ assert.ok(!underTest({},['node','/srv/kit/notebook/scripts/nightly-cleanup.mjs']),'the nightly routine itself is no test');
+ // Each call below could not remove a thing even if the refusal failed: at a time before every file
+ // here was written, nothing is a week old.
+ const safe={now:0};
+ assert.throws(()=>run(f,{...safe,tmpdir:unmarked}),/only temporary folders the test made and marked with \.godspeed-test-temp, and it was given .*unmarked/);
+ assert.throws(()=>run(f,{...safe,server:true,systemTemp:[unmarked]}),/unmarked/,'a server\'s /tmp stands-in too');
+ assert.throws(()=>keepDisk({root:f.root,home:f.home,kit:f.kit,osHome:f.osHome,systemAddons:f.sys,passwd:new Map(),platform:'linux',openPaths:()=>null,env:{PATH:''},percent:()=>50,...safe}),
+  /only temporary folders the test made/,'this computer\'s own temporary folder, left at its default');
+ assert.ok(there(theirs)&&there(mine),'nothing ran at all');
+ // Not even the steps that do not sweep a temporary folder.
+ const rehearsal=oldTree(path.join(f.root,'.godspeed','brief-rehearsals','old'));
+ assert.throws(()=>run(f,{tmpdir:unmarked}));assert.ok(there(rehearsal));
+ run(f);assert.ok(gone(mine),'the marked folder is swept');assert.ok(there(path.join(f.tmp,TEST_TEMP_MARK)),'and keeps its mark');
+});
+
+test('the server around the container: its keeper\'s figures count while they are fresh',t=>{
+ const f=fixture(t),file=path.join(f.root,'.godspeed','host-disk.json');fs.mkdirSync(path.dirname(file),{recursive:true});
+ const write=data=>fs.writeFileSync(file,JSON.stringify(data));
+ assert.equal(readHostDisk(f.root,NOW),null,'none written');
+ write({format:1,at:new Date(NOW-3600000).toISOString(),percent:91,freed_week:4096,places:[{what:'the programs Docker keeps on this server',bytes:2.5e9},{what:'',bytes:9},{what:'x',bytes:-1},{bytes:7}]});
+ assert.deepEqual(readHostDisk(f.root,NOW),{at:new Date(NOW-3600000).toISOString(),percent:91,freed:4096,places:[{path:null,what:'the programs Docker keeps on this server',bytes:2.5e9}]});
+ write({format:1,at:new Date(NOW-40*3600000).toISOString(),percent:91,freed_week:0,places:[]});
+ assert.equal(readHostDisk(f.root,NOW),null,'a day and a half old: the keeper there may have stopped');
+ write({format:1,at:new Date(NOW+2*3600000).toISOString(),percent:91});
+ assert.equal(readHostDisk(f.root,NOW),null,'from the future');
+ write({format:2,at:new Date(NOW).toISOString(),percent:91});assert.equal(readHostDisk(f.root,NOW),null,'a shape it does not know');
+ write({format:1,at:new Date(NOW).toISOString(),percent:'91',freed_week:'lots'});
+ assert.deepEqual(readHostDisk(f.root,NOW),{at:new Date(NOW).toISOString(),percent:null,freed:0,places:[]});
+ fs.writeFileSync(file,'{not json');assert.equal(readHostDisk(f.root,NOW),null);
 });

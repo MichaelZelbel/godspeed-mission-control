@@ -15,7 +15,7 @@ import {lastAcceptedUpload} from './phone-health.mjs';
 import {telegramAPI} from './telegram-api.mjs';
 import {addDays,daysBetween,now as clockNow,whenSaid} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {addonDeadlines} from './addon-deadlines.mjs';
-import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperRecord,rememberRun,freedSince,diskNotice,spacePlaces,biggestPlaces,readDeclarations,usedBytes} from './disk-keeper.mjs';
+import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperRecord,rememberRun,freedSince,diskNotice,spacePlaces,biggestPlaces,readDeclarations,usedBytes,readHostDisk} from './disk-keeper.mjs';
 
 // THE DAILY CONNECTION CHECK (4 November 2026, #200). Godspeed only noticed a broken connection (the
 // AI it thinks with, the Telegram bot, the GitHub sync, Gmail, or the phone's health uploads) when
@@ -259,6 +259,9 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
 // one notice saying what Godspeed already freed, what holds the space now and the one decision left (a
 // bigger disk), at most once a week while it lasts, and never a deadline. A deadline an earlier version
 // opened about the disk is closed here, the way its own self check closes it, so an upgrade drops it.
+// In a container on the one-line Docker install, the server's own keeper leaves its figures beside the
+// keeper's record (readHostDisk): the fuller disk of the two counts, and the notice adds what was freed
+// on the server and what holds the space there.
 const WEEK_DAYS=7,DAY_MS=86400000;
 export async function checkDisk({store,home,day,due=runDue,percent=diskPercent,keep=keepDisk,places=spacePlaces,measure=biggestPlaces,used=usedBytes,clock=Date.now}){
  const failures=[];
@@ -270,7 +273,9 @@ export async function checkDisk({store,home,day,due=runDue,percent=diskPercent,k
  }
  if(store.get('notifications','connection-disk')?.status==='pending')await bell(store,{id:'connection-disk',status:'resolved',resolved_at:new Date(clock()).toISOString()});
  let record=readKeeperRecord(store.root),reading=null,ran=false,told=false;
+ const host=readHostDisk(store.root,clock()),fuller=p=>host?.percent==null?p:p===null?host.percent:Math.max(p,host.percent);
  try{reading=percent(store.root);}catch{failures.push('the disk\'s reading');}
+ reading=fuller(reading);
  // The keeper's record keeps the day the owner was told; when it cannot be kept, nothing is said,
  // so a record that cannot be written never makes the notice come every day.
  const remember=next=>{try{writeKeeperRecord(store.root,next,atomic);return true;}catch{failures.push('the keeper\'s record');return false;}};
@@ -278,13 +283,14 @@ export async function checkDisk({store,home,day,due=runDue,percent=diskPercent,k
   try{
    const result=keep({root:store.root,home,server:true});
    record=rememberRun(record,result,'check');ran=true;
-   if(result.after!==null)reading=result.after;
+   if(result.after!==null)reading=fuller(result.after);
   }catch{failures.push('freeing space');}
  }
  if(reading!==null&&reading>=TELL_AT&&!(record.told&&daysBetween(record.told,day)<WEEK_DAYS)&&remember({...record,told:day})){
   try{
-   const notice=diskNotice({percent:reading,freed:freedSince(record,clock()-WEEK_DAYS*DAY_MS),
-    places:measure(places({root:store.root,home,server:true,declared:readDeclarations(store.root).folders})),used:used(store.root)});
+   const here=measure(places({root:store.root,home,server:true,declared:readDeclarations(store.root).folders}));
+   const notice=diskNotice({percent:reading,freed:freedSince(record,clock()-WEEK_DAYS*DAY_MS)+(host?.freed||0),
+    places:[...here,...(host?.places||[])].sort((a,b)=>b.bytes-a.bytes).slice(0,3),used:used(store.root)});
    tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}disk-${day}`,text:notice.text,about:notice.about,facts:notice.facts});
    record={...record,told:day};told=true;
   }catch{failures.push('the notice');}
