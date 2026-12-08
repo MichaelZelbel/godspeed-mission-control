@@ -74,7 +74,10 @@ local_hermes() { # sets PYTHON and SOURCE
     SOURCE=$(cd "$(dirname "$inner")/../.." 2>/dev/null && pwd)
   fi
   [ -x "$PYTHON" ] || fail "the Hermes launcher leads to no Python I can run ($PYTHON)"
-  [ -f "$SOURCE/hermes_state.py" ] || fail "the Hermes launcher leads to no Hermes source folder ($SOURCE)"
+  # A Hermes source folder holds its command and its agent, and its session store: persistence_assembly.py in
+  # Hermes 0.23 and 1.0, hermes_state.py in one older (1.0 keeps hermes_state.py only as a stand-in it removes later).
+  { [ -f "$SOURCE/hermes_cli/main.py" ] && [ -f "$SOURCE/run_agent.py" ] &&
+    { [ -f "$SOURCE/persistence_assembly.py" ] || [ -f "$SOURCE/hermes_state.py" ]; }; } || fail "the Hermes launcher leads to no Hermes source folder ($SOURCE)"
 }
 
 # The AI the person connected, for the builder's copy: a stand-in endpoint when there is no key.

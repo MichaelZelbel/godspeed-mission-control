@@ -70,10 +70,31 @@ try:
     service_env=dict(item.split('=',1) for item in compose('exec','-T','notebook','cat','/proc/1/environ').split('\0') if '=' in item)
     session_env=dict(line.split('=',1) for line in compose('exec','-T','-u','hermes','notebook','env').splitlines() if '=' in line)
     assert service_env.get('GODSPEED_FILE_HERMES')==session_env.get('GODSPEED_FILE_HERMES')=='0',(service_env.get('GODSPEED_FILE_HERMES'),session_env.get('GODSPEED_FILE_HERMES'))
-    native_create="from hermes_state import SessionDB;db=SessionDB();db.create_session('package-native-history','cli');mid=db.append_message('package-native-history','user','Synthetic native history');assert mid==1;db.close()"
+    # Hermes' own session store, through the storage interface that Hermes 0.23 and 1.0 both carry (1.0 warns about the
+    # hermes_state stand-in and removes it later). A Hermes older than that interface has only hermes_state.SessionDB,
+    # the one remaining use, taken only when persistence_assembly cannot be imported.
+    native_create="""
+try:
+    from persistence_assembly import open_persistence,profile_scope
+    from persistence.conversation.sessions import NewSession
+    from persistence.conversation.messages import NewMessage
+except ImportError:
+    from hermes_state import SessionDB;db=SessionDB();db.create_session('package-native-history','cli');mid=db.append_message('package-native-history','user','Synthetic native history');assert mid==1;db.close()
+else:
+    db=open_persistence(profile_scope());db.sessions.create(NewSession(session_id='package-native-history',source='cli'));mid=db.messages.append('package-native-history',NewMessage(role='user',content='Synthetic native history'));assert mid==1;db.close()
+"""
     compose('exec','-T','-u','hermes','notebook','python','-c',native_create)
     compose('restart','notebook');wait();login()
-    native_read="from hermes_state import SessionDB;db=SessionDB();rows=db.get_messages('package-native-history');assert len(rows)==1 and rows[0]['id']==1 and rows[0]['content']=='Synthetic native history';db.close()"
+    native_read="""
+try:
+    from persistence_assembly import open_persistence,profile_scope
+    from persistence.conversation.messages import TranscriptRead
+except ImportError:
+    from hermes_state import SessionDB;db=SessionDB();rows=db.get_messages('package-native-history');db.close()
+else:
+    db=open_persistence(profile_scope());rows=[row.as_wire_row() for row in db.messages.read_transcript('package-native-history',TranscriptRead())];db.close()
+assert len(rows)==1 and rows[0]['id']==1 and rows[0]['content']=='Synthetic native history',rows
+"""
     compose('exec','-T','-u','hermes','notebook','python','-c',native_read)
     checks.append('an assistant conversation saved by hand is kept the way the service keeps it, across a restart')
     compose('exec','-T','notebook','node','/opt/godspeed/kit/notebook/bin/godspeed.mjs','backup','/opt/data/full-candidate/backups/acceptance')

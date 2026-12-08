@@ -15,7 +15,12 @@ os.environ['HF_HOME'] = str(home / 'stt-cache')
 sys.path.insert(0, sys.argv[1])
 if importlib.util.find_spec('hermes_bootstrap') is not None:
     import hermes_bootstrap  # noqa: F401
-from tools.transcription_tools import transcribe_audio_local_fallback
+# Hermes moved its transcription code to speech.transcription.transcriber (0.23 and 1.0 have it only there; the old
+# name tools.transcription_tools works only through a compatibility finder), so ask the new place first.
+try:
+    from speech.transcription.transcriber import transcribe_audio_local_fallback
+except ImportError:
+    from tools.transcription_tools import transcribe_audio_local_fallback
 
 try:
     result = transcribe_audio_local_fallback(sys.argv[2], model='base')

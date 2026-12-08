@@ -386,3 +386,56 @@ test('one line names a second enabled plugin that registers transform_llm_output
  const found=lines(result);assert.equal(found.length,1,result.stderr);
  assert.match(found[0],/my-voice/);assert.doesNotMatch(found[0],/quiet-one|not-enabled|godspeed-charm|godspeed-coach/);
 });
+
+// Hermes 1.0 installs its default plugins by itself ("default plugins arrive on their own", on install and on every
+// update) and records each in plugins.enabled and a top-level _default_plugins_installed marker. The wiring must
+// neither lose a name Hermes added nor leave a second `enabled:` key (the 7 December 2026 fault) beside its own.
+const hermesDefaults=['platforms/telegram','platforms/discord','memory/honcho'];
+const hermesMarker='_default_plugins_installed:\n- platforms/telegram\n- platforms/discord\n- memory/honcho\n';
+const pluginsBlock=text=>text.match(/^plugins:\r?\n(?:[ \t]+[^\n]*\n|\r?\n)*/m)?.[0]||'';
+const assertOneList=(text,expected)=>{
+ assert.equal((pluginsBlock(text).match(/^  enabled:/gm)||[]).length,1,pluginsBlock(text));
+ const names=configList(readConfigValue(text,['plugins','enabled']));
+ assert.equal(new Set(names).size,names.length,'no name twice: '+names);
+ for(const name of expected)assert.ok(names.includes(name),name+' is kept or added');
+ return names;
+};
+
+test('plugins Hermes 1.0 enabled by itself before the wiring stay, and the wiring adds its own once',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ // The shape Hermes writes: an unindented block list, plugin settings and the marker beside it.
+ fs.writeFileSync(file,'plugins:\n  enabled:\n  - '+hermesDefaults.join('\n  - ')+'\n  entries:\n    platforms/telegram:\n      llm:\n        allow_task_override: false\n  disabled: [godspeed-headache]\n'+hermesMarker+'model:\n  provider: auto\n');
+ const first=wire(root,home);assert.equal(first.status,0,first.stderr);
+ const text=fs.readFileSync(file,'utf8');
+ const names=assertOneList(text,[...hermesDefaults,'godspeed-reply','godspeed-coach']);
+ assert.deepEqual(names.slice(0,hermesDefaults.length),hermesDefaults,'Hermes names keep their place');
+ assert.ok(!names.includes('godspeed-headache'),'a plugin the owner switched off stays off');
+ assert.match(text,/^_default_plugins_installed:\n- platforms\/telegram\n- platforms\/discord\n- memory\/honcho\n/m,'the marker Hermes keeps is untouched');
+ assert.match(text,/^  entries:\n    platforms\/telegram:\n      llm:\n        allow_task_override: false\n/m,'Hermes plugin settings are untouched');
+ assert.equal(wire(root,home).status,0);assert.equal(fs.readFileSync(file,'utf8'),text,'a later wiring changes nothing');
+});
+
+test('plugins Hermes 1.0 adds after the wiring are neither duplicated nor removed by the next wiring',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ assert.equal(wire(root,home).status,0);
+ const wired=configList(readConfigValue(fs.readFileSync(file,'utf8'),['plugins','enabled']));
+ // Hermes' own writer rewrites the list: its default plugins arrive, Godspeed's names stay in it.
+ const afterHermes=fs.readFileSync(file,'utf8').replace(/^(plugins:\n(?:[ \t]+[^\n]*\n)*?)[ \t]+enabled:[^\n]*(?:\n[ \t]+-[^\n]*)*\n/m,(_,head)=>head+'  enabled:\n  - '+[...wired,...hermesDefaults].join('\n  - ')+'\n')+hermesMarker;
+ fs.writeFileSync(file,afterHermes);
+ assertOneList(afterHermes,[...wired,...hermesDefaults]);
+ assert.equal(wire(root,home).status,0);
+ const text=fs.readFileSync(file,'utf8');
+ assertOneList(text,[...wired,...hermesDefaults]);
+ assert.equal(text,afterHermes,'nothing to add, so the file is not rewritten');
+});
+
+test('a second enabled key written by Hermes 1.0 beside the wiring list becomes one list with every name',t=>{
+ const {root,home}=setup(t),file=path.join(home,'config.yaml');
+ assert.equal(wire(root,home).status,0);
+ const wired=configList(readConfigValue(fs.readFileSync(file,'utf8'),['plugins','enabled']));
+ const text=fs.readFileSync(file,'utf8').replace(/^plugins:\n/m,'plugins:\n  enabled:\n  - '+hermesDefaults.join('\n  - ')+'\n');
+ fs.writeFileSync(file,text);
+ assert.equal((pluginsBlock(text).match(/^  enabled:/gm)||[]).length,2,'the fixture has the second key');
+ const result=wire(root,home);assert.equal(result.status,0,result.stderr);
+ assertOneList(fs.readFileSync(file,'utf8'),[...wired,...hermesDefaults]);
+});
