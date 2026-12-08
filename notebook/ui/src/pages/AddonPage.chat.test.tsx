@@ -140,35 +140,100 @@ function showPage({ privateSaveFails = false, refreshFails = false, choice = fal
   return { writes, actions, manual: () => pendingManual, changeCommand: () => { command = "new-plan"; } };
 }
 
-it("opens the page conversation about one declared topic and sends its starting message", async () => {
+// Discuss with Godspeed puts its question in the message box; the person sends it.
+const proposal = (label: string) => `Can you help me with ${label}?`;
+async function discuss(label: string) {
+  fireEvent.click(await screen.findByRole("button", { name: `Discuss with Godspeed about ${label}` }, WAIT));
+  await sendProposal(proposal(label));
+}
+// The conversation may open fresh (a person's discussion), so the box is looked up each time.
+async function sendProposal(question: string) {
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(question), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+}
+const DISCUSS = "Help me think through this discussion.";
+
+it("puts a field's proposed question in the focused chat box and sends nothing until the person sends it", async () => {
+  invoke.mockResolvedValue({ data: { reply: "Tell me what About is for." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  const box = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  await waitFor(() => expect(box).toHaveValue("Can you help me with About?"), WAIT);
+  await waitFor(() => expect(box).toHaveFocus(), WAIT);
+  expect(screen.getByRole("status")).toHaveTextContent("Talking with Godspeed about About.");
+  await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+  expect(invoke).not.toHaveBeenCalled();
+  expect(within(document.getElementById("addon-part-about")!).queryByText("Waiting for Godspeed…")).toBeNull();
+
+  fireEvent.change(box, { target: { value: "What should About say first?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Tell me what About is for.", undefined, WAIT);
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("addon-chat", { body: {
+    addon: "wingman", page: "profile", field: "about", field_chat: true, proposal_id: undefined,
+    message: "What should About say first?", request_id: expect.any(String),
+  } });
+  expect(box).toHaveValue("");
+});
+
+it("replaces an untouched proposal and keeps words the person typed", async () => {
+  invoke.mockResolvedValue({ data: { reply: "Likes answered." }, error: null });
+  showPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  const box = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  await waitFor(() => expect(box).toHaveValue(proposal("About")), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await waitFor(() => expect(box).toHaveValue(proposal("Likes")), WAIT);
+  fireEvent.change(box, { target: { value: "My own question about Likes" } });
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Summary" }));
+  expect(await screen.findByText("Talking with Godspeed about Summary.", undefined, WAIT)).toBeVisible();
+  expect(box).toHaveValue("My own question about Likes");
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Likes answered.", undefined, WAIT);
+  // Edited words keep the topic they were written for.
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("addon-chat", { body: expect.objectContaining({
+    field: "likes", message: "My own question about Likes",
+  }) });
+});
+
+it("opens the page conversation about one declared topic with its prompt proposed, sent only by the person", async () => {
   invoke.mockResolvedValue({ data: { reply: "Tell me who the date is with." }, error: null });
   showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
-  expect(await screen.findByText("I want help with a person or date.", undefined, WAIT)).toBeVisible();
-  expect(await screen.findByText("Tell me who the date is with.", undefined, WAIT)).toBeVisible();
+  const box = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  await waitFor(() => expect(box).toHaveValue("I want help with a person or date."), WAIT);
+  await waitFor(() => expect(box).toHaveFocus(), WAIT);
   expect(screen.getByRole("status")).toHaveTextContent("Talking with Godspeed about a date.");
+  await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+  expect(invoke).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(await screen.findByText("Tell me who the date is with.", undefined, WAIT)).toBeVisible();
+  expect(screen.getByText("I want help with a person or date.")).toBeVisible();
   expect(invoke).toHaveBeenCalledWith("addon-chat", { body: {
     addon: "wingman", page: "profile", field: undefined, proposal_id: undefined,
     message: "I want help with a person or date.", request_id: expect.any(String),
   } });
 });
 
-it("queues a different field starter clicked while the previous reply is still in flight", async () => {
+it("holds a different field's proposal in the box while the previous reply is still in flight", async () => {
   let finishFirst!: (value: unknown) => void;
   invoke.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
   invoke.mockResolvedValueOnce({ data: { reply: "Let us draft Summary." }, error: null });
   showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("addon-chat", { body: expect.objectContaining({
-    field: "about", message: "Discuss About with me. Ask me what you need, then offer one unsaved suggestion.",
+    field: "about", message: proposal("About"),
   }) }), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Summary" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(proposal("Summary")), WAIT);
   expect(invoke).toHaveBeenCalledTimes(1);
   expect(within(document.getElementById("addon-part-about")!).getByText("Waiting for Godspeed…")).toBeVisible();
   finishFirst({ data: { reply: "Tell me what About should say.", proposal: preview }, error: null });
+  await screen.findByText("Tell me what About should say.", undefined, WAIT);
+  expect(invoke).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
   expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: expect.objectContaining({
-    field: "summary", message: "Discuss Summary with me. Ask me what you need, then offer one unsaved suggestion.",
+    field: "summary", message: proposal("Summary"),
   }) });
   expect(await screen.findByText("Let us draft Summary.", undefined, WAIT)).toBeVisible();
   expect(within(document.getElementById("addon-part-about")!).getByRole("button", { name: "Use this text" })).toBeVisible();
@@ -182,7 +247,7 @@ it("edits, undoes and remounts a linked draft before saving the checked group on
   const editor = screen.getByRole("textbox", { name: "About" });
   expect(editor.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Discuss with Godspeed about Contact" })).toBeNull();
-  fireEvent.click(draft);
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Draft text");
   expect(screen.getByRole("textbox", { name: "Summary" })).toHaveAttribute("readonly");
@@ -190,7 +255,7 @@ it("edits, undoes and remounts a linked draft before saving the checked group on
   fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
   expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("Original");
 
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "My revised draft" } });
@@ -245,14 +310,14 @@ it.each(["undo", "save", "late typing"])("handles a docked revision with %s", as
   invoke.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   const { writes } = showPage();
   const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await discuss("About");
   await waitFor(() => expect(about).toHaveValue("Draft text"), WAIT);
   fireEvent.focus(about);
   const message = screen.getByRole("textbox", { name: "Message" });
   fireEvent.change(message, { target: { value: "Shorter" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: "draft", proposal_token: preview.token,
+    addon: "wingman", page: "profile", field: "about", field_chat: true, proposal_id: "draft", proposal_token: preview.token,
     message: "Shorter", request_id: expect.any(String),
   } }), WAIT);
   if (outcome === "late typing") fireEvent.change(about, { target: { value: "My newer words" } });
@@ -289,7 +354,7 @@ const listPreview = {
 it("edits list draft rows in place and restores the original list on Undo", async () => {
   invoke.mockResolvedValue({ data: { reply: "Review your draft.", proposal: listPreview }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT));
+  await discuss("Likes");
   await screen.findByRole("button", { name: "Use this list" }, WAIT);
   const item = screen.getByRole("textbox", { name: "Likes 1" });
   expect(item).toHaveValue("apples");
@@ -307,7 +372,7 @@ it("edits list draft rows in place and restores the original list on Undo", asyn
 it("displays the trimmed text after the idle check", async () => {
   invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "Unfinished " } });
@@ -320,7 +385,7 @@ it("displays the trimmed text after the idle check", async () => {
 it("removes blank list rows after the idle check", async () => {
   invoke.mockResolvedValueOnce({ data: { reply: "Likes draft.", proposal: listPreview }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT));
+  await discuss("Likes");
   await screen.findByRole("button", { name: "Use this list" }, WAIT);
   fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Use this list" })).toBeEnabled(), WAIT);
@@ -338,12 +403,16 @@ it("checks the Likes edit on the same page after dismissing a checked About draf
 
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
   await tick();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await tick();
   fireEvent.change(screen.getByRole("textbox", { name: "About" }), { target: { value: "Unfinished " } });
   await tick(NOTE_AUTOSAVE_MS);
   expect(screen.getByRole("button", { name: "Use this text" })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "Keep what I have" }));
 
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await tick();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await tick();
   expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: expect.objectContaining({ field: "likes" }) });
   fireEvent.change(screen.getByRole("textbox", { name: "Likes 2" }), { target: { value: "pears" } });
@@ -365,14 +434,14 @@ it("keeps the edited draft and queues independent drafts until explicitly review
       ...listPreview, id: "second-list", fields: [{ ...listPreview.fields[0], value: ["pears"] }],
     } }, error: null });
   showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "Keep my edits" } });
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await discuss("Likes");
   await screen.findByText("First Likes draft.", undefined, WAIT);
   await waitFor(() => expect(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" })).toBeEnabled(), WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await discuss("Likes");
   await screen.findByText("Second Likes draft.", undefined, WAIT);
   expect(about).toHaveValue("Keep my edits");
   expect(screen.queryByRole("button", { name: "Review later draft" })).toBeNull();
@@ -391,7 +460,7 @@ it("keeps private conflicts local and reports a confirmed save when refresh fail
   fireEvent.change(contact, { target: { value: "My private edit" } });
   fireEvent.blur(contact);
   await screen.findByText("Newer private words", undefined, WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await discuss("About");
   fireEvent.click(await screen.findByRole("button", { name: "Use this text" }, WAIT));
   await screen.findByText("Saved. Reload this page to see the new values.", undefined, WAIT);
   expect(screen.getByText("Saved. The add-on could not be told about it yet.")).toBeVisible();
@@ -444,7 +513,7 @@ it("offers to prepare an unavailable chat draft again without dropping its local
   invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
     .mockResolvedValueOnce({ data: { reply: "This draft is no longer available in chat. Your edits are still on the page. Choose Prepare again to check them or Keep what I have to discard this suggestion.", draftUnavailable: true }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   const about = screen.getByRole("textbox", { name: "About" });
   fireEvent.change(about, { target: { value: "My words " } });
@@ -463,7 +532,7 @@ it("keeps Use enabled after an old chat reply arrives for a rechecked suggestion
   invoke.mockResolvedValueOnce({ data: { reply: "About draft.", proposal: preview }, error: null })
     .mockImplementationOnce(() => new Promise(resolve => { finishReply = resolve; }));
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "What does this say?" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -528,7 +597,7 @@ it.each(["field", "dock"])("queues a late ordinary %s preview after leaving its 
   invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   showPage();
   await screen.findByRole("textbox", { name: "About" }, WAIT);
-  if (source === "field") fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  if (source === "field") await discuss("About");
   else {
     fireEvent.click(screen.getByRole("button", { name: "Chat with Godspeed about this page" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Message" }, WAIT), { target: { value: "Draft About" } });
@@ -771,15 +840,18 @@ it("keeps two person discussions and ordinary page chat separate across late rep
   });
   showPage({ discussions: true });
   fireEvent.click(await screen.findByRole("button", { name: "Talk to Godspeed about a date" }, WAIT));
+  await sendProposal("I want help with a person or date.");
   await waitFor(() => expect(screen.getByText("Page reply")).toBeVisible(), WAIT);
   for (const [name, id] of [["Ada", "ada"], ["Bea", "bea"], ["Cam", "cam"]]) {
     expect(screen.getByRole("link", { name })).toHaveAttribute("href", `/dashboard/people/${id}`);
   }
   const openAda = async () => fireEvent.click(await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT));
   await openAda();
+  await sendProposal(DISCUSS);
   await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2), WAIT);
   expect(screen.getByRole("status")).toHaveTextContent("Ada · <b>Prepare</b>");
   fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  await sendProposal(DISCUSS);
   await waitFor(() => expect(screen.getByText("Bea reply")).toBeVisible(), WAIT);
   expect(screen.queryByText("Page reply")).toBeNull();
   const scopedCalls = invoke.mock.calls.slice(1);
@@ -790,6 +862,8 @@ it("keeps two person discussions and ordinary page chat separate across late rep
 
   await openAda();
   expect(screen.queryByText("Bea reply")).toBeNull();
+  // A discussion that has begun proposes nothing again.
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("");
   await act(async () => finishAda({ data: { reply: "Late Ada reply" }, error: null }));
   await waitFor(() => expect(screen.getByText("Late Ada reply")).toBeVisible(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
@@ -825,6 +899,7 @@ it.each(["reply", "failure"])("keeps a pending ordinary page %s in page chat aft
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "<b>Prepare</b> for Ada" }));
+  await sendProposal(DISCUSS);
   await screen.findByText("Ada discussion", undefined, WAIT);
   await act(async () => finish());
   expect(screen.queryByText(outcome === "reply" ? "Page result" : "Page request failed.")).toBeNull();
@@ -844,8 +919,10 @@ it("keeps two topics for one person in separate conversations", async () => {
   showPage({ discussions: true });
   const prepare = await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
   fireEvent.click(prepare);
+  await sendProposal(DISCUSS);
   await screen.findByText("Prepare reply", undefined, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Follow up for Ada" }));
+  await sendProposal(DISCUSS);
   await screen.findByText("Follow-up reply", undefined, WAIT);
   expect(screen.queryByText("Prepare reply")).toBeNull();
   fireEvent.click(prepare);
@@ -866,8 +943,10 @@ it("shows a rejected discussion Stop and still delivers the pending reply after 
     : normalFetch(url, options));
   const prepareAda = await screen.findByRole("button", { name: "<b>Prepare</b> for Ada" }, WAIT);
   fireEvent.click(prepareAda);
+  await sendProposal(DISCUSS);
   await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Prepare for Bea" }));
+  await sendProposal(DISCUSS);
   await screen.findByText("Bea reply", undefined, WAIT);
   fireEvent.click(prepareAda);
   fireEvent.click(await screen.findByRole("button", { name: "Stop reply" }, WAIT));
@@ -887,7 +966,7 @@ it("revises a list in place after focus moves to another editor and uses the rev
   const discussion = await screen.findByRole("button", { name: "Discuss with Godspeed about Likes" }, WAIT);
   const add = screen.getByRole("button", { name: "Add" });
   expect(add.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  fireEvent.click(discussion);
+  await discuss("Likes");
   const likes = within(document.getElementById("addon-part-likes")!);
   const review = await likes.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
   expect(review).toHaveTextContent("Godspeed suggests this for Likes. Your page has not changed.");
@@ -911,7 +990,7 @@ it.each([
 ] as const)("keeps the $kind editor's values and scopes $failure feedback to its field", async ({ kind, field, id, proposal, editor, failure }) => {
   invoke.mockResolvedValueOnce({ data: { reply: "Review the suggestion.", proposal }, error: null });
   const { writes } = showPage({ acceptFailure: failure });
-  fireEvent.click(await screen.findByRole("button", { name: `Discuss with Godspeed about ${field}` }, WAIT));
+  await discuss(field);
   const card = within(document.getElementById(`addon-part-${id}`)!);
   const useName = `Use this ${kind}`;
   await card.findByRole("button", { name: useName }, WAIT);
@@ -947,7 +1026,7 @@ it("scrolls to each navigation anchor once, including across a checked save and 
     invoke.mockResolvedValueOnce({ data: { reply: "Review the suggestion.", proposal: preview }, error: null });
     showPage({ anchor: true });
     await waitFor(() => expect(scrolled).toEqual(["addon-part-about"]), WAIT);
-    fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+    await discuss("About");
     fireEvent.click(await screen.findByRole("button", { name: "Use this text" }, WAIT));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "About" })).toHaveValue("My revised draft"), WAIT);
     await act(async () => { await new Promise(requestAnimationFrame); });
@@ -984,28 +1063,32 @@ it("reopens a closed dock to continue the suggestion it displays", async () => {
   invoke.mockResolvedValueOnce({ data: { reply: "Review the field.", proposal: preview }, error: null })
     .mockResolvedValueOnce({ data: { reply: "What would you change?" }, error: null });
   showPage();
-  const discuss = await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT);
-  fireEvent.click(discuss);
+  await discuss("About");
   await screen.findByRole("button", { name: "Use this text" }, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Close the chat" }));
   expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
-  fireEvent.click(discuss);
-  expect(await screen.findByRole("textbox", { name: "Message" }, WAIT)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  const box = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  expect(box).toBeVisible();
   expect(screen.getByRole("button", { name: "Close the chat" })).toHaveAttribute("aria-expanded", "true");
+  await waitFor(() => expect(box).toHaveValue(proposal("About")), WAIT);
+  await waitFor(() => expect(box).toHaveFocus(), WAIT);
+  expect(invoke).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("What would you change?", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", proposal_id: "draft" });
 });
 
 it.each([
   ["Text", "about", preview], ["List", "likes", listPreview],
-] as const)("names an unlabeled %s consistently", async (label, field, proposal) => {
-  invoke.mockResolvedValueOnce({ data: { reply: "Review the field.", proposal }, error: null });
+] as const)("names an unlabeled %s consistently", async (label, field, draft) => {
+  invoke.mockResolvedValueOnce({ data: { reply: "Review the field.", proposal: draft }, error: null });
   showPage({ unlabeled: true });
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about " + label }, WAIT));
+  await discuss(label);
   const review = await screen.findByRole("region", { name: "Review Godspeed’s draft" }, WAIT);
   expect(review).toHaveTextContent("Godspeed suggests this for " + label + ".");
   expect(screen.getByText("Talking with Godspeed about " + label + ".")).toBeVisible();
-  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field, message: expect.stringContaining("Discuss " + label) });
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field, message: proposal(label) });
 });
 
 it("leaves the editor available at a malformed part anchor", async () => {
@@ -1024,7 +1107,7 @@ it("keeps Use unavailable after remount and a failed recovery of an expired draf
     }
     return fetchNormally(url, options);
   });
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   fireEvent.click(await screen.findByRole("button", { name: "Use this text" }, WAIT));
   await screen.findByText("This suggestion expired.", undefined, WAIT);
   fireEvent.click(screen.getByRole("link", { name: "Leave page" }));
@@ -1040,10 +1123,10 @@ it("keeps Use unavailable after remount and a failed recovery of an expired draf
   expect(writes.map(write => write.operation)).toEqual(["accept", "prepare"]);
 });
 
-it.each(["composer", "transcript"])("shows a focused failure in its field and retries through the %s with the same target", async method => {
+it.each(["refused", "unusable"])("shows a %s focused failure in its field and retries it with the same target", async kind => {
   let fail!: () => void;
   invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
-    fail = method === "composer"
+    fail = kind === "refused"
       ? () => reject(new Error("About did not answer."))
       : () => resolve({ data: null, error: null });
   }));
@@ -1051,20 +1134,28 @@ it.each(["composer", "transcript"])("shows a focused failure in its field and re
   invoke.mockResolvedValueOnce({ data: { reply: "About retry." }, error: null });
   invoke.mockResolvedValueOnce({ data: { reply: "About follow-up." }, error: null });
   const { writes } = showPage();
-  fireEvent.click(await screen.findByRole("button", { name: "Discuss with Godspeed about About" }, WAIT));
+  await discuss("About");
   await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await waitFor(() => expect(box).toHaveValue(proposal("Likes")), WAIT);
   await act(async () => fail());
-  await screen.findByText("Likes discussion.", undefined, WAIT);
   const about = within(document.getElementById("addon-part-about")!);
   const likes = within(document.getElementById("addon-part-likes")!);
-  expect(about.getByRole("alert")).toHaveTextContent(method === "composer" ? "About did not answer." : "its answer could not be used");
+  await waitFor(() => expect(about.getByRole("alert")).toHaveTextContent(kind === "refused" ? "About did not answer." : "its answer could not be used"), WAIT);
+  // The failed question stays on its message; it does not push the proposal out of the box.
+  expect(box).toHaveValue(proposal("Likes"));
+  expect(invoke).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("Likes discussion.", undefined, WAIT);
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "likes", message: proposal("Likes") });
+  expect(about.getByRole("alert")).toBeVisible();
   expect(likes.queryByRole("alert")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
   await screen.findByText("About retry.", undefined, WAIT);
-  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: expect.stringContaining("Discuss About") });
+  expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: proposal("About") });
   expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
-  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Try a warmer tone." } });
+  fireEvent.change(box, { target: { value: "Try a warmer tone." } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("About follow-up.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Try a warmer tone." });
@@ -1072,29 +1163,36 @@ it.each(["composer", "transcript"])("shows a focused failure in its field and re
 });
 
 it.each([
-  ["Discuss with Godspeed about About", "about", "Discuss About with me."],
+  ["Discuss with Godspeed about About", "about", "Can you help me with About?"],
   ["Talk to Godspeed about a date", undefined, "I want help with a person or date."],
-])("restores the text and target together when the %s starter fails after the composer is cleared", async (starter, field, prompt) => {
+])("restores the text and target together when the %s question fails after the box is emptied", async (starter, field, prompt) => {
   let rejectStarter!: (error: Error) => void;
   invoke.mockImplementationOnce(() => new Promise((_, reject) => { rejectStarter = reject; }));
-  invoke.mockResolvedValueOnce({ data: { reply: "Likes discussion." }, error: null });
   invoke.mockResolvedValueOnce({ data: { reply: "Original discussion resumed." }, error: null });
   showPage();
   fireEvent.click(await screen.findByRole("button", { name: "Chat with Godspeed about this page" }, WAIT));
   const composer = await screen.findByRole("textbox", { name: "Message" }, WAIT);
+  const topic = `Talking with Godspeed about ${field ? "About" : "a date"}.`;
   fireEvent.change(composer, { target: { value: "Unsent text" } });
   fireEvent.click(screen.getByRole("button", { name: starter }));
-  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
+  await screen.findByText(topic, undefined, WAIT);
+  expect(composer).toHaveValue("Unsent text");
   fireEvent.change(composer, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: starter }));
+  await waitFor(() => expect(composer).toHaveValue(prompt), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledOnce(), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await waitFor(() => expect(composer).toHaveValue(proposal("Likes")), WAIT);
+  fireEvent.change(composer, { target: { value: "" } });
   await act(async () => rejectStarter(new Error("The discussion failed.")));
-  await screen.findByText("Likes discussion.", undefined, WAIT);
-  expect((composer as HTMLTextAreaElement).value).toContain(prompt);
+  await waitFor(() => expect(composer).toHaveValue(prompt), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Original discussion resumed.", undefined, WAIT);
+  expect(invoke).toHaveBeenCalledTimes(2);
   expect(invoke.mock.lastCall?.[1].body.field).toBe(field);
-  expect(invoke.mock.lastCall?.[1].body.message).toContain(prompt);
-  expect(screen.getByText(`Talking with Godspeed about ${field ? "About" : "a date"}.`)).toBeVisible();
+  expect(invoke.mock.lastCall?.[1].body.message).toBe(prompt);
+  expect(screen.getByText(topic)).toBeVisible();
 });
 
 it.each(["composer", "transcript"])("keeps an editor-derived retry target for the next send through the %s", async method => {
@@ -1113,6 +1211,8 @@ it.each(["composer", "transcript"])("keeps an editor-derived retry target for th
   fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
   await screen.findByText("Retry answered.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Original question" });
+  // The page chat carries the field last edited, but it is not that field's own conversation.
+  expect(invoke.mock.calls.map(([, request]) => request.body.field_chat)).toEqual([undefined, undefined]);
   expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
   fireEvent.change(composer, { target: { value: "Follow-up" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -1167,19 +1267,19 @@ it.each(["composer", "transcript"])("revises the visible suggestion after an edi
 });
 
 it.each([
-  ["composer", "Discuss with Godspeed about Likes", "likes", "Likes"],
-  ["transcript", "Discuss with Godspeed about Likes", "likes", "Likes"],
-  ["composer", "Talk to Godspeed about a date", undefined, "a date"],
-  ["transcript", "Talk to Godspeed about a date", undefined, "a date"],
-])("preserves the newer topic for a %s retry while opening %s", async (method, start, field, topic) => {
+  ["composer", "Discuss with Godspeed about Likes", "likes", "Likes", "Can you help me with Likes?"],
+  ["transcript", "Discuss with Godspeed about Likes", "likes", "Likes", "Can you help me with Likes?"],
+  ["composer", "Talk to Godspeed about a date", undefined, "a date", "I want help with a person or date."],
+  ["transcript", "Talk to Godspeed about a date", undefined, "a date", "I want help with a person or date."],
+])("preserves the newer topic for a %s retry while opening %s", async (method, start, field, topic, question) => {
   if (method === "composer") invoke.mockRejectedValueOnce(new Error("Original attempt failed."));
   else invoke.mockResolvedValueOnce({ data: null, error: null });
   invoke.mockResolvedValueOnce({ data: { reply: "Retry answered." }, error: null });
-  invoke.mockResolvedValueOnce({ data: { reply: "New starter answered." }, error: null });
+  invoke.mockResolvedValueOnce({ data: { reply: "New question answered." }, error: null });
   invoke.mockResolvedValueOnce({ data: { reply: "Follow-up answered." }, error: null });
   showPage();
   const about = await screen.findByRole("textbox", { name: "About" }, WAIT);
-  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await discuss("About");
   await screen.findAllByText(method === "composer" ? "Original attempt failed." : "Send again", undefined, WAIT);
   const fetchPage = fetch;
   let finish!: () => void;
@@ -1190,12 +1290,18 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
   await waitFor(() => expect(finish).toBeTypeOf("function"), WAIT);
   fireEvent.click(screen.getByRole("button", { name: start }));
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await waitFor(() => expect(box).toHaveValue(question), WAIT);
   expect(invoke).toHaveBeenCalledTimes(1);
   await act(async () => finish());
-  await screen.findByText("New starter answered.", undefined, WAIT);
+  await screen.findByText("Retry answered.", undefined, WAIT);
+  expect(screen.getByText(`Talking with Godspeed about ${topic}.`)).toBeVisible();
+  expect(box).toHaveValue(question);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await screen.findByText("New question answered.", undefined, WAIT);
   expect(invoke.mock.calls.slice(1).map(([, request]) => request.body.field)).toEqual(["about", field]);
   expect(screen.getByText(`Talking with Godspeed about ${topic}.`)).toBeVisible();
-  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Follow-up" } });
+  fireEvent.change(box, { target: { value: "Follow-up" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Follow-up answered.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field, message: "Follow-up" });

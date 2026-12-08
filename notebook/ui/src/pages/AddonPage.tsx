@@ -438,9 +438,13 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     const source = discussing && pending?.identity === candidate.identity && pending.checked && allowed(pending.proposal)
       ? pending.proposal : undefined;
     const proposal_id = source?.id;
+    const bound = field && current.current.bound.has(field) ? field : undefined;
     const context: AddonTurnContext = {
-      field: field && current.current.bound.has(field) ? field : undefined,
+      field: bound,
       guided: step ? true : undefined, walk_question: drafting ? undefined : step?.question,
+      // The page chat also carries the field last edited, but only the field's own conversation is
+      // kept to that field.
+      ...(focused && bound && !step && !drafting ? { field_chat: true as const } : {}),
     };
     return {
       request: source ? { ...context, proposal_id: source.id, proposal_token: source.token } : context,
@@ -701,10 +705,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       request: eligible.has(id) ? () => {
         active.current = id;
         const label = fieldLabel(partOf(id) ?? { kind: "text", id, label: id });
-        openAddonChat(addon, pageId, {
-          field: id, label,
-          prompt: `Discuss ${label} with me. Ask me what you need, then offer one unsaved suggestion.`,
-        });
+        // A question in the person's own voice, waiting in the chat box until they send it.
+        openAddonChat(addon, pageId, { field: id, label, prompt: `Can you help me with ${label}?` });
       } : undefined,
       busy: saving || suspended,
       review: draft && owner === id ? review(draft, id) : undefined,

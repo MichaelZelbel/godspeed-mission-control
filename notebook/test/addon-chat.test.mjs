@@ -57,8 +57,8 @@ function fixture(t,{linked=false,checked=false,crossNote=false}={}){
 
 const approved={accepted:true,language:'en',scope:'focus',request_quote:null,asks_for_edit_fact:false};
 const rejected={...approved,accepted:false};
-const retry='Could you ask that again about this field?';
-const germanRetry='Kannst du deine Frage zu diesem Feld noch einmal stellen?';
+const retry="Godspeed's answer did not pass its check for this field, so it is not shown. Ask again, or say a little more about what you want here.";
+const germanRetry='Godspeeds Antwort hat die Prüfung für dieses Feld nicht bestanden und wird deshalb nicht gezeigt. Frag noch einmal oder schreib etwas genauer, was du hier möchtest.';
 
 test('a focused content question uses the current field and screens the actual reply',async t=>{
   const f=fixture(t);
@@ -118,9 +118,14 @@ test('chat validates intent and saves two independently bound notes as one group
     {...fields[0],source_quote:question}
   ]}),{message:question}),{reply:'About'});
   const aboutOnly='Change About.';
+  // A question is not an edit: the unasked change is withheld, and the answer itself is reviewed.
   assert.deepEqual(await f.answer(async()=>({reply:'About',edit_intent:{fields:['about'],source_quote:question},field_changes:[
     {...fields[0],source_quote:question}
-  ]}),{message:question,field:'about'}),{reply:retry});
+  ]}),{message:question,field:'about'},({input})=>{
+    assert.equal(input.suggestion_withheld,true);
+    return input.candidate==='About'?approved:rejected;
+  }),{reply:'About'});
+  assert.equal(f.chat.previews.size,0);
   assert.equal((await f.answer(async()=>({reply:'Draft',edit_intent:{fields:['likes'],source_quote:aboutOnly},field_changes:[
     {...fields[1],source_quote:aboutOnly}
   ]}),{message:aboutOnly})).proposal,undefined);
@@ -421,7 +426,7 @@ test('focused chat rejects malformed verdicts and uses French recovery prose',as
     await assert.rejects(f.answer(()=>({reply:'Consider an example.'}),{field:'about',message:'What now?'},()=>verdict),
       {aiCause:'unusable'});
   }
-  const retryFrench='Pouvez-vous reformuler votre demande pour ce champ ?';
+  const retryFrench='La réponse de Godspeed n’a pas passé la vérification pour ce champ, elle n’est donc pas affichée. Reposez la question ou précisez un peu ce que vous voulez ici.';
   assert.deepEqual(await f.answer(()=>({reply:'Consider an example.'}),
     {field:'about',message:'Que dois-je écrire ?'},()=>({...rejected,language:'fr'})),{reply:retryFrench});
   const message='Modifiez le texte pour parler de poterie.';
@@ -685,6 +690,7 @@ test('person discussions resolve fresh context and isolate turns from other peop
   },{discussion:{person:a.id,id:followUp.id}});
   const unexpected=()=>assert.fail('Invalid discussion reached the provider');
   await assert.rejects(turn(a,unexpected,{draft:true}),/Choose an available discussion/);
+  await assert.rejects(turn(a,unexpected,{field_chat:true}),/Choose an available discussion/);
   await assert.rejects(turn(a,unexpected,{discussion:{person:a.id,id:'unlisted'}}),/Choose an available discussion/);
   await assert.rejects(turn(b,async ()=>{
     f.store.save('contacts',{id:b.id,ai_visibility:'hidden'});
@@ -1013,8 +1019,12 @@ test('outside-topic approval cannot start a focused edit continuation',async t=>
     assert.equal(input.continuing,undefined);
     return {reply:'I suggest weekly pottery classes.',edit_intent:{fields:['about'],source_quote:followUp},
       field_changes:[{field:'about',value:followUp,source_quote:followUp}]};
-  },{message:followUp,field:'about'});
-  assert.deepEqual(next,{reply:retry});
+  },{message:followUp,field:'about'},({input})=>{
+    assert.equal(input.suggestion_withheld,true);
+    return approved;
+  });
+  assert.deepEqual(next,{reply:'I suggest weekly pottery classes.'});
+  assert.equal(f.chat.previews.size,0);
 });
 
 test('outside-topic proof comes from the original message even when it matches hidden text',async t=>{
@@ -1346,7 +1356,10 @@ test('a fact question withheld after a private value changes grants no edit cont
     assert.equal(input.continuing,undefined);
     return {reply:'I suggest mentioning pottery.',edit_intent:{fields:[field],source_quote:message},
       field_changes:[{field,value:message,source_quote:message}]};
-  },{field,message}),{reply:retry});
+  },{field,message},({input})=>{
+    assert.equal(input.suggestion_withheld,true);
+    return approved;
+  }),{reply:'I suggest mentioning pottery.'});
   assert.equal(f.chat.previews.size,0);
 });
 
@@ -1362,7 +1375,10 @@ test('a rejected but fact-positive verdict cannot authorize the next turn',async
     assert.equal(input.continuing,undefined);
     return {reply:'I suggest mentioning pottery.',edit_intent:{fields:[field],source_quote:message},
       field_changes:[{field,value:message,source_quote:message}]};
-  },{field,message}),{reply:retry});
+  },{field,message},({input})=>{
+    assert.equal(input.suggestion_withheld,true);
+    return approved;
+  }),{reply:'I suggest mentioning pottery.'});
   assert.equal(f.chat.previews.size,0);
 });
 
@@ -1513,4 +1529,86 @@ test('a live walk opt-out blocks guided starts and continuations before the prov
   }
   const reply=await f.answer(async()=>({reply:'Let us discuss About.'}),{field:'about',message:'Discuss About'});
   assert.equal(reply.reply,'Let us discuss About.');
+});
+
+// "Discuss with Godspeed" on a field ended in the retry sentence with a real model (the notebook half
+// of an add-on's report). Reproduced against a fictional page shaped like the real one: a text field
+// "Who I want to meet" with a guide. Three causes, each pinned below.
+function meetField(t){
+  const f=fixture(t);
+  f.edit(f.contents()+'\n## Who I want to meet\n\n');
+  f.page.parts.push(f.part('who','Who I want to meet',f.profile,{guide:'What it is for: the people the person hopes to meet. Ask: think of a profile you liked lately; what made you like it?'}));
+  return f;
+}
+const meetQuestion='Can you help me with Who I want to meet?';
+const meetAnswer='From your notes you want something steady near Riverton. One idea you could write: "Someone kind who loves a long conversation." What made you like a profile lately?';
+
+test('a field question answered with an unasked change still shows the answer and offers no change',async t=>{
+  // A model asked for help often also fills field_changes. The person did not ask for an edit, so
+  // the change is not offered; the answer itself used to be thrown away for the retry sentence.
+  for(const edit_intent of [{fields:['who'],source_quote:meetQuestion},null]){
+    const f=meetField(t);
+    const reviewed=[];
+    const result=await f.answer(()=>({reply:meetAnswer,edit_intent,
+      field_changes:[{field:'who',value:'Someone kind near Riverton.',source_quote:meetQuestion}]}),
+    {field:'who',message:meetQuestion},({input,contract})=>{
+      reviewed.push(input);
+      assert.match(contract,/suggestion_withheld is true/);
+      return approved;
+    });
+    assert.deepEqual(result,{reply:meetAnswer});
+    assert.equal(reviewed.length,1);
+    assert.equal(reviewed[0].candidate,meetAnswer);
+    assert.equal(reviewed[0].suggestion_withheld,true);
+    assert.equal(f.chat.previews.size,0);
+    assert.equal(readSection(f.contents(),'Who I want to meet'),'');
+  }
+});
+
+test('a field answer written in plain words instead of JSON is still checked and shown',async t=>{
+  const f=meetField(t);
+  const candidates=[];
+  const review=({input})=>{candidates.push(input.candidate);return approved;};
+  assert.deepEqual(await f.answer(()=>meetAnswer,{field:'who',message:meetQuestion},review),{reply:meetAnswer});
+  const wrapped='Here is my answer.\n\n```json\n'+JSON.stringify({reply:meetAnswer,edit_intent:null,field_changes:[]})+'\n```';
+  assert.deepEqual(await f.answer(()=>wrapped,{field:'who',message:meetQuestion},review),{reply:meetAnswer});
+  const linked='[The guide](https://example.com/guide) suggests naming one shared interest first.';
+  const coded='`Riverton` is a fine place to start: say what you like doing there.';
+  for(const prose of [linked,coded])assert.deepEqual(await f.answer(()=>prose,{field:'who',message:meetQuestion},review),{reply:prose});
+  assert.deepEqual(candidates,[meetAnswer,meetAnswer,linked,coded]);
+  for(const broken of ['{"reply":"Unfinished','```json\n{"reply":','["Unfinished',
+    'Here is my answer.\n\n```json\n{"reply":"Unfinished\n```','Here it is:\n```json\n{"edit_intent":null}\n```']){
+    await assert.rejects(f.answer(()=>broken,{field:'who',message:meetQuestion},review),{aiCause:'unusable'});
+  }
+  await assert.rejects(f.answer(()=>meetAnswer,{message:meetQuestion}),{aiCause:'unusable'});
+});
+
+test('the field chat stays on its field, and the reply check does not reject facts it cannot see',async t=>{
+  const f=meetField(t);
+  let writer,reviewer;
+  await f.answer(({contract})=>{writer=contract;return {reply:meetAnswer};},{field:'who',field_chat:true,message:meetQuestion},({contract})=>{reviewer=contract;return approved;});
+  assert.match(writer,/strictly about one field/);
+  assert.match(writer,/follow the guide/i);
+  assert.match(writer,/do not take it up/);
+  assert.match(writer,/help, advice or discussion rather than a direct edit, set edit_intent to null, leave field_changes empty/);
+  // The page chat carries the field last edited too, and there the person may still ask about the
+  // rest of the page.
+  let pageChat;
+  await f.answer(({contract})=>{pageChat=contract;return {reply:meetAnswer};},{field:'who',message:'What should go on this page?'});
+  assert.doesNotMatch(pageChat,/strictly about one field|do not take it up/);
+  assert.match(pageChat,/unless the latest message explicitly asks about another subject/);
+  // The check is kept away from notebook material on purpose, so it cannot tell a fact from the
+  // person's notes from an invented one: it rejected every answer that used their notes.
+  assert.doesNotMatch(reviewer,/invents personal facts/);
+  assert.match(reviewer,/never reject a candidate for personal facts you cannot check/);
+});
+
+test('an answer that fails its check says so and what to do, in the expected language',async t=>{
+  const f=meetField(t);
+  const shown=await f.answer(()=>({reply:meetAnswer}),{field:'who',message:meetQuestion},()=>rejected);
+  assert.equal(shown.reply,retry);
+  assert.match(retry,/did not pass its check/);
+  assert.match(retry,/Ask again/);
+  assert.doesNotMatch(retry,/Could you ask that again/);
+  assert.equal((await f.answer(()=>({reply:meetAnswer}),{field:'who',message:'Wen will ich treffen?'},()=>({...rejected,language:'de'}))).reply,germanRetry);
 });
