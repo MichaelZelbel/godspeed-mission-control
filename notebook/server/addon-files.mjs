@@ -13,7 +13,7 @@ export function publicFiles(part,base){
     files:part.files.map(({id,title,state,mediaType,actions})=>{
       const url=itemUrl(base,id);
       return {id,title,state,download:url+'?'+downloadParam+'=1',...(previews.has(mediaType)?{preview:url}:{}),
-        actions:actions.map(({id,title,confirm,continuable})=>readPublicFileAction({id,title,confirm,...(continuable===undefined?{}:{continuable})}))};
+        actions:actions.map(({id,title,confirm,continuable,icon})=>readPublicFileAction({id,title,confirm,...(continuable===undefined?{}:{continuable}),...(icon==='remove'?{icon}:{})}))};
     }),
     uploads:part.uploads.map(({kind,title})=>({kind,title,url:uploadUrl(base,kind)})),
     ...(part.downloadAll?{downloadAll:{title:part.downloadAll.title,url:archiveUrl(base)}}:{}),
@@ -38,7 +38,10 @@ export async function openListedFile(file){
 
 export function fileHeaders(file,download){
   const preview=!download&&previews.has(file.mediaType);
-  const title=file.title.replace(/[\x00-\x1f\x7f/\\]/g,'_').replace(/^\.+/,'').trim()||'download';
+  const base=file.title.replace(/[\x00-\x1f\x7f/\\]/g,'_').replace(/^\.+/,'').trim()||'download';
+  // A download keeps the ending of the file on disk, so the saved file opens in the right program.
+  const ending=path.extname(file.path??'');
+  const title=ending&&!base.toLowerCase().endsWith(ending.toLowerCase())?base+ending:base;
   const name=title.replace(/[^a-zA-Z0-9._ -]/g,'_');
   const encoded=encodeURIComponent(title.toWellFormed()).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
   const attachment=`attachment; filename="${name}"`+(title===name?'':`; filename*=UTF-8''${encoded}`);

@@ -1,7 +1,7 @@
 import {readAddonPage} from '../shared/addon-page.mts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readActionReply,readChoices,readDiscussions} from '../shared/addon-wire.mjs';
+import {readActionReply,readChoices,readDiscussions,readPublicFileAction} from '../shared/addon-wire.mjs';
 
 for(const [name,read,extra] of [
   ['choices',readChoices,{}],
@@ -53,4 +53,11 @@ test('projected people rows validate discussions and optional presentation',()=>
     {note:{}}, {note:null}, {app:{}}, {app:'<b>feeld</b>'},
     {open_tab:{}}, {open_tab:'timeline'},
   ]) assert.throws(()=>readAddonPage({...page,parts:[{kind:'people',people:[{...row,...fields}]}]}));
+});
+
+test('a public file action accepts the remove icon and nothing else',()=>{
+  const action={id:'drop',title:'Remove',confirm:true};
+  assert.deepEqual(readPublicFileAction({...action,icon:'remove'}),{...action,icon:'remove'});
+  assert.deepEqual(readPublicFileAction(action),action);
+  for(const icon of ['sparkle','',null,1])assert.throws(()=>readPublicFileAction({...action,icon}));
 });

@@ -847,7 +847,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           }).map(({bind,...p})=>p);
           // A page with buttons can start a scoped job before it lists an attempt.
           // File declarations already advertise the scoped protocol.
-          const jobs=page.jobs??(parts.some(p=>p.kind==='action'||p.kind==='choice')&&!parts.some(p=>p.kind==='files')?[]:undefined);
+          const jobs=page.jobs??(parts.some(p=>p.kind==='action'||p.kind==='choice'||p.kind==='steps'&&p.steps.some(step=>step.action))&&!parts.some(p=>p.kind==='files')?[]:undefined);
           return send(res,200,{id:page.id,title:page.title,intro:page.intro,parts,
             ...(typeof page.walk==='boolean'?{walk:page.walk}:{}),
             ...(page.chat?{chat:page.chat}:{}),...(jobs?{jobs}:{})});
@@ -884,7 +884,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!validJobScope(scope))return missing();
           const page=await addonNotebook.page(addonId,input.page,{strict:scope.file!==undefined});
           const part=page?.parts.find(p=>p.id===scope.part);
-          const action=scopedAction(page,scope),command=action?.action;
+          const action=scopedAction(page,scope,input.action),command=action?.action;
           const values=part?.kind==='files'
             ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
             :input.input;

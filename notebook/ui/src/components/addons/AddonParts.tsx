@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Link, useLocation } from "react-router-dom";
-import { Check, Circle, Plus, X } from "lucide-react";
+import { Check, Circle, Download, Loader2, Plus, Trash2, X } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { personLabel } from "@/components/timeline/people";
 import { Badge } from "@/components/ui/badge";
@@ -326,7 +326,7 @@ function useRun(api: Api, part: Part, location: ActionLocation) {
     return () => { live = false; window.clearTimeout(timer); };
   }, [api, exchange, ownsSlot, publish, slot]);
 
-  const run = async (input: Record<string, string>, form = input) => {
+  const run = async (input: Record<string, string>, form = input, as?: string) => {
     const request = Symbol();
     slot.pending = request;
     slot.form = form;
@@ -334,7 +334,7 @@ function useRun(api: Api, part: Part, location: ActionLocation) {
     setRunning(true);
     if (slot.exchange?.reply.state === "ask") publish(undefined);
     try {
-      const reply = await api.actLegacy(part.id!, command, input);
+      const reply = await api.actLegacy(part.id!, as ?? command, input);
       if (ownsRequest()) {
         const poll = reply.state === "working" && reply.job ? { job: reply.job, deadline: Date.now() + 10 * 60_000 } : undefined;
         publish({ reply, input, poll });
@@ -421,6 +421,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
   const pollGeneration = useRef(0);
   const busy = useRef(false);
   const changing = useRef(false);
+  const commandRef = useRef(command);
   const job = start && start.previous === listedJob ? start.job : listedJob;
   const observedAnswer = observed && observed.job === job ? observed.answer : undefined;
   const jobAnswer = observedAnswer === undefined && job ? (start?.job === job ? start.reply : working) : observedAnswer;
@@ -478,8 +479,9 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     };
   }, [api, scope, job, paused, changingJob, ownsSlot]);
 
-  const run = async (inputs: Record<string, string>, response?: string, confirmed?: boolean) => {
+  const run = async (inputs: Record<string, string>, response?: string, confirmed?: boolean, as?: string) => {
     if (busy.current || changing.current || active || waiting || (job && observedAnswer === null)) return;
+    if (as !== undefined) commandRef.current = as;
     if (paused) {
       setTimedOutJob(undefined);
       return;
@@ -497,7 +499,7 @@ function useManagedRun(api: Api, { part, file, fileAction }: JobScope, listing: 
     if (exchange?.reply.state === "ask") publish(undefined);
     try {
       const values = response === undefined ? request.input : { ...request.input, answer: response };
-      const next = await api.act(scope, values, request.previous ?? null, request.confirmed, command);
+      const next = await api.act(scope, values, request.previous ?? null, request.confirmed, commandRef.current);
       if (!ownsRequest()) return;
       if ((next.state === "working" || next.phase) && next.job) {
         publish(undefined);
@@ -663,6 +665,62 @@ function StepsPart({ part, addon }: { part: Part; addon: string }) {
   );
 }
 
+type StepRun = { answer: ActionReply | null; running: boolean; showStop?: boolean; canStop?: boolean; stop?: () => void; submit: (answer: string) => void };
+
+// Steps that carry an action are a rail of buttons; the part keeps its plain list when none does.
+function StepRail({ part, run, pick }: { part: Part; run: StepRun; pick: (action: string) => void }) {
+  const [last, setLast] = useState<string>();
+  const steps: any[] = part.steps ?? [];
+  const columns = ["", "sm:grid-cols-1", "sm:grid-cols-2", "sm:grid-cols-3", "sm:grid-cols-4"][Math.min(4, Math.max(1, steps.length))];
+  return (
+    <div className="space-y-2">
+      <ol className={`grid grid-cols-2 gap-2 ${columns}`} aria-label={part.title || "Steps"}>
+        {steps.map((s, i) => {
+          const current = s.state === "current";
+          const busy = run.running && s.action !== undefined && s.action === last;
+          const body = (
+            <>
+              <span className="flex w-full items-center gap-2">
+                <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs ${s.state === "done" ? "border-primary bg-primary text-primary-foreground" : current ? "border-primary text-primary" : "text-muted-foreground"}`}>
+                  {busy ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : s.state === "done" ? <Check aria-hidden className="h-3.5 w-3.5" /> : i + 1}
+                </span>
+                <span className="font-medium">{s.title}</span>
+              </span>
+              {s.sub && <span className="text-xs font-normal text-muted-foreground">{s.sub}</span>}
+            </>
+          );
+          const shape = "h-auto min-h-[44px] w-full flex-col items-start justify-start gap-1 whitespace-normal py-2 text-left";
+          return (
+            <li key={i}>
+              {current
+                ? <Button type="button" variant="outline" aria-current="step" aria-disabled="true" tabIndex={-1}
+                    className={`${shape} pointer-events-none border-primary bg-primary/10`}>{body}</Button>
+                : s.action
+                  ? <Button type="button" variant="outline" className={shape} disabled={run.running}
+                      aria-busy={busy || undefined} onClick={() => { setLast(s.action); pick(s.action); }}>{body}</Button>
+                  : <Button type="button" variant="outline" className={shape} disabled>{body}</Button>}
+            </li>
+          );
+        })}
+      </ol>
+      {run.showStop && <Button variant="outline" disabled={!run.canStop} onClick={() => run.stop?.()}>Stop</Button>}
+      <ActionAnswer answer={run.answer} submit={run.submit} />
+    </div>
+  );
+}
+
+function LegacyStepRail({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
+  const r = useRun(api, part, location);
+  const last = useRef<string>();
+  return <StepRail part={part} run={{ answer: r.answer, running: r.running, submit: (answer) => void r.run({ ...(r.submitted ?? {}), answer }, {}, last.current) }}
+    pick={(action) => { last.current = action; void r.run({}, {}, action); }} />;
+}
+
+function ManagedStepRail({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {
+  const r = useManagedRun(api, { part: part.id! }, listing, undefined, location);
+  return <StepRail part={part} run={{ ...r, stop: () => void r.stop() }} pick={(action) => void r.run({}, undefined, undefined, action)} />;
+}
+
 function PeoplePart({ part, addon, page }: { part: Part; addon: string; page?: string }) {
   const { search, hash } = useLocation();
   const people = part.people ?? [];
@@ -743,10 +801,11 @@ function FileAction({ file, partId, action, api, listing }: {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={r.running} aria-label={label} onClick={() => {
+        <Button size={action.icon === "remove" ? "icon" : "sm"} variant="outline" disabled={r.running} aria-label={label}
+          title={action.icon === "remove" ? action.title : undefined} onClick={() => {
           if (action.confirm && !window.confirm(`${label}?`)) return;
           void r.run({}, undefined, action.confirm);
-        }}>{action.title}</Button>
+        }}>{action.icon === "remove" ? <Trash2 aria-hidden className="h-4 w-4" /> : action.title}</Button>
         {r.showStop && <Button size="sm" variant="outline" disabled={!r.canStop} onClick={() => void r.stop()}>Stop</Button>}
       </div>
       <ActionAnswer answer={r.answer} submit={(answer) => void r.submit(answer)} />
@@ -764,7 +823,7 @@ function FileCard({ file, partId, api, listing }: { file: FileItem; partId: stri
         <div className="flex flex-wrap items-start gap-2">
           {file.actions.map((action) => <FileAction key={action.id} file={file} partId={partId} action={action} api={api}
             listing={listing} />)}
-          <Button asChild size="sm" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`}>Download</a></Button>
+          <Button asChild size="icon" variant="outline"><a href={file.download} aria-label={`Download ${file.title}`} title="Download"><Download aria-hidden className="h-4 w-4" /></a></Button>
         </div>
       </CardContent>
     </Card>
@@ -780,7 +839,7 @@ function FilesPart({ part, api, listing }: { part: Part; api: Api; listing: JobL
         {files.map((file) => <FileCard key={file.id} file={file} partId={part.id!} api={api} listing={listing} />)}
       </div>
       {uploads.map((upload) => <UploadFile key={upload.kind} upload={upload} api={api} />)}
-      {part.downloadAll && <Button asChild variant="outline"><a href={part.downloadAll.url}>Download all <span className="sr-only">{part.downloadAll.title}</span></a></Button>}
+      {part.downloadAll && <Button asChild variant="outline"><a href={part.downloadAll.url}><Download aria-hidden className="mr-2 h-4 w-4" />{part.downloadAll.title}</a></Button>}
     </div>
   );
 }
@@ -796,7 +855,10 @@ function Body({ part, api, listing, addon, page, ...location }: { part: Part; ap
     case "files": return <FilesPart part={part} api={api} listing={listing} />;
     case "choice": return managed || part.continuable ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyChoicePart key={part.action} part={part} api={api} {...location} />;
-    case "steps": return <StepsPart part={part} addon={addon} />;
+    case "steps":
+      if (!part.steps?.some((step: any) => step.action)) return <StepsPart part={part} addon={addon} />;
+      return managed ? <ManagedStepRail key={part.id} part={part} api={api} listing={listing} {...location} />
+        : <LegacyStepRail key={part.id} part={part} api={api} {...location} />;
     case "people": return <PeoplePart part={part} addon={addon} page={page} />;
     case "note": return part.noteId ? <Link className="underline" to={`/dashboard/notes/${part.noteId}`}>{part.title || "Open the note"}</Link> : <p className="text-sm text-muted-foreground">That note is not there yet.</p>;
     default: return <p className="text-sm text-muted-foreground">This part is not available in this version of the notebook.</p>;
