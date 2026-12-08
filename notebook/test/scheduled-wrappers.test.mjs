@@ -26,9 +26,11 @@ test('the nightly cleanup wrapper removes an old run file and logs it',needs,t=>
  const long=new Date(Date.now()-60*86400000);fs.utimesSync(old,long,long);
  // Its home and its temporary folder are the test's own, so the disk keeper never reads this
  // computer's add-ons and never sweeps its temporary folder; the folder carries the mark the keeper
- // asks of every temporary folder it sweeps under a test.
+ // asks of every temporary folder it sweeps under a test. It runs as a computer's cleanup, not a
+ // server's, even inside the server image's test run (whose image sets GODSPEED_REVISION, which makes
+ // it a server), so the server's /tmp and /var/tmp are never among its folders.
  const tmp=path.join(root,'tmp');fs.mkdirSync(tmp);fs.writeFileSync(path.join(tmp,'.godspeed-test-temp'),'');
- const r=run(STARTING_ROUTINES.find(s=>s.key==='cleanup').script,{HOME:root,USERPROFILE:root,TMPDIR:tmp,TEMP:tmp,TMP:tmp});
+ const r=run(STARTING_ROUTINES.find(s=>s.key==='cleanup').script,{HOME:root,USERPROFILE:root,TMPDIR:tmp,TEMP:tmp,TMP:tmp,GODSPEED_WEB_ADDRESS:'',GODSPEED_REVISION:''});
  assert.equal(r.status,0,r.stderr);
  assert.ok(!fs.existsSync(old));
  assert.match(r.stderr,/research: freed .* in 1 file/);

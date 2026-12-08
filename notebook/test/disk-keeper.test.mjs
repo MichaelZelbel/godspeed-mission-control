@@ -123,17 +123,16 @@ test('temporary files: on a desktop only the person\'s own entries, on a server 
 
 test('root never walks a tree another account can change: it removes it as that account, or leaves it',linuxOnly,t=>{
  const f=fixture(t),theirs=oldTree(path.join(f.tmp,'theirs')),shared=oldTree(path.join(f.tmp,'root-shared')),closed=oldTree(path.join(f.tmp,'root-closed'));
- const real=fs.lstatSync,mine=real(f.base).uid,inside=(p,dir)=>p===dir||p.startsWith(dir+path.sep);
+ const real=fs.lstatSync,other=4242,inside=(p,dir)=>p===dir||p.startsWith(dir+path.sep);
  // Everything reads as root's own and closed to others, except the tree of another account and one root
- // owns but anybody may write in.
+ // owns but anybody may write in. Who runs the test does not matter: in the image's test run it is root.
  t.mock.method(fs,'lstatSync',(p,...rest)=>{
   const s=real(p,...rest),q=String(p);
-  if(inside(q,theirs))return s;
   const mode=inside(q,shared)&&s.isDirectory()?s.mode|0o777:s.mode&~0o022;
-  return Object.create(s,{uid:{value:0},mode:{value:mode}});
+  return Object.create(s,{uid:{value:inside(q,theirs)?other:0},mode:{value:mode}});
  });
  const calls=[],result=run(f,{uid:0,server:true,run:rmAs(calls)});
- assert.deepEqual(calls,[['rm',['-rf','--',theirs],mine]],'another account\'s tree goes by rm run as that account');
+ assert.deepEqual(calls,[['rm',['-rf','--',theirs],other]],'another account\'s tree goes by rm run as that account');
  assert.ok(gone(theirs));assert.ok(gone(closed),'root\'s own closed tree is removed in place');
  assert.ok(there(shared),'a tree root owns but others may change stays');
  assert.equal(result.steps.find(s=>s.step==='temp').kept['others can change it'],1);
