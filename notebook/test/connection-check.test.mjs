@@ -316,9 +316,10 @@ test('the GitHub probe only reads the remote',async t=>{
  assert.deepEqual(calls,[['ls-remote','--heads','origin','main']]);
 });
 
-test('the probes cover exactly the connections Settings names, in the same order',()=>{
- assert.deepEqual(Object.keys(CONNECTIONS),Object.keys(CONNECTION_NAMES));
- assert.deepEqual(Object.keys(defaultProbes({store:{},home:'x',server:true})),Object.keys(CONNECTION_NAMES));
+test('the probes cover exactly the connections Settings names, in the same order; the disk is no probe',()=>{
+ const connections=Object.keys(CONNECTION_NAMES).filter(name=>name!=='disk');
+ assert.deepEqual(Object.keys(CONNECTIONS),connections);
+ assert.deepEqual(Object.keys(defaultProbes({store:{},home:'x',server:true})),connections,'on a server the disk is checkDisk\'s, never a probe that opens a deadline');
 });
 
 test('a recovery closes only its own connection\'s deadline, never another that closes itself',async t=>{
@@ -421,13 +422,15 @@ test('the disk: below 80% nothing runs; from 80% Godspeed frees space itself; st
  const {store}=fixture(t),state={reading:70,after:70,freed:0},{runs,disk}=diskStandIns(state);
  let result=await checkDisk({store,home:'/srv/hermes',day:D1,...disk});
  assert.deepEqual(runs,[],'below 80% the keeper waits for the night');assert.deepEqual(result,{percent:70,ran:false,told:false});
+ const diskEntry=()=>JSON.parse(fs.readFileSync(path.join(store.state,RECORD_FILE),'utf8')).connections.disk;
+ assert.deepEqual(diskEntry(),{set_up:true,ok:true,percent:70},'a reminder waiting for the disk finds it working');
  Object.assign(state,{reading:82,after:79,freed:3*GB});
  result=await checkDisk({store,home:'/srv/hermes',day:D1,...disk});
  assert.deepEqual(runs,[{root:store.root,home:'/srv/hermes',server:true}],'at 82% the keeper runs at once');
  assert.deepEqual(result,{percent:79,ran:true,told:false});assert.deepEqual(diskNotices(store),[],'space came back, so nothing is said');
  Object.assign(state,{reading:90,after:88,freed:9*GB});
  result=await checkDisk({store,home:'/srv/hermes',day:D2,...disk});
- assert.equal(result.told,true);
+ assert.equal(result.told,true);assert.equal(diskEntry().ok,false,'and not working while it stays full');
  const [notice]=diskNotices(store);
  assert.equal(diskNotices(store).length,1);
  assert.match(notice.text,/disk is 88% full/);assert.match(notice.text,/already removed 12 GB/,'what both runs freed this week');

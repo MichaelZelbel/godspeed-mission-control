@@ -282,6 +282,9 @@ export async function checkDisk({store,home,day,due=runDue,percent=diskPercent,k
   catch{failures.push('the notice');}
  }
  writeKeeperRecord(store.root,record,atomic);
+ // A reminder that waits for the disk (tools/due.js, connection-ok) reads it from the check's record: working under KEEP_BELOW.
+ try{const saved=readCheckRecord(store);atomic(path.join(store.state,RECORD_FILE),JSON.stringify({...saved,day:saved.day||day,connections:{...saved.connections,disk:{set_up:true,ok:reading<KEEP_BELOW,percent:reading}}},null,2)+'\n');}
+ catch{failures.push('the check\'s record');}
  if(failures.length)throw new Error('The disk check could not finish: '+failures.join(', '));
  return {percent:reading,ran,told};
 }
