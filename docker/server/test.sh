@@ -466,6 +466,11 @@ DOCKER
   mkdir -p "$KB/empty-proc"
   out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_PROC="$KB/empty-proc" GODSPEED_KEEPER_UID=4242424 KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
   check "and so does this machine's own /tmp, left at its default" bash -c "[ $rc = 3 ] && grep -q 'given /tmp' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
+  mkdir -p "$KB/bare" "$KB/elsewhere"
+  out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/bare" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
+  check "and so does a test that gives it no temporary folder at all, before Docker is asked anything" bash -c "[ $rc = 3 ] && grep -q 'no temporary folder at all' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
+  out="$(env PATH="$KB/bin:$PATH" GODSPEED_TEST_RUN_DIR="$KB/elsewhere" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$H" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
+  check "and a Docker that is not the test's own stand-in" bash -c "[ $rc = 3 ] && grep -q 'stand-in for Docker' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
   out="$(env -u GODSPEED_TEST_RUN_DIR PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/unmarked" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" GODSPEED_DISK_PERCENT=50 bash docker/server/disk-keeper.sh 2>&1)"
   check "outside a test the same folder is swept" test ! -e "$KB/unmarked/tmp/old"
 else

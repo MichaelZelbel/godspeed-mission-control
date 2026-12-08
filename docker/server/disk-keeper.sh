@@ -30,7 +30,8 @@
 # the server's /, for the temporary folders and the places it measures), GODSPEED_PROC (the /proc it
 # reads), GODSPEED_DISK_PERCENT (a reading) and GODSPEED_KEEPER_UID (the account it takes itself for).
 # Under a test (GODSPEED_TEST_RUN_DIR or NODE_TEST_CONTEXT set) it sweeps only temporary folders the
-# test made and marked with .godspeed-test-temp; given any other, it stops before it does anything.
+# test made and marked with .godspeed-test-temp and asks only a stand-in for Docker inside the test's
+# folder; given any other folder, no folder at all, or another Docker, it stops before it does anything.
 # =============================================================================
 set -uo pipefail
 
@@ -289,16 +290,16 @@ places_json() {
 }
 
 tell_container() { # <percent or empty> <bytes freed this week>
-  local file places=""
+  local places=""
   [ -n "$1" ] && [ "$1" -ge "$TELL_AT" ] && places="$(places_json)"
-  file="$(mktemp "$STATE/host-disk.XXXXXX")" || return 1
+  TOLD_FILE="$(mktemp "$STATE/host-disk.XXXXXX")" || return 1
   printf '{"format":1,"at":"%s","percent":%s,"freed_week":%s,"places":[%s]}\n' \
-    "$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" "${1:-null}" "$2" "$places" > "$file"
+    "$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" "${1:-null}" "$2" "$places" > "$TOLD_FILE"
   # Written by the container's own account into its own folder, so nothing in it belongs to root.
   compose exec -T --user hermes "$SERVICE" sh -c 'mkdir -p "$1" && cat > "$1/host-disk.json.new" && mv -f "$1/host-disk.json.new" "$1/host-disk.json"' \
-    _ "$WORKSPACE/.godspeed" < "$file" >/dev/null 2>&1
+    _ "$WORKSPACE/.godspeed" < "$TOLD_FILE" >/dev/null 2>&1
   local rc=$?
-  rm -f "$file"
+  rm -f "$TOLD_FILE"
   return $rc
 }
 
@@ -307,16 +308,27 @@ tell_container() { # <percent or empty> <bytes freed this week>
 main() {
   mkdir -p "$STATE" || { say "The disk keeper cannot write in $STATE."; exit 1; }
   temp_folders
+  # Under a test: at least one temporary folder, every one of them made and marked by the test, and
+  # no Docker but a stand-in inside the test's own folder. Anything else stops the run here.
   if under_test; then
-    local folder unmarked=()
+    local folder unmarked=() docker_at run_dir
     for folder in "${FOLDERS[@]}"; do [ -f "$folder/$TEST_MARK" ] || unmarked+=("$folder"); done
-    if [ "${#unmarked[@]}" -gt 0 ]; then
-      say "Under a test the disk keeper sweeps only temporary folders the test made and marked with $TEST_MARK, and it was given ${unmarked[*]}, so nothing was swept."
+    if [ "${#FOLDERS[@]}" -eq 0 ] || [ "${#unmarked[@]}" -gt 0 ]; then
+      say "Under a test the disk keeper sweeps only temporary folders the test made and marked with $TEST_MARK, and it was given ${unmarked[*]:-no temporary folder at all}, so nothing was swept."
       exit 3
     fi
+    docker_at="$(command -v docker 2>/dev/null)" && docker_at="$(readlink -f -- "$docker_at")"
+    run_dir="$(readlink -f -- "${GODSPEED_TEST_RUN_DIR:-/nonexistent}" 2>/dev/null)"
+    if [ -n "$docker_at" ]; then
+      case "$docker_at" in "${run_dir:-/nonexistent}"/*) ;; *)
+        say "Under a test the disk keeper asks only a stand-in for Docker inside the test's own folder, and docker here is $docker_at, so nothing was done."
+        exit 3 ;;
+      esac
+    fi
   fi
-  # One run at a time.
+  # One run at a time, and nothing of its own left behind when it stops early.
   if command -v flock >/dev/null 2>&1; then exec 9>"$STATE/disk-keeper.lock"; flock -n 9 || exit 0; fi
+  trap 'rm -f -- "${OPEN:-}" "${TOLD_FILE:-}"' EXIT
 
   local before after week
   before="$(disk_percent)"
