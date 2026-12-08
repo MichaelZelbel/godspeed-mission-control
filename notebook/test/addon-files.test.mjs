@@ -43,7 +43,7 @@ if(verb==='pages'){
   }
   const jobs=listing==='other'?[{part:'other',job:'other-attempt'}]:listing==='listed'&&slot()?[{...slot().scope,job:slot().job}]:[];
   response({format:1,pages:[{id:'photos',title:'Your photos',...(listing==='omitted'?{}:{jobs}),parts:[
-    {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
+    {kind:read('board.json',false)?'app-board':'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest',continuable:read('continuable.json',false)},
     {kind:'action',id:'other',action:'other',label:'Other action'},
@@ -304,6 +304,7 @@ test('bounded upload hands off a private local file, preserves adopted bytes and
   }
   const before=mappings();
   const successForm=form('photo.png','user photo');
+  successForm.set('app','feeld');
   const success=readActionReply(await (await w.request(upload,{body:successForm})).json(),{terminal:true});
   assert.equal(success.state,'done');
   const handed=w.read('handoff.json');
@@ -314,8 +315,9 @@ test('bounded upload hands off a private local file, preserves adopted bytes and
   assert.equal(await (await w.request(files+'/item/adopted')).text(),'user photo');
 });
 
-test('an upload forwards bounded app context and cleans staging',async t=>{
+test('an app board upload forwards bounded app context and cleans staging',async t=>{
   const w=await world(t);
+  w.write('board.json',true);
   const upload=(await (await w.request(page)).json()).parts[0].uploads[0].url;
   const form=new FormData();
   form.set('file',new Blob(['app photo'],{type:'image/png'}),'app.png');

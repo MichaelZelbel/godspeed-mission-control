@@ -799,10 +799,13 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(req.method==='POST'&&kind){
           const {form,file}=await multipartFile(req,`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB.`);
           const page=await addonNotebook.page(addonId,pageId,{strict:true});
-          const upload=page?.parts.find(p=>p.id===partId)?.uploads?.find(u=>u.kind===kind);
+          const part=page?.parts.find(p=>(p.kind==='files'||p.kind==='app-board')&&p.id===partId);
+          const upload=part?.uploads.find(u=>u.kind===kind);
           if(!upload)return missing();
           if(res.destroyed)return;
-          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file,addonUploadInput(form)));
+          // Only the app board says which app an upload is for; a files part's upload carries the file alone.
+          const input=part.kind==='app-board'?addonUploadInput(form):{};
+          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file,input));
         }
         if(req.method==='GET'&&!kind){
           const signedIn=()=>auth.authorized(req);
