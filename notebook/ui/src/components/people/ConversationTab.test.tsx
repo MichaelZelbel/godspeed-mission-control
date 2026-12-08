@@ -302,19 +302,15 @@ it("consumes each Timeline action once and sends only the current draft", async 
 });
 
 
-it("keeps readable history around damaged rows and enables chat after a healthy retry", async () => {
-  const valid = [{ role: "user", content: "Before" }, { role: "assistant", content: "After" }];
-  const historyRead = vi.fn()
-    .mockResolvedValueOnce(Response.json({ data: [valid[0], { role: "user", content: 3 }, valid[1]] }))
-    .mockResolvedValueOnce(Response.json({ data: valid }));
+it("keeps readable history and the composer when a stored row is unreadable, also on retry", async () => {
+  const stored = [{ role: "user", content: 3 }, { role: "assistant", content: "After" }];
+  const historyRead = vi.fn(async () => Response.json({ data: stored }));
   view({ historyRead });
 
   expect(await screen.findByText("After", undefined, WAIT)).toBeVisible();
-  expect(screen.getByText("Before")).toBeVisible();
-  expect(screen.getByRole("alert")).toHaveTextContent("Could not load conversation history.");
-  expectNoComposer();
-  fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
   expect(await screen.findByRole("textbox", { name: "Message" }, WAIT)).toBeEnabled();
+  expect(screen.queryByText("Could not load conversation history.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry history" })).toBeNull();
 });
 
 it("retries a failed Context edit on the next blur without needing another change", async () => {

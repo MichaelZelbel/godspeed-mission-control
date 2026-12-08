@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WAIT } from "@/test/wait-limits";
 import { Chat } from "./Chat";
@@ -97,4 +97,21 @@ it("keeps the restored inline position after a full-screen reply schedules a scr
   expect(restored.scrollTop).toBe(500);
   expect(inlineScroll).not.toHaveBeenCalled();
   expect(dialogScroll).not.toHaveBeenCalled();
+});
+
+it("returns focus to the inline Full screen button when full screen closes", async () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Chat personId="contact-id" personName="Mara Klein" settings={{ status: "loading" }} retrySettings={vi.fn()} />
+    </QueryClientProvider>,
+  );
+  await screen.findByText("Saved message 50", undefined, WAIT);
+  const button = screen.getByRole("button", { name: "Full screen" });
+  button.focus();
+  fireEvent.click(button);
+  const dialog = screen.getByRole("dialog");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Full screen" })));
 });

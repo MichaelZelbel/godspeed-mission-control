@@ -38,6 +38,7 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
   const [historyAttempt, retryHistory] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
   const inlineScrollTop = useRef<number | undefined>(undefined);
   const getViewport = useCallback(
     () => scrollRef.current?.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]"),
@@ -73,7 +74,8 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
       if (!current) return;
       const readable = data.filter(validSavedMessage);
       setMessages(data.length ? readable.map(({ role, content }) => ({ role, content })) : [{ role: "assistant", content: `Hi - I'm ${BRAND.personaName}. I can help you think through conversations, memories, and context around ${personName}.` }]);
-      setHistoryStatus(readable.length === data.length ? "ready" : "error");
+      // Unreadable rows are skipped; only a history with nothing readable in it counts as a failed read.
+      setHistoryStatus(data.length > 0 && readable.length === 0 ? "error" : "ready");
     };
     void loadHistory().catch(() => { if (current) setHistoryStatus("error"); });
     return () => { current = false; };
@@ -133,11 +135,11 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
     }
   };
 
-  const content = (
+  const renderContent = (inline: boolean) => (
     <Card className="flex h-[620px] flex-col">
       <CardHeader className="flex-row items-center justify-between space-y-0 pb-3">
         <CardTitle className="flex items-center gap-2 text-base"><Sparkles className="h-4 w-4 text-primary" /> {BRAND.personaName} with {personName}</CardTitle>
-        <Button aria-label={fullscreen ? "Exit full screen" : "Full screen"} variant="ghost" size="icon" onClick={toggleFullscreen}>
+        <Button ref={inline ? fullscreenButton : undefined} aria-label={fullscreen ? "Exit full screen" : "Full screen"} variant="ghost" size="icon" onClick={toggleFullscreen}>
           {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
         </Button>
       </CardHeader>
@@ -171,11 +173,12 @@ export function Chat({ personId, personName, settings, retrySettings }: ChatProp
   );
 
   return <>
-    {!fullscreen && content}
+    {!fullscreen && renderContent(true)}
     <Dialog open={fullscreen} onOpenChange={setFullscreen}>
-      <DialogContent className="max-w-5xl p-0" aria-describedby={undefined}>
+      <DialogContent className="max-w-5xl p-0" aria-describedby={undefined}
+        onCloseAutoFocus={event => { event.preventDefault(); fullscreenButton.current?.focus(); }}>
         <DialogTitle className="sr-only">Conversation with {personName}</DialogTitle>
-        {content}
+        {renderContent(false)}
       </DialogContent>
     </Dialog>
   </>;
