@@ -171,34 +171,96 @@ describe("My apps pointer sorting", () => {
     } finally { await context.close(); }
   }, 60_000);
 
-  it("moves an app with a phone touch drag while its source row stays put", async () => {
+  it("moves an app with a finger on its handle, keeps the source row still, and Escape or lifting outside cancels", async () => {
     const { page, context, commands } = await open(390, 844, true);
     try {
-      const destination = '[data-drop-section="candidate"]';
-      await page.locator(destination).evaluate(section => section.scrollIntoView({ block: "center" }));
-      const from = await point(page, 'button[aria-label="Drag Feeld to arrange it"]');
-      const target = await point(page, destination);
-      const source = page.locator('[data-app-row="feeld"]:not([data-drag-overlay])');
+      await page.evaluate(() => {
+        const types: string[] = [];
+        Object.assign(window, { pointerTypes: types });
+        document.addEventListener("pointerdown", event => types.push(event.pointerType), true);
+      });
+      const session = await context.newCDPSession(page);
+      const finger = (type: "touchStart" | "touchMove", x: number, y: number) =>
+        session.send("Input.dispatchTouchEvent", { type, touchPoints: [{ x, y }] });
+      const lift = () => session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      const handle = 'button[aria-label="Drag Feeld to arrange it"]';
+      const preview = page.locator('[data-drag-overlay="true"]');
+      const feeldIn = (section: string) => page.locator(`[data-drop-section="${section}"] [data-app-row="feeld"]:not([data-drag-overlay])`);
+
+      await page.locator('[data-drop-section="candidate"]').evaluate(section => section.scrollIntoView({ block: "center" }));
+      const from = await point(page, handle);
+      const target = await point(page, '[data-app-row="hinge"]');
+      expect(from.y).toBeGreaterThan(0);
+      expect(target.y).toBeLessThan(844);
+      const source = feeldIn("in-use");
       const sourceOffset = () => source.evaluate(row => {
         const box = row.getBoundingClientRect();
         const section = row.closest("[data-drop-section]")!.getBoundingClientRect();
         return { x: box.x - section.x, y: box.y - section.y, width: box.width, height: box.height };
       });
       const originalOffset = await sourceOffset();
-      expect(from.y).toBeGreaterThan(0);
-      expect(target.y).toBeLessThan(844);
-      const session = await context.newCDPSession(page);
-      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+      await finger("touchStart", from.x, from.y);
       for (let step = 1; step <= 14; step++) {
-        const y = from.y + (target.y - from.y) * step / 14;
-        await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y }] });
+        await finger("touchMove", from.x, from.y + (target.y - from.y) * step / 14);
         await page.evaluate(() => new Promise(requestAnimationFrame));
         expect(await sourceOffset()).toEqual(originalOffset);
       }
-      await expect.poll(() => page.locator('[data-drag-overlay="true"]').count()).toBe(1);
-      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      await expect.poll(() => commands.map(({ action, input }) => [action, input.section]))
-        .toEqual([["app-move", "candidate"]]);
+      await expect.poll(() => preview.count()).toBe(1);
+      const previewBox = (await preview.boundingBox())!;
+      expect(from.x).toBeGreaterThanOrEqual(previewBox.x);
+      expect(from.x).toBeLessThanOrEqual(previewBox.x + previewBox.width);
+      expect(target.y).toBeGreaterThanOrEqual(previewBox.y);
+      expect(target.y).toBeLessThanOrEqual(previewBox.y + previewBox.height);
+      if (SHOTS) await page.screenshot({ path: join(SHOTS, "phone-touch-mid-drag.png") });
+      await lift();
+      await expect.poll(() => commands.map(({ action, input }) => [action, input]))
+        .toEqual([["app-move", { app: "feeld", section: "candidate", index: "0" }]]);
+      expect(await feeldIn("candidate").count()).toBe(1);
+      expect(await page.evaluate(() => (window as unknown as { pointerTypes: string[] }).pointerTypes)).toEqual(["touch"]);
+
+      const escapeFrom = await point(page, handle);
+      const parked = await point(page, '[data-drop-section="parked"]');
+      await finger("touchStart", escapeFrom.x, escapeFrom.y);
+      for (let step = 1; step <= 10; step++) {
+        await finger("touchMove", escapeFrom.x, escapeFrom.y + (parked.y - escapeFrom.y) * step / 10);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      }
+      await expect.poll(() => preview.count()).toBe(1);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => preview.count()).toBe(0);
+      await lift();
+
+      const outsideFrom = await point(page, handle);
+      await finger("touchStart", outsideFrom.x, outsideFrom.y);
+      for (let step = 1; step <= 10; step++) {
+        await finger("touchMove", outsideFrom.x + (2 - outsideFrom.x) * step / 10, outsideFrom.y + (2 - outsideFrom.y) * step / 10);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+      }
+      await expect.poll(() => preview.count()).toBe(1);
+      await lift();
+      await expect.poll(() => preview.count()).toBe(0);
+      await page.waitForTimeout(100);
+      expect(commands).toHaveLength(1);
+      expect(await feeldIn("candidate").count()).toBe(1);
+      expect(await page.evaluate(() => (window as unknown as { pointerTypes: string[] }).pointerTypes)).toEqual(["touch", "touch", "touch"]);
+
+      // Only the handle takes the finger: a swipe on the rest of a row still scrolls the page.
+      const scrolled = () => page.locator('[data-drop-section="candidate"]').evaluate(section => {
+        let element: Element | null = section;
+        let total = 0;
+        while (element) { total += element.scrollTop; element = element.parentElement; }
+        return total;
+      });
+      const before = await scrolled();
+      const row = await point(page, '[data-app-row="okcupid"] h3');
+      expect(row.y).toBeGreaterThan(250);
+      expect(row.y).toBeLessThan(844);
+      await finger("touchStart", row.x, row.y);
+      for (let step = 1; step <= 10; step++) await finger("touchMove", row.x, row.y - 20 * step);
+      await lift();
+      await expect.poll(scrolled).toBeGreaterThan(before);
+      expect(await preview.count()).toBe(0);
+      expect(commands).toHaveLength(1);
     } finally { await context.close(); }
   }, 60_000);
 
