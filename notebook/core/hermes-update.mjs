@@ -57,15 +57,27 @@ export function releaseCandidates(releases){
   .filter(release=>release.version&&!release.prerelease&&Number.isFinite(release.at));
 }
 
-export function eligibleRelease(releases,installed,now=Date.now(),failed={}){
- const current=versionOf(installed);if(!current)return null;
- const newest=releaseCandidates(releases).filter(item=>!item.prerelease).sort((a,b)=>compare(b.version,a.version))[0];
- if(!newest||newest.version.split('.')[0]!==current.split('.')[0]||compare(newest.version,current)<=0||now-newest.at<WAIT||failed[newest.version]&&now-Date.parse(failed[newest.version])<RETRY)return null;
- return newest;
+export const readTestedTag=()=>{try{return JSON.parse(fs.readFileSync(new URL('./hermes-tested.json',import.meta.url),'utf8')).tag||null;}catch{return null;}};
+const plural=(n,word)=>n+' '+word+(n===1?'':'s');
+// The update goes to the newest stable release, as `hermes update` does. It is taken once the first stable
+// release newer than the installed one is a week old and the newest one is a day old. A newer main version
+// (the first number) is taken only when Godspeed was tested with it (hermes-tested.json).
+export function releaseDecision(releases,installed,now=Date.now(),failed={},tested=readTestedTag()){
+ const current=versionOf(installed);if(!current)return {reason:'Hermes did not report its installed version.'};
+ const newer=releaseCandidates(releases).filter(item=>!item.prerelease&&compare(item.version,current)>0).sort((a,b)=>compare(a.version,b.version));
+ if(!newer.length)return {reason:'Hermes is up to date.'};
+ const first=newer[0],newest=newer[newer.length-1],major=Number(newest.version.split('.')[0]),testedMajor=versionOf(tested)?Number(versionOf(tested).split('.')[0]):Number(current.split('.')[0]);
+ if(major>Math.max(testedMajor,Number(current.split('.')[0])))return {reason:'Hermes '+major+'.0 waits until Godspeed has been tested with it.'};
+ if(now-first.at<WAIT){const days=Math.ceil((WAIT-(now-first.at))/DAY);return {reason:'Hermes '+first.version+' is not a week old yet; the update is taken in about '+plural(days,'day')+'.'};}
+ if(now-newest.at<DAY)return {reason:'Hermes '+newest.version+' came out less than a day ago; it is taken tomorrow at 04:15.'};
+ if(failed[newest.version]&&now-Date.parse(failed[newest.version])<RETRY){const days=Math.ceil((RETRY-(now-Date.parse(failed[newest.version])))/DAY);return {reason:'Hermes '+newest.version+' did not work here; it is tried again in about '+plural(days,'day')+'.'};}
+ return {target:newest};
 }
 
+export const eligibleRelease=(releases,installed,now,failed,tested)=>releaseDecision(releases,installed,now,failed,tested).target||null;
+
 export class HermesUpdate{
- constructor({store,descriptor,ask,run=runChild,now=clockNow,platform=process.platform,getuid=()=>process.getuid?.(),isDocker=()=>false,fetcher=globalThis.fetch,lifecycle=null,releaseLimit=RELEASE_LIMIT,releaseUrl=HERMES_RELEASES_URL}={}){Object.assign(this,{store,descriptor,ask,run,now,platform,getuid,isDocker,fetcher,lifecycle,releaseLimit,releaseUrl});this.running=null;}
+ constructor({store,descriptor,ask,run=runChild,now=clockNow,platform=process.platform,getuid=()=>process.getuid?.(),isDocker=()=>false,fetcher=globalThis.fetch,lifecycle=null,releaseLimit=RELEASE_LIMIT,releaseUrl=HERMES_RELEASES_URL,tested=readTestedTag}={}){Object.assign(this,{store,descriptor,ask,run,now,platform,getuid,isDocker,fetcher,lifecycle,releaseLimit,releaseUrl,tested});this.running=null;}
  state(){return readHermesUpdate(this.store);}
  save(next){atomic(path.join(this.store.state,UPDATE_FILE),JSON.stringify(next,null,2)+'\n');return next;}
  setEnabled(enabled){return this.save({...transactionState(this.state()),enabled});}
@@ -161,8 +173,8 @@ export class HermesUpdate{
    return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
   }
   const listed=await this.releases();if(listed.error)return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error:listed.error}}).output});
-  let target;try{target=eligibleRelease(listed.releases,installed,this.now().getTime(),this.state().failed);}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
-  if(!target)return this.record({result:'skipped',version:installed,reason:'No eligible stable Hermes release is ready.'});
+  let decision,target;try{decision=releaseDecision(listed.releases,installed,this.now().getTime(),this.state().failed,this.tested());target=decision.target;}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
+  if(!target)return this.record({result:'skipped',version:installed,reason:decision.reason||'No eligible stable Hermes release is ready.'});
   const preview=await this.command(eligible.executable,['update','--check'],{cwd:eligible.source});if(preview.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not check its stable release.',detail:failure({step:'update check',result:preview}).output});
   if(versionOf(preview.stdout)!==target.version)return this.record({result:'skipped',version:installed,reason:'Hermes did not offer the eligible stable release.'});
   const stopped=await this.command(eligible.executable,['gateway','stop'],{cwd:eligible.source});if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});

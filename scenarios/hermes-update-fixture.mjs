@@ -28,7 +28,7 @@ const fixtureReleases = () => {
 };
 
 if (metadata) {
-  const now = Date.parse('2026-11-07T04:15:30Z');
+  const now = Date.parse('2026-11-08T04:15:30Z');
   const releases = fixtureReleases().map(release => ({ version: release.version, healthy: release.healthy, age_days: Math.floor((now - Date.parse(release.published)) / 86400000) }));
   process.stdout.write(`${JSON.stringify(releases)}\n`);
   process.exit(0);
@@ -118,7 +118,7 @@ for (const [version, healthy, published] of [
   ['1.0.0', true, '2026-10-20T00:00:00Z'],
   ['1.1.0', true, '2026-10-29T00:00:00Z'],
   ['1.2.0', false, '2026-10-30T00:00:00Z'],
-  ['1.3.0', true, '2026-11-04T00:00:00Z'],
+  ['1.3.0', true, '2026-11-07T20:00:00Z'],
 ]) {
   await writeFile(join(dir, 'release.json'), JSON.stringify({ version, healthy, published }) + '\n');
   await writeFile(join(dir, 'bin', 'hermes'), command);
