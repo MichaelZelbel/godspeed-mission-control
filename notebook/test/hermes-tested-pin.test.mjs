@@ -48,6 +48,12 @@ test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the teste
     const source=read(file);
     assert.match(source,/notebook\/core\/hermes-tested\.json/,file);
     assert.match(source,/^ *export KB_HERMES_COMMIT$/m,file);
+    // Its own Hermes install line, before the shared installer, so a stage that still names an older
+    // kit-bootstrap (one that ignores KB_HERMES_COMMIT) is pinned all the same.
+    const run=source.split('\n').filter(l=>!/^\s*#/.test(l)&&l.includes('hermes-agent.nousresearch.com/install.sh'));
+    assert.equal(run.length,1,file);
+    assert.match(run[0],/bash -s -- --non-interactive --commit "\$KB_HERMES_COMMIT"/,file);
+    assert.ok(source.indexOf(run[0])<source.indexOf('bash -c "$SCRIPT"'),file+': Hermes is installed before the shared installer runs');
     assert.doesNotMatch(source,new RegExp(tested.commit),file+' does not copy the commit');
   }
 });

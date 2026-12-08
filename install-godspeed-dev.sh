@@ -31,6 +31,18 @@ if [[ "$KB_HERMES_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
 elif ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
   echo 'The Hermes version this commit was tested with could not be read.' >&2; exit 1
 fi
+# Hermes, pinned, before the shared installer runs. The shared installer's own Hermes step only
+# honours the pin from kit-bootstrap v2.19, and a stage may still name an older one, so this
+# installs the tested Hermes here when none is on this computer (the same test the shared
+# installer uses); it then finds Hermes already here and leaves it alone. Stops, rather than
+# going on unpinned, when it cannot.
+if [ -n "${KB_HERMES_COMMIT:-}" ] && ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+  echo "Installing Hermes (the version this Godspeed was tested with)..." >&2
+  curl -fsSL https://hermes-agent.nousresearch.com/install.sh 2>/dev/null | bash -s -- --non-interactive --commit "$KB_HERMES_COMMIT" >/dev/null 2>&1 || true
+  if ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+    { echo "Nothing else was installed, because Hermes (the version this Godspeed was tested with) could not be installed. Check that this computer has internet and a C compiler, then paste the Godspeed line again." >&2; exit 1; }
+  fi
+fi
 echo "Development installer: version 2 at commit $GODSPEED_PRODUCT_REF (readers use the release installer)." >&2
 SCRIPT=$(curl -fsSL "$ENGINE")
 bash -c "$SCRIPT" setup-godspeed --starter-repo "$STARTER" --godspeed "$root" "$@"

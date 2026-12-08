@@ -73,6 +73,11 @@ function fakeBin(){
     'printf \'%s\\n\' "$*" > "$FAKE_SAID/hook-args"',
     'mkdir -p "$1/.godspeed/integrated-runtime"',
     'printf \'%s\\n\' "$GODSPEED_PRODUCT_REF" > "$1/.godspeed/integrated-runtime/version"',''].join('\n'));
+  const hermesInstaller=dir+'/hermes-install.sh';
+  fs.writeFileSync(hermesInstaller,['#!/bin/sh',
+    '# Hermes own installer, as far as this test reads it: what it was run with, and a program left behind.',
+    'printf "%s\n" "$*" > "$FAKE_SAID/hermes-args"',
+    'mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\n" > "$HOME/.local/bin/hermes"; chmod +x "$HOME/.local/bin/hermes"',''].join('\n'));
   fs.writeFileSync(dir+'/curl',['#!/bin/sh',
     'out=; url=; prev=',
     'for a; do [ "$prev" != -o ] || out=$a; case "$a" in file://*|https://*) url=$a ;; esac; prev=$a; done',
@@ -88,6 +93,7 @@ function fakeBin(){
     '  */kit-bootstrap/*/setup-godspeed.sh) serve "$FAKE_ENGINE" ;;',
     '  */notebook/scripts/install-native-notebook.sh) serve "$FAKE_HOOK" ;;',
     '  */notebook/core/hermes-tested.json) serve "$FAKE_HERMES_TESTED" ;;',
+    '  */hermes-agent.nousresearch.com/install.sh) serve "$FAKE_HERMES_INSTALLER" ;;',
     '  *) fail 22 "The requested URL returned error: 404" ;;',
     'esac',''].join('\n'),{mode:0o755});
   fs.mkdirSync(said);
@@ -99,11 +105,14 @@ function fakeBin(){
 function run(script,{args=[],env={},bin,home}={}){
   const prefix='PATH="$(cygpath -u "$FAKE_BIN" 2>/dev/null || printf %s "$FAKE_BIN"):$PATH"; ';
   const result=spawnSync(bash,['-c',prefix+'exec bash "$0" "$@"',script,...args],{encoding:'utf8',
-    env:{...process.env,GODSPEED_STAGE_REF:'',GODSPEED_STAGE_RAW:'',GODSPEED_V2_INSTALL_DIR:'',
+    env:{...process.env,PATH:pathWithoutHermes,GODSPEED_STAGE_REF:'',GODSPEED_STAGE_RAW:'',GODSPEED_V2_INSTALL_DIR:'',
       HOME:home||scratch('home'),FAKE_BIN:bin.dir,FAKE_CALLS:bin.calls,FAKE_SAID:bin.said,
-      FAKE_ENGINE:bin.engine,FAKE_HOOK:bin.hook,FAKE_HERMES_TESTED:hermesTested,...env}});
+      FAKE_ENGINE:bin.engine,FAKE_HOOK:bin.hook,FAKE_HERMES_TESTED:hermesTested,FAKE_HERMES_INSTALLER:bin.dir+'/hermes-install.sh',...env}});
   return {status:result.status,out:result.stdout,err:result.stderr};
 }
+// The PATH of this machine without any folder that holds a Hermes, so that a developer's own Hermes
+// never decides whether the installer has to install one.
+const pathWithoutHermes=(process.env.PATH||'').split(path.delimiter).filter(d=>d&&!['hermes','hermes.exe','hermes.cmd'].some(n=>fs.existsSync(path.join(d,n)))).join(path.delimiter);
 const asked=bin=>fs.existsSync(bin.calls)?text(bin.calls).trim().split('\n').filter(Boolean):[];
 const settings=bin=>Object.fromEntries(text(bin.said+'/engine-env').trim().split('\n').map(l=>[l.slice(0,l.indexOf('=')),l.slice(l.indexOf('=')+1)]));
 
@@ -155,12 +164,15 @@ test('the commits the installer installs are the ones its stage file names, and 
     KB_BRANCH:commit('b2'),KB_HERMES_COMMIT:JSON.parse(text(hermesTested)).commit,GODSPEED_INTEGRATED_BESIDE:''});
   assert.deepEqual(run1.asked,[run1.where.raw+'/beta/stage/stage.sh',run1.where.raw+'/beta/stage.json',
     'https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/'+commit('a1')+'/notebook/core/hermes-tested.json',
+    'https://hermes-agent.nousresearch.com/install.sh',
     'https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/'+commit('b2')+'/setup-godspeed.sh',
     'https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/'+commit('a1')+'/notebook/scripts/install-native-notebook.sh']);
   // The shared installer is still run the way it was, with the starter repository and the folder.
   assert.equal(text(run1.bin.said+'/engine-args').trim(),
     'setup-godspeed --starter-repo https://github.com/MichaelZelbel/godspeed-mission-control.git --godspeed '+run1.root);
   assert.equal(text(run1.bin.said+'/hook-args').trim(),run1.root);
+  // Hermes was installed before the shared installer ran, at the commit the tested-version file names.
+  assert.equal(text(run1.bin.said+'/hermes-args').trim(),'--non-interactive --commit '+JSON.parse(text(hermesTested)).commit);
   assert.equal(text(run1.root+'/.godspeed/integrated-runtime/version').trim(),commit('a1'));
 });
 

@@ -136,6 +136,18 @@ export GODSPEED_PRODUCT_REF=$product
 export GODSPEED_STARTER_REF=$product
 # The shared installer adds Hermes here; keep it visible to the notebook hook.
 export PATH="$HOME/.local/bin:$PATH"
+# Hermes, pinned, before the shared installer runs. The shared installer's own Hermes step only
+# honours the pin from kit-bootstrap v2.19, and a stage may still name an older one, so this
+# installs the tested Hermes here when none is on this computer (the same test the shared
+# installer uses); it then finds Hermes already here and leaves it alone. Stops, rather than
+# going on unpinned, when it cannot.
+if [ -n "${KB_HERMES_COMMIT:-}" ] && ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+  echo "Installing Hermes (the version this Godspeed was tested with)..." >&2
+  curl -fsSL https://hermes-agent.nousresearch.com/install.sh 2>/dev/null | bash -s -- --non-interactive --commit "$KB_HERMES_COMMIT" >/dev/null 2>&1 || true
+  if ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+    stop "Nothing else was installed, because Hermes (the version this Godspeed was tested with) could not be installed. Check that this computer has internet and a C compiler, then paste the Godspeed line again."
+  fi
+fi
 ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$engine_commit/setup-godspeed.sh
 STARTER=https://github.com/MichaelZelbel/godspeed-mission-control.git
 KB_BRANCH=$engine_commit
