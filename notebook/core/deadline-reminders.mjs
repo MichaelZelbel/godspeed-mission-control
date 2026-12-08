@@ -31,8 +31,10 @@ export function remind(job,{store,query,notices},now=Date.now()){
  for(const d of due){const stage=d.native_file?d.band:!d.due_at?'target':Date.parse(d.due_at)<=now?'overdue':'approaching',key=hash([d.id,d.due_at||d.target_at,stage,...(d.native_file?[new Date(now).toISOString().slice(0,10)]:[])]);if(store.get('notifications',key))continue;changes.push({d,stage,key});if(changes.length===3)break;}
  if(!changes.length)return {verified:true,silent:true,lines:[]};
  const zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=changes.map(({d,stage})=>reminderLine(d,stage,zone,language,now));
- // The note says which day it was said on, so the morning brief can carry that day's lines (remindersOn).
- const note=store.save('notes',{title:'Obligations needing attention',content:lines.join('\n'),source_app:'deadline-reminder',reminder_day:localDay(now,zone)});
+ // The note says which day it was said on, so the morning brief can carry that day's lines (remindersOn),
+ // and which reminder file each line is, so the brief can mark the ones it sent (remindersCarried).
+ const slugs=Object.fromEntries(changes.flatMap(({d},i)=>d.native_file&&d.native_slug?[[lines[i].trim(),d.native_slug]]:[]));
+ const note=store.save('notes',{title:'Obligations needing attention',content:lines.join('\n'),source_app:'deadline-reminder',reminder_day:localDay(now,zone),...(Object.keys(slugs).length?{reminder_slugs:slugs}:{})});
  for(const {d,stage,key} of changes)store.save('notifications',{id:key,deadline_id:d.id,stage,record_id:note.id,status:'ready'});
  if(changes.some(c=>c.d.native_file))dueDelivered(store,changes.filter(c=>c.d.native_file).map(c=>c.d.native_slug),new Date(now));
  return {verified:true,silent:false,record_id:note.id,delivery:'notebook',lines};
@@ -59,4 +61,11 @@ function reminderLine(d,stage,zone,language,now){
 export function remindersOn(query,day){
  const lines=visibleRows(query,'notes').filter(n=>n.source_app==='deadline-reminder'&&n.reminder_day===day&&!n.is_trashed).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).flatMap(n=>String(n.content||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean));
  return [...new Set(lines)].slice(0,3);
+}
+// The reminder files whose line is in the note the brief sent that day. The 08:00 reminders do not
+// say these again; a line the brief left out, or a brief that never went out, marks nothing, and
+// those are said at 08:00 as before (#160).
+export function remindersCarried(query,day,text){
+ const sent=new Set(String(text||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean));
+ return [...new Set(visibleRows(query,'notes').filter(n=>n.source_app==='deadline-reminder'&&n.reminder_day===day&&!n.is_trashed).flatMap(n=>Object.entries(n.reminder_slugs||{})).filter(([line,slug])=>slug&&sent.has(line)).map(([,slug])=>slug))];
 }

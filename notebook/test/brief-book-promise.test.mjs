@@ -29,6 +29,7 @@ function workspace(t){
 }
 const phone=(store,day,metric,value,until)=>store.save('health_observations',{metric,value,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:until});
 const noteOf=(store,result)=>store.get('notes',result.record_id).content;
+const page=(store,slug)=>store.list('deadlines').find(r=>r.native_slug===slug);
 const passes=input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:null;
 const readerFails=input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:true,reason:'Fictional sources checked.'}:{passed:false,reason:'The fictional draft is not useful.',rejection_scope:'non-source',rejected_source_ids:[]}):null;
 // Three days of the week whose phone data stopped before 21:00, each with every phone column.
@@ -308,6 +309,33 @@ test('a date line is in the note\'s language, has its year when that is not this
   store.save('notes',{title:'Obligations needing attention',content:'Hidden fictional form: due Tuesday 8 December.',source_app:'deadline-reminder',reminder_day:today,ai_visibility:'hidden'});
   store.save('notes',{title:'Obligations needing attention',content:'Open fictional form: due Tuesday 8 December.',source_app:'deadline-reminder',reminder_day:today});
   assert.deepEqual(remindersOn(query,today),['Open fictional form: due Tuesday 8 December.']);
+ }
+});
+
+test('a reminder the brief sent is not said again by the 08:00 reminders, and one it did not send still is',async t=>{
+ const {dueCommand}=await import('../core/native-due.mjs'),{remind,remindersOn}=await import('../core/deadline-reminders.mjs');
+ // The reminder files and `mc-due today` go by the real day, so this brief runs on it too.
+ const at=new Date(),day=at.toISOString().slice(0,10);
+ const add=store=>dueCommand(store,['add','fictional-form','--title','Send the fictional form','--from',day,'--to',day,'--done-when','The fictional form is sent','--cost','A fictional late fee']);
+ {
+  const {store,query}=workspace(t);add(store);
+  const provider=async input=>passes(input)||'One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.';
+  const result=await briefing({id:'brief-promise-carried'},{store,query,provider,now:at}),content=noteOf(store,result);
+  const [line]=remindersOn(query,day);assert.ok(line&&content.split('\n').includes(line),'the brief carries the reminder: '+content);
+  assert.doesNotMatch(dueCommand(store,['today']).result,/fictional form/i,'said in the brief, so silent at 08:00');
+  assert.match(page(store,'fictional-form').log,new RegExp('- '+day+' SAID morning-brief'));
+  assert.doesNotMatch(page(store,'fictional-form').log,new RegExp('- '+day+' SAID brief\\b'),'one mention that day, not two');
+ }
+ {
+  // The brief ran its reminders and then never went out: the 08:00 reminders say it.
+  const {store,query}=workspace(t);add(store);
+  remind({},{store,query},at.getTime());
+  assert.match(dueCommand(store,['today']).result,/fictional form/i,'not in a brief that went out, so said at 08:00');
+ }
+ {
+  // A day with the brief off: the 08:00 reminders say it, as before.
+  const {store}=workspace(t);add(store);
+  assert.match(dueCommand(store,['today']).result,/fictional form/i);
  }
 });
 
