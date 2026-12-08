@@ -37,6 +37,7 @@ import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {briefing,savedBriefToday} from '../core/briefing.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
+import {savedSettings,startFile} from './native-start-script.mjs';
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
 
@@ -54,9 +55,20 @@ export function notebookProvider(store,env=process.env){
 // beside them. Until #163 this script read the notebook's goal records instead, so on an install
 // whose goals are cards the briefing found none. Without a connected assistant the server does not
 // start in that mode, and the briefing refuses the same way rather than write without the cards.
+//
+// WHICH RUNTIME THIS NOTEBOOK HAS is the installation's, not the caller's (8 December 2026). The
+// notebook server is told in its environment (GODSPEED_ORIGINAL_RUNTIME=on, which the installer
+// writes into the start.mjs the service runs), but Hermes runs the Morning brief routine, and the
+// chat's godspeed-brief, from its own environment, which has none of the notebook's settings: on a
+// real install the routine's brief read 4 leftover goal records instead of the owner's 13 goal
+// cards. A caller that names the runtime is followed; one that does not gets the installation's.
+export function originalRuntime(store,env=process.env){
+ if(env.GODSPEED_ORIGINAL_RUNTIME)return env.GODSPEED_ORIGINAL_RUNTIME==='on';
+ return savedSettings(startFile(store.root)).GODSPEED_ORIGINAL_RUNTIME==='on';
+}
 export function notebookQuery(store,env=process.env){
  const query=new QueryService(store);
- if(env.GODSPEED_ORIGINAL_RUNTIME==='on'){
+ if(originalRuntime(store,env)){
   const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json'));
   if(!descriptor?.verified||!descriptor.home)throw Error('The morning brief cannot read your goals and work: the assistant this notebook runs with is not connected.');
   query.nativeHermesHome=descriptor.home;

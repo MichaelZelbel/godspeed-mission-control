@@ -86,7 +86,8 @@ test('a factual fallback uses visible facts, not hidden or sensitive records',as
  store.save('health_observations',{metric:'Fictional visible energy',value:6,observed_at:new Date().toISOString()});store.save('health_observations',{metric:'Hidden fictional mood',value:3,observed_at:new Date().toISOString(),ai_visibility:'hidden'});store.save('health_observations',{metric:'Sensitive fictional symptom',value:4,observed_at:new Date().toISOString(),is_sensitive:true});
  const provider=async input=>input.kind==='brief-verification'?reviewFailure(input):'Rejected private model prose.';
  const result=await run(provider,query,store,'brief-factual-visible'),saved=store.get('notes',result.record_id).content;
- assert.match(saved,/Fictional visible energy: 6/);assert.doesNotMatch(saved,/Hidden fictional|Sensitive fictional/);
+ // The fallback tells no health value, only that nothing in the record needs them (8 December 2026).
+ assert.match(saved,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(saved,/Hidden fictional|Sensitive fictional|Fictional visible energy/);
 });
 
 // When the factual fallback cannot keep to the rules, the short honest note goes out in a wording
@@ -196,8 +197,11 @@ test('fallback names verified user work and the next future obligation only',asy
  store.save('deadlines',{title:'Plan fictional travel',status:'open',due_at:'2027-02-01T00:00:00Z'});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-work-date'),content=store.get('notes',result.record_id).content;
- assert.match(content,/Checked fictional outline/);assert.match(content,/Submit fictional application, due 2027-01-01/);
- assert.doesNotMatch(content,/Private unapproved|Recheck internal|Old fictional bill|Plan fictional travel/);
+ assert.match(content,/Checked fictional outline/);assert.match(content,/^Submit fictional application is due on Friday 1 January( 2027)?\.$/m);
+ // The overdue bill is the deadline reminders' line of today, which the brief carries word for word
+ // (8 December 2026); the fallback's own obligation sentence still names only the next future one.
+ assert.equal(content.split('\n').filter(line=>line==='Old fictional bill: it was due Sunday 1 February.').length,1);
+ assert.doesNotMatch(content,/Private unapproved|Recheck internal|Plan fictional travel|A dated obligation is Old/);
 });
 
 test('fallback names an obligation by the installation day, not the UTC day',async()=>{
@@ -206,10 +210,11 @@ test('fallback names an obligation by the installation day, not the UTC day',asy
  store.save('deadlines',{title:'Pay the fictional rent',status:'open',due_at:'2027-11-08T04:00:00.000Z'});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-local-day'),content=store.get('notes',result.record_id).content;
- assert.match(content,/Pay the fictional rent, due 2027-11-07\./);
+ // 04:00 UTC on the 8th is the 7th in Los Angeles: the fallback says the 7th, in plain words.
+ assert.match(content,/^Pay the fictional rent is due on Sunday 7 November( 2027)?\.$/m);
 });
 
-test('fallback chooses the latest verified work and fresh health by their recorded times',async()=>{
+test('fallback chooses the latest verified work by its recorded time, and tells no health value',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  store.save('work_items',{kind:'draft',title:'Newer fictional approval',state:'verified',verification:{at:'2026-11-06T12:00:00Z'}});
  store.save('work_items',{kind:'draft',title:'Older fictional outline',state:'verified',verification:{at:'2026-11-05T12:00:00Z'}});
@@ -218,16 +223,16 @@ test('fallback chooses the latest verified work and fresh health by their record
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-time-order'),content=store.get('notes',result.record_id).content;
  assert.match(content,/Newer fictional approval/);assert.doesNotMatch(content,/Older fictional outline/);
- assert.match(content,/Fictional energy: 7/);assert.doesNotMatch(content,/Fictional headache/);
+ assert.match(content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(content,/Fictional headache|Fictional energy/);
 });
 
-test('fallback skips an unrenderable latest health value for a checked fresh observation',async()=>{
+test('fallback tells no health value, readable or not, and still says the record needs nothing today',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  const now=Date.now();store.save('health_observations',{metric:'Fictional energy',value:7,observed_at:new Date(now-1000).toISOString()});
  store.save('health_observations',{metric:'Fictional headache',value:'Moderate in the fictional afternoon, then improving',observed_at:new Date(now).toISOString()});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-usable-health'),content=store.get('notes',result.record_id).content;
- assert.match(content,/Fictional energy: 7/);assert.doesNotMatch(content,/Fictional headache/);
+ assert.match(content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(content,/Fictional headache|Fictional energy/);
 });
 
 test('fallback omits snoozed and not-yet-started obligations',async()=>{
@@ -365,7 +370,7 @@ test('the factual fallback names only visible facts, never hidden or sensitive o
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-visible-only'),content=store.get('notes',result.record_id).content;
  assert.equal(result.fallback,true);
- assert.match(content,/Prepare a fictional guide/);assert.match(content,/Fictional visible energy: 6/);
+ assert.match(content,/Prepare a fictional guide/);assert.match(content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(content,/Fictional visible energy/);
  assert.doesNotMatch(content,/hidden|sensitive/i);
 });
 
@@ -486,21 +491,22 @@ for(const which of ['lead entry','backing note'])test('a contribution rejected b
  assert.equal(store.get('lead_entries',entry.id).status,'ready');
 });
 
-// Archon R1, PR #270: an unfinished phone total is rendered by code as a "so far" line plus a weekly
-// count of unknown days. When a review rejects that phone record by id, the line and its share of the
-// weekly count stay out of the factual fallback; another day's unrejected phone total still counts.
+// Archon R1, PR #270: a day the phone sent only part of is counted in one sentence, never told by its
+// number (since 8 December 2026; until then each column was a "so far" line plus a weekly count). When
+// a review rejects that day's phone record by id, its share of the count stays out of the factual
+// fallback; another day's unrejected phone day still counts.
 // Health freshness runs on the real clock, so the days are recent real days.
 const daysAgo=n=>new Date(Date.now()-n*86400000).toISOString().slice(0,10);
-test('a phone total rejected by id leaves its so-far line and its weekly count out of the factual fallback',async()=>{
+test('a phone day rejected by id leaves its share of the partial-days sentence out of the factual fallback',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
  const phone=(day,value,until)=>store.save('health_observations',{metric:'steps',value,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:until});
  const bad=phone(daysAgo(2),4200,'08:00:00');phone(daysAgo(3),3100,'09:30:00');
  const provider=async input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:false,reason:'One claim is unsupported',rejection_scope:'source-claims',rejected_source_ids:[bad.id]}:{passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-rejected-phone-total'),saved=store.get('notes',result.record_id).content;
  assert.equal(result.fallback,true);
- assert.doesNotMatch(saved,/4200/);assert.doesNotMatch(saved,/08:00:00/);assert.doesNotMatch(saved,/2 unknown phone-health days/);
- assert.ok(saved.includes('On '+daysAgo(3)+', steps was 3100 so far; phone data stopped at 09:30:00.'));
- assert.match(saved,/This week has 1 unknown phone-health day\./);assert.match(saved,/Ask Godspeed to work on Plant the fictional garden/);
+ assert.doesNotMatch(saved,/4200|3100|so far/);assert.doesNotMatch(saved,/08:00:00|09:30:00/);assert.doesNotMatch(saved,/on 2 days/);
+ assert.ok(saved.includes("Your phone sent only part of one day's health data this week, so that day is left out."),saved);
+ assert.match(saved,/Ask Godspeed to work on Plant the fictional garden/);
  const receipt=query.rows('job_receipts').find(r=>r.kind==='brief-factual-fallback');assert.deepEqual(receipt.rejected_source_ids,[String(bad.id)]);
 });
 
@@ -510,16 +516,16 @@ test('a rejected later phone metric removes another metric that supplied its day
  phone('steps',4200,'08:00:00');const rejected=phone('weight_kg',70,'09:30:00');
  const provider=async input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:false,reason:'One claim is unsupported',rejection_scope:'source-claims',rejected_source_ids:[rejected.id]}:{passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-rejected-cross-metric-phone-total'),saved=store.get('notes',result.record_id).content;
- assert.equal(result.fallback,true);assert.doesNotMatch(saved,/4200|70|09:30:00|unknown phone-health/);assert.match(saved,/Ask Godspeed to work on Plant the fictional garden/);
+ assert.equal(result.fallback,true);assert.doesNotMatch(saved,/4200|70|09:30:00|unknown phone-health|only part of/);assert.match(saved,/Ask Godspeed to work on Plant the fictional garden/);
  const receipt=query.rows('job_receipts').find(r=>r.kind==='brief-factual-fallback');assert.deepEqual(receipt.rejected_source_ids,[String(rejected.id)]);
 });
 
-test('when every phone total is rejected by id, the factual fallback carries no so-far line and no weekly count',async()=>{
+test('when every phone day is rejected by id, the factual fallback carries no partial-days sentence',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
  const bad=store.save('health_observations',{metric:'steps',value:4200,source:'Health Auto Export',via:'phone-receiver',observed_on:daysAgo(2),date_precision:'day',observed_at:daysAgo(2)+'T00:00:00Z',data_until:'08:00:00'});
  const provider=async input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:false,reason:'One claim is unsupported',rejection_scope:'source-claims',rejected_source_ids:[bad.id]}:{passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-rejected-only-phone-total'),saved=store.get('notes',result.record_id).content;
- assert.equal(result.fallback,true);assert.doesNotMatch(saved,/4200|so far|unknown phone-health/);assert.match(saved,/Ask Godspeed to work on Plant the fictional garden/);
+ assert.equal(result.fallback,true);assert.doesNotMatch(saved,/4200|so far|unknown phone-health|only part of/);assert.match(saved,/Ask Godspeed to work on Plant the fictional garden/);
 });
 
 // 9 November 2026, a first day on a server: the daily round's work reaches the notebook as a legacy

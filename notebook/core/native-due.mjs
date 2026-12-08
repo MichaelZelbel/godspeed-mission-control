@@ -104,6 +104,8 @@ export function moveSettingsDeadlines(store){
  return moved;
 }
 export function dueDelivered(store,slugs,now=new Date()){const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone}).format(now);return store.withLock(()=>createDueCommands({root:store.root,date:day,commandArgs:[],store,copy:false}).recordSaid(slugs,day));}
+// The reminders the morning brief put in the note it sent: the 08:00 reminders do not say them again.
+export function dueCarried(store,slugs,now=new Date()){const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone}).format(now);return store.withLock(()=>createDueCommands({root:store.root,date:day,commandArgs:[],store,copy:false}).recordCarried(slugs,day));}
 // The copy of the old files into the notebook's records, where the brief, the 08:00 reminders,
 // Settings and the add-ons already hold the workspace lock. Cheap when nothing changed, and never
 // the reason an answer fails: a copy left undone is done by the next run.

@@ -91,9 +91,16 @@ export async function applyFindings(text,findings,{protectedLines=[],voice=null,
  const cut=new Set(),lastDrop=new Map();
  const itemOf=i=>items.find(item=>item.start<=i&&i<item.end);
  const itemText=item=>lines.slice(item.start,item.end).join('\n');
+ // A sentence is handled once however many findings name it (both checks often flag the same one),
+ // a core-unsupported finding before a wording one. A finding whose sentence an earlier one already
+ // rewrote or dropped has nothing left to do; only a sentence that was never on one line of the draft
+ // is an error (8 December 2026: two checks flagged one health sentence, the second finding found it
+ // gone and the whole brief fell back to the short note).
+ const original=text.split(/\r?\n/),handled=new Set();
  for(const finding of [...findings].sort((a,b)=>(b.problem==='core-unsupported')-(a.problem==='core-unsupported'))){
+  if(handled.has(finding.sentence))continue;handled.add(finding.sentence);
   const at=lines.findIndex((line,i)=>!cut.has(i)&&line.includes(finding.sentence));
-  if(at<0){if(lines.some((line,i)=>cut.has(i)&&line.includes(finding.sentence)))continue;throw Error('A flagged sentence is not on one line of the draft');}
+  if(at<0){if(original.some(line=>line.includes(finding.sentence)))continue;throw Error('A flagged sentence is not on one line of the draft');}
   if(keep.has(lines[at].trim()))throw Error('A flagged sentence is in a line Godspeed requires word for word');
   const item=itemOf(at),first=lines[item.start].trim(),reason=String(finding.reason||'');
   // A numbered item is about one thing, so an unsupported core fact takes the item. A plain

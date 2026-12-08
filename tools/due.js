@@ -733,9 +733,16 @@ function cmdList(day, capped, said = false) {
     return 0;
   }
   const live = rows.filter((r) => r.strip && r.band !== "closed" && r.band !== "dropped" && r.band !== "unopened");
+  // A reminder the notebook's morning brief put in the note it sent today ("SAID morning-brief",
+  // recordCarried) is not said again here, in the one line for a crowded week or among the three;
+  // one it was given and left out keeps its plain mark and is said here (#160: the reminders speak
+  // for whatever the brief did not carry, 8 December 2026).
+  const on = (r, channel) => r.o.said.some((x) => x.date === day && x.channel === channel);
+  const carried = capped ? live.filter((r) => on(r, "morning-brief")) : [];
   // MORE THAN THREE RUNNING OUT IN THE SAME WEEK BECOMES ONE LINE. Seven lines is a page nobody
   // reads, and "you have taken on too much this week" is the honest thing that week is about.
   const soon = live.filter((r) => {
+    if (carried.includes(r)) return false;
     for (let i = 0; i <= 7; i++) if (bandOf(r.strip.from, r.strip.to, addDays(day, i)) === "red") return true;
     return false;
   });
@@ -748,12 +755,12 @@ function cmdList(day, capped, said = false) {
   // AT MOST THREE A DAY, NOT THREE A CALL. Your brief gets re-run when a morning goes wrong, and a
   // per-call cap would quietly hand you six. Asking twice on the same day gives you the same page.
   // This is also the only place that writes down what was said, which is what keeps green quiet:
-  // once when the window opens, then nothing for a month.
+  // once when the window opens, then nothing for a month. What the brief carried counts among the three.
   let show = rows;
   if (capped) {
-    const saidToday = live.filter((r) => r.o.said.some((x) => x.date === day && x.channel === "brief"));
-    const room = Math.max(0, CAP - saidToday.length);
-    const fresh = live.filter((r) => !saidToday.includes(r) && sayable(r, day)).slice(0, room);
+    const saidToday = live.filter((r) => on(r, "brief") && !carried.includes(r));
+    const room = Math.max(0, CAP - saidToday.length - carried.length);
+    const fresh = live.filter((r) => !saidToday.includes(r) && !carried.includes(r) && sayable(r, day)).slice(0, room);
     show = saidToday.concat(fresh);
     for (const r of fresh) {
       r.o.said.push({ date: day, channel: "brief" });
@@ -1183,7 +1190,20 @@ switch (cmd) {
 }
 return rc;
 }
-function recordSaid(selected,day=today()) {for(const r of load(day,false).filter(r=>selected.includes(r.slug)&&!r.problem)){if(r.o.said.some(x=>x.date===day&&x.channel==='brief'))continue;r.o.said.push({date:day,channel:'brief'});logLine(r.o,day,'SAID brief');save(r.o);}}
+function recordSaid(selected,day=today()) {for(const r of load(day,false).filter(r=>selected.includes(r.slug)&&!r.problem)){if(r.o.said.some(x=>x.date===day&&(x.channel==='brief'||x.channel==='morning-brief')))continue;r.o.said.push({date:day,channel:'brief'});logLine(r.o,day,'SAID brief');save(r.o);}}
+// THE MORNING BRIEF CARRIED IT (8 December 2026). The notebook's brief marks the reminders that are in
+// the note it sent: today's mark becomes "SAID morning-brief" instead of a second one beside it, so
+// a day is still one mention for every rule that counts them, and `today` leaves it out.
+function recordCarried(selected,day=today()) {
+  const brief = new RegExp("^-\\s*" + day + "\\s+SAID\\s+brief\\s*$");
+  for (const r of load(day,false).filter(r=>selected.includes(r.slug)&&!r.problem)) {
+    if (r.o.said.some(x=>x.date===day&&x.channel==='morning-brief')) continue;
+    const at = r.o.log.findIndex(l=>brief.test(l));
+    if (at >= 0) { r.o.log[at] = "- " + day + " SAID morning-brief"; for (const x of r.o.said) if (x.date===day&&x.channel==='brief') x.channel='morning-brief'; }
+    else { r.o.said.push({date:day,channel:'morning-brief'}); logLine(r.o,day,'SAID morning-brief'); }
+    save(r.o);
+  }
+}
 
 // ---------------------------------------------------------------- the notebook is where this is kept
 //
@@ -1253,6 +1273,7 @@ return {
   // stateRows() with nothing to roll is a read, and every screen reads it that way.
   stateRows: (...a) => { let rows = []; through(() => { rows = stateRows(...a); }, !!a[1]); return rows; },
   recordSaid: (...a) => { let done; through(() => { done = recordSaid(...a); }, true); return done; },
+  recordCarried: (...a) => { let done; through(() => { done = recordCarried(...a); }, true); return done; },
 };
 }
 module.exports={createDueCommands,skippedSelfChecks};

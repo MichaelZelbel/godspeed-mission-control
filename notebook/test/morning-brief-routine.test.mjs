@@ -21,6 +21,7 @@ import {addonCommand} from '../core/native-personal.mjs';
 import {routineFiles} from '../core/starting-routines.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
+import {startScript,startFile} from '../scripts/native-start-script.mjs';
 
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
 const havePython=spawnSync(python,['--version']).status===0;
@@ -106,6 +107,54 @@ test('with the original assistant the routine\'s entry reads the goal cards, and
  const third=new Date('2026-10-23T08:00:00Z');
  await assert.rejects(runMorningBrief({root,provider,env,now:third}),/cannot read your goals and work: the assistant this notebook runs with is not connected/);
  await assert.rejects(runMorningBrief({root,provider,now:third,env:{...env,GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')}}),/not connected/);
+});
+
+// THE RUNTIME IS THE INSTALLATION'S (8 December 2026). Hermes runs the Morning brief routine, and the
+// chat's godspeed-brief, from its own environment, which carries none of the notebook's settings: on a
+// real server the routine's brief read four leftover goal records instead of the owner's thirteen goal
+// cards, and named a leftover test goal to the owner. The installer keeps the notebook's settings in
+// .godspeed/integrated-runtime/start.mjs, and the brief reads its runtime there when not told.
+function installerMade(t){
+ const {root,store}=workspace(t);
+ fs.mkdirSync(path.join(root,'rules'),{recursive:true});
+ const tools=fileURLToPath(new URL('../../tools/',import.meta.url));
+ execFileSync(process.execPath,[path.join(tools,'goals.js'),'file','--kind','outcome','--status','adopted','--id','garden','--title','Plant the fictional garden','--source','test','--date','2026-10-20','--godspeed',root],{cwd:root,env:{...process.env,GODSPEED_ROOT:root},encoding:'utf8'});
+ store.save('goals',{title:'Fictional software acceptance: a leftover test goal',status:'adopted'});
+ fs.writeFileSync(path.join(store.state,'assistant.json'),JSON.stringify({verified:true,home:path.join(root,'.hermes')}));
+ fs.mkdirSync(path.dirname(startFile(root)),{recursive:true});
+ fs.writeFileSync(startFile(root),startScript({node:process.execPath,supervise:path.join(root,'fictional-supervise.mjs'),env:{GODSPEED_WORKSPACE:root,GODSPEED_ORIGINAL_RUNTIME:'on',GODSPEED_PORT:'47831'}}));
+ return root;
+}
+const withoutRuntime=()=>{const env={...process.env};delete env.GODSPEED_ORIGINAL_RUNTIME;return env;};
+
+test('on an installation made by the installer, the routine\'s entry reads the goal cards without being told the runtime',async t=>{
+ process.env.GODSPEED_NOW='2026-10-21T08:00:00Z';t.after(()=>{delete process.env.GODSPEED_NOW;});
+ const root=installerMade(t);let seen=null;
+ const provider=async input=>{const v=verifies(input);if(v)return v;seen=input.context;return OK;};
+ await runMorningBrief({root,provider,env:withoutRuntime(),now:new Date('2026-10-21T08:00:00Z')});
+ assert.deepEqual(seen.goals.map(g=>g.title),['Plant the fictional garden'],'the goal card, as the notebook server reads it, and no leftover record');
+ // A caller that names the runtime is followed.
+ seen=null;
+ await runMorningBrief({root,provider:async input=>{const v=verifies(input);if(v)return v;seen=input.context;return OK+' Fictional second day.';},env:{...withoutRuntime(),GODSPEED_ORIGINAL_RUNTIME:'off'},now:new Date('2026-10-22T08:00:00Z')});
+ assert.deepEqual(seen.goals.map(g=>g.title),['Fictional software acceptance: a leftover test goal']);
+});
+
+test('the Morning brief routine, as Hermes runs it, reads the goal cards on an installation made by the installer',{skip:!havePython&&'no Python here'},async t=>{
+ const root=installerMade(t),home=path.join(root,'.hermes'),seen=[];
+ const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
+  const input=JSON.parse(JSON.parse(body).messages[1].content),answer=verifies(input);if(!answer)seen.push(input.context.goals.map(g=>g.title));
+  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):OK}}]}));
+ });});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
+ fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:`http://127.0.0.1:${server.address().port}/v1/chat/completions`,key:'made-up',model:'made-up'}));
+ const files=routineFiles({root,home,state:path.join(root,'.godspeed'),timezone:'Europe/Berlin'});
+ fs.mkdirSync(path.join(home,'scripts'),{recursive:true});for(const [name,text] of Object.entries(files))fs.writeFileSync(path.join(home,'scripts',name),text);
+ const child=spawn(python,[path.join(home,'scripts',BRIEF_SCRIPT)],{cwd:path.join(home,'scripts'),env:{...withoutRuntime(),PYTHONIOENCODING:'utf-8'}});
+ let stdout='',stderr='';child.stdout.on('data',c=>stdout+=c);child.stderr.on('data',c=>stderr+=c);
+ const status=await new Promise(resolve=>child.on('close',resolve));
+ assert.equal(status,0,stderr);assert.match(stdout,/Review the fictional list today\./);
+ assert.ok(seen.length>0,'the brief was written');
+ for(const goals of seen)assert.deepEqual(goals,['Plant the fictional garden'],'every draft read the goal card, never the leftover record');
 });
 
 // The routine's own script, as Hermes runs it: its Python, and the entry above replaced by a stand-in.

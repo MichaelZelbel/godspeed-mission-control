@@ -70,7 +70,8 @@ const NEXT_FILLER=new Set(['a','an','and','at','for','in','it','more','next','no
 // otherwise the request the writer gets for its one rewrite. A note without a "Next:" line, and a
 // "Today:" line (often the weather or the day's plan, not an action), are not asked about here.
 const nextHead=line=>line.replace(/[*_`]/g,'').trim().match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
-export const hasNextLine=text=>String(text||'').split(/\r?\n/).some(line=>nextHead(line));
+export const isNextLine=line=>!!nextHead(String(line));
+export const hasNextLine=text=>String(text||'').split(/\r?\n/).some(isNextLine);
 export function nextLineError(text){
  for(const line of String(text||'').split(/\r?\n/)){
   const head=nextHead(line);
