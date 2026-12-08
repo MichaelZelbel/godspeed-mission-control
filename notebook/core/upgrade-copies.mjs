@@ -49,6 +49,25 @@ export function removeCopy(copy){
   return pin&&git(pin.repository,['update-ref','-d',pin.ref,pin.commit]).status===0?pin.ref:null;
 }
 
+// THE DISK KEEPER'S RULE (core/disk-keeper.mjs, 8 December 2026): copies stay after an update that
+// failed, so a run of failed updates can pile them up again. Every night the whole copies beyond the
+// newest keep go, with the refs they kept. A part-way copy and anything else in the folder stay: an
+// update may be making one right now. measure(folder) counts what a copy held before it goes.
+export function pruneOlderUpgradeCopies(folder,{keep=3,measure=()=>0}={}){
+  if(!Number.isInteger(keep)||keep<1)throw Error('Keep at least one copy');
+  let entries;
+  try{entries=fs.readdirSync(folder,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return {removed:[],failed:[],bytes:0};throw error;}
+  const copies=entries.filter(entry=>entry.isDirectory()&&stampOf(entry.name)&&isCopy(folder,entry.name))
+    .map(entry=>({name:entry.name,stamp:stampOf(entry.name)}))
+    .sort((a,b)=>b.stamp.localeCompare(a.stamp)||b.name.localeCompare(a.name));
+  const removed=[],failed=[];let bytes=0;
+  for(const {name} of copies.slice(keep)){
+    const copy=path.join(folder,name),size=measure(copy);
+    try{removeCopy(copy);removed.push(name);bytes+=size;}catch{failed.push(name);}
+  }
+  return {removed,failed,bytes};
+}
+
 // made: the copy this update just made, by name or by its path in the folder. It always stays,
 // and with it the newest others up to keep. Without a whole copy just made nothing is removed.
 export function pruneUpgradeCopies(folder,{made,keep=upgradeCopiesKept}={}){

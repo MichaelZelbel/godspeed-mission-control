@@ -70,3 +70,23 @@ test('a place that cannot be read is reported as stopped early, and the other pl
  assert.ok(gone(old));
  assert.match(cleanupLog(result),/routines\/research: freed .*stopped early/);
 });
+
+test('the assistant\'s old routine outputs go after 30 days, and the newest of each routine stays whatever its age',t=>{
+ const {root,home}=fixture(t),output=path.join(home,'cron','output');
+ const drop=[make(path.join(output,'job1','2026-09-01_02-45-00.md'),95),make(path.join(output,'job1','2026-09-02_02-45-00.md'),94)];
+ const keep=[make(path.join(output,'job1','2026-11-30_02-45-00.md'),5),make(path.join(output,'job2','2026-08-01_05-00-00.md'),126),make(path.join(home,'profiles','work','cron','output','job3','2026-08-01_05-00-00.md'),126)];
+ drop.push(make(path.join(home,'profiles','work','cron','output','job3','2026-07-01_05-00-00.md'),157));
+ const result=nightlyCleanup({root,home,now:NOW});
+ for(const file of drop)assert.ok(gone(file),file);
+ for(const file of keep)assert.ok(!gone(file),file);
+ assert.match(cleanupLog(result),/assistant routine outputs: freed .* in 2 files[\s\S]*profile work routine outputs: freed .* in 1 file/);
+});
+
+test('the routine\'s run keeps what the night freed in the keeper\'s record',async t=>{
+ const {root,home}=fixture(t);fs.mkdirSync(root,{recursive:true});
+ const {nightlyRun}=await import('../scripts/nightly-cleanup.mjs');const {readKeeperRecord}=await import('../core/disk-keeper.mjs');
+ const seen=[];
+ nightlyRun({root,home,env:{GODSPEED_WEB_ADDRESS:'https://godspeed.example'},keep:options=>{seen.push(options.server);return {at:'2026-12-08T02:45:00.000Z',before:91,after:72,freed:1234,steps:[]};}});
+ assert.deepEqual(seen,[true],'a server install is told it is one');
+ assert.deepEqual(readKeeperRecord(root).runs,[{at:'2026-12-08T02:45:00.000Z',by:'night',freed:1234,before:91,after:72}]);
+});
