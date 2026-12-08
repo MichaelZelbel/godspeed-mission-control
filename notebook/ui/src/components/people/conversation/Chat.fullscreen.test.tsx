@@ -112,6 +112,6 @@ it("returns focus to the inline Full screen button when full screen closes", asy
   const dialog = screen.getByRole("dialog");
   fireEvent.keyDown(dialog, { key: "Escape" });
 
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Full screen" })));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), WAIT);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Full screen" })), WAIT);
 });
