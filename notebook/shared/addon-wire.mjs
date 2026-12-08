@@ -36,14 +36,15 @@ export function readDiscussionSelector(value) {
   throw new Error('The discussion could not be read.');
 }
 
-/** @typedef {{id:string,title:string,confirm:boolean,continuable?:boolean}} PublicFileAction */
+/** @typedef {{id:string,title:string,confirm:boolean,continuable?:boolean,icon?:'remove'}} PublicFileAction */
 /** @returns {PublicFileAction} */
 export function readPublicFileAction(value) {
   const keys=Object.keys(value??{});
-  if (value && typeof value === 'object' && keys.every(key=>['id','title','confirm','continuable'].includes(key)) &&
+  if (value && typeof value === 'object' && keys.every(key=>['id','title','confirm','continuable','icon'].includes(key)) &&
       keys.includes('id') && keys.includes('title') && keys.includes('confirm') && id(value.id) &&
       text(value.title) && typeof value.confirm === 'boolean' &&
-      (value.continuable === undefined || typeof value.continuable === 'boolean')) return value;
+      (value.continuable === undefined || typeof value.continuable === 'boolean') &&
+      (value.icon === undefined || value.icon === 'remove')) return value;
   throw new Error('The add-on returned an invalid file action.');
 }
 

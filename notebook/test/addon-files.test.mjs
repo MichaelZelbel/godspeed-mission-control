@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileHeaders} from '../server/addon-files.mjs';
 import {createService} from '../server/main.mjs';
 import {readActionReply} from '../shared/addon-wire.mjs';
 import {MEDIA_UPLOAD_MAX_BYTES} from '../shared/media-limits.mjs';
@@ -47,6 +48,8 @@ if(verb==='pages'){
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest',continuable:read('continuable.json',false)},
     {kind:'action',id:'other',action:'other',label:'Other action'},
+    {kind:'steps',id:'way',steps:[{title:'Choose',state:'done'},{title:'Make',state:'current',action:'make',sub:'  Next up  '},
+      {title:'Bad',state:'todo',action:'bad id'}]},
   ]}]});
 }else if(verb==='action'){
   const input=JSON.parse(fs.readFileSync(0,'utf8'));
@@ -823,4 +826,50 @@ test('a stat failure after opening a listed file ends the request and leaves the
     opened.mock.restore();
   }
   assert.equal(await (await w.request(files+'/archive')).text(),'archive');
+});
+
+test('a step that carries an action runs that action, and no other action through the steps part',async t=>{
+  const w=await world(t);
+  const listing=await (await w.request(page)).json();
+  assert.deepEqual(listing.parts.find(part=>part.id==='way').steps,[
+    {title:'Choose',state:'done'},{title:'Make',state:'current',action:'make',sub:'Next up'},{title:'Bad',state:'todo'},
+  ]);
+  const run=body=>w.request(api+'/action',{body:{page:'photos',part:'way',previous:null,input:{},...body}});
+  const reply=await run({action:'make'});
+  assert.equal(reply.status,200);
+  assert.equal((await reply.json()).message,'make undefined');
+  assert.equal((await run({action:'suggest'})).status,404);
+  assert.equal((await run({})).status,404);
+});
+
+test('a file action icon is carried only when it is remove',async t=>{
+  const w=await world(t);
+  const photo=path.join(w.own,'photo.png');
+  fs.writeFileSync(photo,'photo');
+  w.write('files.json',[{id:'one',title:'One',path:photo,actions:[
+    {id:'drop',action:'drop',icon:'remove'},{id:'keep',action:'keep',icon:'sparkle'},{id:'plain',action:'plain'},
+  ]}]);
+  const body=await (await w.request(page)).json();
+  const actions=body.parts[0].files[0].actions;
+  assert.deepEqual(actions.map(action=>[action.id,action.icon]),[['drop','remove'],['keep',undefined],['plain',undefined]]);
+  readAddonPage(body);
+});
+
+test('a download keeps the ending of the file on disk without doubling it',()=>{
+  const disposition=(title,file)=>fileHeaders({title,path:file,mediaType:'image/jpeg'},true)['Content-Disposition'];
+  assert.equal(disposition('1. First photo','/data/a.jpg'),'attachment; filename="1. First photo.jpg"');
+  assert.equal(disposition('Download all photos','/data/photos.zip'),'attachment; filename="Download all photos.zip"');
+  assert.equal(disposition('beach.JPG','/data/a.jpg'),'attachment; filename="beach.JPG"');
+  assert.equal(disposition('Notes','/data/notes'),'attachment; filename="Notes"');
+  assert.equal(disposition('Strand \u00fcber','/data/a.jpg'),'attachment; filename="Strand _ber.jpg"; filename*=UTF-8\'\'Strand%20%C3%BCber.jpg');
+});
+
+test('served downloads of a single photo and the archive carry the file ending',async t=>{
+  const w=await world(t);
+  const photo=path.join(w.own,'raw.jpg');
+  fs.writeFileSync(photo,'picture');fs.writeFileSync(path.join(w.own,'photos.zip'),'archive');
+  w.write('files.json',[{id:'one',title:'1. First photo',path:photo,mediaType:'image/jpeg'}]);
+  const listing=(await (await w.request(page)).json()).parts[0];
+  assert.equal((await w.request(listing.files[0].download)).headers.get('content-disposition'),'attachment; filename="1. First photo.jpg"');
+  assert.equal((await w.request(listing.downloadAll.url)).headers.get('content-disposition'),'attachment; filename="photos.zip"');
 });

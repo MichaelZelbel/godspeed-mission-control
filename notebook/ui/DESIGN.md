@@ -146,3 +146,9 @@ Fresh-eyes follow-up: the repeated drag instruction was removed and narrow phone
 Verification: focused desktop and 390px browser previews found and fixed phone overflow, over-strong section outlines, clipped source text and insufficient clearance above the sticky save area. The final component and contract checks pass, and the production UI builds successfully. Preview-only files are not part of the change.
 
 Repair (8 December 2026): the editor saves only through the add-on's patch Save, which receives the edited values alone, so an untouched long profile text is never rebuilt from the 8,000-character copy the page shows. An add-on without a patch Save gets the same editor read-only, with one line saying it cannot save app changes from the notebook yet. Only the handle takes a finger directly (no page scroll starts on it), so a finger drag moves the app while a swipe anywhere else on the board still scrolls.
+
+## Add-on step rail and file card icons
+
+Reading this as: an add-on page (for example Photos) in Operate mode, desktop and 390px. Vibe: calm, one clear next step.
+
+A `steps` part where any step carries an `action` is drawn as a rail of equal outline buttons, as many columns as steps up to four on desktop and two per row on phones, each at least 44px tall: a numbered circle (a check when done), the title, and a small muted `sub` line. The current step has a primary border and tinted background and cannot be clicked; a step without an action is disabled and greyed, and its `sub` says why. While an action runs the rail is disabled and that step shows a spinner. File cards use icon buttons: Download (lucide Download) and, for an action declared `icon: "remove"`, a bin (lucide Trash2), both with an accessible name and a tooltip; `downloadAll` keeps its declared title visible beside the icon. Plain lists of steps are unchanged.

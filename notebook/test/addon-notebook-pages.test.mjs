@@ -947,3 +947,24 @@ test('a field guide reaches Godspeed whole, up to 4000 characters',()=>{
   assert.match(part.guide,/Ask: what made you like a profile lately\?$/);
   assert.equal(page([{kind:'text',id:'who',guide:'x'.repeat(5000),bind}]).parts[0].guide.length,4000);
 });
+
+test('steps keep a valid action and a one-line sub, and drop an invalid action',()=>{
+  const page=validatePages({format:1,pages:[{id:'photos',title:'Photos',parts:[{kind:'steps',id:'way',steps:[
+    {title:'Pick',state:'done',action:'pick',sub:'  Choose\nscenes  '},
+    {title:'Make',state:'current',action:'bad id'},
+    {title:'Old',state:'todo',page:'photos',part:'way'},
+    {title:'Long',state:'todo',sub:'x'.repeat(200)},
+  ]}]}]}).pages[0];
+  const steps=page.parts[0].steps;
+  assert.deepEqual(steps.slice(0,3),[
+    {title:'Pick',state:'done',action:'pick',sub:'Choose scenes'},
+    {title:'Make',state:'current'},
+    {title:'Old',state:'todo',page:'photos',part:'way'},
+  ]);
+  assert.equal(steps[3].sub.length,120);
+});
+
+test('a step action id must be a string',()=>{
+  const steps=validatePages({format:1,pages:[{id:'p',title:'P',parts:[{kind:'steps',id:'way',steps:[{title:'A',action:1},{title:'B',action:['x']}]}]}]}).pages[0].parts[0].steps;
+  assert.deepEqual(steps,[{title:'A',state:'todo'},{title:'B',state:'todo'}]);
+});

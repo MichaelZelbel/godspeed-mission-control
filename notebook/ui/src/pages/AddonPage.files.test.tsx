@@ -83,7 +83,7 @@ it("uses listed pictures, confirms removal, and retains a failed upload selectio
   expect(screen.getByRole("heading", { name: "On the beach" })).toBeVisible();
   expect(screen.getByText("Kept")).toBeVisible();
   expect(screen.getByRole("link", { name: "Download On the beach" })).toHaveAttribute("href", item + "?download=1");
-  expect(screen.getByRole("link", { name: /Download all/ })).toHaveAttribute("href", files + "/archive");
+  expect(screen.getByRole("link", { name: "photos.zip" })).toHaveAttribute("href", files + "/archive");
   await click("Drop On the beach");
   expect(calls.filter(c => c.url === api + "/action")).toHaveLength(0);
   await click("Keep On the beach");
