@@ -15,7 +15,7 @@ import { QueryService } from '../core/query.mjs';
 import { Domains } from '../core/domains.mjs';
 import { Scheduler } from '../core/jobs/scheduler.mjs';
 import {controlRoutine} from '../core/jobs/routine-control.mjs';
-import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable } from '../core/runtime.mjs';
+import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable,CONNECTION_TEST_BUDGET } from '../core/runtime.mjs';
 import {readSavedProvider,savedProviderOrNull} from '../core/saved-provider.mjs';
 import {assistantEnvironment} from '../core/assistant-files.mjs';
 import { FileSync } from '../core/sync/git.mjs';
@@ -701,7 +701,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         catch(error){if(error.backupService)throw error;}
         // Settings' own sentence for whatever the answer says, chosen here (ai-outcome.mjs), so the
         // provider's raw words no longer travel to the browser for it to be worded (#861).
-        try{await chosen({kind:'connection-test',contract:'Reply with Connected.'});}catch(error){throw connectionTestError(error);}
+        try{await chosen({kind:'connection-test',contract:'Reply with Connected.',timeout_ms:CONNECTION_TEST_BUDGET.ms});}catch(error){throw connectionTestError(error);}
         const kept=guarded(chosen);
         atomic(providerPath,JSON.stringify(config));fs.chmodSync(providerPath,0o600);
         // The test just above answered, so the new AI starts ready, and the next reader checks it again in five seconds (#590, #764).
@@ -750,7 +750,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         let main=null;try{main=backupEntryFor(JSON.parse(fs.readFileSync(providerPath,'utf8')));}catch{}
         const hermesMain=backupHome?routineAIStatus(routineAI):null;
         if(sameService(entry,main)||sameService(entry,hermesMain))throw new Error(SAME_SERVICE);
-        try{await candidate({kind:'connection-test',contract:'Reply with Connected.'});}catch(error){throw connectionTestError(error);}
+        try{await candidate({kind:'connection-test',contract:'Reply with Connected.',timeout_ms:CONNECTION_TEST_BUDGET.ms});}catch(error){throw connectionTestError(error);}
         return send(res,200,{connected:true,hermes:!!backupHome,...connectBackupAI({home:backupHome,state:store.state,config})});
       }
       // The ChatGPT plan sign-in (planSignIn above): its state, start it for the main AI or the

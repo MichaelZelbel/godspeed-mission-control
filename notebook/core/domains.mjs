@@ -351,7 +351,10 @@ export class Domains {
       if(!session)throw Error('Sign in to use add-on chat.');
       if(input.discussion!==undefined)return this.addonChat.answer(input,{session,provider:this.provider});
       if(input.mode==='summarize')return this.summarizeChat(input);
-      if(!input.draft&&input.guided!==true){
+      // A field's own conversation is only about that field: "Can you help me with <field>?", the
+      // question its Discuss with Godspeed proposes, must not turn into a link to the open page. The
+      // page chat keeps them, also when it carries the field last edited.
+      if(!input.draft&&input.guided!==true&&input.field_chat!==true){
         const message=input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'';
         const saved=savedBriefAnswer(this.store,message);
         if(saved)return {reply:String(saved.content||'')};

@@ -1335,6 +1335,10 @@ describe("every page at a phone's and a desktop's width", () => {
           const discussion = card.getByRole("button", { name: `Discuss with Godspeed about ${label}` });
           reply = undefined;
           await discussion.click();
+          // The button proposes a question; the person sends it.
+          const message = page.getByRole("textbox", { name: "Message" });
+          await expect.poll(() => message.inputValue(), { timeout: 10_000 }).toBe(`Can you help me with ${label}?`);
+          await page.getByRole("button", { name: "Send message" }).click();
           await card.getByText("Waiting for Godspeed…").waitFor(WAIT);
           await expect.poll(() => !!reply, { timeout: 10_000 }).toBe(true);
           const endReplySample = await sampleScroll();

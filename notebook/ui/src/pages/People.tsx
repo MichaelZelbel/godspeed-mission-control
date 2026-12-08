@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { addonPagePath } from "@/lib/addon-pages";
+import { addonPersonTab } from "../../../shared/addon-people.mts";
+import { addonIdPattern } from "../../../shared/addon-routes.mjs";
 import { SEOHead } from "@/components/SEOHead";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,7 +28,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Loader2, Plus, Search, Trash2, User, Users, X } from "lucide-react";
+import { ChevronLeft, Loader2, Plus, Search, Trash2, User, Users, X } from "lucide-react";
 
 import { PeopleTree } from "@/components/people/PeopleTree";
 import { PersonDetail } from "@/components/people/PersonDetail";
@@ -47,7 +50,16 @@ import {
 export default function People() {
   const { id: routePersonId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { key: navigationKey, state } = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = addonPersonTab(searchParams.get("tab"));
+  const openingTab = routePersonId ? requestedTab : undefined;
+  const origin: { addon?: unknown; page?: unknown; search?: unknown; hash?: unknown } | undefined = state?.fromAddon;
+  const returnSearch = typeof origin?.search === "string" && origin.search.startsWith("?") ? origin.search : "";
+  const returnHash = typeof origin?.hash === "string" && origin.hash.startsWith("#") ? origin.hash : "";
+  const addonReturnPath = typeof origin?.addon === "string" && addonIdPattern.test(origin.addon) &&
+    typeof origin.page === "string" && addonIdPattern.test(origin.page)
+    ? `${addonPagePath(origin.addon, origin.page)}${returnSearch}${returnHash}` : undefined;
   // A person beside the tree needs a wide window; below PANE_BREAKPOINT the person takes the whole
   // pane, as on a phone, and the tree's back button leads back (#887).
   const stacked = !usePanesTogether();
@@ -71,7 +83,8 @@ export default function People() {
   useEffect(() => {
     const contact = searchParams.get("contact");
     if (contact) {
-      navigate(`/dashboard/people/${contact}`, { replace: true });
+      const tabQuery = requestedTab ? `?tab=${requestedTab}` : "";
+      navigate(`/dashboard/people/${encodeURIComponent(contact)}${tabQuery}`, { replace: true, state });
       return;
     }
     if (searchParams.get("action") === "create" || searchParams.get("new")) {
@@ -81,7 +94,7 @@ export default function People() {
       next.delete("new");
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, navigate, setSearchParams]);
+  }, [searchParams, navigate, setSearchParams, requestedTab, state]);
 
   // ── Queries ──
   const peopleQuery = usePeople(searchQuery);
@@ -96,6 +109,8 @@ export default function People() {
   const { data: memberships = [] } = useAllMemberships();
 
   const selectedPerson = selectedQuery.data ?? people.find((p) => p.id === selectedPersonId);
+
+  const showTreeBack = stacked && selectedPerson && !selectedQuery.isPending && !selectedQuery.isError;
 
   // ── Mutations ──
   const createPerson = useCreatePerson();
@@ -308,12 +323,27 @@ export default function People() {
 
       {/* Right panel - detail */}
       <div className={cn("min-w-0 flex-1 flex-col", stacked && !selectedPersonId ? "hidden" : "flex")}>
+        {selectedPersonId && (addonReturnPath || showTreeBack) && (
+          <div className="flex items-center gap-1 border-b border-border px-2 py-1.5 shrink-0">
+            {showTreeBack && (
+              <Button variant="ghost" size="sm" className="h-8 gap-1 px-2 text-xs" onClick={closePerson}>
+                <ChevronLeft className="h-4 w-4" /> People
+              </Button>
+            )}
+            {addonReturnPath && (
+              <Button asChild variant="ghost" size="sm" className="h-8 gap-1 px-2 text-xs">
+                <Link to={addonReturnPath}><ChevronLeft className="h-4 w-4" /> Back to add-on page</Link>
+              </Button>
+            )}
+          </div>
+        )}
         {selectedPersonId && selectedQuery.isPending ? (
           <p role="status" className="p-8">Loading person...</p>
         ) : selectedPersonId && selectedQuery.isError ? (
           <p role="alert" className="p-8">Could not load this person. <button onClick={() => selectedQuery.refetch()}>Retry</button></p>
         ) : selectedPerson ? (
-          <PersonDetail key={selectedPerson.id} person={selectedPerson} people={people} onClose={closePerson} />
+          <PersonDetail key={selectedPerson.id} person={selectedPerson} people={people} onClose={closePerson}
+            openingTab={openingTab} tabNavigationKey={openingTab ? navigationKey : undefined} />
         ) : (
           <div className="flex h-full flex-col items-center justify-center p-8 text-center">
             <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">

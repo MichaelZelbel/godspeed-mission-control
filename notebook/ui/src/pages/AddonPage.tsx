@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { SEOHead } from "@/components/SEOHead";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AddonPart, fieldLabel, type AddonEditor, type Api, type ListedJob, type Part } from "@/components/addons/AddonParts";
+import { AddonPart, fieldLabel, type AddonEditor, type Api, type Part } from "@/components/addons/AddonParts";
 import { type PageDrafts, useAddonDrafts, useAddonPresentation, useAddonProposalState } from "@/components/addons/AddonDrafts";
 import type { Draft } from "@/components/addons/AddonProposalState";
 import type { AddonChatContext, AddonChatTarget } from "@/components/chat/GlobalAIChatFAB";
@@ -14,10 +14,9 @@ import { ADDONS_CHANGED, ADDON_REFRESH_MS, addonPagePath, useAddonCatalog } from
 
 import { answerUrl, jobUrl, stopUrl, JOB_SCOPE_FIELDS } from "../../../shared/addon-routes.mjs";
 import { KEEP_CURRENT, PREPARE_AGAIN } from "../../../shared/addon-proposal.ts";
-import { readActionReply, readAddonPage } from "../../../shared/addon-wire.mjs";
+import { readActionReply } from "../../../shared/addon-wire.mjs";
+import { readAddonPage, type AddonPageModel as Page } from "../../../shared/addon-page.mts";
 
-// The add-on declares the page as data. The notebook draws it with its own components.
-type Page = { id: string; title: string; intro?: string; walk?: boolean; chat?: { label: string; prompt?: string }; parts: Part[]; jobs?: ListedJob[] };
 const pageTopic = (label: string) => label.replace(/^Talk to Godspeed about\s+/i, "");
 const isBound = (part: Part) => part.kind === "text" || part.kind === "list";
 const partKey = (part: Part, index: number) => JSON.stringify([part.kind, part.id || index]);
@@ -440,9 +439,13 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
     const source = discussing && pending?.identity === candidate.identity && pending.checked && allowed(pending.proposal)
       ? pending.proposal : undefined;
     const proposal_id = source?.id;
+    const bound = field && current.current.bound.has(field) ? field : undefined;
     const context: AddonTurnContext = {
-      field: field && current.current.bound.has(field) ? field : undefined,
+      field: bound,
       guided: step ? true : undefined, walk_question: drafting ? undefined : step?.question,
+      // The page chat also carries the field last edited, but only the field's own conversation is
+      // kept to that field.
+      ...(focused && bound && !step && !drafting ? { field_chat: true as const } : {}),
     };
     return {
       request: source ? { ...context, proposal_id: source.id, proposal_token: source.token } : context,
@@ -703,10 +706,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       request: eligible.has(id) ? () => {
         active.current = id;
         const label = fieldLabel(partOf(id) ?? { kind: "text", id, label: id });
-        openAddonChat(addon, pageId, {
-          field: id, label,
-          prompt: `Discuss ${label} with me. Ask me what you need, then offer one unsaved suggestion.`,
-        });
+        // A question in the person's own voice, waiting in the chat box until they send it.
+        openAddonChat(addon, pageId, { field: id, label, prompt: `Can you help me with ${label}?` });
       } : undefined,
       busy: saving || suspended,
       review: draft && owner === id ? review(draft, id) : undefined,

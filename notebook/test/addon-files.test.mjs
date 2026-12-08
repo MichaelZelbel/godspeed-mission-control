@@ -1,10 +1,11 @@
+import {readAddonPage} from '../shared/addon-page.mts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createService} from '../server/main.mjs';
-import {readAddonPage,readActionReply} from '../shared/addon-wire.mjs';
+import {readActionReply} from '../shared/addon-wire.mjs';
 import {MEDIA_UPLOAD_MAX_BYTES} from '../shared/media-limits.mjs';
 
 const program=String.raw`

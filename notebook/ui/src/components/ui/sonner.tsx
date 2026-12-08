@@ -1,15 +1,18 @@
 import { useTheme } from "next-themes";
 import { Toaster as Sonner, toast } from "sonner";
+import { useMediaQuery } from "@/hooks/use-mobile";
 
 type ToasterProps = React.ComponentProps<typeof Sonner>;
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme();
+  // On a phone the header's menu button is at the top: notices go to the bottom there so a tap on it always arrives.
+  const phone = useMediaQuery("(max-width: 639px)");
 
   return (
     <Sonner
       theme={theme as ToasterProps["theme"]}
-      position="top-right"
+      position={phone ? "bottom-center" : "top-right"}
       duration={5000}
       visibleToasts={3}
       richColors

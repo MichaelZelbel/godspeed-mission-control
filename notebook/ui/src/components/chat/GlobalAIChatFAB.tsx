@@ -75,6 +75,8 @@ function loadSizeMode(): SizeMode {
 // the page shows (core/domains.mjs), and an answer that changed it tells the page to show it.
 type PageContext={page:string;label:string;toggleEvent?:string;changedEvent?:string};
 export type AddonChatTarget = { field?: string; focused?: boolean; visit?: object; visibility: string };
+// The question an add-on page proposes when its Discuss with Godspeed or chat button opens the chat.
+// It waits in the message box with its topic; nothing is sent until the person sends it.
 export type AddonStarter = { id: string; message: string; target?: AddonChatTarget };
 const unansweredAddonTargets = new WeakMap<ChatMessage, AddonChatTarget>();
 
@@ -136,8 +138,10 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
   useEffect(()=>{if(page||embedded)return;const show=(event:Event)=>{event.preventDefault();setOpen(true);const message=(event as CustomEvent).detail?.message;if(typeof message==='string'&&message.trim())setPendingMessage(message);};window.addEventListener(OPEN_CHAT_EVENT,show);return()=>window.removeEventListener(OPEN_CHAT_EVENT,show);},[page,embedded]);
   const [confirm, confirmDialog] = useConfirmDialog();
   const [sending, setIsLoading] = useState(false);
-  const [composer, setComposer] = useState<{ text: string; target?: AddonChatTarget }>({ text: "" });
-  const { text: input, target: retryTarget } = composer;
+  // target: the topic the words in the box belong to (a failed send's, or a proposed question's).
+  // proposed: the proposed question as it was put there, so an untouched one can be replaced.
+  const [composer, setComposer] = useState<{ text: string; target?: AddonChatTarget; proposed?: string }>({ text: "" });
+  const { text: input, target: retryTarget, proposed } = composer;
   const [sendingAt, setSendingAt] = useState<number | null>(null);
   const [isClearing, setIsClearing] = useState(false);
   const clearingRef = useRef(false);
@@ -424,12 +428,13 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     [setState],
   );
 
-  const sendMessage = useCallback(async (override?: unknown, accepted?: () => void, starterTarget?: AddonChatTarget) => {
+  const sendMessage = useCallback(async (override?: unknown) => {
     const resend = override instanceof Resend;
     // A message handed in (openFloatingChat) is sent as if typed; a click or key event is not one.
     const text = (typeof override === "string" ? override : input).trim();
     if (clearingRef.current || !session) return;
-    const walked = !discussion && !resend && !starterTarget && !retryTarget && !files.length ? addonChat?.command?.(text) : undefined;
+    // A proposed question keeps its topic, but Next, Back, Skip or Stop typed over it still steer the walk.
+    const walked = !discussion && !resend && (!retryTarget || proposed !== undefined) && !files.length ? addonChat?.command?.(text) : undefined;
     if (walked !== undefined) {
       setError(null);
       setComposer({ text: "" });
@@ -452,8 +457,8 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     const sentKey = chatKey;
     const sentUserId = user?.id;
     const sentContext = contextKey;
-    const retry = !resend && !accepted ? retryTarget : undefined;
-    const target = discussion ? undefined : failed ? unansweredAddonTargets.get(failed) : starterTarget ?? retry ?? addonChat?.target();
+    const retry = !resend ? retryTarget : undefined;
+    const target = discussion ? undefined : failed ? unansweredAddonTargets.get(failed) : retry ?? addonChat?.target();
     if (resend && addonChat && !target) {
       setError("Open the field discussion again to send a new message.");
       return;
@@ -467,13 +472,15 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     const at = resend ? override.index : nextState.messages.length - 1;
     followRef.current = true;
     if (!discussion) setState(nextState);
-    if (!resend && !starterTarget) {setComposer({ text: "" });setFiles([]);}
+    if (!resend) {setComposer({ text: "" });setFiles([]);}
+    // Its words were put back in the box when it failed; sent again from the transcript, that copy
+    // would only be sent twice, and it would keep the next proposed question out of the box.
+    else if (target) setComposer(previous => previous.target === target && previous.text === failed?.content ? { text: "" } : previous);
     const requestId = crypto.randomUUID();
     requestRef.current = requestId;
     if (discussion) saveAddonTranscript(sentKey,{ ...nextState, discussionStarted: true, discussionRequest: requestId });
     sendingVisit.current = target?.visit;
     setIsLoading(true);setSendingAt(at);stoppedRef.current=false;
-    accepted?.();
 
     const notify = addonChat?.startTurn?.(target);
     let finished = false;
@@ -721,13 +728,36 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
         setIsLoading(false);setSendingAt(null);requestRef.current=null;
       }
     }
-  }, [setState, input, retryTarget, captureAddonRetryTopic, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater, discussion, addonTranscripts, saveAddonTranscript, scopedAddon]);
+  }, [setState, input, retryTarget, proposed, captureAddonRetryTopic, files, model, effort, isLoading, session, state, aiState, page, noteId, personId,talkId, pageChat, addonChat, collectionId, collectionItemId, queryClient, chatKey, contextKey, user?.id, deliver, summarizeLater, discussion, addonTranscripts, saveAddonTranscript, scopedAddon]);
 
-  const usedStarter = useRef("");
+  // An add-on page's Discuss with Godspeed or chat button puts its proposed question in the box and
+  // sends nothing (it used to send it at once, and the person could only wait for the answer). An
+  // untouched earlier proposal or an empty box takes the new one; words the person typed stay.
+  // A person's discussion that has already begun gets no proposal.
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [proposalShown, setProposalShown] = useState(0);
+  const focusedProposal = useRef(0);
+  const discussionStarted = !!(discussion && addonTranscripts?.get(chatKey)?.discussionStarted);
   useEffect(() => {
-    if (!open || !session || !starter?.message || usedStarter.current === starter.id || (discussion && addonTranscripts?.get(chatKey)?.discussionStarted)) return;
-    void sendMessage(starter.message, () => { usedStarter.current = starter.id; }, starter.target);
-  }, [open, session, starter, sendMessage, discussion, addonTranscripts, chatKey]);
+    if (!starter?.message || discussionStarted) {
+      setComposer(previous => previous.proposed !== undefined && previous.text === previous.proposed ? { text: "" } : previous);
+      return;
+    }
+    const { message, target } = starter;
+    setComposer(previous => !previous.text.trim() || previous.text === previous.proposed ? { text: message, target, proposed: message } : previous);
+    setProposalShown(count => count + 1);
+  }, [starter, discussionStarted]);
+  useEffect(() => {
+    if (!open || proposalShown === focusedProposal.current) return;
+    const timer = setTimeout(() => {
+      const box = composerRef.current;
+      if (!box) return;
+      focusedProposal.current = proposalShown;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [open, proposalShown]);
 
   // A message handed in with openFloatingChat goes out once the panel is open and free; after a
   // moment, so the conversation the panel just loaded is the one it is added to.
@@ -753,7 +783,8 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
     try {
       const cleared = scopedAddon ? { messages: [], summary: "", summarizedUpTo: 0 } : await clearChatState(user?.id, contextKey);
       deliver(clearedKey, user?.id, contextKey, cleared);
-      setComposer(previous => previous.target ? { text: "" } : previous);
+      // A failed send's words go with its message; a proposed question still fits the topic.
+      setComposer(previous => previous.target && previous.proposed === undefined ? { text: "" } : previous);
       setFiles([]);
       setError(null);
     } catch (error: any) {
@@ -1048,7 +1079,7 @@ export function GlobalAIChatFAB({page=false,embedded=false,noteTitle,onOpenChang
             </div>
 
             <div className="shrink-0 pt-3 pb-1 px-1">
-              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} onChange={text => setComposer({ text })} onSend={sendMessage} onStop={stopReply} sendWhileBusy={!discussion && !isClearing && addonChat?.isCommand?.(input)} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
+              <ChatComposer compact={embedded} textOnly={!!addonChat} value={input} inputRef={composerRef} onChange={text => setComposer(previous => previous.proposed !== undefined ? { ...previous, text } : { text })} onSend={sendMessage} onStop={stopReply} sendWhileBusy={!discussion && !isClearing && addonChat?.isCommand?.(input)} busy={isLoading || isClearing} files={files} onFiles={setFiles} model={model} effort={effort} onModel={setModel} onEffort={setEffort} reply={state.messages.filter(m=>m.role==='assistant').at(-1)?.content||''} context={pageChat?'This page: '+pageChat.label:noteId?undefined:personId?'Current person: '+(contextTitle||'Loading...'):collectionId?'Current collection':'Your notebook / Relevant notes and people'} onError={setError}/>
               <p className="text-[11px] text-muted-foreground text-center pt-2 max-sm:hidden">Enter to send · Shift+Enter for a new line</p>
             </div>
           </div>

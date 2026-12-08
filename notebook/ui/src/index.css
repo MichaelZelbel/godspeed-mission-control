@@ -575,7 +575,7 @@
 
 .tiptap-editor .tiptap .is-empty::before {
   content: attr(data-placeholder);
-  color: hsl(var(--muted-foreground) / 0.4);
+  color: hsl(var(--muted-foreground) / 0.95);
   pointer-events: none;
   float: left;
   height: 0;

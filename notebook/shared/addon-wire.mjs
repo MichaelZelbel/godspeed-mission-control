@@ -2,25 +2,30 @@ import {addonIdPattern,addonJobPattern} from './addon-routes.mjs';
 
 const text = value => typeof value === 'string';
 const id = value => text(value) && addonIdPattern.test(value);
-const entries = (value, valid) => Array.isArray(value) && value.every(valid);
 
 const boundedText = (value, max) => text(value) && value.length <= max && value.trim().length > 0;
 
-function readOptions(value, discussion) {
-  const keys = discussion ? ['id','title','prompt'] : ['id','title'];
+const choiceFields = { id, title: value => boundedText(value, 120) };
+const discussionFields = { ...choiceFields, prompt: value => boundedText(value, 500) };
+
+/** @typedef {Record<keyof typeof discussionFields, string>} PersonDiscussion */
+
+function readOptions(value, fields) {
+  const validators = Object.entries(fields);
   const seen = new Set();
   if (!Array.isArray(value) || value.length > 5 || !value.every(row => {
-    if (!row || typeof row !== 'object' || Object.keys(row).length !== keys.length ||
-        !keys.every(key => Object.hasOwn(row, key)) || !id(row.id) || seen.has(row.id) ||
-        !boundedText(row.title, 120) || discussion && !boundedText(row.prompt, 500)) return false;
+    if (!row || typeof row !== 'object' || Object.keys(row).length !== validators.length ||
+        !validators.every(([key, valid]) => Object.hasOwn(row, key) && valid(row[key])) ||
+        seen.has(row.id)) return false;
     seen.add(row.id);
     return true;
   })) throw new Error('The add-on returned invalid choices or discussions.');
   return value;
 }
 
-export const readChoices = value => readOptions(value, false);
-export const readDiscussions = value => readOptions(value, true);
+export const readChoices = value => readOptions(value, choiceFields);
+/** @returns {PersonDiscussion[]} */
+export const readDiscussions = value => readOptions(value, discussionFields);
 
 /** @typedef {{person:string,id:string}} DiscussionSelector */
 /** @returns {DiscussionSelector} */
@@ -51,60 +56,6 @@ export function validJobScope(value) {
     (value.file === undefined && value.fileAction === undefined) ||
     (id(value.file) && id(value.fileAction))
   );
-}
-
-export function readAddonPage(value) {
-  if (id(value?.id) && text(value.title) &&
-      (value.chat === undefined || (text(value.chat?.label) && (value.chat.prompt === undefined || text(value.chat.prompt)))) &&
-      entries(value.parts, part => text(part?.kind) &&
-        (part.continuable === undefined || typeof part.continuable === 'boolean') &&
-        (part.kind !== 'files' || validFilesPart(part)) &&
-        (part.kind !== 'app-board' || validAppBoardPart(part)) &&
-        (part.kind !== 'steps' || validStepsPart(part)) &&
-        (part.kind !== 'people' || entries(part.people, person =>
-          text(person?.id) && !!person.id.trim() && text(person.name) &&
-          (person.discussions === undefined || readDiscussions(person.discussions))))) &&
-      (value.jobs === undefined || entries(value.jobs, job => validJobScope(job) && validJobId(job.job)))) return value;
-  throw new Error('The add-on returned a page the notebook could not read.');
-}
-
-function validStepsPart(part) {
-  return id(part.id) && entries(part.steps, step => text(step?.title) && text(step.state) &&
-    ((step.page === undefined && step.part === undefined) || (id(step.page) && id(step.part))));
-}
-
-function validFilesPart(part) {
-  return id(part.id) && entries(part.files, file => id(file?.id) && text(file.title) && text(file.state) &&
-    text(file.download) && (file.preview === undefined || text(file.preview)) &&
-    entries(file.actions, action => { try { readPublicFileAction(action); return true; } catch { return false; } }) &&
-    entries(part.uploads, upload => id(upload?.kind) && text(upload.title) && text(upload.url)) &&
-    (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url))));
-}
-
-const appActions = ['add','move','savePatch','remove','restore','talk','useText'];
-
-function validAppBoardPart(part) {
-  const fileIds=new Set(part.files?.map(file=>file.id));
-  const appIds=new Set();
-  return id(part.id) && text(part.instruction) && part.instruction.length <= 1000 &&
-    text(part.assistantName) && part.assistantName.length <= 80 &&
-    validFilesPart(part) &&
-    part.actions && typeof part.actions === 'object' && !Array.isArray(part.actions) &&
-    Object.keys(part.actions).every(key=>appActions.includes(key) && id(part.actions[key])) &&
-    entries(part.sections, section => id(section?.id) && boundedText(section.title,120) &&
-      (section.empty === undefined || text(section.empty)) && entries(section.apps, app => {
-        if(!id(app?.id) || appIds.has(app.id) || !boundedText(app.name,120) ||
-            !text(app.url) || !text(app.source) || !app.assessment ||
-            !text(app.assessment.why) || !text(app.assessment.watch) ||
-            typeof app.assessment.checked !== 'boolean' || !text(app.assessment.source) ||
-            !text(app.formatAdvice) || !entries(app.photoIds, photo=>id(photo) && fileIds.has(photo)) ||
-            !entries(app.fields, field => id(field?.id) && boundedText(field.label,120) &&
-              (field.input === undefined || ['text','textarea'].includes(field.input)) &&
-              text(field.value) && text(field.hint) && text(field.language) && text(field.proposal) &&
-              entries(field.conversation, turn => ['user','assistant'].includes(turn?.role) && text(turn.text)))) return false;
-        appIds.add(app.id);
-        return true;
-      }));
 }
 
 /** @typedef {{state:'done'|'failed'|'working'|'ask',message:string,refresh?:boolean,job?:string,phase?:string,progress?:number,choices?:Array<{id:string,title:string}>}} ActionReply */

@@ -182,14 +182,20 @@ test('the import builds the same days from the same lines as the receiver, and n
  assert.equal(importFolder(b,folder,{now:at('2026-11-05T08:00:00Z')}).written,0);
 });
 
-test('a phone value and a CSV value for one day and metric: the one written last wins, the rest are untouched',()=>{
+test('a phone value and a CSV value for one day and metric: the one written last wins, the rest are untouched',t=>{
  const store=setup(),query=new QueryService(store),now=Date.parse('2026-11-04T12:00:00Z');
  const row=(id,source,metric,value)=>store.save('health_observations',{id,source,...(source==='Health Auto Export'?{via:'phone-receiver'}:{}),metric,value,observed_on:D,date_precision:'day',observed_at:'2026-11-03T23:00:00.000Z'});
+ t.mock.timers.enable({apis:['Date'],now:at('2026-11-04T10:00:00Z')});
+ const savedAt=id=>store.get('health_observations',id).updated_at;
  row('csv-steps','Selected CSV','steps',1000);row('csv-weight','Selected CSV','weight_kg',80);
+ t.mock.timers.setTime(Date.parse('2026-11-04T11:00:00Z'));
  row('health-feed-phone','Health Auto Export','steps',2000);
+ assert.ok(savedAt('csv-steps')<savedAt('health-feed-phone'),'the saved phone reading is newer than the CSV reading');
  let seen=Object.fromEntries(currentHealth(query,{now}).observations.map(r=>[r.metric,r.value]));
  assert.deepEqual(seen,{steps:2000,weight_kg:80});
+ t.mock.timers.setTime(Date.parse('2026-11-04T12:00:00Z'));
  store.save('health_observations',{id:'csv-steps',value:1500});
+ assert.ok(savedAt('health-feed-phone')<savedAt('csv-steps'),'the updated CSV reading is newer than the phone reading');
  seen=Object.fromEntries(currentHealth(query,{now}).observations.map(r=>[r.metric,r.value]));
  assert.deepEqual(seen,{steps:1500,weight_kg:80});
  assert.equal(store.get('health_observations','health-feed-phone').value,2000);
@@ -243,7 +249,13 @@ test('Personal Settings shows one value per day and metric when a phone and a CS
  const root=serverRoot('godspeed-phone-personal-'),service=await createService({root,port:0,webPort:0});
  t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
  const row=(id,source,value)=>service.store.save('health_observations',{id,source,...(source==='Health Auto Export'?{via:'phone-receiver'}:{}),metric:'steps',value,observed_on:D,date_precision:'day',observed_at:'2026-11-03T23:00:00.000Z'});
- row('csv-steps','Selected CSV',1000);row('health-feed-phone','Health Auto Export',2000);
+ t.mock.timers.enable({apis:['Date'],now:at('2026-11-04T10:00:00Z')});
+ row('csv-steps','Selected CSV',1000);
+ t.mock.timers.setTime(Date.parse('2026-11-04T11:00:00Z'));
+ row('health-feed-phone','Health Auto Export',2000);
+ t.mock.timers.reset();
+ const savedAt=id=>service.store.get('health_observations',id).updated_at;
+ assert.ok(savedAt('csv-steps')<savedAt('health-feed-phone'),'the saved phone reading is newer than the CSV reading');
  const shown=JSON.parse((await request(service.address.port,'/api/personal')).text).health;
  assert.deepEqual(shown.map(r=>r.value),[2000]);
 });

@@ -1,6 +1,6 @@
 {
   "format": 2,
-  "checked_at": "2026-11-28T05:40:17.208Z",
+  "checked_at": "2026-12-04T18:21:34.988Z",
   "complete": false,
   "items": [
     {
@@ -3940,6 +3940,22 @@
       "evidence": [],
       "required": true,
       "target_test": "Exercise coach-prep through its installed entry point and check actual results after restart"
+    },
+    {
+      "key": "recipe:plan-release",
+      "kind": "recipe",
+      "name": "plan-release",
+      "trigger": "Installed skill plan-release",
+      "durable_state": "Skill-specific files and receipts",
+      "execution": "skills/plan-release/SKILL.md",
+      "activation": "Explicit user choice; inspect installed schedules and settings",
+      "permissions": "Authenticated owner; outward changes require exact approval",
+      "dependencies": [],
+      "criterion": "Use when someone asks to plan, scope or prepare the next release, version or round of work on something they develop, or asks which bugs and requests to take on next. Exercise its supplied command/script and judge the actual requested deliverable using the full workflow criteria. Account configuration cannot substitute for missing implementation.",
+      "status": "source only",
+      "evidence": [],
+      "required": true,
+      "target_test": "Exercise plan-release through its installed entry point and check actual results after restart"
     },
     {
       "key": "recipe:charm-challenge",
