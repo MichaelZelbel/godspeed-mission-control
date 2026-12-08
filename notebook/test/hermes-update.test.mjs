@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {EventEmitter} from 'node:events';import {PassThrough} from 'node:stream';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';
-import {HERMES_RELEASES_URL,HermesUpdate,eligibleRelease,readHermesUpdate,scenarioHermesReleaseUrl} from '../core/hermes-update.mjs';
+import {HERMES_RELEASES_URL,HermesUpdate,eligibleRelease,readHermesUpdate,readTestedTag,releaseDecision,scenarioHermesReleaseUrl} from '../core/hermes-update.mjs';
 import {scrubGitEnvironment} from '../core/assistant-files.mjs';
 import {HermesLifecycle} from '../core/hermes-lifecycle.mjs';
 import {NativeScheduler} from '../core/native-scheduler.mjs';
@@ -11,7 +11,8 @@ import {GODSPEED_PLUGINS} from '../core/godspeed-plugins.mjs';
 import {createService} from '../server/main.mjs';
 
 const at='2026-11-06T04:15:00Z',old=new Date(Date.parse(at)-8*24*60*60*1000).toISOString(),recent=new Date(Date.parse(at)-3*24*60*60*1000).toISOString();
-const releases=versions=>versions.map((tag,index)=>({tag_name:'v'+tag,published_at:index?recent:old,prerelease:tag.includes('-')}));
+const releases=versions=>versions.map(tag=>({tag_name:'v'+tag,published_at:tag.includes('-')?recent:old,prerelease:tag.includes('-')}));
+const ago=(days,tag)=>({tag_name:'v'+tag,published_at:new Date(Date.parse(at)-days*24*60*60*1000).toISOString(),prerelease:tag.includes('-')});
 const isUpdate=call=>call.join(' ')==='hermes update --no-backup --yes';
 const applied=calls=>calls.some(isUpdate);
 function fixture(t,{breaks,rejects,isDocker=false,aiFails=false,releaseLimit,releaseUrl}={}){
@@ -34,7 +35,7 @@ function fixture(t,{breaks,rejects,isDocker=false,aiFails=false,releaseLimit,rel
  }
  return {code:0,stdout:'',stderr:''};
  };
- const fetcher=async url=>{releaseUrls.push(url);return {ok:true,json:async()=>releases(['1.1.0','1.2.0-rc.1','1.0.1'])};};
+ const fetcher=async url=>{releaseUrls.push(url);return {ok:true,json:async()=>[ago(8,'1.1.0'),ago(3,'1.2.0-rc.1'),ago(9,'1.0.1')]};};
  const store=new Store(root),updater=new HermesUpdate({store,descriptor:{verified:true,executable,home,sourceRoot:source},run,now:()=>clock,ask:async()=>{asked++;if(aiFails)throw Error('provider unavailable');},fetcher,isDocker:()=>isDocker,releaseLimit,releaseUrl});
  return {store,updater,calls,callOptions,releaseUrls,asked:()=>asked,setClock:value=>{clock=new Date(value);},setOffer:value=>{offer=value;}};
 }
@@ -71,9 +72,42 @@ test('Hermes children remove inherited Git variables',async t=>{
  finally{for(const name of names){if(previous[name]===undefined)delete process.env[name];else process.env[name]=previous[name];}}
 });
 
-test('only published stable, week-old releases in the installed major are eligible',()=>{
- assert.deepEqual(eligibleRelease(releases(['1.1.0','1.2.0-rc.1','1.0.1']),'1.0.0',Date.parse(at)),{tag:'v1.1.0',version:'1.1.0',at:Date.parse(old),prerelease:false});
- assert.equal(eligibleRelease([{tag_name:'v1.1.0',published_at:old},{tag_name:'v1.2.0',published_at:recent}],'1.0.0',Date.parse(at)),null,'the updater cannot use an old release while Hermes would select a newer, young stable release');
+test('only published stable releases are taken, and the target is the newest one',()=>{
+ const target=eligibleRelease([ago(8,'1.1.0'),ago(3,'1.2.0-rc.1'),ago(9,'1.0.1')],'1.0.0',Date.parse(at),{},'v1.0.0');
+ assert.deepEqual(target,{tag:'v1.1.0',version:'1.1.0',at:Date.parse(old),prerelease:false});
+ assert.equal(eligibleRelease([ago(8,'1.1.0'),ago(3,'1.2.0')],'1.0.0',Date.parse(at),{},'v1.0.0')?.version,'1.2.0','a young newest release is taken once the first newer one is a week old, because Hermes goes to the newest');
+ assert.equal(eligibleRelease([ago(8,'1.1.0'),{...ago(1,'1.2.0'),draft:true}],'1.0.0',Date.parse(at),{},'v1.0.0')?.version,'1.1.0','a draft is never taken');
+});
+
+test('releases every 4 days: an install 8 days behind updates and one 3 days behind waits',()=>{
+ const rows=[ago(2,'0.23.6'),ago(6,'0.23.5'),ago(10,'0.23.4'),ago(14,'0.23.3')],now=Date.parse(at);
+ assert.equal(eligibleRelease(rows,'0.23.3',now,{},'v0.23.0')?.version,'0.23.6','the first newer release is 10 days old, so it goes to the newest');
+ assert.equal(eligibleRelease(rows,'0.23.4',now,{},'v0.23.0'),null,'the first newer release is only 6 days old');
+});
+
+test('an install whose next release is under a week old waits and says so',()=>{
+ const rows=[ago(2,'0.23.6'),ago(6,'0.23.5'),ago(10,'0.23.4')],decision=releaseDecision(rows,'0.23.4',Date.parse(at),{},'v0.23.0');
+ assert.equal(decision.target,undefined);assert.match(decision.reason,/^Hermes 0\.23\.5 is not a week old yet/);
+});
+
+test('a release under a day old waits until tomorrow',()=>{
+ const decision=releaseDecision([ago(9,'1.0.1'),ago(0.2,'1.0.2')],'1.0.0',Date.parse(at),{},'v1.0.0');
+ assert.equal(decision.reason,'Hermes 1.0.2 came out less than a day ago; it is taken tomorrow at 04:15.');
+});
+
+test('a new main version is taken only when the tested-version file names it',()=>{
+ const yes=releaseDecision([ago(1.5,'1.0.0')].concat([ago(9,'0.23.7')]),'0.23.1',Date.parse(at),{},'v1.0.0');assert.equal(yes.target?.version,'1.0.0');
+ const day=releaseDecision([ago(9,'0.23.7'),ago(1.1,'1.0.0')],'0.23.1',Date.parse(at),{},'v1.0.0');assert.equal(day.target?.version,'1.0.0');
+ const no=releaseDecision([ago(9,'1.0.1'),ago(9,'2.0.0')],'1.0.0',Date.parse(at),{},'v1.0.0');assert.equal(no.target,undefined);assert.equal(no.reason,'Hermes 2.0 waits until Godspeed has been tested with it.');
+ assert.equal(releaseDecision([ago(9,'2.0.0')],'1.0.0',Date.parse(at),{},null).target,undefined,'a missing tested-version file never allows a new main version');
+ assert.equal(releaseDecision([ago(9,'1.0.1')],'1.0.0',Date.parse(at),{},null).target?.version,'1.0.1','the installed main version is always allowed');
+ assert.equal(JSON.parse(fs.readFileSync(new URL('../core/hermes-tested.json',import.meta.url),'utf8')).tag,'v1.0.0');assert.equal(readTestedTag(),'v1.0.0');
+});
+
+test('a release that failed here waits 30 days before another try',()=>{
+ const rows=[ago(9,'1.1.0')],failed={'1.1.0':new Date(Date.parse(at)-10*24*60*60*1000).toISOString()};
+ assert.match(releaseDecision(rows,'1.0.0',Date.parse(at),failed,'v1.0.0').reason,/did not work here/);
+ assert.equal(releaseDecision(rows,'1.0.0',Date.parse(at)+25*24*60*60*1000,failed,'v1.0.0').target?.version,'1.1.0');
 });
 
 test('the fixed production release source and explicit scenario source stay separate',async t=>{
@@ -90,7 +124,7 @@ test('a plugin the installer keeps disabled is not required after an update',asy
 });
 
 test('a newer major release and a mismatched Hermes preview never mutate the checkout',async t=>{
- const major=fixture(t);major.updater.fetcher=async()=>({ok:true,json:async()=>releases(['1.1.0','2.0.0'])});assert.equal((await major.updater.runNow()).result,'skipped');assert.equal(major.calls.some(call=>call[1]==='update'),false);
+ const major=fixture(t);major.updater.fetcher=async()=>({ok:true,json:async()=>releases(['1.1.0','2.0.0'])});const skipped=await major.updater.runNow();assert.equal(skipped.result,'skipped');assert.equal(skipped.reason,'Hermes 2.0 waits until Godspeed has been tested with it.');assert.equal(major.calls.some(call=>call[1]==='update'),false);
  const preview=fixture(t),command=preview.updater.command.bind(preview.updater);preview.updater.command=async(executable,args,options)=>args.join(' ')==='update --check'?{code:0,stdout:'v2.0.0 is ready\n',stderr:''}:command(executable,args,options);const result=await preview.updater.runNow();assert.equal(result.reason,'Hermes did not offer the eligible stable release.');assert.equal(preview.calls.some(call=>call.join(' ')==='hermes gateway stop'),false);assert.equal(applied(preview.calls),false);
 });
 

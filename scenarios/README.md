@@ -90,7 +90,7 @@ process of its own and sends nothing outward. Evidence is kept under
 | `workouts-from-hevy.sh` (a workflow job) | Docker and Linux installs reject a made-up Hevy key, then import made-up workouts through Settings; their one hourly routine updates a changed workout and removes a deleted one without keeping the key elsewhere |
 | `day-becomes-facts.sh` (a workflow job) | the nightly remembered-facts routine turns an invented day's move and doctor into dated source-linked facts, leaves the manually confirmed older city current, ignores machine/`track` messages, and makes no second-copy records |
 | `server-update-keeps-everything.sh` (a workflow job) | a Docker server from today's public `/server` line updates with the stage's own `godspeed-update`, from a checked download, to the image the stage names, healthy, with the owner's goal kept; the command run again changes nothing |
-| `hermes-update-rollback.sh` (a workflow job) | the notebook's 04:15 path keeps a good local Hermes release, rolls a broken one back with one notice, and leaves a three-day-old local release alone |
+| `hermes-update-rollback.sh` (a workflow job) | the notebook's 04:15 path keeps a good local Hermes release, rolls a broken one back with one notice, and leaves a release under a day old alone |
 
 ## Where there is no network
 
