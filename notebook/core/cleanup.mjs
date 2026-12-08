@@ -5,7 +5,9 @@ import {createRequire} from 'node:module';
 // THE NIGHTLY CLEANUP OF GODSPEED'S OWN WORKING FILES (#238). The assistant leaves request dumps and
 // session transcripts in the sessions folder of its home and of every profile, and Godspeed's routines
 // leave a folder of run files for every day they ran. Nothing read them again and nothing removed
-// them, so on a small server they filled the disk within months.
+// them, so on a small server they filled the disk within months. Since 8 December 2026 the assistant's
+// old routine outputs go too, and this is one step of the disk keeper (disk-keeper.mjs), which the
+// Nightly cleanup routine runs.
 //
 // THE ONE LIST OF PLACES is here. Disposable files inside it go when they have not been touched
 // for 30 days; the work runner's fixed-depth before.txt undo backup stays. Nothing outside the
@@ -80,12 +82,23 @@ function sweepRunLogs(folder,dev,cutoff,freed,keep){
 
 const subfolders=(folder,dev)=>{if(!realFolder(folder,dev))return [];try{return fs.readdirSync(folder).map(name=>path.join(folder,name)).filter(p=>realFolder(p,dev));}catch{return [];}};
 
+// The assistant's routine outputs (8 December 2026, the disk keeper): cron/output/<routine>/<run>.md, one
+// file a run. The notebook reads only a routine's runs of the last day (starting-routines.mjs,
+// background-reports.mjs), and the newest file of each routine stays whatever its age.
+function sweepOutputs(folder,dev,cutoff,freed){
+ for(const routine of subfolders(folder,dev)){
+  const names=fs.readdirSync(routine).filter(name=>lstat(path.join(routine,name))?.isFile()).sort();
+  for(const name of names.slice(0,-1))removeIfOld(path.join(routine,name),dev,cutoff,freed);
+ }
+}
+
 // What the cleanup looks at: [{name, sweep(cutoff, freed)}], one entry per place.
 export function places({root,home}){
  const homeStat=lstat(home),rootStat=lstat(root),homeDev=homeStat?.isDirectory()?homeStat.dev:undefined,rootDev=rootStat?.isDirectory()?rootStat.dev:undefined;
- const homes=homeDev===undefined?[]:[{name:'assistant sessions',folder:home},...subfolders(path.join(home,'profiles'),homeDev).map(p=>({name:'profile '+path.basename(p)+' sessions',folder:p}))];
+ const homes=homeDev===undefined?[]:[{name:'assistant',folder:home},...subfolders(path.join(home,'profiles'),homeDev).map(p=>({name:'profile '+path.basename(p),folder:p}))];
  return [
-  ...homes.map(h=>({name:h.name,sweep:(cutoff,freed)=>sweepSessions(path.join(h.folder,'sessions'),homeDev,cutoff,freed)})),
+  ...homes.map(h=>({name:h.name+' sessions',sweep:(cutoff,freed)=>sweepSessions(path.join(h.folder,'sessions'),homeDev,cutoff,freed)})),
+  ...homes.map(h=>({name:h.name+' routine outputs',sweep:(cutoff,freed)=>sweepOutputs(path.join(h.folder,'cron','output'),homeDev,cutoff,freed)})),
   ...RUN_LOG_FOLDERS.map(relative=>({name:relative,sweep:(cutoff,freed)=>sweepRunLogs(path.join(root,...relative.split('/')),rootDev,cutoff,freed,relative==='routines/work'?isWorkUndoBackup:undefined)})),
  ];
 }

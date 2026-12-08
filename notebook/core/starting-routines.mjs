@@ -51,7 +51,8 @@ export const STARTING_ROUTINES=[
  {key:'memory-daily',name:'Remember what you said',schedule:'40 3 * * *',script:'godspeed-remember-what-you-said.py',what:'Every night at 03:40 it turns qualifying things you typed into dated, quote-backed facts and events. It uses only your connected AI, says nothing, and you can pause it in Settings > Routines.'},
  // Since 5 November 2026 (#238): every install clears out the assistant's and the routines' own old
  // working files at night (core/cleanup.mjs), after the nightly research (00:15, up to two hours).
- {key:'cleanup',name:'Nightly cleanup',schedule:'45 2 * * *',script:'godspeed-nightly-cleanup.py',what:'Every night at 02:45 it removes the assistant\'s old request dumps and session transcripts, and the old run files of your routines, once they have not been touched for 30 days. It touches nothing else, says nothing, and logs what it freed.'},
+ // Since 8 December 2026 it is the disk keeper (core/disk-keeper.mjs), which frees more than that.
+ {key:'cleanup',name:'Nightly cleanup',schedule:'45 2 * * *',script:'godspeed-nightly-cleanup.py',what:'Every night at 02:45 it frees disk space from what can always be made again: temporary files nobody changed for a week, the assistant\'s old request dumps, transcripts and routine outputs and your routines\' old run files after 30 days, old rehearsal and update copies, and what your add-ons say they can make again. It never touches your notebook, your own files, your settings or your newest backups, says nothing, and logs what it freed.'},
 ];
 
 // This machine's own record of the starting routines in its Hermes, beside the notebook's other

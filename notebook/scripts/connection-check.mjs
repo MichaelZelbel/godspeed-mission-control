@@ -11,20 +11,23 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {machineDevice} from '../core/device-id.mjs';
-import {checkConnections,defaultProbes} from '../core/connection-check.mjs';
+import {checkConnections,checkDisk,defaultProbes} from '../core/connection-check.mjs';
 import {checkRoutines} from '../core/routine-check.mjs';
 import {isServerInstall} from '../core/about.mjs';
 
 const option=name=>{const i=process.argv.indexOf(name);return i>=0?process.argv[i+1]:undefined;};
 const dayIn=(timezone,env=process.env)=>/^\d{4}-\d{2}-\d{2}$/.test(env.GODSPEED_TODAY||'')?env.GODSPEED_TODAY:new Intl.DateTimeFormat('en-CA',{timeZone:timezone||'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 
-// The connections and then the owner's routines (core/routine-check.mjs, #239); each runs even when the other failed, and the first failure is thrown.
-export async function runConnectionCheck({root,home=process.env.HERMES_HOME,hermes,hermesSource,env=process.env,probes,jobs}){
+// The connections, the owner's routines (core/routine-check.mjs, #239) and, on a server, the disk (checkDisk,
+// which frees space itself first); each runs even when another failed, and the first failure is thrown.
+// disk: what the tests put in place of the disk's reading and the keeper.
+export async function runConnectionCheck({root,home=process.env.HERMES_HOME,hermes,hermesSource,env=process.env,probes,jobs,disk={}}){
  const store=new Store(root,{device:machineDevice(root).id});
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=dayIn(timezone,env);
- const failures=[];let record;
- try{record=await checkConnections({store,day,probes:probes||defaultProbes({store,home,hermes,hermesSource,api:env.GODSPEED_TELEGRAM_API||undefined,server:isServerInstall({env})})});}catch(error){failures.push(error);}
+ const failures=[],server=isServerInstall({env});let record;
+ try{record=await checkConnections({store,day,probes:probes||defaultProbes({store,home,hermes,hermesSource,api:env.GODSPEED_TELEGRAM_API||undefined})});}catch(error){failures.push(error);}
  try{checkRoutines({store,home,day,timezone,...(jobs?{jobs}:{})});}catch(error){failures.push(error);}
+ if(server)try{record={...record,disk:await checkDisk({store,home,day,...disk})};}catch(error){failures.push(error);}
  if(failures.length)throw failures[0];
  return record;
 }

@@ -55,6 +55,19 @@ part in the chat, then, whenever you like, a short chat in which your assistant 
   the newest. It downloads that release's source, keeps it only when its checksum is the one the
   release's `SHA256SUMS` lists, and runs this same installer from it. Settings, About in the notebook
   shows the newest version and this line; the notebook in the container never runs it.
+- **The server's disk looks after itself.** Godspeed's own disk keeper runs inside the container
+  and reaches only what is in there, so the line also sets up one for the server around it
+  (`docker/server/disk-keeper.sh`, run as root once a day by `godspeed-disk-keeper.timer`, or by a
+  line in `/etc/cron.d` where the server has no systemd). With the same rules as the one inside:
+  it removes entries of `/tmp` and `/var/tmp` that nothing was written in for 7 days and no running
+  program has open (never the system's own, a link, a socket or another file system; another
+  account's files are removed as that account), the images of earlier Godspeed versions that no
+  container uses, and, only while the disk is still 80% full or more, Docker's build cache older
+  than a week and its images without a name (never a volume, a container or a named image). It
+  leaves what it saw in the container, so the daily check there counts this disk too and, while
+  it stays 85% full, tells you once a week what holds the space. What it did each night is in
+  `/opt/godspeed-mission-control/disk-keeper.log`. Hostinger's one-click deploys only the compose
+  file and cannot set this up on the server; there only the keeper inside the container runs.
 - **What it noted** is in `/opt/godspeed-mission-control/install.log`. By hand afterwards:
   `cd /opt/godspeed-mission-control && docker compose ps` (or `logs`).
 - **Trying a version before it is released.** The stage this line installs names the image it runs,
@@ -66,7 +79,8 @@ part in the chat, then, whenever you like, a short chat in which your assistant 
   `GODSPEED_IMAGE=release` goes back to the released one.
 
 Tested by `docker/server/test.sh` (the address, the busy-port and certificate messages, waiting
-for a busy apt and the three tries at Docker's installer, anywhere; the apt part needs Linux)
+for a busy apt and the three tries at Docker's installer, the disk keeper's timer, anywhere; the apt
+part and the disk keeper's run on a made-up server need Linux)
 and `sudo bash docker/server/test.sh e2e` (the whole path, Docker included, on a machine you can
 throw away, with `GODSPEED_HOST=localhost` and Caddy's own certificate).
 

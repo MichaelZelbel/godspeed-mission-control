@@ -5294,73 +5294,102 @@ refuses 'an unreadable owner-driver record' deadline-closes-itself "$DC/driver-m
 # ------------------------------------------------------------------------------------ disk-filling
 section disk-filling
 DF=$TMP/df
+DF_LABELS='temp-junk-1 temp-junk-2 temp-junk-3 addon-junk-1 addon-junk-2 temp-young temp-busy temp-system addon-young addon-outside request-dump session-transcript routine-output routine-output-newest note archived-chat unarchived-chat backup listed-session-file'
+DF_GO=' temp-junk-1 temp-junk-2 temp-junk-3 addon-junk-1 addon-junk-2 request-dump session-transcript routine-output '
 df_good() { # <folder>
-  local f=$1 entry
+  local f=$1 entry label
   rm -rf "$f"
   mkdir -p "$f"
-  printf 'scenario-big-1\nscenario-big-2\ngodspeed\n' >"$f/biggest.txt"
   printf 'used=860 size=1000\n' >"$f/df-86.txt"
-  printf 'used=750 size=1000\n' >"$f/df-75.txt"
-  printf '[]\n' >"$f/due-before.json"
-  printf '[{"slug":"disk-2026-11-05","title":"Free up space: the disk is 86% full","state":"open"}]\n' >"$f/due-first.json"
-  cp "$f/due-first.json" "$f/due-second.json"
-  printf '[{"slug":"disk-2026-11-05","title":"Free up space: the disk is 86% full","state":"closed"}]\n' >"$f/due-low.json"
-  printf 'Your disk is 86%% full. The biggest places are scenario-big-1, scenario-big-2 and godspeed. Free up space.\n' >"$f/first-said"
-  : >"$f/second-said"
-  : >"$f/low-said"
-  for entry in first second low clean; do printf '0\n' >"$f/$entry-exit"; : >"$f/$entry-log"; done
-  : >"$f/clean-said"
-  printf 'request-dump present\nsession-transcript present\nrun-log present\nnote present\narchived-chat present\nunarchived-chat present\nbackup present\nlisted-session-file present\n' >"$f/planted.txt"
-  printf 'request-dump gone\nsession-transcript gone\nrun-log gone\nnote present\narchived-chat present\nunarchived-chat present\nbackup present\nlisted-session-file present\n' >"$f/after-clean.txt"
+  printf 'used=520 size=1000\n' >"$f/df-clean.txt"
+  printf 'used=880 size=1000\n' >"$f/df-88.txt"
+  printf 'connection-disk-2026-12-08\n' >"$f/old-deadline.txt"
+  printf 'scenario-big-1\n' >"$f/biggest.txt"
+  printf '[{"slug":"connection-disk-2026-12-08","title":"Make room on your server","state":"open"}]\n' >"$f/due-before.json"
+  printf '[{"slug":"connection-disk-2026-12-08","title":"Make room on your server","state":"closed"}]\n' >"$f/due-calm.json"
+  cp "$f/due-calm.json" "$f/due-full.json"
+  cp "$f/due-calm.json" "$f/due-again.json"
+  printf "Your server's disk is 88%% full. Godspeed removes old temporary files and other leftovers that can always be made again every night, and right now none are left to remove. Most of the space now holds the scenario-big-1 folder of your assistant (310 MB). The one decision left is yours: a bigger disk for this server.\n" >"$f/full-said"
+  for entry in clean calm full again; do printf '0\n' >"$f/$entry-exit"; : >"$f/$entry-log"; done
+  : >"$f/clean-said"; : >"$f/calm-said"; : >"$f/again-said"
+  : >"$f/planted.txt"; : >"$f/after-clean.txt"
+  for label in $DF_LABELS; do
+    printf '%s present\n' "$label" >>"$f/planted.txt"
+    if [[ $DF_GO == *" $label "* ]]; then printf '%s gone\n' "$label" >>"$f/after-clean.txt"; else printf '%s present\n' "$label" >>"$f/after-clean.txt"; fi
+  done
 }
 df_good "$DF/good"
-passes 'one message naming the three biggest, nothing again, closed at 75%, only the old taken' disk-filling "$DF/good" 'at 86% the connection check said one message'
+passes 'the cleanup frees the junk, no deadline, the old one closed, one notice at 88%, nothing again' disk-filling "$DF/good" 'the nightly cleanup took the disk from 86% to 52%'
 copy "$DF/good" "$DF/wrong-86"
 printf 'used=500 size=1000\n' >"$DF/wrong-86/df-86.txt"
-refuses 'a disk that read 50% at the first run' disk-filling "$DF/wrong-86" 'read 50%'
-copy "$DF/good" "$DF/wrong-75"
-printf 'used=860 size=1000\n' >"$DF/wrong-75/df-75.txt"
-refuses 'a disk that read 86% at the low run' disk-filling "$DF/wrong-75" 'read 86%'
+refuses 'a disk that read 50% before the cleanup' disk-filling "$DF/wrong-86" 'read 50%'
+copy "$DF/good" "$DF/still-full"
+printf 'used=830 size=1000\n' >"$DF/still-full/df-clean.txt"
+refuses 'a disk still 83% full after the cleanup' disk-filling "$DF/still-full" 'the disk still read 83%'
+copy "$DF/good" "$DF/wrong-88"
+printf 'used=600 size=1000\n' >"$DF/wrong-88/df-88.txt"
+refuses 'a disk that read 60% at the full run' disk-filling "$DF/wrong-88" 'read 60%'
 copy "$DF/good" "$DF/df-malformed"
 printf 'used=x size=1000\n' >"$DF/df-malformed/df-86.txt"
 refuses 'a disk reading that is not numbers' disk-filling "$DF/df-malformed" 'does not say how much of the disk'
-copy "$DF/good" "$DF/silent"
-: >"$DF/silent/first-said"
-refuses 'nothing said at 86%' disk-filling "$DF/silent" 'said nothing with the disk at 86%'
-copy "$DF/good" "$DF/names-two"
-printf 'Your disk is 86%% full. The biggest places are scenario-big-1 and scenario-big-2.\n' >"$DF/names-two/first-said"
-refuses 'a message that misses one of the three biggest' disk-filling "$DF/names-two" 'does not name godspeed'
-copy "$DF/good" "$DF/no-deadline"
-printf '[]\n' >"$DF/no-deadline/due-first.json"
-cp "$DF/no-deadline/due-first.json" "$DF/no-deadline/due-second.json"
-refuses 'no deadline at 86%' disk-filling "$DF/no-deadline" 'opened 0 deadlines about the disk'
-copy "$DF/good" "$DF/speaks-again"
-cp "$DF/good/first-said" "$DF/speaks-again/second-said"
-refuses 'a second run that says it again' disk-filling "$DF/speaks-again" 'said something again'
-copy "$DF/good" "$DF/opens-again"
-printf '[{"slug":"disk-2026-11-05","title":"Free up space","state":"open"},{"slug":"disk-b","title":"Free up space again","state":"open"}]\n' >"$DF/opens-again/due-second.json"
-refuses 'a second run that opens another deadline' disk-filling "$DF/opens-again" 'opened another deadline'
-copy "$DF/good" "$DF/stays-open"
-cp "$DF/good/due-first.json" "$DF/stays-open/due-low.json"
-refuses 'a deadline still open at 75%' disk-filling "$DF/stays-open" 'is open, not closed, with the disk at 75%'
-copy "$DF/good" "$DF/check-fails"
-printf '1\n' >"$DF/check-fails/second-exit"
-refuses 'a connection check that ends 1' disk-filling "$DF/check-fails" 'ended 1 in the run second'
+copy "$DF/good" "$DF/junk-stays"
+sed -i 's/^temp-junk-1 gone/temp-junk-1 present/' "$DF/junk-stays/after-clean.txt"
+refuses 'week-old junk the cleanup left' disk-filling "$DF/junk-stays" 'left temp-junk-1'
+copy "$DF/good" "$DF/addon-junk-stays"
+sed -i 's/^addon-junk-2 gone/addon-junk-2 present/' "$DF/addon-junk-stays/after-clean.txt"
+refuses 'a declared folder left full' disk-filling "$DF/addon-junk-stays" 'left addon-junk-2'
+for label in temp-young temp-busy temp-system addon-young addon-outside note backup listed-session-file routine-output-newest; do
+  copy "$DF/good" "$DF/$label-goes"
+  sed -i "s/^$label present/$label gone/" "$DF/$label-goes/after-clean.txt"
+  refuses "the cleanup taking $label" disk-filling "$DF/$label-goes" "took $label"
+done
 copy "$DF/good" "$DF/transcript-stays"
 sed -i 's/^session-transcript gone/session-transcript present/' "$DF/transcript-stays/after-clean.txt"
-refuses 'an old transcript the cleanup left' disk-filling "$DF/transcript-stays" 'left the 40-day-old session-transcript'
-copy "$DF/good" "$DF/note-goes"
-sed -i 's/^note present/note gone/' "$DF/note-goes/after-clean.txt"
-refuses 'an old note the cleanup took' disk-filling "$DF/note-goes" 'took the 40-day-old note'
-copy "$DF/good" "$DF/listed-goes"
-sed -i 's/^listed-session-file present/listed-session-file gone/' "$DF/listed-goes/after-clean.txt"
-refuses 'the file of a listed session taken' disk-filling "$DF/listed-goes" 'took the 40-day-old listed-session-file'
-copy "$DF/good" "$DF/backup-goes"
-sed -i 's/^backup present/backup gone/' "$DF/backup-goes/after-clean.txt"
-refuses 'a backup taken' disk-filling "$DF/backup-goes" 'took the 40-day-old backup'
+refuses 'an old transcript the cleanup left' disk-filling "$DF/transcript-stays" 'left session-transcript'
 copy "$DF/good" "$DF/never-planted"
-sed -i 's/^run-log present/run-log gone/' "$DF/never-planted/planted.txt"
-refuses 'an old file that was never there' disk-filling "$DF/never-planted" 'was not there before the cleanup'
+sed -i 's/^routine-output present/routine-output gone/' "$DF/never-planted/planted.txt"
+refuses 'a file that was never planted' disk-filling "$DF/never-planted" 'was not there before the cleanup'
+copy "$DF/good" "$DF/calm-speaks"
+printf 'Your disk is fine.\n' >"$DF/calm-speaks/calm-said"
+refuses 'a check that speaks under 80%' disk-filling "$DF/calm-speaks" 'said something with the disk under 80%'
+copy "$DF/good" "$DF/old-stays-open"
+cp "$DF/good/due-before.json" "$DF/old-stays-open/due-calm.json"
+refuses 'the old deadline still open' disk-filling "$DF/old-stays-open" 'is open after the first check, not closed'
+copy "$DF/good" "$DF/no-old"
+printf '[]\n' >"$DF/no-old/due-before.json"
+refuses 'no old deadline to close' disk-filling "$DF/no-old" 'was not open before'
+copy "$DF/good" "$DF/calm-opens"
+printf '[{"slug":"connection-disk-2026-12-08","title":"Make room on your server","state":"closed"},{"slug":"disk-new","title":"Free up disk space","state":"open"}]\n' >"$DF/calm-opens/due-calm.json"
+cp "$DF/calm-opens/due-calm.json" "$DF/calm-opens/due-full.json"; cp "$DF/calm-opens/due-calm.json" "$DF/calm-opens/due-again.json"
+refuses 'a deadline about the disk under 80%' disk-filling "$DF/calm-opens" 'opened a deadline about the disk'
+copy "$DF/good" "$DF/full-opens"
+printf '[{"slug":"connection-disk-2026-12-08","title":"Make room on your server","state":"closed"},{"slug":"disk-new","title":"Make room on your server","state":"open"}]\n' >"$DF/full-opens/due-full.json"
+cp "$DF/full-opens/due-full.json" "$DF/full-opens/due-again.json"
+refuses 'a deadline at 88%' disk-filling "$DF/full-opens" 'at 88% opened a deadline about the disk'
+copy "$DF/good" "$DF/silent"
+: >"$DF/silent/full-said"
+refuses 'nothing said at 88%' disk-filling "$DF/silent" 'said nothing with the disk at 88%'
+copy "$DF/good" "$DF/names-other"
+printf "Your server's disk is 88%% full. Most of the space now holds your notebook. The one decision left is yours: a bigger disk for this server.\n" >"$DF/names-other/full-said"
+refuses 'a message that misses the biggest place' disk-filling "$DF/names-other" 'does not name scenario-big-1'
+copy "$DF/good" "$DF/homework"
+printf "Your server's disk is 88%% full, mostly scenario-big-1. To fix it, make room by removing what you no longer need, or get a bigger disk.\n" >"$DF/homework/full-said"
+refuses 'a message that hands out clearing out' disk-filling "$DF/homework" 'hands the owner clearing out to do'
+copy "$DF/good" "$DF/no-decision"
+printf "Your server's disk is 88%% full, mostly scenario-big-1.\n" >"$DF/no-decision/full-said"
+refuses 'a message without the one decision' disk-filling "$DF/no-decision" 'does not name the one decision left'
+copy "$DF/good" "$DF/speaks-again"
+cp "$DF/good/full-said" "$DF/speaks-again/again-said"
+refuses 'a second run that says it again' disk-filling "$DF/speaks-again" 'said something again'
+copy "$DF/good" "$DF/opens-again"
+printf '[{"slug":"connection-disk-2026-12-08","title":"Make room on your server","state":"closed"},{"slug":"disk-b","title":"Free up space again","state":"open"}]\n' >"$DF/opens-again/due-again.json"
+refuses 'a second run that opens a deadline' disk-filling "$DF/opens-again" 'opened a deadline'
+copy "$DF/good" "$DF/check-fails"
+printf '1\n' >"$DF/check-fails/full-exit"
+refuses 'a connection check that ends 1' disk-filling "$DF/check-fails" 'the run full ended 1'
+copy "$DF/good" "$DF/clean-fails"
+printf '1\n' >"$DF/clean-fails/clean-exit"
+refuses 'a cleanup that ends 1' disk-filling "$DF/clean-fails" 'the run clean ended 1'
 
 # =========================================================== the scenarios of beta.20
 section 'workouts from Hevy'

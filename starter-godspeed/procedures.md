@@ -130,17 +130,31 @@ model is still to be watched.
 
 ### Nightly cleanup
 
-Does: removes the assistant's old request dumps and session transcripts (except those still listed in
-its sessions.json) and the old run files of your routines (routines/research, work, next-action and
-coach-prep), once they have not been touched for 30 days. It never follows a link or leaves the
-file system, and touches nothing else: no database, configuration, skill, note or backup.
-Rhythm: every day at 02:45 your time. It runs on every installation.
-Lands: nowhere; it says nothing and only writes what it freed, per place, and the disk before and
+Does: frees disk space from what can always be made again, so the disk never fills up with
+leftovers. In this order, logging what each step freed: temporary files nobody changed for 7 days
+that no running program has open (your own temporary folder on a computer; on a server also /tmp
+and /var/tmp); the assistant's old request dumps, session transcripts and routine outputs and your
+routines' old run files after 30 days (the files of a chat the assistant still lists, the newest
+output of each routine and the work routine's undo copy stay); the morning brief's rehearsal copies
+after 7 days and copies made before updates beyond the newest three; and what an installed add-on
+declared it can make again, past that add-on's own age rule. On a server whose disk is still 80%
+full after that it also removes Docker's build cache older than a week and its unnamed images (never
+a volume, a container or an image in use) and npm's and bun's download caches. It never follows a
+link or leaves a file system, and touches nothing else: no note, database, configuration, key,
+skill or newest backup.
+Rhythm: every day at 02:45 your time. It runs on every installation. On a server the daily
+connection check also runs it at once when the disk is 80% full. On a server installed with the
+one-line Docker install, Godspeed runs in a container and this cleanup reaches only the container;
+a second one with the same rules runs as root on the server itself once a day (around 03:20 server
+time, from /opt/godspeed-mission-control/.godspeed/disk-keeper.sh), for the server's /tmp and
+/var/tmp, the images of earlier Godspeed versions, and Docker's cache while the disk is 80% full,
+and leaves its figures where the daily check reads them.
+Lands: nowhere; it says nothing and only writes what it freed, per step, and the disk before and
 after to the routine's log.
 Lives: Hermes' schedule on the computer that runs your routines.
 Off-switch: Pause "Nightly cleanup" under Settings > Routines.
-Last checked: 2026-11-05, its script run by Python against a throwaway mission control in the
-notebook's tests; not yet watched on a real server.
+Last checked: 2026-12-08, every step in the notebook's tests on throwaway folders on Windows and
+Linux; not yet watched on a real server.
 
 ### Daily connection check
 
@@ -157,7 +171,9 @@ when an enabled routine on an interval or a cron schedule Godspeed creates misse
 failed twice in a row; a successful run closes that notice. Other Hermes cron schedules do not
 create a missed-run notice, though their repeated failures still do. When everything works, it
 sends nothing. It runs no AI of its own. On a server it also reads how full the local disk is; at
-85% full it tells you once and sets a deadline, which closes itself below 80%.
+80% full it frees space at once the way the nightly cleanup does, and if the disk is still 85% full
+after that, it tells you once a week what it already freed, what holds the space now and that the
+one thing left is a bigger disk. It sets no deadline for it.
 Rhythm: it joins the eight starting routines and the nightly cleanup at the notebook's next scheduling round after your first goal.
 Every day at 05:00 your time, earlier when a morning brief set before 05:30 needs it first.
 It starts running when Telegram or Gmail is connected, a tracker has a mail rule, Health Auto
