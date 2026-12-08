@@ -267,6 +267,17 @@ test('an ordinary focused add-on turn reaches generation and reply review',async
  assert.equal(lookups(),0);
 });
 
+test('a field question that sounds like a walkthrough request stays in the field chat',async t=>{
+ // "Can you help me with <field>?" is the question a field's Discuss with Godspeed proposes. It
+ // matches the walkthrough wording, and a page whose title holds those words answered it with a link
+ // to the page the person is already on.
+ const {domains,inputs,lookups,calls}=guideChatFixture(t);
+ const input={...inputs['addon-chat'],field:'body',message:'Can you help me with Notes?'};
+ assert.deepEqual(await domains.invoke('addon-chat',input,session),{reply:'Ordinary add-on reply.'});
+ assert.deepEqual(calls,['addon-chat','addon-field-reply-review']);
+ assert.equal(lookups(),0);
+});
+
 test('ordinary add-on dispatch rejects partial draft references before generation',async t=>{
  const {domains,inputs,calls}=guideChatFixture(t);
  for(const partial of [{proposal_token:'token'},{proposal_id:'draft'},{proposal_id:'draft',proposal_token:''}]){

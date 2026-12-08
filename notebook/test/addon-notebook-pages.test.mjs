@@ -8,6 +8,7 @@ import {createService} from '../server/main.mjs';
 import {hash} from '../core/records/store.mjs';
 import {previewFields} from '../core/addon-field-preview.mjs';
 import {applyField,projectField,readSection,writeSection} from '../core/addon-fields.mjs';
+import {validatePages} from '../core/addon-notebook.mjs';
 // An add-on's pages in the notebook (#1182), against a local test add-on: nothing reaches GitHub.
 const pagesVerb='pages';
 const stopFiles={setting:'stop-stage',marker:'stop-pid',observation:'stop-pid-observation'};
@@ -848,4 +849,17 @@ test('installed People rows project optional presentation without changing discu
   parts.pop();
   people.people[0].html='<p>bad</p>';
   assert.equal((await load()).status,503);
+});
+
+test('a field guide reaches Godspeed whole, up to 4000 characters',()=>{
+  // Guides were cut at 1000 characters, mid-sentence: an add-on's guide lost its "never write" rules
+  // and the one question to ask, which come last.
+  const guide=['What it is for: '+'the people the person hopes to meet. '.repeat(30),'Never write: a stereotype.','Ask: what made you like a profile lately?'].join('\n');
+  assert.ok(guide.length>1000&&guide.length<4000);
+  const bind={note:'Dating/Profile.md',section:'Who I want to meet'};
+  const page=pages=>validatePages({format:1,pages:[{id:'who',title:'Who I want to meet',parts:pages}]}).pages[0];
+  const part=page([{kind:'text',id:'who',label:'Who I want to meet',guide,bind}]).parts[0];
+  assert.equal(part.guide,guide.replace(/\s+/g,' ').trim());
+  assert.match(part.guide,/Ask: what made you like a profile lately\?$/);
+  assert.equal(page([{kind:'text',id:'who',guide:'x'.repeat(5000),bind}]).parts[0].guide.length,4000);
 });

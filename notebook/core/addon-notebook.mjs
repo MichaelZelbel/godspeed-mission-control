@@ -15,6 +15,10 @@ export const PART_KINDS=['steps','text','list','choice','note','people','action'
 const validId=value=>typeof value==='string'&&idPattern.test(value);
 export const addonRevision=record=>record?JSON.stringify([record.commit,record.checked_at]):null;
 export const PAGES_FAILED='This add-on did not say what its pages are, so it has none in the notebook.';
+// A field's guide is what Godspeed knows about helping with that field. Add-ons write several
+// sentences (what it is for, what to draw on, what never to write, the one question to ask); at 1000
+// characters the last of them were cut off.
+const GUIDE_LIMIT=4000;
 const line=(value,limit=300)=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,limit):'';
 const list=value=>Array.isArray(value)?value:[];
 
@@ -53,7 +57,7 @@ function part(raw,seen){
   seen.add(out.id);
   if(kind==='text'||kind==='list'){
     if(typeof raw.bind?.note!=='string'||typeof raw.bind?.section!=='string'||!line(raw.bind.section,120))return {kind:'unknown'};
-    out.bind={note:raw.bind.note,section:line(raw.bind.section,120)};out.hint=line(raw.hint);out.label=line(raw.label,120)||out.title;out.guide=line(raw.guide,1000);
+    out.bind={note:raw.bind.note,section:line(raw.bind.section,120)};out.hint=line(raw.hint);out.label=line(raw.label,120)||out.title;out.guide=line(raw.guide,GUIDE_LIMIT);
     for(const key of ['brief','check']){
       if(raw[key]===undefined)continue;
       if(validId(raw[key]))out[key]=raw[key];
