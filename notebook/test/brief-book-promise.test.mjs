@@ -339,6 +339,28 @@ test('a reminder the brief sent is not said again by the 08:00 reminders, and on
  }
 });
 
+test('in a crowded week the 08:00 reminders leave out what the brief sent, and are not crowded when that leaves three or fewer',async t=>{
+ const {dueCommand}=await import('../core/native-due.mjs');
+ const at=new Date(),day=at.toISOString().slice(0,10),plus=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+ const provider=async input=>passes(input)||'One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.';
+ // Seven, then five, reminders whose last day is in the next three days: each runs out this week.
+ for(const [count,crowded] of [[7,true],[5,false]]){
+  const {store,query}=workspace(t),titles=[];
+  for(let i=0;i<count;i++){titles.push('Fictional task '+'ABCDEFG'[i]);dueCommand(store,['add','fictional-'+'abcdefg'[i],'--title',titles[i],'--from',day,'--to',plus(i%3),'--done-when','The fictional task is done','--cost','A fictional fee']);}
+  // Without a brief the 08:00 reminders say the week is crowded and name all of them.
+  if(crowded)assert.match(dueCommand(store,['today']).result,new RegExp('^'+count+' things run out of time this week','m'));
+  await briefing({id:'brief-promise-crowded-'+count},{store,query,provider,now:at});
+  const sent=store.list('deadlines').filter(r=>new RegExp('- '+day+' SAID morning-brief').test(r.log||'')).map(r=>r.title);
+  assert.equal(sent.length,3,count+': the brief sent three');
+  const said=dueCommand(store,['today']).result;
+  for(const title of sent)assert.ok(!said.includes(title),count+': '+title+' was in the brief, so 08:00 does not name it: '+said);
+  if(crowded){
+   assert.match(said,new RegExp('^'+(count-3)+' things run out of time this week','m'),said);
+   for(const title of titles.filter(t=>!sent.includes(t)))assert.ok(said.includes(title),title+' was not in the brief: '+said);
+  }else assert.doesNotMatch(said,/run out of time this week/,said);
+ }
+});
+
 test('the round\'s link is said once, on the "Next:" line',async t=>{
  const LINK='https://fictional.invalid/moves.html';
  for(const [name,draft,next] of [

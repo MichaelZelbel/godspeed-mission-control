@@ -733,9 +733,16 @@ function cmdList(day, capped, said = false) {
     return 0;
   }
   const live = rows.filter((r) => r.strip && r.band !== "closed" && r.band !== "dropped" && r.band !== "unopened");
+  // A reminder the notebook's morning brief put in the note it sent today ("SAID morning-brief",
+  // recordCarried) is not said again here, in the one line for a crowded week or among the three;
+  // one it was given and left out keeps its plain mark and is said here (#160: the reminders speak
+  // for whatever the brief did not carry, 8 December 2026).
+  const on = (r, channel) => r.o.said.some((x) => x.date === day && x.channel === channel);
+  const carried = capped ? live.filter((r) => on(r, "morning-brief")) : [];
   // MORE THAN THREE RUNNING OUT IN THE SAME WEEK BECOMES ONE LINE. Seven lines is a page nobody
   // reads, and "you have taken on too much this week" is the honest thing that week is about.
   const soon = live.filter((r) => {
+    if (carried.includes(r)) return false;
     for (let i = 0; i <= 7; i++) if (bandOf(r.strip.from, r.strip.to, addDays(day, i)) === "red") return true;
     return false;
   });
@@ -748,15 +755,9 @@ function cmdList(day, capped, said = false) {
   // AT MOST THREE A DAY, NOT THREE A CALL. Your brief gets re-run when a morning goes wrong, and a
   // per-call cap would quietly hand you six. Asking twice on the same day gives you the same page.
   // This is also the only place that writes down what was said, which is what keeps green quiet:
-  // once when the window opens, then nothing for a month.
-  // A reminder the notebook's morning brief put in the note it sent today ("SAID morning-brief",
-  // recordCarried) is not said again, and still counts among the three; one it was given and left
-  // out keeps its plain mark and is said here (#160: the reminders speak for whatever the brief did
-  // not carry, 8 December 2026).
+  // once when the window opens, then nothing for a month. What the brief carried counts among the three.
   let show = rows;
   if (capped) {
-    const on = (r, channel) => r.o.said.some((x) => x.date === day && x.channel === channel);
-    const carried = live.filter((r) => on(r, "morning-brief"));
     const saidToday = live.filter((r) => on(r, "brief") && !carried.includes(r));
     const room = Math.max(0, CAP - saidToday.length - carried.length);
     const fresh = live.filter((r) => !saidToday.includes(r) && !carried.includes(r) && sayable(r, day)).slice(0, room);
