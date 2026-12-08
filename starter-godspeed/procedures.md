@@ -143,7 +143,12 @@ a volume, a container or an image in use) and npm's and bun's download caches. I
 link or leaves a file system, and touches nothing else: no note, database, configuration, key,
 skill or newest backup.
 Rhythm: every day at 02:45 your time. It runs on every installation. On a server the daily
-connection check also runs it at once when the disk is 80% full.
+connection check also runs it at once when the disk is 80% full. On a server installed with the
+one-line Docker install, Godspeed runs in a container and this cleanup reaches only the container;
+a second one with the same rules runs as root on the server itself once a day (around 03:20 server
+time, from /opt/godspeed-mission-control/.godspeed/disk-keeper.sh), for the server's /tmp and
+/var/tmp, the images of earlier Godspeed versions, and Docker's cache while the disk is 80% full,
+and leaves its figures where the daily check reads them.
 Lands: nowhere; it says nothing and only writes what it freed, per step, and the disk before and
 after to the routine's log.
 Lives: Hermes' schedule on the computer that runs your routines.
