@@ -13,7 +13,9 @@ import {isServerInstall} from './about.mjs';
 import {mailboxInUse,mailCountWanted} from './mail-trackers.mjs';
 import {lastAcceptedUpload} from './phone-health.mjs';
 import {telegramAPI} from './telegram-api.mjs';
-import {addDays,now as clockNow,whenSaid} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
+import {addDays,daysBetween,now as clockNow,whenSaid} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
+import {addonDeadlines} from './addon-deadlines.mjs';
+import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperRecord,rememberRun,freedSince,diskNotice,spacePlaces,biggestPlaces,readDeclarations,usedBytes} from './disk-keeper.mjs';
 
 // THE DAILY CONNECTION CHECK (4 November 2026, #200). Godspeed only noticed a broken connection (the
 // AI it thinks with, the Telegram bot, the GitHub sync, Gmail, or the phone's health uploads) when
@@ -44,9 +46,6 @@ export const CONNECTIONS={
   signIn:'GitHub did not let this computer read your notebook\'s repository this morning, so your notebook stops syncing with your other computers. To fix it, open Settings in your notebook and press Connect record sync again; GitHub\'s sign-in page opens.'},
  mail:{...CONNECTION_NAMES.mail,probe:deps=>mailProbe(deps),
   signIn:'Gmail did not accept the app password this morning, so your assistants cannot search your mail or save drafts. To fix it, ask your assistant: Connect Gmail for me.'},
- // The disk needs the owner when it is nearly full; its words carry the figures, so each check says them (diskProbe).
- disk:{...CONNECTION_NAMES.disk,probe:deps=>diskProbe(deps),title:'Your server\'s disk is nearly full',deadline:'Make room on your server',
-  doneWhen:'The daily check finds the disk below 80% full; it closes this itself.'},
  agentmail:{...CONNECTION_NAMES.agentmail,probe:deps=>agentmailProbe(deps),
   signIn:'Your mission control\'s own mailbox did not accept its key this morning, so the trackers that count its mail cannot read it. To fix it, ask your assistant: Connect the mission control\'s own address.'},
  phone:{...CONNECTION_NAMES.phone,probe:deps=>phoneProbe(deps),attention:'Your phone health data needs attention',
@@ -113,46 +112,6 @@ export const mailProbe=({imap=mailImap,legacy=mailLegacy,store}={})=>async()=>{
  try{const result=await tool.check();return result.state==='connected'&&!result.error?outcome(true):outcome(false,mailKind(result.state));}
  catch{return outcome(false,'other');}
 };
-// THE DISK (#238), on a server only. At or above FULL percent it needs the owner (the check's
-// sign-in path: one message, one deadline); below OPEN it is fine, which closes the deadline; between
-// the two nothing changes (hold). Its words carry the figures and the three biggest folders.
-export const DISK_FULL=85,DISK_OPEN=80;
-export function diskUsed(folder){
- const s=fs.statfsSync(folder),used=s.blocks-s.bfree,total=used+s.bavail;
- return total>0?Math.round(used/total*100):0;
-}
-const SIZE_UNITS=['bytes','KB','MB','GB','TB'];
-export const sizeWords=bytes=>{let unit=0,value=bytes;while(value>=1024&&unit<SIZE_UNITS.length-1){value/=1024;unit++;}return (unit>=2&&value<10?value.toFixed(1):Math.round(value))+' '+SIZE_UNITS[unit];};
-// Bytes under a folder, links not followed and other file systems not entered.
-export function folderBytes(folder,dev){
- let stat;try{stat=fs.lstatSync(folder);}catch{return 0;}
- if(dev===undefined)dev=stat.dev;
- if(stat.dev!==dev)return 0;
- if(stat.isFile())return stat.size;
- if(!stat.isDirectory())return 0;
- let names=[];try{names=fs.readdirSync(folder);}catch{}
- return names.reduce((sum,name)=>sum+folderBytes(path.join(folder,name),dev),0);
-}
-// The biggest folders directly under each home, biggest first.
-export function biggestFolders(homes,count=3){
- const found=[];
- for(const home of homes){
-  let names=[];try{names=fs.readdirSync(home);}catch{}
-  for(const name of names){
-   const folder=path.join(home,name);let stat;try{stat=fs.lstatSync(folder);}catch{continue;}
-   if(stat.isDirectory())found.push({folder,bytes:folderBytes(folder)});
-  }
- }
- return found.sort((a,b)=>b.bytes-a.bytes).slice(0,count);
-}
-export const diskProbe=({store,home,used=diskUsed,biggest=biggestFolders})=>async()=>{
- const percent=used(store.root);
- if(percent<DISK_OPEN)return outcome(true);
- if(percent<DISK_FULL)return {set_up:true,hold:true};
- const folders=biggest([store.root,home].filter(Boolean)).map(f=>`${f.folder} (${sizeWords(f.bytes)})`);
- return {...outcome(false,'sign-in'),words:`Your server's disk is ${percent}% full this morning. The biggest folders are ${folders.join(', ')||'not readable'}. If it fills up, your notebook, your backups and your assistant stop. To fix it, make room by removing what you no longer need from the biggest folder, or give the server a bigger disk.`};
-};
-// A desktop install has no disk source: the server flag comes from the install, told to the routine (starting-routines.mjs, routineFiles).
 // The mission control's own mailbox, probed only while a tracker's mail rule names it. A rule for it with no key
 // is a sign-in too: nothing will ever be counted until it is connected.
 export const agentmailProbe=({store,godspeed=mailGodspeedStatus})=>async()=>{
@@ -164,7 +123,7 @@ export const phoneProbe=({store,now=clockNow})=>async()=>{
  const received=lastAcceptedUpload(store.state);if(!received)return NOT_SET_UP;
  return now().getTime()-new Date(received).getTime()>=36*60*60*1000?outcome(false,'quiet'):outcome(true);
 };
-export const defaultProbes=deps=>Object.fromEntries(NAMES.filter(name=>name!=='disk'||deps.server).map(name=>[name,CONNECTIONS[name].probe(deps)]));
+export const defaultProbes=deps=>Object.fromEntries(NAMES.map(name=>[name,CONNECTIONS[name].probe(deps)]));
 
 const otherWords=name=>`Your mission control could not reach ${CONNECTIONS[name].label} yesterday or today, so ${CONNECTIONS[name].stops} may not be working. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.`;
 const noticeWords=(name,store,now)=>{const notice=CONNECTIONS[name].notice;return typeof notice==='function'?notice({store,now}):CONNECTIONS[name].signIn;};
@@ -250,7 +209,6 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
  const before=readCheckRecord(store),connections={},failures=[];
  for(const name of NAMES.filter(n=>probes[n])){
   let result;try{result=await probes[name]();}catch{result=outcome(false,'other');}
-  if(result.hold){connections[name]=before.connections[name]??{set_up:true,ok:true};continue;}
   const worked=path.join(store.state,WORKED_FOLDER,name+'.worked'),{entry,actions}=nextState(before.connections[name],result,day);
   connections[name]=entry;
   const label=CONNECTIONS[name].label;
@@ -291,4 +249,39 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
  atomic(path.join(store.state,RECORD_FILE),JSON.stringify(record,null,2)+'\n');
  if(failures.length)throw new Error('A deadline or notice could not be changed for: '+failures.join(', '));
  return record;
+}
+
+// THE DISK, ON A SERVER (#238; since 8 December 2026 the disk keeper, core/disk-keeper.mjs). Until then
+// a disk at 85% opened a deadline for the owner, "Make room on your server", whose words told them to
+// remove what they no longer need; on one server it stood in the list three times over two weeks while
+// nothing freed a byte. Now at or above KEEP_BELOW the keeper runs at once and frees what can always be
+// made again. Only when the disk is still at or above TELL_AT after that does the owner hear about it:
+// one notice saying what Godspeed already freed, what holds the space now and the one decision left (a
+// bigger disk), at most once a week while it lasts, and never a deadline. A deadline an earlier version
+// opened about the disk is closed here, the way its own self check closes it, so an upgrade drops it.
+const WEEK_DAYS=7,DAY_MS=86400000;
+export async function checkDisk({store,home,day,due=runDue,percent=diskPercent,keep=keepDisk,places=spacePlaces,measure=biggestPlaces,used=usedBytes,clock=Date.now}){
+ const failures=[];
+ const old=addonDeadlines(store,{addon:'connection-check',action:'list'}).deadlines.filter(d=>/^disk:/.test(d.key)&&d.state==='open');
+ if(old.length){
+  const worked=path.join(store.state,WORKED_FOLDER,'disk.worked');
+  fs.mkdirSync(path.dirname(worked),{recursive:true});fs.writeFileSync(worked,'');
+  for(const deadline of old)if(due(store,day,['check',deadline.slug]).status!==0)failures.push(deadline.slug);
+ }
+ if(store.get('notifications','connection-disk')?.status==='pending')await bell(store,{id:'connection-disk',status:'resolved',resolved_at:new Date(clock()).toISOString()});
+ let record=readKeeperRecord(store.root),reading=percent(store.root),ran=false,told=false;
+ if(reading>=KEEP_BELOW){
+  const result=keep({root:store.root,home,server:true});
+  record=rememberRun(record,result,'check');ran=true;
+  if(result.after!==null)reading=result.after;
+ }
+ if(reading>=TELL_AT&&!(record.told&&daysBetween(record.told,day)<WEEK_DAYS)){
+  const notice=diskNotice({percent:reading,freed:freedSince(record,clock()-WEEK_DAYS*DAY_MS),
+   places:measure(places({root:store.root,home,server:true,declared:readDeclarations(store.root).folders})),used:used(store.root)});
+  try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}disk-${day}`,text:notice.text,about:notice.about,facts:notice.facts});record={...record,told:day};told=true;}
+  catch{failures.push('the notice');}
+ }
+ writeKeeperRecord(store.root,record,atomic);
+ if(failures.length)throw new Error('The disk check could not finish: '+failures.join(', '));
+ return {percent:reading,ran,told};
 }

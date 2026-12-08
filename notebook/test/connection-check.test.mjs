@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
-import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,diskProbe,RECORD_FILE,runDue} from '../core/connection-check.mjs';
+import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue} from '../core/connection-check.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
 import {runConnectionCheck} from '../scripts/connection-check.mjs';
 import {telegramAPIEndpoints,rejectedTelegramAPIEndpoints} from './telegram-api-endpoints.mjs';
@@ -26,14 +26,14 @@ test('all connections working: nothing is said and no deadline is made',async t=
  const record=await checkConnections({store,day:D1,probes:stubs()});
  assert.deepEqual(readNotices(store),[]);assert.deepEqual(deadlines(store),[]);
  assert.equal(bell(store,'telegram'),undefined);
- assert.deepEqual(Object.values(record.connections).map(c=>[c.set_up,c.ok]),[[true,true],[true,true],[true,true],[true,true],[true,true],[true,true],[false,undefined]]);
+ assert.deepEqual(Object.values(record.connections).map(c=>[c.set_up,c.ok]),[[true,true],[true,true],[true,true],[true,true],[true,true],[false,undefined]]);
  assert.ok(!fs.existsSync(path.join(root,'.godspeed','connection-check')),'no marker file on an ordinary day');
 });
 
 test('a connection that is not set up is not called and not mentioned',async t=>{
  const {store}=fixture(t);
  const record=await checkConnections({store,day:D1,probes:probesFor(()=>async()=>({set_up:false}))});
- assert.deepEqual(Object.values(record.connections),[{set_up:false},{set_up:false},{set_up:false},{set_up:false},{set_up:false},{set_up:false},{set_up:false}]);
+ assert.deepEqual(Object.values(record.connections),[{set_up:false},{set_up:false},{set_up:false},{set_up:false},{set_up:false},{set_up:false}]);
  assert.deepEqual(readNotices(store),[]);
 });
 
@@ -402,45 +402,63 @@ test('a recovery marker that cannot be written does not stop the connections aft
  assert.equal(deadlines(store).find(d=>/^ai:/.test(d.key)).state,'closed','the deadline is still pending after the failed day, so the next working day closes it');
 });
 
-// THE DISK ON A SERVER (#238). The file-system reading is a stub; the notices and deadlines are real.
-const diskStubs=(percent,over={})=>stubs({disk:diskProbe({store:{root:'/srv/godspeed'},home:'/srv/hermes',used:()=>percent(),biggest:()=>[{folder:'/srv/hermes/sessions',bytes:5*1024**3},{folder:'/srv/godspeed/media',bytes:3*1024**3},{folder:'/srv/godspeed/routines',bytes:512*1024**2}],...over})});
-test('the disk warning names the actual three largest direct folders in descending order',async t=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-disk-folders-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- const folders=[['small',1000],['second',2000],['largest',4000],['third',3000]].map(([name,bytes])=>{const folder=path.join(root,name);fs.mkdirSync(folder);fs.writeFileSync(path.join(folder,'data'),'.'.repeat(bytes));return folder;});
- const result=await diskProbe({store:{root},used:()=>86})();
- const largest=[folders[2],folders[3],folders[1]];
- assert.deepEqual(largest.map(folder=>result.words.indexOf(folder+' (')),[...largest.map(folder=>result.words.indexOf(folder+' ('))].sort((a,b)=>a-b));
- for(const folder of largest)assert.match(result.words,new RegExp(folder.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
- assert.equal(result.words.includes(folders[0]+' ('),false);
+
+// THE DISK ON A SERVER (#238; the disk keeper since 8 December 2026). The disk's reading, the keeper and the
+// measuring are stand-ins; the notices, the deadlines (the real tools/due.js) and the records are real.
+const GB=1024**3;
+const diskStandIns=state=>{
+ const runs=[];
+ return {runs,disk:{
+  percent:()=>state.reading,
+  keep:({root,home,server})=>{runs.push({root,home,server});return {at:new Date().toISOString(),before:state.reading,after:state.after,freed:state.freed,steps:[]};},
+  places:()=>({places:[],areas:[]}),
+  measure:()=>[{what:'the Forge\'s work copies of your projects',bytes:103*GB},{what:'Docker\'s programs and their data',bytes:49*GB},{what:'your notebook',bytes:2*GB}],
+  used:()=>null,
+ }};
+};
+const diskNotices=store=>readNotices(store).filter(n=>n.id.startsWith('connection-notice-disk-'));
+test('the disk: below 80% nothing runs; from 80% Godspeed frees space itself; still 85% full after that, one notice a week and never a deadline',async t=>{
+ const {store}=fixture(t),state={reading:70,after:70,freed:0},{runs,disk}=diskStandIns(state);
+ let result=await checkDisk({store,home:'/srv/hermes',day:D1,...disk});
+ assert.deepEqual(runs,[],'below 80% the keeper waits for the night');assert.deepEqual(result,{percent:70,ran:false,told:false});
+ Object.assign(state,{reading:82,after:79,freed:3*GB});
+ result=await checkDisk({store,home:'/srv/hermes',day:D1,...disk});
+ assert.deepEqual(runs,[{root:store.root,home:'/srv/hermes',server:true}],'at 82% the keeper runs at once');
+ assert.deepEqual(result,{percent:79,ran:true,told:false});assert.deepEqual(diskNotices(store),[],'space came back, so nothing is said');
+ Object.assign(state,{reading:90,after:88,freed:9*GB});
+ result=await checkDisk({store,home:'/srv/hermes',day:D2,...disk});
+ assert.equal(result.told,true);
+ const [notice]=diskNotices(store);
+ assert.equal(diskNotices(store).length,1);
+ assert.match(notice.text,/disk is 88% full/);assert.match(notice.text,/already removed 12 GB/,'what both runs freed this week');
+ assert.match(notice.text,/the Forge's work copies of your projects \(103 GB\)/);assert.match(notice.text,/a bigger disk for this server/);
+ assert.doesNotMatch(notice.text,/remove what you no longer need|make room/i);
+ assert.deepEqual(deadlines(store),[],'no deadline: the owner has nothing to clear out');assert.equal(bell(store,'disk'),undefined);
+ await checkDisk({store,home:'/srv/hermes',day:D3,...disk});
+ await checkDisk({store,home:'/srv/hermes',day:'2026-11-11',...disk});
+ assert.equal(diskNotices(store).length,1,'at most once a week while it lasts');
+ await checkDisk({store,home:'/srv/hermes',day:'2026-11-12',...disk});
+ assert.equal(diskNotices(store).length,2,'a week later it is said once more');assert.deepEqual(deadlines(store),[]);
+ assert.equal(runs.length,5);
 });
-test('the disk: 70% and 82% say nothing, 86% says it once with the three biggest folders and one deadline, 78% closes it',async t=>{
- const {store}=fixture(t);let percent=70;
- const probes=diskStubs(()=>percent);
- await checkConnections({store,day:D1,probes});percent=82;await checkConnections({store,day:D1,probes});
- assert.deepEqual(readNotices(store),[]);assert.deepEqual(deadlines(store),[]);
- percent=86;await checkConnections({store,day:D2,probes});
- const told=readNotices(store);assert.equal(told.length,1);
- assert.match(told[0].text,/86% full/);for(const folder of ['/srv/hermes/sessions (5.0 GB)','/srv/godspeed/media (3.0 GB)','/srv/godspeed/routines (512 MB)'])assert.ok(told[0].text.includes(folder),folder);
- assert.equal(deadlines(store).length,1);assert.equal(deadlines(store)[0].state,'open');
- await checkConnections({store,day:D3,probes});
- assert.equal(readNotices(store).length,1,'the next run at 86% says nothing more');assert.equal(deadlines(store).length,1);
- percent=82;await checkConnections({store,day:D3,probes});
- assert.equal(deadlines(store)[0].state,'open','between 80% and 85% nothing changes');
- percent=78;await checkConnections({store,day:D3,probes});
- assert.equal(deadlines(store)[0].state,'closed');assert.equal(readNotices(store).length,1);
-});
-test('a desktop install has no disk source',async t=>{
+test('a "Make room on your server" deadline an earlier version opened is closed on the first run, and its bell with it',async t=>{
  const {store}=fixture(t);
- assert.equal(defaultProbes({store,home:'/h',server:false}).disk,undefined);
- assert.equal(typeof defaultProbes({store,home:'/h',server:true}).disk,'function');
- const {disk,...desktopProbes}=stubs();
- const record=await checkConnections({store,day:D1,probes:desktopProbes});
- assert.equal(record.connections.disk,undefined);
+ const made=runDue(store,D1,['add','connection-disk-'+D1,'--title','Make room on your server','--target',D1,'--to','2026-11-07','--done-when','The daily check finds the disk below 80% full; it closes this itself.',
+  '--cost','Until then your notebook, your backups and your assistant will stop.','--self-check','file-newer','--self-check-arg','.godspeed/connection-check/disk.worked','--addon','connection-check','--addon-key','disk:'+D1]);
+ assert.equal(made.status,0,made.out);
+ await store.saveAsync('notifications',{id:'connection-disk',status:'pending',title:'Your server\'s disk is nearly full',body:'Make room.',link:'/dashboard/settings'});
+ assert.equal(deadlines(store)[0].state,'open');
+ const {disk}=diskStandIns({reading:90,after:88,freed:0});
+ await checkDisk({store,home:'/srv/hermes',day:D2,...disk});
+ assert.equal(deadlines(store)[0].state,'closed','the person loses the old homework on upgrade');
+ assert.equal(bell(store,'disk').status,'resolved');
+ assert.equal(diskNotices(store).length,1,'in its place the one notice');
 });
-test('the routine entry point includes the disk only on a server install',async t=>{
- const {root,store}=fixture(t);const home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-connection-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
- const desktop=await runConnectionCheck({root,home,env:{GODSPEED_TODAY:D1}});
- assert.equal(desktop.connections.disk,undefined);
- const server=await runConnectionCheck({root,home,env:{GODSPEED_TODAY:D2,GODSPEED_WEB_ADDRESS:'https://godspeed.example'}});
- assert.equal(typeof server.connections.disk?.set_up,'boolean');
+test('the routine entry point checks the disk only on a server install',async t=>{
+ const {root}=fixture(t);const home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-connection-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const read=[],disk={percent:()=>{read.push(1);return 50;},keep:()=>{throw Error('no keeper below 80%');}};
+ const desktop=await runConnectionCheck({root,home,env:{GODSPEED_TODAY:D1},disk});
+ assert.equal(desktop.disk,undefined);assert.equal(desktop.connections.disk,undefined);assert.equal(read.length,0);
+ const server=await runConnectionCheck({root,home,env:{GODSPEED_TODAY:D2,GODSPEED_WEB_ADDRESS:'https://godspeed.example'},disk});
+ assert.deepEqual(server.disk,{percent:50,ran:false,told:false});assert.equal(read.length,1);assert.equal(server.connections.disk,undefined);
 });

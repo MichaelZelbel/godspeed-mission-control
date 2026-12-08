@@ -8,10 +8,9 @@ export const CONNECTION_NAMES={
  telegram:{label:'Telegram',stops:'nothing from your mission control reaches you on Telegram and your messages there go unanswered'},
  github:{label:'GitHub',stops:'your notebook stops syncing with your other computers'},
  mail:{label:'Gmail',stops:'your assistants cannot search your mail or save drafts'},
- // Only on a server (#238): the disk is not a connection, but it is the one other thing the check tells the owner about.
- disk:{label:'your server\'s disk',stops:'your notebook, your backups and your assistant will stop'},
  agentmail:{label:"your mission control's own mailbox",stops:'a tracker that counts its mail cannot read it'},
  phone:{label:"the phone's health data",stops:"your briefing's health numbers stop"},
 };
+// A server's disk is not a connection either: the check frees space on it itself (checkDisk, core/disk-keeper.mjs).
 // The check's other source (routine-check.mjs): the owner's routines, read from Hermes' jobs list with no call. Not a connection, so not in CONNECTION_NAMES.
 export const ROUTINES_LABEL='your routines';
