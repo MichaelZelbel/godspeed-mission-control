@@ -14,7 +14,7 @@ test('the add-on app board is bounded, sanitised and defaults every supplied pho
       fields:[{id:'about',label:'About',input:'textarea',value:'Hello\nthere',language:'English',proposal:'Hallo',conversation:[{role:'assistant',text:'Try German.'}]}],
       formatAdvice:'Square crop suggested.'}]}],
     files:[{id:'photo-one',title:'Photo one',path:photo,mediaType:'image/jpeg'}],uploads:[{kind:'photo',title:'Add photo',action:'app-photo-upload'}],
-    actions:{add:'app-add',move:'app-move',save:'app-save',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'},
+    actions:{add:'app-add',move:'app-move',savePatch:'app-save-patch',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'},
   }]}]};
   const part=validatePages(raw).pages[0].parts[0];
   assert.equal(part.kind,'app-board');
@@ -29,12 +29,12 @@ test('the add-on app board is bounded, sanitised and defaults every supplied pho
   assert.equal(JSON.stringify(browser).includes(photo),false);
 });
 
-test('the app board drops unsafe links, duplicate app ids and undeclared commands',()=>{
+test('the app board drops unsafe links, duplicate app ids, undeclared commands and the full-profile Save',()=>{
   const model=validatePages({format:1,pages:[{id:'apps',title:'Apps',parts:[{
     kind:'app-board',id:'apps',sections:[
       {id:'one',title:'One',apps:[{id:'same',name:'First',url:'javascript:alert(1)'}]},
       {id:'two',title:'Two',apps:[{id:'same',name:'Second'}]},
-    ],actions:{add:'app-add',other:'not-allowed'},
+    ],actions:{add:'app-add',save:'app-save',other:'not-allowed'},
   }]}]});
   const part=model.pages[0].parts[0];
   assert.equal(part.sections[0].apps[0].url,'');

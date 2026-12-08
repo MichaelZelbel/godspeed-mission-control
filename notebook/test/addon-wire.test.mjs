@@ -51,12 +51,10 @@ test('an app board keeps literal app data and only authenticated file URLs',()=>
       assessment:{why:'It fits.',watch:'Smaller pool.',checked:true,source:'feeld.co'},
       fields:[{id:'about',label:'About',value:'Hello',hint:'',language:'English',proposal:'Hallo',conversation:[{role:'assistant',text:'Try German.'}]}],
       photoIds:['photo-one'],formatAdvice:'Square crop suggested.'}]}],files:[file],uploads:[{kind:'photo',title:'Add photo',url:'/api/addons/wingman/pages/apps/files/apps/upload/photo'}],
-    actions:{add:'app-add',move:'app-move',save:'app-save',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'}};
+    actions:{add:'app-add',move:'app-move',savePatch:'app-save-patch',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'}};
   const page={id:'apps',title:'My apps',parts:[part]};
   assert.equal(readAddonPage(page),page);
-  const patchPage={...page,parts:[{...part,actions:{savePatch:'app-save-patch'}}]};
-  assert.equal(readAddonPage(patchPage),patchPage);
   assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{savePatch:'has spaces'}}]}));
   assert.throws(()=>readAddonPage({...page,parts:[{...part,sections:[{...part.sections[0],apps:[{...part.sections[0].apps[0],photoIds:['not-listed']}]}]}]}));
-  assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{...part.actions,save:'has spaces'}}]}));
+  assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{...part.actions,save:'app-save'}}]}));
 });

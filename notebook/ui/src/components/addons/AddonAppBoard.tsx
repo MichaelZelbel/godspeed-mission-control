@@ -82,7 +82,7 @@ type AppItem = {
 type AppSection = { id: string; title: string; empty: string; apps: AppItem[] };
 type AppFile = { id: string; title: string; preview?: string; download: string };
 type UploadDeclaration = { kind: string; title: string; url: string };
-type Commands = Partial<Record<"add" | "move" | "save" | "savePatch" | "remove" | "restore" | "talk" | "useText", string>>;
+type Commands = Partial<Record<"add" | "move" | "savePatch" | "remove" | "restore" | "talk" | "useText", string>>;
 type BoardPart = Part & {
   instruction: string;
   assistantName: string;
@@ -346,12 +346,13 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
   const photoConflict = photosChanged && photoSelection.base !== undefined && !samePhotos(photoSelection.base, photoSelection.saved);
   const dirty = text.drafts.size > 0 || photosChanged;
   const website = url ? httpUrl(url) : "";
-  const saveCommand = savePatch ?? part.actions.save;
-  const photoControlsDisabled = saving;
-  const invalidWebsite = Boolean(url && !website && (!savePatch || text.drafts.has("url")));
+  // Save sends only the edited values, through the add-on's patch Save. Without one the editor only shows the values.
+  const readOnly = !savePatch;
+  const photoControlsDisabled = saving || readOnly;
+  const invalidWebsite = Boolean(url && !website && text.drafts.has("url"));
   const selected = new Map(photos.map((id, index) => [id, index + 1]));
   const updateText = (key: string, label: string, value: string) => {
-    if (saving) return;
+    if (saving || readOnly) return;
     setText(state => {
       const current = state.saved.get(key) ?? appText(state.app).get(key);
       const drafts = new Map(state.drafts);
@@ -380,7 +381,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
     const next = [...current]; [next[from], next[to]] = [next[to], next[from]]; return next;
   });
   const save = async () => {
-    if (!dirty || conflicts.length || photoConflict || !saveCommand || saving || usingProposal) return;
+    if (!dirty || conflicts.length || photoConflict || !savePatch || saving || usingProposal) return;
     if (invalidWebsite) { setProblem("Use an http or https website address."); return; }
     setSaving(true); setProblem(""); setFeedback("");
     try {
@@ -404,7 +405,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
         return [key, hex];
       }));
       input.base = JSON.stringify(Object.fromEntries(hashes));
-      const answer = await api.actLegacy(part.id!, saveCommand, input);
+      const answer = await api.actLegacy(part.id!, savePatch, input);
       const failed = actionProblem(answer);
       if (failed) throw new Error(failed);
       setText(state => {
@@ -464,8 +465,8 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
       <div className="min-h-0 flex-1 space-y-7 overflow-y-auto px-4 pb-24 pt-5 text-base [scroll-padding-bottom:6rem]">
         <section className="space-y-4" aria-labelledby={`${inputId}-details`}>
           <h2 id={`${inputId}-details`} className="font-display text-lg font-semibold">App details</h2>
-          <div className="space-y-2"><Label htmlFor={`${inputId}-name`}>App name</Label><Input id={`${inputId}-name`} className="min-h-11" value={name} disabled={saving} onChange={event => updateText("name", "App name", event.target.value)} /></div>
-          <div className="space-y-2"><Label htmlFor={`${inputId}-url`}>Website</Label><Input id={`${inputId}-url`} className="min-h-11" type="url" inputMode="url" value={url} disabled={saving} onChange={event => updateText("url", "Website", event.target.value)} />
+          <div className="space-y-2"><Label htmlFor={`${inputId}-name`}>App name</Label><Input id={`${inputId}-name`} className="min-h-11" value={name} disabled={saving} readOnly={readOnly} onChange={event => updateText("name", "App name", event.target.value)} /></div>
+          <div className="space-y-2"><Label htmlFor={`${inputId}-url`}>Website</Label><Input id={`${inputId}-url`} className="min-h-11" type="url" inputMode="url" value={url} disabled={saving} readOnly={readOnly} onChange={event => updateText("url", "Website", event.target.value)} />
             {website && <a className="inline-flex min-h-11 items-center gap-2 text-sm text-primary underline underline-offset-4" href={website} target="_blank" rel="noreferrer">Open website <ExternalLink className="h-4 w-4" aria-hidden="true" /></a>}</div>
         </section>
         <section className="space-y-5" aria-labelledby={`${inputId}-text`}>
@@ -473,12 +474,12 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
           {app.fields.map(field => <div key={field.id} className="space-y-3 border-t pt-5 first:border-t-0 first:pt-0">
             <div className="flex items-baseline justify-between gap-3"><Label htmlFor={`${inputId}-field-${field.id}`}>{field.label}</Label>{field.language && <span className="text-sm text-muted-foreground">{field.language}</span>}</div>
             {singleLineField(field)
-              ? <Input id={`${inputId}-field-${field.id}`} value={inputValue(`field:${field.id}`)} disabled={saving} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateText(`field:${field.id}`, field.label, event.target.value)} />
-              : <Textarea id={`${inputId}-field-${field.id}`} value={inputValue(`field:${field.id}`)} disabled={saving} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateText(`field:${field.id}`, field.label, event.target.value)} />}
+              ? <Input id={`${inputId}-field-${field.id}`} value={inputValue(`field:${field.id}`)} disabled={saving} readOnly={readOnly} placeholder={field.hint} className="min-h-11 text-base" onChange={event => updateText(`field:${field.id}`, field.label, event.target.value)} />
+              : <Textarea id={`${inputId}-field-${field.id}`} value={inputValue(`field:${field.id}`)} disabled={saving} readOnly={readOnly} placeholder={field.hint} className="min-h-32 text-base leading-7 [field-sizing:content]" onChange={event => updateText(`field:${field.id}`, field.label, event.target.value)} />}
             <Button type="button" variant="outline" className="min-h-11 max-w-full whitespace-normal" aria-expanded={talking === field.id} onClick={() => setTalking(current => current === field.id ? undefined : field.id)}>
               <MessageSquare className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />{part.assistantName ? `Talk with ${part.assistantName} about ${field.label}` : `Talk about ${field.label}`}
             </Button>
-            {talking === field.id && <FieldConversation app={app} field={field} assistantName={part.assistantName} partId={part.id!} command={part.actions.talk} useCommand={part.actions.useText} api={api} useDisabled={saving || usingProposal} onUsing={setUsingProposal} onUse={value => updateText(`field:${field.id}`, field.label, value)} />}
+            {talking === field.id && <FieldConversation app={app} field={field} assistantName={part.assistantName} partId={part.id!} command={part.actions.talk} useCommand={part.actions.useText} api={api} useDisabled={saving || usingProposal || readOnly} onUsing={setUsingProposal} onUse={value => updateText(`field:${field.id}`, field.label, value)} />}
           </div>)}
         </section>
         <section className="space-y-4" aria-labelledby={`${inputId}-photos`}>
@@ -544,7 +545,9 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
         </div>}
         {problem && <p role="alert" className="mb-2 text-sm text-destructive">{problem}</p>}
         {feedback && <p role="status" className="mb-2 text-sm text-muted-foreground">{feedback}</p>}
-        <Button type="button" className="min-h-11 w-full" disabled={!dirty || conflicts.length > 0 || photoConflict || !name.trim() || invalidWebsite || !saveCommand || saving || usingProposal} onClick={() => void save()}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Save {name || "app"}</Button>
+        {readOnly
+          ? <p className="text-sm leading-6 text-muted-foreground">This add-on cannot save app changes from the notebook yet.</p>
+          : <Button type="button" className="min-h-11 w-full" disabled={!dirty || conflicts.length > 0 || photoConflict || !name.trim() || invalidWebsite || saving || usingProposal} onClick={() => void save()}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Save {name || "app"}</Button>}
       </div>
     </SheetContent>
   </Sheet>;

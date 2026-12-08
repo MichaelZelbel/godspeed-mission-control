@@ -31,11 +31,11 @@ const part = {
     { id: "photo-two", title: "Full length", preview: "/photo-two", download: "/photo-two?download=1", actions: [], state: "" },
   ],
   uploads: [{ kind: "photo", title: "Add photo", url: "/upload/photo" }],
-  actions: { add: "app-add", move: "app-move", save: "app-save", remove: "app-remove", restore: "app-restore", talk: "app-talk", useText: "app-use-text" },
+  actions: { add: "app-add", move: "app-move", savePatch: "app-save-patch", remove: "app-remove", restore: "app-restore", talk: "app-talk", useText: "app-use-text" },
 };
 
 type Board = Omit<typeof part, "actions"> & {
-  actions: Omit<typeof part.actions, "save"> & { save?: string; savePatch?: string };
+  actions: Omit<typeof part.actions, "savePatch"> & { savePatch?: string };
 };
 
 function show(initial: Board = part) {
@@ -97,7 +97,7 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   fireEvent.change(within(sheet).getByLabelText("Hidden bio"), { target: { value: "Changed private bio" } });
   expect(save.disabled).toBe(false);
   fireEvent.click(save);
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", {
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save-patch", {
     app: "feeld",
     fields: JSON.stringify({ "hidden-bio": "Changed private bio" }),
     photos: JSON.stringify(["photo-two", "photo-one"]),
@@ -106,6 +106,27 @@ it("opens the normal side sheet with field-scoped talk, all photos selected and 
   }), WAIT);
   expect(await within(sheet).findByText("Saved for Feeld", undefined, WAIT)).toBeDefined();
   expect(save.disabled).toBe(true);
+});
+
+it("shows the values read-only when the add-on has no patch Save", async () => {
+  const initial: Board = structuredClone(part);
+  delete initial.actions.savePatch;
+  const { actLegacy } = show(initial);
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  expect(sheet.getByText("This add-on cannot save app changes from the notebook yet.")).toBeDefined();
+  expect(sheet.queryByRole("button", { name: /^Save/ })).toBeNull();
+  for (const label of ["App name", "Website", "Display name", "About"]) {
+    const control = sheet.getByLabelText(label);
+    expect(control).toHaveProperty("readOnly", true);
+    fireEvent.change(control, { target: { value: "Changed" } });
+  }
+  expect(sheet.getByLabelText("About")).toHaveProperty("value", "English bio");
+  expect(sheet.getByRole("button", { name: "Deselect Portrait" })).toHaveProperty("disabled", true);
+  expect(sheet.getByRole("button", { name: "Move Full length earlier" })).toHaveProperty("disabled", true);
+  fireEvent.click(sheet.getByRole("button", { name: "Talk with Wingman about About" }));
+  expect(sheet.getByRole("button", { name: "Use this text" })).toHaveProperty("disabled", true);
+  expect(actLegacy).not.toHaveBeenCalled();
 });
 
 it("adds an app with the exact name and URL", async () => {
@@ -141,7 +162,7 @@ it("drops a withdrawn photo from the open editor and saves the remaining draft o
   fireEvent.change(sheet.getByRole("textbox", { name: "App name" }), { target: { value: "Updated Feeld" } });
   fireEvent.click(button("Save Updated Feeld"));
 
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save", expect.objectContaining({
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("apps", "app-save-patch", expect.objectContaining({
     name: "Updated Feeld",
     photos: JSON.stringify(["photo-four", "photo-two", "photo-five"]),
   })), WAIT);
@@ -151,9 +172,8 @@ it("drops a withdrawn photo from the open editor and saves the remaining draft o
   expect(button("Save Updated Feeld")).toHaveProperty("disabled", true);
 });
 
-it.each(["app-save", "app-save-patch"])("renames through %s with a small payload and follows refreshed text", async command => {
+it("renames with a small payload on a large profile and follows refreshed text", async () => {
   const initial: Board = structuredClone(part);
-  if (command === "app-save-patch") initial.actions.savePatch = command;
   const fields = initial.sections[0].apps[0].fields;
   for (let index = 0; index < 10; index++) {
     fields.push({ ...fields[3], id: `long-${index}`, label: `Long field ${index}`, value: "x".repeat(8000) });
@@ -171,7 +191,7 @@ it.each(["app-save", "app-save-patch"])("renames through %s with a small payload
   expect(name).toHaveProperty("value", "My Feeld");
   expect(sheet.getByLabelText("About")).toHaveProperty("value", "New server bio");
   fireEvent.click(sheet.getByRole("button", { name: "Save My Feeld" }));
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", command, {
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
     app: "feeld", name: "My Feeld",
     base: JSON.stringify({ name: "c9475aaad637bfea4c702e294cc5abf55e60ac028c6f90a490c396d638d7feae" }),
   }), WAIT);
@@ -202,15 +222,14 @@ it("pauses Save for overlapping edits and retains both values and other drafts",
   expect(about).toHaveProperty("value", "Server bio");
   expect(sheet.getByLabelText("Display name")).toHaveProperty("value", "");
   fireEvent.click(save);
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save", {
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledExactlyOnceWith("apps", "app-save-patch", {
     app: "feeld", fields: JSON.stringify({ name: "" }),
     base: JSON.stringify({ "field:name": createHash("sha256").update("Fictional Name").digest("hex") }),
   }), WAIT);
 });
 
-it("prefers the patch command and hashes the raw rebased text and ordered photo baseline", async () => {
-  vi.stubGlobal("crypto", webcrypto);
-  const initial = { ...part, actions: { ...part.actions, savePatch: "app-save-patch" } };
+it("hashes the raw rebased text and ordered photo baseline", async () => {
+  const initial = structuredClone(part);
   const { actLegacy, refresh } = show(initial);
   fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
   const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
@@ -239,8 +258,7 @@ it("prefers the patch command and hashes the raw rebased text and ordered photo 
 });
 
 it.each(["reorder", "deselect"] as const)("resolves a concurrent photo %s against the refreshed order", async change => {
-  vi.stubGlobal("crypto", webcrypto);
-  const initial = structuredClone({ ...part, actions: { ...part.actions, savePatch: "app-save-patch" } });
+  const initial = structuredClone(part);
   initial.files.push({ ...part.files[0], id: "photo-three", title: "Landscape" });
   const { actLegacy, refresh } = show(initial);
   fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
@@ -273,8 +291,7 @@ it.each(["reorder", "deselect"] as const)("resolves a concurrent photo %s agains
 });
 
 it("drops a withdrawn photo from the patch draft and hashes the remaining server order", async () => {
-  vi.stubGlobal("crypto", webcrypto);
-  const initial = structuredClone({ ...part, actions: { ...part.actions, savePatch: "app-save-patch" } });
+  const initial = structuredClone(part);
   initial.files.push({ ...part.files[0], id: "photo-three", title: "Landscape" });
   const { actLegacy, refresh } = show(initial);
   fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
@@ -295,8 +312,7 @@ it("drops a withdrawn photo from the patch draft and hashes the remaining server
 
 it.each(["refresh before response", "refresh after response", "failure"] as const)(
   "pauses text editing while Save is in flight (%s)", async outcome => {
-    vi.stubGlobal("crypto", webcrypto);
-    const initial = structuredClone({ ...part, actions: { ...part.actions, savePatch: "app-save-patch" } });
+    const initial = structuredClone(part);
     const { actLegacy, refresh } = show(initial);
     let finish!: (value: { state: string; message?: string }) => void;
     actLegacy.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

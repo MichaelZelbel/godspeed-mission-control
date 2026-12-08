@@ -81,7 +81,7 @@ function validFilesPart(part) {
     (part.downloadAll === undefined || (text(part.downloadAll?.title) && text(part.downloadAll.url))));
 }
 
-const appActions = ['add','move','save','savePatch','remove','restore','talk','useText'];
+const appActions = ['add','move','savePatch','remove','restore','talk','useText'];
 
 function validAppBoardPart(part) {
   const fileIds=new Set(part.files?.map(file=>file.id));

@@ -158,7 +158,6 @@ function AddonPageContent({ id, pageId }: { id: string; pageId?: string }) {
     },
     actLegacy: async (part, action, input) => {
       const r = await send(`${toApi(id)}/action`, { page: pageId, part, action, input });
-      if (r.status === 409 && input.base !== undefined) refresh();
       if (!r.ok) throw new Error(r.data.error || "That did not work.");
       refresh();
       return readActionReply(r.data);

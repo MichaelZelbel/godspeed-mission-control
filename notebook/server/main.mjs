@@ -1,4 +1,3 @@
-import {legacyAppSaveValues} from './legacy-app-save.mjs';
 import {AddonContinuations,reservedAttempt,listedJob,scopedAction} from './addon-continuations.mjs';
 import {addonIdPattern,addonRoute,fileRoute,answerRoute,stopRoute,fileBase,downloadParam,jobScope,JOB_SCOPE_FIELDS,jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import http from 'node:http';
@@ -452,7 +451,6 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // Acknowledged jobs can be followed by the button that started them until the notebook restarts.
   const acknowledgedJobs=new Map();
   const startingJobs=new Map();
-  const savingLegacyApps=new Set();
   const continuations=new AddonContinuations(store,addonNotebook);
   await continuations.retireInstallations();
   async function scopedJob(res,addonId,pageId,scope,jobId,request,missing){
@@ -899,31 +897,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const page=await addonNotebook.page(addonId,input.page,{strict:scope.file!==undefined});
           const part=page?.parts.find(p=>p.id===scope.part);
           const action=scopedAction(page,scope,input.action),command=action?.action;
+          const values=part?.kind==='files'
+            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
+            :input.input;
           if(!command)return missing();
           if(action.confirm&&input.confirmed!==true)return send(res,400,{error:'Confirm this action first.'});
           if(input.action!==undefined&&input.action!==command)return send(res,409,{error:'The add-on changed this action. Reload the page and try again.'});
-          const values=part.kind==='files'
-            ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
-            :input.input;
-          if(part.kind==='app-board'&&command===part.actions.save&&command!==part.actions.savePatch&&
-            typeof values?.base==='string'){
-            if(savingLegacyApps.has(addonId))return send(res,409,{error:'Another app is being saved. Try again.'});
-            savingLegacyApps.add(addonId);
-            try{
-              const installed=addonNotebook.installed(addonId);
-              if(!installed)return missing();
-              const revision=addonNotebook.revision(installed);
-              // Read again inside the save lock. The action lookup may have read
-              // the listing before another save finished updating the profile.
-              const current=await addonNotebook.page(addonId,page.id,{strict:true});
-              const board=current?.parts.find(p=>p.id===scope.part&&p.kind==='app-board');
-              if(board?.actions.save!==command||board?.actions.savePatch===command)return missing();
-              const answer=await addonNotebook.action(addonId,command,legacyAppSaveValues(board,values),{revision});
-              return answer?send(res,200,answer):missing();
-            }finally{
-              savingLegacyApps.delete(addonId);
-            }
-          }
           if(part.kind==='choice'&&!part.choices.some(choice=>choice.id===values?.choice))return send(res,400,{error:'Pick one of the listed choices.'});
           if(action.continuable){
             if(input.previous!==null&&!validJobId(input.previous))return send(res,400,{error:'Reload this page before starting the job.'});
