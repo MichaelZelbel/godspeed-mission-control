@@ -656,10 +656,27 @@ it("sends a different field's discussion without borrowing the running guide ste
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
   await screen.findByRole("button", { name: "Use this text and next" }, WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Can you help me with Likes?"), WAIT);
+  expect(asked()).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(asked()).toHaveLength(2), WAIT);
   expect(asked()[1]).toMatchObject({ field: "likes", guided: undefined });
   expect(screen.getByRole("region", { name: "Guided walk" })).toHaveTextContent("Step 1 of 2: About");
   expect(writes).toEqual([]);
+});
+
+it("steers the walk when Next is typed over a field's proposed question", async () => {
+  const writes = show({ listLikes: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
+  await screen.findByRole("button", { name: "Use this text and next" }, WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about Likes" }));
+  const box = screen.getByRole("textbox", { name: "Message" });
+  await waitFor(() => expect(box).toHaveValue("Can you help me with Likes?"), WAIT);
+  fireEvent.change(box, { target: { value: "Next" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  expect(await screen.findByText(/Step 2 of 2: Likes/, undefined, WAIT)).toBeVisible();
+  expect(asked().map(body => body.message)).not.toContain("Next");
+  expect(writes.filter(w => w.operation === "accept")).toEqual([]);
 });
 
 it("keeps a current automatic draft error after an overlapping discussion succeeds", async () => {
@@ -670,6 +687,8 @@ it("keeps a current automatic draft error after an overlapping discussion succee
   fireEvent.click(await screen.findByRole("button", { name: "Lead me through" }, WAIT));
   await waitFor(() => expect(asked()).toHaveLength(1), WAIT);
   fireEvent.click(screen.getByRole("button", { name: "Discuss with Godspeed about About" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Can you help me with About?"), WAIT);
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Let us talk about About.", undefined, WAIT);
   await act(async () => fail(new Error("The automatic draft failed.")));
   expect(screen.getByRole("alert")).toHaveTextContent("The automatic draft failed.");

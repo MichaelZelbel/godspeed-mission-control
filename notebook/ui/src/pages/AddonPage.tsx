@@ -701,10 +701,8 @@ function usePageHelp(addon: string, pageId: string, page: Page | null, reloadSav
       request: eligible.has(id) ? () => {
         active.current = id;
         const label = fieldLabel(partOf(id) ?? { kind: "text", id, label: id });
-        openAddonChat(addon, pageId, {
-          field: id, label,
-          prompt: `Discuss ${label} with me. Ask me what you need, then offer one unsaved suggestion.`,
-        });
+        // A question in the person's own voice, waiting in the chat box until they send it.
+        openAddonChat(addon, pageId, { field: id, label, prompt: `Can you help me with ${label}?` });
       } : undefined,
       busy: saving || suspended,
       review: draft && owner === id ? review(draft, id) : undefined,
