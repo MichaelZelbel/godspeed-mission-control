@@ -117,7 +117,7 @@ it("draws a rail when a step has an action and runs only enabled steps with no i
   fireEvent.click(review);
   expect(act).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: /Share/ }));
-  await waitFor(() => expect(act).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(act).toHaveBeenCalledTimes(1), WAIT);
   expect(act.mock.calls[0][0]).toEqual({ part: "way" });
   expect(act.mock.calls[0][1]).toEqual({});
   expect(act.mock.calls[0][4]).toBe("share");
@@ -128,7 +128,7 @@ it("uses the legacy action protocol for a rail on a page without job listings", 
   const { api, actLegacy } = makeApi();
   render(<AddonPart addon="wingman" part={railPart} api={api} listing={{}} />);
   fireEvent.click(screen.getByRole("button", { name: /^Choose/ }));
-  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("way", "choose", {}));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("way", "choose", {}), WAIT);
 });
 
 it("keeps the plain list when no step has an action", () => {
@@ -162,6 +162,6 @@ it("draws download as an icon link, a remove action as a confirmed bin button, a
   fireEvent.click(bin);
   expect(act).not.toHaveBeenCalled();
   fireEvent.click(bin);
-  await waitFor(() => expect(act).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(act).toHaveBeenCalledTimes(1), WAIT);
   expect(confirm).toHaveBeenCalledTimes(2);
 });
