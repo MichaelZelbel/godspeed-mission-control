@@ -15,7 +15,7 @@ function install(t,{entries={},configEntries={}}={}){
  Object.assign(config,configEntries);
  files['godspeed-routines.json']=JSON.stringify(config);
  for(const [name,text] of Object.entries(files))fs.writeFileSync(path.join(scripts,name),text);
- const run=script=>spawnSync(python,[path.join(scripts,script)],{cwd:scripts,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},timeout:120000});
+ const run=(script,env={})=>spawnSync(python,[path.join(scripts,script)],{cwd:scripts,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8',...env},timeout:120000});
  return {root,home,run};
 }
 
@@ -24,7 +24,8 @@ test('the nightly cleanup wrapper removes an old run file and logs it',needs,t=>
  const old=path.join(root,'routines','research','2026-01-01','answer.txt');
  fs.mkdirSync(path.dirname(old),{recursive:true});fs.writeFileSync(old,'x');
  const long=new Date(Date.now()-60*86400000);fs.utimesSync(old,long,long);
- const r=run(STARTING_ROUTINES.find(s=>s.key==='cleanup').script);
+ // Its home is the test's own folder, so the disk keeper never reads this computer's add-ons.
+ const r=run(STARTING_ROUTINES.find(s=>s.key==='cleanup').script,{HOME:root,USERPROFILE:root});
  assert.equal(r.status,0,r.stderr);
  assert.ok(!fs.existsSync(old));
  assert.match(r.stderr,/research: freed .* in 1 file/);
