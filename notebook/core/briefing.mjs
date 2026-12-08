@@ -17,7 +17,8 @@ import {recipeContext} from './recipe-context.mjs';
 import {fileContext} from './context.mjs';
 import {waitingSteps} from './waiting-steps.mjs';
 import {localPath} from './local-path.mjs';
-import {currentHealth,healthSafeReply,unknownHealthColumns,PHONE_VIA} from './health-inputs.mjs';
+import {currentHealth,knownHealth,cutUnknownHealth,partialDays,partialDaysSentence,PHONE_VIA} from './health-inputs.mjs';
+import {roundDecision,decisionFile} from './daily-round-decision.mjs';
 import {cycleOperation} from './cycle-operations.mjs';
 import {finishedWork,finishedLine,plainTitle,nextLineError,hasNextLine} from './briefing-done.mjs';
 import {addonCommand} from './native-personal.mjs';
@@ -29,7 +30,8 @@ const BRIEFING_SOURCE_SELECTORS=Object.freeze({
  watch_topics:({query,selectedTopics})=>visibleRows(query,'watch_topics').filter(t=>selectedTopics.has(t.id)),
  watch_findings:({context})=>context.watch_findings,
  goals:({context})=>context.goals,
- decisions:({context})=>context.current_decision?[context.current_decision]:[],
+ // A decision of the daily round is a file, not a record; runBriefing checks it for change itself.
+ decisions:({context})=>context.current_decision&&!context.current_decision.file?[context.current_decision]:[],
  approvals:({context})=>context.waiting_steps,
  work_items:({context})=>context.work,
  deadlines:({context})=>context.deadlines,
@@ -115,6 +117,9 @@ export async function briefing(job,{store,query,provider,now=new Date(),notices}
    // read has no record on purpose and is said as "needs a look" every day until it is fixed: the
    // rehearsal must say the same thing the real brief would.
    for(const name of ['profile','rules','due','coach','journal','world','routines/headache','routines/charm']){const source=path.join(store.root,name);if(fs.existsSync(source))fs.cpSync(source,path.join(copy,name),{recursive:true,preserveTimestamps:true});}
+   // Today's decision of the daily round, which the brief's "Next:" line is built on; no other day's.
+   const decided=decisionFile(store.root,dayOf(now,installationZone(store)));
+   if(fs.existsSync(decided)){const target=path.join(copy,path.relative(store.root,decided));fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(decided,target);}
    // file-newer tests only existence and mtime. Reproduce that evidence without
    // copying unrelated deliverables or credential contents into the rehearsal.
    // Which reminders have such a self check is the records' answer (deadline-records.mjs:
@@ -150,15 +155,20 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const rehearsals=briefRehearsals(visibleRows(query,'job_receipts'));
  const previousNotes=visibleRows(query,'notes').filter(n=>n.source_app==='morning-brief').slice(-3);
  const zone=installationZone(store),today=dayOf(now,zone),dayNotes=notesAboutDay(visibleRows(query,'notes'),today,now.getTime());
- const currentDecision=visibleRows(query,'decisions').filter(d=>dayOf(new Date(d.created_at),zone)===today&&(d.state==null||d.state==='selected')).at(-1)||null;
+ // Today's decision: a selected decision record of today, else the decision the daily round wrote
+ // today (routines/next-action/<today>/decision.md). Until 8 December 2026 only the records were
+ // read, and the daily round writes none: on a real install the brief said "nothing waits for your
+ // decision" every morning while the round's decision named the one thing for the person.
+ const readDecision=()=>visibleRows(query,'decisions').filter(d=>dayOf(new Date(d.created_at),zone)===today&&(d.state==null||d.state==='selected')).at(-1)||roundDecision(store.root,today);
+ const currentDecision=readDecision();
  const context={goals:visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status)),current_decision:currentDecision,waiting_steps:waitingSteps(store,now.toISOString()),work:visibleRows(query,'work_items').slice(-20),deadlines:visibleRows(query,'deadlines').filter(d=>d.status!=='closed'),health:visibleRows(query,'health_observations').filter(h=>Date.parse(h.observed_at)>=Date.now()-7*86400000),episodes:visibleRows(query,'health_episodes').filter(h=>Date.parse(h.onset_at)>=Date.now()-30*86400000),medications:visibleRows(query,'medications').filter(h=>Date.parse(h.taken_at)>=Date.now()-30*86400000),source_receipts:[],previous:previousNotes.map(n=>({id:n.id,title:n.title,content:n.content,created_at:n.created_at,verification_id:n.verification_id,delivery_verification_id:n.delivery_verification_id})),rehearsals:rehearsals.map(r=>({id:r.id,state:r.state,error:r.error,result:r.result,finished_at:r.finished_at}))};
- const health=currentHealth(query,{now:now.getTime()});context.health=health.observations;context.health_freshness=health;
- const unknownColumns=unknownHealthColumns(health);
- const unknownSources=column=>health.observations.filter(row=>row.via===PHONE_VIA&&row.observed_on===column.date&&(row.metric===column.column||column.data_until&&row.data_until===column.data_until)).map(row=>String(row.id));
- const summaryLine=column=>'On '+column.date+', '+column.column+' was '+column.value+' so far'+(column.data_until?'; phone data stopped at '+column.data_until:'')+'.';
- const weekLine=columns=>{const days=new Set(columns.map(column=>column.date)).size;return days?'This week has '+days+' unknown phone-health '+(days===1?'day.':'days.'):'';};
- const unknownSummaries=unknownColumns.map(column=>({date:column.date,line:summaryLine(column),source_ids:unknownSources(column)}));
- const healthSummaryLines=unknownSummaries.map(summary=>summary.line),unknownWeekLine=weekLine(unknownSummaries);
+ // The writer and its checks read health without the numbers of a day the phone sent only part of,
+ // or of today (#255): such a number is never told as that day's value. One sentence may say how many
+ // days were left out (health_partial_days). Until 8 December 2026 every such number was put at the
+ // top of the brief word for word ("On 2026-12-01, steps was 2112 so far; ...", one line per column
+ // and day, 45 lines on a real install), which the checks then refused as a dump they could not cut.
+ const health=currentHealth(query,{now:now.getTime()}),known=knownHealth(health);context.health=known.observations;context.health_freshness=known;
+ const partial=partialDays(health);context.health_partial_days=partial.length?{sentence:partialDaysSentence(partial.length),days:partial}:null;
  context.episodes=context.episodes.filter(row=>Date.parse(row.onset_at)<=Date.now());context.medications=context.medications.filter(row=>Date.parse(row.taken_at)<=Date.now());
  // News is what came out since search_start, two days back plus the mornings without a brief; an
  // older item only when no earlier brief could have told it, with its date (#387).
@@ -204,6 +214,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const source=visibleRows(query,'notes').find(n=>n.id===item.draft_id);if(!source)continue;
   actionSources.push(source);actionArtifacts.push({kind:'review-prepared-work',record_id:item.id,title:item.title,goal:context.goals.find(g=>g.id===item.goal_id)?.title||null,link:'/dashboard/notes/'+encodeURIComponent(source.id),content:source.content,source_hash:source._hash,next_step:'Read the exact prepared change before deciding whether to allow it. Permission has not been granted.'});
  }
+ // What today's daily round put in front of the person, with its link: the prepared thing they decide on.
+ const round=currentDecision?.file&&!currentDecision.nothing&&currentDecision.line?currentDecision:null;
+ if(round?.links.length)actionArtifacts.push({kind:'daily-round-choice',record_id:round.id,title:'What today\'s daily round chose for you',goal:null,link:round.links[0],content:round.for_you,next_step:'Do or answer what today\'s daily round chose for you, the way it says.'});
  context.action_artifacts=actionArtifacts;
  // The work finished and checked since the last briefing, named by its title (#377): the program
  // puts this line in the note itself, so a draft that tells the work in its own words still names it.
@@ -234,9 +247,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const approvalContract='Approval requests may come only from current_decision and waiting_steps. Reproduce only the live proposals those records name; never use historical, answered, rejected, expired or cancelled approval material. ';
  const checkCurrentSources=()=>query.withSnapshot(()=>{
   for(const [type,selected] of Object.entries(sourceRefs)){const current=new Map(visibleRows(query,type).map(r=>[r.id,r]));if(selected.some(r=>current.get(r.id)?._hash!==r._hash))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');}
-  if(hash(ids(context.goals))!==hash(ids(visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status))))||hash(ids(context.deadlines))!==hash(ids(visibleRows(query,'deadlines').filter(d=>d.status!=='closed')))||hash(context.health_freshness)!==hash(currentHealth(query,{now:now.getTime()}))||hash(context.workspace_sources)!==hash(fileContext(store,20000,{exclude:['work']}))||hash(context.workflow)!==hash(recipeContext(store,'morning-note'))||hash(context.people)!==hash(peopleAround()))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');
+  if(hash(ids(context.goals))!==hash(ids(visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status))))||hash(ids(context.deadlines))!==hash(ids(visibleRows(query,'deadlines').filter(d=>d.status!=='closed')))||hash(health)!==hash(currentHealth(query,{now:now.getTime()}))||hash(context.current_decision)!==hash(readDecision())||hash(context.workspace_sources)!==hash(fileContext(store,20000,{exclude:['work']}))||hash(context.workflow)!==hash(recipeContext(store,'morning-note'))||hash(context.people)!==hash(peopleAround()))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');
  });
- const writerContract='Write only the short useful morning note from these actual sources. Use concise everyday language and the configured voice, without em dashes, headings or machinery chatter. health_freshness.days is authoritative for daily health totals. A column whose state is settled (a manual value or the Food tracker totals) is known and may be used. Include one factual health sentence using only fresh recorded inputs, or honestly say fresh observations are missing. Explain the useful next action and the goal it serves in everyday words. Put the one concrete thing to do today on a line of its own that starts with "Next:" and then what to do, opening with the action itself (for example "Next: buy 12 litres of bottled water.", "Next: walk 20 minutes after lunch." or "Next: email the landlord about the lease."). User decisions must refer to an actual action_artifacts item with its exact link and reviewed content; an unprepared work item or a goal is not a finished proposal to approve. When contribution is present, make reviewing that checked contribution the main user action; include its complete copy-ready content unchanged and exactly its usable notebook link. Do not confuse that choice with approval for a different unprepared workflow. It is a draft awaiting the user’s choice, not a posted result. When no prepared artifact needs a decision, do not invent an approval request. Retain uncertainty. Do not repeat unchanged prior advice or claim a draft caused real-world progress. No unsupported figures, invented links, medical diagnosis or requests for self-management. When cycle_heads_up is a line, put it in word for word as one line of its own, and say nothing else about the cycle. When done_line is a line, the program puts it in the note itself: do not repeat it or rename that work. When charm_line is a line, put it in word for word as one line of its own, and say nothing else about the Charm Challenge. An event in the owner’s calendar, a booking or a trip is not proof that the owner is the one who goes: the calendar’s organizer is the calendar’s owner. Before any sentence about the owner’s own day (travel, an appointment, an absence), compare it with day_notes and people. When the event, a note or a fact names someone else, say whose it is. When it is unclear, leave it out. When the owner’s own event overlaps a trip attributed to them, treat that as doubt about the trip, never as a reason to propose moving the event. News is what came out since news_pool.search_start; when a watch_findings or source_receipts item has age_label, say how old it is, in the note’s language.';
+ const writerContract='Write only the short useful morning note from these actual sources. Use concise everyday language and the configured voice, without em dashes, headings or machinery chatter. health_freshness.days is authoritative for daily health totals. A column whose state is settled (a manual value or the Food tracker totals) or complete is known and may be used. A column whose state is may_be_incomplete (the phone sent only part of that day) or not_judged (today) has no value on purpose: that day is unknown, never short or missed, so give no number, count or advice about it. Include one factual health sentence using only the known recorded inputs of the last week, or honestly say fresh observations are missing; when health_partial_days is given, that one health sentence may say its sentence in plain words. Explain the useful next action and the goal it serves in everyday words. Put the one concrete thing to do today on a line of its own that starts with "Next:" and then what to do, opening with the action itself (for example "Next: buy 12 litres of bottled water.", "Next: walk 20 minutes after lunch." or "Next: email the landlord about the lease."). When current_decision has for_you and its nothing is false, it is what today’s daily round chose for the owner: the "Next:" line is that one thing, opening with its action and carrying its link when it has one, never a goal step in its place. When its nothing is true, today’s round needs nothing from the owner: do not invent a decision. User decisions must refer to an actual action_artifacts item with its exact link and reviewed content; an unprepared work item or a goal is not a finished proposal to approve. When contribution is present, make reviewing that checked contribution the main user action; include its complete copy-ready content unchanged and exactly its usable notebook link. Do not confuse that choice with approval for a different unprepared workflow. It is a draft awaiting the user’s choice, not a posted result. When no prepared artifact needs a decision, do not invent an approval request. Retain uncertainty. Do not repeat unchanged prior advice or claim a draft caused real-world progress. No unsupported figures, invented links, medical diagnosis or requests for self-management. When cycle_heads_up is a line, put it in word for word as one line of its own, and say nothing else about the cycle. When done_line is a line, the program puts it in the note itself: do not repeat it or rename that work. When charm_line is a line, put it in word for word as one line of its own, and say nothing else about the Charm Challenge. An event in the owner’s calendar, a booking or a trip is not proof that the owner is the one who goes: the calendar’s organizer is the calendar’s owner. Before any sentence about the owner’s own day (travel, an appointment, an absence), compare it with day_notes and people. When the event, a note or a fact names someone else, say whose it is. When it is unclear, leave it out. When the owner’s own event overlaps a trip attributed to them, treat that as doubt about the trip, never as a reason to propose moving the event. News is what came out since news_pool.search_start; when a watch_findings or source_receipts item has age_label, say how old it is, in the note’s language.';
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
  const savedToday=visibleRows(query,'notes').filter(n=>briefedOn(n,zone)===today);
@@ -251,6 +264,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const goalLine=()=>{const row=goalsWorkedFirst().find(r=>text(r.title));return row?goalSentence(text(row.title)):null;};
  // The one action a fallback can always offer for a saved goal; the first-day brief is judged on having a concrete next action.
  const goalNext=()=>{const row=goalsWorkedFirst().find(r=>text(r.title));return row?'Next: Ask Godspeed to work on '+text(row.title)+' and show you one concrete result today.':null;};
+ // The one thing today's daily round chose for the person, in its own words: the "Next:" line every
+ // brief is built on when there is one (Teach It Once, chapter 25). null when it chose nothing today.
+ const decisionNext=()=>{const d=context.current_decision;return d?.file&&!d.nothing&&d.line?'Next: '+d.line:null;};
  const passes=(head,line)=>line&&!codeGate([head,line].join('\n\n')).length&&!ruleRefusals(line,voice).length?line:null;
  const factualFallback=rejectedIds=>{
   const parts=[],excluded=row=>row?.id!=null&&rejectedIds.has(String(row.id));
@@ -273,15 +289,17 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(context.done_line)add(context.done_line);else addFirst(verified,row=>{const title=workTitle(row);return title?'Godspeed has verified this work: '+title+(/[.?!]$/.test(title)?'':'.'):null;});
   const due=context.deadlines.filter(row=>!excluded(row)&&deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at));
   addFirst(due,row=>{const on=row.native_file?String(row.due_at).slice(0,10):dayOf(new Date(row.due_at),row.timezone||zone);return text(row.title)?'A dated obligation is '+text(row.title)+', due '+on+'.':null;});
-  const keptSummaries=unknownSummaries.filter(summary=>!summary.source_ids.some(id=>rejectedIds.has(id)));
-  const unknownAdded=[...keptSummaries.map(summary=>summary.line),weekLine(keptSummaries)].filter(Boolean).filter(line=>add(line)).length>0;
+  // One sentence on health: a known recorded value, else how many days the phone sent only part of,
+  // else that nothing fresh is recorded. A number of such a day is never one of them (#255).
   const observedAt=row=>row.date_precision==='day'&&row.observed_on?String(row.observed_on)+'T00:00:00Z':row.observed_at||row.created_at||'';
   const settled=row=>row.via!==PHONE_VIA||context.health_freshness?.days?.find(day=>day.date===row.observed_on)?.columns?.[row.metric]?.state==='complete';
-  const healthAdded=addFirst(context.health.filter(row=>!excluded(row)&&settled(row)).sort((a,b)=>String(observedAt(b)).localeCompare(String(observedAt(a)))),row=>{const metric=text(row.metric,60),value=row.value;return metric&&(typeof value==='number'||typeof value==='string'&&text(value,30))?'A recorded health observation is '+metric+': '+value+'.':null;})||unknownAdded;
+  // A day whose phone record a review rejected by id is no longer counted among them (PR #270).
+  const partialKept=(context.health_partial_days?.days||[]).filter(day=>!day.source_ids.some(id=>rejectedIds.has(id))).length;
+  const healthAdded=addFirst(context.health.filter(row=>!excluded(row)&&settled(row)).sort((a,b)=>String(observedAt(b)).localeCompare(String(observedAt(a)))),row=>{const metric=text(row.metric,60),value=row.value;return metric&&(typeof value==='number'||typeof value==='string'&&text(value,30))?'A recorded health observation is '+metric+': '+value+'.':null;})||add(partialDaysSentence(partialKept));
   if(!healthAdded&&!context.health.some(row=>!excluded(row)))add('There are no fresh health observations to report.');
   const action=context.contribution
    ?add('Next: Review this checked draft before deciding. It has not been sent.')||add('Next: Review this unsent draft.')
-   :done&&add('Next: review the work Godspeed verified and say what it should do with it.')||add(goal?'Next: Ask Godspeed to work on '+text(goal.title)+' and show you one concrete result today.':anyGoal?'Next: Ask Godspeed to complete one goal step.':'Next: Tell Godspeed one goal to work on today, then ask it for the first concrete step.')||add(anyGoal?'Next: Ask Godspeed to complete one goal step.':'Next: Tell Godspeed one goal.')||add(anyGoal?'Next: Work on one goal step today.':'Next: Name one goal today.')||add(anyGoal?'Next: Do one goal step.':'Next: Name one goal.');
+   :!excluded(context.current_decision)&&add(decisionNext())||done&&add('Next: review the work Godspeed verified and say what it should do with it.')||add(goal?'Next: Ask Godspeed to work on '+text(goal.title)+' and show you one concrete result today.':anyGoal?'Next: Ask Godspeed to complete one goal step.':'Next: Tell Godspeed one goal to work on today, then ask it for the first concrete step.')||add(anyGoal?'Next: Ask Godspeed to complete one goal step.':'Next: Tell Godspeed one goal.')||add(anyGoal?'Next: Work on one goal step today.':'Next: Name one goal today.')||add(anyGoal?'Next: Do one goal step.':'Next: Name one goal.');
   for(const line of required)add(line);
   if(context.contribution){add(context.contribution.content);add(context.contribution.link);}
   const result=parts.join('\n\n');
@@ -303,7 +321,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const due=context.deadlines.filter(row=>deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()&&clean(row.title)).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at))[0];
   const next=goal&&due?'Next: open '+clean(due.title)+' and choose the first step to finish before '+(due.native_file?String(due.due_at).slice(0,10):dayOf(new Date(due.due_at),due.timezone||zone))+'.':null;
   for(const opening of ['Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.','The full note for '+today+' could not be written. A repair item is open.']){
-   const action=passes(opening,next)||passes(opening,goalNext());
+   const action=passes(opening,decisionNext())||passes(opening,next)||passes(opening,goalNext());
    const goalPart=passes(opening,goalLine());
    const text=[opening,...(goalPart?[goalPart]:[]),...own,...(action?[action]:[])].join('\n\n');
    if(!codeGate(text).length&&!ruleRefusals(text,voice).length)return text;
@@ -317,9 +335,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const doneNote=context.done_line?' The line "'+context.done_line+'" is written by the program from the work records whose recorded check passed (work); never fail the draft because of that line.':'';
  // Which sentences failed, so that repair touches only those (#387).
  const findingsRule=' When a sentence fails, also return findings:[{sentence,problem,reason}] with sentence copied exactly from the draft; problem is "core-unsupported" when the item’s main fact (its subject, decision or number) has no support in the sources, else "wording" (an invented detail, tone or phrasing).';
- const verify=async(text,check)=>{const freshness=' health_freshness.days is authoritative. Code rendered every unknown phone column as “so far” with its stopped time. A settled manual or Food-tracker column is known and may be used.';const raw=await provider({kind:'brief-verification',check,context:{sources:context,draft:text},contract:(check==='source-facts'?'Check this exact draft against its actual dated sources and previous notes. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. If source claims are rejected, set rejection_scope to "source-claims" and list every exact source record id. If the failure is about missing content, clarity, usefulness, or another non-source condition, set rejection_scope to "non-source" and rejected_source_ids to []. Fail unsupported claims, stale health, invented outcomes, absent health sentence and unchanged advice. Read the underlying records, not only a collected summary. Fail a sentence that says the owner (you) travels, attends or is away when the event’s own description, a day_notes note or a people fact names someone else, even when a collected summary says "with" the owner. List those record ids. Do not rewrite or send.':'Independently read this as a tired person seeing none of the work. Check clear meaning, usefulness, actual reachable decision artifacts, one current health sentence, no jargon or internal codes, and no repeated unanswered advice. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. Use "source-claims" and exact source ids only when rejecting claims from saved records; use "non-source" and [] for every other failure. Do not rewrite or send.')+findingsRule+freshness+ownLines+doneNote});let verdict;try{verdict=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;}catch{verdict={passed:false,reason:'Briefing check returned no valid verdict'};}if(!verdict||typeof verdict!=='object')verdict={passed:false,reason:'Briefing check returned no verdict'};const receipt=await store.saveAsync('job_receipts',{kind:check==='source-facts'?'brief-verification':'brief-delivery-verification',check,job_id:job.id,state:verdict.passed===true?'verified':'failed',source_hash:hash(context),draft_hash:hash(text),verdict,finished_at:new Date().toISOString()});return {verdict,receipt,draft:text};};
+ const verify=async(text,check)=>{const freshness=' health_freshness.days is authoritative. A phone column whose state is may_be_incomplete or not_judged is unknown and its number is withheld on purpose: fail a sentence that calls such a day short, missed or complete, and do not fail a note for leaving its number out. A settled manual or Food-tracker column, or a complete one, is known and may be used.';const raw=await provider({kind:'brief-verification',check,context:{sources:context,draft:text},contract:(check==='source-facts'?'Check this exact draft against its actual dated sources and previous notes. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. If source claims are rejected, set rejection_scope to "source-claims" and list every exact source record id. If the failure is about missing content, clarity, usefulness, or another non-source condition, set rejection_scope to "non-source" and rejected_source_ids to []. Fail unsupported claims, stale health, invented outcomes, absent health sentence and unchanged advice. Read the underlying records, not only a collected summary. Fail a sentence that says the owner (you) travels, attends or is away when the event’s own description, a day_notes note or a people fact names someone else, even when a collected summary says "with" the owner. List those record ids. Do not rewrite or send.':'Independently read this as a tired person seeing none of the work. Check clear meaning, usefulness, actual reachable decision artifacts, one current health sentence, no jargon or internal codes, and no repeated unanswered advice. Return JSON {passed:boolean,reason:string,rejection_scope:"source-claims"|"non-source",rejected_source_ids:string[]}. Use "source-claims" and exact source ids only when rejecting claims from saved records; use "non-source" and [] for every other failure. Do not rewrite or send.')+findingsRule+freshness+ownLines+doneNote});let verdict;try{verdict=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;}catch{verdict={passed:false,reason:'Briefing check returned no valid verdict'};}if(!verdict||typeof verdict!=='object')verdict={passed:false,reason:'Briefing check returned no verdict'};const receipt=await store.saveAsync('job_receipts',{kind:check==='source-facts'?'brief-verification':'brief-delivery-verification',check,job_id:job.id,state:verdict.passed===true?'verified':'failed',source_hash:hash(context),draft_hash:hash(text),verdict,finished_at:new Date().toISOString()});return {verdict,receipt,draft:text};};
  let draft,modelDraft,check,deliveryCheck,feedback=[],cutReceipt=null,fallback=null;const allReasons=[],rejectedIds=new Set(),invalidReviews=[];
- const knownIds=new Set([...Object.values(sourceRefs).flat(),...context.action_artifacts.map(artifact=>({id:artifact.record_id})),...context.people.facts.map(f=>({id:f.id})),...(context.contribution?[{id:context.contribution.id},{id:context.contribution.note_id},...context.contribution.source_ids.map(id=>({id}))]:[])].filter(row=>row?.id!=null).map(row=>String(row.id)));
+ const knownIds=new Set([...Object.values(sourceRefs).flat(),...context.action_artifacts.map(artifact=>({id:artifact.record_id})),...(context.current_decision?.file?[{id:context.current_decision.id}]:[]),...health.observations,...context.people.facts.map(f=>({id:f.id})),...(context.contribution?[{id:context.contribution.id},{id:context.contribution.note_id},...context.contribution.source_ids.map(id=>({id}))]:[])].filter(row=>row?.id!=null).map(row=>String(row.id)));
  const collectRejections=review=>{
   if(review.verdict.passed===true)return;
   const {rejection_scope:scope,rejected_source_ids:ids=[]}=review.verdict;
@@ -333,10 +351,10 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The writer is asked for a "Next:" line but a free model sometimes puts its step under another heading, and the first-day brief is judged on a concrete next action. A missing line is supplied here, before the checks, so their receipts hash the final text. It is never a gate: an existing line is kept whatever its verb (#449) and a refused line leaves the note as written.
  const withNext=text=>{
   if(!text||hasNextLine(text))return text;
-  const line=passes(text,goalNext());
+  const line=passes(text,decisionNext())||passes(text,goalNext());
   return line?text.trimEnd()+'\n\n'+line:text;
  };
- const requiredLines=()=>[...healthSummaryLines,unknownWeekLine,context.done_line,context.cycle_heads_up,context.charm_line].filter(Boolean);
+ const requiredLines=()=>[context.done_line,context.cycle_heads_up,context.charm_line].filter(Boolean);
  const protectedLines=()=>{const c=context.contribution;return [...requiredLines(),...(c?[...c.content.split(/\r?\n/),c.link]:[])];};
  const restoreRequired=text=>{const c=context.contribution,missing=[...requiredLines().filter(line=>!text.split(/\r?\n/).some(l=>l.trim()===line)),...(c&&!text.includes(c.content)?[c.content]:[]),...(c&&!text.includes(c.link)?[c.link]:[])];return {text:missing.length?text.trimEnd()+'\n\n'+missing.join('\n\n'):text,missing};};
  const ownLinesOf=text=>text.split(/\r?\n/).filter(l=>l.trim()&&!protectedLines().some(p=>p.trim()===l.trim()));
@@ -348,7 +366,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const changes=[];
   const rewriteWithModel=async(sentence,item,reason)=>{
    const raw=await provider({kind:'brief-sentence-repair',context:{sources:context,draft:text,item,sentence,reason},contract:'Rewrite only this one sentence so it says only what the sources support, in the same language and voice. Keep the item’s subject and the decision or fact it carries. Add no link, number or name the sentence and sources do not already have. Return JSON {sentence:string}; an empty string when no supported version exists.'});
-   try{const value=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;return typeof value?.sentence==='string'?value.sentence:'';}catch{return '';}
+   // A rewrite that states a number of a day the phone sent only part of is no rewrite (#255).
+   try{const value=typeof raw==='string'?JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g,'')):raw;return typeof value?.sentence==='string'&&value.sentence.trim()?cutUnknownHealth(value.sentence,'sentence',health).text:'';}catch{return '';}
   };
   const settle=async(source,list,rewrite)=>{
    const applied=await applyFindings(source,list,{protectedLines:protectedLines(),voice,rewrite});changes.push(...applied.changes);
@@ -372,17 +391,20 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  };
  for(let attempt=0;attempt<2;attempt++){
   const raw=await provider({kind:'morning-brief',phase:attempt?'one-rewrite':'write',context:{...context,...(attempt?{rejected_draft:modelDraft,check_feedback:feedback}:{})},contract:writerContract+(attempt?' Correct the rejected note using these exact failure reasons. This is the single permitted rewrite. Keep every numbered item and the decision or fact it carries. Change only the sentences the reasons name. Leave an item out only when a reason says its core fact is unsupported.':'')});
-  let healthError=null;
-  try{modelDraft=healthSafeReply(raw,'text',health);}catch(error){healthError=error.message;modelDraft='';}
-  draft=[...healthSummaryLines,unknownWeekLine,doneFirst(withNext(modelDraft))].filter(Boolean).join('\n\n');
-  const code=[...(healthError?[healthError]:[]),...codeGate(draft)],facts=await verify(draft,'source-facts'),reader=await verify(draft,'plain-words-and-delivery');
+  // The draft is kept whatever the week's phone days were; only a sentence that states a number of
+  // a day the phone sent only part of is cut (#255; until 8 December 2026 the whole draft went).
+  let replyError=null,healthCut=[];
+  try{({text:modelDraft,cut:healthCut}=cutUnknownHealth(raw,'text',health));}catch(error){replyError=error.message;modelDraft='';}
+  draft=doneFirst(withNext(modelDraft))||'';
+  const code=[...(replyError?[replyError]:[]),...codeGate(draft)],facts=await verify(draft,'source-facts'),reader=await verify(draft,'plain-words-and-delivery');
   // The "Next:" line's verb is a request on the first draft only (owner, PR #449, 12 November 2026):
   // it may ask for the one rewrite, and whatever the rewrite says is kept, never cut or replaced for it.
-  const nextAsk=attempt===0?nextLineError(draft):null;
+  // So is a "Next:" line without the link of what today's daily round chose for the person.
+  const roundLink=round?.links[0],nextAsk=attempt===0?nextLineError(draft)||(roundLink&&!String(draft).split(/\r?\n/).some(line=>/^\W*Next\s*:/i.test(line)&&line.includes(roundLink))?'Open the "Next:" line with the one thing today\'s daily round chose for you (current_decision.for_you), with its link '+roundLink:null):null;
   feedback=[...code,...(nextAsk?[nextAsk]:[]),...failureReasons([facts,reader])];
   allReasons.push(...feedback);
   [facts,reader].forEach(collectRejections);
-  await store.saveAsync('job_receipts',{kind:'brief-code-gate',job_id:job.id,attempt,state:code.length?'failed':'verified',source_hash:hash(context),draft_hash:hash(draft),errors:code,finished_at:new Date().toISOString()});
+  await store.saveAsync('job_receipts',{kind:'brief-code-gate',job_id:job.id,attempt,state:code.length?'failed':'verified',source_hash:hash(context),draft_hash:hash(draft),errors:code,...(healthCut.length?{health_cut:healthCut}:{}),finished_at:new Date().toISOString()});
   if(!feedback.length){check=facts.receipt;deliveryCheck=reader.receipt;break;}
   if(attempt===1){
    if(code.some(e=>/already saved today/.test(e)))throw Error('The same note was already saved today');
@@ -425,7 +447,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    const day=new Date().toISOString().slice(0,10),own_lines=[...required,...(c?[c.content,c.link]:[])];
    const refusals=[...code,...remaining.filter(e=>!code.includes(e))];
    const fallbackHead='Your full morning briefing for '+day+' could not be written today, because what was drafted broke your writing rules. A repair item has been opened for it.';
-   const fallbackGoal=passes(fallbackHead,goalLine()),fallbackNext=passes(fallbackHead,goalNext());
+   const fallbackGoal=passes(fallbackHead,goalLine()),fallbackNext=passes(fallbackHead,decisionNext())||passes(fallbackHead,goalNext());
    const fallbackText=[fallbackHead,...(fallbackGoal?[fallbackGoal]:[]),...own_lines,...(fallbackNext?[fallbackNext]:[])].join('\n\n');
    const fallbackErrors=codeGate(fallbackText);
    if(fallbackErrors.length){
@@ -449,7 +471,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // The checked brief is already deliverable: a failure in this optional step leaves it as it was.
   try{
    const raw=await provider({kind:'morning-brief',phase:'thin-repair',context:{...context,thin_draft:draft,missing:{action_artifacts:thin.missing_actions,news:missingNews}},contract:writerContract+' The checked note in thin_draft gives the owner nothing to decide and too little fresh news. Write it again, keeping what it says, and add the decisions and news in missing.'});
-   const repaired=[...healthSummaryLines,unknownWeekLine,doneFirst(withNext(healthSafeReply(raw,'text',health)))].filter(Boolean).join('\n\n');
+   const repaired=doneFirst(withNext(cutUnknownHealth(raw,'text',health).text));
    if(!codeGate(repaired).length){
     const facts=await verify(repaired,'source-facts'),reader=await verify(repaired,'plain-words-and-delivery');
     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=repaired;check=facts.receipt;deliveryCheck=reader.receipt;thin=thinCheck(draft,context);thinRepair=thin.thin?'still-thin':'passed';}

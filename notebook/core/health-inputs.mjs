@@ -36,10 +36,81 @@ export function unknownHealthColumns(health){
  return (health?.days||[]).flatMap(day=>Object.entries(day.columns||{}).flatMap(([column,value])=>UNKNOWN_STATES.has(value.state)?[{date:day.date,column,...value,...(day.data_until?{data_until:day.data_until}:{})}]:[]));
 }
 
+// WHAT MAY BE SAID ABOUT AN UNKNOWN PHONE DAY (#255, kept on 8 December 2026). A day whose phone data
+// stopped before 21:00, and today, are unknown: no number of such a day may be told as that day's
+// value, and such a day is never short or missed. Until 8 December 2026 that was kept by throwing
+// away every AI reply while any column of the last week was unknown, and a phone that stops sending
+// before nine on one evening of the week (common) cost the person every written morning brief and
+// every health talk. Now the AI is not given those numbers at all (knownHealth), and a sentence that
+// still states one (copied from an older note, say) is cut from a brief (cutUnknownHealth) or
+// refuses a coach question (healthSafeReply).
+
+// The health an AI may read: an unknown column keeps its state and loses its value, and a phone row
+// stays only where its day's column is complete (as the brief's factual fallback reads it), so
+// neither a may_be_incomplete nor a not_judged number reaches the writer.
+export function knownHealth(health){
+ const days=health?.days||[],complete=new Set(days.flatMap(day=>Object.entries(day.columns||{}).filter(([,column])=>column?.state==='complete').map(([metric])=>day.date+'\n'+metric)));
+ return {...health,
+  observations:(health?.observations||[]).filter(row=>row.via!==PHONE_VIA||complete.has(row.observed_on+'\n'+row.metric)),
+  days:days.map(day=>({...day,columns:Object.fromEntries(Object.entries(day.columns||{}).map(([metric,column])=>[metric,UNKNOWN_STATES.has(column?.state)?{source:column.source,state:column.state}:column]))}))};
+}
+
+// The past days of the week the phone sent only part of, each with the phone records it has:
+// [{date, source_ids}]. Today is not over, so it is not one of them.
+export function partialDays(health){
+ const dates=[...new Set(unknownHealthColumns(health).filter(column=>column.state==='may_be_incomplete').map(column=>column.date))].sort();
+ return dates.map(date=>({date,source_ids:(health?.observations||[]).filter(row=>row.via===PHONE_VIA&&row.observed_on===date).map(row=>String(row.id))}));
+}
+// The one sentence about them, never their numbers; '' when there are none.
+export function partialDaysSentence(count){
+ if(!count)return '';
+ return count===1?'Your phone sent only part of one day\'s health data this week, so that day is left out.':'Your phone sent only part of the day\'s health data on '+count+' days this week, so those days are left out.';
+}
+
+// The words that name a phone column in a sentence (English and German), for a value under 1000:
+// a small number alone ("12") is too common to cut a sentence for.
+const METRIC_WORDS={steps:/step|schritt/i,distance_km:/distance|\bkm\b|kilomet|strecke/i,active_kcal:/kcal|calor|kalor|energ/i,basal_kcal:/kcal|calor|kalor|energ/i,food_kcal:/kcal|calor|kalor|energ/i,protein_g:/protein|\d\s*g\b|gram/i,carbs_g:/carb|kohlenhydrat|\d\s*g\b|gram/i,fat_g:/\bfat|fett|\d\s*g\b|gram/i,flights:/flight|floor|stair|stockwerk|treppe/i};
+const metricWords=metric=>METRIC_WORDS[metric]||new RegExp(String(metric).split(/[_\s]+/).filter(word=>word.length>2).map(word=>word.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')||'(?!)','i');
+// The numbers a sentence states, read with either decimal mark ("2,112", "2.112", "1,5"), leaving
+// out dates and clock times.
+function statedNumbers(sentence){
+ const plain=String(sentence).replace(/\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2})?/g,' ');
+ const found=[...plain.matchAll(/\d{1,3}(?:[.,\u00a0\u202f' ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?/g)].map(m=>m[0]);
+ return found.flatMap(text=>[text.replace(/[,\u00a0\u202f' ]/g,''),text.replace(/[.\u00a0\u202f' ]/g,'').replace(',','.')].map(Number).filter(Number.isFinite));
+}
+const sameValue=(stated,value)=>stated===value||stated===Math.round(value)||stated===Math.round(value*10)/10;
+// The sentences of a text that state the number of an unknown phone column.
+export function unknownHealthSentences(text,health){
+ const unknown=unknownHealthColumns(health).map(column=>({metric:column.column,value:Number(column.value)})).filter(column=>Number.isFinite(column.value));
+ if(!unknown.length)return [];
+ return String(text||'').split(/\r?\n/).flatMap(line=>line.split(/(?<=[.!?])\s+/)).filter(sentence=>{
+  const numbers=statedNumbers(sentence);
+  return unknown.some(column=>numbers.some(n=>sameValue(n,column.value))&&(Math.abs(column.value)>=1000||metricWords(column.metric).test(sentence)));
+ });
+}
+
+const replyText=(raw,field)=>{const value=typeof raw==='string'?raw:raw?.[field];if(typeof value!=='string'||!value.trim())throw Error('Assistant returned no '+field);return value;};
+
+// A brief loses only the sentences that state an unknown day's number: {text, cut}. Lines left
+// empty go, and blank lines stay single.
+export function cutUnknownHealth(raw,field,health){
+ const value=replyText(raw,field),stated=new Set(unknownHealthSentences(value,health));
+ if(!stated.size)return {text:value,cut:[]};
+ const cut=[],lines=[];
+ for(const line of value.split(/\r?\n/)){
+  const parts=line.split(/(?<=[.!?])\s+/),left=parts.filter(sentence=>{if(stated.has(sentence)){cut.push(sentence);return false;}return true;});
+  const kept=left.length===parts.length?line:left.join(' ');
+  if(kept.trim()){lines.push(kept);continue;}
+  if(!line.trim()&&lines.length&&lines.at(-1).trim())lines.push('');
+ }
+ while(lines.length&&!lines.at(-1).trim())lines.pop();
+ return {text:lines.join('\n'),cut};
+}
+
+// A coach question is one question: one that states an unknown day's number is refused whole.
 export function healthSafeReply(raw,field,health){
- if(unknownHealthColumns(health).length)throw Error('Assistant output cannot be used while phone health is unknown');
- const value=typeof raw==='string'?raw:raw?.[field];
- if(typeof value!=='string'||!value.trim())throw Error('Assistant returned no '+field);
+ const value=replyText(raw,field),stated=unknownHealthSentences(value,health);
+ if(stated.length)throw Error('Assistant output states a number from a day the phone sent only part of');
  return value;
 }
 

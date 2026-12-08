@@ -3,6 +3,7 @@ import path from 'node:path';
 import {cardCommand} from './card-commands.mjs';
 import {readMachineRecord} from './starting-routines.mjs';
 import {localParts} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
+import {DECISION_DAY,STAND_IN,decisionFile,sectionOf} from './daily-round-decision.mjs';
 
 // THE GOALS PAGE, ONE READING (18 October 2026). Until now a goal was a box inside Settings with
 // its title, its status and the words the person typed, and nothing of what the loop did: not its
@@ -11,18 +12,12 @@ import {localParts} from '../../third-party/addons/godspeed-coach/lib/clock.mjs'
 // or the research brief and the limit it names. All of that is on file, written by the programs that
 // run the loop (mc-goals, mc-work, the decision's own record), and this reads it back in one place,
 // writing nothing. The programs read it the same way in either runtime (cardCommand).
-const DAY=/^\d{4}-\d{2}-\d{2}$/;
-function sectionOf(markdown,heading){
- const text=String(markdown||'').replace(/\r/g,''),at=text.search(new RegExp('^## '+heading.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[ \\t]*$','m'));
- if(at<0)return '';
- return text.slice(at).split('\n').slice(1).join('\n').split(/\n## /)[0].trim();
-}
 // The newest decision record on or before the day: routines/next-action/<day>/decision.md.
 function latestDecision(root,today){
  const folder=path.join(root,'routines','next-action');let days=[];
- try{days=fs.readdirSync(folder).filter(d=>DAY.test(d)&&d<=today).sort();}catch{}
+ try{days=fs.readdirSync(folder).filter(d=>DECISION_DAY.test(d)&&d<=today).sort();}catch{}
  for(const day of days.reverse()){
-  try{const text=fs.readFileSync(path.join(folder,day,'decision.md'),'utf8');if(text.trim())return {day,text,standin:text.includes('did not finish and wrote no record of its own')};}catch{}
+  try{const text=fs.readFileSync(decisionFile(root,day),'utf8');if(text.trim())return {day,text,standin:text.includes(STAND_IN)};}catch{}
  }
  return null;
 }

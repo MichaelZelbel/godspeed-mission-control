@@ -16,7 +16,7 @@ import {remind} from './deadline-reminders.mjs';
 import {personalOperation} from './personal-operations.mjs';
 import {nativeCoachContext,nativeTick,dueCoachAreas,retainHabitReview} from './native-personal.mjs';
 import {briefing} from './briefing.mjs';
-import {currentHealth,healthSafeReply,latestPerDayMetric} from './health-inputs.mjs';
+import {currentHealth,knownHealth,healthSafeReply,latestPerDayMetric} from './health-inputs.mjs';
 // A chat may take ten minutes; Stop ends it sooner. Until 6 October 2026 it was
 // cut off after two, which long answers over many notes regularly needed.
 // The draft suggestion's own short budget (core/draft-event.mjs sets the same one), named once so
@@ -363,9 +363,11 @@ export function jobExecutor(configuredProvider,query) {
     if(job.kind==='habit-check'){
       const habit=visibleRows(query,'habits').find(h=>h.id===job.habit_id&&h.status==='active');if(!habit)return {verified:true,silent:true};
       if(!provider)throw Error('Connect an assistant before reviewing a habit');
-      const sources={agreement:habit.agreement,observations:habit.observations,previous:visibleRows(query,'coach_talks').filter(t=>t.area===habit.area).slice(-3),...(habit.area==='health'?{health:currentHealth(query)}:{})};
-      const raw=await provider({kind:'habit-review',context:sources,contract:'Ask one short question about this agreed habit using its actual observations. Missing observations mean unknown. health.days is authoritative: may_be_incomplete and not_judged columns are unknown, never misses or evidence of a gap. A day answered skip does not count either way: it is neither done nor missed. Dated health measurements are source observations, never proof that this newly agreed habit happened. Do not invent success, change the agreement, or diagnose.'});
-      const question=healthSafeReply(raw,'question',sources.health);
+      // The AI reads health without the numbers of a day the phone sent only part of (#255), and a question
+      // that still states one is refused; until 8 December 2026 every question was, while any day was unknown.
+      const health=habit.area==='health'?currentHealth(query):null,sources={agreement:habit.agreement,observations:habit.observations,previous:visibleRows(query,'coach_talks').filter(t=>t.area===habit.area).slice(-3),...(health?{health:knownHealth(health)}:{})};
+      const raw=await provider({kind:'habit-review',context:sources,contract:'Ask one short question about this agreed habit using its actual observations. Missing observations mean unknown. health.days is authoritative: may_be_incomplete and not_judged columns are unknown, their numbers left out on purpose, never misses or evidence of a gap. A day answered skip does not count either way: it is neither done nor missed. Dated health measurements are source observations, never proof that this newly agreed habit happened. Do not invent success, change the agreement, or diagnose.'});
+      const question=healthSafeReply(raw,'question',health);
       const note=retainHabitReview(store,habit,question,sources);return {verified:true,record_id:note.id,delivery:'notebook'};
     }
     if(['coach-tick','journal-tick'].includes(job.kind))return nativeTick(store,job.kind.split('-')[0],new Date(),query);
@@ -383,8 +385,8 @@ export function jobExecutor(configuredProvider,query) {
       const prior=visibleRows(query,'coach_talks').filter(t=>t.area===area);
       const today=new Intl.DateTimeFormat('en-CA',{timeZone:settings.timezone||'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
       if(prior.some(t=>t.id.endsWith(today)&&t.status==='closed'))return {verified:true,silent:true,reason:'Today\'s coaching conversation is already closed'};
-      const health=currentHealth(query),sources={preparation:nativeCoachContext(store,area),previous:prior.slice(-3),habits:visibleRows(query,'habits').filter(h=>h.area===area),health:health.observations,health_freshness:health,journal:visibleRows(query,'journal').slice(-7)};
-      const raw=await provider({kind:'coaching',context:{area,...sources},contract:'Open one short coaching question using prior words and actual habit observations. health_freshness.days is authoritative: may_be_incomplete and not_judged columns are unknown, never misses or evidence of a gap. A habit day answered skip does not count either way: it is neither done nor missed. Never open with something the preparation lists under Raised in other talks this week: another talk already raised it, so pick another. Respect the configured area boundaries. Missing health observations are missing; do not diagnose. Never invent agreement.'});
+      const health=currentHealth(query),known=knownHealth(health),sources={preparation:nativeCoachContext(store,area),previous:prior.slice(-3),habits:visibleRows(query,'habits').filter(h=>h.area===area),health:known.observations,health_freshness:known,journal:visibleRows(query,'journal').slice(-7)};
+      const raw=await provider({kind:'coaching',context:{area,...sources},contract:'Open one short coaching question using prior words and actual habit observations. health_freshness.days is authoritative: may_be_incomplete and not_judged columns are unknown, their numbers left out on purpose, never misses or evidence of a gap. A habit day answered skip does not count either way: it is neither done nor missed. Never open with something the preparation lists under Raised in other talks this week: another talk already raised it, so pick another. Respect the configured area boundaries. Missing health observations are missing; do not diagnose. Never invent agreement.'});
       const question=healthSafeReply(raw,'question',area==='health'?health:null);
       const talk=personalOperation({store,query},{type:'coach-open',area,question,sources});
       const note=store.save('notes',{title:'Your '+area+' coaching conversation',content:question,talk_id:talk.id,source_app:'coaching'});

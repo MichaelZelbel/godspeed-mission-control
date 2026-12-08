@@ -54,11 +54,24 @@ test('selected CSV corrections keep source history, reject impossible and future
  assert.equal(seen.health_freshness.has_fresh_measurements,true);
  assert.equal(query.rows('coach_talks')[0].sources.includes('fictional_software_checks'),true);
 });
-test('health coaching refuses all provider prose while a phone column is unknown',async()=>{
+// #255, as kept on 8 December 2026: the health talk is not given the number of a phone day that is
+// unknown (today's, here), and a question that states one is refused; one that does not opens the talk.
+// Until then every question was refused while any column of the week was unknown, so a phone that
+// sent anything today kept the health talk from ever opening.
+test('health coaching is not given an unknown phone number, and refuses a question that states one',async()=>{
  const {store,query}=setup(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
  store.save('health_observations',{metric:'protein_g',value:20,source:PHONE_SOURCE,via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:'09:00:00'});
- const run=jobExecutor(async input=>{assert.equal(input.kind,'coaching');assert.match(input.contract,/may_be_incomplete and not_judged/);return {question:'Make up the protein gap now.',health_claims:[]};},query);
- await assert.rejects(run({id:'unknown-health-coach',kind:'coaching',area:'health'},{store,settings:store.get('settings','installation')}),/Assistant output cannot be used while phone health is unknown/);assert.equal(query.rows('coach_talks').length,0);
+ let question='You had only 20 g of protein so far today. Make up the protein gap now?';
+ const run=jobExecutor(async input=>{
+  assert.equal(input.kind,'coaching');assert.match(input.contract,/may_be_incomplete and not_judged/);
+  assert.deepEqual(input.context.health_freshness.days.find(row=>row.date===day).columns.protein_g,{source:'phone',state:'not_judged'});
+  assert.ok(!input.context.health.some(row=>row.metric==='protein_g'),'the phone record of an unknown day is not given');
+  return {question,health_claims:[]};
+ },query);
+ await assert.rejects(run({id:'unknown-health-coach',kind:'coaching',area:'health'},{store,settings:store.get('settings','installation')}),/states a number from a day the phone sent only part of/);assert.equal(query.rows('coach_talks').length,0);
+ question='Which meal this week would be the easiest place for more protein?';
+ await run({id:'unknown-health-coach-ok',kind:'coaching',area:'health'},{store,settings:store.get('settings','installation')});
+ assert.equal(query.rows('coach_talks').length,1);
 });
 test('unknown phone health does not block non-health coaching',async()=>{
  const {store,query}=setup(),day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());

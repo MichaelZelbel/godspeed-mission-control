@@ -33,31 +33,41 @@ test('brief sources are prepared before writing and a failed judgment delivers c
  assert.ok(calls.find(i=>i.kind==='morning-brief').context.health.some(h=>h.value===6));assert.ok(query.rows('job_receipts').some(r=>r.kind==='brief-delivery-verification'&&r.state==='failed'));
 });
 
+// #255, as kept on 8 December 2026: a phone day that stopped before 21:00 is unknown. Its number is
+// not given to the writer, a sentence that still states it is cut, and the rest of the draft goes out
+// (until then the whole draft was thrown away while any day of the week was unknown).
 test('a briefing treats a short phone day as unknown until a manual settlement arrives',async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-incomplete-health-'))),query=new QueryService(store),day='2026-11-04';
  store.save('settings',{id:'installation',timezone:'UTC'});store.save('health_observations',{metric:'protein_g',value:50,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:'19:55:00'});
  let writes=0;const provider=async input=>{
   if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the incomplete phone day.'};
   writes++;const freshness=input.context.health_freshness,protein=freshness.days.find(row=>row.date===day)?.columns.protein_g;
-  if(writes===1)return {text:'Have a protein shake to reach your target.',health_claims:[]};
-  if(writes===2){assert.ok(input.context.check_feedback.some(reason=>/Assistant output cannot be used/.test(reason)));return {text:'Weekly protein: 0 known days and 1 unknown day.',health_claims:[]};}
-  assert.deepEqual(protein,{value:80,source:'manual',state:'settled'});return 'Protein was 80 g. Weekly protein: 1 known day and 0 unknown days.';
+  if(writes===1){
+   assert.deepEqual(protein,{source:'phone',state:'may_be_incomplete'},'the writer is not given the number of a day the phone sent only part of');
+   assert.ok(!input.context.health.some(row=>row.metric==='protein_g'),'nor its phone record');
+   assert.equal(input.context.health_partial_days.sentence,"Your phone sent only part of one day's health data this week, so that day is left out.");
+   return {text:'Protein was 50 g on 2026-11-04, a short day. Weekly protein: 0 known days and 1 unknown day.\n\nNext: add your protein for 4 November by hand.',health_claims:[]};
+  }
+  assert.deepEqual(protein,{value:80,source:'manual',state:'settled'});return 'Protein was 80 g. Weekly protein: 1 known day and 0 unknown days.\n\nNext: add your protein for today by hand.';
  };
  const first=await briefing({id:'brief-incomplete-one'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),firstNote=store.get('notes',first.record_id).content;
- assert.match(firstNote,/protein_g was 50 so far/);assert.match(firstNote,/19:55:00/);assert.match(firstNote,/This week has 1 unknown phone-health day/);assert.doesNotMatch(firstNote,/protein shake/);assert.equal(query.rows('job_receipts').filter(row=>row.kind==='brief-code-gate'&&row.state==='failed').length,2);
+ assert.equal(writes,1,'the draft was kept');assert.equal(first.fallback,undefined);
+ assert.doesNotMatch(firstNote,/50 g|short day|so far/);assert.match(firstNote,/Weekly protein: 0 known days and 1 unknown day\./);
+ const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['Protein was 50 g on 2026-11-04, a short day.']);
  personalOperation({store,query},{type:'health-add',metric:'protein_g',value:80,unit:'g',observed_at:day+'T12:00:00Z'});
  const second=await briefing({id:'brief-incomplete-two'},{store,query,provider,now:new Date('2026-11-06T08:00:00Z')});assert.match(store.get('notes',second.record_id).content,/1 known day and 0 unknown days/);
 });
-test('a briefing counts several unknown phone columns on one day once',async()=>{
+test('a briefing counts several unknown phone columns on one day once, in one sentence, and never their numbers',async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-unknown-day-count-'))),query=new QueryService(store),day='2026-11-04';
  store.save('settings',{id:'installation',timezone:'UTC'});
  for(const [metric,value] of [['steps',4200],['protein_g',50]])store.save('health_observations',{metric,value,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:'19:55:00'});
- const provider=async input=>{
+ let partial=null;const provider=async input=>{
   if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the incomplete phone day count.'};
-  return 'Do not use this fictional health advice.';
+  partial=input.context.health_partial_days;return 'Your phone sent only part of one day of health data this week.\n\nNext: walk 20 minutes after lunch.';
  };
- const result=await briefing({id:'brief-unknown-day-count'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')});
- assert.match(store.get('notes',result.record_id).content,/This week has 1 unknown phone-health day\./);
+ const result=await briefing({id:'brief-unknown-day-count'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),content=store.get('notes',result.record_id).content;
+ assert.equal(partial.sentence,"Your phone sent only part of one day's health data this week, so that day is left out.");assert.deepEqual(partial.days.map(d=>d.date),[day]);
+ assert.doesNotMatch(content,/4200|50|so far|unknown phone-health/);
 });
 
 test('a mechanical briefing failure gets one evidence-led rewrite and only the checked bytes are saved',async()=>{
@@ -178,30 +188,30 @@ test('a briefing never judges today\'s phone day: it is unknown, while a settled
  store.save('settings',{id:'installation',timezone:'UTC'});
  store.save('health_observations',{metric:'steps',value:4200,source:'Health Auto Export',via:'phone-receiver',observed_on:today,date_precision:'day',observed_at:today+'T00:00:00Z',data_until:'07:40:00'});
  personalOperation({store,query},{type:'health-add',metric:'protein_g',value:80,unit:'g',observed_at:today+'T06:00:00Z'});
- let writes=0;const feedback=[];
+ let writes=0;
  const provider=async input=>{
   if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the unknown day.'};
   writes++;assert.match(input.contract,/settled/);
   const day=input.context.health_freshness.days.find(row=>row.date===today);
-  assert.equal(day.columns.protein_g.state,'settled','the manual column is usable');
-  if(writes===1)return {text:'Steps were 4200, a short day, and you missed the target. Protein was 80 g.',health_claims:[]};
-  feedback.push(...(input.context.check_feedback||[]));
-  return {text:'Protein was 80 g.',health_claims:[]};
+  assert.equal(day.columns.protein_g.state,'settled','the manual column is usable');assert.equal(day.columns.protein_g.value,80);
+  assert.deepEqual(day.columns.steps,{source:'phone',state:'not_judged'},'today\'s phone number is not given');
+  assert.equal(input.context.health_partial_days,null,'today is not over, so it is no day the phone sent only part of');
+  return {text:'Steps were 4200, a short day, and you missed the target. Protein was 80 g.\n\nNext: walk 20 minutes after lunch.',health_claims:[]};
  };
  const result=await briefing({id:'brief-today-unknown'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),saved=store.get('notes',result.record_id).content;
- assert.equal(writes,2,'the provider prose was refused while a phone day was unknown');
- assert.ok(feedback.some(reason=>/Assistant output cannot be used/.test(reason)));
- assert.match(saved,/so far/);assert.match(saved,/07:40:00/);assert.doesNotMatch(saved,/Protein was 80 g|short day|missed/i);
+ assert.equal(writes,1,'the draft was kept');
+ assert.match(saved,/Protein was 80 g\./);assert.doesNotMatch(saved,/4200|short day|missed/i);
 });
 
-// Archon R2: the factual fallback never states an unfinished phone total as settled. Today's phone
-// value and an earlier day that stopped before 21:00 are said "so far" with their stopped time.
-for(const [name,offset,until] of [['today\'s phone day',0,'07:40:00'],['an earlier incomplete phone day',2,'19:55:00']])test('the factual fallback says '+name+' only as "so far"',async()=>{
+// Archon R2: the factual fallback never states an unfinished phone total. Today's phone value is
+// left out; an earlier day that stopped before 21:00 is counted in the one sentence, never told.
+for(const [name,offset,until] of [['today\'s phone day',0,'07:40:00'],['an earlier incomplete phone day',2,'19:55:00']])test('the factual fallback never states '+name,async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-fallback-phone-'))),query=new QueryService(store),day=new Date(Date.now()-offset*86400000).toISOString().slice(0,10);
  store.save('settings',{id:'installation',timezone:'UTC'});store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  store.save('health_observations',{metric:'steps',value:4200,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:until});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-fallback-phone-'+offset},{store,settings:{}}),content=store.get('notes',result.record_id).content;
- assert.equal(result.fallback,true);assert.doesNotMatch(content,/observation is steps: 4200/);
- assert.ok(content.includes('On '+day+', steps was 4200 so far; phone data stopped at '+until+'.'),content);
+ assert.equal(result.fallback,true);assert.doesNotMatch(content,/4200|so far/);
+ if(offset)assert.ok(content.includes("Your phone sent only part of one day's health data this week, so that day is left out."),content);
+ else assert.match(content,/There are no fresh health observations to report\./);
 });
