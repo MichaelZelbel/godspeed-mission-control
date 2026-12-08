@@ -465,7 +465,12 @@ DOCKER
   check "under a test, a temporary folder the test did not mark stops it before anything" bash -c "[ $rc = 3 ] && [ -e '$KB/unmarked/tmp/old/f' ] && [ ! -s '$KB/calls' ] && grep -q 'marked with .godspeed-test-temp' <<<\"\$1\"" _ "$out"
   mkdir -p "$KB/empty-proc"
   out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_PROC="$KB/empty-proc" GODSPEED_KEEPER_UID=4242424 KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
+  # (On Linux this test's folder, Godspeed's folder in it included, is inside /tmp: the guard names /tmp
+  # all the same, before the keeper's own refusal of a folder that holds Godspeed's.)
   check "and so does this machine's own /tmp, left at its default" bash -c "[ $rc = 3 ] && grep -q 'given /tmp' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
+  mkdir -p "$KB/holds/tmp/godspeed" "$KB/holds/var/tmp"
+  out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KB/holds/tmp/godspeed" GODSPEED_HOST_ROOT="$KB/holds" GODSPEED_PROC="$KB/empty-proc" GODSPEED_KEEPER_UID=4242424 KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
+  check "and an unmarked temporary folder that holds Godspeed's own folder is named by the guard too" bash -c "[ $rc = 3 ] && grep -qF 'given $KB/holds/tmp $KB/holds/var/tmp,' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
   mkdir -p "$KB/bare" "$KB/elsewhere"
   out="$(env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/bare" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
   check "and so does a test that gives it no temporary folder at all, before Docker is asked anything" bash -c "[ $rc = 3 ] && grep -q 'no temporary folder at all' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"

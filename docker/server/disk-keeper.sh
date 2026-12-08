@@ -175,15 +175,18 @@ remove_entry() { # <entry> <device>
 }
 
 # The folders this run sweeps (FOLDERS): each a real folder, once, never the server's / and never one
-# that holds Godspeed's own folder.
+# that holds Godspeed's own folder. CANDIDATES are all of them before that last refusal: the test guard
+# asks its mark of every one, the way the container's keeper does.
 FOLDERS=()
+CANDIDATES=()
 temp_folders() {
   local folder real seen=" "
-  FOLDERS=()
+  FOLDERS=() CANDIDATES=()
   for folder in "${TEMP_FOLDERS[@]}"; do
     real="$(readlink -f -- "$folder" 2>/dev/null)" && [ -d "$real" ] || continue
     case "$seen" in *" $real "*) continue ;; esac
     seen="$seen$real "
+    CANDIDATES+=("$real")
     [ "$real" != / ] || continue
     case "$DIR/" in "$real"/*) note "$real was left alone: it holds Godspeed's own folder"; continue ;; esac
     FOLDERS+=("$real")
@@ -312,7 +315,7 @@ main() {
   # no Docker but a stand-in inside the test's own folder. Anything else stops the run here.
   if under_test; then
     local folder unmarked=() docker_at run_dir
-    for folder in "${FOLDERS[@]}"; do [ -f "$folder/$TEST_MARK" ] || unmarked+=("$folder"); done
+    for folder in "${CANDIDATES[@]}"; do [ -f "$folder/$TEST_MARK" ] || unmarked+=("$folder"); done
     if [ "${#FOLDERS[@]}" -eq 0 ] || [ "${#unmarked[@]}" -gt 0 ]; then
       say "Under a test the disk keeper sweeps only temporary folders the test made and marked with $TEST_MARK, and it was given ${unmarked[*]:-no temporary folder at all}, so nothing was swept."
       exit 3
