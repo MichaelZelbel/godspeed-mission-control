@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import "@testing-library/jest-dom/vitest";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { WAIT } from "@/test/wait-limits";
 
 // The footer's "Version" showed the time the window was built ("Version 2026-12-04 16:56"), not the
 // release the Notebook runs. It must show the release number its /health reports.
