@@ -61,6 +61,8 @@ test('every kit-bootstrap pin that runs on a Mac, Linux or server is v2.19\'s co
     'install-godspeed-dev.sh':/kit-bootstrap\/([0-9a-f]{40})\/setup-godspeed\.sh/,
   };
   for(const [file,pattern] of Object.entries(pins)){
+    // .github/ is not shipped in the server image, which runs these tests inside itself; a checkout (as in required) has it.
+    if(!fs.existsSync(path.join(repo,file)) && file.startsWith(".github/"))continue;
     const found=read(file).match(pattern);
     assert.ok(found,file+' names a kit-bootstrap commit');
     assert.equal(found[1],v219,file);
