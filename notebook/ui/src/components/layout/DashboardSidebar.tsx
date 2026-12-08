@@ -26,7 +26,7 @@ import {
   Target,
   ChevronDown,
 } from "lucide-react";
-import { Fragment, useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { watchSidebarFit } from "@/lib/sidebar-fit";
 import { NavLink } from "@/components/NavLink";
 import { BRAIN_PAGE } from "@/lib/brain-page";
@@ -60,8 +60,8 @@ import {
 // A link to another site (the user guide) opens in a new tab, so the notebook stays open.
 const newTab = (url: string) => (/^https?:/.test(url) ? { target: "_blank", rel: "noopener" } : {});
 
-// When the running build was made, in local time. A window still running an
-// old cached build shows an older time than a fresh load does.
+// When the running build was made, in local time. A window still running an old cached build
+// shows an older time than a fresh load does. It is the tooltip of the version, not the version.
 const BUILD_LABEL = (() => {
   const iso = typeof __BUILD_TIME__ === "string" ? __BUILD_TIME__ : "";
   const d = parseInstant(iso);
@@ -69,8 +69,23 @@ const BUILD_LABEL = (() => {
   return `${localDateISO(d)} ${localTimeHM(d)}`;
 })();
 
+// The release of the running Notebook, as its own /health says it (not the time the window's files
+// were built: a bundle prebuilt before a version bump would still show the old one). Empty until known.
+function useReleaseVersion(): string {
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    fetch("/health").then(r => (r.ok ? r.json() : null)).then(h => {
+      if (!stopped && h && typeof h.version === "string") setVersion(h.version);
+    }).catch(() => {});
+    return () => { stopped = true; };
+  }, []);
+  return version;
+}
+
 export function DashboardSidebar() {
   const { state, isMobile, setOpenMobile } = useSidebar();
+  const release = useReleaseVersion();
   const closeMobileMenu = () => { if (isMobile) setOpenMobile(false); };
   const collapsed = state === "collapsed";
   const location = useLocation();
@@ -296,7 +311,7 @@ export function DashboardSidebar() {
         {!collapsed && (
           <p className="px-2 text-[10px] text-muted-foreground">
             © {new Date().getFullYear()} {BRAND.name}
-            {BUILD_LABEL && <span title="When this version of the app was built"> · Version {BUILD_LABEL}</span>}
+            {release && <span title={BUILD_LABEL ? `Built ${BUILD_LABEL}` : undefined}> · Version {release}</span>}
           </p>
         )}
       </SidebarFooter>
