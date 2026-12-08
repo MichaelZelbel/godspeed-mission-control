@@ -24,9 +24,13 @@ GODSPEED_PRODUCT_REF=${GODSPEED_PRODUCT_REF:-$(git ls-remote https://github.com/
 [[ "$GODSPEED_PRODUCT_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'The development version could not be found on GitHub.' >&2; exit 1; }
 export GODSPEED_PRODUCT_REF
 # The Hermes this commit was tested with (notebook/core/hermes-tested.json), installed only when Hermes is not here yet.
-KB_HERMES_COMMIT=$(curl -fsSL "https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/$GODSPEED_PRODUCT_REF/notebook/core/hermes-tested.json" | tr -d '\n\r' | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
-[[ "$KB_HERMES_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo 'The Hermes version this commit was tested with could not be read.' >&2; exit 1; }
-export KB_HERMES_COMMIT
+hermes_json=$(curl -fsSL "https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/$GODSPEED_PRODUCT_REF/notebook/core/hermes-tested.json") || hermes_json=''
+KB_HERMES_COMMIT=$(printf '%s' "$hermes_json" | tr -d '\n\r' | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
+if [[ "$KB_HERMES_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  export KB_HERMES_COMMIT
+elif ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+  echo 'The Hermes version this commit was tested with could not be read.' >&2; exit 1
+fi
 echo "Development installer: version 2 at commit $GODSPEED_PRODUCT_REF (readers use the release installer)." >&2
 SCRIPT=$(curl -fsSL "$ENGINE")
 bash -c "$SCRIPT" setup-godspeed --starter-repo "$STARTER" --godspeed "$root" "$@"

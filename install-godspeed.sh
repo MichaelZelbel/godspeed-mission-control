@@ -122,12 +122,16 @@ engine_commit=$(sh "$READER" "$work/stage.json" get kitBootstrap.unixEngineCommi
 # commit when Hermes is not on this computer yet, so two people who install a day apart run the
 # same Hermes; a Hermes already here is left as it is. Read before anything is installed.
 hermes_url=https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/$product/notebook/core/hermes-tested.json
-curl -fsL "$hermes_url" -o "$work/hermes-tested.json" 2>/dev/null \
-  || stop "Nothing was installed and nothing on this computer was changed, because the Hermes version this Godspeed was tested with could not be read from $hermes_url."
-KB_HERMES_COMMIT=$(tr -d '\n\r' < "$work/hermes-tested.json" | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
-[ -n "$KB_HERMES_COMMIT" ] \
-  || stop "Nothing was installed and nothing on this computer was changed, because $hermes_url names no Hermes commit."
-export KB_HERMES_COMMIT
+KB_HERMES_COMMIT=''
+if curl -fsL "$hermes_url" -o "$work/hermes-tested.json" 2>/dev/null; then
+  KB_HERMES_COMMIT=$(tr -d '\n\r' < "$work/hermes-tested.json" | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
+fi
+if [ -n "$KB_HERMES_COMMIT" ]; then
+  export KB_HERMES_COMMIT
+elif ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+  # Only a computer that has no Hermes yet needs the number; one that has it keeps the one it has.
+  stop "Nothing was installed and nothing on this computer was changed, because the Hermes version this Godspeed was tested with could not be read from $hermes_url."
+fi
 export GODSPEED_PRODUCT_REF=$product
 export GODSPEED_STARTER_REF=$product
 # The shared installer adds Hermes here; keep it visible to the notebook hook.

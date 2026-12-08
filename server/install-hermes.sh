@@ -152,7 +152,7 @@ else
   # names it): this script sits in the kit, so the file is beside it; run on its own, it is read
   # from the public stage. Hermes' installer saves no update channel for a pinned commit.
   HERMES_TESTED_JSON=""
-  for f in "${KB_KIT_DIR:+$KB_KIT_DIR/notebook/core/hermes-tested.json}" "$(dirname "${BASH_SOURCE[0]}")/../notebook/core/hermes-tested.json"; do
+  for f in "${KB_KIT_DIR:+$KB_KIT_DIR/notebook/core/hermes-tested.json}" "${BASH_SOURCE[0]:+$(dirname "${BASH_SOURCE[0]}")/../notebook/core/hermes-tested.json}"; do
     if [ -n "$f" ] && [ -s "$f" ]; then HERMES_TESTED_JSON="$(cat "$f")"; break; fi
   done
   [ -n "$HERMES_TESTED_JSON" ] || HERMES_TESTED_JSON="$(curl -fsSL "${HERMES_TESTED_URL:-https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/beta/notebook/core/hermes-tested.json}" 2>/dev/null)" || true

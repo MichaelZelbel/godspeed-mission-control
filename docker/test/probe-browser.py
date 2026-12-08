@@ -95,7 +95,7 @@ try:
 finally:
     server.shutdown()
     try:
-        from tools.browser_tool_lifecycle import cleanup_browser
+        from browser.session_lifecycle import cleanup_browser
         cleanup_browser(TASK)
     except Exception:
         pass
