@@ -82,7 +82,7 @@ else if(verb==='action'&&rest[0]==='patch-save'){
     if(input.name!==undefined)app.name=input.name;
     for(const [id,value] of Object.entries(fields))app.fields.find(f=>f.id===id).value=value;
     fs.writeFileSync(w+'/model.json',JSON.stringify(m));
-    console.log(JSON.stringify({state:'done',message:'Saved',refresh:true}));
+    console.log(JSON.stringify({state:"done",message:'Saved',refresh:true}));
   }
 }
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
