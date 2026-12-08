@@ -361,6 +361,24 @@ test('in a crowded week the 08:00 reminders leave out what the brief sent, and a
  }
 });
 
+test('the short fallback says each line once, health and dates in plain words, never a field name',async t=>{
+ const {store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
+ store.save('work_items',{id:'W-fictional-done',kind:'legacy-work',state:'verified',legacy_fields:{ID:'W-fictional-done',STATUS:'verified',WHAT:'Prepare the fictional talk opening'},legacy_log:[{date:'2026-12-06',event:'FILED',rest:'by a test'},{date:'2026-12-07',event:'VERIFIED',rest:'check passed'}]});
+ store.save('health_observations',{metric:'protein_g',value:25.5,via:'manual',observed_at:'2026-12-08T06:00:00Z'});
+ store.save('health_observations',{metric:'resting_hr',value:61,via:'manual',observed_at:'2026-12-08T06:30:00Z'});
+ store.save('deadlines',{title:'Make room on the fictional server',status:'open',due_at:'2026-12-10T12:00:00Z'});
+ store.save('deadlines',{title:'Renew the fictional pass',status:'open',due_at:'2026-12-20T12:00:00Z'});
+ const failing=async input=>readerFails(input)||'A fictional draft the reader refuses.';
+ const result=await briefing({id:'brief-promise-plain-fallback'},{store,query,provider:failing,now}),content=noteOf(store,result),lines=content.split('\n');
+ assert.equal(result.fallback,true,content);
+ const done=lines.filter(line=>line.startsWith('Finished and checked:'));assert.equal(done.length,1,'the finished work line once: '+content);
+ assert.doesNotMatch(content,/protein_g|resting_hr|A recorded health observation/,content);
+ assert.ok(lines.includes('On Tuesday 8 December, you ate 25.5 g of protein.'),content);
+ assert.doesNotMatch(content,/A dated obligation/,content);
+ assert.ok(lines.includes('Renew the fictional pass is due on Sunday 20 December.'),content);
+ assert.equal(content.split('Make room on the fictional server').length-1,1,'said once, by its date line: '+content);
+});
+
 test('the round\'s link is said once, on the "Next:" line',async t=>{
  const LINK='https://fictional.invalid/moves.html';
  for(const [name,draft,next] of [

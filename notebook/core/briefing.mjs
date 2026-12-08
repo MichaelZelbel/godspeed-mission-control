@@ -3,7 +3,7 @@ import {hash} from './records/store.mjs';
 import {procedure} from './procedures.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
-import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences} from './brief-language.mjs';
+import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords} from './brief-language.mjs';
 import {watchCommand} from './watch-commands.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -300,7 +300,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const lineOk=line=>line&&!codeGate(line).some(error=>!error.startsWith('Include '))&&!ruleRefusals(line,voice).length?line:null;
  const factualFallback=rejectedIds=>{
   const parts=[],excluded=row=>row?.id!=null&&rejectedIds.has(String(row.id));
-  const add=line=>{if(!line)return false;const candidate=[...parts,line].join('\n\n');if(codeGate(candidate).some(error=>!error.startsWith('Include ')))return false;parts.push(line);return true;};
+  // A line already in the note is not added again (the finished work line came twice).
+  const add=line=>{if(!line)return false;if(parts.includes(line))return true;const candidate=[...parts,line].join('\n\n');if(codeGate(candidate).some(error=>!error.startsWith('Include ')))return false;parts.push(line);return true;};
   const addFirst=(rows,line)=>rows.some(row=>add(line(row)));
   add('Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.');
   const contribution=context.contribution;
@@ -318,15 +319,31 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const done=verified.find(workTitle);
   if(context.done_line)add(context.done_line);else addFirst(verified,row=>{const title=workTitle(row);return title?'Godspeed has verified this work: '+title+(/[.?!]$/.test(title)?'':'.'):null;});
   const due=context.deadlines.filter(row=>!excluded(row)&&deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at));
-  // An obligation a date line already names is not said twice.
-  addFirst(due.filter(row=>!context.due_lines.some(line=>line.startsWith(String(row.title)+':'))),row=>{const on=row.native_file?String(row.due_at).slice(0,10):dayOf(new Date(row.due_at),row.timezone||zone);return text(row.title)?'A dated obligation is '+text(row.title)+', due '+on+'.':null;});
+  // The day in words, with its year when that is not this year ("Friday 11 December").
+  const inWords=day=>/^\d{4}-\d{2}-\d{2}$/.test(day||'')?dayInWords(day,'en',{year:day.slice(0,4)!==today.slice(0,4)}):null;
+  const plainLine=line=>line&&!ruleRefusals(line,voice).length?line:null;
+  // An obligation a date line already names is not said twice, and one is said in plain words
+  // ("Make room on your server is due on Friday 11 December."), never as a record.
+  addFirst(due.filter(row=>!context.due_lines.some(line=>line.includes(String(row.title)))),row=>{const on=inWords(row.native_file?String(row.due_at).slice(0,10):dayOf(new Date(row.due_at),row.timezone||zone));return text(row.title)&&on?plainLine(text(row.title)+' is due on '+on+'.'):null;});
   // One sentence on health: a known recorded value, else how many days the phone sent only part of,
   // else that nothing fresh is recorded. A number of such a day is never one of them (#255).
   const observedAt=row=>row.date_precision==='day'&&row.observed_on?String(row.observed_on)+'T00:00:00Z':row.observed_at||row.created_at||'';
   const settled=row=>row.via!==PHONE_VIA||context.health_freshness?.days?.find(day=>day.date===row.observed_on)?.columns?.[row.metric]?.state==='complete';
   // A day whose phone record a review rejected by id is no longer counted among them (PR #270).
   const partialKept=(context.health_partial_days?.days||[]).filter(day=>!day.source_ids.some(id=>rejectedIds.has(id))).length;
-  const healthAdded=addFirst(context.health.filter(row=>!excluded(row)&&settled(row)).sort((a,b)=>String(observedAt(b)).localeCompare(String(observedAt(a)))),row=>{const metric=text(row.metric,60),value=row.value;return metric&&(typeof value==='number'||typeof value==='string'&&text(value,30))?'A recorded health observation is '+metric+': '+value+'.':null;})||add(partialDaysSentence(partialKept));
+  // The value in plain words, never a field name: a phone column as what it means, a metric the person
+  // named as they named it, any other machine name left out, and nothing that breaks their rules
+  // (8 December 2026: a fallback said "A recorded health observation is protein_g: 25.5.").
+  const PLAIN={steps:n=>'you walked '+n+' steps',distance_km:n=>'you covered '+n+' km on foot',active_kcal:n=>'you burned '+n+' active calories',basal_kcal:n=>'your body used '+n+' calories at rest',food_kcal:n=>'you ate '+n+' calories',protein_g:n=>'you ate '+n+' g of protein',carbs_g:n=>'you ate '+n+' g of carbohydrates',fat_g:n=>'you ate '+n+' g of fat',flights:n=>'you climbed '+n+' flights of stairs'};
+  const healthDay=row=>row.date_precision==='day'&&row.observed_on?String(row.observed_on):row.observed_at||row.created_at?dayOf(new Date(row.observed_at||row.created_at),zone):'';
+  const healthLine=row=>{
+   const metric=text(row.metric,60),value=row.value,on=inWords(healthDay(row));
+   if(!metric||!on)return null;
+   if(Object.hasOwn(PLAIN,metric))return typeof value==='number'&&Number.isFinite(value)?plainLine('On '+on+', '+PLAIN[metric](new Intl.NumberFormat('en-GB',{maximumFractionDigits:1}).format(value))+'.'):null;
+   if(/^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(metric))return null;
+   return typeof value==='number'&&Number.isFinite(value)||typeof value==='string'&&text(value,30)?plainLine('On '+on+', you recorded '+metric+': '+value+'.'):null;
+  };
+  const healthAdded=addFirst(context.health.filter(row=>!excluded(row)&&settled(row)).sort((a,b)=>String(observedAt(b)).localeCompare(String(observedAt(a)))),healthLine)||add(partialDaysSentence(partialKept));
   if(!healthAdded&&!context.health.some(row=>!excluded(row)))add('There are no fresh health observations to report.');
   const action=context.contribution
    ?add('Next: Review this checked draft before deciding. It has not been sent.')||add('Next: Review this unsent draft.')

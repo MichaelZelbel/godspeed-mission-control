@@ -237,6 +237,25 @@ test('the window, the news states and the thin check, one rule at a time',()=>{
  assert.equal(thinCheck('See /dashboard/notes/a',context).thin,false);
 });
 
+test('a sentence both checks flag is cut once and the rest of the brief goes out',async()=>{
+ // 8 December 2026, a copy of a real install: both checks flagged the same health sentence, the
+ // second finding found it already gone, and the whole brief fell back to the short note.
+ const {store,query}=workspace('both-checks');
+ const STEPS='On Monday, your phone recorded 4,198 fictional steps.',MOVE='Tuesday gives you one small fictional move for the week.';
+ const draft=['Two fictional steps are ready for you today.',MOVE,STEPS,'Next: walk 20 minutes after lunch.'].join('\n\n');
+ const flagged=input=>{const d=input.context.draft;return [...(d.includes(STEPS)?[{sentence:STEPS,problem:'wording',reason:'Internal data.'}]:[]),...(input.check!=='source-facts'&&d.includes(MOVE)?[{sentence:MOVE,problem:'wording',reason:'Vague.'}]:[])];};
+ const {result,note,receipt}=await run(store,query,{write:()=>draft,check:input=>{const found=flagged(input);return found.length?fail(found):pass;}});
+ assert.equal(result.fallback,undefined);
+ assert.equal(note.content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.');
+ const repair=receipt('brief-repair');assert.equal(repair.state,'verified');
+ assert.deepEqual(repair.changes.filter(c=>c.sentence===STEPS).map(c=>c.action),['drop-sentence'],'handled once');
+ // A core-unsupported finding wins over a wording one for the same sentence.
+ const both=await applyFindings('1. Keep this.\n2. Gone. Also gone.',[{sentence:'Gone.',problem:'wording',reason:'w'},{sentence:'Gone.',problem:'core-unsupported',reason:'c'}],{rewrite:async()=>'Rewritten.'});
+ assert.equal(both.text,'1. Keep this.');assert.deepEqual(both.changes.map(c=>c.action),['cut-item']);
+ // A sentence that was never on one line is still an error.
+ await assert.rejects(applyFindings('One half\nand the other.',[{sentence:'half\nand',problem:'wording'}],{rewrite:async()=>''}),/not on one line/);
+});
+
 test('draft items and sentence repair keep to their lines',async()=>{
  assert.deepEqual(draftItems('Opening.\n\nNews one.\nMore news.\n\n1. First.\nStill first.\n2. Second.'),[{start:0,end:1},{start:2,end:4},{start:5,end:7},{start:7,end:8}]);
  await assert.rejects(applyFindings('Required line.\n\nOther.',[{sentence:'Required line.',problem:'wording'}],{protectedLines:['Required line.'],rewrite:async()=>''}),/word for word/);

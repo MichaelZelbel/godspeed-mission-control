@@ -196,7 +196,7 @@ test('fallback names verified user work and the next future obligation only',asy
  store.save('deadlines',{title:'Plan fictional travel',status:'open',due_at:'2027-02-01T00:00:00Z'});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-work-date'),content=store.get('notes',result.record_id).content;
- assert.match(content,/Checked fictional outline/);assert.match(content,/Submit fictional application, due 2027-01-01/);
+ assert.match(content,/Checked fictional outline/);assert.match(content,/^Submit fictional application is due on Friday 1 January( 2027)?\.$/m);
  // The overdue bill is the deadline reminders' line of today, which the brief carries word for word
  // (8 December 2026); the fallback's own obligation sentence still names only the next future one.
  assert.equal(content.split('\n').filter(line=>line==='Old fictional bill: it was due Sunday 1 February.').length,1);
@@ -209,7 +209,8 @@ test('fallback names an obligation by the installation day, not the UTC day',asy
  store.save('deadlines',{title:'Pay the fictional rent',status:'open',due_at:'2027-11-08T04:00:00.000Z'});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-local-day'),content=store.get('notes',result.record_id).content;
- assert.match(content,/Pay the fictional rent, due 2027-11-07\./);
+ // 04:00 UTC on the 8th is the 7th in Los Angeles: the fallback says the 7th, in plain words.
+ assert.match(content,/^Pay the fictional rent is due on Sunday 7 November( 2027)?\.$/m);
 });
 
 test('fallback chooses the latest verified work and fresh health by their recorded times',async()=>{
