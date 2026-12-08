@@ -85,7 +85,8 @@ server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     title, text, note = read_page(f"http://127.0.0.1:{server.server_address[1]}/")
-    say(token in text and title == "Godspeed browse check",
+    # Hermes 1.0 puts a marker emoji in front of the title of the page it drives ("🐴 GitHub - ..."), so the title is found in it, not equal to it.
+    say(token in text and "Godspeed browse check" in title,
         "the assistant's browser reads a page word for word", note if token in text else f"{note}; got: {text[:200]!r}")
 
     title, text, note = read_page(PUBLIC_URL)
