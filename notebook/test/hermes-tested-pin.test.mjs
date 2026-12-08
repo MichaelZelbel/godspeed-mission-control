@@ -47,7 +47,7 @@ test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the teste
   for(const file of ['install-godspeed.sh','install-godspeed-dev.sh']){
     const source=read(file);
     assert.match(source,/notebook\/core\/hermes-tested\.json/,file);
-    assert.match(source,/^export KB_HERMES_COMMIT$/m,file);
+    assert.match(source,/^ *export KB_HERMES_COMMIT$/m,file);
     assert.doesNotMatch(source,new RegExp(tested.commit),file+' does not copy the commit');
   }
 });
