@@ -232,6 +232,49 @@ fingerprint of its title and dates as the add-on last wrote them. `mc-due add --
 --addon-key <key>`, `mc-due addon-update` and `mc-due addon-close` are the commands behind the door; an add-on uses the
 door, which runs them under the notebook's lock in the right mission control.
 
+## Space an add-on can give back
+
+Every night, and at once when a server's disk is 80% full, Godspeed frees disk space itself from
+what can always be made again (`notebook/core/disk-keeper.mjs`): old temporary files, its own
+leftovers, and what installed add-ons declared. An add-on whose data can grow, such as work copies
+of repositories, build outputs or renders, declares the folders that hold only such data, and
+Godspeed removes their old entries. Nothing else of the add-on is ever touched.
+
+The declaration is a file named `rebuildable.json`:
+
+- at the top of the add-on's own folder, when Godspeed fetched it (`.godspeed/addons/<id>/rebuildable.json`).
+  A relative path in it is read from that folder;
+- or, for an add-on installed by its own line, written by its installer to
+  `.godspeed/rebuildable/<add-on>.json` in the mission control (`<add-on>`: small letters, digits and
+  dashes). Paths in it are full paths.
+
+```json
+{"format":1,"folders":[
+  {"path":"/home/your-add-on/.archon/workspaces","entries":"*/*/worktrees/*","older_than_days":7,
+   "what":"your-add-on's work copies of your projects"}
+]}
+```
+
+- `path`: the folder. It must exist and be a real folder, not a link.
+- `entries` (optional, `*` by default): which paths under the folder are judged one by one, at
+  most four parts separated by `/`; `*` stands for any part of a name. Only these are ever removed,
+  each as a whole.
+- `older_than_days`: an entry goes only when nothing in it was written for this many days (1 to 3650).
+- `what`: plain words for what the folder holds. They appear in Godspeed's log and, when the disk
+  is still full after everything that can go went, in the one notice the owner gets about what
+  holds the space.
+
+An entry stays when anything in it is newer than the rule, when a running program has anything in
+it open (Linux reads `/proc`; on Windows a folder in use cannot be claimed), when it holds a socket,
+a pipe, a device or another file system, or when it is a link. Links are never followed and other
+file systems are never entered. A folder that is the top of a disk, that holds the mission control,
+the assistant's home, Godspeed itself or the person's home, or that lies inside the mission control
+(other than inside the add-on's own fetched folder), is refused, and the log says why. A declaration
+Godspeed cannot read is left out and named in the log; it never stops the other steps.
+
+Declare only data the add-on makes again by itself when it is missing. An uninstall should remove
+its file in `.godspeed/rebuildable/`.
+
 ## A web address for an add-on
 
 On a Linux server installed with Godspeed's Mac and Linux installer, the notebook's web address
