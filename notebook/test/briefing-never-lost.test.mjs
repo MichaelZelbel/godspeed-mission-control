@@ -197,7 +197,10 @@ test('fallback names verified user work and the next future obligation only',asy
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
  const result=await run(provider,query,store,'brief-work-date'),content=store.get('notes',result.record_id).content;
  assert.match(content,/Checked fictional outline/);assert.match(content,/Submit fictional application, due 2027-01-01/);
- assert.doesNotMatch(content,/Private unapproved|Recheck internal|Old fictional bill|Plan fictional travel/);
+ // The overdue bill is the deadline reminders' line of today, which the brief carries word for word
+ // (8 December 2026); the fallback's own obligation sentence still names only the next future one.
+ assert.equal(content.split('\n').filter(line=>line==='Old fictional bill: it was due Sunday 1 February.').length,1);
+ assert.doesNotMatch(content,/Private unapproved|Recheck internal|Plan fictional travel|A dated obligation is Old/);
 });
 
 test('fallback names an obligation by the installation day, not the UTC day',async()=>{

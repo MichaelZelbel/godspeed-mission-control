@@ -55,7 +55,9 @@ test('a phone that stopped early on some days of the week no longer costs the wr
  const given=JSON.stringify([seen.health,seen.health_freshness]);
  for(const value of values)assert.ok(!given.includes(String(value)),'the writer was not given '+value);
  assert.ok(given.includes('9500'),'a complete day is known and given');
- assert.equal(seen.health_partial_days.sentence,PARTIAL_THREE);
+ // A known day exists, so the one health sentence is about it, not about the days left out.
+ assert.equal(seen.health_partial_days,null);
+ assert.deepEqual(seen.health_latest,{date:'2026-12-07',weekday:'Monday',values:{steps:9500}});
  // Calling such a day short is cut with its advice, and a number that equals one of those days'
  // values in a sentence that is not about health is kept.
  assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.');
@@ -184,4 +186,90 @@ test('a rehearsal reads today\'s decision of the daily round like the real brief
  assert.equal(seen.current_decision.for_you,FOR_YOU);
  assert.ok(fs.existsSync(path.join(result.rehearsal_workspace,'routines','next-action',today,'decision.md')));
  assert.ok(!fs.existsSync(path.join(result.rehearsal_workspace,'routines','next-action','2026-12-07')),'only today\'s decision is copied');
+});
+
+// THE FOLLOW-UP OF THE PROOF RUN ON 8 DECEMBER 2026. On a copy of a real install the note came out as
+// the finished-work line and "Next:" alone: a check refused a correct weekday (and then its correction),
+// another refused health sentences in German beside English ones, the dates were missing, the sentence
+// about the days left out was refused as useless, and the round's link came twice.
+
+test('weekdays are the program\'s: every check gets them, a wrong one is corrected or cut, a right one stays',async t=>{
+ const WRONG='On Sunday, 7 December you walked 9,500 steps.',RIGHT='On Monday, 7 December you walked 9,500 steps.';
+ for(const [name,drafts,kept,writes] of [['a wrong weekday',[WRONG,WRONG],false,2],['a right one',[RIGHT],true,1]]){
+  const {store,query}=workspace(t);phone(store,'2026-12-07','steps',9500,'22:30:00');
+  let calls=0,seen=null;const contracts=[],feedback=[];
+  const provider=async input=>{
+   if(input.kind==='brief-verification'){contracts.push(input.contract);return {passed:true,reason:'Fictional sources checked.'};}
+   seen=input.context;feedback.push(...(input.context.check_feedback||[]));return drafts[calls++]+'\n\nNext: walk 20 minutes after lunch.';
+  };
+  const result=await briefing({id:'brief-promise-weekday'},{store,query,provider,now}),content=noteOf(store,result);
+  assert.ok(seen.calendar.some(day=>day.date==='2026-12-07'&&day.weekday==='Monday'&&day.relation==='yesterday'),name);
+  assert.ok(contracts.every(contract=>/judge weekdays only by calendar/.test(contract)),name);
+  assert.equal(calls,writes,name);
+  if(kept)assert.match(content,/^On Monday, 7 December you walked 9,500 steps\.$/m);
+  else{
+   assert.ok(feedback.some(reason=>reason.includes('it is a Monday (calendar)')),name);
+   assert.doesNotMatch(content,/Sunday/);
+   assert.deepEqual(query.rows('job_receipts').find(row=>row.kind==='brief-code-gate'&&row.attempt===1).program_cut,[WRONG]);
+  }
+ }
+});
+
+test('the note is in one language the program chose: a sentence in another is corrected or cut',async t=>{
+ const GERMAN='Am Montag wurden 9.500 Schritte aufgezeichnet.';
+ {
+  const {store,query}=workspace(t);phone(store,'2026-12-07','steps',9500,'22:30:00');
+  let calls=0,contract='';const feedback=[];
+  const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;calls++;contract=input.contract;feedback.push(...(input.context.check_feedback||[]));return 'Two fictional steps are ready for you today. '+GERMAN+'\n\nNext: walk 20 minutes after lunch.';};
+  const result=await briefing({id:'brief-promise-language'},{store,query,provider,now}),content=noteOf(store,result);
+  assert.match(contract,/Write every sentence of the note in English/);
+  assert.equal(calls,2);assert.ok(feedback.some(reason=>reason==='Write the sentence "'+GERMAN+'" in English, like the rest of the note'));
+  assert.equal(content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.');
+ }
+ {
+  const {store,query}=workspace(t);store.save('settings',{id:'installation',timezone:'UTC',language:'de'});
+  let seen=null,contract='';const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;contract=input.contract;return 'Heute wartet ein fiktiver Schritt auf dich, und er ist bereit.\n\nNext: Lies den fiktiven Entwurf.';};
+  const result=await briefing({id:'brief-promise-german'},{store,query,provider,now}),content=noteOf(store,result);
+  assert.deepEqual(seen.language,{code:'de',name:'German'});assert.match(contract,/in German/);
+  assert.ok(seen.calendar.some(day=>day.date===today&&day.weekday==='Dienstag'));
+  assert.match(content,/^Heute wartet ein fiktiver Schritt auf dich, und er ist bereit\.$/m);
+ }
+});
+
+test('a date that needs a mention today is in the brief word for word, and not lost to the later reminders',async t=>{
+ const {store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
+ store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
+ const LINE='Send the fictional tax form: due Tuesday 8 December.';
+ let seen=null,contract='';const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;contract=input.contract;return (seen.previous.length?'Still one fictional step is ready for you today.':'One fictional step is ready for you today.')+'\n\nNext: walk 20 minutes after lunch.';};
+ const result=await briefing({id:'brief-promise-dates'},{store,query,provider,now}),content=noteOf(store,result);
+ assert.deepEqual(seen.due_lines,[LINE]);assert.match(contract,/due_lines are the dates that need a mention today/);
+ assert.equal(content.split('\n').filter(line=>line===LINE).length,1,'the writer left it out, so the program put it in: '+content);
+ // The reminders the brief ran have said it today, so the 08:00 reminders stay quiet about it: before
+ // 8 December 2026 that line went only into a notebook note and never reached the person.
+ const {remind}=await import('../core/deadline-reminders.mjs');
+ assert.equal(remind({},{store,query},now.getTime()+3600000).silent,true);
+ // A second brief the same day carries the same line.
+ const again=await briefing({id:'brief-promise-dates-again',rehearsal:true},{store,query,provider,now});
+ assert.deepEqual(seen.due_lines,[LINE]);assert.ok(again.rehearsal_workspace);
+ // And the short fallback carries it too.
+ {
+  const {store,query}=workspace(t);store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
+  const failing=async input=>readerFails(input)||'A fictional draft the reader refuses.';
+  const fallback=await briefing({id:'brief-promise-dates-fallback'},{store,query,provider:failing,now});
+  assert.equal(fallback.fallback,true);assert.ok(noteOf(store,fallback).split('\n').includes(LINE));
+ }
+});
+
+test('the round\'s link is said once, on the "Next:" line',async t=>{
+ const LINK='https://fictional.invalid/moves.html';
+ for(const [name,draft,next] of [
+  ['the link on the line after the writer\'s "Next:"','Two fictional steps are ready.\n\nNext: reply with the numbers you want:\n'+LINK,'Next: reply with the numbers you want: '+LINK],
+  ['the link again after a "Next:" line that has it','Two fictional steps are ready.\n\nNext: reply with the numbers you want: '+LINK+'\n\n'+LINK,'Next: reply with the numbers you want: '+LINK],
+ ]){
+  const {root,store,query}=workspace(t);decide(root,today);
+  const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;return draft;};
+  const result=await briefing({id:'brief-promise-link'},{store,query,provider,now}),content=noteOf(store,result);
+  assert.equal(content.split(LINK).length-1,1,name+': '+content);
+  assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
+ }
 });
