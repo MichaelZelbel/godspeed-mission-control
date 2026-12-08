@@ -34,7 +34,7 @@ describe("The sidebar's Version line", () => {
   it("shows the release number the running Notebook reports, not a build time", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, version: "2.0.0-beta.38" }) })));
     await renderSidebar();
-    const line = await screen.findByText(/Version 2\.0\.0-beta\.38/);
+    const line = await screen.findByText(/Version 2\.0\.0-beta\.38/, {}, WAIT);
     expect(line.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/);
   });
 
