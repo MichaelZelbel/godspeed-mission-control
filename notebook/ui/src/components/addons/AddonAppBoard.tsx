@@ -55,7 +55,7 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import type { Api, Part } from "./AddonParts";
+import type { ActionReply, Api, Part } from "./AddonParts";
 
 type Assessment = { why: string; watch: string; checked: boolean; source: string };
 type ConversationTurn = { role: "user" | "assistant"; text: string };
@@ -92,11 +92,23 @@ type BoardPart = Part & {
   actions: Commands;
 };
 
-const actionProblem = (answer: Awaited<ReturnType<Api["actLegacy"]>>) => {
+const actionProblem = (answer: ActionReply) => {
   if (answer.state === "done") return "";
   if (answer.state === "failed") return answer.message || "That did not work.";
   return answer.state === "ask" ? "This action needs an answer before it can finish." : "This action is still working. Try again when it finishes.";
 };
+
+// An add-on can run a slow action as a job (the Wingman's field conversations do). Follow it the way
+// the notebook's other actions do: every two seconds, for up to ten minutes.
+async function finished(api: Api, answer: ActionReply, live: () => boolean) {
+  const deadline = Date.now() + 10 * 60_000;
+  for (let job = answer.job; answer.state === "working" && job && live(); job = answer.job ?? job) {
+    if (Date.now() >= deadline) throw new Error("The add-on did not report a result in time.");
+    await new Promise(resolve => window.setTimeout(resolve, 2000));
+    if (live()) answer = await api.job(job);
+  }
+  return answer;
+}
 
 const httpUrl = (value: string) => {
   try { const parsed = new URL(value); return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : ""; }
@@ -221,6 +233,8 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
   const [problem, setProblem] = useState("");
   const [turns, setTurns] = useState(field.conversation);
   const [proposal, setProposal] = useState(field.proposal);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const signature = JSON.stringify([field.conversation, field.proposal]);
   useEffect(() => { setTurns(field.conversation); setProposal(field.proposal); }, [signature]); // eslint-disable-line react-hooks/exhaustive-deps
   const talk = async () => {
@@ -228,10 +242,14 @@ function FieldConversation({ app, field, assistantName, partId, command, useComm
     if (!text || !command || sending) return;
     setSending(true); setProblem(""); setTurns(current => [...current, { role: "user", text }]); setMessage("");
     try {
-      const answer = await api.actLegacy(partId, command, { app: app.id, field: field.id, message: text });
+      const started = await api.actLegacy(partId, command, { app: app.id, field: field.id, message: text });
+      const answer = await finished(api, started, () => live.current);
+      if (!live.current) return;
       const failed = actionProblem(answer);
       if (failed) throw new Error(failed);
       if (answer.message) setTurns(current => [...current, { role: "assistant", text: answer.message }]);
+      // The job's proposal arrives with the page, so read the page again now that the job is done.
+      if (started.state === "working" && answer.refresh) api.refresh();
     } catch (error) {
       setProblem(error instanceof Error ? error.message : "That conversation could not continue.");
     } finally { setSending(false); }
@@ -484,7 +502,7 @@ function AppEditor({ app, part, api, open, onOpenChange }: { app: AppItem; part:
         </section>
         <section className="space-y-4" aria-labelledby={`${inputId}-photos`}>
           <div><h2 id={`${inputId}-photos`} className="font-display text-lg font-semibold">Photos</h2><p className="mt-1 text-sm leading-6 text-muted-foreground">Selected photos are numbered in the order this app will use.</p></div>
-          {part.formatAdvice || app.formatAdvice ? <p className="rounded-lg bg-muted/40 p-3 text-sm leading-6">{app.formatAdvice || part.formatAdvice}</p> : null}
+          {app.formatAdvice && <p className="rounded-lg bg-muted/40 p-3 text-sm leading-6">{app.formatAdvice}</p>}
           <div className="grid grid-cols-2 gap-3">
             {part.files.map(file => {
               const order = selected.get(file.id), checked = order !== undefined;

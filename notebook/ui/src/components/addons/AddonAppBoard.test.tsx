@@ -129,6 +129,23 @@ it("shows the values read-only when the add-on has no patch Save", async () => {
   expect(actLegacy).not.toHaveBeenCalled();
 });
 
+it("follows a field conversation the add-on runs as a job and shows its answer", async () => {
+  const { api, actLegacy } = show();
+  actLegacy.mockResolvedValueOnce({ state: "working", message: "", job: "talk-1" });
+  vi.mocked(api.job).mockResolvedValueOnce({ state: "done", message: "Wingman proposed a new About.", refresh: true });
+  fireEvent.click(screen.getByRole("button", { name: "Edit Feeld" }));
+  const sheet = within(await screen.findByRole("dialog", undefined, WAIT));
+  fireEvent.click(sheet.getByRole("button", { name: "Talk with Wingman about About" }));
+  fireEvent.change(sheet.getByLabelText("Message Wingman about About"), { target: { value: "Shorter, please" } });
+  fireEvent.click(sheet.getByRole("button", { name: "Send message about About" }));
+  expect(sheet.getByRole("button", { name: "Send message about About" })).toHaveProperty("disabled", true);
+  expect(await sheet.findByText("Wingman proposed a new About.", undefined, WAIT)).toBeDefined();
+  expect(api.job).toHaveBeenCalledExactlyOnceWith("talk-1");
+  expect(api.refresh).toHaveBeenCalledTimes(1);
+  expect(sheet.queryByRole("alert")).toBeNull();
+  expect(actLegacy).toHaveBeenCalledTimes(1);
+});
+
 it("adds an app with the exact name and URL", async () => {
   const { actLegacy } = show();
   fireEvent.change(screen.getByLabelText("App name"), { target: { value: "Joyclub" } });
