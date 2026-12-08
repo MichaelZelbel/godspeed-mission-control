@@ -86,6 +86,16 @@ if(phase==='trial')(async()=>{
 `;
 }
 
+// Where an installation keeps its start.mjs (install-native-notebook.sh: "$root/.godspeed/integrated-runtime").
+export const startFile=root=>path.join(root,'.godspeed','integrated-runtime','start.mjs');
+// The settings a start.mjs runs the notebook with, read back without running it, as the installer's
+// previous_setting reads one: {} when there is no start.mjs or it cannot be read.
+export function savedSettings(file){
+ let text;try{text=fs.readFileSync(file,'utf8');}catch{return {};}
+ const line=/^const node=.*,supervise=.*,settings=(\{.*\});$/m.exec(text);
+ try{const settings=line?JSON.parse(line[1]):{};return settings&&typeof settings==='object'&&!Array.isArray(settings)?settings:{};}catch{return {};}
+}
+
 // node native-start-script.mjs <start.mjs> <supervise.mjs>, with the settings in
 // the environment.
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
