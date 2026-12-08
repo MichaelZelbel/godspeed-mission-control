@@ -1,6 +1,8 @@
 import {hash} from './records/store.mjs';
 import {dueCommand,dueDelivered,skippedSelfChecks} from './native-due.mjs';
 import {personalOperation} from './personal-operations.mjs';
+import {visibleRows} from './visibility.mjs';
+import {briefLanguage,dayInWords} from './brief-language.mjs';
 
 // The notebook's deadline reminders: one note for the obligations that need attention, once per stage,
 // and an obligation closed by the completion text it agreed on. Until 18 October 2026 this lived in
@@ -28,7 +30,7 @@ export function remind(job,{store,query,notices},now=Date.now()){
  const changes=[];
  for(const d of due){const stage=d.native_file?d.band:!d.due_at?'target':Date.parse(d.due_at)<=now?'overdue':'approaching',key=hash([d.id,d.due_at||d.target_at,stage,...(d.native_file?[new Date(now).toISOString().slice(0,10)]:[])]);if(store.get('notifications',key))continue;changes.push({d,stage,key});if(changes.length===3)break;}
  if(!changes.length)return {verified:true,silent:true,lines:[]};
- const zone=store.get('settings','installation')?.timezone||'UTC',lines=changes.map(({d,stage})=>reminderLine(d,stage,zone));
+ const zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=changes.map(({d,stage})=>reminderLine(d,stage,zone,language,now));
  // The note says which day it was said on, so the morning brief can carry that day's lines (remindersOn).
  const note=store.save('notes',{title:'Obligations needing attention',content:lines.join('\n'),source_app:'deadline-reminder',reminder_day:localDay(now,zone)});
  for(const {d,stage,key} of changes)store.save('notifications',{id:key,deadline_id:d.id,stage,record_id:note.id,status:'ready'});
@@ -37,11 +39,14 @@ export function remind(job,{store,query,notices},now=Date.now()){
 }
 
 const localDay=(at,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(at));
-// A reminder file says itself (its sentence); the notebook's own obligation is said in plain words,
-// with its weekday worked out here, never a timestamp ("Fictional invoice: due Wednesday 9 December.").
-function reminderLine(d,stage,zone){
+// A reminder file says itself (its sentence, as its file wrote it); the notebook's own obligation is
+// said in plain words in the language of the person's notes, with its weekday worked out here and its
+// year when that is not this year, never a timestamp ("Fictional invoice: due Wednesday 9 December.",
+// "Fictional invoice: due Tuesday 5 January 2027.", "Fiktive Rechnung: fällig am Mittwoch, 9. Dezember.").
+function reminderLine(d,stage,zone,language,now){
  if(d.sentence)return d.sentence;
- const day=value=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,weekday:'long',day:'numeric',month:'long'}).format(new Date(value));
+ const day=value=>{const local=localDay(value,zone);return dayInWords(local,language,{year:local.slice(0,4)!==localDay(now,zone).slice(0,4)});};
+ if(language==='de')return stage==='target'?`${d.title}: der Tag, den du dir vorgenommen hattest, war ${day(d.target_at)}.`:stage==='overdue'?`${d.title}: war fällig am ${day(d.due_at)}.`:`${d.title}: fällig am ${day(d.due_at)}.`;
  return stage==='target'?`${d.title}: the day you aimed for was ${day(d.target_at)}.`:stage==='overdue'?`${d.title}: it was due ${day(d.due_at)}.`:`${d.title}: due ${day(d.due_at)}.`;
 }
 
@@ -49,8 +54,9 @@ function reminderLine(d,stage,zone){
 // reminders first, and until then their lines went only into a note in the notebook, which nothing
 // sends: the brief promises "your dates that are coming up", and an obligation of the notebook's own
 // was never said to the person once the brief had said it was. Now the brief carries exactly the
-// lines said on its day, at most three, the same lines on a second run that day.
+// lines said on its day, at most three, the same lines on a second run that day. Read through the
+// visibility rule like everything else the brief gives a model: a reminder note the person hid stays out.
 export function remindersOn(query,day){
- const lines=query.rows('notes').filter(n=>n.source_app==='deadline-reminder'&&n.reminder_day===day&&!n.is_trashed).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).flatMap(n=>String(n.content||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean));
+ const lines=visibleRows(query,'notes').filter(n=>n.source_app==='deadline-reminder'&&n.reminder_day===day&&!n.is_trashed).sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).flatMap(n=>String(n.content||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean));
  return [...new Set(lines)].slice(0,3);
 }

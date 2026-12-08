@@ -260,6 +260,57 @@ test('a date that needs a mention today is in the brief word for word, and not l
  }
 });
 
+test('a day with a date line still gets the round\'s "Next:" line, in the brief and in the short fallback',async t=>{
+ const LINE='Send the fictional tax form: due Tuesday 8 December.';
+ for(const [name,provider] of [
+  ['the brief',async input=>passes(input)||'Two fictional steps are ready for you.'],
+  ['the short fallback',async input=>readerFails(input)||'A fictional draft the reader refuses.'],
+ ]){
+  const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
+  store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
+  const content=noteOf(store,await briefing({id:'brief-promise-dates-next'},{store,query,provider,now}));
+  assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[ROUND_NEXT],name+': '+content);
+  assert.equal(content.split('\n').filter(line=>line===LINE).length,1,name+': '+content);
+ }
+});
+
+test('the language and weekday checks leave alone a name in another language, a month that is a word, and a date outside the calendar',async()=>{
+ const {languageErrors,weekdayErrors}=await import('../core/brief-language.mjs');
+ for(const sentence of ['Next: file the Antrag auf Verlängerung des Ausweises.','Next: pay the Rechnung von der Werkstatt.','Next: file the Antrag auf Verlängerung des Ausweises bei der Stadt Krefeld.'])assert.deepEqual(languageErrors(sentence,'en'),[],sentence);
+ assert.deepEqual(languageErrors('Nächster Schritt: das Formular für Bank of America ausfüllen, und zwar heute.','de'),[]);
+ // A German sentence in an English note is still found.
+ for(const sentence of ['Am Montag wurden 9.500 Schritte aufgezeichnet.','Die Rechnung von der Werkstatt ist bezahlt.','Gestern Abend war der Schlaf kurz.'])assert.equal(languageErrors(sentence,'en').length,1,sentence);
+ // "Friday, 5 March" in December may be next March; "9 may" is no date.
+ for(const sentence of ['Friday, 5 March is the deadline.','Monday, 9 may still be free.'])assert.deepEqual(weekdayErrors(sentence,today),[],sentence);
+ assert.equal(weekdayErrors('Thursday, 5 March 2027 is the deadline.',today)[0].weekday,'Friday');
+ assert.equal(weekdayErrors('Sunday, 7 December was quiet.',today)[0].weekday,'Monday');
+});
+
+test('a date line is in the note\'s language, has its year when that is not this year, and a hidden one stays out',async t=>{
+ const {remind,remindersOn}=await import('../core/deadline-reminders.mjs');
+ {
+  const {store,query}=workspace(t);store.save('settings',{id:'installation',timezone:'UTC',language:'de'});
+  store.save('deadlines',{title:'Fiktives Steuerformular',status:'open',due_at:'2026-12-08T17:00:00Z'});
+  assert.deepEqual(remind({},{store,query},now.getTime()).lines,['Fiktives Steuerformular: fällig am Dienstag, 8. Dezember.']);
+ }
+ {
+  const {store,query}=workspace(t);
+  store.save('deadlines',{title:'Old fictional bill',status:'open',due_at:'2025-12-20T12:00:00Z'});
+  assert.deepEqual(remind({},{store,query},now.getTime()).lines,['Old fictional bill: it was due Saturday 20 December 2025.']);
+ }
+ {
+  const {store,query}=workspace(t);
+  store.save('deadlines',{title:'Fictional new year form',status:'open',due_at:'2027-01-01T12:00:00Z'});
+  assert.deepEqual(remind({},{store,query},Date.parse('2026-12-30T07:00:00Z')).lines,['Fictional new year form: due Friday 1 January 2027.']);
+ }
+ {
+  const {store,query}=workspace(t);
+  store.save('notes',{title:'Obligations needing attention',content:'Hidden fictional form: due Tuesday 8 December.',source_app:'deadline-reminder',reminder_day:today,ai_visibility:'hidden'});
+  store.save('notes',{title:'Obligations needing attention',content:'Open fictional form: due Tuesday 8 December.',source_app:'deadline-reminder',reminder_day:today});
+  assert.deepEqual(remindersOn(query,today),['Open fictional form: due Tuesday 8 December.']);
+ }
+});
+
 test('the round\'s link is said once, on the "Next:" line',async t=>{
  const LINK='https://fictional.invalid/moves.html';
  for(const [name,draft,next] of [

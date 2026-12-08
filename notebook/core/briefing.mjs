@@ -292,7 +292,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The one thing today's daily round chose for the person, in its own words: the "Next:" line every
  // brief is built on when there is one (Teach It Once, chapter 25). null when it chose nothing today.
  const decisionNext=()=>{const d=context.current_decision;return d?.file&&!d.nothing&&d.line?'Next: '+d.line:null;};
- const passes=(head,line)=>line&&!codeGate([head,line].join('\n\n')).length&&!ruleRefusals(line,voice).length?line:null;
+ // A line the note can take after head. The lines a note must carry (date lines, the finished work
+ // line) are added after the Next line, so a missing one is not this line's fault.
+ const passes=(head,line)=>line&&!codeGate([head,line].join('\n\n')).some(error=>!error.startsWith('Include '))&&!ruleRefusals(line,voice).length?line:null;
  // One line on its own: no dash, voice or rule it breaks (the lines a note must carry are not its business).
  const lineOk=line=>line&&!codeGate(line).some(error=>!error.startsWith('Include '))&&!ruleRefusals(line,voice).length?line:null;
  const factualFallback=rejectedIds=>{
