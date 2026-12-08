@@ -3485,6 +3485,23 @@ expect("scheduled requests", turns["cron"]["requests"], [
 ])
 expect("scheduled text summary", turns["cron"]["sent"], "First.\nSecond\\.")
 
+# A Hermes with the storage interface (0.23 and 1.0) is driven through it, never through hermes_state.
+written = []
+sessions = SimpleNamespace(get=lambda session: None, create=lambda new: written.append(("session", new.session_id, new.source)))
+messages = SimpleNamespace(append=lambda session, new: written.append(("message", session, new.role, new.content)) or 1)
+stub("persistence_assembly", profile_scope=lambda: "scope", open_persistence=lambda scope: SimpleNamespace(sessions=sessions, messages=messages))
+stub("persistence.conversation.sessions", NewSession=lambda **fields: SimpleNamespace(**fields))
+stub("persistence.conversation.messages", NewMessage=lambda **fields: SimpleNamespace(**fields))
+del sys.modules["hermes_state"]
+store_calls.clear()
+runpy.run_path(driver, run_name="__main__")
+expect("storage interface used", ("session", "s", "telegram") in written, True)
+expect("hermes_state not opened", store_calls, [])
+for name in ("persistence_assembly", "persistence.conversation.sessions", "persistence.conversation.messages"):
+    del sys.modules[name]
+stub("hermes_state", SessionDB=lambda: store_calls.append("open") or SimpleNamespace(get_session=lambda session: True))
+store_calls.clear()
+
 for row in Path(chat_cases).read_text(encoding="utf-8").splitlines():
     name, verdict, fields = row.split(maxsplit=2)
     chat_fields = json.loads(fields)

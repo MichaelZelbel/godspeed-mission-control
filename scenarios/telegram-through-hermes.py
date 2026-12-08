@@ -8,7 +8,7 @@ scenarios/telegram-language.sh. Two modes.
 WHAT drive DOES. It is the pattern of third-party/addons/godspeed-charm/test/telegram_driver.py, with
 less pretended: Hermes' own plugin manager loads the plugins the install wired into --home (the same
 ones, in the same order, a gateway loads); each case's incoming message is written into Hermes' own
-session store (SessionDB) the way the gateway writes it before the model runs; the model's draft goes
+session store the way the gateway writes it before the model runs; the model's draft goes
 through Hermes' own invoke_hook("transform_llm_output") and the first replacement wins, as in the turn
 finalizer; and what is left goes through Hermes' own TelegramAdapter.send into a stand-in Bot, which is
 all that is not the assistant's: no Telegram account, no network. It writes what each case sent.
@@ -26,6 +26,33 @@ import os
 import sys
 import types
 from pathlib import Path
+
+
+def open_session_store():
+    """Hermes' own session store, the way the running Hermes offers it. Hermes 0.23 and 1.0 both carry the
+    storage interface (persistence_assembly): use it, so nothing here depends on the hermes_state stand-in
+    1.0 warns about and removes later. A Hermes older than that interface has only hermes_state.SessionDB,
+    the one remaining use, taken only when persistence_assembly cannot be imported."""
+    try:
+        from persistence_assembly import open_persistence, profile_scope
+        from persistence.conversation.messages import NewMessage
+        from persistence.conversation.sessions import NewSession
+    except ImportError:
+        from hermes_state import SessionDB
+        return SessionDB()
+    handle = open_persistence(profile_scope())
+
+    class Store:
+        def get_session(self, session_id):
+            return handle.sessions.get(session_id)
+
+        def create_session(self, session_id, source):
+            return handle.sessions.create(NewSession(session_id=session_id, source=source))
+
+        def append_message(self, session_id, role, content):
+            return handle.messages.append(session_id, NewMessage(role=role, content=content))
+
+    return Store()
 
 
 def drive(args):
@@ -49,7 +76,6 @@ def drive(args):
     except ImportError:
         pass
     from hermes_cli.plugins import discover_plugins, invoke_hook, get_plugin_manager
-    from hermes_state import SessionDB
     from gateway.config import PlatformConfig
     adapter_class = None
     for name in ("plugins.platforms.telegram.adapter", "gateway.platforms.telegram"):
@@ -78,7 +104,7 @@ def drive(args):
 
     discover_plugins()
     loaded = sorted(n for n, p in get_plugin_manager()._plugins.items() if getattr(p, "enabled", True))
-    db = SessionDB()
+    db = open_session_store()
     results = {}
     for case in cases:
         chat = case.get("chat", "31415")

@@ -125,9 +125,12 @@ def main():
         fail("the assistant has no ElevenLabs key in its .env, so a voice note could not be sent")
 
     try:
-        # Hermes keeps this dispatcher import for older callers. On newer installs it resolves
-        # to speech.transcription.transcriber, which is what the gateway imports directly.
-        from tools.transcription_tools import _BUILTIN_MODEL_KEYS, _transcribe_elevenlabs as transcribe
+        # Hermes 0.23 and 1.0 keep this code in speech.transcription.transcriber, which is what the gateway imports
+        # directly; the old name tools.transcription_tools is only a compatibility alias, kept for an older Hermes.
+        try:
+            from speech.transcription.transcriber import _BUILTIN_MODEL_KEYS, _transcribe_elevenlabs as transcribe
+        except ImportError:
+            from tools.transcription_tools import _BUILTIN_MODEL_KEYS, _transcribe_elevenlabs as transcribe
     except ImportError as error:
         fail("the assistant's own transcription could not be loaded with this Python: %s" % error)
 
