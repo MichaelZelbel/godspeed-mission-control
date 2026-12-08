@@ -457,6 +457,17 @@ test('a "Make room on your server" deadline an earlier version opened is closed 
  assert.equal(bell(store,'disk').status,'resolved');
  assert.equal(diskNotices(store).length,1,'in its place the one notice');
 });
+test('the disk check goes on when a part fails, and says nothing it could not remember saying',async t=>{
+ const {store}=fixture(t),{runs,disk}=diskStandIns({reading:90,after:88,freed:0});
+ await assert.rejects(checkDisk({store,home:'/srv/hermes',day:D1,...disk,percent:()=>{throw new Error('statfs');}}),/could not finish: the disk's reading/);
+ assert.deepEqual(runs,[],'a disk that cannot be read is no reason to remove anything');assert.equal(diskNotices(store).length,0);
+ await assert.rejects(checkDisk({store,home:'/srv/hermes',day:D1,...disk,keep:()=>{throw new Error('boom');}}),/could not finish: freeing space/);
+ assert.equal(diskNotices(store).length,1,'the owner still hears about a full disk');
+ const other=fixture(t).store;
+ fs.mkdirSync(path.join(other.root,'.godspeed','disk-keeper.json'),{recursive:true});
+ for(const day of [D1,D2])await assert.rejects(checkDisk({store:other,home:'/srv/hermes',day,...disk}),/the keeper's record/);
+ assert.equal(diskNotices(other).length,0,'without a record of having told, it never tells every day');
+});
 test('the routine entry point checks the disk only on a server install',async t=>{
  const {root}=fixture(t);const home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-connection-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const read=[],disk={percent:()=>{read.push(1);return 50;},keep:()=>{throw Error('no keeper below 80%');}};

@@ -271,7 +271,10 @@ same. This is the Forge's file:
   the add-on (a full path) and the dotted key in it that names the account, read each time. Without
   `account`, or when that settings file or key is not there, `~/` is the home of the account
   Godspeed runs as. Another account is looked up in `/etc/passwd`, on Linux only, and in its home
-  only that account's own entries are removed, and only when Godspeed runs as root.
+  only that account's own entries are removed, only when Godspeed runs as root, and by `rm -rf`
+  run as that account, so a folder swapped for a link mid-way can never make root remove anything
+  else. Root removes a tree in place only when it and every folder above it are root's own and
+  closed to others (a sticky folder such as /tmp counts as closed).
 - `older_than_days`: an entry goes only when nothing in it was written for this many days (1 to 3650).
 - `what`: plain words for what the entries are. The words before the first `:` or `;` name them
   in the one notice the owner gets when the disk is still full after everything that can go went;

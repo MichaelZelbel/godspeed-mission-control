@@ -269,22 +269,33 @@ export async function checkDisk({store,home,day,due=runDue,percent=diskPercent,k
   for(const deadline of old)if(due(store,day,['check',deadline.slug]).status!==0)failures.push(deadline.slug);
  }
  if(store.get('notifications','connection-disk')?.status==='pending')await bell(store,{id:'connection-disk',status:'resolved',resolved_at:new Date(clock()).toISOString()});
- let record=readKeeperRecord(store.root),reading=percent(store.root),ran=false,told=false;
- if(reading>=KEEP_BELOW){
-  const result=keep({root:store.root,home,server:true});
-  record=rememberRun(record,result,'check');ran=true;
-  if(result.after!==null)reading=result.after;
+ let record=readKeeperRecord(store.root),reading=null,ran=false,told=false;
+ try{reading=percent(store.root);}catch{failures.push('the disk\'s reading');}
+ // The keeper's record keeps the day the owner was told; when it cannot be kept, nothing is said,
+ // so a record that cannot be written never makes the notice come every day.
+ const remember=next=>{try{writeKeeperRecord(store.root,next,atomic);return true;}catch{failures.push('the keeper\'s record');return false;}};
+ if(reading!==null&&reading>=KEEP_BELOW){
+  try{
+   const result=keep({root:store.root,home,server:true});
+   record=rememberRun(record,result,'check');ran=true;
+   if(result.after!==null)reading=result.after;
+  }catch{failures.push('freeing space');}
  }
- if(reading>=TELL_AT&&!(record.told&&daysBetween(record.told,day)<WEEK_DAYS)){
-  const notice=diskNotice({percent:reading,freed:freedSince(record,clock()-WEEK_DAYS*DAY_MS),
-   places:measure(places({root:store.root,home,server:true,declared:readDeclarations(store.root).folders})),used:used(store.root)});
-  try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}disk-${day}`,text:notice.text,about:notice.about,facts:notice.facts});record={...record,told:day};told=true;}
-  catch{failures.push('the notice');}
+ if(reading!==null&&reading>=TELL_AT&&!(record.told&&daysBetween(record.told,day)<WEEK_DAYS)&&remember({...record,told:day})){
+  try{
+   const notice=diskNotice({percent:reading,freed:freedSince(record,clock()-WEEK_DAYS*DAY_MS),
+    places:measure(places({root:store.root,home,server:true,declared:readDeclarations(store.root).folders})),used:used(store.root)});
+   tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}disk-${day}`,text:notice.text,about:notice.about,facts:notice.facts});
+   record={...record,told:day};told=true;
+  }catch{failures.push('the notice');}
  }
- writeKeeperRecord(store.root,record,atomic);
- // A reminder that waits for the disk (tools/due.js, connection-ok) reads it from the check's record: working under KEEP_BELOW.
- try{const saved=readCheckRecord(store);atomic(path.join(store.state,RECORD_FILE),JSON.stringify({...saved,day:saved.day||day,connections:{...saved.connections,disk:{set_up:true,ok:reading<KEEP_BELOW,percent:reading}}},null,2)+'\n');}
- catch{failures.push('the check\'s record');}
- if(failures.length)throw new Error('The disk check could not finish: '+failures.join(', '));
+ remember(record);
+ // A reminder that waits for the disk (tools/due.js, connection-ok) reads it from the check's record:
+ // working under KEEP_BELOW. A disk that could not be read leaves the last finding as it was.
+ if(reading!==null){
+  try{const saved=readCheckRecord(store);atomic(path.join(store.state,RECORD_FILE),JSON.stringify({...saved,day:saved.day||day,connections:{...saved.connections,disk:{set_up:true,ok:reading<KEEP_BELOW,percent:reading}}},null,2)+'\n');}
+  catch{failures.push('the check\'s record');}
+ }
+ if(failures.length)throw new Error('The disk check could not finish: '+[...new Set(failures)].join(', '));
  return {percent:reading,ran,told};
 }

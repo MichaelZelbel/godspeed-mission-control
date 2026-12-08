@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import net from 'node:net';import {spawn,spawnSync} from 'node:child_process';
-import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,KEEP_BELOW,TEMP_DAYS} from '../core/disk-keeper.mjs';
+import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,tempFolders,SYSTEM_TEMP_FOLDERS,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,KEEP_BELOW,TEMP_DAYS} from '../core/disk-keeper.mjs';
 
 // THE DISK KEEPER (8 December 2026) on throwaway folders: a made-up temporary folder, mission
 // control, assistant home and add-on. The disk's reading, the running programs and Docker are
@@ -21,8 +21,10 @@ function fixture(t){
  return Object.fromEntries(Object.entries(dirs).map(([k,v])=>[k,fs.realpathSync(v)]));
 }
 // One run on the fixture. Defaults: a desktop, no program has anything open, the disk at 50%.
-const run=(f,over={})=>keepDisk({root:f.root,home:f.home,kit:f.kit,tmpdir:f.tmp,osHome:f.osHome,systemAddons:f.sys,passwd:new Map(),now:NOW,platform:'linux',uid:undefined,openPaths:()=>new Set(),env:{PATH:''},percent:()=>50,run:()=>{throw Error('Docker must not run here');},...over});
+const run=(f,over={})=>keepDisk({root:f.root,home:f.home,kit:f.kit,tmpdir:f.tmp,osHome:f.osHome,systemAddons:f.sys,passwd:new Map(),systemTemp:[],now:NOW,platform:'linux',uid:undefined,openPaths:()=>new Set(),env:{PATH:''},percent:()=>50,run:()=>{throw Error('Docker must not run here');},...over});
 // The paths a program has open, with every folder above each, as linuxOpenPaths answers.
+// A stand-in for running programs that does what rm -rf does and notes who it ran as.
+const rmAs=calls=>(program,args,options={})=>{if(program!=='rm')throw Error('only rm may run here');calls.push([program,args,options.uid]);fs.rmSync(args.at(-1),{recursive:true,force:true});return {status:0};};
 const openAt=(...paths)=>()=>{const open=new Set();for(let p of paths)while(!open.has(p)){open.add(p);const up=path.dirname(p);if(up===p)break;p=up;}return open;};
 
 test('temporary files: an entry nothing in for a week goes; one with anything newer inside, a new file and a new folder stay',t=>{
@@ -110,8 +112,36 @@ test('temporary files: on a desktop only the person\'s own entries, on a server 
  t.mock.method(fs,'lstatSync',(p,...rest)=>{const s=real(p,...rest);return String(p)===theirs?Object.create(s,{uid:{value:s.uid+1}}):s;});
  run(f,{uid:process.getuid()});
  assert.ok(gone(mine));assert.ok(there(theirs),'another user\'s entry stays on a desktop');
- run(f,{uid:0,server:true});
+ const calls=[];
+ run(f,{uid:0,server:true,run:rmAs(calls)});
  assert.ok(gone(theirs),'root on a server clears it too');
+ assert.deepEqual(calls,[['rm',['-rf','--',theirs],fs.lstatSync(f.tmp).uid+1]],'as the account that owns it, never walking it as root');
+});
+
+test('root never walks a tree another account can change: it removes it as that account, or leaves it',linuxOnly,t=>{
+ const f=fixture(t),theirs=oldTree(path.join(f.tmp,'theirs')),shared=oldTree(path.join(f.tmp,'root-shared')),closed=oldTree(path.join(f.tmp,'root-closed'));
+ const real=fs.lstatSync,mine=real(f.base).uid,inside=(p,dir)=>p===dir||p.startsWith(dir+path.sep);
+ // Everything reads as root's own and closed to others, except the tree of another account and one root
+ // owns but anybody may write in.
+ t.mock.method(fs,'lstatSync',(p,...rest)=>{
+  const s=real(p,...rest),q=String(p);
+  if(inside(q,theirs))return s;
+  const mode=inside(q,shared)&&s.isDirectory()?s.mode|0o777:s.mode&~0o022;
+  return Object.create(s,{uid:{value:0},mode:{value:mode}});
+ });
+ const calls=[],result=run(f,{uid:0,server:true,run:rmAs(calls)});
+ assert.deepEqual(calls,[['rm',['-rf','--',theirs],mine]],'another account\'s tree goes by rm run as that account');
+ assert.ok(gone(theirs));assert.ok(gone(closed),'root\'s own closed tree is removed in place');
+ assert.ok(there(shared),'a tree root owns but others may change stays');
+ assert.equal(result.steps.find(s=>s.step==='temp').kept['others can change it'],1);
+});
+
+test('the temporary folders: the person\'s own everywhere, and on a Linux server /tmp and /var/tmp too',t=>{
+ const f=fixture(t),tmp=path.join(f.base,'srv-tmp'),varTmp=path.join(f.base,'srv-var-tmp');fs.mkdirSync(tmp);fs.mkdirSync(varTmp);
+ assert.deepEqual(SYSTEM_TEMP_FOLDERS,['/tmp','/var/tmp']);
+ assert.deepEqual(tempFolders({server:true,platform:'linux',tmpdir:f.tmp,systemTemp:[tmp,varTmp,tmp]}),[f.tmp,tmp,varTmp]);
+ assert.deepEqual(tempFolders({server:false,platform:'linux',tmpdir:f.tmp,systemTemp:[tmp,varTmp]}),[f.tmp],'a desktop sweeps only the person\'s own');
+ assert.deepEqual(tempFolders({server:true,platform:'win32',tmpdir:f.tmp,systemTemp:[tmp]}),[f.tmp]);
 });
 
 test('a temporary folder that holds the mission control, a home or the program is never swept',t=>{
@@ -272,6 +302,10 @@ test('Docker and the package caches: only on a server, only while the disk is st
  calls.length=0;
  const none=run(f,{server:true,percent:()=>90,env:{PATH:path.join(f.base,'nothing')},run:dockerRun});
  assert.deepEqual(calls,[]);assert.match(keeperLog(none),/no Docker on this computer/);
+ const npmAgain=oldTree(path.join(f.osHome,'.npm','_cacache'),0);
+ const unknown=run(f,{server:true,percent:()=>{throw Error('statfs');},env:{PATH:bin},run:dockerRun});
+ assert.deepEqual(calls,[],'a disk that cannot be measured is no reason to empty Docker');assert.ok(there(npmAgain),'nor the caches');
+ assert.match(keeperLog(unknown),/the disk could not be measured, so Docker were left alone/);
 });
 
 test('a server whose disk falls below 80% after the first steps leaves Docker alone',t=>{
@@ -287,7 +321,8 @@ test('what takes the space is measured once per place and named by what it is',t
  const f=fixture(t);
  file(path.join(f.root,'notebook','big.bin'),1,'x'.repeat(5000));file(path.join(f.home,'sessions','s.json'),1,'x'.repeat(3000));
  file(path.join(f.home,'scenario-big-1','blob'),1,'x'.repeat(9000));file(path.join(f.tmp,'young','y'),1,'x'.repeat(100));
- const declared=[{base:path.join(f.base,'forge'),name:'the Forge\'s work copies of your projects'}];file(path.join(f.base,'forge','w'),1,'x'.repeat(7000));
+ const declared=[{base:path.join(f.base,'forge'),parts:['worktrees','*'],name:'the Forge\'s work copies of your projects'}];
+ file(path.join(f.base,'forge','worktrees','w','blob'),1,'x'.repeat(7000));file(path.join(f.base,'forge','source','clone'),1,'x'.repeat(8000));
  const top=biggestPlaces(spacePlaces({root:f.root,home:f.home,server:false,tmpdir:f.tmp,declared}));
  assert.deepEqual(top.map(p=>[p.what,p.bytes]),[['the scenario-big-1 folder of your assistant',9000],['the Forge\'s work copies of your projects',7000],['your notebook',5000]]);
 });

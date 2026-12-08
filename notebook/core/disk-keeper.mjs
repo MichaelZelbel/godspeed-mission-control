@@ -105,17 +105,43 @@ function busyCheck({platform,openPaths}){
 
 // What an entry holds: 'recent' when anything in it was written since the cutoff, 'live' when it
 // holds a socket, a pipe, a device or another file system, 'unreadable' when a folder in it cannot
-// be read, else 'old'.
+// be read, else 'old'. shared: a folder in it is not root's own or others may write to it.
+const othersMayChange=s=>s.uid!==0||(s.mode&0o022)!==0;
 function inspect(entry,dev,cutoff){
- const stack=[entry];
+ const stack=[entry];let shared=false;
  while(stack.length){
   const p=stack.pop(),s=lstat(p);
   if(!s)continue;
-  if(s.dev!==dev||s.isSocket()||s.isFIFO()||s.isBlockDevice()||s.isCharacterDevice())return 'live';
-  if(s.mtimeMs>=cutoff)return 'recent';
-  if(s.isDirectory()){const names=readdir(p);if(!names)return 'unreadable';for(const name of names)stack.push(path.join(p,name));}
+  if(s.dev!==dev||s.isSocket()||s.isFIFO()||s.isBlockDevice()||s.isCharacterDevice())return {state:'live'};
+  if(s.mtimeMs>=cutoff)return {state:'recent'};
+  if(s.isDirectory()){
+   if(othersMayChange(s))shared=true;
+   const names=readdir(p);if(!names)return {state:'unreadable'};
+   for(const name of names)stack.push(path.join(p,name));
+  }
  }
- return 'old';
+ return {state:'old',shared};
+}
+// Whether every folder above an entry is root's own and closed to others, or root's own and sticky
+// (like /tmp, where only an entry's owner may move it). Otherwise another account could swap a
+// folder on the way for a link while the entry is removed.
+function rootOnlyAbove(entry){
+ for(let p=path.dirname(entry);;p=path.dirname(p)){
+  const s=lstat(p);
+  if(!s||!s.isDirectory()||s.uid!==0||((s.mode&0o022)!==0&&(s.mode&0o1000)===0))return false;
+  if(path.dirname(p)===p)return true;
+ }
+}
+// What a tree holds now: its bytes and files, links not followed, other file systems not entered.
+function tally(p,dev){
+ const out={bytes:0,files:0},stack=[p];
+ while(stack.length){
+  const q=stack.pop(),s=lstat(q);
+  if(!s||s.dev!==dev)continue;
+  if(s.isDirectory())for(const name of readdir(q)||[])stack.push(path.join(q,name));
+  else{out.bytes+=s.size;out.files++;}
+ }
+ return out;
 }
 
 // Removes a file or a whole folder without following a link or leaving its file system. True when all of it went.
@@ -144,16 +170,30 @@ const keep=(report,why)=>{report.kept[why]=(report.kept[why]||0)+1;};
 
 // One candidate entry: removed when it is a plain file or folder on dev, nothing in it was written
 // since cutoff (cutoff null: age does not matter), nothing in it is live, and nothing has it open.
-function removeEntry(entry,{dev,cutoff,busy,uid,platform,report}){
+//
+// Root never walks a tree another account can change while it is being removed: that account could
+// swap a folder in it for a link between reading the folder and removing what it holds, and have
+// root remove files anywhere. Such a tree goes by rm run as the account that owns it, which can then
+// only ever remove that account's own files; one root owns but others may change stays.
+function removeEntry(entry,{dev,cutoff,busy,uid,platform,report,keeper,run}){
  const s=lstat(entry);
  if(!s||!(s.isFile()||s.isDirectory()))return keep(report,'not a plain file or folder');
  if(s.dev!==dev)return keep(report,'on another file system');
  if(uid!==undefined&&s.uid!==uid)return keep(report,'another user\'s');
  if(busy(entry))return keep(report,'in use');
- const state=inspect(entry,dev,cutoff===null?Infinity:cutoff);
+ const {state,shared}=inspect(entry,dev,cutoff===null?Infinity:cutoff);
  if(state==='recent')return keep(report,'written recently');
  if(state==='live')return keep(report,'in use');
  if(state==='unreadable')return keep(report,'not readable');
+ if(keeper===0&&platform!=='win32'&&(shared||othersMayChange(s)||!rootOnlyAbove(entry))){
+  if(s.uid===0)return keep(report,'others can change it');
+  const before=tally(entry,dev);
+  let r;try{r=run('rm',['-rf','--',entry],{uid:s.uid,gid:s.gid,encoding:'utf8',timeout:600000,windowsHide:true});}catch{r=null;}
+  const left=lstat(entry)?tally(entry,dev):{bytes:0,files:0};
+  report.bytes+=Math.max(0,before.bytes-left.bytes);report.files+=Math.max(0,before.files-left.files);
+  if(!lstat(entry))report.entries++;else keep(report,r?.status===0?'partly removed':'not removable by its owner');
+  return;
+ }
  let target=entry;
  if(platform==='win32'&&s.isDirectory()&&!entry.endsWith(CLAIMED)){
   target=entry+CLAIMED;
@@ -185,8 +225,9 @@ function guard({root,home,kit,osHome}){
 
 // THE TEMPORARY FOLDERS: the person's own (os.tmpdir()) everywhere, and on a Linux server /tmp and
 // /var/tmp as well. A folder that is a disk's top, or holds the mission control or a home, is never one.
-export function tempFolders({server,platform=process.platform,tmpdir=os.tmpdir()}){
- const wanted=[tmpdir,...(server&&platform==='linux'?['/tmp','/var/tmp']:[])],seen=new Set(),out=[];
+export const SYSTEM_TEMP_FOLDERS=['/tmp','/var/tmp'];
+export function tempFolders({server,platform=process.platform,tmpdir=os.tmpdir(),systemTemp=SYSTEM_TEMP_FOLDERS}){
+ const wanted=[tmpdir,...(server&&platform==='linux'?systemTemp:[])],seen=new Set(),out=[];
  for(const folder of wanted){
   const r=real(folder),s=r&&lstat(r);
   if(!s||!s.isDirectory()||seen.has(r))continue;
@@ -196,16 +237,16 @@ export function tempFolders({server,platform=process.platform,tmpdir=os.tmpdir()
 }
 
 function sweepTemp(context){
- const {server,platform,uid,now,busy,refuse,tmpdir}=context,report=emptyStep('temp','temporary files');
+ const {server,platform,uid,now,busy,refuse,tmpdir,systemTemp}=context,report=emptyStep('temp','temporary files');
  // Root on a server may clear everybody's entries; anyone else clears only their own.
  const owner=uid===undefined||(server&&uid===0)?undefined:uid;
- for(const folder of tempFolders({server,platform,tmpdir})){
+ for(const folder of tempFolders({server,platform,tmpdir,systemTemp})){
   const why=refuse(folder);
   if(why){report.notes.push(`${folder} was left alone: ${why}`);continue;}
   const dev=lstat(folder).dev;
   for(const name of readdir(folder)||[]){
    if(SYSTEM_TEMP.some(pattern=>pattern.test(name))){keep(report,'the system\'s own');continue;}
-   removeEntry(path.join(folder,name),{dev,cutoff:now-TEMP_DAYS*DAY,busy,uid:owner,platform,report});
+   removeEntry(path.join(folder,name),{dev,cutoff:now-TEMP_DAYS*DAY,busy,uid:owner,platform,report,keeper:uid,run:context.run});
   }
  }
  return report;
@@ -220,7 +261,7 @@ function sweepOwn(context){
  const rehearsals=real(path.join(root,'.godspeed','brief-rehearsals')),s=rehearsals&&lstat(rehearsals);
  if(s?.isDirectory()){
   const part=emptyStep('rehearsals','');
-  for(const name of readdir(rehearsals)||[])removeEntry(path.join(rehearsals,name),{dev:s.dev,cutoff:now-REHEARSAL_DAYS*DAY,busy,platform,report:part});
+  for(const name of readdir(rehearsals)||[])removeEntry(path.join(rehearsals,name),{dev:s.dev,cutoff:now-REHEARSAL_DAYS*DAY,busy,platform,report:part,keeper:context.uid,run:context.run});
   report.bytes+=part.bytes;report.files+=part.files;report.entries+=part.entries;
   report.notes.push(`morning brief rehearsal copies: freed ${sizeWords(part.bytes)} in ${part.entries} cop${part.entries===1?'y':'ies'}`);
  }
@@ -369,7 +410,7 @@ function sweepAddons(context){
    owner=account.uid;
   }
   const part=emptyStep('addon',folder.what);
-  for(const entry of declaredEntries(base,folder.parts,declared.dev))removeEntry(entry,{dev:declared.dev,cutoff:now-folder.days*DAY,busy,uid:owner,platform,report:part});
+  for(const entry of declaredEntries(base,folder.parts,declared.dev))removeEntry(entry,{dev:declared.dev,cutoff:now-folder.days*DAY,busy,uid:owner,platform,report:part,keeper:uid,run:context.run});
   report.bytes+=part.bytes;report.files+=part.files;report.entries+=part.entries;
   for(const [reason,count] of Object.entries(part.kept))report.kept[reason]=(report.kept[reason]||0)+count;
   report.notes.push(`${folder.name} (${folder.addon}, ${folder.pattern}): freed ${sizeWords(part.bytes)} in ${part.entries} entr${part.entries===1?'y':'ies'}`);
@@ -420,7 +461,7 @@ function sweepCaches(context){
   const why=refuse(folder);
   if(why){report.notes.push(`${cache.what}: left alone: ${why}`);continue;}
   const before=report.bytes;
-  removeEntry(folder,{dev:s.dev,cutoff:null,busy,platform,report});
+  removeEntry(folder,{dev:s.dev,cutoff:null,busy,platform,report,keeper:context.uid,run:context.run});
   report.notes.push(`${cache.what}: freed ${sizeWords(report.bytes-before)}`);
  }
  return report;
@@ -429,20 +470,23 @@ function sweepCaches(context){
 // Runs the steps in order and says what each freed. The last two run only on a server whose disk is
 // still at or above KEEP_BELOW after the first three. A step that fails is reported and the rest still run.
 export function keepDisk({root,home,server=false,kit=kitRoot,now=Date.now(),platform=process.platform,uid=process.getuid?.(),
- tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes,passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS}){
+ tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes,passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS,systemTemp=SYSTEM_TEMP_FOLDERS}){
  root=path.resolve(root);home=home?path.resolve(home):null;
- const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,passwd,systemAddons,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
+ const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,passwd,systemAddons,systemTemp,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
  const reading=()=>{try{return percent(root);}catch{return null;}};
  const before=reading(),steps=[];
  const step=(name,sweep)=>{try{steps.push(sweep(context));}catch(error){steps.push({...emptyStep(name,name),failed:true,notes:['stopped early: '+String(error?.message||error).split('\n')[0]]});}};
  step('temp',sweepTemp);
  step('own',sweepOwn);
  step('addons',sweepAddons);
- if(server){
-  if((reading()??100)>=KEEP_BELOW)step('docker',sweepDocker);
-  if((reading()??100)>=KEEP_BELOW)step('caches',sweepCaches);
+ // Docker and the caches only on a measured disk: one that cannot be read is no reason to empty them.
+ const notes=[];
+ if(server)for(const [name,sweep] of [['docker',sweepDocker],['caches',sweepCaches]]){
+  const level=reading();
+  if(level===null){notes.push(`the disk could not be measured, so ${name==='docker'?'Docker':'the package caches'} were left alone`);continue;}
+  if(level>=KEEP_BELOW)step(name,sweep);
  }
- return {at:new Date(now).toISOString(),before,after:reading(),freed:steps.reduce((sum,s)=>sum+s.bytes,0),steps};
+ return {at:new Date(now).toISOString(),before,after:reading(),freed:steps.reduce((sum,s)=>sum+s.bytes,0),steps,notes};
 }
 
 export function keeperLog(result){
@@ -453,6 +497,7 @@ export function keeperLog(result){
   lines.push(`${s.what}: freed ${sizeWords(s.bytes)}${s.entries?` in ${s.entries} entr${s.entries===1?'y':'ies'}`:''}${kept?`; kept ${kept}`:''}${s.failed?' (stopped early)':''}`);
   for(const note of s.notes)lines.push('  '+note);
  }
+ for(const note of result.notes||[])lines.push(note);
  lines.push(`disk: ${percentWords(result.before)} full before, ${percentWords(result.after)} after; freed ${sizeWords(result.freed)} in all`);
  return lines.join('\n');
 }
@@ -477,14 +522,19 @@ export const freedSince=(record,since)=>record.runs.filter(r=>Date.parse(r.at)>=
 // Linux server Docker's storage, the logs and each account's home. Nested places are counted once.
 const MISSION_CONTROL_NAMES={notebook:'your notebook','.godspeed':'Godspeed\'s working files and backups',archives:'your archives',routines:'the files your routines keep'};
 const HOME_NAMES={sessions:'your assistant\'s conversation history',logs:'your assistant\'s logs',backups:'your assistant\'s backups',cron:'your routines\' records'};
-export function spacePlaces({root,home,server,platform=process.platform,tmpdir=os.tmpdir(),declared=[]}){
+export function spacePlaces({root,home,server,platform=process.platform,tmpdir=os.tmpdir(),systemTemp=SYSTEM_TEMP_FOLDERS,declared=[]}){
  const places=[],seen=new Set();
  const add=(p,what)=>{const r=real(p);if(r&&!seen.has(r)&&lstat(r)?.isDirectory()){seen.add(r);places.push({path:r,what});}};
  const children=(area,names,fallback)=>{const r=real(area);if(r)for(const name of readdir(r)||[])add(path.join(r,name),names[name]||fallback(name));};
  children(root,MISSION_CONTROL_NAMES,name=>`the ${name} folder of your mission control`);
  if(home)children(home,HOME_NAMES,name=>`the ${name} folder of your assistant`);
- for(const folder of declared)add(folder.base,folder.name);
- for(const folder of tempFolders({server,platform,tmpdir}))add(folder,'temporary files that are in use or less than a week old');
+ // A declared place is only what its path can match: the rest of its fixed folder (the Forge's own
+ // clones beside its work copies, say) is not what the add-on can make again.
+ for(const folder of declared){
+  const r=real(folder.base),s=r&&lstat(r);
+  if(s?.isDirectory())places.push({path:r,what:folder.name,entries:declaredEntries(r,folder.parts,s.dev)});
+ }
+ for(const folder of tempFolders({server,platform,tmpdir,systemTemp}))add(folder,'temporary files that are in use or less than a week old');
  if(server&&platform==='linux'){
   add('/var/lib/docker','Docker\'s programs and their data');add('/var/lib/containerd','Docker\'s programs and their data, in containerd');
   add('/var/log','the server\'s logs');add('/root','the files of the server\'s administrator account');
@@ -493,8 +543,9 @@ export function spacePlaces({root,home,server,platform=process.platform,tmpdir=o
  return {places,areas:[root,home].filter(Boolean).map(p=>real(p)).filter(Boolean)};
 }
 export function biggestPlaces({places,areas},count=3){
- const skip=new Set([...places.map(p=>p.path),...areas]);
- return places.map(p=>({...p,bytes:folderBytes(p.path,{skip})})).filter(p=>p.bytes>0).sort((a,b)=>b.bytes-a.bytes).slice(0,count);
+ const skip=new Set([...places.flatMap(p=>p.entries||[p.path]),...areas]);
+ const measure=p=>p.entries?p.entries.reduce((sum,entry)=>sum+folderBytes(entry,{skip}),0):folderBytes(p.path,{skip});
+ return places.map(p=>({path:p.path,what:p.what,bytes:measure(p)})).filter(p=>p.bytes>0).sort((a,b)=>b.bytes-a.bytes).slice(0,count);
 }
 
 const listWords=items=>items.length<2?items.join(''):items.slice(0,-1).join(', ')+' and '+items.at(-1);
