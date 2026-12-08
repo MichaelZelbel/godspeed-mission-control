@@ -12,6 +12,8 @@ export const DISCUSSION_STARTER = "Help me think through this discussion.";
 
 export type AddonTurnContext = {
   field?: string;
+  // The field's own conversation (its Discuss with Godspeed), which is about that field only.
+  field_chat?: true;
   guided?: boolean;
   walk_question?: string;
 } & ({ proposal_id: string; proposal_token: string } | { proposal_id?: undefined; proposal_token?: undefined });

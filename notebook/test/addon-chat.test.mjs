@@ -690,6 +690,7 @@ test('person discussions resolve fresh context and isolate turns from other peop
   },{discussion:{person:a.id,id:followUp.id}});
   const unexpected=()=>assert.fail('Invalid discussion reached the provider');
   await assert.rejects(turn(a,unexpected,{draft:true}),/Choose an available discussion/);
+  await assert.rejects(turn(a,unexpected,{field_chat:true}),/Choose an available discussion/);
   await assert.rejects(turn(a,unexpected,{discussion:{person:a.id,id:'unlisted'}}),/Choose an available discussion/);
   await assert.rejects(turn(b,async ()=>{
     f.store.save('contacts',{id:b.id,ai_visibility:'hidden'});
@@ -1571,8 +1572,12 @@ test('a field answer written in plain words instead of JSON is still checked and
   assert.deepEqual(await f.answer(()=>meetAnswer,{field:'who',message:meetQuestion},review),{reply:meetAnswer});
   const wrapped='Here is my answer.\n\n```json\n'+JSON.stringify({reply:meetAnswer,edit_intent:null,field_changes:[]})+'\n```';
   assert.deepEqual(await f.answer(()=>wrapped,{field:'who',message:meetQuestion},review),{reply:meetAnswer});
-  assert.deepEqual(candidates,[meetAnswer,meetAnswer]);
-  for(const broken of ['{"reply":"Unfinished','```json\n{"reply":']){
+  const linked='[The guide](https://example.com/guide) suggests naming one shared interest first.';
+  const coded='`Riverton` is a fine place to start: say what you like doing there.';
+  for(const prose of [linked,coded])assert.deepEqual(await f.answer(()=>prose,{field:'who',message:meetQuestion},review),{reply:prose});
+  assert.deepEqual(candidates,[meetAnswer,meetAnswer,linked,coded]);
+  for(const broken of ['{"reply":"Unfinished','```json\n{"reply":','["Unfinished',
+    'Here is my answer.\n\n```json\n{"reply":"Unfinished\n```','Here it is:\n```json\n{"edit_intent":null}\n```']){
     await assert.rejects(f.answer(()=>broken,{field:'who',message:meetQuestion},review),{aiCause:'unusable'});
   }
   await assert.rejects(f.answer(()=>meetAnswer,{message:meetQuestion}),{aiCause:'unusable'});
@@ -1581,10 +1586,17 @@ test('a field answer written in plain words instead of JSON is still checked and
 test('the field chat stays on its field, and the reply check does not reject facts it cannot see',async t=>{
   const f=meetField(t);
   let writer,reviewer;
-  await f.answer(({contract})=>{writer=contract;return {reply:meetAnswer};},{field:'who',message:meetQuestion},({contract})=>{reviewer=contract;return approved;});
+  await f.answer(({contract})=>{writer=contract;return {reply:meetAnswer};},{field:'who',field_chat:true,message:meetQuestion},({contract})=>{reviewer=contract;return approved;});
   assert.match(writer,/strictly about one field/);
   assert.match(writer,/follow the guide/i);
+  assert.match(writer,/do not take it up/);
   assert.match(writer,/help, advice or discussion rather than a direct edit, set edit_intent to null, leave field_changes empty/);
+  // The page chat carries the field last edited too, and there the person may still ask about the
+  // rest of the page.
+  let pageChat;
+  await f.answer(({contract})=>{pageChat=contract;return {reply:meetAnswer};},{field:'who',message:'What should go on this page?'});
+  assert.doesNotMatch(pageChat,/strictly about one field|do not take it up/);
+  assert.match(pageChat,/unless the latest message explicitly asks about another subject/);
   // The check is kept away from notebook material on purpose, so it cannot tell a fact from the
   // person's notes from an invented one: it rejected every answer that used their notes.
   assert.doesNotMatch(reviewer,/invents personal facts/);

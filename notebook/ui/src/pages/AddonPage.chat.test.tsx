@@ -169,7 +169,7 @@ it("puts a field's proposed question in the focused chat box and sends nothing u
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await screen.findByText("Tell me what About is for.", undefined, WAIT);
   expect(invoke).toHaveBeenCalledExactlyOnceWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: undefined,
+    addon: "wingman", page: "profile", field: "about", field_chat: true, proposal_id: undefined,
     message: "What should About say first?", request_id: expect.any(String),
   } });
   expect(box).toHaveValue("");
@@ -317,7 +317,7 @@ it.each(["undo", "save", "late typing"])("handles a docked revision with %s", as
   fireEvent.change(message, { target: { value: "Shorter" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(invoke).toHaveBeenLastCalledWith("addon-chat", { body: {
-    addon: "wingman", page: "profile", field: "about", proposal_id: "draft", proposal_token: preview.token,
+    addon: "wingman", page: "profile", field: "about", field_chat: true, proposal_id: "draft", proposal_token: preview.token,
     message: "Shorter", request_id: expect.any(String),
   } }), WAIT);
   if (outcome === "late typing") fireEvent.change(about, { target: { value: "My newer words" } });
@@ -1211,6 +1211,8 @@ it.each(["composer", "transcript"])("keeps an editor-derived retry target for th
   fireEvent.click(screen.getByRole("button", { name: method === "composer" ? "Send message" : "Send again" }));
   await screen.findByText("Retry answered.", undefined, WAIT);
   expect(invoke.mock.lastCall?.[1].body).toMatchObject({ field: "about", message: "Original question" });
+  // The page chat carries the field last edited, but it is not that field's own conversation.
+  expect(invoke.mock.calls.map(([, request]) => request.body.field_chat)).toEqual([undefined, undefined]);
   expect(screen.getByText("Talking with Godspeed about About.")).toBeVisible();
   fireEvent.change(composer, { target: { value: "Follow-up" } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
