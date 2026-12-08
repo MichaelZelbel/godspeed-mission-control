@@ -12,6 +12,9 @@ export function scopedAction(page,scope,command){
   if(part?.kind==='files'){
     return part.files.find(file=>file.id===scope.file)?.actions.find(action=>action.id===scope.fileAction);
   }
+  // An app board runs any action it declares; the caller names which one.
+  if(scope.file===undefined&&part?.kind==='app-board'&&typeof command==='string'&&
+     Object.values(part.actions).includes(command))return {action:command};
   if(scope.file===undefined&&part?.action)return part;
 }
 

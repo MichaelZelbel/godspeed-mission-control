@@ -45,6 +45,21 @@ test('an observed question belongs to a valid job and a notebook phase',()=>{
   assert.throws(()=>readActionReply(question,{terminal:true}));
 });
 
+test('an app board keeps literal app data and only authenticated file URLs',()=>{
+  const file={id:'photo-one',title:'Photo one',state:'',download:'/api/addons/wingman/pages/apps/files/apps/item/photo-one?download=1',preview:'/api/addons/wingman/pages/apps/files/apps/item/photo-one',actions:[]};
+  const part={kind:'app-board',id:'apps',title:'',instruction:'Drag apps to arrange them.',assistantName:'Wingman',
+    sections:[{id:'in-use',title:'In use',empty:'No apps here.',apps:[{id:'feeld',name:'Feeld',url:'https://feeld.co',source:'Suggested by Wingman',
+      assessment:{why:'It fits.',watch:'Smaller pool.',checked:true,source:'feeld.co'},
+      fields:[{id:'about',label:'About',value:'Hello',hint:'',language:'English',proposal:'Hallo',conversation:[{role:'assistant',text:'Try German.'}]}],
+      photoIds:['photo-one'],formatAdvice:'Square crop suggested.'}]}],files:[file],uploads:[{kind:'photo',title:'Add photo',url:'/api/addons/wingman/pages/apps/files/apps/upload/photo'}],
+    actions:{add:'app-add',move:'app-move',savePatch:'app-save-patch',remove:'app-remove',restore:'app-restore',talk:'app-talk',useText:'app-use-text'}};
+  const page={id:'apps',title:'My apps',parts:[part]};
+  assert.equal(readAddonPage(page),page);
+  assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{savePatch:'has spaces'}}]}));
+  assert.throws(()=>readAddonPage({...page,parts:[{...part,sections:[{...part.sections[0],apps:[{...part.sections[0].apps[0],photoIds:['not-listed']}]}]}]}));
+  assert.throws(()=>readAddonPage({...page,parts:[{...part,actions:{...part.actions,save:'app-save'}}]}));
+});
+
 test('projected people rows validate discussions and optional presentation',()=>{
   const row={id:'contact-id',name:'Ada',note:'<b>Arrive early</b>',app:'feeld',open_tab:'profile',discussions:[{id:'prepare',title:'Prepare',prompt:'Think together.'}]};
   const page={id:'dates',title:'Dates',parts:[{kind:'people',people:[row,{id:'another-contact',name:'Bea'}]}]};

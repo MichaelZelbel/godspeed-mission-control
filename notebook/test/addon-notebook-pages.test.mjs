@@ -67,6 +67,24 @@ if(verb===${JSON.stringify(pagesVerb)}){const m=JSON.parse(fs.readFileSync(w+'/m
 else if(verb==='remove')process.exit(rest.includes('--yes')?0:2);
 else if(verb==='check')process.exit(3);
 else if(verb==='changed'){if(fs.existsSync(w+'/fail-changed'))process.exit(2);fs.appendFileSync(w+'/changed.txt',rest.join(' ')+'\\n');}
+else if(verb==='action'&&rest[0]==='patch-save'){
+  // Saves the way the Wingman's apps-save-patch does: only the values sent, each checked against
+  // the hash of the value the page showed (cut to 8,000 characters).
+  const {createHash}=await import('node:crypto');
+  const input=JSON.parse(fs.readFileSync(0,'utf8')),m=JSON.parse(fs.readFileSync(w+'/model.json','utf8'));
+  fs.appendFileSync(w+'/received-save.jsonl',JSON.stringify(input)+'\\n');
+  const app=m.pages[0].parts.find(p=>p.id==='apps').sections[0].apps.find(a=>a.id===input.app);
+  const base=JSON.parse(input.base),fields=JSON.parse(input.fields??'{}'),sha=v=>createHash('sha256').update(v).digest('hex');
+  if(input.name!==undefined&&base.name!==sha(app.name)||
+    Object.keys(fields).some(id=>base['field:'+id]!==sha(app.fields.find(f=>f.id===id).value.slice(0,8000)))){
+    console.log(JSON.stringify({state:'failed',message:'Stale',refresh:true}));
+  }else{
+    if(input.name!==undefined)app.name=input.name;
+    for(const [id,value] of Object.entries(fields))app.fields.find(f=>f.id===id).value=value;
+    fs.writeFileSync(w+'/model.json',JSON.stringify(m));
+    console.log(JSON.stringify({state:"done",message:'Saved',refresh:true}));
+  }
+}
 else if(verb==='action'){const input=fs.readFileSync(0,'utf8');console.log(JSON.stringify({state:'done',message:'Did '+rest[0]+' with '+input,refresh:true,html:'<b>x</b>'}))}
 else if(verb==='job')console.log(JSON.stringify({state:'working',message:'Halfway',progress:0.5}));`;
 const model=bind=>({format:1,menu:{title:'Dating',icon:'heart'},pages:[{id:'profile',title:'Profile',intro:'Set up your profile.',parts:[
@@ -365,6 +383,72 @@ test('tagged actions validate choices and reject a stale action tag',async()=>{
       assert.equal(stale.status,409);
       assert.match(stale.body.error,/changed this action/);
     }
+  }finally{await w.close();}
+});
+
+test('app board move and patch save commands run through the authenticated action route',async()=>{
+  const page=model(about);
+  page.pages[0].parts.push({kind:'app-board',id:'apps',instruction:'Drag apps to arrange them.',assistantName:'Wingman',
+    sections:[{id:'in-use',title:'In use',apps:[
+      {id:'feeld',name:'Feeld',photoIds:['second','removed','first'],fields:[{id:'about',label:'About',input:'textarea',value:'Old text'}]},
+    ]}],
+    files:['first','second'].map(id=>({id,title:id,path:path.resolve(id+'.png'),mediaType:'image/png'})),
+    actions:{move:'apps-move',savePatch:'apps-save-patch'}});
+  const w=await world(page);
+  try{
+    const action=(command,input)=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action:command,input});
+    const listing=await w.get('/api/addons/teston/pages/profile');
+    assert.equal(listing.status,200);
+    const board=readAddonPage(listing.body).parts.find(part=>part.id==='apps');
+    assert.deepEqual(board.sections[0].apps[0].photoIds,['second','first']);
+    assert.deepEqual(board.actions,{move:'apps-move',savePatch:'apps-save-patch'});
+    const moved=await action('apps-move',{app:'feeld',section:'parked',index:'0'});
+    assert.equal(moved.status,200);
+    assert.match(moved.body.message,/Did apps-move/);
+    assert.match(moved.body.message,/\"section\":\"parked\"/);
+    const patch={app:'feeld',fields:JSON.stringify({about:'New text'}),photos:'[]',
+      base:JSON.stringify({'field:about':hash('Old text'),photos:hash('["second","first"]')})};
+    const patched=await action('apps-save-patch',patch);
+    assert.equal(patched.status,200);
+    assert.equal(patched.body.message,'Did apps-save-patch with '+JSON.stringify(patch));
+    assert.equal((await action('apps-undeclared',{app:'feeld'})).status,404);
+  }finally{await w.close();}
+});
+
+test('a rename through patch Save sends only the edit and keeps an untouched 8,001-character field whole',async()=>{
+  const page=model(about);
+  const bio='My long bio. '.padEnd(8001,'!');
+  const app={id:'feeld',name:'Feeld',url:'https://example.com/',
+    fields:[{id:'bio',label:'Bio',value:bio},{id:'handle',label:'Handle',value:'michael'}],photoIds:['first']};
+  page.pages[0].parts.push({kind:'app-board',id:'apps',sections:[{id:'in-use',apps:[app]}],
+    files:[{id:'first',path:path.resolve('first.png')}],actions:{save:'full-save',savePatch:'patch-save'}});
+  const w=await world(page);
+  try{
+    const submit=(action,input)=>w.post('/api/addons/teston/action',{page:'profile',part:'apps',action,input});
+    const listed=async()=>readAddonPage((await w.get('/api/addons/teston/pages/profile')).body).parts.find(p=>p.id==='apps').sections[0].apps[0];
+    const stored=()=>JSON.parse(fs.readFileSync(path.join(w.root,'model.json'),'utf8')).pages[0].parts.find(p=>p.id==='apps').sections[0].apps[0];
+    const received=()=>fs.readFileSync(path.join(w.root,'received-save.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+    assert.equal((await listed()).fields[0].value,bio.slice(0,8000));
+    // The editor's rename: the new name and the hash of the name it was editing, nothing else.
+    const rename={app:'feeld',name:'My Feeld',base:JSON.stringify({name:hash('Feeld')})};
+    // The add-on's full-profile Save is not reachable: the notebook only shows 8,000 characters
+    // of each field, so it cannot rebuild a whole profile without cutting long text.
+    const original=await submit('full-save',rename);
+    assert.equal(original.status,404);
+    assert.equal(original.body.message,undefined);
+    const saved=await submit('patch-save',rename);
+    assert.equal(saved.status,200);
+    assert.equal(saved.body.state,'done');
+    assert.deepEqual(received(),[rename]);
+    assert.equal(stored().name,'My Feeld');
+    assert.equal(stored().fields[0].value.length,8001);
+    assert.equal(stored().fields[0].value,bio);
+    assert.equal((await listed()).name,'My Feeld');
+    // A second rename from the old name reaches the add-on, which refuses it as stale.
+    const stale=await submit('patch-save',{...rename,name:'Stale name'});
+    assert.equal(stale.body.state,'failed');
+    assert.equal(stored().name,'My Feeld');
+    assert.equal(stored().fields[0].value,bio);
   }finally{await w.close();}
 });
 

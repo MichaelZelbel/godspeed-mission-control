@@ -23,7 +23,7 @@ import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
 import { SyncRunner } from '../core/sync/runner.mjs';
 import {GitHubSignIn,connectRecordSync} from '../core/sync/github-sign-in.mjs';
 import {Addons,readAdded,watchAdded} from '../core/addons-install.mjs';
-import {publicFiles,openListedFile,fileHeaders,handOffUpload} from './addon-files.mjs';
+import {publicFiles,publicPartFiles,openListedFile,fileHeaders,handOffUpload} from './addon-files.mjs';
 import {validJobId,validJobScope} from '../shared/addon-wire.mjs';
 import {AddonNotebook,projectPeople} from '../core/addon-notebook.mjs';
 import {readField,readListField,writeField,noteOf,listItems} from '../core/addon-fields.mjs';
@@ -436,6 +436,17 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if(file.size>MEDIA_UPLOAD_MAX_BYTES)throw Object.assign(new Error(tooLarge),{status:413});
     return {form,file};
   }
+  function addonUploadInput(form){
+    const input={},entries=[...form.entries()].filter(([key])=>key!=='file');
+    if(entries.length>8)throw Object.assign(new Error('That upload has too many details.'),{status:400});
+    for(const [key,value] of entries){
+      if(!addonIdPattern.test(key)||typeof value!=='string'||value.length>1000||Object.hasOwn(input,key)){
+        throw Object.assign(new Error('That upload has invalid details.'),{status:400});
+      }
+      input[key]=value;
+    }
+    return input;
+  }
 
   // Acknowledged jobs can be followed by the button that started them until the notebook restarts.
   const acknowledgedJobs=new Map();
@@ -786,18 +797,21 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const [,addonId,pageId,partId,,fileId,kind]=filesMatch;
         const missing=()=>send(res,404,{error:'That file or upload is no longer listed.'});
         if(req.method==='POST'&&kind){
-          const {file}=await multipartFile(req,`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB.`);
+          const {form,file}=await multipartFile(req,`This file is too large. Max is ${MEDIA_UPLOAD_MAX_MB} MB.`);
           const page=await addonNotebook.page(addonId,pageId,{strict:true});
-          const upload=page?.parts.find(p=>p.kind==='files'&&p.id===partId)?.uploads.find(u=>u.kind===kind);
+          const part=page?.parts.find(p=>(p.kind==='files'||p.kind==='app-board')&&p.id===partId);
+          const upload=part?.uploads.find(u=>u.kind===kind);
           if(!upload)return missing();
           if(res.destroyed)return;
-          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file));
+          // Only the app board says which app an upload is for; a files part's upload carries the file alone.
+          const input=part.kind==='app-board'?addonUploadInput(form):{};
+          return send(res,200,await handOffUpload(addonNotebook,addonId,upload,file,input));
         }
         if(req.method==='GET'&&!kind){
           const signedIn=()=>auth.authorized(req);
           if(!signedIn())return send(res,401,{error:'Sign in to view or download add-on files.',code:auth.cookie(req)?'SESSION_EXPIRED':'SIGN_IN_REQUIRED'});
           const select=page=>{
-            const part=page?.parts.find(p=>p.kind==='files'&&p.id===partId);
+            const part=page?.parts.find(p=>(p.kind==='files'||p.kind==='app-board')&&p.id===partId);
             return fileId?part?.files.find(f=>f.id===fileId):part?.downloadAll;
           };
           const file=select(await addonNotebook.page(addonId,pageId,{strict:true}));
@@ -834,6 +848,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           const visible=addonFieldAccess(query,page);
           const parts=page.parts.map(p=>{
             if(p.kind==='files')return publicFiles(p,fileBase(route,p.id));
+            if(p.kind==='app-board')return {...p,...publicPartFiles(p,fileBase(route,p.id))};
             if(p.bind){
               const aiVisible=visible.has(p.id);
               const bound={...p,binding:bindingOf(p.bind),aiVisible,aiEligible:aiVisible&&!p.aiHookInvalid};

@@ -44,7 +44,7 @@ if(verb==='pages'){
   }
   const jobs=listing==='other'?[{part:'other',job:'other-attempt'}]:listing==='listed'&&slot()?[{...slot().scope,job:slot().job}]:[];
   response({format:1,pages:[{id:'photos',title:'Your photos',...(listing==='omitted'?{}:{jobs}),parts:[
-    {kind:'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
+    {kind:read('board.json',false)?'app-board':'files',id:'set',title:'Pictures',files,uploads:[{kind:'photo',title:'Add a photo',action:'receive'}],
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest',continuable:read('continuable.json',false)},
     {kind:'action',id:'other',action:'other',label:'Other action'},
@@ -306,14 +306,35 @@ test('bounded upload hands off a private local file, preserves adopted bytes and
     return fs.readdirSync(w.root,{recursive:true}).filter(name=>name.endsWith('.mapping.json'));
   }
   const before=mappings();
-  const success=readActionReply(await (await w.request(upload,{body:form('photo.png','user photo')})).json(),{terminal:true});
+  const successForm=form('photo.png','user photo');
+  successForm.set('app','feeld');
+  const success=readActionReply(await (await w.request(upload,{body:successForm})).json(),{terminal:true});
   assert.equal(success.state,'done');
   const handed=w.read('handoff.json');
-  assert.equal(handed.kind,'photo');assert.equal(handed.name,'photo.png');assert.equal(handed.mediaType,'image/png');
+  assert.equal(handed.kind,'photo');assert.equal(handed.name,'photo.png');assert.equal(handed.mediaType,'image/png');assert.equal(handed.app,undefined);
   assert.ok(!handed.path.startsWith(w.root+path.sep));
   assert.ok(!fs.existsSync(path.dirname(handed.path)));
   assert.deepEqual(mappings(),before);
   assert.equal(await (await w.request(files+'/item/adopted')).text(),'user photo');
+});
+
+test('an app board upload forwards bounded app context and cleans staging',async t=>{
+  const w=await world(t);
+  w.write('board.json',true);
+  const upload=(await (await w.request(page)).json()).parts[0].uploads[0].url;
+  const form=new FormData();
+  form.set('file',new Blob(['app photo'],{type:'image/png'}),'app.png');
+  form.set('app','x'.repeat(1001));
+  assert.equal((await w.request(upload,{body:form})).status,400);
+  assert.ok(!fs.existsSync(path.join(w.own,'handoff.json')));
+  form.set('app','feeld');
+  const response=await w.request(upload,{body:form});
+  assert.equal(response.status,200);
+  assert.equal(readActionReply(await response.json(),{terminal:true}).state,'done');
+  const handed=w.read('handoff.json');
+  assert.equal(handed.app,'feeld');
+  assert.ok(!fs.existsSync(path.dirname(handed.path)));
+  assert.equal(await (await w.request(files+'/item/adopted')).text(),'app photo');
 });
 
 test('a restart and two signed-in clients observe one job, and stop and retry target its exact attempt',async t=>{

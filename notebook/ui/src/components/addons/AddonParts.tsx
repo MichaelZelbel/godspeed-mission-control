@@ -21,6 +21,7 @@ import { addonPagePath } from "@/lib/addon-pages";
 import type { ActionReply, PublicFileAction } from "../../../../shared/addon-wire.mjs";
 import type { AddonPartModel } from "../../../../shared/addon-page.mts";
 import { sameJobScope, type JobScope } from "../../../../shared/addon-routes.mjs";
+import { AddonAppBoard } from "./AddonAppBoard";
 
 // The parts of an add-on's page (core/addon-notebook.mjs). Every string the add-on sent is shown as
 // text; nothing it sends is rendered as markup, and a kind this screen does not know is one plain line.
@@ -38,7 +39,7 @@ export type Api = {
   observe: (scope: JobScope, job: string) => Promise<ActionReply | null>;
   answer: (scope: JobScope, job: string, phase: string, answer: string) => Promise<ActionReply>;
   stop: (scope: JobScope, job: string, phase?: string) => Promise<ActionReply>;
-  upload: (url: string, file: File) => Promise<ActionReply>;
+  upload: (url: string, file: File, input?: Record<string, string>) => Promise<ActionReply>;
   refresh: () => void;
 };
 
@@ -853,6 +854,7 @@ function Body({ part, api, listing, addon, page, ...location }: { part: Part; ap
     case "action": return managed || part.continuable ? <ActionPart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyActionPart key={part.action} part={part} api={api} {...location} />;
     case "files": return <FilesPart part={part} api={api} listing={listing} />;
+    case "app-board": return <AddonAppBoard part={part} api={api} />;
     case "choice": return managed || part.continuable ? <ChoicePart key={part.action} part={part} api={api} listing={listing} {...location} />
       : <LegacyChoicePart key={part.action} part={part} api={api} {...location} />;
     case "steps":
@@ -866,6 +868,9 @@ function Body({ part, api, listing, addon, page, ...location }: { part: Part; ap
 }
 
 export function AddonPart({ part, api, hidden, listing, addon, page, ...location }: { part: Part; api: Api; hidden?: boolean; listing: JobListing; addon: string; page?: string } & DraftLocation) {
+  if (part.kind === "app-board") return <section id={part.id ? `addon-part-${part.id}` : undefined} hidden={hidden} className="scroll-mt-12">
+    <Body part={part} api={api} listing={listing} addon={addon} page={page} {...location} />
+  </section>;
   const titled = !["text", "list", "unknown"].includes(part.kind) && part.title && part.kind !== "action";
   return (
     <Card id={part.id ? `addon-part-${part.id}` : undefined} hidden={hidden} className="break-words scroll-mt-12">
