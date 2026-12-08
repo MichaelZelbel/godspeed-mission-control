@@ -8,9 +8,9 @@
 set -euo pipefail
 # The shared installer adds Hermes here; keep it visible to the notebook hook.
 export PATH="$HOME/.local/bin:$PATH"
-ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/180321af33ca98e7afbc572f993320290eb7466a/setup-godspeed.sh
+ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/5d5071eb5b26c148a4b25d7c77357c84f803aa50/setup-godspeed.sh
 STARTER=https://github.com/MichaelZelbel/godspeed-mission-control.git
-KB_BRANCH=180321af33ca98e7afbc572f993320290eb7466a
+KB_BRANCH=5d5071eb5b26c148a4b25d7c77357c84f803aa50
 export KB_BRANCH
 root=${GODSPEED_V2_INSTALL_DIR:-$HOME/godspeed-v2}
 args=("$@")
@@ -23,6 +23,10 @@ done
 GODSPEED_PRODUCT_REF=${GODSPEED_PRODUCT_REF:-$(git ls-remote https://github.com/MichaelZelbel/godspeed-mission-control.git refs/heads/main | cut -f1)}
 [[ "$GODSPEED_PRODUCT_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'The development version could not be found on GitHub.' >&2; exit 1; }
 export GODSPEED_PRODUCT_REF
+# The Hermes this commit was tested with (notebook/core/hermes-tested.json), installed only when Hermes is not here yet.
+KB_HERMES_COMMIT=$(curl -fsSL "https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/$GODSPEED_PRODUCT_REF/notebook/core/hermes-tested.json" | tr -d '\n\r' | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
+[[ "$KB_HERMES_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo 'The Hermes version this commit was tested with could not be read.' >&2; exit 1; }
+export KB_HERMES_COMMIT
 echo "Development installer: version 2 at commit $GODSPEED_PRODUCT_REF (readers use the release installer)." >&2
 SCRIPT=$(curl -fsSL "$ENGINE")
 bash -c "$SCRIPT" setup-godspeed --starter-repo "$STARTER" --godspeed "$root" "$@"

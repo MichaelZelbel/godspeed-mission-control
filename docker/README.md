@@ -198,6 +198,7 @@ own daily jobs, the one-time update on a new image, and the setup from Telegram
 (`godspeed-telegram-setup`, which collects the answers in the chat and then runs the same
 setup command with them). `docker/test/test-telegram-setup.py` tests that chat against a
 stand-in Telegram on any computer; `docker/test.sh` runs it again inside the image.
-The browser is the Chrome the Hermes image already carries, driven by `agent-browser` at a
-pinned version. On every test run, `docker/test/probe-browser.py` has the assistant's own
-browser tools read two pages, as the assistant's account.
+The assistant's browser is the Chromium the Hermes image already carries, which Hermes 1.0 drives
+itself (`browser_exec`); the computer link's `agent-browser` program, installed at a pinned version,
+drives the same Chromium. On every test run, `docker/test/probe-browser.py` has the assistant's own
+browser tool read two pages, as the assistant's account.

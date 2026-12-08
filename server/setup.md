@@ -50,8 +50,10 @@ not left waiting for a click.
 ## 3. Install Hermes, as `ai`
 
 ```
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d
 ```
+
+The `--commit` pins the Hermes this Godspeed was tested with (Hermes 1.0.0; the one installer script reads it from `notebook/core/hermes-tested.json`), so a Hermes released tomorrow does not reach a server you build today. `hermes update` still offers newer releases when you choose to take them.
 
 Run this as `ai`, not with `sudo`. It installs into the home folder of whoever
 runs it (`~/.local/bin/hermes`), brings its own Python and Node, and needs
@@ -213,8 +215,8 @@ repository's **Settings**, **Deploy keys** with write access, and
 ## 7. Wire the folder the way the laptop is wired
 
 ```
-git clone --depth 1 --branch v2.18 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
-KB_BRANCH=v2.18 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
+git clone --depth 1 --branch v2.19 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
+KB_BRANCH=v2.19 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
 ```
 
 This is the same script the laptop installer runs. It tops the folder up with

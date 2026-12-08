@@ -15,6 +15,7 @@ const repo=fileURLToPath(new URL('../..',import.meta.url)).replace(/[\\/]$/,'');
 const installer=path.join(repo,'install-godspeed.sh').replaceAll('\\','/');
 const forwarder=path.join(repo,'installers','install-godspeed.sh').replaceAll('\\','/');
 const realReader=path.join(repo,'stage','stage.sh');
+const hermesTested=path.join(repo,'notebook','core','hermes-tested.json').replaceAll('\\','/');
 const bash=process.env.GODSPEED_TEST_BASH||'bash';
 const options={skip:process.platform==='win32'&&!process.env.GODSPEED_TEST_BASH&&'set GODSPEED_TEST_BASH to a bash'};
 // The server image leaves installers/ out (.dockerignore) and runs these tests inside itself, so the
@@ -64,7 +65,7 @@ function fakeBin(){
   fs.writeFileSync(engine,['#!/bin/sh',
     '# The shared installer, as far as this test reads it: what it was run with, and the folder.',
     'printf \'%s\\n\' "$0 $*" > "$FAKE_SAID/engine-args"',
-    '{ echo "GODSPEED_PRODUCT_REF=$GODSPEED_PRODUCT_REF"; echo "GODSPEED_STARTER_REF=$GODSPEED_STARTER_REF"; echo "KB_BRANCH=$KB_BRANCH"; echo "GODSPEED_INTEGRATED_BESIDE=${GODSPEED_INTEGRATED_BESIDE:-}"; } > "$FAKE_SAID/engine-env"',
+    '{ echo "GODSPEED_PRODUCT_REF=$GODSPEED_PRODUCT_REF"; echo "GODSPEED_STARTER_REF=$GODSPEED_STARTER_REF"; echo "KB_BRANCH=$KB_BRANCH"; echo "KB_HERMES_COMMIT=${KB_HERMES_COMMIT:-}"; echo "GODSPEED_INTEGRATED_BESIDE=${GODSPEED_INTEGRATED_BESIDE:-}"; } > "$FAKE_SAID/engine-env"',
     'root=; prev=; for a in "$@"; do [ "$prev" != --godspeed ] || root=$a; prev=$a; done',
     'mkdir -p "$root"',''].join('\n'));
   fs.writeFileSync(hook,['#!/bin/sh',
@@ -86,6 +87,7 @@ function fakeBin(){
     '    serve "$p" ;;',
     '  */kit-bootstrap/*/setup-godspeed.sh) serve "$FAKE_ENGINE" ;;',
     '  */notebook/scripts/install-native-notebook.sh) serve "$FAKE_HOOK" ;;',
+    '  */notebook/core/hermes-tested.json) serve "$FAKE_HERMES_TESTED" ;;',
     '  *) fail 22 "The requested URL returned error: 404" ;;',
     'esac',''].join('\n'),{mode:0o755});
   fs.mkdirSync(said);
@@ -99,7 +101,7 @@ function run(script,{args=[],env={},bin,home}={}){
   const result=spawnSync(bash,['-c',prefix+'exec bash "$0" "$@"',script,...args],{encoding:'utf8',
     env:{...process.env,GODSPEED_STAGE_REF:'',GODSPEED_STAGE_RAW:'',GODSPEED_V2_INSTALL_DIR:'',
       HOME:home||scratch('home'),FAKE_BIN:bin.dir,FAKE_CALLS:bin.calls,FAKE_SAID:bin.said,
-      FAKE_ENGINE:bin.engine,FAKE_HOOK:bin.hook,...env}});
+      FAKE_ENGINE:bin.engine,FAKE_HOOK:bin.hook,FAKE_HERMES_TESTED:hermesTested,...env}});
   return {status:result.status,out:result.stdout,err:result.stderr};
 }
 const asked=bin=>fs.existsSync(bin.calls)?text(bin.calls).trim().split('\n').filter(Boolean):[];
@@ -150,8 +152,9 @@ test('the commits the installer installs are the ones its stage file names, and 
   assert.equal(run1.status,0,run1.err);
   // The product commit is the product, the starter and the commit of the notebook hook.
   assert.deepEqual(settings(run1.bin),{GODSPEED_PRODUCT_REF:commit('a1'),GODSPEED_STARTER_REF:commit('a1'),
-    KB_BRANCH:commit('b2'),GODSPEED_INTEGRATED_BESIDE:''});
+    KB_BRANCH:commit('b2'),KB_HERMES_COMMIT:JSON.parse(text(hermesTested)).commit,GODSPEED_INTEGRATED_BESIDE:''});
   assert.deepEqual(run1.asked,[run1.where.raw+'/beta/stage/stage.sh',run1.where.raw+'/beta/stage.json',
+    'https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/'+commit('a1')+'/notebook/core/hermes-tested.json',
     'https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/'+commit('b2')+'/setup-godspeed.sh',
     'https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/'+commit('a1')+'/notebook/scripts/install-native-notebook.sh']);
   // The shared installer is still run the way it was, with the starter repository and the folder.

@@ -11,8 +11,11 @@
 # Everything a reader owns lives in one volume, /opt/data. Nothing else in the image is
 # writable by the assistant, so an upgrade is: pull the new image, keep the volume.
 
-# Pinned by tag AND digest: a tag can be moved, a digest cannot.
-ARG HERMES_IMAGE=nousresearch/hermes-agent:v2026.9.24@sha256:fca358f12efd65bfaaca05884166f15c0e2788375ca30d77061ac1ebc96452b7
+# Pinned by tag AND digest: a tag can be moved, a digest cannot. The digest is the multi-platform
+# index (linux/amd64 and linux/arm64), and this line must equal `image` in
+# notebook/core/hermes-tested.json, the Hermes this Godspeed was tested with
+# (notebook/test/hermes-tested-pin.test.mjs fails when they differ).
+ARG HERMES_IMAGE=nousresearch/hermes-agent:v1.0.0@sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8
 FROM ${HERMES_IMAGE}
 
 USER root
@@ -50,13 +53,15 @@ RUN set -eu; \
     echo "$sha  /usr/local/bin/supercronic" | sha256sum -c -; \
     chmod 755 /usr/local/bin/supercronic
 
-# The browser the assistant reads web pages with (D-283). Hermes' browser tools drive the
-# headless Chrome the base image already carries, through agent-browser, which the base image
-# does NOT carry: Hermes would fetch it from npm on first use, unpinned, and it would then not
-# find that Chrome by itself ("Chrome not found"; found 2026-10-02). So: agent-browser at the
-# version Hermes asks for (AGENT_BROWSER_NPX_SPEC in tools/browser_tool.py), checked against the
-# npm registry's SHA-512, its native program for this processor linked onto the PATH where
-# Hermes looks first, and the bundled Chrome named at a path that survives a base image bump.
+# The browser the assistant reads web pages with (D-283). Hermes 1.0 drives the Chromium its image
+# carries by itself (browser_exec): agent-browser left Hermes, and tools/browser_tool.py no longer
+# names a version of it. Godspeed's own computer link (computer/mcp.js, "your computer lends its
+# browser") still drives Chrome through the agent-browser program, which the base image does not
+# carry, so it is installed here: at the version Godspeed's tests ran with (it no longer follows
+# Hermes), checked against the npm registry's SHA-512, its native program for this processor linked
+# onto the PATH, and the image's Chromium named at a path that survives a base image bump. That
+# Chromium is the binary the image names in /etc/hermes/chromium-executable-path (Hermes 1.0 keeps
+# it in its managed tool store, /opt/hermes/tools; before 1.0 it was a Playwright headless shell).
 ARG AGENT_BROWSER_VERSION=0.26.0
 ARG AGENT_BROWSER_SHA512=a5da927e3c1b152a7eaa7c256f6836ddef705ef78839f322d7dc693c0f716546f3100529e96e180598fa61b8fccf833b5a471b1830d873ea032070edf51dc40d
 RUN set -eu; \
@@ -75,8 +80,8 @@ RUN set -eu; \
     chmod 755 "/opt/godspeed/agent-browser/bin/agent-browser-linux-$arch"; \
     ln -sf "/opt/godspeed/agent-browser/bin/agent-browser-linux-$arch" /usr/local/bin/agent-browser; \
     agent-browser --version | grep -qx "agent-browser ${AGENT_BROWSER_VERSION}"; \
-    chrome="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell | head -1)"; \
-    test -x "$chrome"; \
+    chrome="$(cat /etc/hermes/chromium-executable-path)"; \
+    test -n "$chrome" && test -x "$chrome"; \
     ln -sf "$chrome" /opt/godspeed/chrome-headless-shell
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/opt/godspeed/chrome-headless-shell
 
@@ -124,8 +129,10 @@ ENV KB_CONTAINER=1 \
 
 # Healthy means the supervisor reports the gateway up. Asked through s6 rather than
 # through `hermes gateway status`, which starts Python and takes seconds every probe.
+# Hermes 1.0 keeps the per-profile gateway slots in /run/hermes-service (a scan folder of its own,
+# run as the hermes account); /run/service holds only the image's fixed services.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=120s --retries=3 \
-  CMD /command/s6-svstat -u /run/service/gateway-default 2>/dev/null | grep -qx true
+  CMD /command/s6-svstat -u /run/hermes-service/gateway-default 2>/dev/null | grep -qx true
 
 LABEL org.opencontainers.image.title="Godspeed Mission Control" \
       org.opencontainers.image.description="A personal AI that lives in your own folder and answers on Telegram, confined to one container." \
