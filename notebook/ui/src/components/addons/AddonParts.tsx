@@ -711,8 +711,9 @@ function StepRail({ part, run, pick }: { part: Part; run: StepRun; pick: (action
 
 function LegacyStepRail({ part, api, ...location }: { part: Part; api: Api } & ActionLocation) {
   const r = useRun(api, part, location);
-  return <StepRail part={part} run={{ answer: r.answer, running: r.running, submit: (answer) => void r.run({ ...(r.submitted ?? {}), answer }) }}
-    pick={(action) => void r.run({}, {}, action)} />;
+  const last = useRef<string>();
+  return <StepRail part={part} run={{ answer: r.answer, running: r.running, submit: (answer) => void r.run({ ...(r.submitted ?? {}), answer }, {}, last.current) }}
+    pick={(action) => { last.current = action; void r.run({}, {}, action); }} />;
 }
 
 function ManagedStepRail({ part, api, listing, ...location }: { part: Part; api: Api; listing: JobListing } & ActionLocation) {

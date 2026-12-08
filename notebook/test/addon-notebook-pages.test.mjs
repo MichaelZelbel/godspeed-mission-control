@@ -879,3 +879,8 @@ test('steps keep a valid action and a one-line sub, and drop an invalid action',
   ]);
   assert.equal(steps[3].sub.length,120);
 });
+
+test('a step action id must be a string',()=>{
+  const steps=validatePages({format:1,pages:[{id:'p',title:'P',parts:[{kind:'steps',id:'way',steps:[{title:'A',action:1},{title:'B',action:['x']}]}]}]}).pages[0].parts[0].steps;
+  assert.deepEqual(steps,[{title:'A',state:'todo'},{title:'B',state:'todo'}]);
+});
