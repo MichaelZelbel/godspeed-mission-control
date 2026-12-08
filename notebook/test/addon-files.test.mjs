@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileHeaders} from '../server/addon-files.mjs';
 import {createService} from '../server/main.mjs';
 import {readActionReply} from '../shared/addon-wire.mjs';
 import {MEDIA_UPLOAD_MAX_BYTES} from '../shared/media-limits.mjs';
@@ -831,4 +832,23 @@ test('a file action icon is carried only when it is remove',async t=>{
   const actions=body.parts[0].files[0].actions;
   assert.deepEqual(actions.map(action=>[action.id,action.icon]),[['drop','remove'],['keep',undefined],['plain',undefined]]);
   readAddonPage(body);
+});
+
+test('a download keeps the ending of the file on disk without doubling it',()=>{
+  const disposition=(title,file)=>fileHeaders({title,path:file,mediaType:'image/jpeg'},true)['Content-Disposition'];
+  assert.equal(disposition('1. First photo','/data/a.jpg'),'attachment; filename="1. First photo.jpg"');
+  assert.equal(disposition('Download all photos','/data/photos.zip'),'attachment; filename="Download all photos.zip"');
+  assert.equal(disposition('beach.JPG','/data/a.jpg'),'attachment; filename="beach.JPG"');
+  assert.equal(disposition('Notes','/data/notes'),'attachment; filename="Notes"');
+  assert.equal(disposition('Strand \u00fcber','/data/a.jpg'),'attachment; filename="Strand _ber.jpg"; filename*=UTF-8\'\'Strand%20%C3%BCber.jpg');
+});
+
+test('served downloads of a single photo and the archive carry the file ending',async t=>{
+  const w=await world(t);
+  const photo=path.join(w.own,'raw.jpg');
+  fs.writeFileSync(photo,'picture');fs.writeFileSync(path.join(w.own,'photos.zip'),'archive');
+  w.write('files.json',[{id:'one',title:'1. First photo',path:photo,mediaType:'image/jpeg'}]);
+  const listing=(await (await w.request(page)).json()).parts[0];
+  assert.equal((await w.request(listing.files[0].download)).headers.get('content-disposition'),'attachment; filename="1. First photo.jpg"');
+  assert.equal((await w.request(listing.downloadAll.url)).headers.get('content-disposition'),'attachment; filename="photos.zip"');
 });
