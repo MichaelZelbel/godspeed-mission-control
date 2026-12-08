@@ -47,6 +47,8 @@ if(verb==='pages'){
       ...(hasArchive?{downloadAll:{title:'photos.zip',path:path.join(own,'photos.zip')}}:{})},
     {kind:'action',id:'suggest',action:'suggest',label:'Suggest',continuable:read('continuable.json',false)},
     {kind:'action',id:'other',action:'other',label:'Other action'},
+    {kind:'steps',id:'way',steps:[{title:'Choose',state:'done'},{title:'Make',state:'current',action:'make',sub:'  Next up  '},
+      {title:'Bad',state:'todo',action:'bad id'}]},
   ]}]});
 }else if(verb==='action'){
   const input=JSON.parse(fs.readFileSync(0,'utf8'));
@@ -802,4 +804,31 @@ test('a stat failure after opening a listed file ends the request and leaves the
     opened.mock.restore();
   }
   assert.equal(await (await w.request(files+'/archive')).text(),'archive');
+});
+
+test('a step that carries an action runs that action, and no other action through the steps part',async t=>{
+  const w=await world(t);
+  const listing=await (await w.request(page)).json();
+  assert.deepEqual(listing.parts.find(part=>part.id==='way').steps,[
+    {title:'Choose',state:'done'},{title:'Make',state:'current',action:'make',sub:'Next up'},{title:'Bad',state:'todo'},
+  ]);
+  const run=body=>w.request(api+'/action',{body:{page:'photos',part:'way',previous:null,input:{},...body}});
+  const reply=await run({action:'make'});
+  assert.equal(reply.status,200);
+  assert.equal((await reply.json()).message,'make undefined');
+  assert.equal((await run({action:'suggest'})).status,404);
+  assert.equal((await run({})).status,404);
+});
+
+test('a file action icon is carried only when it is remove',async t=>{
+  const w=await world(t);
+  const photo=path.join(w.own,'photo.png');
+  fs.writeFileSync(photo,'photo');
+  w.write('files.json',[{id:'one',title:'One',path:photo,actions:[
+    {id:'drop',action:'drop',icon:'remove'},{id:'keep',action:'keep',icon:'sparkle'},{id:'plain',action:'plain'},
+  ]}]);
+  const body=await (await w.request(page)).json();
+  const actions=body.parts[0].files[0].actions;
+  assert.deepEqual(actions.map(action=>[action.id,action.icon]),[['drop','remove'],['keep',undefined],['plain',undefined]]);
+  readAddonPage(body);
 });

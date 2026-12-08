@@ -5,8 +5,10 @@ import {atomic} from '../core/records/store.mjs';
 import {jobScopeKey,sameJobScope} from '../shared/addon-routes.mjs';
 import {validJobId,validJobPhase,validJobScope} from '../shared/addon-wire.mjs';
 
-export function scopedAction(page,scope){
+export function scopedAction(page,scope,command){
   const part=page?.parts.find(p=>p.id===scope.part);
+  // A step of a steps part runs the action it declares; the caller names which one.
+  if(part?.kind==='steps'&&scope.file===undefined)return command!==undefined&&part.steps.some(step=>step.action===command)?{action:command}:undefined;
   if(part?.kind==='files'){
     return part.files.find(file=>file.id===scope.file)?.actions.find(action=>action.id===scope.fileAction);
   }

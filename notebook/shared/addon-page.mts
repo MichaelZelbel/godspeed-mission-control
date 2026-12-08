@@ -43,7 +43,8 @@ export function readAddonPage(value: unknown): AddonPageModel {
 
 function validStepsPart(part: Record<string, unknown>) {
   return id(part.id) && entries(part.steps, step => record(step) && text(step.title) && text(step.state) &&
-    ((step.page === undefined && step.part === undefined) || (id(step.page) && id(step.part))));
+    ((step.page === undefined && step.part === undefined) || (id(step.page) && id(step.part))) &&
+    (step.action === undefined || id(step.action)) && (step.sub === undefined || text(step.sub)));
 }
 
 function validFilesPart(part: Record<string, unknown>) {

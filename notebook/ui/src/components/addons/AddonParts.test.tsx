@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AddonPart, type Api } from "./AddonParts";
+import { MemoryRouter } from "react-router-dom";
 import { WAIT } from "@/test/wait-limits";
 
 afterEach(cleanup);
@@ -86,4 +87,81 @@ it("answers a managed question from the start reply before its first poll finish
   await waitFor(() => expect(api.answer).toHaveBeenCalledExactlyOnceWith(
     { part: "lookup", file: undefined, fileAction: undefined }, "attempt-1", phase, "keep"), WAIT);
   expect(await screen.findByText("Kept.", {}, WAIT)).toBeDefined();
+});
+
+function makeApi() {
+  const act = vi.fn().mockResolvedValue({ state: "done", message: "Made." });
+  const actLegacy = vi.fn().mockResolvedValue({ state: "done", message: "Made." });
+  const api: Api = { actLegacy, act, job: vi.fn(), observe: vi.fn(), stop: vi.fn(), answer: vi.fn(), upload: vi.fn(), save: vi.fn(), refresh: vi.fn() };
+  return { api, act, actLegacy };
+}
+const railPart = {
+  kind: "steps", id: "way", title: "Photos",
+  steps: [
+    { title: "Choose", state: "done", action: "choose", sub: "Scenes picked" },
+    { title: "Make", state: "current", action: "make" },
+    { title: "Review", state: "todo", sub: "Choose scenes first" },
+    { title: "Share", state: "todo", action: "share" },
+  ],
+};
+
+it("draws a rail when a step has an action and runs only enabled steps with no inputs", async () => {
+  const { api, act } = makeApi();
+  render(<AddonPart addon="wingman" part={railPart} api={api} listing={{ jobs: [] }} />);
+  expect(screen.getByText("Scenes picked")).toBeTruthy();
+  const current = screen.getByRole("button", { name: /Make/ });
+  expect(current.getAttribute("aria-current")).toBe("step");
+  fireEvent.click(current);
+  const review = screen.getByRole("button", { name: /Review/ }) as HTMLButtonElement;
+  expect(review.disabled).toBe(true);
+  fireEvent.click(review);
+  expect(act).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /Share/ }));
+  await waitFor(() => expect(act).toHaveBeenCalledTimes(1));
+  expect(act.mock.calls[0][0]).toEqual({ part: "way" });
+  expect(act.mock.calls[0][1]).toEqual({});
+  expect(act.mock.calls[0][4]).toBe("share");
+  await screen.findByText("Made.", {}, WAIT);
+});
+
+it("uses the legacy action protocol for a rail on a page without job listings", async () => {
+  const { api, actLegacy } = makeApi();
+  render(<AddonPart addon="wingman" part={railPart} api={api} listing={{}} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Choose/ }));
+  await waitFor(() => expect(actLegacy).toHaveBeenCalledWith("way", "choose", {}));
+});
+
+it("keeps the plain list when no step has an action", () => {
+  const { api } = makeApi();
+  render(<MemoryRouter><AddonPart addon="wingman" part={{ kind: "steps", id: "way", steps: [{ title: "One", state: "current" }, { title: "Two", state: "todo" }] }}
+    api={api} listing={{}} /></MemoryRouter>);
+  expect(screen.queryAllByRole("button")).toHaveLength(0);
+  expect(screen.getByText("Now")).toBeTruthy();
+});
+
+const fileParts = (actions: unknown[]) => ({
+  kind: "files", id: "set", title: "Pictures", uploads: [],
+  files: [{ id: "one", title: "Beach", state: "", download: "/d", actions }],
+  downloadAll: { title: "Download all photos", url: "/all" },
+});
+
+it("draws download as an icon link, a remove action as a confirmed bin button, and the download-all title", async () => {
+  const { api, act } = makeApi();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  render(<AddonPart addon="wingman" part={fileParts([
+    { id: "drop", title: "Remove", confirm: true, icon: "remove" }, { id: "keep", title: "Keep", confirm: false },
+  ])} api={api} listing={{ jobs: [] }} />);
+  const download = screen.getByRole("link", { name: "Download Beach" });
+  expect(download.getAttribute("title")).toBe("Download");
+  expect(download.textContent).toBe("");
+  expect(screen.getByRole("link", { name: "Download all photos" }).textContent).toBe("Download all photos");
+  expect(screen.getByRole("button", { name: "Keep Beach" }).textContent).toBe("Keep");
+  const bin = screen.getByRole("button", { name: "Remove Beach" });
+  expect(bin.getAttribute("title")).toBe("Remove");
+  expect(bin.textContent).toBe("");
+  fireEvent.click(bin);
+  expect(act).not.toHaveBeenCalled();
+  fireEvent.click(bin);
+  await waitFor(() => expect(act).toHaveBeenCalledTimes(1));
+  expect(confirm).toHaveBeenCalledTimes(2);
 });

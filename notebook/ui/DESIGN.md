@@ -118,3 +118,9 @@ Phone 390: one column, 16px gutters from the page, section actions wrap under th
 # Search responsiveness
 
 The focused design read, preserved components, progressive states and verification plan for the 21 October search repair are in [DESIGN-search-performance.md](DESIGN-search-performance.md).
+
+## Add-on step rail and file card icons
+
+Reading this as: an add-on page (for example Photos) in Operate mode, desktop and 390px. Vibe: calm, one clear next step.
+
+A `steps` part where any step carries an `action` is drawn as a rail of equal outline buttons, as many columns as steps up to four on desktop and two per row on phones, each at least 44px tall: a numbered circle (a check when done), the title, and a small muted `sub` line. The current step has a primary border and tinted background and cannot be clicked; a step without an action is disabled and greyed, and its `sub` says why. While an action runs the rail is disabled and that step shows a spinner. File cards use icon buttons: Download (lucide Download) and, for an action declared `icon: "remove"`, a bin (lucide Trash2), both with an accessible name and a tooltip; `downloadAll` keeps its declared title visible beside the icon. Plain lists of steps are unchanged.

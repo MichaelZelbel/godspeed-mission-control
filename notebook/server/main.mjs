@@ -884,7 +884,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!validJobScope(scope))return missing();
           const page=await addonNotebook.page(addonId,input.page,{strict:scope.file!==undefined});
           const part=page?.parts.find(p=>p.id===scope.part);
-          const action=scopedAction(page,scope),command=action?.action;
+          const action=scopedAction(page,scope,input.action),command=action?.action;
           const values=part?.kind==='files'
             ?{file:scope.file,...(typeof input.input?.answer==='string'?{answer:input.input.answer}:{})}
             :input.input;
