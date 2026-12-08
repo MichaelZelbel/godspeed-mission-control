@@ -48,7 +48,7 @@ test('a phone that stopped early on some days of the week no longer costs the wr
  const provider=async input=>{
   const verdict=passes(input);if(verdict)return verdict;
   writes++;seen=input.context;
-  return 'You walked 9,500 steps yesterday. On 1 December you managed only 2,112 steps. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.';
+  return 'You walked 9,500 steps yesterday. On 1 December you managed only 2,112 steps. You were short on steps on 3 December, so walk more today. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.';
  };
  const result=await briefing({id:'brief-promise-health'},{store,query,provider,now}),content=noteOf(store,result);
  assert.equal(result.fallback,undefined,'the written brief went out, not the fallback');assert.equal(writes,1);
@@ -56,9 +56,11 @@ test('a phone that stopped early on some days of the week no longer costs the wr
  for(const value of values)assert.ok(!given.includes(String(value)),'the writer was not given '+value);
  assert.ok(given.includes('9500'),'a complete day is known and given');
  assert.equal(seen.health_partial_days.sentence,PARTIAL_THREE);
- assert.equal(content,'You walked 9,500 steps yesterday. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.');
+ // Calling such a day short is cut with its advice, and a number that equals one of those days'
+ // values in a sentence that is not about health is kept.
+ assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.');
  const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');
- assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['On 1 December you managed only 2,112 steps.']);
+ assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['On 1 December you managed only 2,112 steps.','You were short on steps on 3 December, so walk more today.']);
 });
 
 test('the days the phone sent only part of are one sentence, and the short fallback stays short',async t=>{
@@ -84,24 +86,64 @@ function decide(root,day,forYou=FOR_YOU,{whole=null}={}){
  fs.writeFileSync(path.join(folder,'decision.md'),whole??'# Decision '+day+'\n\n## Scoreboard\n\nfictional-goal: 0 this week, 0 a week ago.\n\n## For you today\n\n'+forYou+'\n\n## Not done and why\n\nNothing.\n\n## Next decision\n\nLook at the fictional replies first.\n');
 }
 
-test('the "Next:" line is built on what today\'s daily round chose for the person',async t=>{
+test('the "Next:" line is built on what today\'s daily round chose for the person, and a draft that passed is kept',async t=>{
+ const OWN='Next step: reply with the numbers you want: https://fictional.invalid/moves.html';
+ for(const [name,draft,next] of [
+  ['a goal step in its place','Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.',ROUND_NEXT],
+  ['no "Next:" line','Two fictional steps are ready for you.',ROUND_NEXT],
+  ['the writer\'s own line with the round\'s link','Two fictional steps are ready for you.\n\n'+OWN,OWN],
+ ]){
+  const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
+  let writes=0,seen=null,contract='';
+  const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;writes++;seen=input.context;contract=input.contract;return draft;};
+  const result=await briefing({id:'brief-promise-decision'},{store,query,provider,now}),content=noteOf(store,result);
+  assert.equal(seen.current_decision.source,'routines/next-action/'+today+'/decision.md');
+  assert.equal(seen.current_decision.for_you,FOR_YOU);assert.equal(seen.current_decision.nothing,false);assert.equal(seen.current_decision.card,'ship-list-2026-12-05');
+  assert.ok(seen.action_artifacts.some(a=>a.kind==='daily-round-choice'&&a.link==='https://fictional.invalid/moves.html'&&a.content===FOR_YOU));
+  assert.match(contract,/today’s daily round chose for the owner/);
+  // The round's own line opens with "1. Spend", a word the verb request does not know: a line the
+  // program puts in is never asked about, and no rewrite is asked for where the link sits.
+  assert.equal(writes,1,name+': no rewrite');assert.equal(result.fallback,undefined,name);
+  assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
+  const final=query.rows('job_receipts').find(row=>row.kind==='brief-final-check');
+  assert.equal(final.has_action,true,'something waits for the person\'s decision');assert.ok(!(final.reasons||[]).includes('nothing waits for your decision'));
+ }
+});
+
+test('the round\'s card read as written: its id left out, a card in fields, and a question after "nothing today"',async t=>{
+ for(const [name,forYou,line,link] of [
+  ['an id on a line of its own','ship-list-2026-12-08\nOne fictional change is ready: tighten the fictional pricing page. Reply yes to apply it: https://fictional.invalid/one.html','One fictional change is ready: tighten the fictional pricing page. Reply yes to apply it: https://fictional.invalid/one.html','https://fictional.invalid/one.html'],
+  ['the recipe\'s fields','ship-list-2026-12-08\nWHAT: 2 fictional changes are ready: 1. A. 2. B.\nIF IGNORED: Nothing changes.\nNEXT: Reply ship all, or the numbers you want.\nLINK: https://fictional.invalid/two.html','2 fictional changes are ready: 1. A. 2. B. Reply ship all, or the numbers you want. https://fictional.invalid/two.html','https://fictional.invalid/two.html'],
+  ['a question only the person can answer','nothing today, because every fictional move is the runner\'s own.\nWhat was your fictional newsletter revenue this week?','What was your fictional newsletter revenue this week?',null],
+ ]){
+  const {root,store,query}=workspace(t);decide(root,today,forYou);
+  let seen=null;const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;return 'A fictional note.\n\nNext: answer the fictional question.';};
+  await briefing({id:'brief-promise-card'},{store,query,provider,now});
+  assert.equal(seen.current_decision.nothing,false,name);assert.equal(seen.current_decision.line,line,name);
+  assert.doesNotMatch(seen.current_decision.line,/ship-list|IF IGNORED|Nothing changes/,name);
+  assert.equal(seen.action_artifacts.find(a=>a.kind==='daily-round-choice')?.link||null,link,name);
+ }
+});
+
+test('a card the person already answered is not asked again, and one still waiting is',async t=>{
+ for(const [name,states,asked] of [['answered',['pending','attempted'],false],['one line still waiting',['pending','awaiting_approval'],true]]){
+  const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
+  for(const [i,state] of states.entries())store.save('work_items',{id:'W-20261208-0'+(i+1),title:'Fictional line '+(i+1),state,legacy_fields:{CARD:'ship-list-2026-12-05'}});
+  let seen=null;const provider=async input=>{const verdict=readerFails(input);if(verdict)return verdict;seen=input.context;return 'A fictional draft the reader refuses.';};
+  const result=await briefing({id:'brief-promise-answered'},{store,query,provider,now}),content=noteOf(store,result);
+  assert.equal(seen.current_decision.answered===true,!asked,name);
+  assert.equal(seen.action_artifacts.some(a=>a.kind==='daily-round-choice'),asked,name);
+  assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),[asked?ROUND_NEXT:'Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.'],name);
+ }
+});
+
+test('a round line that breaks a writing rule is not the fallback\'s next step',async t=>{
  const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
- let writes=0,seen=null,contract='';const feedback=[];
- const provider=async input=>{
-  const verdict=passes(input);if(verdict)return verdict;
-  writes++;seen=input.context;contract=input.contract;feedback.push(...(input.context.check_feedback||[]));
-  return writes===1?'Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.':'Two fictional steps from this morning are ready for you.\n\nNext: reply with the numbers you want for today\'s two steps: https://fictional.invalid/moves.html';
- };
- const result=await briefing({id:'brief-promise-decision'},{store,query,provider,now}),content=noteOf(store,result);
- assert.equal(seen.current_decision.source,'routines/next-action/'+today+'/decision.md');
- assert.equal(seen.current_decision.for_you,FOR_YOU);assert.equal(seen.current_decision.nothing,false);
- assert.ok(seen.action_artifacts.some(a=>a.kind==='daily-round-choice'&&a.link==='https://fictional.invalid/moves.html'&&a.content===FOR_YOU));
- assert.match(contract,/today’s daily round chose for the owner/);
- assert.equal(writes,2,'a first "Next:" line without the round\'s choice asks for the one rewrite');
- assert.ok(feedback.some(reason=>/daily round chose for you/.test(reason)&&reason.includes('https://fictional.invalid/moves.html')));
- assert.match(content,/^Next: reply with the numbers you want for today's two steps: https:\/\/fictional\.invalid\/moves\.html$/m);
- const final=query.rows('job_receipts').find(row=>row.kind==='brief-final-check');
- assert.equal(final.has_action,true,'something waits for the person\'s decision');assert.ok(!(final.reasons||[]).includes('nothing waits for your decision'));
+ fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-WORD: evening\n```\n');
+ const provider=async input=>readerFails(input)||'A fictional draft the reader refuses.';
+ const result=await briefing({id:'brief-promise-round-rule'},{store,query,provider,now}),content=noteOf(store,result);
+ assert.equal(result.fallback,true);assert.doesNotMatch(content,/evening/);
+ assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),['Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.']);
 });
 
 test('the short fallback\'s "Next:" line is the daily round\'s own choice of today',async t=>{

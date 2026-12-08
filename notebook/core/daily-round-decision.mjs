@@ -21,25 +21,30 @@ export function sectionOf(markdown,heading){
 const oneLine=text=>String(text||'').split(/\s+/).filter(Boolean).join(' ');
 // "nothing today, because ..." (the recipe's words for a day with nothing for the person).
 const NOTHING=/^\W*(?:for you today\W*)?nothing\b/i;
-// The card's id the record opens the section with ("ship-list-2026-12-05: ..."), which is for the programs.
-const CARD_ID=/^\(?[A-Za-z]\w*(?:-\w+){2,}\)?\s*:\s*/;
-const FIELD=/^\s*(WHAT|IF IGNORED|NEXT|LINK)\s*:\s*(.*)$/i;
+// The card's id ("ship-list-2026-12-05"), which is for the programs: the record writes it on a line
+// of its own or before a colon, and the person never needs to read it.
+const ID_LINE=/^\W*([A-Za-z]\w*(?:-\w+){2,})\W*$/,ID_HEAD=/^\(?([A-Za-z]\w*(?:-\w+){2,})\)?\s*:\s*/;
+// The card the recipe asks for has WHAT, IF IGNORED, NEXT and LINK on lines of their own. What
+// happens if it is ignored is the card's, not the step's; the rest is read in the order written.
+const IGNORED=/^\s*IF IGNORED\s*:/i,LABEL=/^\s*(?:WHAT|NEXT|LINK)\s*:\s*/i;
 const LINKS=/https?:\/\/[^\s<>()"']+/g;
 
 // Today's decision of the daily round, or null when it wrote none today or did not finish. Never an
-// older day's: a decision is the choice of its own day. {id, day, source, file, for_you, nothing,
-// line, links}: for_you is the section as written, line what it asks of the person in one line.
+// older day's: a decision is the choice of its own day. {id, day, source, file, card, for_you,
+// nothing, line, links}: for_you is the section as written, line what it asks of the person in one
+// line (without the card's id), card the id of the card it shows, or null.
 export function roundDecision(root,day){
  if(!DECISION_DAY.test(String(day||'')))return null;
  let text;try{text=fs.readFileSync(decisionFile(root,day),'utf8');}catch{return null;}
  if(!text.trim()||text.includes(STAND_IN))return null;
  const forYou=sectionOf(text,'For you today');
  if(!forYou)return null;
- const first=forYou.split('\n').find(line=>line.trim())||'',nothing=NOTHING.test(first);
- // The card the recipe asks for: WHAT, IF IGNORED, NEXT and LINK on lines of their own. Its NEXT
- // opens the line, with what is ready and the link; what happens if ignored is the card's, not the step's.
- const fields=Object.fromEntries(forYou.split('\n').map(l=>FIELD.exec(l)).filter(Boolean).map(m=>[m[1].toUpperCase(),m[2].trim()]));
- const line=fields.NEXT?oneLine([fields.NEXT,fields.WHAT,fields.LINK].filter(Boolean).join(' ')):oneLine(forYou).replace(CARD_ID,'');
+ let card=null,lines=forYou.split('\n').filter(l=>l.trim()).filter(l=>{const id=ID_LINE.exec(l);if(id)card??=id[1];return !id;});
+ // "nothing today, because ..." can be followed by the questions only the person can answer (the
+ // recipe's weekly numbers): those still need them today.
+ if(lines.length&&NOTHING.test(lines[0]))lines=lines.slice(1);
+ let line=oneLine(lines.filter(l=>!IGNORED.test(l)).map(l=>l.replace(LABEL,'')).join(' '));
+ const head=ID_HEAD.exec(line);if(head){card??=head[1];line=line.slice(head[0].length);}
  const links=[...new Set([...line.matchAll(LINKS)].map(m=>m[0].replace(/[.,;:!?]+$/,'')))];
- return {id:'next-action-'+day,day,source:'routines/next-action/'+day+'/decision.md',file:true,state:'selected',for_you:forYou,nothing,line:nothing?'':line,links};
+ return {id:'next-action-'+day,day,source:'routines/next-action/'+day+'/decision.md',file:true,state:'selected',card,for_you:forYou,nothing:!line,line,links};
 }
