@@ -7,7 +7,7 @@
 #   probe-browser.py <public address> <words that page must show>
 #
 # Prints one line per promise, in test.sh's own PASS / FAIL form:
-#   offered  the chat is offered browser_navigate and browser_snapshot (not only browser_exec)
+#   offered  the chat is offered browser_exec, Hermes 1.0's one browser tool
 #   local    a page served inside the container comes back word for word
 #   public   the public page opens and its text holds the words
 import http.server
@@ -37,21 +37,30 @@ def call(name, args):
         return {"success": False, "error": str(raw)[:400]}
 
 
+READ_PAGE_CODE = """
+import json
+new_tab({url!r})
+wait_for_load()
+body = js('document.body ? document.body.innerText : ""')
+print('GODSPEED-PAGE ' + json.dumps({{'title': js('document.title'), 'text': body}}))
+"""
+
+
 def read_page(url):
-    """browser_navigate, then the whole page through browser_snapshot: (title, text, error)."""
+    """browser_exec opens the page and prints its title and text: (title, text, note)."""
     t0 = time.time()
-    nav = call("browser_navigate", {"url": url})
-    if not nav.get("success"):
-        return "", "", f"browser_navigate: {nav.get('error', nav)}"
-    snap = call("browser_snapshot", {"full": True})
-    if not snap.get("success"):
-        return nav.get("title", ""), "", f"browser_snapshot: {snap.get('error', snap)}"
-    return nav.get("title", ""), snap.get("snapshot", ""), f"{time.time() - t0:.1f}s"
+    res = call("browser_exec", {"code": READ_PAGE_CODE.format(url=url), "timeout_s": 120})
+    out = str(res.get("output", ""))
+    marker = [line for line in out.splitlines() if line.startswith("GODSPEED-PAGE ")]
+    if not res.get("success") or not marker:
+        return "", "", f"browser_exec: {res.get('error') or out[-300:] or res}"
+    shown = json.loads(marker[-1][len("GODSPEED-PAGE "):])
+    return shown.get("title") or "", shown.get("text") or "", f"{time.time() - t0:.1f}s"
 
 
 offered = {d["function"]["name"] for d in model_tools.get_tool_definitions(
     enabled_toolsets=["hermes-telegram"], quiet_mode=True)}
-want = {"browser_navigate", "browser_snapshot"}
+want = {"browser_exec"}
 say(want <= offered, "the assistant is offered its own browser tools",
     "offered: " + (", ".join(sorted(n for n in offered if n.startswith("browser_"))) or "no browser tool"))
 
@@ -76,7 +85,8 @@ server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     title, text, note = read_page(f"http://127.0.0.1:{server.server_address[1]}/")
-    say(token in text and title == "Godspeed browse check",
+    # Hermes 1.0 puts a marker emoji in front of the title of the page it drives ("🐴 GitHub - ..."), so the title is found in it, not equal to it.
+    say(token in text and "Godspeed browse check" in title,
         "the assistant's browser reads a page word for word", note if token in text else f"{note}; got: {text[:200]!r}")
 
     title, text, note = read_page(PUBLIC_URL)
@@ -86,7 +96,7 @@ try:
 finally:
     server.shutdown()
     try:
-        from tools.browser_tool_lifecycle import cleanup_browser
+        from browser.session_lifecycle import cleanup_browser
         cleanup_browser(TASK)
     except Exception:
         pass

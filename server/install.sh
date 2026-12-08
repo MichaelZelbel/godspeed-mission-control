@@ -65,8 +65,26 @@ export KB_SELF_URL
 # kit-bootstrap main as merged for it (#3 and #4), the same commit its Windows setup is built with;
 # 2.0.0-beta.15 pins main as merged for #5 (the old Windows folder names move; it changes only
 # Windows files, so a server runs the same code as before), again the same as its Windows setup.
-KB_PIN="2988dc9a93bf6a3c918894fa430ed5ee262a900e"
+# 2.0.0-beta.41 pins the tag v2.19 (its commit): the only change from the commit before is that
+# kb_install_hermes honours KB_HERMES_COMMIT, which this installer does not set because it installs
+# Hermes itself, pinned, a few lines into phase 1.
+KB_PIN="5d5071eb5b26c148a4b25d7c77357c84f803aa50"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
+
+# The Hermes this Godspeed was tested with: the one file notebook/core/hermes-tested.json names it,
+# and nothing else in this script names a Hermes version. Read from this checkout (the image's kit,
+# or the kit this script sits in) when there is one, otherwise from the public stage, because a
+# script arriving through a pipe has no file beside it. Prints the 40-character commit, or nothing.
+HERMES_TESTED_URL="${HERMES_TESTED_URL:-${KB_SELF_URL%/server/install.sh}/notebook/core/hermes-tested.json}"
+hermes_tested_commit() {
+  local json="" here="" f
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"; fi
+  for f in "${KB_KIT_DIR:+$KB_KIT_DIR/notebook/core/hermes-tested.json}" "${here:+$here/../notebook/core/hermes-tested.json}"; do
+    if [ -n "$f" ] && [ -s "$f" ]; then json="$(cat "$f")"; break; fi
+  done
+  [ -n "$json" ] || json="$(curl -fsSL "$HERMES_TESTED_URL" 2>/dev/null)" || true
+  printf '%s' "$json" | tr -d '\n\r' | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p'
+}
 
 # The agent cage (see "The agent cage" in phase 1): one file from kit-bootstrap at its
 # own immutable tag, checked against this hash before it runs. A bump is these two lines;
@@ -300,7 +318,14 @@ WHY
     # Its output is kept, not thrown away: when it stops, the reason is in the log
     # and the reader is told where, instead of being sent to run it again blind.
     HERMES_LOG="$AI_HOME/hermes-install.log"
-    su - "$AI_USER" -c 'curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash' > "$HERMES_LOG" 2>&1 \
+    # Pinned to the Hermes this Godspeed was tested with, so two installs a day apart run the
+    # same Hermes. Hermes' own installer takes the commit (and saves no update channel, so
+    # `hermes update` keeps offering newer stable releases).
+    HERMES_COMMIT="$(hermes_tested_commit)"
+    [ -n "$HERMES_COMMIT" ] || die "could not read which Hermes version this Godspeed was tested with
+   (notebook/core/hermes-tested.json), so Hermes was not installed. Check the machine has
+   internet, then run this one line again."
+    su - "$AI_USER" -c "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --commit $HERMES_COMMIT" > "$HERMES_LOG" 2>&1 \
       || die "the Hermes installer did not finish for '$AI_USER'. Its output is in
    $HERMES_LOG; the last lines say why. Fix that, then run this one line again."
     chown "$AI_USER":"$AI_USER" "$HERMES_LOG" 2>/dev/null || true

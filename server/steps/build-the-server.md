@@ -21,7 +21,7 @@ for a human reading along, or for finding which step broke.
    which can reach almost nothing. On a server the leash cannot be a question,
    so it has to be the walls.
 3. **Hermes, for that account.** Root runs Hermes' own installer as `ai`
-   (`curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`). It
+   (`curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d`, the commit named in `notebook/core/hermes-tested.json`). It
    brings its own Python and Node; `ripgrep` is optional and it says so. Its
    output is kept in `/home/ai/hermes-install.log`, and when it stops the
    installer names that file instead of sending you to run it again blind.

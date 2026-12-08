@@ -117,10 +117,50 @@ answer=$(sh "$READER" withdrawn "$work/stage.json" "$work/public.json") || unrea
 product=$(sh "$READER" "$work/stage.json" get productCommit) || unreadable "$stage_url" ''
 engine_commit=$(sh "$READER" "$work/stage.json" get kitBootstrap.unixEngineCommit) || unreadable "$stage_url" ''
 
+# The Hermes this version was tested with, from the product commit this stage names (the one file,
+# notebook/core/hermes-tested.json, that names it). The shared installer installs exactly that
+# commit when Hermes is not on this computer yet, so two people who install a day apart run the
+# same Hermes; a Hermes already here is left as it is. Read before anything is installed.
+hermes_url=https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/$product/notebook/core/hermes-tested.json
+KB_HERMES_COMMIT=''
+if curl -fsL "$hermes_url" -o "$work/hermes-tested.json" 2>/dev/null; then
+  KB_HERMES_COMMIT=$(tr -d '\n\r' < "$work/hermes-tested.json" | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')
+fi
+if [ -n "$KB_HERMES_COMMIT" ]; then
+  export KB_HERMES_COMMIT
+elif ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+  # Only a computer that has no Hermes yet needs the number; one that has it keeps the one it has.
+  stop "Nothing was installed and nothing on this computer was changed, because the Hermes version this Godspeed was tested with could not be read from $hermes_url."
+fi
 export GODSPEED_PRODUCT_REF=$product
 export GODSPEED_STARTER_REF=$product
 # The shared installer adds Hermes here; keep it visible to the notebook hook.
 export PATH="$HOME/.local/bin:$PATH"
+# Hermes, pinned, before the shared installer runs. The shared installer's own Hermes step only
+# honours the pin from kit-bootstrap v2.19, and a stage may still name an older one, so this
+# installs the tested Hermes here when none is on this computer (the same test the shared
+# installer uses); it then finds Hermes already here and leaves it alone. Stops, rather than
+# going on unpinned, when it cannot.
+if [ -n "${KB_HERMES_COMMIT:-}" ] && ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+  # Hermes' installer needs Git, and the shared installer that adds Git runs after this, so a
+  # fresh Ubuntu desktop (which has no Git) gets it here the way the shared installer does it:
+  # apt-get, through sudo unless this is root. A Mac's Git comes from Hermes' own installer,
+  # through the Homebrew checked above.
+  if ! command -v git >/dev/null 2>&1 && [ "$(uname -s)" != Darwin ] && command -v apt-get >/dev/null 2>&1; then
+    echo "Installing Git (Hermes needs it)..." >&2
+    as_root=sudo; [ "$(id -u)" -ne 0 ] || as_root=''
+    { $as_root apt-get update -y >/dev/null && $as_root apt-get install -y git >/dev/null; } || true
+  fi
+  command -v git >/dev/null 2>&1 || stop "Nothing else was installed, because Hermes needs Git, which is not on this computer and could not be installed. Install it (on Ubuntu or Debian: sudo apt-get install -y git), then paste the Godspeed line again."
+  echo "Installing Hermes (the version this Godspeed was tested with)..." >&2
+  hermes_log=$(mktemp)
+  curl -fsSL https://hermes-agent.nousresearch.com/install.sh 2>/dev/null | bash -s -- --non-interactive --commit "$KB_HERMES_COMMIT" >"$hermes_log" 2>&1 || true
+  if ! command -v hermes >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/hermes" ]; then
+    said=$( { grep -v '^[[:space:]]*$' "$hermes_log" || true; } | tail -n 1 | tr -d '\033' | sed 's/\[[0-9;]*m//g'); rm -f "$hermes_log"
+    stop "Nothing else was installed, because Hermes (the version this Godspeed was tested with) could not be installed${said:+. Its installer said: $said}. Paste the Godspeed line again once that is fixed."
+  fi
+  rm -f "$hermes_log"
+fi
 ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$engine_commit/setup-godspeed.sh
 STARTER=https://github.com/MichaelZelbel/godspeed-mission-control.git
 KB_BRANCH=$engine_commit

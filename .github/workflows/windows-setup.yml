@@ -36,7 +36,9 @@ env:
   # cbe395a88a1cfd366ede8b80c01ec086b34527c3, and 2.0.0-beta.7 and 2.0.0-beta.8 with
   # 5364e82b44ab0b093e04262c680a21d666faf5e1 (their stage files name it as windowsBootstrapCommit). A
   # release that changes it changes it here, together with KB_PIN in server/install.sh.
-  KIT_BOOTSTRAP_COMMIT: 2988dc9a93bf6a3c918894fa430ed5ee262a900e
+  # 5d5071eb5b26c148a4b25d7c77357c84f803aa50 (the tag v2.19, 2.0.0-beta.41): only lib.sh differs from
+  # the commit before, by a Hermes pin the Windows setup does not use.
+  KIT_BOOTSTRAP_COMMIT: 5d5071eb5b26c148a4b25d7c77357c84f803aa50
 jobs:
   setup:
     name: windows setup

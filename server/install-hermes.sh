@@ -37,7 +37,7 @@ SAFE=19000
 # tag. They carry the behaviour this script must not re-learn the hard way:
 # terminal.cwd is the only lever that moves the agent, a failed one-shot still
 # exits 0, and `hermes config set` replaces a list.
-LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/v2.18/lib.sh"
+LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/v2.19/lib.sh"
 # The Docker image carries its own copy at the same pin (KB_BOOTSTRAP_DIR), so an image
 # runs exactly the code it was built and tested with.
 if [ -n "${KB_BOOTSTRAP_DIR:-}" ] && [ -s "$KB_BOOTSTRAP_DIR/lib.sh" ]; then
@@ -148,7 +148,19 @@ say "Installing Hermes"
 if command -v hermes >/dev/null 2>&1; then
   ok "already installed: $(hermes --version 2>&1 | head -1)"
 else
-  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash \
+  # The Hermes this Godspeed was tested with (notebook/core/hermes-tested.json, the one place that
+  # names it): this script sits in the kit, so the file is beside it; run on its own, it is read
+  # from the public stage. Hermes' installer saves no update channel for a pinned commit.
+  HERMES_TESTED_JSON=""
+  for f in "${KB_KIT_DIR:+$KB_KIT_DIR/notebook/core/hermes-tested.json}" "${BASH_SOURCE[0]:+$(dirname "${BASH_SOURCE[0]}")/../notebook/core/hermes-tested.json}"; do
+    if [ -n "$f" ] && [ -s "$f" ]; then HERMES_TESTED_JSON="$(cat "$f")"; break; fi
+  done
+  [ -n "$HERMES_TESTED_JSON" ] || HERMES_TESTED_JSON="$(curl -fsSL "${HERMES_TESTED_URL:-https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/beta/notebook/core/hermes-tested.json}" 2>/dev/null)" || true
+  HERMES_COMMIT="$(printf '%s' "$HERMES_TESTED_JSON" | tr -d '\n\r' | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p')"
+  [ -n "$HERMES_COMMIT" ] || die "could not read which Hermes version this Godspeed was tested with
+   (notebook/core/hermes-tested.json), so Hermes was not installed. Check the machine has
+   internet, then run this again."
+  curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --commit "$HERMES_COMMIT" \
     || die "the installer did not finish. Read what it printed above; it is
    usually a missing build tool, and it names the one it wants."
 fi
