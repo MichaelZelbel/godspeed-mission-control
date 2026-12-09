@@ -40,6 +40,7 @@ import {visibleRows,knowledgeContext} from './visibility.mjs';
 import {chatContext,chatBarcodes,chatAttachments,retrievedContext,collectionWriteSnapshot,noteWriteSnapshot} from './chat-context.mjs';
 import {addonDeadlines} from './addon-deadlines.mjs';
 import {personalOperation,conversationOperations,validateConversationOperations,operationContract,requestIdentity} from './personal-operations.mjs';
+import {awaitFoodTable} from './food-operations.mjs';
 import {TRACKER_OPERATIONS} from './tracker-operations.mjs';
 import {cycleTracker} from './cycle-operations.mjs';
 import {asksForbidden,declineReply,lang as cycleLanguage} from './cycle.mjs';
@@ -760,7 +761,7 @@ export class Domains {
           if(name==='conversation-chat'&&structured.operations!==undefined){
             if(!Array.isArray(structured.operations))throw Error('operations must be a list');
             // A slip question the checks leave out (R15) is taken out of the answer's operations.
-            const checked=structured.operations.filter(op=>!(input.retained_coach_reply&&op.type==='coach-reply'&&op.id===input.talk_id)),kept=validateConversationOperations(this,input,checked);
+            const checked=structured.operations.filter(op=>!(input.retained_coach_reply&&op.type==='coach-reply'&&op.id===input.talk_id)),kept=(await awaitFoodTable(this,checked),validateConversationOperations(this,input,checked));
             structured.operations=structured.operations.filter(op=>!checked.includes(op)||kept.includes(op));
           }
           break;

@@ -404,6 +404,9 @@ function foodChecks(domains,message,op){
 const askable=(domains,input,message,op)=>{try{const quote=op.source_quote;if(typeof quote!=='string'||!quote||!message.includes(quote)||!/[\p{L}\p{N}]/u.test(quote))return false;charmChecks(domains,message,op,input.conversation_id);return true;}catch{return false;}};
 // Checks the operations against the message and returns the ones that go ahead: every one, or the
 // error that stops them, except a slip question that cannot go ahead, which is left out (R15).
+// A result that is still a Promise is work not done yet: it must never be saved as a receipt's result
+// (9 December 2026: a meal tracked while the food table downloaded was kept as {} and lost).
+const notDone=result=>{if(typeof result?.then==='function')throw Error('That operation is not finished yet, so nothing was saved. Please try again.');return result;};
 export function validateConversationOperations(domains,input,operations){
  if(!Array.isArray(operations)||operations.length>10)throw Error('Invalid conversation operations');
  const message=String(input.message||input.messages?.filter(m=>m.role==='user').at(-1)?.content||'');
@@ -556,7 +559,7 @@ export function validateConversationOperations(domains,input,operations){
  // again only said "Previous operation needs review".
  const trial=staged(domains,rehearsal(domains.store)),exists={'coach-reply':['coach_talks','id'],'coach-close':['coach_talks','id'],'habit-agree':['coach_talks','talk_id'],'habit-observe':['habits','id']};
  for(const operation of operations){
-  if(!outsideRecords(domains,operation)){personalOperation(trial,{...operation});continue;}
+  if(!outsideRecords(domains,operation)){notDone(personalOperation(trial,{...operation}));continue;}
   nativeArguments(operation);const [table,field]=exists[operation.type]||[];
   if(table&&!domains.query.rows(table).some(r=>r.id===operation[field]))throw Error('Choose an existing '+(table==='habits'?'habit':'coaching talk'));
  }
@@ -599,7 +602,7 @@ export function conversationOperations(domains,input,operations){
   for(const [i,operation] of operations.entries()){
    if(outside[i])continue;const id=receipt(i),previous=view.get('command_receipts',id);
    if(previous){if(previous.state!=='verified')throw Error('Previous operation needs review');results[i]=previous.result;continue;}
-   results[i]=personalOperation(records,{...operation,source_id:sourceId});view.save('command_receipts',{id,state:'verified',source_id:sourceId,operation:operation.type,result:results[i]});
+   results[i]=notDone(personalOperation(records,{...operation,source_id:sourceId}));view.save('command_receipts',{id,state:'verified',source_id:sourceId,operation:operation.type,result:results[i]});
   }
   if(!outside.some(Boolean))view.save('command_receipts',{id:planId,state:'verified',source_id:sourceId,plan_hash:digest,operations,results});
  });
