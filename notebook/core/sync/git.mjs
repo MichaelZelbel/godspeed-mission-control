@@ -34,6 +34,7 @@ export function commitIdentity(store){
 }
 export function readSyncConfig(state){try{return JSON.parse(fs.readFileSync(path.join(state,'sync-config.json'),'utf8'));}catch{return null;}}
 export const folderModeRefusal='This notebook already syncs through the folder\'s own repository, so a separate repository cannot be connected here';
+export const besideOwnRefusal='This notebook keeps its knowledge beside your own repository, so it cannot be moved to another one here. Keep using the repository it is connected to.';
 const posix=file=>file.split(path.sep).join('/');
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return null;}};
 const mergeReview=c=>c?.kind==='git'&&typeof c.remote_commit==='string'&&typeof c.path==='string'&&shared(c.path);
@@ -276,6 +277,11 @@ export class FileSync {
     // {"enabled":true} and wrote its ignore file over the owner's.
     if(this.folder)throw new Error(folderModeRefusal);
     if(!remoteUrl||!/^(https:\/\/github\.com\/|git@github\.com:)/.test(remoteUrl))throw new Error('Use a private GitHub repository URL');
+    // (9 December 2026) Beside an owner's own repository the first join keeps the owner's files
+    // unreviewed (-X ours, integrate), so moving to a repository other computers already use would
+    // write over their pages without a word. A new address is refused there, before anything is written.
+    const [urls,push]=this.gitDir?this.originUrls():[[],[]];
+    if((urls.length||push.length)&&!(urls.length===1&&urls[0]===remoteUrl&&!push.length))throw new Error(besideOwnRefusal);
     if(!this.gitDir&&this.foreignRepository()){
       const dir=path.join(this.store.state,'sync.git');fs.mkdirSync(this.store.state,{recursive:true});
       this.git(['init','--bare','--initial-branch='+this.branch,dir],this.store.state);this.git(['config','core.bare','false'],dir);this.gitDir=dir;
@@ -289,12 +295,14 @@ export class FileSync {
     // went to the old one, checked as private only when it was connected. Origin is now exactly the
     // address just checked (no second address, no separate push address), and the old repository's
     // branch is forgotten, so the next round meets the new one the way a first connect does.
-    let urls=[],push='';try{urls=this.git(['config','--get-all','remote.'+this.remote+'.url']).split('\n');}catch{}try{push=this.git(['config','--get-all','remote.'+this.remote+'.pushurl']);}catch{}
-    if(urls.length===1&&urls[0]===remoteUrl&&!push)return;
-    if(!urls.length&&!push)return void this.git(['remote','add',this.remote,remoteUrl]);
-    this.git(['config','--replace-all','remote.'+this.remote+'.url',remoteUrl]);if(push)this.git(['config','--unset-all','remote.'+this.remote+'.pushurl']);
+    const [now,pushNow]=this.originUrls();
+    if(now.length===1&&now[0]===remoteUrl&&!pushNow.length)return;
+    if(!now.length&&!pushNow.length)return void this.git(['remote','add',this.remote,remoteUrl]);
+    this.git(['config','--replace-all','remote.'+this.remote+'.url',remoteUrl]);if(pushNow.length)this.git(['config','--unset-all','remote.'+this.remote+'.pushurl']);
     try{this.git(['update-ref','-d','refs/remotes/'+this.remote+'/'+this.branch]);}catch{}
   }
+  // Origin's addresses as configured, before any rewriting Git's settings ask for: [fetch, push].
+  originUrls(){const all=key=>{try{return this.git(['config','--get-all','remote.'+this.remote+'.'+key]).split('\n').filter(Boolean);}catch{return [];}};return [all('url'),all('pushurl')];}
   // (9 December 2026) Whether `bytes` are `name` as the product shipped it, line endings aside: the
   // starter's copy, or a packaged recipe as its package last put it here (its ledger,
   // packaged-skills.mjs). Such a file is nobody's writing, so a first join may replace it unreviewed.
@@ -632,19 +640,26 @@ export class FileSync {
       // file both sides hold with different bytes is now held, as a conflict of a later round is: this
       // computer keeps its version, the notebook keeps its own, and one review lets the owner choose.
       // A file here exactly as the product shipped it (shipped), or one that differs only in its line
-      // endings, loses nobody's writing, and the notebook's version is taken unreviewed, as before.
-      // Records stay the identity merge's (above).
+      // endings, loses nobody's writing, and the notebook's version is taken unreviewed, as before;
+      // where the notebook's is the shipped one, this computer's writing is taken into the merge
+      // unreviewed instead. A review the owner already settled for the same other version (a first
+      // join that failed after it and runs again) is not raised again: the file here is the decision,
+      // as for a conflict of a later round. Records stay the identity merge's (above).
       if(merging&&firstJoin&&!this.gitDir){
         const both=this.names(['diff','--name-only','-z','--no-renames','--diff-filter=M',localHead,remoteCommit],dir).filter(n=>shared(n)&&!isCarriedPath(n)&&!planned.has(n));
         const blobs=readBlobs((args,options)=>this.gitBytes(args,dir,options),both.flatMap(n=>[localHead+':'+n,remoteCommit+':'+n]));
         const record=(bytes,name)=>{try{return !!decode(bytes.toString('utf8'),name);}catch{return false;}},ledger=readJson(path.join(this.store.state,'packaged-skills.json'));
+        const take=(name,bytes)=>{atomic(path.join(dir,...name.split('/')),bytes);this.git(['--literal-pathspecs','add','--',name],dir);};
         both.forEach((name,i)=>{
           const local=blobs[2*i],remote=blobs[2*i+1];
           if(!local||!remote||isRecordPath(name)&&(record(local,name)||record(remote,name)))return;
           if(held.has(name))return hold(name);
           if(normalized(local)===normalized(remote)||this.shipped(name,local,ledger))return;
-          const id=hash(name).slice(0,24);
-          atomic(path.join(this.store.root,'conflicts',id+'.json'),JSON.stringify(reviewItem(id,name,{base:null,local,remote},remoteCommit,{reason:'Both computers had this file before they first synced'}),null,2));
+          if(this.shipped(name,remote,ledger))return take(name,local);
+          const id=hash(name).slice(0,24),file=path.join(this.store.root,'conflicts',id+'.json'),previous=readJson(file),live=path.join(this.store.root,...name.split('/'));
+          const reviewed=typeof previous?.remote==='string'?Buffer.from(previous.remote,previous.encoding==='base64'?'base64':'utf8'):null;
+          if(previous?.resolved_at&&(previous.remote_commit===remoteCommit||reviewed?.equals(remote))&&fs.existsSync(live))return take(name,fs.readFileSync(live));
+          atomic(file,JSON.stringify(reviewItem(id,name,{base:null,local,remote},remoteCommit,{reason:'Both computers had this file before they first synced'}),null,2));
           hold(name);
         });
       }
