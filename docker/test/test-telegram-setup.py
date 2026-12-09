@@ -56,6 +56,12 @@ def fwd(p):
     return p.replace("\\", "/")
 
 
+# (9 December 2026) A Docker server with no owner named makes its own start code; the plain-flow
+# scenarios below start from a state that already holds this one, so they can send "/start <code>".
+DOCKER_CODE = "dockerStartCode0123456789"
+CLAIM = "/start " + DOCKER_CODE
+
+
 FAKE_HERMES = r'''
 import json, os, sys, time
 d = os.environ["FAKE_DIR"]; a = sys.argv[1:]
@@ -218,7 +224,7 @@ runpy.run_path(program, run_name="__main__")
 
 
 def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, prepare=None, state=None,
-                 hermes_config=None, block_http=False, scratch=None):
+                 hermes_config=None, block_http=False, scratch=None, seed_code=True):
     print("== %s" % name)
     tmp = tempfile.mkdtemp(prefix="tg-setup-", dir=scratch)
     attempts = Path(tmp) / "blocked-http"
@@ -244,6 +250,9 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
     if hermes_config is not None:
         with open(os.path.join(home, ".hermes", "config.yaml"), "w") as f:
             f.write(hermes_config)
+    if seed_code and not (extra_env or {}).keys() & {"GODSPEED_TELEGRAM_OWNER", "GODSPEED_TG_FLOW"} \
+            and not (state or {}).get("start_code"):
+        state = dict(state or {}, start_code=DOCKER_CODE)
     if state is not None:
         # A setup that stopped part way, with what an earlier version had kept by then.
         os.makedirs(os.path.join(home, ".godspeed"))
@@ -624,7 +633,7 @@ def test_endpoint_subprocess_diagnostics():
 def test_happy():
     r = scenario_run("the happy path: Start, two codes, three answers, set up", {
         "users": USERS,
-        "start": [{"from": 111, "text": "/start"}, {"from": 999, "text": "hi, is this yours?"}],
+        "start": [{"from": 111, "text": CLAIM}, {"from": 999, "text": "hi, is this yours?"}],
         "rules": [
             {"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "openai-codex"}]},
             {"when": "already have a Mission Control", "do": [{"from": 111, "press": "repo:fresh"}]},
@@ -688,6 +697,53 @@ def test_happy():
     check("started again once done, it does nothing", again.returncode == 0 and len(r["fake"].sent) == sent_before)
 
 
+def test_docker_start_link():
+    print("== a Docker server with no owner named: only the start link makes an owner")
+    def talk(*texts):
+        return [{"from": 111, "text": t} for t in texts]
+    # 1. No code: a private message, even one waiting from before the start, is not claimed.
+    r = scenario_run("no owner named: a message without the code, a backlog message, then the link's code", {
+        "users": USERS,
+        "start": [{"from": 999, "text": "hi, first!"}, {"from": 999, "text": "/start"},
+                  {"from": 999, "text": "/start wrongcode"}, {"from": 111, "text": "/start " + DOCKER_CODE}],
+        "rules": [{"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "openai-codex"}]},
+                  {"when": "already have a Mission Control", "do": [{"from": 111, "press": "repo:fresh"}]},
+                  {"when": "morning brief", "do": [{"from": 111, "press": "brief:no"}]}]},
+        timeout=60, seed_code=False, state={"start_code": DOCKER_CODE})
+    check("the stranger's messages, the backlog among them, do not make an owner",
+          r["state"].get("owner_id") == 111 and not any_has(r["to"](999), "Hi Eve", "Three short steps"))
+    code = r["state"].get("start_code", "")
+    check("the code kept in the state is the one the link carries", code == DOCKER_CODE)
+    check("the log carries the link with the bot's username and that code, and no token",
+          "https://t.me/test_godspeed_bot?start=%s" % code in r["log"] and TOKEN not in r["log"])
+    check("the claim worked only with the code in the link's message", r["state"].get("owner_id") == 111)
+    check("the setup was handed on to the owner and finished", r["rc"] == 0 and r["state"].get("done") is True)
+    r0 = scenario_run("no owner named: a first start makes the code", {"users": USERS, "start": []}, timeout=6, seed_code=False)
+    made = r0["state"].get("start_code", "")
+    check("a start code is made once and kept in the state", len(made) >= 16 and "?start=%s" % made in r0["log"])
+    # 2. Without any right message nobody becomes the owner (the setup keeps waiting).
+    r = scenario_run("no owner named: nobody sends the code", {
+        "users": USERS, "start": [{"from": 111, "text": "/start"}, {"from": 111, "text": "hello"}]},
+        timeout=8, seed_code=False)
+    check("with no code sent, nobody is the owner", not r["state"].get("owner_id") and r["rc"] == "timeout")
+    check("a non-owner is told where the server's start link is, not about a setup page",
+          any_has(r["to"](111), "docker compose logs godspeed | grep t.me", "/start followed by the code")
+          and not any_has(r["to"](111), "setup page"))
+    # 3. A restart keeps the same code.
+    r2 = scenario_run("no owner named: restarted", {"users": USERS, "start": []}, timeout=6,
+                      seed_code=False, state={"start_code": "keptCode0123456789abcd"})
+    check("a restart prints the same link", "?start=keptCode0123456789abcd" in r2["log"])
+    # 4. An owner named still claims as before, with no code.
+    r = scenario_run("an owner named claims without a code", {
+        "users": USERS, "start": [{"from": 999, "text": "/start"}, {"from": 111, "text": "hi"}],
+        "rules": [{"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "openai-codex"}]},
+                  {"when": "already have a Mission Control", "do": [{"from": 111, "press": "repo:fresh"}]},
+                  {"when": "morning brief", "do": [{"from": 111, "press": "brief:no"}]}]},
+        extra_env={"GODSPEED_TELEGRAM_OWNER": "@Anna"}, timeout=60)
+    check("the named owner takes it with any message, and no start link is made",
+          r["state"].get("owner_id") == 111 and "start_code" not in r["state"] and "t.me/" not in r["log"])
+
+
 def test_snags():
     r = scenario_run("every road back: an owner named, a code that ran out, a wrong address, a stop", {
         "users": USERS,
@@ -727,7 +783,7 @@ def test_snags():
 def test_found_repo():
     r = scenario_run("a repository called godspeed is already on their GitHub", {
         "users": USERS,
-        "start": [{"from": 111, "text": "/start"}],
+        "start": [{"from": 111, "text": CLAIM}],
         "rules": [
             {"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "more"}]},
             {"when": "^Which one[?]$", "do": [{"from": 111, "press": "deepseek"}]},
@@ -754,7 +810,7 @@ def test_key_provider():
     good, bad = "sk-or-good-0123456789abcdef", "sk-or-bad-0123456789abcdef"
     r = scenario_run("OpenRouter by key: a short answer, a key that fails, a key that works", {
         "users": USERS,
-        "start": [{"from": 111, "text": "/start"}],
+        "start": [{"from": 111, "text": CLAIM}],
         "rules": [
             {"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "openrouter"}]},
             {"when": "Send me your OpenRouter API key", "do": [{"from": 111, "text": "short"}]},
@@ -787,7 +843,7 @@ def test_scenario_key_model():
     model = "anthropic/claude-haiku-5.5"
     r = scenario_run("the scenario's configured model is installed before its key is checked", {
         "users": USERS,
-        "start": [{"from": 111, "text": "/start"}],
+        "start": [{"from": 111, "text": CLAIM}],
         "rules": [
             {"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "openrouter"}]},
             {"when": "Send me your OpenRouter API key", "do": [{"from": 111, "text": "sk-or-good-0123456789abcdef"}]},
@@ -1330,6 +1386,7 @@ if __name__ == "__main__":
     test_endpoint_request_attempt()
     test_endpoint_subprocess_diagnostics()
     test_happy()
+    test_docker_start_link()
     test_snags()
     test_found_repo()
     test_key_provider()

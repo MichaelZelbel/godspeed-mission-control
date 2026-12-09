@@ -146,6 +146,31 @@ put_files_in_place() {
   ok "compose.yaml is in $DIR, running $BASE_IMAGE"
 }
 
+# (9 December 2026) With a Telegram bot token and no owner named, only the start link the server
+# makes takes the bot (anybody can find a bot's name in Telegram's search). The link is in the
+# setup's log, which can take a few seconds to appear after the container is healthy; if it never
+# does, this says where to look and never stops the install.
+show_bot_link() {
+  # One check inside the container (so the token is never copied out): a token, no named owner, no
+  # claim yet and no bot already connected. Anything else has no new link to show.
+  docker compose exec -T godspeed sh -c '[ -n "$GODSPEED_TELEGRAM_TOKEN" ] && [ -z "$GODSPEED_TELEGRAM_OWNER" ] && ! grep -q "\"owner_id\"" /opt/data/.godspeed/telegram-setup.json 2>/dev/null && ! grep -q "^TELEGRAM_BOT_TOKEN=" /opt/data/.env 2>/dev/null' >/dev/null 2>&1 || return 0
+  local link="" _
+  for _ in $(seq 1 10); do
+    link="$(docker compose exec -T godspeed sh -c "grep -ho 'https://t\.me/[^ ]*' /opt/data/logs/godspeed-telegram-setup.log 2>/dev/null | tail -n 1" 2>/dev/null | tr -d '\r' || true)"
+    [ -n "$link" ] && break
+    sleep 2
+  done
+  if [ -n "$link" ]; then
+    say "Your Telegram bot"
+    echo "   Open this link in Telegram and press Start. Only that link makes you the owner:"
+    echo "     $link"
+  else
+    echo "   You gave a Telegram bot token, and the link that makes you its owner is not in the server's log yet. Run, in $DIR:"
+    echo "     docker compose logs godspeed | grep t.me"
+  fi
+  return 0
+}
+
 main() {
   set -euo pipefail
   # Which version, before anything is installed, downloaded or changed.
@@ -179,6 +204,7 @@ main() {
   [ "$(docker inspect -f '{{.State.Health.Status}}' godspeed 2>/dev/null)" = healthy ] \
     || die "the container did not come up. Read: cd $DIR && docker compose logs"
   ok "running"
+  show_bot_link
 
   say "Setting it up"
   # Setup asks questions, so it needs the keyboard even though this script came through a pipe.
