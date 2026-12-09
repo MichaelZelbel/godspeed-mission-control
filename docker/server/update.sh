@@ -59,6 +59,16 @@ version_newer() {
   [ "${#p[@]}" -gt "${#q[@]}" ]
 }
 
+# The image the running container really uses, which is what "newest" is judged by: the .env line
+# only says what the next start would use, and an install that stopped halfway could have left it
+# naming a version that never arrived. Empty when no container of this server is there to ask.
+running_image() {
+  local id
+  id="$(docker ps -a -q --filter "label=com.docker.compose.project=godspeed-mission-control" --filter "label=com.docker.compose.service=godspeed" 2>/dev/null | head -1)"
+  [ -n "$id" ] || return 0
+  docker inspect -f '{{.Config.Image}}' "$id" 2>/dev/null
+}
+
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
 # The tag of the release GitHub marks Latest.
@@ -117,7 +127,7 @@ main() {
   read_release_stage "$tag" "$work"
 
   installed="$(cat "$DIR/version" 2>/dev/null)"
-  running="$(sed -n 's/^GODSPEED_SERVER_IMAGE=//p' "$DIR/.env" | tail -1)"
+  running="$(running_image)"
   try="$(sed -n 's/^GODSPEED_IMAGE=//p' "$DIR/.env" | tail -1)"
   local newer=yes
   if [ -z "$try" ] && { [ "$running" = "$IMAGE" ] || { [ -n "$installed" ] && ! version_newer "$VERSION" "$installed"; }; }; then newer=no; fi

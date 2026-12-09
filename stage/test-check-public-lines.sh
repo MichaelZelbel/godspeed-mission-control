@@ -64,6 +64,13 @@ STAGE_RAW=\${GODSPEED_STAGE_RAW:-$RAW}
 STARTER=$HUB.git
 EOF
   cp "$d/install-godspeed.sh" "$d/installers/install-godspeed.sh"
+  cat > "$d/docker/install.sh" <<EOF
+# curl -fsSL $RAW/beta/docker/install.sh | bash
+GODSPEED_STAGE_RAW="\${GODSPEED_STAGE_RAW:-$RAW}"
+EOF
+  cat > "$d/docker/compose.yaml" <<EOF
+    image: \${GODSPEED_SERVER_IMAGE:-ghcr.io/michaelzelbel/godspeed-mission-control:latest}
+EOF
   cat > "$d/docker/server/install.sh" <<EOF
 # (the same file as $RAW/beta/docker/server/install.sh)
 GODSPEED_RAW_BASE="\${GODSPEED_RAW_BASE:-$RAW}"
@@ -131,6 +138,25 @@ printf 'GODSPEED_RAW="${GODSPEED_RAW:-%s/main}"\n' "$RAW" >> "$T/docker/server/i
 run "$T"
 same  "it is refused, however the line goes on after the branch name" "$CODE" 1
 holds "the file and the line are named" "$OUT" 'docker/server/install.sh:3:'
+
+printf 'The older Docker line reading main
+'
+tree "$T"
+printf 'RAW="${GODSPEED_RAW:-%s/main}"
+' "$RAW" >> "$T/docker/install.sh"
+run "$T"
+same  "it is refused" "$CODE" 1
+holds "the file and the line are named" "$OUT" 'docker/install.sh:3:'
+
+printf 'The Docker compose file naming main
+'
+tree "$T"
+printf '# fetched from %s/main/docker/compose.yaml
+' "$RAW" >> "$T/docker/compose.yaml"
+run "$T"
+same  "it is refused" "$CODE" 1
+holds "the file and the line are named" "$OUT" 'docker/compose.yaml:2:'
+holds "and both files are among those read" "$OUT" 'docker/install.sh'
 
 printf 'A web address with the slashes spelled out\n'
 tree "$T"
