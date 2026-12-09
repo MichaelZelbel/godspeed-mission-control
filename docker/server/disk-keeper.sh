@@ -8,8 +8,8 @@
 # /opt/godspeed-mission-control/.godspeed/ and runs it as root once a day (godspeed-disk-keeper.timer,
 # or a line in /etc/cron.d where the server has no systemd). In this order:
 #
-#   1. The server's temporary folders, /tmp and /var/tmp: an entry nothing in for 7 days goes,
-#      unless a running program has it or anything in it open, it is the system's own (systemd, X,
+#   1. The server's temporary folders, /tmp and /var/tmp: an entry that nothing in it was read, written
+#      to or changed in for 7 days (30 days in /var/tmp) goes, unless a running program has it or anything in it open, it is the system's own (systemd, X,
 #      tmux, ssh, Kerberos), it is a link, it is or holds a socket, a pipe, a device or another file
 #      system, or a folder in it cannot be read. Root removes a tree another account owns as that
 #      account (setpriv), so it never walks a tree someone else could change while it goes; a tree
@@ -28,7 +28,8 @@
 #
 # For its test (docker/server/test.sh) and nothing else: GODSPEED_HOST_ROOT (a folder that stands for
 # the server's /, for the temporary folders and the places it measures), GODSPEED_PROC (the /proc it
-# reads), GODSPEED_DISK_PERCENT (a reading) and GODSPEED_KEEPER_UID (the account it takes itself for).
+# reads), GODSPEED_DISK_PERCENT (a reading), GODSPEED_KEEPER_UID (the account it takes itself for) and
+# GODSPEED_NOW (the clock, in seconds: a file's change time cannot be set, so a test moves the clock).
 # Under a test (GODSPEED_TEST_RUN_DIR or NODE_TEST_CONTEXT set) it sweeps only temporary folders the
 # test made and marked with .godspeed-test-temp and asks only a stand-in for Docker inside the test's
 # folder; given any other folder, no folder at all, or another Docker, it stops before it does anything.
@@ -46,6 +47,7 @@ TEMP_FOLDERS=("$HOST/tmp" "$HOST/var/tmp")
 PROC="${GODSPEED_PROC:-/proc}"
 ME="${GODSPEED_KEEPER_UID:-$(id -u)}"
 TEMP_DAYS=7
+VAR_TMP_DAYS=30
 KEEP_BELOW=80
 TELL_AT=85
 TEST_MARK=.godspeed-test-temp
@@ -53,7 +55,8 @@ STATE="$DIR/.godspeed"
 RUNS="$STATE/disk-keeper-runs"     # one line per run: when (seconds) and the bytes it freed
 LOG="$DIR/disk-keeper.log"
 NOW="$(date +%s)"
-CUTOFF=$((NOW - TEMP_DAYS * 86400))
+[ -z "$HOST" ] || NOW="${GODSPEED_NOW:-$NOW}"   # the test's clock counts only with its stand-in for /
+CUTOFF=$((NOW - TEMP_DAYS * 86400))   # set again for each folder in sweep_temp
 
 FREED=0
 LINES=()
@@ -107,16 +110,17 @@ open_paths() {
 in_use() { ENTRY="$1" awk 'BEGIN { e = ENVIRON["ENTRY"] } { sub(/ \(deleted\)$/, "") } $0 == e || index($0, e "/") == 1 { found = 1; exit } END { exit !found }' "$OPEN"; }
 
 # What an entry holds, the way the container's keeper reads it (inspect in disk-keeper.mjs): live (a
-# socket, a pipe or a device, or another file system), recent (anything written in the last 7 days),
+# socket, a pipe or a device, or another file system), recent (anything read, written to or changed
+# inside the folder's days (a folder's access time is left out: this walk sets it): the newest of its access, modification and change time),
 # unreadable (a folder find could not read), or old; "old shared" when a folder in it is not root's
 # or others may write to it.
 inspect() { # <entry> <device of its temporary folder>
   local out rc
-  out="$(find "$1" -xdev -printf '%D %y %U %m %T@\n' 2>/dev/null)"; rc=$?
+  out="$(find "$1" -xdev -printf '%D %y %U %m %A@ %T@ %C@\n' 2>/dev/null)"; rc=$?
   printf '%s\n' "$out" | awk -v dev="$2" -v cutoff="$CUTOFF" -v rc="$rc" '
-    NF < 5 { next }
+    NF < 7 { next }
     $1 != dev || $2 ~ /^[spbcD]$/ { live = 1 }
-    $5 >= cutoff { recent = 1 }
+    $6 >= cutoff || $7 >= cutoff || ($2 != "d" && $5 >= cutoff) { recent = 1 }
     $2 == "d" && ($3 != 0 || substr($4, length($4) - 1, 1) ~ /[2367]/ || substr($4, length($4), 1) ~ /[2367]/) { shared = 1 }
     END { if (live) print "live"; else if (recent) print "recent"; else if (rc != 0) print "unreadable"; else if (shared) print "old shared"; else print "old" }'
 }
@@ -200,6 +204,7 @@ sweep_temp() {
   if open_paths > "$OPEN"; then OPEN_KNOWN=yes; else OPEN_KNOWN=no; fi
   for folder in "${FOLDERS[@]}"; do
     dev="$(stat -c %d -- "$folder")" || continue
+    case "$folder" in */var/tmp) CUTOFF=$((NOW - VAR_TMP_DAYS * 86400)) ;; *) CUTOFF=$((NOW - TEMP_DAYS * 86400)) ;; esac
     while IFS= read -r -d '' entry; do
       name="${entry##*/}"
       [ "$name" != "$TEST_MARK" ] || continue

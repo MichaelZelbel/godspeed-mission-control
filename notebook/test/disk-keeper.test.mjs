@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import net from 'node:net';import {spawn,spawnSync} from 'node:child_process';
-import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,tempFolders,SYSTEM_TEMP_FOLDERS,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,readHostDisk,underTest,KEEP_BELOW,TEMP_DAYS,TEST_TEMP_MARK} from '../core/disk-keeper.mjs';
+import {keepDisk,keeperLog,linuxOpenPaths,readDeclarations,readAccounts,tempFolders,SYSTEM_TEMP_FOLDERS,diskNotice,spacePlaces,biggestPlaces,freedSince,rememberRun,readKeeperRecord,readHostDisk,underTest,newestOf,KEEP_BELOW,TEMP_DAYS,VAR_TMP_DAYS,TEST_TEMP_MARK} from '../core/disk-keeper.mjs';
 
 // THE DISK KEEPER (8 December 2026) on throwaway folders: a made-up temporary folder, mission
 // control, assistant home and add-on. The disk's reading, the running programs and Docker are
@@ -24,7 +24,9 @@ function fixture(t){
  return Object.fromEntries(Object.entries(dirs).map(([k,v])=>[k,fs.realpathSync(v)]));
 }
 // One run on the fixture. Defaults: a desktop, no program has anything open, the disk at 50%.
-const run=(f,over={})=>keepDisk({root:f.root,home:f.home,kit:f.kit,tmpdir:f.tmp,osHome:f.osHome,systemAddons:f.sys,passwd:new Map(),systemTemp:[],now:NOW,platform:'linux',uid:undefined,openPaths:()=>new Set(),env:{PATH:''},percent:()=>50,run:()=>{throw Error('Docker must not run here');},...over});
+const run=(f,over={})=>keepDisk({root:f.root,home:f.home,kit:f.kit,tmpdir:f.tmp,osHome:f.osHome,systemAddons:f.sys,passwd:new Map(),systemTemp:[],now:NOW,platform:'linux',uid:undefined,openPaths:()=>new Set(),env:{PATH:''},percent:()=>50,run:()=>{throw Error('Docker must not run here');},times:s=>[s.mtimeMs],...over});
+// `times` is a stand-in: a real file's change time is the real clock, which is later than the fixed
+// NOW above, so the tests judge by modification time unless a test says otherwise.
 // The paths a program has open, with every folder above each, as linuxOpenPaths answers.
 // A stand-in for running programs that does what rm -rf does and notes who it ran as.
 const rmAs=calls=>(program,args,options={})=>{if(program!=='rm')throw Error('only rm may run here');calls.push([program,args,options.uid]);fs.rmSync(args.at(-1),{recursive:true,force:true});return {status:0};};
@@ -389,4 +391,48 @@ test('the server around the container: its keeper\'s figures count while they ar
  write({format:1,at:new Date(NOW).toISOString(),percent:'91',freed_week:'lots'});
  assert.deepEqual(readHostDisk(f.root,NOW),{at:new Date(NOW).toISOString(),percent:null,freed:0,places:[]});
  fs.writeFileSync(file,'{not json');assert.equal(readHostDisk(f.root,NOW),null);
+});
+
+// THE THREE TIMES (9 December 2026). A file `tar x` makes keeps its old modification time but has a
+// new change time; one that was only read has a new access time. Neither is old.
+test('temporary files: an entry changed or read lately stays even when its modification time is old; one with all three old goes',t=>{
+ const f=fixture(t);
+ // utimes sets access and modification time; the change time is the real clock, as after tar x.
+ const extracted=oldTree(path.join(f.tmp,'extracted.tar'),TEMP_DAYS+3);
+ const all=run(f,{now:Date.now(),times:newestOf});
+ assert.ok(there(extracted),'a tree whose change time is new stays');
+ assert.equal(all.steps.find(s=>s.step==='temp').kept['written recently'],1);
+ // Only the access time is new.
+ const read=oldTree(path.join(f.tmp,'read-lately'),TEMP_DAYS+3);
+ const at=(p,atime,mtime)=>fs.utimesSync(p,atime,mtime);
+ // the clock is NOW; the change time is stood in for, so only the access time can keep it
+ const times=s=>[s.atimeMs,s.mtimeMs,NOW-30*DAY];
+ for(const p of [read,path.join(read,'a.txt')])at(p,old(1),old(TEMP_DAYS+3));
+ run(f,{times});
+ assert.ok(there(read),'a tree that was read lately stays');
+ // All three 8 days old: the change time is a stand-in too, as it cannot be set.
+ const stale=oldTree(path.join(f.tmp,'all-old'),8),staleFile=file(path.join(f.tmp,'all-old.txt'),8);
+ run(f,{times:s=>[s.atimeMs,s.mtimeMs,NOW-8*DAY]});
+ assert.ok(gone(stale)&&gone(staleFile),'old in all three, so it goes');
+});
+
+test('temporary files: only the access time of its folders being new does not keep an entry, as the keeper own listing sets it',t=>{
+ const f=fixture(t),tree=oldTree(path.join(f.tmp,'listed-only'),TEMP_DAYS+3);
+ const walk=p=>[p,...(fs.statSync(p).isDirectory()?fs.readdirSync(p).flatMap(n=>walk(path.join(p,n))):[])];
+ for(const p of walk(tree))if(fs.statSync(p).isDirectory())fs.utimesSync(p,old(1),old(TEMP_DAYS+3));
+ run(f,{times:s=>newestOf(Object.create(s,{ctimeMs:{value:NOW-30*DAY}}))});
+ assert.ok(gone(tree),'old but for the access time of its folders, so it goes');
+});
+
+test('temporary files: /var/tmp keeps an entry 30 days, /tmp a week',t=>{
+ const f=fixture(t);
+ const varTmp=path.join(f.base,'var','tmp');fs.mkdirSync(varTmp,{recursive:true});fs.writeFileSync(path.join(varTmp,TEST_TEMP_MARK),'');
+ const real=fs.realpathSync(varTmp);
+ const tenDays=oldTree(path.join(real,'ten-days'),10),thirtyOne=oldTree(path.join(real,'thirty-one'),VAR_TMP_DAYS+1);
+ const tmpTen=oldTree(path.join(f.tmp,'ten-days'),10);
+ const result=run(f,{server:true,systemTemp:[real]});
+ assert.ok(there(tenDays),'a 10-day-old /var/tmp entry stays');
+ assert.ok(gone(thirtyOne),'one older than 30 days goes');
+ assert.ok(gone(tmpTen),'the same age in /tmp goes');
+ assert.equal(result.steps.find(s=>s.step==='temp').entries,2);
 });
