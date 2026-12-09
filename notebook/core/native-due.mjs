@@ -46,10 +46,11 @@ export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  return {result:run.stdout.trim()};
 }
 // A moment as the person's own day, on the installation's clock: "2026-12-19T00:00+01:00" is the
-// 19th in Berlin, never the 18th it is in UTC (9 December 2026: a snooze took the UTC day).
+// 19th in Berlin, never the 18th it is in UTC (9 December 2026: a snooze took the UTC day). With no
+// zone set it is UTC, the clock dueCommand counts today by, never this computer's own (review of #1442).
 export function localDay(store,value,label){
  if(value===undefined||value===null||value==='')return '';const at=Date.parse(value);if(!Number.isFinite(at))throw Error(label+' needs a real date');
- const timezone=store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+ const timezone=store.get('settings','installation')?.timezone||'UTC';
  return new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(at);
 }
 // A DEADLINE SAVED IN SETTINGS OR TOLD IN THE NOTEBOOK'S CHAT IS A REMINDER OF ITS OWN

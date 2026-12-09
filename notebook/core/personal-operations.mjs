@@ -181,7 +181,10 @@ export function personalOperation(domains,input){
    // A PAUSE, NOT A TARGET, ON THE PERSON'S OWN DAY (9 December 2026). Until then this ran mc-due
    // target with the UTC day: "until 19 December" from Berlin became a target on the 18th, a
    // deadline kept being said through it, and a repeating one got that target in every later window.
-   return dueCommand(store,['snooze',native.native_slug,localDay(store,date(input.until,'Pause until'),'Pause until')]);
+   // A pause mc-due refuses (a day already here, or past a repeating one's window) is answered with
+   // its own plain sentence, never a generic failure; nothing was changed.
+   try{return dueCommand(store,['snooze',native.native_slug,localDay(store,date(input.until,'Pause until'),'Pause until')]);}
+   catch(error){const said=String(error.stdout||'').split('\n').map(l=>l.trim()).filter(Boolean);if(error.status===1&&said.length)throw Object.assign(Error(said.slice(0,2).join(' ')),{refused:true});throw error;}
   }
  }
  if(type==='import-card-files')return importCardFiles(store,input.card);

@@ -57,15 +57,42 @@ test('the morning brief is written when the check exits 1, and when the dates ca
   // Whatever else goes wrong in the reminders: the brief goes on, and says so first.
   const {store,query}=berlin(t);let first=true;
   const failing=Object.create(query);failing.rows=function(table,...rest){if(table==='deadlines'&&first){first=false;throw Error('Fictional failure');}return query.rows(table,...rest);};
-  const result=await briefing({id:'brief-dates-unchecked'},{store,query:failing,provider,now:new Date()});
+  const notices=[],result=await briefing({id:'brief-dates-unchecked'},{store,query:failing,provider,now:new Date(),notices});
   const content=store.get('notes',result.record_id).content;
   assert.equal(content.split('\n')[0],'Your dates could not be checked today.');assert.match(content,/Next: walk 20 minutes after lunch\./);
+  assert.deepEqual(notices,['Your dates could not be checked today: Fictional failure'],'and the cause is kept');
  }
+ {
+  // A reminder paused until a later day is not handed to the writer either, so its sentence stays out.
+  const {store,query,domains}=berlin(t),day=today();
+  personalOperation(domains,{type:'obligation-add',title:'Pay the fictional rent',done_when:'Paid.',due_at:plus(day,4)+'T12:00:00+01:00',cost:'A fictional late fee.'});
+  personalOperation(domains,{type:'obligation-add',title:'Renew the fictional passport',done_when:'Renewed.',due_at:plus(day,9)+'T12:00:00+01:00',cost:'No fictional trip.'});
+  const row=dueRows(store).find(r=>r.native_slug==='pay-the-fictional-rent');personalOperation(domains,{type:'obligation-snooze',id:row.id,until:plus(day,3)+'T00:00+01:00',expected:row._hash});
+  let seen=null;const capture=async input=>{if(input.kind!=='brief-verification')seen=input.context;return provider(input);};
+  const result=await briefing({id:'brief-paused'},{store,query,provider:capture,now:new Date()});
+  assert.deepEqual(seen.deadlines.map(d=>d.native_slug),['renew-the-fictional-passport'],'the one not paused is there');
+  assert.doesNotMatch(store.get('notes',result.record_id).content,/fictional rent/i);
+ }
+});
+
+test('a check that fails without naming a page says the reminders could not be checked, once that day',t=>{
+ const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);
+ // A self check pointed outside the workspace stops the check before it starts: no page line comes back.
+ const file=store.file(page(store,'renew-the-fictional-passport'));
+ fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(/^self_check: .*$/m,'self_check: file-newer').replace(/^self_check_arg: .*$/m,'self_check_arg: ../outside.txt'));store.scan(true);
+ const notices=[],result=remind({},{store,query,notices});
+ assert.equal(result.silent,false,'the reminders still go out');
+ const [notice,...more]=checkNotices(store);
+ assert.equal(more.length,0);assert.equal(notice.text,'Your reminders could not be checked today: File must stay inside the isolated workspace.');
+ assert.match(notice.id,new RegExp('^due-check-'+day+'-'),'once that day');assert.deepEqual(notices,[notice.text]);
 });
 
 test('a snooze until midnight in Berlin pauses until that day there, not the UTC day before, and writes no target',t=>{
  const {store,domains}=berlin(t);
  assert.equal(localDay(store,'2026-12-19T00:00+01:00','Pause until'),'2026-12-19');
+ // With no zone set, UTC, the clock the reminders count today by (never this computer's own).
+ const bare=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-reminders-survive-bare-')),{device:'pc'});t.after(()=>fs.rmSync(bare.root,{recursive:true,force:true,maxRetries:5}));
+ assert.equal(localDay(bare,'2026-12-19T00:30+01:00','Pause until'),'2026-12-18');
  const day=today(),until=plus(day,10);
  personalOperation(domains,{type:'obligation-add',title:'Submit the fictional timesheet',done_when:'Submitted.',due_at:plus(day,20)+'T12:00:00+01:00',cost:'No fictional pay.',recurrence:{days:30}});
  const row=dueRows(store).find(r=>r.native_slug==='submit-the-fictional-timesheet');
@@ -82,6 +109,10 @@ test('a snooze on a weekly reminder pauses this window only: nothing says it unt
  const {root,store,domains}=berlin(t),day=today(),at=n=>new Date(plus(day,n)+'T10:00:00Z');
  personalOperation(domains,{type:'obligation-add',title:'Pay the fictional rent',done_when:'Paid.',due_at:plus(day,4)+'T12:00:00+01:00',cost:'A fictional late fee.',recurrence:{days:7}});
  const row=dueRows(store)[0];
+ // A day past this window's last day is refused in mc-due's own words, naming when the next one opens.
+ assert.throws(()=>personalOperation(domains,{type:'obligation-snooze',id:row.id,until:plus(day,8)+'T00:00+01:00',expected:row._hash}),
+  error=>error.refused===true&&error.message.includes('its next window opens on '+plus(day,7)+', so pause it until '+plus(day,4)+' at most.'));
+ assert.deepEqual(page(store,'pay-the-fictional-rent').windows[0].extra,[],'nothing was written');
  personalOperation(domains,{type:'obligation-snooze',id:row.id,until:plus(day,3)+'T00:00+01:00',expected:row._hash});
  // During the pause: not in the 08:00 reminders, the full list or the check, and not live for the brief.
  for(const command of ['today','list','check'])assert.doesNotMatch(dueCommand(store,[command]).result,/fictional rent/i,command);

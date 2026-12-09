@@ -25,7 +25,7 @@ export function remind(job,{store,query,notices},now=Date.now()){
  // What it printed is still used, and what went wrong is said once, naming the page.
  if(query.rows('deadlines').some(d=>d.native_file)){
   let output;
-  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==3)checkFailed(store,error,notices);}
+  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==3)checkFailed(store,error,notices,now);}
   if(Array.isArray(notices))notices.push(...skippedSelfChecks(output));
  }
  for(const d of query.rows('deadlines').filter(d=>d.status==='open'&&!d.native_file&&d.completion_check?.type==='note-contains')){
@@ -50,12 +50,17 @@ export function remind(job,{store,query,notices},now=Date.now()){
 // owner opens (Deadlines/<its title>.md), else the first line it said. A file that needs a look is
 // left out: the reminders say it every day already. Queued once per wording (notices.mjs keeps one
 // notice per id), so it is said once, not every morning, and only a new problem is said again.
-function checkFailed(store,error,notices){
+// A failure that names no page (a timeout, a busy workspace, a crash) is about the whole check, not
+// a page: it says so in other words, once a day, since nothing stays broken in it to point at
+// (review of #1442).
+function checkFailed(store,error,notices,now){
  const pageOf=slug=>{const record=store.list('deadlines').find(r=>r.native_slug===slug&&!r.moved_to),file=record&&store.file?.(record);return file?path.relative(store.root,file).split(path.sep).join('/'):'due/'+slug+'.md';};
  const lines=String(error.stdout||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>/^(due\/[a-z0-9-]+\.md|world\/events\/|notebook\/)/.test(l)&&!l.includes(': self check skipped: ')&&!/^due\/[a-z0-9-]+\.md needs a look: /.test(l)).map(l=>l.replace(/^due\/([a-z0-9-]+)\.md/,(_,slug)=>pageOf(slug)));
- const facts=lines.length?[...new Set(lines)]:[String(error.message||'').split(/\r?\n/).map(l=>l.trim()).find(Boolean)||'the check stopped without saying why.'];
- const text='A reminder page could not be checked: '+facts.join(' ')+' Your other reminders are said as usual.';
- let fresh=true;try{fresh=queueNotice(store,{id:'due-check-'+hash(facts).slice(0,16),text,about:'reminders',facts});}catch{}
+ const zone=store.get('settings','installation')?.timezone||'UTC';
+ let id,text,facts;
+ if(lines.length){facts=[...new Set(lines)];id='due-check-'+hash(facts).slice(0,16);text='A reminder page could not be checked: '+facts.join(' ')+' Your other reminders are said as usual.';}
+ else{const reason=String(error.message||'').split(/\r?\n/).map(l=>l.trim()).find(Boolean)||'the check stopped without saying why';facts=[reason];id='due-check-'+localDay(now,zone)+'-'+hash(facts).slice(0,12);text='Your reminders could not be checked today: '+reason+(/[.!?]$/.test(reason)?'':'.');}
+ let fresh=true;try{fresh=queueNotice(store,{id,text,about:'reminders',facts});}catch{}
  if(fresh&&Array.isArray(notices))notices.push(text);
 }
 const localDay=(at,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(at));

@@ -352,8 +352,9 @@ const logLine = (o, day, t) => o.log.push("- " + day + " " + t);
 // snooze from the notebook ran `mc-due target`, which wrote a target instead of a pause (a deadline
 // kept being said through it) and, on a repeating reminder without one, planned that target into
 // every later window. A pause is not a date of the plan, so it changes none: until its day the
-// list, the brief and the check say nothing about that window, and from that day on it is said as
-// before. It rides in the window's `extra` words, which every version of this program and of the
+// list, the brief and the check say nothing about that window (its self check may still close it),
+// and from that day on it is said as before. A repeating thing is paused until this window's last
+// day at most (cmdSnooze), so no window ends unsaid and no later one is paused. It rides in the window's `extra` words, which every version of this program and of the
 // notebook keeps and never reads as a date, so a page written here is read by an older version
 // without an error (that version only does not know the pause, and says the reminder through it).
 const SNOOZED = "snoozed";
@@ -1032,6 +1033,16 @@ function cmdSnooze(day) {
   if (o.problem) { console.log("due/" + slug + ".md needs a look: " + o.problem + ". Nothing was changed."); return 1; }
   const cur = currentWindow(o, day);
   if (!cur) { console.log("Nothing is open on " + slug + ", so there is nothing to pause."); return 1; }
+  // A REPEATING THING IS PAUSED UNTIL THIS WINDOW'S LAST DAY AT MOST (9 December 2026, review of
+  // #1442): the pause is on this window only, so a later day would let the next window speak while
+  // the answer said nothing would, and this window would end unsaid.
+  const rep = repeatOf(o.head["REPEATS"]), end = endOf(cur.strip);
+  if (rep && end && until > end) {
+    const k = o.strips.indexOf(cur.strip) + 1, anchor = o.strips[0];
+    const next = o.strips[k] ? o.strips[k].from : rep.kind === "months" ? addMonths(anchor.from, rep.n * k) : addDays(anchor.from, rep.n * k);
+    console.log("That day (" + until + ") is after this window's last day (" + end + "), and " + slug + " repeats: its next window opens on " + next + ", so pause it until " + end + " at most.");
+    return 1;
+  }
   setSnooze(cur.strip, until);
   logLine(o, day, "you paused it until " + until + " (window " + windowWords(cur.strip) + ")");
   if (!save(o)) return 1;
@@ -1127,13 +1138,15 @@ function cmdCheck(day) {
       problems++;
     }
     const cur = currentWindow(o, day);
-    // A paused window is not looked at until its day, so nothing is said about it (snoozedOf).
-    if (!cur || pausedOn(cur.strip, day)) continue;
+    if (!cur) continue;
+    // A paused window is still looked at, so a thing finished during the pause closes itself the
+    // day it is seen; only what it is still waiting for is not said until the pause ends (snoozedOf).
+    const quiet = pausedOn(cur.strip, day);
     const r = selfCheck(o, cur.strip);
     if (r.error) { console.log("  due/" + slug + ".md: " + r.error); problems++; continue; }
-    if (r.skipped) { console.log("  due/" + slug + ".md" + SKIPPED + r.skipped + "."); continue; }
+    if (r.skipped) { if (!quiet) console.log("  due/" + slug + ".md" + SKIPPED + r.skipped + "."); continue; }
     if (r.state) { o.head["SELF-CHECK-STATE"] = r.state; save(o); }
-    if (!r.done && r.why) console.log("  not yet: " + (o.head["TITLE"] || slug) + " (" + r.why + ")");
+    if (!r.done && r.why && !quiet) console.log("  not yet: " + (o.head["TITLE"] || slug) + " (" + r.why + ")");
     if (r.done) {
       const rel = writeEvent(day, {
         closes: ["due/" + slug + "#" + cur.strip.from], evidence: "self check: " + r.why, source: "mc-due check",

@@ -253,6 +253,12 @@ contains "done closes a target like anything else" "$(moments "$G")" "done (wind
 fresh
 GODSPEED_TODAY=2026-12-01 d add rent --title "RENT" --to 2026-12-05 --done-when paid --cost "a fee" --repeats weekly >/dev/null
 contains "a pause until a day that is already here is refused" "$(GODSPEED_TODAY=2026-12-02 d snooze rent 2026-12-02)" "not after today"
+# A repeating one is paused within this window only, so a day past its last day is refused, saying
+# when the next one opens (review of #1442).
+OUT="$(GODSPEED_TODAY=2026-12-02 d snooze rent 2026-12-09)"; RC=$?
+contains "a pause past a repeating window's last day is refused, naming the day the next opens" "$OUT" "its next window opens on 2026-12-08, so pause it until 2026-12-05 at most"
+check "  and fails" "$RC" "1"
+check "  and writes nothing" "$(pg "$G" rent | grep -c '^ *- snoozed$')" "0"
 contains "a pause until a day" "$(GODSPEED_TODAY=2026-12-02 d snooze rent 2026-12-04)" "Paused rent until 2026-12-04"
 missing "the brief says nothing about it during the pause" "$(said 2026-12-03)" "RENT"
 missing "nor the full list" "$(GODSPEED_TODAY=2026-12-03 d)" "RENT"
@@ -268,6 +274,12 @@ contains "the check says what it waits for" "$(GODSPEED_TODAY=2026-12-02 d check
 GODSPEED_TODAY=2026-12-02 d snooze backup 2026-12-06 >/dev/null
 missing "and nothing about it during the pause" "$(GODSPEED_TODAY=2026-12-03 d check)" "BACKUP"
 contains "until its day" "$(GODSPEED_TODAY=2026-12-06 d check backup)" "not yet: BACKUP"
+# The self check still runs during a pause: what was done meanwhile closes the day it is seen, not
+# only after the pause (review of #1442).
+GODSPEED_TODAY=2026-12-06 d snooze backup 2026-12-12 >/dev/null
+mkdir -p "$G/.godspeed"; printf '{"at":"x","day":"2026-12-08","connections":{"telegram":{"set_up":true,"ok":true}}}' > "$G/.godspeed/connection-check.json"
+contains "a thing done during the pause closes itself during it" "$(GODSPEED_TODAY=2026-12-08 d check)" "closed itself: BACKUP"
+rm -f "$G/.godspeed/connection-check.json"
 
 # --- a target and a deadline: the deadline rules, plus the target day ------------------------------
 fresh
