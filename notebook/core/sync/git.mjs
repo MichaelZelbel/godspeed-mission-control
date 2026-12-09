@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Store, atomic, decode, encode, hash, identityIds } from '../records/store.mjs';
 import { identityPlan, identities, readBlobs } from './identity.mjs';
 // What a copy made in Settings carries: syncedFiles, the list 2.0.0-beta.10 has too (file-policy.mjs).
-import { shared,durableRoots,syncedFiles,devicePrivatePaths,recordsFolder,isRecordPath,deletableTypes,windowsInvalid,notebookNote,retiredNotebookNote } from '../file-policy.mjs';
+import { shared,durableRoots,syncedFiles,devicePrivatePaths,recordsFolder,isRecordPath,deletableTypes,isDeletable,windowsInvalid,notebookNote,retiredNotebookNote } from '../file-policy.mjs';
 import { candidate, key as nameKey } from '../records/layout.mjs';
 import {validateAssistantFiles} from '../assistant-files.mjs';
 import {CARRIED_FOLDER,CARRY_LIMIT,isCarriedPath} from '../media-store.mjs';
@@ -52,7 +52,7 @@ function reviewItem(id,name,versions,remoteCommit,extra={}){
 // October 2026 only the pages a person reads counted, so forty memberships or
 // settings went unguarded; now the notebook's own records count too, all but
 // the bookkeeping a machine prunes (deletableTypes).
-const counted=r=>!r.removed_at&&!deletableTypes.has(r.type)&&!(r.type==='contacts'&&r.merged_into);
+const counted=r=>!r.removed_at&&!isDeletable(r)&&!(r.type==='contacts'&&r.merged_into);
 const liveCounts=records=>{const counts=new Map();for(const r of records)if(counted(r))counts.set(r.type,(counts.get(r.type)||0)+1);return counts;};
 function tooManyRemoved(removed,live){
   for(const [type,n] of liveCounts(removed))if(n>25&&n*5>(live.get(type)||0))return 'Removal of '+n+' notebook records ('+type+') at once needs review';
@@ -457,7 +457,7 @@ export class FileSync {
     let gone;try{gone=this.names(['--literal-pathspecs','diff','--name-only','-z','--no-renames','--diff-filter=D','HEAD','--',recordsFolder]).filter(name=>!held.has(name));}catch{return;}
     if(!gone.length)return;
     this.store.scan();
-    const records=this.decodedAt('HEAD',gone).filter(r=>!this.store.keyOfUid.has(r.uid)&&!deletableTypes.has(r.type));
+    const records=this.decodedAt('HEAD',gone).filter(r=>!this.store.keyOfUid.has(r.uid)&&!isDeletable(r));
     if(!records.length)return;
     const live=liveCounts(this.store.records.values());for(const [type,n] of liveCounts(records))live.set(type,(live.get(type)||0)+n);
     const many=tooManyRemoved(records,live);if(many)throw new Error(many+'; nothing was uploaded. Restore the files, or remove the records in the notebook');
@@ -638,7 +638,7 @@ export class FileSync {
       let merged=new Store(dir);
       const lost=()=>[...this.store.records.keys()].filter(key=>!merged.records.has(key)&&!heldKey(key));
       const proven=key=>[...merged.records.values()].some(r=>r.uid===this.store.records.get(key).uid&&[...(r.former_ids||[]),...(r.aliases||[])].includes(this.store.records.get(key).id));
-      const deletable=key=>deletableTypes.has(key.split('/')[0]),unproven=lost().filter(key=>!proven(key)&&!deletable(key));let accepted=new Set();
+      const deletable=key=>isDeletable(this.store.records.get(key)),unproven=lost().filter(key=>!proven(key)&&!deletable(key));let accepted=new Set();
       if(unproven.length){
         const many=tooManyRemoved(unproven.map(key=>this.store.records.get(key)),liveCounts(this.store.records.values()));
         const decision=many&&this.massReview(unproven.map(key=>this.store.records.get(key)),remoteCommit,'Remote '+many[0].toLowerCase()+many.slice(1));

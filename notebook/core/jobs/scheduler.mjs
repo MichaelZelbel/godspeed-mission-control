@@ -8,6 +8,7 @@ import {beatWhile,HEARTBEAT_EVERY} from '../supervisor-health.mjs';
 import {LEGACY_DEVICE} from '../device-id.mjs';
 import {STARTING_ROUTINES} from '../starting-routines.mjs';
 import {cronCalendar} from '../routine-times.mjs';
+import {isSnapshotCopy} from '../file-policy.mjs';
 // No goal-decision or goal-work (18 October 2026): a goal's loop is the original assistant's
 // (mc-research, mc-decide, mc-work-run, run by Hermes' routines), the one every installation runs.
 export const kinds = ['habit-check', 'coaching', 'deadline-reminder', 'profiling', 'review', 'morning-brief', 'audit', 'memory-review', 'watch',...procedureKinds];
@@ -280,14 +281,17 @@ export class Scheduler {
   // bookkeeping. Until 6 October 2026 nothing removed them, and every one was
   // synced through Git and held in memory. Kept: the receipts of the last two
   // weeks, the last three verified runs of each job and every failed or
-  // interrupted one; the earlier versions, which nothing reads, for two days.
+  // interrupted one; the earlier versions, which nothing reads, for two days. The same for the
+  // earlier versions of saved chats and the old whole-conversation copies.
   async prune(now){
     if(!this.pruneAgain&&now-(this.prunedAt||0)<PRUNE_EVERY)return 0;
     this.prunedAt=now;
     const cutoff=now-KEEP_MS,keys=[],seen=new Map(),of=type=>typeof this.store.ofType==='function'?this.store.ofType(type):this.store.list(type);
     const runs=of('job_receipts').filter(r=>r.state==='verified'&&r.job_id&&r.id.startsWith(r.job_id+'-')&&/^\d+$/.test(r.id.slice(r.job_id.length+1))).sort((a,b)=>String(b.finished_at||b.updated_at).localeCompare(String(a.finished_at||a.updated_at)));
     for(const r of runs){const n=seen.get(r.job_id)||0;seen.set(r.job_id,n+1);if(n>=KEEP_LAST&&Date.parse(r.finished_at||r.updated_at)<cutoff)keys.push('job_receipts/'+r.id);}
-    for(const h of of('record_history'))if(['jobs','job_receipts'].includes(h.source_type)&&Date.parse(h.recorded_at||h.updated_at)<now-KEEP_HISTORY_MS)keys.push('record_history/'+h.id);
+    for(const h of of('record_history'))if(['jobs','job_receipts','note_conversations'].includes(h.source_type)&&Date.parse(h.recorded_at||h.updated_at)<now-KEEP_HISTORY_MS)keys.push('record_history/'+h.id);
+    // The copies of a whole conversation that saving a chat used to write; a message with a role is never touched.
+    for(const m of of('conversation_messages'))if(isSnapshotCopy(m)&&Date.parse(m.created_at||m.updated_at)<now-KEEP_HISTORY_MS)keys.push('conversation_messages/'+m.id);
     const batch=keys.slice(0,PRUNE_BATCH);this.pruneAgain=keys.length>batch.length;
     if(batch.length)await this.store.withLockAsync(()=>this.store.commit([],{removeKeys:batch}));
     return batch.length;

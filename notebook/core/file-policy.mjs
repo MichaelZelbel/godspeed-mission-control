@@ -69,6 +69,11 @@ export function shared(name){return durable(name)&&!devicePrivate(name)&&name!==
 // sync wrote every pruned receipt back as a tombstone, which the next prune
 // removed again, every round.
 export const deletableTypes=new Set(['job_receipts','record_history']);
+// Also bookkeeping: the copies of a whole conversation that saving a chat wrote
+// until 9 December 2026 (a conversation_messages record with state_snapshot and
+// no role). A real message has a role and is never bookkeeping.
+export const isSnapshotCopy=r=>r?.type==='conversation_messages'&&r.state_snapshot!==undefined&&r.role===undefined;
+export const isDeletable=r=>deletableTypes.has(r?.type)||isSnapshotCopy(r);
 // A path Windows cannot hold: a part with <>:"\|?* or a control character,
 // one ending in a dot or a space, or a device name (CON, PRN, AUX, NUL, COM1
 // to COM9, LPT1 to LPT9, with any extension). The notebook names its own

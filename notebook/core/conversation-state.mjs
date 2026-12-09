@@ -49,7 +49,9 @@ export function saveConversationState(store,input,{asyncWriter=false,signal}={})
     state={...state,messages:withoutAnsweredFailures(state.messages.map((message,i)=>({...current.messages[i],...message})))};
    }
   }
-  store.commit([store.prepare('note_conversations',{id,context_key:key,state},old),store.prepare('conversation_messages',{context_key:key,state_snapshot:state})]);
+  // Until 9 December 2026 every save also wrote the whole conversation as a
+  // conversation_messages record. Nothing read it, and it grew with every save.
+  store.commit([store.prepare('note_conversations',{id,context_key:key,state},old)]);
   return {ok:true,state,revision:store.get('note_conversations',id).revision};
  },{signal});
 }
