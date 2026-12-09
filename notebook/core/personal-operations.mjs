@@ -3,7 +3,7 @@ import {hash,atomic,encode} from './records/store.mjs';
 import {Scheduler} from './jobs/scheduler.mjs';
 import {nativeOperation,addonCommand,ensureNativeSchedules} from './native-personal.mjs';
 import {cardCommand,importCardFiles} from './card-commands.mjs';
-import {dueCommand,dueRows,addDueObligation} from './native-due.mjs';
+import {dueCommand,dueRows,addDueObligation,localDay} from './native-due.mjs';
 import {subscriptionCommand} from './subscriptions.mjs';
 import {watchCommand,addWatchTopic} from './watch-commands.mjs';
 import {leadCommand} from './lead-commands.mjs';
@@ -87,7 +87,7 @@ function nativeArguments(input){
  // The reminders mc-due keeps (native-due.mjs), checked here before any change is made.
  if(type==='obligation-complete')required(input.evidence,'Completion evidence');
  if(type==='obligation-add'){required(input.title,'Obligation');required(input.done_when,'What is true when it is done');if(!input.due_at&&!input.target_at)throw Error('An obligation needs a target or a deadline');if(input.due_at){date(input.due_at,'Deadline');required(input.cost,'What passing the deadline costs');}if(input.target_at)date(input.target_at,'Target');}
- if(type==='obligation-snooze')date(input.until,'New target');
+ if(type==='obligation-snooze')date(input.until,'Pause until');
 }
 // With the original assistant every obligation is one of mc-due's reminders, which is what the
 // deadline reminders and the morning brief read (native-due.mjs, addDueObligation). Since
@@ -178,7 +178,13 @@ export function personalOperation(domains,input){
  if(['obligation-complete','obligation-snooze'].includes(type)){
   const native=dueRows(store).find(d=>d.id===input.id);if(native){if(input.expected&&expectedHash(input,'deadlines',native.id,input.id)!==native._hash)throw Error('Obligation changed; reload before saving');
    if(type==='obligation-complete'){required(input.evidence,'Completion evidence');return dueCommand(store,['done',native.native_slug,'--evidence',input.evidence]);}
-   return dueCommand(store,['target',native.native_slug,date(input.until,'New target').slice(0,10)]);
+   // A PAUSE, NOT A TARGET, ON THE PERSON'S OWN DAY (9 December 2026). Until then this ran mc-due
+   // target with the UTC day: "until 19 December" from Berlin became a target on the 18th, a
+   // deadline kept being said through it, and a repeating one got that target in every later window.
+   // A pause mc-due refuses (a day already here, or past a repeating one's window) is answered with
+   // its own plain sentence, never a generic failure; nothing was changed.
+   try{return dueCommand(store,['snooze',native.native_slug,localDay(store,date(input.until,'Pause until'),'Pause until')]);}
+   catch(error){const said=String(error.stdout||'').split('\n').map(l=>l.trim()).filter(Boolean);if(error.status===1&&said.length)throw Object.assign(Error(said.slice(0,2).join(' ')),{refused:true});throw error;}
   }
  }
  if(type==='import-card-files')return importCardFiles(store,input.card);

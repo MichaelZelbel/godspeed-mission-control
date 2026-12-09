@@ -50,6 +50,7 @@
  *          --done-when "..." [--cost "..."] [--repeats monthly|yearly|"every N days"]
  *          [--self-check none|secret-changed|connection-ok|file-newer] [--self-check-arg ARG] [--link URL]
  *   mc-due target <name> YYYY-MM-DD|asap    a new day you would like it done, or as soon as you can
+ *   mc-due snooze <name> YYYY-MM-DD         nothing about it until that day, this window only
  *   mc-due done <name> [--evidence "..."]   you did it: writes the event that closes it
  *   mc-due drop <name> --yes  call it off: an event too, and nothing is deleted
  *   mc-due check [<name>]     run the self checks, close what is provably done (only <name>, when given)
@@ -347,6 +348,28 @@ function findAddon(name, key) {
 }
 const logLine = (o, day, t) => o.log.push("- " + day + " " + t);
 
+// A PAUSE IS TWO WORDS ON THE ONE WINDOW IT PAUSES, `snoozed <day>` (9 December 2026). Until then a
+// snooze from the notebook ran `mc-due target`, which wrote a target instead of a pause (a deadline
+// kept being said through it) and, on a repeating reminder without one, planned that target into
+// every later window. A pause is not a date of the plan, so it changes none: until its day the
+// list, the brief and the check say nothing about that window (its self check may still close it),
+// and from that day on it is said as before. A repeating thing is paused until this window's last
+// day at most (cmdSnooze), so no window ends unsaid and no later one is paused. It rides in the window's `extra` words, which every version of this program and of the
+// notebook keeps and never reads as a date, so a page written here is read by an older version
+// without an error (that version only does not know the pause, and says the reminder through it).
+const SNOOZED = "snoozed";
+function snoozedOf(s) {
+  const x = (s && s.extra) || [];
+  for (let k = x.length - 2; k >= 0; k--) if (String(x[k]).toLowerCase() === SNOOZED && isDate(x[k + 1])) return String(x[k + 1]);
+  return "";
+}
+const pausedOn = (s, day) => { const until = snoozedOf(s); return !!until && day < until; };
+function setSnooze(s, until) {
+  const x = s.extra || [], kept = [];
+  for (let k = 0; k < x.length; k++) { if (String(x[k]).toLowerCase() === SNOOZED && isDate(x[k + 1])) { k++; continue; } kept.push(x[k]); }
+  s.extra = kept.concat([SNOOZED, until]);
+}
+
 function currentWindow(o, day) {
   const open = o.strips.filter((s) => s.state === "open");
   if (!open.length) return null;
@@ -558,6 +581,7 @@ function sentence(r, day) {
 // first morning after, then about once a week. A deadline with a target also speaks on that day.
 function sayable(r, day) {
   const aim = aimOf(r.strip);
+  if (pausedOn(r.strip, day)) return false;
   if (!r.strip.to) {
     if (r.band === "aiming") return false;
     if (r.band === "target") return true;
@@ -686,6 +710,7 @@ function help() {
             none            only your word closes it
   mc-due target <name> YYYY-MM-DD   a new day you would like it done
   mc-due target <name> asap         as soon as you can (it stays, mentioned about weekly)
+  mc-due snooze <name> YYYY-MM-DD   nothing about it until that day; this window only, no date changes
   mc-due done <name> [--evidence "..."]   you did it (written down as a moment on your timeline)
   mc-due drop <name> --yes       call it off; nothing is deleted
   mc-due check [<name>]          run the self checks, close what is provably done (only <name>, when given)
@@ -732,7 +757,9 @@ function cmdList(day, capped, said = false) {
     console.log("            --done-when \"it is filed\" --cost \"a late fee, and they estimate my income themselves\"");
     return 0;
   }
-  const live = rows.filter((r) => r.strip && r.band !== "closed" && r.band !== "dropped" && r.band !== "unopened");
+  // A window you paused is in none of it until the day you said (snoozedOf, 9 December 2026).
+  const paused = (r) => !!r.strip && pausedOn(r.strip, day);
+  const live = rows.filter((r) => r.strip && r.band !== "closed" && r.band !== "dropped" && r.band !== "unopened" && !paused(r));
   // A reminder the notebook's morning brief put in the note it sent today ("SAID morning-brief",
   // recordCarried) is not said again here, in the one line for a crowded week or among the three;
   // one it was given and left out keeps its plain mark and is said here (#160: the reminders speak
@@ -756,7 +783,7 @@ function cmdList(day, capped, said = false) {
   // per-call cap would quietly hand you six. Asking twice on the same day gives you the same page.
   // This is also the only place that writes down what was said, which is what keeps green quiet:
   // once when the window opens, then nothing for a month. What the brief carried counts among the three.
-  let show = rows;
+  let show = rows.filter((r) => !paused(r));
   if (capped) {
     const saidToday = live.filter((r) => on(r, "brief") && !carried.includes(r));
     const room = Math.max(0, CAP - saidToday.length - carried.length);
@@ -992,6 +1019,37 @@ function cmdTarget(day) {
   return 0;
 }
 
+// SNOOZE. Nothing about the current window until a day you name (9 December 2026, see snoozedOf).
+//   mc-due snooze <name> YYYY-MM-DD   said again from that day on, as before
+// No target is written and no other window is touched: a repeating thing's next window is not paused.
+function cmdSnooze(day) {
+  const slug = args[1], until = String(args[2] || "").trim();
+  if (!slug || !until) { console.log("Which one, and until what day?  mc-due snooze <name> YYYY-MM-DD"); return 1; }
+  if (!isDate(until)) { console.log("Give the day on its own, year first:  mc-due snooze " + slug + " 2027-03-14"); return 1; }
+  if (until <= day) { console.log("That day (" + until + ") is not after today (" + day + "), so there is nothing to pause."); return 1; }
+  roll(day);
+  const o = parseFile(slug);
+  if (!o) { console.log("You have nothing called " + slug + ". Type mc-due to see the list."); return 1; }
+  if (o.problem) { console.log("due/" + slug + ".md needs a look: " + o.problem + ". Nothing was changed."); return 1; }
+  const cur = currentWindow(o, day);
+  if (!cur) { console.log("Nothing is open on " + slug + ", so there is nothing to pause."); return 1; }
+  // A REPEATING THING IS PAUSED UNTIL THIS WINDOW'S LAST DAY AT MOST (9 December 2026, review of
+  // #1442): the pause is on this window only, so a later day would let the next window speak while
+  // the answer said nothing would, and this window would end unsaid.
+  const rep = repeatOf(o.head["REPEATS"]), end = endOf(cur.strip);
+  if (rep && end && until > end) {
+    const k = o.strips.indexOf(cur.strip) + 1, anchor = o.strips[0];
+    const next = o.strips[k] ? o.strips[k].from : rep.kind === "months" ? addMonths(anchor.from, rep.n * k) : addDays(anchor.from, rep.n * k);
+    console.log("That day (" + until + ") is after this window's last day (" + end + "), and " + slug + " repeats: its next window opens on " + next + ", so pause it until " + end + " at most.");
+    return 1;
+  }
+  setSnooze(cur.strip, until);
+  logLine(o, day, "you paused it until " + until + " (window " + windowWords(cur.strip) + ")");
+  if (!save(o)) return 1;
+  console.log("Paused " + slug + " until " + until + ": nothing mentions it before then" + (cur.strip.to ? ", and the last day is still " + cur.strip.to : "") + ".");
+  return 0;
+}
+
 // ADDON-UPDATE. The add-on's own deadline, while nobody else touched it: a new last day (a letter's
 // date was corrected) and/or a new title. Exit 4 when the person changed or closed it: it is theirs.
 function cmdAddonUpdate(day) {
@@ -1081,11 +1139,14 @@ function cmdCheck(day) {
     }
     const cur = currentWindow(o, day);
     if (!cur) continue;
+    // A paused window is still looked at, so a thing finished during the pause closes itself the
+    // day it is seen; only what it is still waiting for is not said until the pause ends (snoozedOf).
+    const quiet = pausedOn(cur.strip, day);
     const r = selfCheck(o, cur.strip);
     if (r.error) { console.log("  due/" + slug + ".md: " + r.error); problems++; continue; }
-    if (r.skipped) { console.log("  due/" + slug + ".md" + SKIPPED + r.skipped + "."); continue; }
+    if (r.skipped) { if (!quiet) console.log("  due/" + slug + ".md" + SKIPPED + r.skipped + "."); continue; }
     if (r.state) { o.head["SELF-CHECK-STATE"] = r.state; save(o); }
-    if (!r.done && r.why) console.log("  not yet: " + (o.head["TITLE"] || slug) + " (" + r.why + ")");
+    if (!r.done && r.why && !quiet) console.log("  not yet: " + (o.head["TITLE"] || slug) + " (" + r.why + ")");
     if (r.done) {
       const rel = writeEvent(day, {
         closes: ["due/" + slug + "#" + cur.strip.from], evidence: "self check: " + r.why, source: "mc-due check",
@@ -1120,6 +1181,8 @@ function stateRows(day=today(),mutate=false) {
       slug: r.slug, title: r.title, band:r.band, attention:!!r.strip&&sayable(r,day), sentence:r.strip?sentence(r,day):null, state: r.band === "unopened" ? "unopened" : r.strip ? "open" : r.band,
       firstDay: r.strip ? r.strip.from : "", lastDay: r.strip ? r.strip.to : "",
       ...(r.strip && aimOf(r.strip) ? { targetDay: aimOf(r.strip) } : {}),
+      // While a pause holds: the day it ends, so the notebook leaves the window out until then too.
+      ...(r.strip && pausedOn(r.strip, day) ? { snoozedUntil: snoozedOf(r.strip) } : {}),
       doneWhen: (r.o.head["DONE-WHEN"] || "").trim(), closedOn: last ? last.closed : "", closedBy: last ? last.by : "",
       // Anything but "none" closes itself in `mc-due check`, so the stop check never guesses at it.
       selfCheck: (r.o.head["SELF-CHECK"] || "").trim().toLowerCase() || "none",
@@ -1178,6 +1241,7 @@ switch (cmd) {
   case "add": rc = cmdAdd(day); break;
   case "done": rc = cmdDone(day); break;
   case "target": rc = cmdTarget(day); break;
+  case "snooze": rc = cmdSnooze(day); break;
   case "drop": rc = cmdDrop(); break;
   case "check": rc = cmdCheck(day); break;
   case "state": rc = cmdState(day); break;

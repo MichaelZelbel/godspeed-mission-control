@@ -1,6 +1,7 @@
 import {createRequire} from 'node:module';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {hash} from './records/store.mjs';
 import {localPath} from './local-path.mjs';
 import {copyOldReminders,writable} from './due-copy.mjs';
+import {zonedToUtc} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 const {createDueCommands,skippedSelfChecks}=createRequire(import.meta.url)('../../tools/due.js');
 export {skippedSelfChecks};
 // Every reminder with a day attached, as a row of the notebook: out of the records, through the
@@ -15,12 +16,12 @@ export function dueRows(store,now=new Date(),{copy:alsoCopy=true}={}){
  // time and is never re-entered. It takes in what an older version left in due/ on the way, which
  // costs nothing when no file there has changed. A staged or read-only copy of the workspace is
  // only read (writable), and work that cannot finish is left to the next read.
- return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:alsoCopy&&writable(store)}).stateRows().map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:r.firstDay?r.firstDay+'T00:00:00Z':null,due_at:r.lastDay?r.lastDay+'T23:59:59Z':null,target_at:r.targetDay?r.targetDay+'T23:59:59Z':null,completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,_hash:hash(r),created_at:(r.firstDay||day)+'T00:00:00Z'}));
+ return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:alsoCopy&&writable(store)}).stateRows().map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:r.firstDay?r.firstDay+'T00:00:00Z':null,due_at:r.lastDay?r.lastDay+'T23:59:59Z':null,target_at:r.targetDay?r.targetDay+'T23:59:59Z':null,...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,_hash:hash(r),created_at:(r.firstDay||day)+'T00:00:00Z'}));
 }
 export function dueCommand(store,args,{copy:alsoCopy=true}={}){
- if(!Array.isArray(args)||!['add','done','target','drop','check','state','list','today','help','--help','-h','marker'].includes(args[0])||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>a==='--godspeed'||a.startsWith('--godspeed=')))throw Error('Unsupported obligation command');
+ if(!Array.isArray(args)||!['add','done','target','snooze','drop','check','state','list','today','help','--help','-h','marker'].includes(args[0])||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>a==='--godspeed'||a.startsWith('--godspeed=')))throw Error('Unsupported obligation command');
  if(args[0]==='help')args=['--help',...args.slice(1)];
- if(['add','done','target','drop','marker'].includes(args[0])&&!(args[0]==='marker'&&['--needed','--stale'].includes(args[1]))&&!/^[a-z0-9][a-z0-9-]{0,59}$/.test(args[1]||''))throw Error('Choose an obligation slug inside the isolated workspace');
+ if(['add','done','target','snooze','drop','marker'].includes(args[0])&&!(args[0]==='marker'&&['--needed','--stale'].includes(args[1]))&&!/^[a-z0-9][a-z0-9-]{0,59}$/.test(args[1]||''))throw Error('Choose an obligation slug inside the isolated workspace');
  const marker=args.indexOf('--set');if(marker>=0&&(!args[marker+1]||/[\r\n\t]/.test(args[marker+1])))throw Error('Calendar event identity must be a single line');
  const selfCheck=args.indexOf('--self-check');if(selfCheck>=0&&String(args[selfCheck+1]||'').trim().toLowerCase()==='file-newer'){const arg=args.indexOf('--self-check-arg');if(arg>=0)localPath(store.root,args[arg+1]||'');}
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),script=fileURLToPath(new URL('../../tools/due.js',import.meta.url));
@@ -44,6 +45,14 @@ export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  if(run.status!==0)throw Object.assign(Error(String(run.stderr||run.stdout||'Obligation command failed').slice(0,500)),{status:run.status,stdout:run.stdout});
  return {result:run.stdout.trim()};
 }
+// A moment as the person's own day, on the installation's clock: "2026-12-19T00:00+01:00" is the
+// 19th in Berlin, never the 18th it is in UTC (9 December 2026: a snooze took the UTC day). With no
+// zone set it is UTC, the clock dueCommand counts today by, never this computer's own (review of #1442).
+export function localDay(store,value,label){
+ if(value===undefined||value===null||value==='')return '';const at=Date.parse(value);if(!Number.isFinite(at))throw Error(label+' needs a real date');
+ const timezone=store.get('settings','installation')?.timezone||'UTC';
+ return new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(at);
+}
 // A DEADLINE SAVED IN SETTINGS OR TOLD IN THE NOTEBOOK'S CHAT IS A REMINDER OF ITS OWN
 // (18 October 2026). Until then Settings > Obligations and reminders saved a notebook record that
 // the 08:00 deadline reminders and the morning brief never read: they read what mc-due keeps, which
@@ -57,8 +66,7 @@ export function addDueObligation(store,input,{copy:alsoCopy=true}={}){
  const title=String(input?.title||'').trim();if(!title)throw Error('Say what needs doing');
  if(/[\r\n]/.test(title)||title.length>300)throw Error('Give what needs doing in one line');
  const doneWhen=String(input.done_when||'').trim();if(!doneWhen)throw Error('Say what is true when it is done, so the reminders know when to stop');
- const timezone=store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
- const day=(value,label)=>{if(value===undefined||value===null||value==='')return '';const at=Date.parse(value);if(!Number.isFinite(at))throw Error(label+' needs a real date');return new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(at);};
+ const day=(value,label)=>localDay(store,value,label);
  const to=day(input.due_at,'The deadline'),target=day(input.target_at,'The day you would like it done'),from=day(input.start_at,'The day you can start');
  if(!to&&!target)throw Error('An obligation needs a target or a deadline');
  const cost=String(input.cost||'').trim();if(to&&!cost)throw Error('Say what it costs you if the deadline passes');

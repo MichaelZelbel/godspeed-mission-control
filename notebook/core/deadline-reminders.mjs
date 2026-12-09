@@ -3,6 +3,8 @@ import {dueCommand,dueDelivered,skippedSelfChecks} from './native-due.mjs';
 import {personalOperation} from './personal-operations.mjs';
 import {visibleRows} from './visibility.mjs';
 import {briefLanguage,dayInWords} from './brief-language.mjs';
+import {queueNotice} from './notices.mjs';
+import path from 'node:path';
 
 // The notebook's deadline reminders: one note for the obligations that need attention, once per stage,
 // and an obligation closed by the completion text it agreed on. Until 18 October 2026 this lived in
@@ -17,9 +19,13 @@ export function remind(job,{store,query,notices},now=Date.now()){
  // The check answers 3 when the only thing wrong is a due file that needs a look; that file is said
  // below, so the reminders still run (9 October 2026). A self check naming a connection the daily
  // check does not list is skipped, not a failure (#418); the caller that asks gets its line back.
+ // ANY OTHER FAILURE OF THE CHECK IS ONE NOTICE, NEVER THE END OF THE REMINDERS (9 December 2026).
+ // Until then every exit but 3 was thrown: one page the owner set to "repeats: daily" by hand made
+ // the check exit 1, and from then on the 08:00 reminders and the morning brief failed every day.
+ // What it printed is still used, and what went wrong is said once, naming the page.
  if(query.rows('deadlines').some(d=>d.native_file)){
   let output;
-  try{output=dueCommand(store,['check']).result;}catch(error){if(error.status!==3)throw error;output=error.stdout||'';}
+  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==3)checkFailed(store,error,notices,now);}
   if(Array.isArray(notices))notices.push(...skippedSelfChecks(output));
  }
  for(const d of query.rows('deadlines').filter(d=>d.status==='open'&&!d.native_file&&d.completion_check?.type==='note-contains')){
@@ -40,6 +46,23 @@ export function remind(job,{store,query,notices},now=Date.now()){
  return {verified:true,silent:false,record_id:note.id,delivery:'notebook',lines};
 }
 
+// The lines of the check's own output that say what went wrong, each reminder named by the page the
+// owner opens (Deadlines/<its title>.md), else the first line it said. A file that needs a look is
+// left out: the reminders say it every day already. Queued once per wording (notices.mjs keeps one
+// notice per id), so it is said once, not every morning, and only a new problem is said again.
+// A failure that names no page (a timeout, a busy workspace, a crash) is about the whole check, not
+// a page: it says so in other words, once a day, since nothing stays broken in it to point at
+// (review of #1442).
+function checkFailed(store,error,notices,now){
+ const pageOf=slug=>{const record=store.list('deadlines').find(r=>r.native_slug===slug&&!r.moved_to),file=record&&store.file?.(record);return file?path.relative(store.root,file).split(path.sep).join('/'):'due/'+slug+'.md';};
+ const lines=String(error.stdout||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>/^(due\/[a-z0-9-]+\.md|world\/events\/|notebook\/)/.test(l)&&!l.includes(': self check skipped: ')&&!/^due\/[a-z0-9-]+\.md needs a look: /.test(l)).map(l=>l.replace(/^due\/([a-z0-9-]+)\.md/,(_,slug)=>pageOf(slug)));
+ const zone=store.get('settings','installation')?.timezone||'UTC';
+ let id,text,facts;
+ if(lines.length){facts=[...new Set(lines)];id='due-check-'+hash(facts).slice(0,16);text='A reminder page could not be checked: '+facts.join(' ')+' Your other reminders are said as usual.';}
+ else{const reason=String(error.message||'').split(/\r?\n/).map(l=>l.trim()).find(Boolean)||'the check stopped without saying why';facts=[reason];id='due-check-'+localDay(now,zone)+'-'+hash(facts).slice(0,12);text='Your reminders could not be checked today: '+reason+(/[.!?]$/.test(reason)?'':'.');}
+ let fresh=true;try{fresh=queueNotice(store,{id,text,about:'reminders',facts});}catch{}
+ if(fresh&&Array.isArray(notices))notices.push(text);
+}
 const localDay=(at,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(at));
 // A reminder file says itself (its sentence, as its file wrote it); the notebook's own obligation is
 // said in plain words in the language of the person's notes, with its weekday worked out here and its
