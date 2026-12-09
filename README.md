@@ -30,6 +30,17 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.42
+
+Fixes from a code review.
+
+- The notebook can no longer be crashed by one bad request, no page can change your settings by sending a form, guessing your password from many addresses is slowed while addresses you signed in from before are never kept out, and AI-written text on the Goals page and in group briefings can no longer load pictures from other sites or run links.
+- The computer link can no longer be crashed by one bad request, the assistant's browser on your computer cannot reach your router or other home devices through addresses written in IPv6 form, and the browser commands that could read your sign-in cookies or your files are refused.
+- Saving a chat no longer stores a full extra copy of the conversation each time, and older versions of saved chats are trimmed after two days, so long chats stop slowing the notebook down.
+- A Docker server update that fails, even after the new version started, leaves the server running the version it had and can still update later, and the older Docker install line installs the version everybody gets instead of the newest untested one.
+- The daily disk cleanup no longer deletes files in temporary folders that were restored or read recently, and keeps /var/tmp entries for 30 days.
+- The Docker server edition now runs Hermes 1.0, like every other install.
+
 ## New in 2.0.0-beta.41
 
 Hermes 1.0, and Hermes updates that happen.
