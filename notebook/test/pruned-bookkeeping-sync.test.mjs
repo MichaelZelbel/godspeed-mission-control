@@ -55,3 +55,23 @@ test('a note deleted by hand still leaves as a tombstone',t=>{
   assert.equal(desktop.sync.reconcile().state,'synced');
   assert.ok(desktop.store.get('notes',note.id)?.removed_at);
 });
+
+// The old whole-conversation copies are pruned like receipts; a real message of the same type
+// is not bookkeeping, so its removal is still kept as a tombstone, never silently dropped.
+test('pruned chat copies leave as removals, a hand-deleted real message still becomes a tombstone',t=>{
+  const machine=machines(t),desktop=machine('desktop');
+  const copies=Array.from({length:40},(_,i)=>desktop.store.prepare('conversation_messages',{id:'copy-'+i,context_key:'note:x',state_snapshot:{messages:[]}}));
+  const real=desktop.store.save('conversation_messages',{role:'assistant',content:'A real message'});
+  desktop.store.commit(copies);
+  assert.equal(desktop.sync.reconcile().state,'synced');
+  const laptop=machine('laptop');assert.equal(laptop.sync.reconcile().state,'synced');
+  desktop.store.commit([],{removeKeys:copies.map(c=>'conversation_messages/'+c.id)});
+  assert.equal(desktop.sync.reconcile().state,'synced');
+  assert.equal(desktop.store.list('conversation_messages',{removed:true}).filter(m=>m.state_snapshot).length,0,'no tombstone for a pruned copy');
+  const arrived=laptop.sync.reconcile();assert.equal(arrived.state,'synced',JSON.stringify(arrived));
+  assert.equal(laptop.store.list('conversation_messages').filter(m=>m.state_snapshot).length,0);
+  assert.ok(laptop.store.get('conversation_messages',real.id),'the real message is still there');
+  fs.rmSync(desktop.store.file(desktop.store.get('conversation_messages',real.id)));
+  assert.equal(desktop.sync.reconcile().state,'synced');
+  assert.ok(desktop.store.get('conversation_messages',real.id)?.removed_at);
+});
