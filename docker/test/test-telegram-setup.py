@@ -726,6 +726,9 @@ def test_docker_start_link():
         "users": USERS, "start": [{"from": 111, "text": "/start"}, {"from": 111, "text": "hello"}]},
         timeout=8, seed_code=False)
     check("with no code sent, nobody is the owner", not r["state"].get("owner_id") and r["rc"] == "timeout")
+    check("a non-owner is told where the server's start link is, not about a setup page",
+          any_has(r["to"](111), "docker compose logs godspeed | grep t.me", "/start followed by the code")
+          and not any_has(r["to"](111), "setup page"))
     # 3. A restart keeps the same code.
     r2 = scenario_run("no owner named: restarted", {"users": USERS, "start": []}, timeout=6,
                       seed_code=False, state={"start_code": "keptCode0123456789abcd"})

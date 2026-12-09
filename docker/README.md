@@ -122,7 +122,7 @@ Telegram bot.
 3. Open the start link your server made for the bot, `https://t.me/<your bot>?start=<code>`,
    and press Start. The installer prints it after the server is up; later, find it with
    `docker compose logs godspeed | grep t.me`. Writing to the bot without that link does
-   nothing. (On a server where you connected the bot from its web page instead, as below,
+   not make you its owner (it answers with where to find the link). (On a server where you connected the bot from its web page instead, as below,
    that page shows the message to send, which starts with `/start` and carries a one-time code.)
 
 The bot then walks you through it. First it connects an AI, the service it thinks with, paid

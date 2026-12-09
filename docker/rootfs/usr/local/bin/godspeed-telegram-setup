@@ -79,6 +79,7 @@ HOME = os.environ.get("HOME") or os.path.expanduser("~")
 TOKEN = os.environ.get("GODSPEED_TELEGRAM_TOKEN", "").strip()
 OWNER_WANTED = os.environ.get("GODSPEED_TELEGRAM_OWNER", "").strip()
 START_CODE = os.environ.get("GODSPEED_TELEGRAM_START_CODE", "").strip()
+CODE_MADE_HERE = False   # true when this server made its own start code (no web page shows one)
 FLOW = os.environ.get("GODSPEED_TG_FLOW", "installer")
 WORKSPACE = os.environ.get("GODSPEED_WORKSPACE", "")
 FINISH = shlex.split(os.environ.get("GODSPEED_TG_FINISH", ""))
@@ -212,8 +213,13 @@ def load_state():
 def save_state(st):
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f, indent=1)
+    # (9 December 2026) The file now holds the start code that takes the bot, so only its owner reads it.
+    old = os.umask(0o077)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, indent=1)
+    finally:
+        os.umask(old)
     os.replace(tmp, STATE_FILE)
 
 
@@ -493,10 +499,14 @@ class Chat:
         # A bot its owner has chatted with before shows no Start button, and "hi" or a bare
         # "/start" cannot take it, so the hint names the message the setup page shows to copy
         # (until 16 October 2026 it only named the page's button).
+        # (9 December 2026) A plain Docker server has no setup page; its link is in the install output and the log.
+        text = ("To set me up, open the start link your server printed when it was installed (on the server: "
+                "docker compose logs godspeed | grep t.me) and press Start. No Start button? Send me /start "
+                "followed by the code at the end of that link.") if CODE_MADE_HERE else (
+               "To set me up, send me the message shown on your Godspeed setup page. It starts "
+               "with /start and carries a one-time code that makes you my owner.")
         try:
-            tg("sendMessage", chat_id=chat_id,
-               text="To set me up, send me the message shown on your Godspeed setup page. It starts "
-                    "with /start and carries a one-time code that makes you my owner.")
+            tg("sendMessage", chat_id=chat_id, text=text)
         except TelegramError:
             pass
 
@@ -1540,7 +1550,7 @@ def step_hand_over(chat):
 
 
 def main():
-    global START_CODE
+    global START_CODE, CODE_MADE_HERE
     if FLOW == "backup":
         return backup_main()
     if not TOKEN:
@@ -1582,6 +1592,7 @@ def main():
         if not st.get("start_code"):
             st["start_code"] = secrets.token_urlsafe(16)
         START_CODE = st["start_code"]
+        CODE_MADE_HERE = True
         log("To make this bot yours, open this link in Telegram and press Start: https://t.me/%s?start=%s"
             % (me.get("username", "your_bot"), START_CODE))
     save_state(st)

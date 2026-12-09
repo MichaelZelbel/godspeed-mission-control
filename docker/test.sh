@@ -201,7 +201,7 @@ TG_TOKEN="123456789:TESTtoken_docker"
 mkdir -p "$WORK/tg"
 cat > "$WORK/tg/scenario.json" <<'EOF'
 {"users": {"111": {"first_name": "Tess", "username": "tess"}, "999": {"first_name": "Eve"}},
- "start": [{"from": 111, "text": "/start"}, {"from": 999, "text": "hi"}],
+ "start": [{"from": 111, "text": "/start dockerTestCode0123456789"}, {"from": 999, "text": "hi"}],
  "rules": [{"when": "already have a Mission Control", "do": [{"from": 111, "press": "repo:fresh"}]},
            {"when": "morning brief", "do": [{"from": 111, "press": "brief:no"}]}]}
 EOF
@@ -220,6 +220,9 @@ services:
       - $ROOT/docker/test/probe-chatgpt-code.py:/opt/test/probe-chatgpt-code.py:ro
       - $WORK/tg:/opt/test/tg
 EOF
+# (9 December 2026) With no owner named the server makes its own start code, so a bare /start no
+# longer takes the bot. The volume starts with a known code, and the scenario sends it.
+docker compose run --rm --no-deps -u hermes --entrypoint sh godspeed -c   'mkdir -p /opt/data/.godspeed && printf "{\"start_code\": \"dockerTestCode0123456789\"}" > /opt/data/.godspeed/telegram-setup.json && chmod 600 /opt/data/.godspeed/telegram-setup.json' >/dev/null 2>&1
 docker compose up -d >/dev/null 2>&1
 check "the container is healthy with only a bot token" wait_healthy
 docker exec -d godspeed sh -c 'PY=/opt/hermes/.venv/bin/python3; [ -x "$PY" ] || PY=python3;
@@ -228,7 +231,8 @@ docker exec -d godspeed sh -c 'PY=/opt/hermes/.venv/bin/python3; [ -x "$PY" ] ||
 tg_done() { docker exec godspeed grep -q '"done": true' /opt/data/.godspeed/telegram-setup.json 2>/dev/null; }
 for _ in $(seq 1 300); do tg_done && break; sleep 3; done
 check "the chat setup finishes by itself" tg_done
-check "the first writer is greeted and owns the bot" docker exec godspeed grep -q 'Hi Tess' /opt/test/tg/record.json
+check "the person who sends the start code is greeted and owns the bot" docker exec godspeed grep -q 'Hi Tess' /opt/test/tg/record.json
+check "the log holds the bot's start link" docker exec godspeed grep -q 'https://t.me/[A-Za-z0-9_]*?start=dockerTestCode0123456789' /opt/data/logs/godspeed-telegram-setup.log
 check "a stranger is turned away" docker exec godspeed grep -q 'This assistant belongs to someone else' /opt/test/tg/record.json
 check "the installer built the folder and pushed it" x sh -c \
   'test -f /opt/data/godspeed/AGENTS.md && git -C /opt/data/godspeed ls-remote --exit-code origin >/dev/null'

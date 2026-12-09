@@ -151,9 +151,9 @@ put_files_in_place() {
 # setup's log, which can take a few seconds to appear after the container is healthy; if it never
 # does, this says where to look and never stops the install.
 show_bot_link() {
-  # Only a server given a bot token has a link; ask the container, since the token may come from
-  # .env or from the hosting company's own fields.
-  [ -n "$(docker compose exec -T godspeed printenv GODSPEED_TELEGRAM_TOKEN 2>/dev/null || true)" ] || return 0
+  # One check inside the container (so the token is never copied out): a token, no named owner, no
+  # claim yet and no bot already connected. Anything else has no new link to show.
+  docker compose exec -T godspeed sh -c '[ -n "$GODSPEED_TELEGRAM_TOKEN" ] && [ -z "$GODSPEED_TELEGRAM_OWNER" ] && ! grep -q "\"owner_id\"" /opt/data/.godspeed/telegram-setup.json 2>/dev/null && ! grep -q "^TELEGRAM_BOT_TOKEN=" /opt/data/.env 2>/dev/null' >/dev/null 2>&1 || return 0
   local link="" _
   for _ in $(seq 1 10); do
     link="$(docker compose exec -T godspeed sh -c "grep -ho 'https://t\.me/[^ ]*' /opt/data/logs/godspeed-telegram-setup.log 2>/dev/null | tail -n 1" 2>/dev/null | tr -d '\r' || true)"
