@@ -54,6 +54,8 @@ server/README.md
 server/setup.md
 install-godspeed.sh
 installers/install-godspeed.sh
+docker/install.sh
+docker/compose.yaml
 docker/server/install.sh
 server/install.sh
 docker/rootfs/usr/local/bin/godspeed-telegram-setup

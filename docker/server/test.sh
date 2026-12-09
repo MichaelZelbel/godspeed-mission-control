@@ -264,9 +264,13 @@ python3 -u -m http.server --bind 127.0.0.1 0 --directory "$RELEASE" > "$WORK/rel
 RELEASE_PID=$!
 trap 'kill "$RELEASE_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 for _ in $(seq 1 50); do RELEASE_PORT="$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$WORK/release.log" | head -1)"; [ -n "$RELEASE_PORT" ] && break; sleep 0.1; done
-# One run of the command as the administrator, on a server whose .env runs the image $1.
+# One run of the command as the administrator, on a server whose .env names the image $1. A stand-in
+# for docker answers which container runs and which image it uses: UPDATE_RUNNING, else $1.
+mkdir -p "$WORK/ubin"
+printf '#!/bin/bash\ncase "$1" in\n  ps) echo fakecontainer ;;\n  inspect) printf "%%s\n" "$FAKE_RUNNING" ;;\nesac\n' > "$WORK/ubin/docker"; chmod 755 "$WORK/ubin/docker"
 update_run() { # <image in .env> <stage folder> [--check]
   rm -f "$WORK/installer-ran"; mkdir -p "$WORK/udir"
+  export FAKE_RUNNING="${UPDATE_RUNNING-$1}" PATH="$WORK/ubin:$PATH"
   printf 'GODSPEED_HOST=localhost\nGODSPEED_SETUP_CODE=%s\nGODSPEED_SERVER_IMAGE=%s\n' "$CODE" "$1" > "$WORK/udir/.env"
   GODSPEED_UPDATE_LIB=1 GODSPEED_DIR="$WORK/udir" GODSPEED_SCENARIO_RELEASES_URL="http://127.0.0.1:$RELEASE_PORT" GODSPEED_STAGE_RAW="$(file_url "$WORK/$2")" \
     bash -c "source '$ROOT/docker/server/update.sh'; id() { echo 0; }; main ${3:-}" 2>&1
@@ -276,6 +280,12 @@ out="$(update_run "$OTHER_IMG" update-release)"
 check "a server that runs the newest release's image hears so, and nothing runs" bash -c 'grep -qx "You have the newest version, $2. Nothing was changed." <<<"$1" && [ ! -e "$3" ]' _ "$out" "$CANDIDATE_VER" "$WORK/installer-ran"
 out="$(update_run "$STAGE_IMG" update-release --check)"
 check "--check names the newest stable version and its notes, and changes nothing" bash -c 'grep -qx "Newest stable: $2" <<<"$1" && grep -qx "What changed: https://github.com/MichaelZelbel/godspeed-mission-control/releases/tag/candidate/$2" <<<"$1" && grep -qx "A newer version is ready. To install it, run: sudo godspeed-update" <<<"$1" && [ ! -e "$3" ]' _ "$out" "$CANDIDATE_VER" "$WORK/installer-ran"
+# #1413: an install that stopped after writing the new image into .env (its download failed) must not make
+# the server believe it has the newest version: the container that runs decides, not the .env line.
+out="$(UPDATE_RUNNING="$STAGE_IMG" update_run "$OTHER_IMG" update-release --check)"
+check "a server whose .env names the newest image but whose container runs an older one is offered the update" bash -c 'grep -qx "A newer version is ready. To install it, run: sudo godspeed-update" <<<"$1" && ! grep -q "newest version\." <<<"$1"' _ "$out"
+out="$(UPDATE_RUNNING="$STAGE_IMG" update_run "$OTHER_IMG" update-release)"
+check "and a plain update on it runs the installer" bash -c 'grep -qF "matched the checksum its release publishes" <<<"$1" && [ -e "$2" ]' _ "$out" "$WORK/installer-ran"
 sums "$(printf '0%.0s' $(seq 1 64))"
 out="$(update_run "$STAGE_IMG" update-release)"
 check "a download whose checksum is not the published one is refused before any installer runs" bash -c 'grep -qF "does not match the checksum its release publishes, so nothing was installed. The version you have keeps running." <<<"$1" && [ ! -e "$2" ]' _ "$out" "$WORK/installer-ran"
@@ -287,6 +297,89 @@ check "a newer release runs the install.sh out of its checked archive, at its ta
 check "the update command is installed, and another installation's is kept" lib "GODSPEED_RAW=$ROOT_URL; GODSPEED_MODEL_COMMAND_DIR=$WORK/update-bin; install_update_command && test -s \"\$DIR/.godspeed/update.sh\" && bash -n \"\$GODSPEED_MODEL_COMMAND_DIR/godspeed-update\" && grep -qxF \"install=\$(printf %q \"\$DIR\")\" \"\$GODSPEED_MODEL_COMMAND_DIR/godspeed-update\" && printf 'keep another installation\n' > \"\$GODSPEED_MODEL_COMMAND_DIR/godspeed-update\" && install_update_command && grep -qx 'keep another installation' \"\$GODSPEED_MODEL_COMMAND_DIR/godspeed-update\""
 check "a new version that does not start puts the one before back, with its compose file" lib "mkdir -p \"\$DIR\" && echo before > \"\$DIR/compose.yaml.before\" && echo after > \"\$DIR/compose.yaml\" && compose() { :; } && wait_healthy() { :; } && IMAGE=$OTHER_IMG TRY= PREVIOUS_IMAGE=$STAGE_IMG PREVIOUS_TRY= && put_back_previous localhost $CODE && grep -qx 'GODSPEED_SERVER_IMAGE=$STAGE_IMG' \"\$DIR/.env\" && grep -qx before \"\$DIR/compose.yaml\""
 check "and a first install, or a run on the same image, has nothing to put back" lib "mkdir -p \"\$DIR\" && echo before > \"\$DIR/compose.yaml.before\" && IMAGE=$STAGE_IMG && ! PREVIOUS_IMAGE= put_back_previous localhost $CODE && PREVIOUS_IMAGE=$STAGE_IMG && ! put_back_previous localhost $CODE"
+
+# #1413: the new image is pulled before .env or compose.yaml change, and any stop after they changed puts
+# both back exactly. change_settings is the installer's own step, run with stand-ins for docker and compose.
+# "chg_case <pull> <compose pull> <earlier files: yes|no> [pre-step]": prints what is left in the folder.
+chg_case() {
+  local d="$WORK/chg" pull="$1" cpull="$2" had="$3"
+  rm -rf "$d"; mkdir -p "$d"
+  if [ "$had" = yes ]; then
+    printf 'GODSPEED_HOST=old.example.com\nGODSPEED_SETUP_CODE=%s\nGODSPEED_SERVER_IMAGE=%s\nGODSPEED_OWN_KEY=keep-me\n' "$CODE" "$STAGE_IMG" > "$d/.env"
+    printf 'name: godspeed-mission-control\n# the old compose file\n' > "$d/compose.yaml"
+    cp -p "$d/.env" "$WORK/chg.env"; cp -p "$d/compose.yaml" "$WORK/chg.compose"
+  fi
+  printf 'name: godspeed-mission-control\n# the new compose file\n' > "$d/compose.yaml.new"
+  GODSPEED_INSTALL_LIB=1 GODSPEED_DIR="$d" bash -c "source '$ROOT/docker/server/install.sh'
+    docker() { [ \"\$1\" != pull ] || { echo pulling \"\$@\" >> '$WORK/chg.calls'; [ '$pull' = ok ]; }; }
+    compose() { echo \"compose \$*\" >> '$WORK/chg.calls'; [ \"\$1\" != pull ] || [ '$cpull' = ok ]; }
+    IMAGE='$OTHER_IMG' TRY=
+    ${4:-}
+    change_settings old-host $CODE $([ "$had" = yes ] && echo no || echo yes)
+    ${5:-}
+    echo CHANGED=\$CHANGED" 2>&1
+}
+rm -f "$WORK/chg.calls"
+out="$(chg_case fail ok yes)"
+check "a download that fails changes nothing: .env and compose.yaml are as they were, nothing kept, and it says so" bash -c 'grep -q "The download did not finish\..*Nothing was changed\." <<<"$1" && cmp -s "$2/.env" "$3" && cmp -s "$2/compose.yaml" "$4" && [ ! -e "$2/compose.yaml.before" ] && [ ! -e "$2/.env.before" ] && [ ! -e "$2/compose.yaml.new" ]' _ "$out" "$WORK/chg" "$WORK/chg.env" "$WORK/chg.compose"
+check "and the image it pulled first is the one the stage names" grep -qx "pulling pull -q $OTHER_IMG" "$WORK/chg.calls"
+out="$(chg_case ok fail yes)"
+check "a stop after the files were replaced puts both back exactly, and no compose.yaml.before is left" bash -c 'grep -q "The download did not finish" <<<"$1" && cmp -s "$2/.env" "$3" && cmp -s "$2/compose.yaml" "$4" && grep -qx "GODSPEED_OWN_KEY=keep-me" "$2/.env" && [ ! -e "$2/compose.yaml.before" ] && [ ! -e "$2/.env.before" ]' _ "$out" "$WORK/chg" "$WORK/chg.env" "$WORK/chg.compose"
+out="$(chg_case ok ok yes 'write_env() { return 1; }')"
+check "settings that cannot be written are put back too" bash -c 'grep -q "Could not write the settings" <<<"$1" && cmp -s "$2/.env" "$3" && cmp -s "$2/compose.yaml" "$4" && [ ! -e "$2/compose.yaml.before" ]' _ "$out" "$WORK/chg" "$WORK/chg.env" "$WORK/chg.compose"
+out="$(chg_case ok fail no)"
+check "on a first install a stop leaves no settings and no compose file behind" bash -c '[ ! -e "$2/.env" ] && [ ! -e "$2/compose.yaml" ] && [ ! -e "$2/compose.yaml.before" ]' _ "$out" "$WORK/chg"
+out="$(chg_case ok ok yes)"
+check "when everything works the new files are in place and the old ones kept until the new version runs" bash -c 'grep -qx "CHANGED=yes" <<<"$1" && grep -qx "GODSPEED_SERVER_IMAGE=$3" "$2/.env" && grep -q "the new compose file" "$2/compose.yaml" && grep -q "the old compose file" "$2/compose.yaml.before" && grep -qx "GODSPEED_SERVER_IMAGE=$4" "$2/.env.before"' _ "$out" "$WORK/chg" "$OTHER_IMG" "$STAGE_IMG"
+# A stop after compose up -d (Ctrl-C or a dropped connection during the health wait): files and container
+# stay together. An update goes back to the old version by renaming the kept files back and starting it again.
+rm -f "$WORK/chg.calls"
+out="$(chg_case ok ok yes "PREVIOUS_IMAGE='$STAGE_IMG'" 'UP=yes; stop interrupted')"
+check "a stop during the health wait of an update puts .env and compose.yaml back and leaves nothing kept" bash -c 'cmp -s "$1/.env" "$2" && cmp -s "$1/compose.yaml" "$3" && grep -qx "GODSPEED_OWN_KEY=keep-me" "$1/.env" && [ ! -e "$1/.env.before" ] && [ ! -e "$1/compose.yaml.before" ]' _ "$WORK/chg" "$WORK/chg.env" "$WORK/chg.compose"
+check "and starts the old version again with a second compose up" bash -c '[ "$(grep -c "^compose up -d" "$1")" = 1 ]' _ "$WORK/chg.calls"
+rm -f "$WORK/chg.calls"
+out="$(chg_case ok ok no "PREVIOUS_IMAGE=" 'UP=yes; stop interrupted')"
+check "a stop during the health wait of a first install keeps the new files and leaves no kept copies" bash -c 'grep -qx "GODSPEED_SERVER_IMAGE=$3" "$1/.env" && grep -q "the new compose file" "$1/compose.yaml" && [ ! -e "$1/.env.before" ] && [ ! -e "$1/compose.yaml.before" ] && ! grep -q "^compose up" "$2"' _ "$WORK/chg" "$WORK/chg.calls" "$OTHER_IMG"
+check "and once it runs they are removed" lib "DIR=$WORK/chg; CHANGED=yes; settings_done && [ \"\$CHANGED\" = no ] && [ ! -e $WORK/chg/compose.yaml.before ] && [ ! -e $WORK/chg/.env.before ]"
+
+# #1413: the older Docker line (docker/install.sh) reads the public stage like the line above: the stage's
+# commit gives compose.yaml, the stage's image is pinned by its digest in .env, a version taken back is
+# refused, and its Docker install log is no longer a fixed path in /tmp.
+STAGE_COMMIT="$(sh stage/stage.sh stage.json get productCommit)"
+BASE_DIGEST="$(sed -n 's#^FROM ghcr.io/michaelzelbel/godspeed-mission-control@##p' docker/full-candidate/Dockerfile | head -1)"
+mkdir -p "$WORK/clean/$STAGE_COMMIT/docker/full-candidate" "$WORK/clean/main/docker"
+cp docker/full-candidate/Dockerfile "$WORK/clean/$STAGE_COMMIT/docker/full-candidate/Dockerfile"
+for v in none two; do
+  make_stage "dk-$v" beta >/dev/null 2>&1; mkdir -p "$WORK/dk-$v/$STAGE_COMMIT/docker/full-candidate"
+done
+grep -v '^FROM ghcr.io/michaelzelbel/godspeed-mission-control@' docker/full-candidate/Dockerfile > "$WORK/dk-none/$STAGE_COMMIT/docker/full-candidate/Dockerfile"
+{ cat docker/full-candidate/Dockerfile; echo "FROM ghcr.io/michaelzelbel/godspeed-mission-control@sha256:$(printf 'a%.0s' $(seq 1 64))"; } > "$WORK/dk-two/$STAGE_COMMIT/docker/full-candidate/Dockerfile"
+{ cat docker/compose.yaml; echo '# from the stage commit'; } > "$WORK/clean/$STAGE_COMMIT/docker/compose.yaml"
+{ cat docker/compose.yaml; echo '# from the main branch'; } > "$WORK/clean/main/docker/compose.yaml"
+dlib() { # <stage remote folder> <shell commands>; the Docker line's functions, its own folder
+  rm -rf "$WORK/dkr"; mkdir -p "$WORK/dkr"
+  GODSPEED_INSTALL_LIB=1 GODSPEED_DIR="$WORK/dkr" GODSPEED_STAGE_RAW="$(file_url "$WORK/$1")" bash -c "source '$ROOT/docker/install.sh'; $2" 2>&1
+}
+check "the Docker install line parses" bash -n docker/install.sh
+printf 'GODSPEED_TELEGRAM_TOKEN=my-token\nGODSPEED_SERVER_IMAGE=ghcr.io/michaelzelbel/godspeed-mission-control:latest\nGODSPEED_PUBLIC_HOST=bot.example.com\n' > "$WORK/dkr.env"
+out="$(dlib clean 'cp '"$WORK"'/dkr.env "$DIR/.env"; read_stage && read_base_image && put_files_in_place && echo "VERSION=$STAGE_VERSION"')"
+check "the Docker line downloads compose.yaml from the stage's commit, not from main" bash -c 'grep -qx "# from the stage commit" "$1/compose.yaml" && ! grep -q "from the main branch" "$1/compose.yaml"' _ "$WORK/dkr"
+check "and pins the Dockerfile's base image by its digest in .env under its own name, once, never the stage's server image" bash -c '[ "$(grep -c "^GODSPEED_DOCKER_IMAGE=" "$1/.env")" = 1 ] && grep -qx "GODSPEED_DOCKER_IMAGE=ghcr.io/michaelzelbel/godspeed-mission-control@$2" "$1/.env" && ! grep -qF "$3" "$1/.env" && [[ "$2" == sha256:* ]]' _ "$WORK/dkr" "$BASE_DIGEST" "$STAGE_IMG"
+check "and leaves the server line's own setting alone" bash -c 'grep -qx "GODSPEED_SERVER_IMAGE=ghcr.io/michaelzelbel/godspeed-mission-control:latest" "$1/.env"' _ "$WORK/dkr"
+check "and keeps the owner's other settings" bash -c 'grep -qx "GODSPEED_TELEGRAM_TOKEN=my-token" "$1/.env" && grep -qx "GODSPEED_PUBLIC_HOST=bot.example.com" "$1/.env"' _ "$WORK/dkr"
+check "and says which version it installs" grep -qx "VERSION=$STAGE_VER" <<<"$out"
+for v in none two; do
+  out="$(dlib "dk-$v" 'read_stage; read_base_image; echo notreached')"
+  check "a Dockerfile with $v matching base-image lines stops the line, nothing changed" bash -c 'grep -q "should name exactly one image to run, and it names" <<<"$1" && grep -q "Nothing was changed\." <<<"$1" && ! grep -q notreached <<<"$1" && [ -z "$(ls -A "$2")" ]' _ "$out" "$WORK/dkr"
+done
+out="$(dlib own-withdrawn 'read_stage; echo notreached' )"
+check "a version that was taken back is refused, with nothing written" bash -c 'grep -q "was taken back and cannot be installed\..*nothing was changed\." <<<"$1" && ! grep -q notreached <<<"$1" && [ -z "$(ls -A "$2")" ]' _ "$out" "$WORK/dkr"
+out="$(dlib no-stage 'read_stage; echo notreached')"
+check "a stage file that cannot be read stops the line, nothing changed" bash -c 'grep -q "Could not read which version to install from .*nothing was changed\." <<<"$1" && ! grep -q notreached <<<"$1"' _ "$out"
+out="$(GODSPEED_STAGE_REF='bad ref' dlib clean 'read_stage; echo notreached')"
+check "a stage name that is not a branch or tag is refused" bash -c 'grep -q "GODSPEED_STAGE_REF should be the name of a branch or a tag" <<<"$1" && ! grep -q notreached <<<"$1"' _ "$out"
+check "the compose file runs the image .env names, and still works with no .env" bash -c 'grep -qF "image: \${GODSPEED_DOCKER_IMAGE:-ghcr.io/michaelzelbel/godspeed-mission-control:\${GODSPEED_VERSION:-latest}}" docker/compose.yaml'
+check "the Docker install log is no longer the fixed file in /tmp" bash -c '! grep -q "/tmp/godspeed-docker-install" docker/install.sh && grep -q "mktemp" docker/install.sh'
 
 printf 'ID=ubuntu\nPRETTY_NAME="Ubuntu 24.04.5 LTS"\n' > "$WORK/ubuntu"
 printf 'ID=linuxmint\nID_LIKE="ubuntu debian"\n' > "$WORK/mint"
