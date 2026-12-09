@@ -37,7 +37,9 @@ services:
       # Empty means setup by terminal: docker compose exec godspeed godspeed-setup
       GODSPEED_TELEGRAM_TOKEN: ${GODSPEED_TELEGRAM_TOKEN:-}
       # Optional: only this Telegram @username (or numeric id) may take the bot. Empty
-      # means the first person to write to it, which is you if you write first.
+      # means only the start link the server prints (docker/install.sh shows it, or
+      # docker compose logs godspeed | grep t.me) makes you its owner: a bot's name can
+      # be found by anybody, so writing to it first is not enough (since 9 December 2026).
       GODSPEED_TELEGRAM_OWNER: ${GODSPEED_TELEGRAM_OWNER:-}
       # Your computer's browser (see ports above). on | off
       GODSPEED_COMPUTER: ${GODSPEED_COMPUTER:-on}

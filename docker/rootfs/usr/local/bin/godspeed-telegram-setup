@@ -22,10 +22,12 @@
 # up. The environment variable is named GODSPEED_TELEGRAM_TOKEN and not
 # TELEGRAM_BOT_TOKEN for the same reason: Hermes would take the second one itself.
 #
-# Who owns the bot: the first person to write to it in a private chat, the same
-# rule the terminal setup uses (its "send it any message; hi will do"), unless
-# GODSPEED_TELEGRAM_OWNER names a numeric Telegram id or an @username. When
-# GODSPEED_TELEGRAM_START_CODE is set, only "/start <that code>" can take it: the
+# Who owns the bot: whoever GODSPEED_TELEGRAM_OWNER names (a numeric Telegram id or an
+# @username). When no owner is named, the setup makes a start code once, keeps it in its
+# state file and logs the bot's link carrying it; only "/start <that code>" takes the bot
+# (until 9 December 2026 the first person to write to it did, but a bot's name can be
+# found in Telegram's search by anybody, and a message sent before the container started
+# counted too). When GODSPEED_TELEGRAM_START_CODE is set, only "/start <that code>" can take it: the
 # one-click server's web page shows the bot's link with that code to its signed-in
 # owner, because a bot's name can be found in Telegram's search by anybody.
 #
@@ -58,6 +60,7 @@ import html
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -1537,6 +1540,7 @@ def step_hand_over(chat):
 
 
 def main():
+    global START_CODE
     if FLOW == "backup":
         return backup_main()
     if not TOKEN:
@@ -1572,6 +1576,14 @@ def main():
             time.sleep(30)
     st.pop("problem", None)
     st["bot_id"] = me.get("id")
+    if not st.get("owner_id") and not OWNER_WANTED and not START_CODE:
+        # (9 December 2026): no owner named and no code from a web page, so the first sender must
+        # not win. The code is made once and kept, so a restart prints the same link.
+        if not st.get("start_code"):
+            st["start_code"] = secrets.token_urlsafe(16)
+        START_CODE = st["start_code"]
+        log("To make this bot yours, open this link in Telegram and press Start: https://t.me/%s?start=%s"
+            % (me.get("username", "your_bot"), START_CODE))
     save_state(st)
     log("waiting for the first message to @%s" % me.get("username", "your bot"))
     chat = Chat(st)

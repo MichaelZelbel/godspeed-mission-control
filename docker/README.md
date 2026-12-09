@@ -119,10 +119,11 @@ Telegram bot.
    for environment variables if its form has one, or in a file called `.env` beside
    `compose.yaml` holding the line `GODSPEED_TELEGRAM_TOKEN=123456789:ABCdef...`, then
    `docker compose up -d`.
-3. Open your bot in Telegram and press Start. A bot you have written to before shows no Start
-   button; then send it any message. (On a server where you connected the bot from its web
-   page instead, as below, any message is not enough: send the message that page shows, which
-   starts with `/start` and carries a one-time code.)
+3. Open the start link your server made for the bot, `https://t.me/<your bot>?start=<code>`,
+   and press Start. The installer prints it after the server is up; later, find it with
+   `docker compose logs godspeed | grep t.me`. Writing to the bot without that link does
+   nothing. (On a server where you connected the bot from its web page instead, as below,
+   that page shows the message to send, which starts with `/start` and carries a one-time code.)
 
 The bot then walks you through it. First it connects an AI, the service it thinks with, paid
 by you directly: ChatGPT (a code to type on ChatGPT's sign-in page), OpenRouter, Claude,
@@ -134,10 +135,12 @@ city whose time zone it follows, and whether it ends with one line about the wor
 runs the same setup as `godspeed-setup`, hands itself over to your assistant, and ends with the
 line that puts the same mission control on your Windows PC or Mac.
 
-**Write to your bot first.** The first person to write to it owns it, the same rule the
-terminal setup uses, and nobody knows a bot's name until you share it. To be strict about
-it, also set `GODSPEED_TELEGRAM_OWNER` to your Telegram @username. If somebody else ever
-took it first, start over with a fresh volume: `docker compose down -v`, then up again.
+**Only the start link makes you the owner.** A bot's name can be found by anybody in Telegram's
+search, so a message to it is not enough: the server makes a one-time code and only the link
+that carries it takes the bot, and a message sent before the server started does not count.
+To name the owner yourself instead, set `GODSPEED_TELEGRAM_OWNER` to your Telegram @username
+(or numeric id); then that person takes the bot with any message. If somebody else ever took
+it, start over with a fresh volume: `docker compose down -v`, then up again.
 
 Nothing here is needed on a server set up by terminal: without the token the chat setup
 does nothing, and it never touches a bot the terminal setup already connected. Its log:
