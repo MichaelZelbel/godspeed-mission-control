@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { randomUUID, createHash } from 'node:crypto';
-import { durable,durableRoots,durableFiles,recordsFolder,legacyRecordsFolder,isRecordPath } from '../file-policy.mjs';
+import { durable,durableRoots,durableFiles,devicePrivate,recordsFolder,legacyRecordsFolder,isRecordPath } from '../file-policy.mjs';
 import { watchTree } from '../watch-tree.mjs';
 import { touchesSuggestions, suggestionChanges } from '../review-sources.mjs';
 import { encode as encodeFile, decode as decodeFile, safe as safeName, candidate, fits, folderFor, nameFor, candidateName, systemPath, isReadable, key as nameKey, childrenOf, own } from './layout.mjs';
@@ -260,7 +260,12 @@ const referenceProblems=checked=>checked.problems.filter(p=>p.error==='Missing o
 // One durable file or folder copied into a backup. `copied` notes the file
 // each copy was taken from, by its identity, size and times; one taken from a
 // file unchanged since is not copied again. `seen` collects what is there now.
+// (9 December 2026): a device-private path (the assistant's undo archive,
+// assistant-state/history) is never copied. It grows without a bound, reached
+// several gigabytes on a server, nothing reads it back, and seven nightly
+// backups were each holding a full copy of it.
 function copyInto(root,destination,name,copied,seen=null){
+  if(devicePrivate(name))return;
   const source=path.join(root,...name.split('/')),target=path.join(destination,...name.split('/'));let info;
   try{info=fs.lstatSync(source,{bigint:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;throw error;}
   if(info.isSymbolicLink())throw new Error('Archive cannot follow symbolic links');
