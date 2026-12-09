@@ -45,6 +45,24 @@ const RETRY_STARTING=3600000;
 const SETUP_FAILURES='routine-setup-failures.json',SETUP_NOTICE='routine-setup-failures',RETRY_MINUTES=[1,2,4,8,16,32,60];
 const RUN_DIAGNOSTICS='routine-run-diagnostics.json',MAX_RUN_DIAGNOSTICS=20;
 export const routineRunEvidencePaths=({workspace,home}={})=>({diagnostics:workspace?path.join(workspace,'.godspeed',RUN_DIAGNOSTICS):null,output:home?path.join(home,'cron','output'):null});
+// The routines this machine paused because another machine runs them (pauseForOwner), in its own
+// .godspeed, which never travels: {owner, paused_at, jobs:[{id, name, key, pending?}]}. pending: written
+// before the pause and cleared once Hermes holds the job paused, so a stop between the two is seen.
+const awayFile=store=>path.join(store.state,'routines-paused-for-owner.json');
+const readAway=store=>{try{const saved=JSON.parse(fs.readFileSync(awayFile(store),'utf8'));return saved&&Array.isArray(saved.jobs)?{...saved,jobs:saved.jobs.filter(e=>e&&typeof e.id==='string')}:null;}catch{return null;}};
+const writeAway=(store,away)=>atomic(awayFile(store),JSON.stringify(away,null,2)+'\n');
+// WHICH ROUTINES THE MACHINE THAT RUNS THEM RUNS (9 December 2026, #1435, from its review). One synced
+// settings record per machine, written only by that machine: {machine, keys}, the keys of the routines
+// Godspeed made in its Hermes while it runs the routines, and no keys once it does not. Another machine
+// stands down only its copies of routines that record names: a new owner does not make every routine
+// the old one had (the morning brief, the weekly review and a routine from Settings are made only by
+// the person, and a machine whose Hermes had routines of its own gets no starting routines), and a
+// routine stopped on both machines is worse than one that ran twice. One record per machine, so two
+// machines never write the same one. godspeed_routines.py (elsewhere) reads it too.
+export const routinesOnId=device=>'routines-on-'+device;
+// The nightly cleanup and the night chat tidy-up look after this machine alone (its disk, its
+// assistant's own chat) and say nothing, so they stay on wherever the routines run.
+export const MACHINE_ROUTINES=['cleanup','chat-tidy'];
 const setupFailureFile=store=>path.join(store.state,SETUP_FAILURES);
 const runDiagnosticsFile=store=>routineRunEvidencePaths({workspace:store.root}).diagnostics;
 const readSetupFailures=store=>{try{const saved=JSON.parse(fs.readFileSync(setupFailureFile(store),'utf8'));return saved&&typeof saved==='object'&&saved.steps&&typeof saved.steps==='object'?saved:{steps:{}};}catch{return {steps:{}};}};
@@ -92,7 +110,7 @@ export class NativeScheduler{
  setWorkouts(addon){this.workouts=addon;}
  workoutsFiles({root=this.store.root,timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone}={}){
   const config=this.workouts?.routineConfig?.()||{};
-  return routineFiles({root,home:this.home,state:this.store.state,timezone,hermes:this.executable,workouts:config.workouts,workoutsNotebook:config.workouts_notebook});
+  return routineFiles({root,home:this.home,state:this.store.state,device:this.device,timezone,hermes:this.executable,workouts:config.workouts,workoutsNotebook:config.workouts_notebook});
  }
  // A connected provider reaches the record routines too (/api/provider).
  set executor(value){if(this.records)this.records.executor=value;}
@@ -717,10 +735,100 @@ export class NativeScheduler{
  // machine with the assistant ticked them, so a routine could run twice.
  owner(){return this.store.get('settings','installation')?.owner||null;}
  owns(){const owner=this.owner();return !owner||owner===this.device;}
+ // THE ROUTINES OF A MACHINE THAT NO LONGER RUNS THEM (9 December 2026, #1435). Until this change
+ // choosing another machine in Settings changed only the notebook's records: this machine's notebook
+ // stopped its tick, but the routines Godspeed made in this machine's Hermes stayed on, a running
+ // gateway ticked them itself, and the new machine made its own, so the morning brief, the deadline
+ // reminders and the daily round ran on both and every message arrived twice. Now a tick here pauses
+ // the ones Godspeed made and recorded (the starting routines, the brief, notebook-routines.json's)
+ // that the new machine's record says it runs too (routinesOnId), each once, and keeps which in
+ // routines-paused-for-owner.json; until that record names a routine, it runs here as before. When the
+ // routines come back here, exactly those are resumed. A routine the person made in Hermes, or had
+ // paused before the move, is never touched, and neither are MACHINE_ROUTINES. An owner still called
+ // 'local' is no choice yet (device-id.mjs): nothing is paused for it. A failure never stops a tick.
+ //
+ // This machine's routines Godspeed made, each with its key: the starting routines (its machine
+ // record), the notebook's own (notebook-routines.json) and a Morning brief in this folder made the
+ // old way, which is the morning brief too.
+ godspeedJobs(){
+  const here=readMachineRecord(this.store),root=path.resolve(this.store.root),keys=new Map();
+  for(const e of [...(here?.state==='created'&&Array.isArray(here.jobs)?here.jobs:[]),...readNotebookRoutines(this.store).jobs])if(e&&typeof e.key==='string'&&!MACHINE_ROUTINES.includes(e.key))keys.set(e.id,e.key);
+  return hermesJobs(this.home).map(job=>({job,key:keys.get(job.id)||(isBriefJob(job)&&(job.name===BRIEF_JOB||job.script===BRIEF_SCRIPT)&&typeof job.workdir==='string'&&path.resolve(job.workdir)===root?'morning-brief':null)})).filter(e=>e.key);
+ }
+ // This machine's record of the routines it runs (routinesOnId), saved only when it changed; with no
+ // keys, only to empty one that named some.
+ async noteRoutinesHere(keys){
+  const id=routinesOnId(this.device),saved=this.store.get('settings',id),same=saved&&!saved.removed_at&&saved.machine===this.device&&Array.isArray(saved.keys);
+  if(same&&JSON.stringify(saved.keys)===JSON.stringify(keys)||!keys.length&&!(same&&saved.keys.length))return null;
+  return this.store.saveAsync('settings',{id,machine:this.device,keys,noted_at:new Date(this.now()).toISOString()});
+ }
+ // The keys the owner's record names, or none while it names nothing for that owner.
+ ownerKeys(owner){const theirs=this.store.get('settings',routinesOnId(owner));return new Set(theirs&&!theirs.removed_at&&theirs.machine===owner&&Array.isArray(theirs.keys)?theirs.keys.filter(k=>typeof k==='string'):[]);}
+ pauseForOwner(){
+  const owner=this.owner();if(this.pausing||!owner||owner===LEGACY_DEVICE||owner===this.device)return this.pausing||Promise.resolve([]);
+  // Nothing to do, which is every tick but the first after a move: no lease, no write.
+  const now=this.now(),keys=this.ownerKeys(owner),retry=this.pauseRetry||=new Map();
+  const todo=()=>{const away=readAway(this.store)||{owner,paused_at:new Date(now).toISOString(),jobs:[]},done=new Set(away.jobs.filter(e=>!e.pending).map(e=>e.id));return {away,pause:this.godspeedJobs().filter(({job,key})=>keys.has(key)&&!done.has(job.id)&&!pausedJob(job)&&!(retry.get(job.id)?.after>now))};};
+  try{const first=todo();if(!first.pause.length&&!first.away.jobs.some(e=>e.pending))return Promise.resolve([]);}catch(error){console.error('Godspeed Mission Control: the routines here could not be read: '+String(error?.message||error));return Promise.resolve([]);}
+  const release=this.lifecycle.acquire('routine tick');if(!release)return Promise.resolve([]);
+  this.pausing=(async()=>{
+   const paused=[];
+   try{
+    let {away,pause}=todo();
+    const save=next=>{writeAway(this.store,next);away=next;},settle=id=>save({...away,jobs:away.jobs.map(e=>e.id===id?(({pending,...rest})=>rest)(e):e)});
+    // A pause Hermes made before this machine could note it (stopped between the two) is noted now; a
+    // pending mark whose job still runs goes, and the job is paused again below if it is still to be.
+    const stopped=new Set(hermesJobs(this.home).filter(pausedJob).map(j=>j.id));
+    for(const entry of away.jobs.filter(e=>e.pending))if(stopped.has(entry.id))settle(entry.id);else save({...away,jobs:away.jobs.filter(e=>e.id!==entry.id)});
+    for(const {job,key} of pause){
+     // Written before the pause, so a job is never paused here without the record that resumes it.
+     save({...away,owner,jobs:[...away.jobs.filter(e=>e.id!==job.id),{id:job.id,name:job.name||null,key,pending:true}]});
+     try{await this.command(['pause',job.id]);}
+     catch(error){
+      // A pause Hermes saved before it failed or ran out of time is a pause all the same.
+      let held=false;try{held=hermesJobs(this.home).some(j=>j.id===job.id&&pausedJob(j));}catch{}
+      if(!held){
+       // Not paused: no mark, and this job waits longer each time before the next try (RETRY_MINUTES).
+       save({...away,jobs:away.jobs.filter(e=>e.id!==job.id)});
+       const attempts=(retry.get(job.id)?.attempts||0)+1,minutes=RETRY_MINUTES[Math.min(attempts-1,RETRY_MINUTES.length-1)];retry.set(job.id,{attempts,after:now+minutes*60000});
+       console.error('Godspeed Mission Control: the routine "'+(job.name||job.id)+'" could not be paused here while '+owner+' runs the routines, tried again in '+minutes+(minutes===1?' minute: ':' minutes: ')+errorLine({stderr:diagnostic(error),exit_code:error?.code}));
+       continue;
+      }
+     }
+     retry.delete(job.id);settle(job.id);paused.push(job.id);
+    }
+   }catch(error){console.error('Godspeed Mission Control: the routines here could not be paused for '+owner+': '+String(error?.message||error));}
+   return paused;
+  })().finally(()=>{this.pausing=null;release();});
+  return this.pausing;
+ }
+ async resumeForOwner(){
+  const resumed=[];this.pauseRetry?.clear();
+  try{
+   let away=readAway(this.store);if(!away)return resumed;
+   const jobs=hermesJobs(this.home);
+   for(const entry of away.jobs){
+    const job=jobs.find(j=>j.id===entry?.id);
+    try{if(job&&pausedJob(job)){await this.command(['resume',job.id]);resumed.push(job.id);}away={...away,jobs:away.jobs.filter(j=>j!==entry)};}
+    catch(error){try{this.onFailure?.(error);}catch{}}
+   }
+   if(away.jobs.length)writeAway(this.store,away);else fs.rmSync(awayFile(this.store),{force:true});
+  }catch(error){try{this.onFailure?.(error);}catch{}}
+  return resumed;
+ }
  async tick({raise=false}={}){
   // A notebook still owned by the old shared name is taken over (device-id.mjs).
   if(this.owner()===LEGACY_DEVICE&&this.claimLegacy)try{await this.claimLegacy();}catch{}
-  if(!this.owns()){this.onProgress?.();return [];}
+  if(!this.owns()){
+   this.onProgress?.();
+   // Once a start, this machine's routine scripts follow this version too, so the check of their own
+   // (godspeed_routines.py, elsewhere) is the one Hermes runs here: only the owner's ticks wrote them.
+   if(!this.awayFilesWritten){this.awayFilesWritten=true;try{if(readMachineRecord(this.store)?.state==='created'||readNotebookRoutines(this.store).jobs.length)writeRoutineFiles(this.home,this.workoutsFiles());}catch(error){console.error('Godspeed Mission Control: the routine scripts here could not be written: '+String(error?.message||error));}}
+   // This machine runs none of them now, and its record says so: when the routines come back here, the
+   // other machine stands nothing down for the list from before, only for the one this machine writes then.
+   await this.noteRoutinesHere([]).catch(error=>console.error('Godspeed Mission Control: the list of routines this machine runs could not be saved: '+String(error?.message||error)));
+   await this.pauseForOwner();return [];
+  }
   let records=Promise.resolve([]);
   // A setup asking inside a running tick or the cooldown still hears whether the connection check could be made.
   if(this.ticking){if(raise){await this.current?.catch(()=>null);await this.followConnectionCheck();}return records;}
@@ -734,6 +842,7 @@ export class NativeScheduler{
   this.current=new Promise(r=>{finish=r;});
   try{
    records=this.records?.tick().catch(()=>[])||Promise.resolve([]);
+   await this.resumeForOwner();
    await this.startRoutines().catch(()=>null);
    this.followingSetup=true;
    try{
@@ -749,6 +858,8 @@ export class NativeScheduler{
    await this.followChatTidy().catch(e=>{failure=failure||e;failures.push(e);});
    await this.followBrief().catch(()=>null);
    await this.followDelivery().catch(()=>null);
+   // What this machine runs, once the steps above made what they make (routinesOnId).
+   try{await this.noteRoutinesHere([...new Set(this.godspeedJobs().map(e=>e.key))].sort());}catch(error){console.error('Godspeed Mission Control: the list of routines this machine runs could not be saved: '+String(error?.message||error));}
    try{moveSettingsDeadlines(this.store);}catch{}
    await beatWhile(this.command(['tick'],{timeout:this.tickLimit}),()=>this.onProgress?.(),{limitMs:this.tickLimit+60000,every:this.beatEvery});
    try{this.afterTick();}catch{}

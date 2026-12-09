@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync,execFile,spawnSync,spawn} from 'node:child_process';
-import {NativeScheduler,nativeJobs} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
+import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';import {readMachineRecord,telegramInHermes,chatAppInHermes,OWNER_CHAT_KEY,STARTING_ROUTINES} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,ROUTINES_LABEL} from '../core/connection-names.mjs';
 import {cronCalendar,calendarCron,retimeWhat} from '../core/routine-times.mjs';import {enableKinds,readNotebookRoutines,rememberNotebookRoutine,writeNotebookRoutines,JOURNAL_JOB,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_SCRIPT,deliveryFor,CONNECTION_JOB,CONNECTION_WHAT} from '../core/notebook-routines.mjs';
@@ -1023,4 +1023,98 @@ test('on an adopted mission control each queued notice is said exactly once, by 
  assert.deepEqual([...new Set(said.map(r=>r.name))],['godspeed-notices.py'],'only by the sender');
  assert.equal(store.list('conversation_messages').filter(m=>m.source_app==='background').length,words.length,'and recorded once each');
  assert.deepEqual(fs.readdirSync(home).filter(f=>f.endsWith('.claim')),[],'no claim left behind');
+});
+
+// ROUTINES RUN ONLY ON THE MACHINE CHOSEN FOR THEM (9 December 2026, #1435). Until then choosing
+// another machine left the routines Godspeed made in this machine's Hermes on, a running gateway
+// ticked them, and the new machine made its own: every routine message arrived twice. The review of
+// the first fix found it could stop a routine everywhere, since the new machine does not make every
+// routine the old one had: this machine stands down only what the new one says it runs.
+test('after the routines move to another machine, its tick pauses only the routines Godspeed made here that the new machine says it runs, once, and moving back resumes exactly those',async t=>{
+ const {store,hermes,scheduler,job,home}=await withGoal(t),away=path.join(store.state,'routines-paused-for-owner.json'),record=()=>JSON.parse(fs.readFileSync(away,'utf8'));
+ const logged=t.mock.method(console,'error',()=>{});let clock=Date.now();
+ await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+ // The person's own routine in Hermes, and a starting routine they paused themselves.
+ hermes.write([...hermes.jobs(),{id:'mine',name:'Plan my day',schedule:{kind:'cron',expr:'0 7 * * *'},prompt:'Plan my day.',workdir:store.root,enabled:true,state:'scheduled'}]);
+ const ownPaused=job('Deadline reminders').id;await scheduler.control({id:ownPaused,paused:true});
+ // The machine that runs the routines says which on its tick: each one Godspeed made in its Hermes,
+ // paused or not, but the nightly cleanup, which looks after that machine alone.
+ scheduler.lastTick=0;await scheduler.tick();
+ const made=[...readMachineRecord(store).jobs,...readNotebookRoutines(store).jobs],here=store.get('settings',routinesOnId('pc'));
+ assert.equal(here.machine,'pc');assert.deepEqual(here.keys,[...new Set(made.map(j=>j.key))].filter(k=>k!=='cleanup').sort());
+ assert.ok(here.keys.includes('due')&&here.keys.includes('morning-brief'));
+ const brief=made.find(j=>j.key==='morning-brief').id,cleanup=made.find(j=>j.key==='cleanup').id;
+ // The new machine will run all of them but the morning brief, which only the person makes there.
+ const expected=[...new Set(made.map(j=>j.id))].filter(id=>![cleanup,ownPaused,brief].includes(id)).sort();
+ assert.ok(expected.length>=7);
+ // An owner still called by the old shared name is no choice yet: nothing is paused for it.
+ store.save('settings',{id:'installation',owner:'local'});hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls,[]);
+ // Until the new machine says what it runs, everything here runs as before, and this machine's own record names nothing now.
+ await scheduler.transfer('vps');hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls,[]);assert.equal(fs.existsSync(away),false);
+ assert.deepEqual(store.get('settings',routinesOnId('pc')).keys,[]);
+ // The new machine's record arrives with the folder.
+ store.save('settings',{id:routinesOnId('vps'),machine:'vps',keys:here.keys.filter(k=>k!=='morning-brief')});
+ // A pause Hermes refuses never stops the tick and leaves nothing marked. That job is tried again after
+ // a minute, then two, and so on, not on every tick, and the log says so in its own words.
+ let refused=0;
+ const failing=new NativeScheduler(store,{home,executable:'hermes',device:'pc',now:()=>clock,run:async(exe,args,options)=>{if(args[1]==='pause'){refused++;throw Error('Hermes could not pause it');}return hermes.run(exe,args,options);}});
+ const config=path.join(home,'scripts','godspeed-routines.json');fs.rmSync(config);
+ await failing.tick();
+ assert.equal(refused,expected.length);assert.deepEqual(record().jobs,[]);
+ assert.equal(JSON.parse(fs.readFileSync(config,'utf8')).device,'pc','the scripts here learn this machine\'s name, for their own check');
+ const said=logged.mock.calls.map(c=>String(c.arguments[0]));
+ assert.ok(said.some(line=>line.includes('could not be paused here while vps runs the routines, tried again in 1 minute: Hermes could not pause it')),said.join('\n'));
+ assert.ok(!said.some(line=>/could not be created/.test(line)));
+ await failing.tick();assert.equal(refused,expected.length,'not again at once');
+ clock+=61000;await failing.tick();assert.equal(refused,2*expected.length,'again after a minute');
+ clock+=61000;await failing.tick();assert.equal(refused,2*expected.length,'then only after two');
+ assert.deepEqual(hermes.jobs().filter(j=>j.enabled===false).map(j=>j.id),[ownPaused]);
+ hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls.map(a=>a.slice(1).join(' ')).sort(),expected.map(id=>'pause '+id),'only Godspeed\'s running routines that the new machine runs too, and no cron tick here');
+ assert.deepEqual(record().jobs.map(j=>j.id).sort(),expected);assert.equal(record().owner,'vps');assert.ok(record().jobs.every(j=>!j.pending));
+ assert.equal(hermes.jobs().find(j=>j.id===brief).enabled,true,'the new machine has no morning brief, so the one here goes on');
+ assert.equal(hermes.jobs().find(j=>j.id==='mine').enabled,true,'the person\'s own routine stays on');
+ assert.equal(hermes.jobs().find(j=>j.id===cleanup).enabled,true,'the nightly cleanup looks after this machine and stays on');
+ // Once: a routine the person resumes here is not paused again.
+ await hermes.run('hermes',['cron','resume',expected[0]]);hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls,[]);
+ // Back here: exactly the routines it paused and that are still paused are resumed, the mark goes, and
+ // this machine says again what it runs.
+ await scheduler.transfer('pc');scheduler.lastTick=0;hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls.filter(a=>a[1]==='resume').map(a=>a[2]).sort(),expected.slice(1));
+ assert.ok(hermes.jobs().filter(j=>expected.includes(j.id)).every(j=>j.enabled!==false));
+ assert.equal(job('Deadline reminders').enabled,false,'a routine the owner paused stays paused');
+ assert.ok(!hermes.calls.some(a=>['pause','resume'].includes(a[1])&&['mine',cleanup,brief].includes(a[2])),'the person\'s own routine, the cleanup and the brief were never touched');
+ assert.equal(fs.existsSync(away),false);
+ assert.deepEqual(store.get('settings',routinesOnId('pc')).keys,here.keys);
+});
+
+// From the same review: a pause Hermes saved before its command failed or ran out of time was left
+// unmarked, so it was never resumed; and a mark written just before a pause that never came (the
+// notebook stopped between the two) counted as done, so that routine ran on here for good.
+test('a pause Hermes made before its command failed is marked for the resume, and a mark left by a pause that never came is tried again',async t=>{
+ const {store,hermes,scheduler,job,home}=await withGoal(t),away=path.join(store.state,'routines-paused-for-owner.json'),record=()=>JSON.parse(fs.readFileSync(away,'utf8'));
+ t.mock.method(console,'error',()=>{});
+ const due=job('Deadline reminders').id,decide=job('Daily round: choose today\'s work').id,work=job('Daily round: do the work').id;
+ await scheduler.transfer('vps');store.save('settings',{id:routinesOnId('vps'),machine:'vps',keys:['due']});
+ // Hermes kept the pause, then the command ran out of time.
+ const slow=new NativeScheduler(store,{home,executable:'hermes',device:'pc',run:async(exe,args,options)=>{const out=await hermes.run(exe,args,options);if(args[1]==='pause')throw Object.assign(Error('Hermes did not answer in time'),{code:'ETIMEDOUT'});return out;}});
+ await slow.tick();
+ assert.equal(job('Deadline reminders').enabled,false);
+ assert.deepEqual(record().jobs,[{id:due,name:'Deadline reminders',key:'due'}],'marked, so that it is resumed');
+ // The notebook stopped after marking the daily round's choice and before pausing it: it still runs.
+ // And after Hermes paused its work and before the mark was finished: it is paused.
+ await hermes.run('hermes',['cron','pause',work]);
+ fs.writeFileSync(away,JSON.stringify({...record(),jobs:[...record().jobs,{id:decide,name:'Daily round: choose today\'s work',key:'decide',pending:true},{id:work,name:'Daily round: do the work',key:'work',pending:true}]}));
+ store.save('settings',{id:routinesOnId('vps'),machine:'vps',keys:['due','decide','work']});
+ hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls.map(a=>a.slice(1).join(' ')),['pause '+decide],'the one still running is paused, the paused one not twice');
+ assert.deepEqual(record().jobs.map(j=>j.id).sort(),[due,decide,work].sort());assert.ok(record().jobs.every(j=>!j.pending));
+ hermes.calls.length=0;await scheduler.tick();assert.deepEqual(hermes.calls,[],'and that is all');
+ // Back here: all three are resumed.
+ await scheduler.transfer('pc');scheduler.lastTick=0;hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls.filter(a=>a[1]==='resume').map(a=>a[2]).sort(),[due,decide,work].sort());
+ assert.equal(fs.existsSync(away),false);
 });

@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';import {EventEmitter} from 'node:events';import {PassThrough} from 'node:stream';
-import {nativeAgent} from '../core/native-agent.mjs';import {NativeScheduler,nativeJobs} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {Domains} from '../core/domains.mjs';import {QueryService} from '../core/query.mjs';
+import {nativeAgent} from '../core/native-agent.mjs';import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {Domains} from '../core/domains.mjs';import {QueryService} from '../core/query.mjs';
 import {execFileSync} from 'node:child_process';import {installStarter,adoptedMissionControl} from '../core/starter-workspace.mjs';import {FLAG,STARTING_ROUTINES,readMachineRecord,writeMachineRecord} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {beginContext,scheduleInvite,setTimezone,writeContext,INVITE_JOB} from '../core/context-setup.mjs';
 import {CHAT_TIDY_JOB,BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
@@ -336,15 +336,30 @@ test('a server that joins later and takes the routines over gets the starting ro
  // This server has a chat app, so the tick adds the night chat tidy-up, once, and nothing else.
  assert.deepEqual(named.filter(n=>!TICKED.some(([name])=>name===n)),[CHAT_TIDY_JOB]);
  assert.equal(serverHermes.jobs().filter(j=>j.name===CHAT_TIDY_JOB).length,1);
- // The computer no longer runs them: its Hermes is not ticked.
+ // The server says which routines it runs (9 December 2026, #1435): the starting routines among them,
+ // never the cleanup or the chat tidy-up, which look after the server alone.
+ const runs=server.get('settings',routinesOnId('vps'));
+ assert.equal(runs.machine,'vps');assert.deepEqual(runs.keys,[...runs.keys].sort());
+ assert.deepEqual(STARTING_ROUTINES.map(r=>r.key).filter(k=>k!=='cleanup'&&!runs.keys.includes(k)),[]);
+ assert.ok(!runs.keys.includes('cleanup')&&!runs.keys.includes('chat-tidy'));
+ // The computer no longer runs them: its Hermes is not ticked, and until the server's record reaches
+ // it, every routine there runs as before.
  pc.save('settings',{id:'installation',owner:'vps'});pcScheduler.lastTick=0;const before=pcHermes.calls.length;await pcScheduler.tick();
  assert.equal(pcHermes.calls.length,before);
+ // With the record, the routines Godspeed made there are paused, all but the nightly cleanup, which
+ // looks after the computer itself.
+ pc.save('settings',{id:runs.id,machine:runs.machine,keys:runs.keys});await pcScheduler.tick();
+ const cleanup=pcHermes.jobs().find(j=>j.name==='Nightly cleanup').id;
+ assert.deepEqual(pcHermes.calls.slice(before).map(c=>c.args.slice(1).join(' ')).sort(),pcHermes.jobs().filter(j=>j.id!==cleanup).map(j=>'pause '+j.id).sort());
  // A server whose Hermes has routines of its own gets none (an adopted mission control gets none
- // anywhere: the test above).
+ // anywhere: the test above), and says it runs none, so a computer keeps its own: even the record
+ // an earlier server of that name left in the folder is emptied.
  const busyRoot=fixture(t),busyHome=path.join(busyRoot,'.hermes-home');fs.cpSync(computer.root,busyRoot,{recursive:true,filter:source=>!['.godspeed','.hermes-home'].includes(path.basename(source))});
  const busyHermes=fakeHermes(busyHome);busyHermes.write([{id:'theirs',name:'Their own routine',enabled:true}]);
- const busy=new NativeScheduler(new Store(busyRoot,{device:'vps'}),{home:busyHome,executable:'hermes',device:'vps',run:busyHermes.run});await busy.transfer('vps');await busy.starting;
+ const busyStore=new Store(busyRoot,{device:'vps'}),busy=new NativeScheduler(busyStore,{home:busyHome,executable:'hermes',device:'vps',run:busyHermes.run});await busy.transfer('vps');await busy.starting;
  assert.deepEqual(busyHermes.jobs().map(j=>j.id),['theirs']);
+ assert.ok(busyStore.get('settings',routinesOnId('vps')).keys.length,'the copy carries the other server\'s record');
+ await busy.tick();assert.deepEqual(busyStore.get('settings',routinesOnId('vps')).keys,[]);
 });
 
 test('the routines are made on the machine that runs them, and a failed start is tried again later',async t=>{

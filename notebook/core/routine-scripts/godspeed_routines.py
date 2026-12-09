@@ -1367,8 +1367,76 @@ def stamp(c, kind):
         pass
 
 
+# The routines that look after this machine alone (its disk, its assistant's own chat) and say nothing;
+# they run wherever Hermes runs them (native-scheduler.mjs, MACHINE_ROUTINES).
+MACHINE_ROUTINES = ("cleanup", "chat-tidy")
+
+
+def this_device(c):
+    """This machine's name as the notebook knows it: the one it wrote into the config, else the
+    server's GODSPEED_DEVICE, else the name the machine gave itself in .godspeed/device.json
+    (device-id.mjs). None when none is known; the old shared name "local" names no machine."""
+    for named in (c.get("device"), os.environ.get("GODSPEED_DEVICE", "").strip()):
+        if isinstance(named, str) and named and named != "local":
+            return named
+    try:
+        with open(os.path.join(c["root"], ".godspeed", "device.json"), encoding="utf-8") as f:
+            named = json.load(f).get("id")
+        return named if isinstance(named, str) and named and named != "local" else None
+    except Exception:
+        return None
+
+
+# The key the notebook records a routine under, where it is not the routine's own kind: the morning
+# brief's script runs "brief" and the notebook keeps it as "morning-brief" (native-scheduler.mjs, godspeedJobs).
+RECORDED_AS = {"brief": "morning-brief"}
+
+
+def settings_record(c, name):
+    """One of the notebook's settings records, or None when it is missing, unreadable or removed."""
+    if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,180}$", name) or ".." in name:
+        return None
+    try:
+        with open(os.path.join(c["root"], "notebook", "_system", "settings", name + ".json"), encoding="utf-8") as f:
+            record = json.load(f)
+    except Exception:
+        return None
+    return record if isinstance(record, dict) and not record.get("removed_at") else None
+
+
+def elsewhere(c, kind):
+    """Whether another machine runs this routine (9 December 2026, #1435). Until then a routine left
+    on in the Hermes of a machine the owner had moved the routines away from kept running, beside
+    the new machine's own, and every message arrived twice. The notebook there pauses them on its
+    next tick (native-scheduler.mjs, pauseForOwner); this is the backstop for a run before that tick,
+    or with no notebook running there. It reads the owner from the notebook's own settings record,
+    the way the context plugin reads its messages, and the routines that machine runs from its own
+    record (routines-on-<machine>, native-scheduler.mjs, routinesOnId): a routine it does not name
+    runs here as before, since the new machine may not have made it, and stopped on both machines
+    would be worse than twice. It decides nothing it cannot read: no owner, a removed installation
+    record, the old shared name "local", no name for this machine or no record of the owner's all
+    run as before."""
+    if kind in MACHINE_ROUTINES:
+        return False
+    owner = (settings_record(c, "installation") or {}).get("owner")
+    if not isinstance(owner, str) or not owner or owner == "local":
+        return False
+    device = this_device(c)
+    if not device or owner == device:
+        return False
+    theirs = settings_record(c, "routines-on-" + owner) or {}
+    keys = theirs.get("keys") if theirs.get("machine") == owner else None
+    return isinstance(keys, list) and RECORDED_AS.get(kind, kind) in keys
+
+
 def main(kind):
     c = config()
+    if elsewhere(c, kind):
+        # Quiet, and the talk gate keeps its agent asleep: an empty gate would wake it.
+        if kind == "coach-gate":
+            sys.stdout.buffer.write((NO_WAKE + "\n").encode("utf-8"))
+            sys.stdout.flush()
+        return
     out = ROUTINES[kind](c)
     if not FAILED_THIS_RUN:
         stamp(c, kind)
