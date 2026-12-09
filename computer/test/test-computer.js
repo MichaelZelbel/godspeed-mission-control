@@ -94,6 +94,36 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
       .every(ip => C.isHomeNetworkIp(ip)) || 'an address slipped through');
   await check('public addresses are not home network', () =>
     ['8.8.8.8', '1.1.1.1', '140.82.121.4', '2606:4700::1111'].every(ip => !C.isHomeNetworkIp(ip)) || 'a public address was refused');
+  await check('home addresses written as IPv6 are home network in every notation', () =>
+    ['::ffff:c0a8:101', '::ffff:7f00:1', '::ffff:a9fe:a9fe', '64:ff9b::c0a8:101', '::127.0.0.1', '::ffff:192.168.1.1', '[::ffff:7f00:1]',
+      '0:0:0:0:0:ffff:c0a8:0101', '::FFFF:A9FE:A9FE', '::ffff:0:c0a8:101', '64:ff9b::7f00:1', '::c0a8:101', '::10.0.0.1', '2002:c0a8:101::1', '::']
+      .filter(ip => !C.isHomeNetworkIp(ip)).join(' ') || true);
+  await check('public addresses written as IPv6 are still public', () =>
+    ['2606:4700::1111', '::ffff:808:808', '64:ff9b::808:808', '2001:4860:4860::8888', '::ffff:8.8.8.8', '2002:808:808::1']
+      .filter(ip => C.isHomeNetworkIp(ip)).join(' ') || true);
+  await check('a URL with an IPv6-written home address is refused', () =>
+    ['http://[::ffff:192.168.1.1]/', 'http://[::ffff:c0a8:101]/', 'http://[::ffff:7f00:1]/', 'http://[::ffff:169.254.169.254]/']
+      .every(u => !!C.refuseUrl(u)) || 'one got through');
+  await check('the helper refuses wrapped commands, loose attaching and file drags, and nothing else it needs', () => {
+    const no = [{ method: 'Target.sendMessageToTarget', params: { message: '{}' } }, { method: 'Target.attachToTarget', params: { targetId: 'T' } },
+      { method: 'Target.attachToTarget', params: { targetId: 'T', flatten: false } }, { method: 'Input.dispatchDragEvent', params: { type: 'drop', x: 1, y: 1, data: { items: [], files: ['C:\\x\\id_ed25519'] } } }];
+    const yes = [{ method: 'Target.attachToTarget', params: { targetId: 'T', flatten: true } }, { method: 'Input.dispatchMouseEvent', params: {} },
+      { method: 'Input.dispatchDragEvent', params: { type: 'drop', x: 1, y: 1, data: { items: [{ mimeType: 'text/plain', data: 'a' }], files: [] } } },
+      { method: 'Page.navigate', params: { url: 'https://example.org' } }, { method: 'Network.enable' }];
+    return (no.every(c => C.refusedCdpCommand(c)) && yes.every(c => !C.refusedCdpCommand(c))) || 'wrong';
+  });
+  await check('what the browser reports back carries no cookies', () => {
+    const ev = (method, params) => JSON.stringify({ method, params, sessionId: 'S1' });
+    const extra = C.cleanBrowserEvent(ev('Network.requestWillBeSentExtraInfo', { requestId: '1', associatedCookies: [{ cookie: { name: 'sid' } }], headers: { Cookie: 'sid=secret' } }));
+    const extra2 = C.cleanBrowserEvent(ev('Network.responseReceivedExtraInfo', { requestId: '1', headers: { 'Set-Cookie': 'sid=secret' } }));
+    const sent = JSON.parse(C.cleanBrowserEvent(ev('Network.requestWillBeSent', { requestId: '1', request: { url: 'https://x/', headers: { cookie: 'sid=secret', Accept: '*/*' } } })));
+    const got = JSON.parse(C.cleanBrowserEvent(ev('Network.responseReceived', { requestId: '1', response: { headers: { 'set-cookie': 'sid=secret', 'Content-Type': 'text/html' }, headersText: 'HTTP/1.1 200 OK\r\nSet-Cookie: sid=secret\r\nA: b\r\n' } })));
+    const other = ev('Page.frameNavigated', { frame: { url: 'https://x/' } });
+    return (extra === null && extra2 === null && sent.params.request.headers.cookie === undefined && sent.params.request.headers.Accept === '*/*'
+      && got.params.response.headers['set-cookie'] === undefined && got.params.response.headers['Content-Type'] === 'text/html'
+      && !/secret/i.test(got.params.response.headersText) && /A: b/.test(got.params.response.headersText) && C.cleanBrowserEvent(other) === other
+      && C.cleanBrowserEvent('not json') === 'not json') || { extra, extra2, sent, got };
+  });
   await check('names: nas.local, a single word, fritz.box are home; github.com is not', () =>
     C.isHomeNetworkHost('nas.local') && C.isHomeNetworkHost('router') && C.isHomeNetworkHost('fritz.box') && C.isHomeNetworkHost('localhost')
       && !C.isHomeNetworkHost('github.com') || 'wrong');
@@ -200,6 +230,48 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
     c.close();
     return (a.id === 7 && a.sessionId === 'S1' && /home-network/.test(a.error.message) && !!forwarded && !leaked && S.readPages(rdir).some(l => l.endsWith('https://example.org/'))) || { a, forwarded: !!forwarded, leaked };
   });
+  await check('a malformed upgrade request to the door is answered, and the relay keeps running', async () => {
+    const answer = await new Promise(resolve => {
+      const sock = require('tls').connect({ host: '127.0.0.1', port: door, rejectUnauthorized: false }, () => {
+        sock.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+      });
+      let b = ''; sock.on('data', d => { b += d; }); sock.on('close', () => resolve(b)); sock.on('error', () => resolve(b));
+      setTimeout(() => { sock.destroy(); resolve(b); }, 3000);
+    });
+    const ping = await new Promise(res => https.get({ host: '127.0.0.1', port: door, path: '/v1/ping', ca: certPem, checkServerIdentity: () => undefined }, x => res(x.statusCode)).on('error', e => res(e.message)));
+    return (/^HTTP\/1.1 400/.test(answer) && ping === 200) || { answer, ping };
+  });
+  await check('the stand-in browser port answers only this machine\'s own names', async () => {
+    const ask = host => new Promise(res => { http.get({ host: '127.0.0.1', port: cdpP, path: '/json/version', headers: { host } }, x => { x.resume(); res(x.statusCode); }).on('error', e => res(e.message)); });
+    const rs = [await ask('evil.example:' + cdpP), await ask('evil.example'), await ask('127.0.0.1:' + cdpP), await ask('localhost:' + cdpP), await ask('[::1]:' + cdpP)];
+    return (rs[0] === 403 && rs[1] === 403 && rs[2] === 200 && rs[3] === 200 && rs[4] === 200) || rs;
+  });
+  await check('the stand-in browser port turns away a WebSocket from a web page (it has an Origin) or a foreign host', async () => {
+    const tryOpen = headers => new Promise(res => {
+      const c = new WebSocket(`ws://127.0.0.1:${cdpP}/devtools/browser/abc`, { headers });
+      c.on('open', () => { c.close(); res('open'); });
+      c.on('unexpected-response', (rq, rsp) => res(rsp.statusCode));
+      c.on('error', () => {});
+    });
+    const rs = [await tryOpen({ Origin: 'http://evil.example' }), await tryOpen({ Host: 'evil.example:' + cdpP }), await tryOpen({})];
+    return (rs[0] === 403 && rs[1] === 403 && rs[2] === 'open') || rs;
+  });
+  await check('a connection code that was refused late (after the sweep forgot the address) does not end the relay', async () => {
+    const sdir = path.join(TMP, 'sweep'); S.newPairCode(sdir);
+    const r4 = startRelay({ dir: sdir, doorPort: 0, cdpPort: 0, doorHost: '127.0.0.1', log: quietLog, runWaiting: () => {}, sweepMs: 20 });
+    await r4.ready; await until(() => r4.doorPort(), 3000);
+    const sc = S.serverCert(sdir).certPem;
+    const status = await new Promise(resolve => {
+      const body = JSON.stringify({ code: 'wrong', name: 'x' });
+      const req = https.request({ host: '127.0.0.1', port: r4.doorPort(), path: '/v1/pair', method: 'POST', ca: sc, checkServerIdentity: () => undefined,
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', e => resolve(e.message));
+      req.write(body.slice(0, 5));
+      setTimeout(() => req.end(body.slice(5)), 300);   // the sweep runs in between
+    });
+    await r4.close();
+    return status === 403 || status;
+  });
   await check('a computer that goes silent (asleep) is noticed, and the tools are told at once', async () => {
     h1.answerHb = false;
     const t0 = Date.now();
@@ -260,16 +332,22 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
   const fakeHermes = path.join(TMP, 'fake-hermes.js');
   const hermesLog = path.join(TMP, 'hermes-calls.txt');
   fs.writeFileSync(fakeHermes, `const fs=require('fs');const a=process.argv.slice(2);let input='';process.stdin.on('data',d=>input+=d).on('end',()=>{
-fs.appendFileSync(${JSON.stringify(hermesLog)}, JSON.stringify({a,input})+'\\n');
+fs.appendFileSync(${JSON.stringify(hermesLog)}, JSON.stringify({a,input,token:process.env.GODSPEED_ACCESS_TOKEN||null,callback:process.env.GODSPEED_INSTALL_CALLBACK||null,hermesHome:process.env.HERMES_HOME||null})+'\\n');
 if(a[0]==='-z')process.stdout.write('Your computer is back, so I checked: 2 parcels on the way.');});`);
   process.env.GODSPEED_COMPUTER_HERMES = `"${process.execPath}" "${fakeHermes}"`;
   const wdir = path.join(TMP, 'waiting');
+  process.env.GODSPEED_ACCESS_TOKEN = 'token-that-must-stay-home';
+  process.env.GODSPEED_INSTALL_CALLBACK = 'https://callback.example/secret';
+  process.env.HERMES_HOME = '/some/hermes/home';
   S.addWaiting(wdir, 'check my Amazon orders');
   await runWaitingJobs({ dir: wdir, log: quietLog });
   const calls = fs.readFileSync(hermesLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
   await check('a waiting job runs through the assistant and its answer goes to Telegram', () =>
     (calls.length === 2 && calls[0].a[0] === '-z' && calls[0].a[1].includes('check my Amazon orders') && calls[1].a[0] === 'send'
       && calls[1].input.includes('2 parcels')) || calls);
+  await check('the assistant that runs a waiting job does not get the access token or the install callback', () =>
+    (calls[0].token === null && calls[0].callback === null && calls[0].hermesHome === '/some/hermes/home') || calls[0]);
+  delete process.env.GODSPEED_ACCESS_TOKEN; delete process.env.GODSPEED_INSTALL_CALLBACK; delete process.env.HERMES_HOME;
   fs.writeFileSync(hermesLog, '');
   process.env.GODSPEED_COMPUTER_NOW = String(Date.now() - 25 * 3600000);
   S.addWaiting(wdir, 'an old job');
@@ -502,6 +580,8 @@ async function realRun(found, site) {
     await check('a page that redirects to the home network gets "Blocked by Godspeed"', async () => /Blocked by Godspeed/.test(await evalIn(redirect.sid, 'document.body.innerText')) || await evalIn(redirect.sid, 'document.body.innerText'));
     const cookies = await c.send('Network.getAllCookies');
     await check('the server cannot read the logins out (cookies)', () => (!!cookies.error && /does not allow/.test(cookies.error.message)) || cookies);
+    const wrapped = await c.send('Target.sendMessageToTarget', { message: JSON.stringify({ id: 1, method: 'Network.getAllCookies' }), sessionId: 'x' });
+    await check('a refused command cannot be wrapped in Target.sendMessageToTarget', () => (!!wrapped.error && /does not allow/.test(wrapped.error.message)) || wrapped);
     const dl = path.join(os.homedir(), 'Downloads', 'godspeed-download-test.bin');
     const hadDl = fs.existsSync(dl);
     await tab(P + '/file');

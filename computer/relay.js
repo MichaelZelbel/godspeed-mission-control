@@ -75,6 +75,8 @@ function startRelay(opts = {}) {
       try { o = JSON.parse(body); } catch { /* answered below */ }
       const dev = o.code ? S.redeemPairCode(dir, String(o.code), o.name) : null;
       if (!dev) {
+        // The ten-minute sweep may have removed this address while the body was still arriving.
+        if (!failures.has(ip)) failures.set(ip, []);
         failures.get(ip).push(Date.now());
         log('door: a connection code was refused, from', ip);
         return send(403, { error: 'This connection code is not valid any more. A code works once, for half an hour.' });
@@ -91,7 +93,8 @@ function startRelay(opts = {}) {
   const wss = new WebSocket.WebSocketServer({ noServer: true, maxPayload: 256 << 20 });
 
   function onDoorUpgrade(req, sock, head) {
-    const url = new URL(req.url, 'https://door');
+    let url;
+    try { url = new URL(req.url, 'https://door'); } catch { return refuseUpgrade(sock, 400, 'Bad Request', 'address'); }
     if (url.pathname !== '/v1/helper') return refuseUpgrade(sock, 404, 'Not Found', 'path');
     const m = String(req.headers.authorization || '').match(/^Bearer ([A-Za-z0-9]+):([A-Za-z0-9_-]+)$/);
     const dev = m ? S.checkDevice(dir, m[1], m[2]) : null;
@@ -176,7 +179,7 @@ function startRelay(opts = {}) {
     for (const [ip, times] of failures) if (!times.some(t => Date.now() - t < 600000)) failures.delete(ip);
     const dropped = S.expireWaiting(dir);
     for (const j of dropped) deliver(`I dropped a job that waited a whole day for your computer: "${short(j.task)}". Ask me again once your computer is on.`, log);
-  }, 10 * 60000);
+  }, opts.sweepMs || 10 * 60000);
 
   // --- The local stand-in for a Chrome ------------------------------------------------------
 
@@ -195,7 +198,19 @@ function startRelay(opts = {}) {
     };
   }
 
+  // The two checks a real Chrome makes against a web page that points its own name at this port
+  // (DNS rebinding): only these spellings of this machine are answered, and a browser page, which
+  // always sends an Origin, is turned away. The browser tools send neither a foreign host nor an Origin.
+  function hostOk(req) {
+    const p = cdpLocalPort();
+    return [`127.0.0.1:${p}`, `localhost:${p}`, `[::1]:${p}`].includes(String(req.headers.host || '').toLowerCase());
+  }
+
   const cdp = http.createServer((req, res) => {
+    if (!hostOk(req)) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: 'not this address' }));
+    }
     if (req.url.startsWith('/godspeed/status')) {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(status()));
@@ -216,6 +231,8 @@ function startRelay(opts = {}) {
 
   const local = new WebSocket.WebSocketServer({ noServer: true, maxPayload: 256 << 20 });
   cdp.on('upgrade', (req, sock, head) => {
+    if (!hostOk(req)) return refuseUpgrade(sock, 403, 'Forbidden', 'host');
+    if (req.headers.origin !== undefined) return refuseUpgrade(sock, 403, 'Forbidden', 'origin');
     if (!helper) return refuseUpgrade(sock, 503, 'Service Unavailable', 'not-connected');
     local.handleUpgrade(req, sock, head, client => {
       const h = helper;
@@ -272,12 +289,12 @@ function words(cmd) {
   return String(cmd).match(/"[^"]*"|\S+/g).map(s => s.replace(/^"|"$/g, ''));
 }
 
-function run(cmd, args, input, timeoutMs) {
+function run(cmd, args, input, timeoutMs, env) {
   return new Promise(resolve => {
     const [bin, ...pre] = words(cmd);
     let out = '', err = '';
     let p;
-    try { p = spawn(bin, [...pre, ...args], { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return resolve({ code: -1, out: '', err: e.message }); }
+    try { p = spawn(bin, [...pre, ...args], { stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) }); } catch (e) { return resolve({ code: -1, out: '', err: e.message }); }
     const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* */ } }, timeoutMs);
     p.stdout.on('data', d => { out += d; });
     p.stderr.on('data', d => { err += d; });
@@ -295,6 +312,18 @@ async function deliver(text, log = C.log) {
   return r.code === 0;
 }
 
+// The assistant gets the same filtered environment as everywhere else in the product (no access
+// token, no install callback). If that list cannot be loaded, it gets only the bare basics.
+async function assistantEnv() {
+  try {
+    const mod = await import(require('url').pathToFileURL(require('path').join(__dirname, '..', 'notebook', 'core', 'assistant-files.mjs')).href);
+    return mod.passedEnvironment(process.env);
+  } catch {
+    const keep = ['PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'TZ', 'SYSTEMROOT', 'GODSPEED', 'HERMES_HOME'];
+    return Object.fromEntries(keep.filter(k => process.env[k] !== undefined).map(k => [k, process.env[k]]));
+  }
+}
+
 let runningJobs = false;
 async function runWaitingJobs({ dir, log = C.log }) {
   if (runningJobs) return;
@@ -309,7 +338,7 @@ async function runWaitingJobs({ dir, log = C.log }) {
         + 'Then reply with the result for the user in one or two plain sentences, starting with "Your computer is back, so".\n\n'
         + 'The job: ' + j.task;
       const godspeed = process.env.GODSPEED || require('path').join(process.env.HOME || '', 'godspeed');
-      const r = await run(hermesCmd(), ['-z', prompt, '--in', godspeed], null, 15 * 60000);
+      const r = await run(hermesCmd(), ['-z', prompt, '--in', godspeed], null, 15 * 60000, await assistantEnv());
       const answer = r.code === 0 ? r.out.trim() : '';
       await deliver(answer || `Your computer is back, but the job that waited for it did not finish: "${short(j.task)}". Ask me again.`, log);
     }
@@ -331,4 +360,4 @@ if (require.main === module) {
   process.on('SIGINT', stop);
 }
 
-module.exports = { startRelay, runWaitingJobs, deliver };
+module.exports = { startRelay, runWaitingJobs, deliver, assistantEnv };
