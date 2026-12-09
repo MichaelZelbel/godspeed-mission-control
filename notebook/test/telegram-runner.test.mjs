@@ -116,6 +116,34 @@ test('a failed gateway config replacement or permission update is reported witho
  }
 });
 
+test("the gateway is started without Hermes' online ping, unless the owner chose otherwise, and starts even if the setting cannot be written",async()=>{
+ const key='gateway_restart_notification',plain='model:\n  provider: openrouter\n';
+ const start=async(config,{api,setup=true}={})=>{
+  const f=fixture(),home=path.join(f.dir,'hermes'),file=path.join(home,'config.yaml');fs.mkdirSync(home);fs.writeFileSync(file,config);
+  Object.assign(f.runner.env,{HERMES_HOME:home,...(api?{GODSPEED_TELEGRAM_API:api}:{})});
+  f.write('connection.json',connection);if(setup)f.write('setup.json',{bot_id:4242,owner_id:111,chat_id:111,done:true});await tick(f.runner);
+  return {f,file,text:()=>fs.readFileSync(file,'utf8')};
+ };
+ // Written when missing, with or without a local Bot API.
+ for(const api of [undefined,'http://127.0.0.1:8081']){
+  const r=await start(plain,{api});
+  assert.equal(r.f.started[0].args[0],'gateway');
+  assert.match(r.text(),/platforms:\n  telegram:\n(?:.*\n)*?    gateway_restart_notification: false\n/,String(api));
+ }
+ // The owner's own value stays.
+ const own='platforms:\n  telegram:\n    '+key+': true\n';
+ const kept=await start(own);assert.equal(kept.f.started.length,1);assert.equal(kept.text(),own);
+ // The setup chat is not the gateway: nothing is written.
+ const setup=await start(plain,{setup:false});
+ assert.equal(setup.f.started.length,1);assert.notEqual(setup.f.started[0].args[0],'gateway');assert.equal(setup.text(),plain);
+ // A settings file that cannot be replaced: the gateway still starts, the file is as it was.
+ const original=fs.renameSync,f=fixture(),home=path.join(f.dir,'hermes'),config=path.join(home,'config.yaml');
+ fs.mkdirSync(home);fs.writeFileSync(config,plain);f.runner.env.HERMES_HOME=home;
+ fs.renameSync=(from,to)=>{if(to===config)throw Error('replacement refused');return original(from,to);};
+ try{f.write('connection.json',connection);f.write('setup.json',{bot_id:4242,owner_id:111,chat_id:111,done:true});await tick(f.runner);}finally{fs.renameSync=original;}
+ assert.equal(f.started.length,1,'an unwritable setting does not stop the gateway');assert.equal(f.started[0].args[0],'gateway');assert.equal(fs.readFileSync(config,'utf8'),plain);
+});
+
 test('a new key or a disconnect stops what runs; a finished chat of another bot does not count',async()=>{
  const f=fixture();f.write('connection.json',connection);f.write('setup.json',{bot_id:9999,owner_id:5,chat_id:5,done:true});
  await tick(f.runner);assert.deepEqual(f.started[0].args,['/kit/godspeed-telegram-setup']);
