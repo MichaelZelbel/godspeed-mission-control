@@ -134,7 +134,7 @@ act() {
   sed 's/^/  | /' "$EVIDENCE/brief-line.txt" >&2
 
   phase 'the morning brief, turned on and run the way Settings runs it'
-  run_the_morning_brief "$EVIDENCE/brief-run.json" 1800
+  run_the_morning_brief "$EVIDENCE/brief-run.json" 1800 300
   one_table jobs "$EVIDENCE/.jobs.json"
   one_table notes "$EVIDENCE/.notes.json"
   one_table notifications "$EVIDENCE/.notifications.json"
