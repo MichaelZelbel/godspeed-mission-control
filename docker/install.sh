@@ -14,7 +14,7 @@
 #
 # Which version: the stage file of this line's stage (stage.json at GODSPEED_STAGE_REF, by default
 # the branch beta) names the commit whose compose.yaml is used and the image that runs, pinned by
-# its digest in .env, so docker compose pull gets that same image until the next run of this line.
+# its digest in .env (GODSPEED_DOCKER_IMAGE), so docker compose pull gets that same image until the next run of this line.
 # A change merged into main reaches nobody until the stage moves. GODSPEED_STAGE_REF=<branch or
 # tag> reads another stage, the way docker/server/install.sh does.
 #
@@ -28,7 +28,6 @@
 GODSPEED_STAGE_REF="${GODSPEED_STAGE_REF:-beta}"
 GODSPEED_STAGE_RAW="${GODSPEED_STAGE_RAW:-https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control}"
 GODSPEED_STAGE_RAW="${GODSPEED_STAGE_RAW%/}"
-STAGE_EDITION=server                     # the edition of stage.json whose image this line runs
 STAGE_PUBLIC_REF=beta                    # the stage everybody gets, whose withdrawn list also counts
 if [ "$(id -u)" -eq 0 ]; then DIR="${GODSPEED_DIR:-/opt/godspeed-mission-control}"; else DIR="${GODSPEED_DIR:-$HOME/godspeed-mission-control}"; fi
 
@@ -54,7 +53,7 @@ ref_is_a_name() { # <ref>
 STAGE_DIR=""       # where the stage file being installed and its reader were put
 STAGE_VERSION=""   # the version that stage file names
 STAGE_COMMIT=""    # the commit whose compose.yaml belongs to that version
-STAGE_IMAGE=""     # the image, by digest, its server edition names
+BASE_IMAGE=""      # the image this line runs, by digest: what the server image is built on
 stage_get() { sh "$STAGE_DIR/stage.sh" "$STAGE_DIR/stage.json" get "$1"; }
 
 # Which version this run installs, before anything is installed, downloaded or changed: the stage
@@ -76,8 +75,6 @@ read_stage() {
   STAGE_VERSION="$(stage_get version)"
   STAGE_COMMIT="$(stage_get productCommit)" \
     || { rm -rf "$work"; die "The stage file at $base/stage.json names no commit to install. Nothing was changed."; }
-  STAGE_IMAGE="$(stage_get "serverEditions.$STAGE_EDITION.image")" \
-    || { rm -rf "$work"; die "The stage file at $base/stage.json names no $STAGE_EDITION edition to install. Nothing was changed."; }
   # The public stage's withdrawn list counts as well, so a saved link to another stage installs
   # nothing that was taken back since.
   public="$work/stage.json"
@@ -97,13 +94,30 @@ read_stage() {
   esac
 }
 
-# The stage's image goes into .env as GODSPEED_SERVER_IMAGE, which compose.yaml reads, and every
-# other line of the owner's .env stays as it is.
+# The image of this line is not the stage's server image (that one is set up through its web page and
+# cannot run from docker/compose.yaml). It is the image the server image is built on, the single
+# FROM line of docker/full-candidate/Dockerfile at the stage's commit, which names it by digest.
+# Nothing is changed when that file does not hold exactly one such line.
+read_base_image() {
+  local url="$GODSPEED_STAGE_RAW/$STAGE_COMMIT/docker/full-candidate/Dockerfile" file lines count
+  file="$(mktemp)" || die "Could not make a temporary file to read which image to run. Nothing was changed."
+  curl -fsSL "$url" -o "$file" 2>/dev/null \
+    || { rm -f "$file"; die "Could not read which image to run from $url. Check that this server can reach github.com, then run this line again; nothing was changed."; }
+  lines="$(grep -E '^FROM ghcr\.io/michaelzelbel/godspeed-mission-control@sha256:[0-9a-f]{64}([[:space:]]|$)' "$file" | tr -d '\r')" || lines=""
+  rm -f "$file"
+  count="$(printf '%s' "$lines" | grep -c .)" || count=0
+  [ "$count" -eq 1 ] \
+    || die "The file at $url should name exactly one image to run, and it names $count. Nothing was changed."
+  BASE_IMAGE="$(printf '%s' "$lines" | sed 's/^FROM //; s/[[:space:]].*$//')"
+}
+
+# The image goes into .env as GODSPEED_DOCKER_IMAGE, which compose.yaml reads (the server line's own
+# GODSPEED_SERVER_IMAGE is never touched), and every other line of the owner's .env stays as it is.
 pin_image() {
   local keep="$DIR/.env.new"
   ( umask 077
-    { [ ! -f "$DIR/.env" ] || grep -v '^GODSPEED_SERVER_IMAGE=' "$DIR/.env" || true
-      printf 'GODSPEED_SERVER_IMAGE=%s\n' "$STAGE_IMAGE"
+    { [ ! -f "$DIR/.env" ] || grep -v '^GODSPEED_DOCKER_IMAGE=' "$DIR/.env" || true
+      printf 'GODSPEED_DOCKER_IMAGE=%s\n' "$BASE_IMAGE"
     } > "$keep" ) || return 1
   mv -f "$keep" "$DIR/.env" && chmod 600 "$DIR/.env"
 }
@@ -129,13 +143,14 @@ put_files_in_place() {
   fi
   mv -f "$DIR/compose.yaml.new" "$DIR/compose.yaml"
   pin_image || return 1
-  ok "compose.yaml is in $DIR, running $STAGE_IMAGE"
+  ok "compose.yaml is in $DIR, running $BASE_IMAGE"
 }
 
 main() {
   set -euo pipefail
   # Which version, before anything is installed, downloaded or changed.
   read_stage
+  read_base_image
   say "Godspeed Mission Control $STAGE_VERSION, the version the $GODSPEED_STAGE_REF line names"
 
   say "Docker"

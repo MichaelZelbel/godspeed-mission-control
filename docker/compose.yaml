@@ -9,10 +9,10 @@
 
 services:
   godspeed:
-    # docker/install.sh writes GODSPEED_SERVER_IMAGE into .env: the public stage's image, by its
-    # digest, so `docker compose pull` gets that same image until the next run of the installer.
+    # docker/install.sh writes GODSPEED_DOCKER_IMAGE into .env: the image the public stage's server
+    # image is built on, by its digest, so `docker compose pull` gets that same image until the next run of the installer.
     # Running compose by hand without it, the default below still works.
-    image: ${GODSPEED_SERVER_IMAGE:-ghcr.io/michaelzelbel/godspeed-mission-control:${GODSPEED_VERSION:-latest}}
+    image: ${GODSPEED_DOCKER_IMAGE:-ghcr.io/michaelzelbel/godspeed-mission-control:${GODSPEED_VERSION:-latest}}
     container_name: godspeed
     restart: unless-stopped
     command: gateway run

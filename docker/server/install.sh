@@ -372,6 +372,8 @@ install_disk_keeper() {
 # it, a re-run still knows what ran before, and the disk keeper is not told an install is running.
 CHANGED=no          # yes between replacing the files and the new version running
 HAD_ENV=no HAD_COMPOSE=no
+UP=no               # yes from the moment compose up -d has been asked to start the new version
+NEW_IMAGE=""        # the image the new settings name
 
 # Keeps the files as they are now, to put them back with put_settings_back.
 keep_settings() {
@@ -379,13 +381,30 @@ keep_settings() {
   rm -f "$DIR/.env.before" "$DIR/compose.yaml.before"
   if [ -f "$DIR/.env" ]; then cp -p "$DIR/.env" "$DIR/.env.before" || return 1; HAD_ENV=yes; fi
   if [ -f "$DIR/compose.yaml" ]; then cp -p "$DIR/compose.yaml" "$DIR/compose.yaml.before" || return 1; HAD_COMPOSE=yes; fi
-  CHANGED=yes
+  NEW_IMAGE="$IMAGE" CHANGED=yes
 }
 
-# Back to the files kept by keep_settings; a file that was not there before is not there now.
+# A stop before the new version was started: back to the files kept by keep_settings; a file that
+# was not there before is not there now. A stop after it was started keeps the files and the
+# container together instead: the old version goes back (the kept files are renamed back, which
+# needs no space on the disk, and compose starts the old container again), and when there is no old
+# version to go back to (a first install, or the same image) the new files stay and only the kept
+# copies go, so the next run does not take a running server for a new one.
 put_settings_back() {
   [ "$CHANGED" = yes ] || return 0
   CHANGED=no
+  if [ "$UP" = yes ]; then
+    if [ "$HAD_ENV" = yes ] && [ "$HAD_COMPOSE" = yes ] && [ -f "$DIR/.env.before" ] && [ -f "$DIR/compose.yaml.before" ] \
+       && [ -n "$PREVIOUS_IMAGE" ] && [ "$PREVIOUS_IMAGE" != "$NEW_IMAGE" ]; then
+      mv -f "$DIR/.env.before" "$DIR/.env" && mv -f "$DIR/compose.yaml.before" "$DIR/compose.yaml" \
+        && compose up -d --remove-orphans >>"$LOG" 2>&1
+      log "the install did not finish; the version that ran before is started again"
+    else
+      rm -f "$DIR/.env.before" "$DIR/compose.yaml.before"
+      log "the install did not finish; the new settings stay, as the server was started with them"
+    fi
+    return 0
+  fi
   if [ "$HAD_ENV" = yes ]; then [ ! -f "$DIR/.env.before" ] || mv -f "$DIR/.env.before" "$DIR/.env"; else rm -f "$DIR/.env" "$DIR/.env.new"; fi
   if [ "$HAD_COMPOSE" = yes ]; then [ ! -f "$DIR/compose.yaml.before" ] || mv -f "$DIR/compose.yaml.before" "$DIR/compose.yaml"; else rm -f "$DIR/compose.yaml" "$DIR/compose.yaml.before"; fi
   rm -f "$DIR/.env.before" "$DIR/compose.yaml.before"
@@ -393,7 +412,7 @@ put_settings_back() {
 }
 
 # The new version is running: what was kept is not needed any more.
-settings_done() { CHANGED=no; rm -f "$DIR/.env.before" "$DIR/compose.yaml.before"; }
+settings_done() { CHANGED=no UP=no; rm -f "$DIR/.env.before" "$DIR/compose.yaml.before"; }
 
 # The new image first, then the new settings. Needs compose.yaml.new in $DIR, already downloaded.
 change_settings() { # <host> <setup code> <first run: yes or no>
@@ -416,7 +435,11 @@ PREVIOUS_TRY=""
 put_back_previous() { # <host> <setup code>
   [ -n "$PREVIOUS_IMAGE" ] && [ "$PREVIOUS_IMAGE" != "$IMAGE" ] && [ -f "$DIR/compose.yaml.before" ] || return 1
   IMAGE="$PREVIOUS_IMAGE" TRY="$PREVIOUS_TRY"
-  write_env "$1" "$2" && mv -f "$DIR/compose.yaml.before" "$DIR/compose.yaml" || return 1
+  # The kept files are renamed back, so this needs no space on the disk; only a server that kept no
+  # .env has it written again.
+  if [ -f "$DIR/.env.before" ]; then mv -f "$DIR/.env.before" "$DIR/.env" || return 1; else write_env "$1" "$2" || return 1; fi
+  mv -f "$DIR/compose.yaml.before" "$DIR/compose.yaml" || return 1
+  CHANGED=no
   compose up -d --remove-orphans >>"$LOG" 2>&1
   wait_healthy && settings_done
 }
@@ -733,6 +756,7 @@ main() {
   trap 'put_settings_back; exit 1' INT TERM HUP
   change_settings "$host" "$code" "$first"
   step "Starting it."
+  UP=yes
   compose up -d --remove-orphans >>"$LOG" 2>&1
   if ! wait_healthy; then
     compose logs --tail 100 >>"$LOG" 2>&1
