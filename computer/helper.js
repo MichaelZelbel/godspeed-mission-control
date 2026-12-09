@@ -291,7 +291,7 @@ async function run() {
           if (gone) return;
           c = new WebSocket(`ws://127.0.0.1:${b.port}${m.path}`, { maxPayload: 256 << 20 });
           c.on('open', () => { for (const d of queue.splice(0)) c.send(d); });
-          c.on('message', d => { try { sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: d.toString() })); } catch { /* */ } });
+          c.on('message', d => { try { const out = C.cleanBrowserEvent(d.toString()); if (out !== null) sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: out })); } catch { /* */ } });
           c.on('close', () => { chans.delete(m.ch); try { sock.send(JSON.stringify({ t: 'close', ch: m.ch })); } catch { /* */ } });
           c.on('error', () => {});
         } catch (e) {
@@ -302,10 +302,16 @@ async function run() {
         return;
       }
       if (m.t === 'd') {
-        let p = null; try { p = JSON.parse(m.data); } catch { /* pass on */ }
-        if (p && DENIED.has(p.method)) {
-          logLine('refused the browser command', p.method);
-          try { sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: JSON.stringify({ id: p.id, ...(p.sessionId ? { sessionId: p.sessionId } : {}), error: { code: -32000, message: 'Godspeed: this computer does not allow ' + p.method } }) })); } catch { /* */ }
+        const p = C.parseCommand(m.data);
+        if (!p) {
+          logLine('refused a browser message that is not a plain command');
+          try { sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: JSON.stringify({ error: { code: -32700, message: 'Godspeed: this computer does not take this message' } }) })); } catch { /* */ }
+          return;
+        }
+        const denied = p && (DENIED.has(p.method) ? p.method : C.refusedCdpCommand(p));
+        if (denied) {
+          logLine('refused the browser command', denied);
+          try { sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: JSON.stringify({ id: p.id, ...(p.sessionId ? { sessionId: p.sessionId } : {}), error: { code: -32000, message: 'Godspeed: this computer does not allow ' + denied } }) })); } catch { /* */ }
           return;
         }
         const url = C.navTarget(p);
