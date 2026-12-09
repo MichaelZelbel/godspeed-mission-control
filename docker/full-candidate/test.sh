@@ -32,18 +32,31 @@ for attempt in $(seq 1 90); do
   sleep 2
 done
 docker exec "$name" node -e "fetch('http://127.0.0.1:47831/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# The Hermes this image runs is the release Godspeed was tested with (notebook/core/hermes-tested.json),
+# asked of the image's own Hermes as the assistant's account. Until 9 December 2026 the image was built
+# on an older base than docker/Dockerfile, and shipped Hermes 0.21.5 after everything else had moved
+# to 1.0; nothing noticed, because nothing asked.
+tested_hermes=$(node -p 'require("./notebook/core/hermes-tested.json").tag')
+hermes_version=$(docker exec -u hermes "$name" timeout 120 hermes --version 2>&1 | head -n 5) || true
+printf 'This image runs: %s\n' "$hermes_version"
+case "$hermes_version" in
+  *"Hermes Agent $tested_hermes "*|*"Hermes Agent $tested_hermes"|*"Hermes Agent $tested_hermes"$'\n'*) ;;
+  *) echo "This image does not run Hermes $tested_hermes, the release notebook/core/hermes-tested.json names. Move docker/full-candidate/Dockerfile's base to the image docker/Dockerfile builds."; exit 1 ;;
+esac
+echo "The image runs Hermes $tested_hermes, the release Godspeed was tested with."
 docker exec "$name" /opt/hermes/.venv/bin/python3 -c 'import faster_whisper; print("Packaged local dictation dependency verified.")'
 # The free voice that answers voice notes, as the assistant's own account loads it through Hermes:
-# Hermes' first-use installer may not put back the edge-tts Microsoft refuses (Dockerfile says why).
+# Hermes 1.0 would otherwise install edge-tts on first use, from the internet (Dockerfile says why).
 docker exec -u hermes -w /opt/hermes "$name" /opt/hermes/.venv/bin/python3 -c 'from tools.tts_tool import _importable, _import_edge_tts; import edge_tts.constants as c, importlib.metadata as m; assert _importable(_import_edge_tts); v = m.version("edge-tts"); assert v == "7.3.1" and c.SEC_MS_GEC_VERSION.startswith("2-"), v; print("The free voice (edge-tts " + v + ") is the one Hermes loads.")'
 # Understanding a voice note with ElevenLabs needs no package this image lacks: Hermes posts the sound
 # with requests, which it always has, and reads the model at stt.elevenlabs.model_id (scribe_v2). This
 # is that, in this image's own Hermes, as the assistant's account: nothing is installed for it, so if
 # a later Hermes moved the key or the default, this says so instead of a server transcribing nothing.
+# Hermes 1.0 keeps this code in speech.transcription (cloud, settings, transcriber).
 docker exec -u hermes -w /opt/hermes "$name" /opt/hermes/.venv/bin/python3 -c 'import requests
-from tools.transcription_cloud import _transcribe_elevenlabs
-from tools.transcription_common import DEFAULT_ELEVENLABS_STT_MODEL as model
-from tools.transcription_tools import _BUILTIN_MODEL_KEYS as keys
+from speech.transcription.cloud import _transcribe_elevenlabs
+from speech.transcription.settings import DEFAULT_ELEVENLABS_STT_MODEL as model
+from speech.transcription.transcriber import _BUILTIN_MODEL_KEYS as keys
 assert callable(_transcribe_elevenlabs) and model == "scribe_v2", model
 assert keys["elevenlabs"][0] == "elevenlabs" and keys["elevenlabs"][1] == "model_id", keys["elevenlabs"]
 print("Understanding voice notes with ElevenLabs (" + model + " at stt.elevenlabs.model_id, requests " + requests.__version__ + ") needs nothing added to this image.")'

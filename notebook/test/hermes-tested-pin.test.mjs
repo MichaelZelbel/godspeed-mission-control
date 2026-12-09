@@ -26,6 +26,26 @@ test('the Docker server is built on the image the tested-version file names',()=
   assert.equal(line.slice('ARG HERMES_IMAGE='.length).trim(),tested.image);
 });
 
+// The server Godspeed ships (stage.json's server image) is built from docker/full-candidate/Dockerfile
+// on top of a published image of docker/Dockerfile, named by digest, so it does not follow
+// HERMES_IMAGE by itself: until 9 December 2026 it stayed on a base with Hermes 0.21.5 after
+// docker/Dockerfile had moved to 1.0. The line above its FROM says which Hermes that base was built
+// on; a change to the tested Hermes fails here until that base is moved too. (The image job proves it
+// with the built image's own `hermes --version`, in docker/full-candidate/test.sh.)
+test('the shipped server image is built on a base of the tested Hermes',()=>{
+  const lines=read('docker/full-candidate/Dockerfile').split('\n');
+  const at=lines.findIndex(l=>l.startsWith('# Hermes in this base: '));
+  assert.ok(at>=0,'docker/full-candidate/Dockerfile names the Hermes its base was built on');
+  assert.equal(lines[at].slice('# Hermes in this base: '.length).trim(),tested.image);
+  assert.match(lines[at+1],/^FROM ghcr\.io\/michaelzelbel\/godspeed-mission-control@sha256:[0-9a-f]{64}$/,'the next line is the base, by digest');
+});
+
+test('the shipped server image\'s check asks its Hermes for the tested release',()=>{
+  const source=read('docker/full-candidate/test.sh');
+  assert.match(source,/require\("\.\/notebook\/core\/hermes-tested\.json"\)\.tag/);
+  assert.match(source,/docker exec -u hermes "\$name" timeout \d+ hermes --version/);
+});
+
 // Every line that runs Hermes' own installer, in every script that does.
 const hermesInstallers=['server/install.sh','server/install-hermes.sh'];
 test('both server scripts run Hermes\' installer with the commit from the tested-version file, and nothing without it',()=>{

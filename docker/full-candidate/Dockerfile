@@ -15,15 +15,35 @@ COPY third-party/addons/godspeed-coach/lib/ ../../third-party/addons/godspeed-co
 COPY notebook/scripts/verify-prebuilt-frontend.mjs /verify-prebuilt-frontend.mjs
 RUN if [ "$USE_VERIFIED_FRONTEND" = 1 ]; then node /verify-prebuilt-frontend.mjs /build/notebook/ui "$REVISION"; else npm run build; fi
 
-# Includes the approved computer-use layer. The digest is immutable.
-FROM ghcr.io/michaelzelbel/godspeed-mission-control@sha256:358bf1b87b22898c0bd1a173226004558e41a3d16fc39214ecedab7fb550de20
+# The base: the image docker/Dockerfile builds (published by .github/workflows/docker.yml), with the
+# computer link (computer/, its s6 service and port 7443). This one was built from commit 3b56449 on
+# the Hermes named on the next comment line, the one notebook/core/hermes-tested.json names. Whenever
+# docker/Dockerfile's base changes (a new HERMES_IMAGE above all), move this FROM line to the digest
+# docker.yml publishes for that commit and that comment line with it: until 9 December 2026 this
+# line still named a base on Hermes 0.21.5, so the server Godspeed shipped kept the old Hermes after
+# docker/Dockerfile had moved to 1.0. notebook/test/hermes-tested-pin.test.mjs fails when the comment
+# line and hermes-tested.json differ, and docker/full-candidate/test.sh fails when the built image's
+# `hermes --version` does not name that release. The digest is immutable.
+# Hermes in this base: nousresearch/hermes-agent:v1.0.0@sha256:0e964bd756f03328d591d12e5457259fdc494f014defc800dfe36798f9d392a8
+FROM ghcr.io/michaelzelbel/godspeed-mission-control@sha256:4e62776a03b7ea870635bf8ce9b5d80c33e62cfeb56e65216eeb3b1fe155dc14
 USER root
 # Voice notes: faster-whisper understands them, and edge-tts is the free voice that answers them
-# (notebook/core/voice-replies.mjs). This Hermes asks for edge-tts 7.2.7, which Microsoft's speech
-# service has refused since mid-October 2026 (HTTP 403); 7.3.1, the version current Hermes asks for,
-# works. Hermes' own installer cannot replace it here: the assistant's account may not write to this
-# environment, so the version installed now is the one it imports.
-RUN uv pip install --python /opt/hermes/.venv/bin/python3 --no-cache faster-whisper==1.2.1 edge-tts==7.3.1
+# (notebook/core/voice-replies.mjs). Hermes 1.0 leaves both out of its image and installs them on
+# first use, from the internet, into a new environment on the data volume; that would make the first
+# voice note wait minutes, or fail on a server that may not download. So they are installed into
+# Hermes' own environment here, at the versions Hermes 1.0's uv.lock names (its edge-tts and
+# stt-whisper extras, and the parts of faster-whisper that need wheels for its Python 3.14), and
+# Hermes finds them already there. The assistant's account may not write to this environment, so the
+# versions installed now are the ones it imports. Hermes 1.0 puts no uv on the PATH; its own pinned
+# uv is in its tool store, /opt/hermes/tools/uv-<version>-<platform>/uv. The lock file uv leaves in
+# the environment is removed again, as Hermes' own image does.
+RUN set -eu; \
+    uv="$(ls -1 /opt/hermes/tools/uv-*/uv | head -n 1)"; \
+    test -x "$uv"; \
+    "$uv" pip install --python /opt/hermes/.venv/bin/python3 --no-cache \
+      faster-whisper==1.2.1 av==18.1.0 ctranslate2==4.8.3 onnxruntime==1.31.0 numpy==2.5.4 \
+      tokenizers==0.23.3 huggingface-hub==1.33.0 edge-tts==7.3.1; \
+    rm -f /opt/hermes/.venv/.lock
 # A real init as process 1, so every finished program is collected. This image replaces the base's
 # own entrypoint (s6-overlay's /init, which collected them), and the base's /usr/bin/tini is a shim
 # that only hands on to that /init. With the notebook's supervisor as process 1 nothing collected
@@ -35,6 +55,10 @@ RUN uv pip install --python /opt/hermes/.venv/bin/python3 --no-cache faster-whis
 RUN curl -fsSLo /usr/local/sbin/tini-static https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 \
  && echo 'c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee  /usr/local/sbin/tini-static' | sha256sum -c - \
  && chmod 755 /usr/local/sbin/tini-static
+# The notebook runs on the Node it was built and tested with (22.19.0, the first stage's). Hermes 1.0
+# links /usr/local/bin/node to the Node in its own tool store; the link is removed first, so the copy
+# below takes its place instead of writing over Hermes' own Node through it.
+RUN rm -f /usr/local/bin/node
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY . /opt/godspeed/kit/
 COPY --from=frontend /build/notebook/ui/dist /opt/godspeed/kit/notebook/ui/dist
