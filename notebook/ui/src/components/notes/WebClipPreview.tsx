@@ -68,6 +68,8 @@ export function WebClipPreview({ webClip, defaultOpen = false }: Props) {
           `font-src * data:; ` +
           `script-src 'none'; ` +
           `frame-src 'none'; ` +
+          // A clipped page opened in its own tab runs on this app's address, so no form in it may post anywhere.
+          `form-action 'none'; ` +
           `object-src 'none';">`;
         // The policy goes FIRST, before anything in the snapshot. Inserting it
         // after the first "<head" match let a script placed ahead of <head>, or

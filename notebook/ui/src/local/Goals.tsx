@@ -2,6 +2,8 @@ import {useId,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
+import { imagesAsLinks } from '@/lib/chat-markdown';
+import { safeExternalUrl } from '@/lib/safe-url';
 import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
 import {AlertTriangle,CheckCircle2,CircleDashed,Clock,Send,XCircle} from 'lucide-react';
 import {parseInstant,showDate} from '@/lib/local-date';
@@ -75,7 +77,7 @@ export function Readings({goal}:{goal:Goal}){
   </div>;
 }
 
-function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;operation:(input:any)=>Promise<boolean>;busy:boolean}){
+export function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;operation:(input:any)=>Promise<boolean>;busy:boolean}){
   const [value,setValue]=useState(''),[where,setWhere]=useState(''),[editing,setEditing]=useState(false);
   const active=goal.status==='adopted',decide=data.routines.decide;
   const wentOut=goal.work.filter(w=>w.outward&&w.status==='verified');
@@ -101,7 +103,7 @@ function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;operation:
 
       <section className="space-y-2" aria-label="Today's decision">
         <h3 className="text-base font-semibold">{data.decision?.today?'Today\'s decision':'The latest decision'}</h3>
-        {goal.decision?<div className="prose prose-sm dark:prose-invert max-w-none"><ReactMarkdown>{goal.decision}</ReactMarkdown></div>
+        {goal.decision?<div className="prose prose-sm dark:prose-invert max-w-none"><ReactMarkdown components={imagesAsLinks}>{goal.decision}</ReactMarkdown></div>
           :<p className="text-sm text-muted-foreground">{active?'The morning decision has not written about this goal yet.':'A goal that is not active gets no decision.'}{active&&decide?.next_run?' The next one runs '+moment(decide.next_run)+'.':''}</p>}
       </section>
 
@@ -124,7 +126,7 @@ function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;operation:
             <p className="font-medium">{w.what}</p>
             <p className="flex gap-2 items-start">{s.icon}<span>{s.text}</span></p>
             {w.done_when&&<p className="text-muted-foreground">Done when: {w.done_when}</p>}
-            {w.link&&<a className="underline" href={w.link} target="_blank" rel="noopener noreferrer">Open the result</a>}
+            {safeExternalUrl(w.link)&&<a className="underline" href={safeExternalUrl(w.link)!} target="_blank" rel="noopener noreferrer">Open the result</a>}
           </li>;})}</ul>}
         {goal.work.length>12&&<p className="text-sm text-muted-foreground">And {goal.work.length-12} earlier steps.</p>}
       </section>
@@ -142,7 +144,7 @@ function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;operation:
         <p className="text-sm">{goal.research.state==='current'?'Researched every night':goal.research.state==='stale'?'The nightly research has not finished for two days or more':'Being researched for the first time'}{goal.research.last?', last on '+day(goal.research.last):''}.</p>
         {goal.research.brief?.limit&&<p className="text-sm"><span className="font-medium">What holds this goal back now:</span> {goal.research.brief.limit}</p>}
         {goal.research.brief&&<details><summary className="cursor-pointer text-sm">Read the research brief{goal.research.brief.updated?' ('+day(goal.research.brief.updated)+')':''}</summary>
-          <div className="prose prose-sm dark:prose-invert max-w-none mt-2"><ReactMarkdown>{goal.research.brief.text.replace(/^(?:[A-Z ]+:.*\n)+/,'')}</ReactMarkdown></div></details>}
+          <div className="prose prose-sm dark:prose-invert max-w-none mt-2"><ReactMarkdown components={imagesAsLinks}>{goal.research.brief.text.replace(/^(?:[A-Z ]+:.*\n)+/,'')}</ReactMarkdown></div></details>}
       </section>}
 
       {goal.progress.length>0&&<details><summary className="cursor-pointer text-sm">What happened, as noted ({goal.progress.length})</summary>
@@ -217,7 +219,7 @@ export default function Goals(){
         {data.decision?<>
           <p className="font-medium">{data.decision.today?'This morning\'s decision':'The latest decision, '+day(data.decision.day)}</p>
           {!data.decision.finished?<p className="text-sm">It did not finish, so nothing was decided that day.</p>
-            :<div className="prose prose-sm dark:prose-invert max-w-none"><ReactMarkdown>{data.decision.for_you||'Nothing for you today.'}</ReactMarkdown></div>}
+            :<div className="prose prose-sm dark:prose-invert max-w-none"><ReactMarkdown components={imagesAsLinks}>{data.decision.for_you||'Nothing for you today.'}</ReactMarkdown></div>}
         </>:<p className="text-sm">No decision yet.</p>}
         {data.routines.decide?.next_run&&<p className="text-sm text-muted-foreground">The next decision runs {moment(data.routines.decide.next_run)}{data.routines.work?.next_run?', the next work '+moment(data.routines.work.next_run):''}.</p>}
       </CardContent></Card>}
