@@ -7,6 +7,7 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Domains} from '../core/domains.mjs';
 import {mcp} from '../server/mcp.mjs';
+import {IdentityShelf} from '../core/identity-shelf.mjs';
 
 // An assistant decides on waiting suggestions when the owner asks (23 October 2026). No tool shows it
 // a suggestion's version hash, so until then every "remove these" failed with "Read the current record
@@ -86,4 +87,30 @@ test('rolling back a kept suggestion undoes it while what it made is unchanged, 
   const refused = answer(await call(env, {action: 'rollback', ids: [other.id]}));
   assert.equal(refused.succeeded, 0);
   assert.equal(env.store.get('claims', claim).value, 'Fictional Crumb and Co');
+});
+
+// 9 December 2026: keep without ids filed every waiting suggestion at once, on any words the owner
+// had written in the last twenty minutes. Now it keeps only the ones named, on their newest message.
+test('keep needs the ids of the suggestions the owner named; keep without ids is refused', async t => {
+  const env = fixture(t), a = waiting(env.store, 'Fictional Crust'), b = waiting(env.store, 'Fictional Crumb');
+  for (const args of [{action: 'keep', words: 'Yes, keep the bakery'}, {action: 'keep', ids: [], words: 'Yes, keep the bakery'}, {action: 'accept', words: 'Yes, keep the bakery'}]) {
+    const refused = await call(env, args);
+    assert.equal(refused.result.isError, true, JSON.stringify(args));
+    assert.match(refused.result.content[0].text, /only the suggestions the owner named, by their ids/);
+  }
+  assert.deepEqual([a, b].map(x => env.store.get('review_queue', x.id).status), ['pending_review', 'pending_review']);
+  // Taking them away still needs no ids and no words.
+  assert.equal(answer(await call(env, {action: 'remove'})).succeeded, 2);
+});
+
+test('keep counts only the owner\'s newest message, never a few words of an older one', async t => {
+  const env = fixture(t), item = waiting(env.store, 'Fictional Crust');
+  env.domains.identity = new IdentityShelf(env.store);
+  const said = (content, ago) => env.store.save('conversation_messages', {role: 'user', content, conversation_id: 'browser-owner', source_app: 'browser-chat', created_at: new Date(Date.now() - ago).toISOString()});
+  said('Please keep the bakery suggestion.', 60000); said('Summarize my newest mail.', 30000);
+  const refused = await call(env, {action: 'keep', ids: [item.id], words: 'keep the bakery'});
+  assert.equal(refused.result.isError, true);
+  assert.equal(env.store.get('review_queue', item.id).status, 'pending_review');
+  said('Please keep the bakery suggestion.', 1000);
+  assert.equal(answer(await call(env, {action: 'keep', ids: [item.id], words: 'keep the bakery'})).succeeded, 1);
 });

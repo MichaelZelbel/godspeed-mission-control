@@ -62,7 +62,7 @@ export function noteContentHash(content){const s=String(content??'');let h=0x811
 const IDENTITY_PAGE=Symbol('identity page');
 // For a model without tools (the notebook's own provider): how it asks for a change on that page.
 // The server makes the change through the page's own path, and only with the owner's own words.
-const identityContract=' The user has the notebook page open that shows who you are, your rules, what you know about them and your skills: context.identity_page lists them by number, each rule with its sentence now. To change one there because the current message of the user explicitly asks for it, add identity_changes:[{action,target,source_quote,text?,fields?,proposal?,answer?,mode?}] (at most 3): action save, add_rule, remove_rule, undo or rules_setting; target from that list ("who", "extra", "rule:<name>", "profile:<name>", "skill:<name>"); source_quote the exact words of the current message that ask for it. save on who takes text, the whole new paragraph; save on extra takes text, the whole new extra instructions. save on a rule, and add_rule, take fields with only what changes: title (its short name, a few words), line (the one sentence), group must, never or how, always (true: read before every job), story. add_rule may come back as a proposal the server shows them; to answer one listed as waiting, send add_rule with proposal (its id) and answer add, reword (fields with the new wording), change (target, the rule to change instead) or leave. rules_setting with mode automatic or ask-first changes whether new rules are added at once or shown to them first. What you know about them, and your skills, take only undo here; for any other change to them, say they can be changed on that page. Do not say in reply that something was changed: the server adds what it changed, or why it did not.';
+const identityContract=' The user has the notebook page open that shows who you are, your rules, what you know about them and your skills: context.identity_page lists them by number, each rule with its sentence now. To change one there because the current message of the user explicitly asks for it, add identity_changes:[{action,target,source_quote,text?,fields?,proposal?,answer?,mode?}] (at most 3): action save, add_rule, remove_rule, undo or rules_setting; target from that list ("who", "extra", "rule:<name>", "profile:<name>", "skill:<name>"); source_quote the exact words of the current message that ask for it (at least three words, or all of it). save on who takes text, the whole new paragraph; save on extra takes text, the whole new extra instructions. save on a rule, and add_rule, take fields with only what changes: title (its short name, a few words), line (the one sentence), group must, never or how, always (true: read before every job), story. add_rule always comes back as a proposal the server shows them; to answer one listed as waiting, send add_rule with proposal (its id) and answer add, reword (fields with the new wording), change (target, the rule to change instead) or leave, and source_quote their answer (all of it, or at least three words of it); change brings its own question about that rule, answered like the changes below. rules_setting with mode automatic or ask-first changes how a new rule is asked about: yes or no, or with the choice to change the wording or a rule much like it. save, remove_rule, undo and rules_setting are never made at once: the server shows them a question about the change and lists it as waiting; only when the current message answers one listed as waiting with a plain yes, send the same action with proposal (its id), answer yes and source_quote their yes; for their no, answer no. What you know about them, and your skills, take only undo here; for any other change to them, say they can be changed on that page. Do not say in reply that something was changed: the server adds what it changed, or why it did not.';
 function cites(source,quote){return typeof source==='string'?source.includes(quote):source&&typeof source==='object'?Object.values(source).some(value=>cites(value,quote)):false;}
 // A review saved earlier is normalised the same way; a reply from the AI that cannot be one is the
 // AI's unreadable reply (no-ai.mjs), not an internal message.
@@ -895,29 +895,38 @@ export class Domains {
   }
   // Changes a model without tools asked for on the page that shows who the assistant is: made
   // through that page's own path (identity-shelf.mjs), each with the owner's own words from this
-  // message, which must also be a message the owner really sent (ownerAsked), as for the
-  // assistant's identity_files tool. What it knows about the owner, and skills, only by undo: such
-  // a model never read them whole, so it cannot write them whole.
+  // message, which must also be the owner's newest message (ownerAsked), as for the assistant's
+  // identity_files tool. What it knows about the owner, and skills, only by undo: such a model
+  // never read them whole, so it cannot write them whole. Since 9 December 2026 a save, a removed
+  // rule, an undo and the new-rules setting are first shown as a question (offerChange) and made
+  // only when a later message answers it with a yes; that answer, like one to a proposed rule, is
+  // checked against the messages sent after the question (answerChange, answerRule).
   async identityChanges(changes,message){
     const shelf=this.identity,done=[],said=[],refused=[];
     for(const change of changes){
-      const quote=String(change?.source_quote||'').trim(),action=String(change?.action||''),target=String(change?.target||'');
+      const quote=String(change?.source_quote||'').trim(),action=String(change?.action||''),target=String(change?.target||''),answering=!!change?.proposal;
       try{
-        if(!quote||!message.includes(quote)||!shelf.ownerAsked(quote))throw Error('a change here needs your own request, in your own words.');
+        if(!quote||!message.includes(quote)||!answering&&!shelf.ownerAsked(quote))throw Error('a change here needs your own request, in your own words.');
         if(!['save','add_rule','remove_rule','undo','rules_setting'].includes(action))throw Error('that is not a change I can make there.');
         const options={by:'assistant',words:quote};let result;
-        if(action==='rules_setting'){result=await shelf.setNewRules(change.mode);said.push('New rules: '+(result.new_rules==='ask-first'?'Ask first.':'Add automatically.'));continue;}
-        if(action==='add_rule')result=change.proposal?await shelf.answerRule(String(change.proposal),String(change.answer||''),{...options,fields:change.fields,target:change.target||undefined}):await shelf.offerRule(change.fields||{},options);
+        if(action==='add_rule')result=answering?await shelf.answerRule(String(change.proposal),String(change.answer||''),{...options,fields:change.fields,target:change.target||undefined}):await shelf.offerRule(change.fields||{},options);
+        else if(answering)result=await shelf.answerChange(String(change.proposal),{...options,action,answer:change.answer||undefined});
+        else if(action==='rules_setting')result=await shelf.offerChange(action,undefined,{mode:change.mode},options);
         else{
           const now=shelf.read(target);options.expected_hash=now.hash;
           if(action==='save'&&!['who','extra','rule'].includes(now.kind))throw Error('what it knows about the owner, and a skill, are changed on the page itself, or by undo here.');
-          result=action==='save'?await shelf.save(target,{text:change.text,fields:change.fields},options):action==='remove_rule'?await shelf.removeRule(target,options):await shelf.undo(target,options);
+          result=await shelf.offerChange(action,target,{text:change.text,fields:change.fields},options);
         }
         if(result.proposal){said.push(result.say);continue;}
-        if(result.left){said.push('I left it; nothing was added.');continue;}
+        if(result.left){said.push(action==='add_rule'?'I left it; nothing was added.':'I left it as it is.');continue;}
+        if(action==='rules_setting'){said.push('New rules: '+(result.new_rules==='ask-first'?'Ask first.':'Ask yes or no.'));continue;}
         done.push({tool:'identity_files',success:true,action,target:result.target||target});
         said.push(result.unchanged?'Nothing needed changing there.':'Saved: '+String(result.message||'').replace(/^Identity: /,'').replace(/ \(asked in chat\)$/,'')+'. The earlier version is kept on that page.');
-      }catch(error){refused.push(String(error.message||error).replace(/^./,c=>c.toLowerCase()));}
+      }catch(error){
+        // An answer that did not count: the question is shown again, so the owner's next message answers it (review of #1443).
+        if(error?.code==='NOT_ANSWERED'&&error.say){said.push((error.yes?'I have not changed that yet: it waits for a plain yes from you, right after this question. ':'I have not changed that yet: it waits for your answer, right after this question. ')+error.say);continue;}
+        refused.push(String(error.message||error).replace(/^./,c=>c.toLowerCase()));
+      }
     }
     return {done,said,refused};
   }

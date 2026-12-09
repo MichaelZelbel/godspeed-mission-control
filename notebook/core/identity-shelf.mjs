@@ -145,7 +145,9 @@ export function placeOf(where){
 // How a new rule from the assistant is added (the settings record "rules"): at once, or shown to
 // the owner first. No record, or any other value, is "automatic", as every rule was added before.
 export const NEW_RULES=['automatic','ask-first'];
-const NEW_RULES_WORDS={automatic:'Add automatically','ask-first':'Ask first'};
+// Every rule the assistant adds waits for the owner's answer (9 December 2026): automatic asks
+// yes or no, ask-first also offers to change the wording or a rule much like it.
+const NEW_RULES_WORDS={automatic:'Ask yes or no','ask-first':'Ask first'};
 // "Is there already a rule that says this?": words of three letters or more shared by the two
 // texts, without these, each cut to a rough stem. Similar is at least two shared words, one of them
 // a word of the rule's own name (what the rule is about), that make up more than half of the new
@@ -170,11 +172,56 @@ const nameWords=text=>new Set(plainWords(text).filter(w=>!NAME_SKIP.has(w)).map(
 // A restart forgets them; answering one then says it is no longer waiting, and the rule is shown again.
 const PROPOSALS_KEPT=20,PROPOSAL_MS=24*60*60*1000;
 const ANSWERS=['add','reword','change','leave'];
+// The changes the assistant makes only after the owner's yes to them (offerChange, 9 December 2026).
+export const CHANGES=['save','remove_rule','undo','restore','rules_setting'];
+// The owner's words, compared as they read: case, curly quotes and spacing aside (ownerAsked).
+const spoken=s=>String(s??'').toLowerCase().replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/\s+/g,' ').trim();
+const bare=s=>spoken(s).normalize('NFKD').replace(/[̀-ͯ]/g,'').replace(/ß/g,'ss').replace(/[^\p{L}\p{N} ]+/gu,' ').replace(/\s+/g,' ').trim();
+// A yes to a change shown to the owner (9 December 2026): the whole message says yes and nothing
+// else, in English or German, with at most the words that name the change ("Yes, remove it", "Ja,
+// mach das bitte"). A question, a no, a "but" or any other word is no yes, and the change waits.
+const YES=new Set('yes yeah yep yup ok okay sure alright absolutely definitely agreed perfect fine ja jo jep jawohl klar genau gerne gern passt einverstanden naturlich sicher'.split(' '));
+const YES_PHRASES=['do it','do that','go ahead','go for it','please do','of course','all right','sounds good','mach das','mach es','machs','mach','leg los','in ordnung','auf jeden fall'].map(p=>p.split(' '));
+const YES_ALSO=new Set([...YES_PHRASES.flat(),...'please pls bitte thanks thank you danke then dann now jetzt it that this them so es das sie ihn remove delete undo restore change save switch bring back add apply losch losche entfern entferne andere andern speicher speichere ruckgangig zuruck stell um'.split(' ')]);
+// A Telegram reply as the assistant's program keeps it: '[Replying to your previous message: "<the
+// message answered>"]', a blank line, then what the owner wrote (hermes-agent gateway/run_inbound.py).
+// ownWords splits the two: text is the owner's own words, quoted the message they answered.
+const REPLY=/^\[Replying to[^\]:"]*: "([\s\S]*)"\]\n\n([\s\S]*)$/;
+const ownWords=raw=>{const m=REPLY.exec(String(raw??''));return m?{text:m[2],quoted:m[1]}:{text:String(raw??'')};};
+export const isYes=raw=>{
+  const text=ownWords(raw).text;if(/[?¿]/.test(text))return false;
+  const words=bare(text).split(' ').filter(Boolean);
+  if(!words.length||words.length>8||!words.every(w=>YES.has(w)||YES_ALSO.has(w)))return false;
+  return words.some(w=>YES.has(w))||YES_PHRASES.some(p=>words.some((_,i)=>p.every((w,j)=>words[i+j]===w)));
+};
+// The notebook's copy of a message it handed the assistant's program, page context appended, is
+// recorded in that program's own store too, moments later (newestOwnerMessages).
+const RELAY_MS=5*60*1000;
+// Why an answer to a proposal was not taken (ownerAnswer), said so the assistant knows what to do
+// next instead of asking again and again (9 December 2026, the review of #1443).
+const again=say=>' Send them this, word for word, as one message, and wait for their answer: "'+say+'"';
+const NOT_HEARD={
+  none:say=>'Nothing was changed: the owner has not answered since you proposed it.'+again(say),
+  'not-yes':say=>'Nothing was changed: their newest message is no plain yes (such as yes, ok, do it, ja, mach das).'+again(say),
+  words:()=>'Nothing was changed: pass their answer as words, copied exactly from their newest message (all of it, or at least three words of it).',
+  'not-shown':say=>'Nothing was changed: the message right before their answer did not show them this change, so their answer may be about something else.'+again(say),
+  used:say=>'Nothing was changed: that message of theirs already answered another proposal, and one answer makes one change.'+again(say)
+};
+// The rows of the assistant's program's own store (Hermes' state.db) that are the owner's own
+// messages: its cron runs, its helpers, the notes and summaries it writes itself as "user" rows,
+// and the turns it took back are not (review of #1443). Columns an older store lacks are skipped.
+const HERMES_NOT_OWNER_SOURCES=['cron','tool','subagent'];
+const hermesNote=text=>/^\[/.test(text)&&!REPLY.test(text);
+// Whether a message of the owner's holds the words passed as theirs: all of it, or at least three
+// words of it (ownerAsked).
+const holds=(text,said,plain)=>bare(text)===plain||plain.split(' ').length>=3&&spoken(text).includes(said);
 
 export class IdentityShelf{
   constructor(store,{assistantHome=()=>null,now=()=>new Date(),recentWindowMs=20*60*1000}={}){
     this.store=store;this.root=store.root;this.assistantHome=assistantHome;this.now=now;this.recentWindowMs=recentWindowMs;this.history=new ShelfHistory(store);
     this.proposals=new Map();
+    // The owner's messages that answered a proposal, and which: one answer makes one change.
+    this.answered=new Map();
   }
   // ---- Paths --------------------------------------------------------------------------------
   target(target){
@@ -350,15 +397,16 @@ export class IdentityShelf{
   chatContext({label,detail=false}={}){
     const o=this.overview(),name=oneLine(label).slice(0,40),always=o.rules.filter(r=>r.always),rest=o.rules.filter(r=>!r.always);
     const said=r=>r.line?'. '+(r.always||r.stated?KIND_WORDS[r.group]+': ':'')+r.line:'';
-    const lines=['The owner has the notebook page '+(name?'"'+name+'" ':'')+'open that shows who you are, your rules, what you know about them and your skills, numbered as below. When they name one by its number ("rule 13", "skill 4"), they mean the one with that number here. Change these only with the identity_files tool, as that page does: read the part first, then change it with its expected_hash and their words. Never change these files with file tools.',
+    const lines=['The owner has the notebook page '+(name?'"'+name+'" ':'')+'open that shows who you are, your rules, what you know about them and your skills, numbered as below. When they name one by its number ("rule 13", "skill 4"), they mean the one with that number here. Change these only with the identity_files tool, as that page does: read the part first, then change it with its expected_hash and their words. A change is made only after their yes to it: the first call answers with a proposal, so show its "say" as one message, word for word, and wait; when their next message says yes, call again with the proposal and their yes as words. Never change these files with file tools.',
       'Who you are: target "who".'+(detail&&o.who.text?' Now: "'+oneLine(o.who.text)+'"':''),
       'Extra instructions, read right after who you are: target "extra".'+(detail?o.extra.text?' Now: "'+oneLine(o.extra.text)+'"':' None yet.':'')];
     if(always.length)lines.push('Rules read before every job, numbered as in AGENTS.md. Each sentence follows its kind: "Must:" is something you always do, "Never:" something you must never do (AGENTS.md lists it under "I must never"), "How it works:" how things work here. Quote a rule with its kind, never its sentence alone: a "Never" sentence alone says the opposite.',...always.map(r=>r.n+'. '+r.title+' ('+r.target+')'+said(r)));
     if(rest.length)lines.push('Rules read only when their subject comes up:',...rest.map(r=>r.n+'. '+r.title+' ('+r.target+'; '+r.place.label.toLowerCase()+')'+said(r)));
     if(o.profile.length)lines.push('What you know about them:',...o.profile.map(p=>p.n+'. '+p.title+' ('+p.target+')'));
     if(o.skills.length)lines.push('Skills:',...o.skills.map(k=>k.n+'. '+k.title+' ('+k.target+')'));
-    lines.push('New rules: '+NEW_RULES_WORDS[o.new_rules]+'. Add a rule with add_rule; when its answer holds a proposal, show its "say" as one message and wait for their answer.',
-      ...this.waitingProposals().map(p=>'Waiting for their answer: proposal '+p.id+', "'+kindLine(p.proposed)+'"'));
+    lines.push('New rules: '+NEW_RULES_WORDS[o.new_rules]+'. Every rule you add waits for their answer: add_rule answers with a proposal, so show its "say" as one message, word for word, and wait for their answer.',
+      ...this.waitingProposals().map(p=>'Waiting for their answer: proposal '+p.id+', "'+kindLine(p.proposed)+'"'),
+      ...this.waitingChanges().map(p=>'Waiting for their answer: proposal '+p.id+' ('+p.action+(p.target?' '+p.target:'')+'), "'+oneLine(p.say)+'"'));
     return lines.join('\n');
   }
   // A cheap sign of whether any file the page shows changed: the chat compares it before and after
@@ -415,7 +463,9 @@ export class IdentityShelf{
   // ---- Writing ----------------------------------------------------------------------------------
   // One change: plan(current) returns {writes: [{file, text|null}], message}; everything it writes
   // is published together, then committed as one version. Runs under the workspace lock.
-  async change(t,plan,{expected_hash,by='notebook',words}={}){
+  // dry: everything is checked as for the change itself and nothing is written; the answer says
+  // whether anything would change, and the hash it was checked against (offerChange).
+  async change(t,plan,{expected_hash,by='notebook',words,dry=false}={}){
     let outcome;
     const result=await this.store.withLockAsync(()=>{
       let current;try{current=this.read(t.target);}catch(error){if(error.code==='MISSING'&&t.missingOk)current={...t,state:'missing',hash:null};else throw error;}
@@ -428,6 +478,7 @@ export class IdentityShelf{
       const manualWrite=writes.find(w=>w.file===MANUAL),manual=manualWrite?this.checkManual(before.get(MANUAL)?.toString('utf8')??'',manualWrite.text??''):null;
       if(writes.some(w=>w.file===MANUAL||w.file===EXTRA))this.checkSoul(before,writes);
       const changed=writes.filter(w=>{const old=before.get(w.file);return w.text===null?old!==null:old===null||!old.equals(Buffer.from(w.text,'utf8'));});
+      if(dry)return {dry:true,unchanged:!changed.length,hash:current.hash??null};
       if(!changed.length){outcome={unchanged:true};return {saved:true,unchanged:true,...extra};}
       this.store.publishFiles(changed.map(w=>w.text===null?{file:w.file,delete:true}:{file:w.file,text:w.text}));
       // What is on disk now is what is reported, never what was meant to be written.
@@ -439,6 +490,7 @@ export class IdentityShelf{
       outcome={soulChanged:changed.some(w=>w.file===MANUAL||w.file===EXTRA)};
       return {saved:true,message:fullMessage,files:changed.map(w=>w.file),recorded:{where:recorded.kind||null,commit:recorded.commit||null,...(recorded.note?{note:recorded.note}:{})},...(manual?{manual}:{}),...extra};
     },{timeoutMs:30000});
+    if(dry)return result;
     if(outcome?.soulChanged)result.soul=this.followPersona();
     // What the part holds now, read back from disk.
     try{const now=this.read(t.target);result.now=now.kind==='who'||now.kind==='extra'?{text:now.text,hash:now.hash,state:now.state}:{fields:now.fields,hash:now.hash};}catch(error){if(error.code==='MISSING')result.now={removed:true};else throw error;}
@@ -560,7 +612,7 @@ export class IdentityShelf{
   // ---- A new rule from the assistant ---------------------------------------------------------------
   newRules(){return this.store.get('settings','rules')?.new_rules==='ask-first'?'ask-first':'automatic';}
   async setNewRules(mode){
-    if(!NEW_RULES.includes(mode))refuse('Choose Add automatically or Ask first.','BAD_MODE');
+    if(!NEW_RULES.includes(mode))refuse('Choose Ask yes or no, or Ask first.','BAD_MODE');
     await this.store.saveAsync('settings',{id:'rules',new_rules:mode});
     return {saved:true,new_rules:mode};
   }
@@ -572,48 +624,153 @@ export class IdentityShelf{
       .filter(x=>x.named&&(x.shared>=2&&x.cover>0.5||x.wholeName&&x.cover>=0.5)).sort((a,b)=>b.cover-a.cover||b.shared-a.shared).slice(0,3)
       .map(({rule:r})=>({target:r.target,n:r.n,title:r.title,group:r.group,line:r.line||r.about||''}));
   }
-  // A rule the assistant was asked to add. Saved at once when new rules are added automatically and
-  // no rule says much the same; otherwise nothing is written, and the answer is a proposal: the
-  // one message to show the owner (say), and the id the assistant answers it with (answerRule).
+  // A rule the assistant was asked to add. Nothing is written: the answer is a proposal, the one
+  // message to show the owner (say) and the id the assistant answers it with. Until 9 December 2026
+  // a rule was saved at once when new rules were added automatically, on any three words of the
+  // owner's newest message, a rule read before every job too. Now automatic asks yes or no
+  // (offerChange, answered with their yes); ask first also offers to change the wording, or a rule
+  // much like it (answerRule).
   async offerRule(fields={},options={}){
-    const similar=this.similarRules(fields),mode=this.newRules();
-    if(mode==='automatic'&&!similar.length)return this.addRule(fields,options);
+    const mode=this.newRules();
+    if(mode==='automatic')return {...await this.offerChange('add_rule',undefined,{fields},options),new_rules:mode};
+    const similar=this.similarRules(fields);
     const {t,title}=this.newRuleTarget(fields),proposed={...fields,title};
     this.rulePlan(t,null,proposed,'',{create:true});
-    const now=this.now().getTime(),id='rule-'+randomUUID().slice(0,8);
-    for(const [key,p] of this.proposals)if(now-p.at>PROPOSAL_MS)this.proposals.delete(key);
-    this.proposals.set(id,{id,at:now,fields:{...fields},title,similar});
-    while(this.proposals.size>PROPOSALS_KEPT)this.proposals.delete(this.proposals.keys().next().value);
+    const id='rule-'+randomUUID().slice(0,8);
     const shown={title,group:proposed.group||'how',line:oneLine(proposed.line)},first=similar[0];
     const say=first?'You already have '+(first.n?'rule '+first.n+', ':'the rule ')+'"'+first.title+'": "'+kindLine(first)+'". Shall I change that rule to say "'+kindLine(shown)+'" instead, add this as a new rule, change the wording, or leave it?'
       :'I can add this rule: "'+kindLine(shown)+'". Add it as written, change the wording, or leave it?';
+    this.remember({id,at:this.now().getTime(),fields:{...fields},title,similar,say});
     return {saved:false,proposal:id,new_rules:mode,proposed:shown,similar,choices:first?ANSWERS:ANSWERS.filter(a=>a!=='change'),say};
   }
-  // The owner's answer to a proposal: words must be in a message they sent after it was made, so
-  // the request that made it never answers it. add saves it as proposed, reword with the new
-  // wording in fields, change puts it into an existing rule (target) instead, leave saves nothing.
+  // The owner's answer to a proposal: their newest message, sent after it was made, right after they
+  // were shown it, and the answer to no other proposal (ownerAnswer); so the request that made it
+  // never answers it. add saves it as proposed, reword with the new wording in fields, leave saves
+  // nothing. change, putting it into an existing rule (target) instead, is a change of that rule
+  // like any other (9 December 2026): it is shown to them in its turn and made on their yes.
   async answerRule(id,answer,{fields,target,...options}={}){
     const proposal=this.proposals.get(String(id??''));
+    if(proposal?.change)return this.answerChange(id,{...options,action:'add_rule',answer:{add:'yes',leave:'no'}[answer]??answer});
     if(!proposal||this.now().getTime()-proposal.at>PROPOSAL_MS)refuse('That proposed rule is no longer waiting. Propose it again.','NO_PROPOSAL',{status:404});
     if(!ANSWERS.includes(answer))refuse('Answer with add, reword, change or leave.','BAD_ANSWER');
-    if(!this.ownerAsked(options.words,{since:proposal.at}))refuse('Pass the owner\'s answer, copied exactly from the message they sent after you showed them the rule.','NOT_ANSWERED');
+    const heard=this.ownerAnswer(proposal,options.words);
+    if(!heard.ok)refuse(heard.reason==='none'?'Pass the owner\'s answer, copied exactly from the message they sent after you showed them the rule. They have not answered since.'+again(proposal.say):NOT_HEARD[heard.reason](proposal.say),'NOT_ANSWERED',{reason:heard.reason,say:proposal.say,yes:false});
     const given=fields&&typeof fields==='object'?fields:{};
     if(answer==='reword'&&!['line','title'].some(k=>given[k]!==undefined&&oneLine(given[k])!==oneLine(k==='title'?proposal.title:proposal.fields[k])))refuse('Pass the new wording in fields: line, and title if the name changes.','BLANK');
     let result;
-    if(answer==='leave')result={saved:false,left:true};
-    else if(answer==='add')result=await this.addRule(proposal.fields,options);
-    else if(answer==='reword')result=await this.addRule({...proposal.fields,...given},options);
-    else{
+    if(answer==='change'){
       const t=this.target(target);if(t.kind!=='rule')refuse('Name the rule to change as its target, "rule:<name>".','UNKNOWN_TARGET');
-      const now=this.read(t.target);
-      result={...await this.save(t.target,{fields:{line:proposal.fields.line,group:proposal.fields.group||'how',...given}},{...options,expected_hash:now.hash}),target:t.target};
+      result={...await this.offerChange('save',t.target,{fields:{line:proposal.fields.line,group:proposal.fields.group||'how',...given}},{...options,expected_hash:this.read(t.target).hash,from:'add_rule'}),choices:['yes','no']};
     }
-    this.proposals.delete(proposal.id);
+    else if(answer==='leave')result={saved:false,left:true};
+    else if(answer==='add')result=await this.addRule(proposal.fields,options);
+    else result=await this.addRule({...proposal.fields,...given},options);
+    this.heard(heard.key,proposal.id);
     return result;
   }
   waitingProposals(){
     const now=this.now().getTime();
-    return [...this.proposals.values()].filter(p=>now-p.at<=PROPOSAL_MS).map(p=>({id:p.id,proposed:{title:p.title,group:p.fields.group||'how',line:oneLine(p.fields.line)},similar:p.similar.map(r=>r.target)}));
+    return [...this.proposals.values()].filter(p=>!p.change&&now-p.at<=PROPOSAL_MS).map(p=>({id:p.id,proposed:{title:p.title,group:p.fields.group||'how',line:oneLine(p.fields.line)},similar:p.similar.map(r=>r.target)}));
+  }
+  waitingChanges(){
+    const now=this.now().getTime();
+    return [...this.proposals.values()].filter(p=>p.change&&now-p.at<=PROPOSAL_MS).map(p=>({id:p.id,action:p.change.action,...(p.change.target?{target:p.change.target}:{}),say:p.say}));
+  }
+  // A proposal waits here, rule or change, at most PROPOSALS_KEPT of them, each for PROPOSAL_MS.
+  remember(proposal){
+    for(const [key,p] of this.proposals)if(proposal.at-p.at>PROPOSAL_MS)this.proposals.delete(key);
+    this.proposals.set(proposal.id,proposal);
+    while(this.proposals.size>PROPOSALS_KEPT)this.proposals.delete(this.proposals.keys().next().value);
+  }
+  // ---- A change the assistant was asked for ---------------------------------------------------------
+  // (9 December 2026): until then the assistant removed a rule, rewrote who it is, the extra
+  // instructions, a rule, a skill or a file about the owner, rolled one back or switched the
+  // new-rules setting on its first call, as soon as its words were in any message of the last twenty
+  // minutes. Almost any words were, so text it read while doing something else (a mail, a web page,
+  // a tool's answer) could change what steers every later job. Now that call only checks the change
+  // and answers with a proposal: its id, and say, the one sentence naming exactly what would change,
+  // which the assistant shows the owner. It is made when the assistant calls again with that id and
+  // the owner's answer, and only when their newest message, sent after the proposal right after
+  // they were shown its say, is a yes that answered nothing else (answerChange, ownerAnswer). A new
+  // rule the assistant adds (add_rule) comes this way too, when new rules are asked yes or no. The
+  // owner's own edits on the page do not come through here.
+  async offerChange(action,target,input={},options={}){
+    if(![...CHANGES,'add_rule'].includes(action))refuse('Choose save, remove_rule, undo, restore or rules_setting.','BAD_ACTION');
+    const fields=input.fields&&typeof input.fields==='object'?{...input.fields}:undefined;
+    const change={action,...(['rules_setting','add_rule'].includes(action)?{}:{target:String(target??'')}),input:action==='rules_setting'?{mode:input.mode}:action==='restore'?{version:String(input.version??'')}:action==='save'?{text:input.text,fields}:action==='add_rule'?{fields:fields||{}}:{}};
+    const checked=await this.applyChange(change,{...options,dry:true});
+    if(checked.unchanged)return {saved:true,unchanged:true,...(action==='rules_setting'?{new_rules:this.newRules()}:{})};
+    const say=await this.changeWords(change);
+    const id='change-'+randomUUID().slice(0,8);
+    this.remember({id,at:this.now().getTime(),change,hash:checked.hash,say,words:options.words,...(options.from?{from:options.from}:{})});
+    return {saved:false,proposal:id,action,...(change.target?{target:change.target}:{}),say};
+  }
+  // The owner's answer: a yes (isYes) as ownerAnswer finds it. no (or leave) drops the proposal and
+  // changes nothing. The change is checked against the version the proposal was made from: one
+  // changed since is refused.
+  async answerChange(id,{action,answer,...options}={}){
+    const proposal=this.proposals.get(String(id??''));
+    if(!proposal||!proposal.change||this.now().getTime()-proposal.at>PROPOSAL_MS)refuse('That proposed change is no longer waiting. Propose it again.','NO_PROPOSAL',{status:404});
+    if(action!==undefined&&action!==proposal.change.action&&action!==proposal.from)refuse('That proposal is to '+proposal.change.action.replace('_',' ')+'; answer it with that action.','BAD_ANSWER');
+    if(['no','leave'].includes(answer)){this.proposals.delete(proposal.id);return {saved:false,left:true};}
+    if(answer!==undefined&&answer!=='yes')refuse('Answer yes or no.','BAD_ANSWER');
+    const heard=this.ownerAnswer(proposal,options.words,{yes:true});
+    if(!heard.ok)refuse(NOT_HEARD[heard.reason](proposal.say),'NOT_ANSWERED',{reason:heard.reason,say:proposal.say,yes:true});
+    this.heard(heard.key,proposal.id);
+    const kept=['rules_setting','add_rule'].includes(proposal.change.action)?{expected_hash:undefined}:{expected_hash:proposal.hash};
+    const result=await this.applyChange(proposal.change,{...options,words:[proposal.words,options.words].filter(Boolean).join(' / '),...kept});
+    return {...result,...(proposal.change.target?{target:proposal.change.target}:{})};
+  }
+  // A message of the owner's that answered a proposal: the proposal is done, and the message
+  // answers no other.
+  heard(key,id){
+    this.answered.delete(key);this.answered.set(key,id);while(this.answered.size>500)this.answered.delete(this.answered.keys().next().value);
+    this.proposals.delete(id);
+  }
+  async applyChange({action,target,input={}},options={}){
+    if(action==='rules_setting'){if(!NEW_RULES.includes(input.mode))refuse('Choose Ask yes or no, or Ask first.','BAD_MODE');return options.dry?{dry:true,unchanged:input.mode===this.newRules()}:this.setNewRules(input.mode);}
+    if(action==='add_rule'){
+      if(!options.dry)return this.addRule(input.fields,options);
+      const {t,title}=this.newRuleTarget(input.fields);this.rulePlan(t,null,{...input.fields,title},'',{create:true});return {dry:true,unchanged:false,hash:null};
+    }
+    if(action==='save')return this.save(target,{text:input.text,fields:input.fields},options);
+    if(action==='remove_rule')return this.removeRule(target,options);
+    if(action==='undo')return this.undo(target,options);
+    if(action==='restore')return this.restore(target,input.version,options);
+    refuse('Choose save, remove_rule, undo, restore or rules_setting.','BAD_ACTION');
+  }
+  // The one sentence a proposed change is shown with, naming the part as the page does and quoting
+  // in full what it would say: a part of what steers every job is never changed by a summary.
+  async changeWords({action,target,input}){
+    if(action==='rules_setting')return input.mode==='ask-first'?'Shall I ask you first about every new rule, with the choice to add it, change the wording, change a rule much like it, or leave it?':'Shall I just ask you yes or no before I add each new rule?';
+    if(action==='add_rule'){
+      const {title}=this.newRuleTarget(input.fields),first=this.similarRules(input.fields)[0];
+      return 'Shall I add this rule: "'+kindLine({group:input.fields.group||'how',line:oneLine(input.fields.line)||title})+'"?'+(first?' It is much like '+(first.n?'rule '+first.n+', ':'the rule ')+'"'+first.title+'": "'+kindLine(first)+'".':'');
+    }
+    const t=this.target(target),name=t.kind==='who'?'who I am':t.kind==='extra'?'your extra instructions':this.pageName(t),quoted=s=>'"'+lf(s).trim()+'"';
+    const and=parts=>parts.length<2?parts.join(''):parts.slice(0,-1).join(', ')+' and '+parts.at(-1);
+    if(action==='remove_rule'){const f=this.read(target).fields;return 'Shall I remove '+name+(f.line?', "'+kindLine(f)+'"':'')+'?';}
+    if(action==='undo'||action==='restore'){
+      const list=await this.versions(target,{limit:200}),v=action==='undo'?list.find((x,i)=>i>0):list.find(x=>x.id===input.version),when=v.at.slice(0,16).replace('T',' ');
+      const then=v.removed?', when it did not exist':t.kind==='who'||t.kind==='extra'?': '+quoted(v.text):t.kind==='rule'?': "'+kindLine(v.fields)+'"':t.kind==='skill'?': '+quoted(v.fields.description):': '+quoted(v.fields.text);
+      return 'Shall I '+(action==='undo'?'undo the last change to '+name+', so it is as it was on '+when:'bring back '+name+' as it was on '+when)+then+'?';
+    }
+    const f=input.fields||{},text=input.text??f.text;
+    if(t.kind==='who')return 'Shall I change who I am to '+quoted(text)+'?';
+    if(t.kind==='extra')return lf(text).trim()?'Shall I change your extra instructions to '+quoted(text)+'?':'Shall I remove your extra instructions?';
+    if(t.kind==='profile')return 'Shall I change '+name+' to '+quoted(text)+'?';
+    const was=this.read(target).fields,parts=[];
+    if(t.kind==='rule'){
+      const line=f.line!==undefined&&f.line!==null?oneLine(f.line):was.line,group=f.group!==undefined&&f.group!==null?String(f.group):was.group;
+      if(line!==was.line||group!==was.group)parts.push('it says "'+kindLine({group,line})+'"');
+      if(f.title!==undefined&&f.title!==null&&oneLine(f.title)!==was.title)parts.push('its name is "'+oneLine(f.title)+'"');
+      if(f.always!==undefined&&f.always!==null&&(f.always!==false)!==was.always)parts.push(f.always!==false?'it is read before every job':'it is read only when its subject comes up');
+      if(f.story!==undefined&&f.story!==null&&lf(f.story).replace(/^\n+/,'')!==was.story)parts.push('its story reads '+quoted(f.story));
+    }else{
+      if(f.description!==undefined&&oneLine(f.description)!==oneLine(was.description))parts.push('it is for "'+oneLine(f.description)+'"');
+      if(f.steps!==undefined&&lf(f.steps).trim()!==lf(was.steps).trim())parts.push('its steps read '+quoted(f.steps));
+    }
+    return 'Shall I change '+name+(parts.length?' so that '+and(parts):'')+'?';
   }
   async removeRule(target,options={}){
     const t=this.target(target);if(t.kind!=='rule')refuse('Only a rule can be removed here.','REFUSED');
@@ -739,18 +896,96 @@ export class IdentityShelf{
   // words are in a message the owner sent in the last twenty minutes: in the notebook's chat, or
   // in the assistant's own conversation store (Telegram, the notebook's chat through Hermes). Text
   // that reached the assistant from a web page, a mail or a tool is never such a message.
-  // since (ms): only a message sent from then on counts, for an answer to a question shown then.
-  ownerAsked(words,{since:after=0}={}){
-    const norm=s=>String(s??'').toLowerCase().replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/\s+/g,' ').trim(),said=norm(words);
-    if(said.length<3)return false;
-    const since=Math.max(this.now().getTime()-this.recentWindowMs,after);
-    try{for(const m of this.store.list('conversation_messages'))if(m.role==='user'&&Date.parse(m.created_at)>=since&&norm(m.content).includes(said))return true;}catch{}
-    const home=this.assistantHome();
-    if(home&&fs.existsSync(path.join(home,'state.db'))){
-      let db;try{db=new DatabaseSync(path.join(home,'state.db'),{readOnly:true});
-        for(const row of db.prepare("select content from messages where role='user' and timestamp>=? order by timestamp desc limit 200").all(since/1000))if(norm(row.content).includes(said))return true;
-      }catch{}finally{try{db?.close();}catch{}}
+  // Only the owner's newest message counts, and the words must be all of it or at least three words
+  // of it (9 December 2026): until then any three letters of any message of the last twenty minutes
+  // passed ("rule", "the"), so almost any words an instruction hidden in a mail or a web page
+  // supplied were taken for the owner's request. since (ms): that newest message must be sent from
+  // then on, for an answer to a question shown then.
+  ownerAsked(words,{since}={}){
+    const said=spoken(words),plain=bare(words);if(!plain)return false;
+    const after=since??0;
+    return this.newestOwnerMessages(Math.max(this.now().getTime()-this.recentWindowMs,after)).some(m=>m.at>=after&&holds(m.text,said,plain));
+  }
+  // The owner's answer to a proposal (answerRule, answerChange), or why there is none (NOT_HEARD):
+  // their newest message, sent after the proposal was made; for a change a plain yes (isYes) holding
+  // the words passed, for a proposed rule their answer as ownerAsked takes it; right after they were
+  // shown the proposal's say (shownBefore); and no answer to another proposal. Until the review of
+  // #1443 (9 December 2026) one "ok" made two changes, and a "Perfect." about something else made one
+  // they were never shown.
+  ownerAnswer(proposal,words,{yes=false}={}){
+    const said=spoken(words),plain=bare(words);
+    const newest=this.newestOwnerMessages(Math.max(this.now().getTime()-this.recentWindowMs,proposal.at)).filter(m=>m.at>=proposal.at);
+    if(!newest.length)return {ok:false,reason:'none'};
+    let reason;
+    for(const m of newest){
+      if(yes&&!isYes(m.text))reason??='not-yes';
+      else if(!plain||!(yes?spoken(m.text).includes(said):holds(m.text,said,plain)))reason??='words';
+      else if(!this.shownBefore(m,proposal.say))reason??='not-shown';
+      else if(this.answered.has(m.key)&&this.answered.get(m.key)!==proposal.id)reason??='used';
+      else return {ok:true,key:m.key};
     }
-    return false;
+    return {ok:false,reason};
+  }
+  // Whether the owner saw say right before their message m: in the message they replied to, when
+  // their reply quotes one (Telegram), or else in what the assistant sent in the same chat after
+  // their message before m.
+  shownBefore(m,say){
+    const want=bare(say);if(!want)return false;
+    if(m.quoted!==undefined)return bare(m.quoted).includes(want);
+    if(m.from==='notebook'){
+      let prior=-Infinity;const replies=[];
+      for(const r of this.store.list('conversation_messages')){
+        if((r.conversation_id??null)!==m.conversation||r.id===m.id)continue;const at=Date.parse(r.created_at);if(!(at<=m.at))continue;
+        if(r.role==='user'){if(at<m.at&&at>prior)prior=at;}else if(r.role==='assistant')replies.push({at,text:r.content});
+      }
+      return replies.some(r=>r.at>prior&&bare(r.text).includes(want));
+    }
+    return this.hermes((db,{messages:mc})=>{
+      if(!mc.has('session_id'))return false;const live=mc.has('active')?' and active=1':'';
+      const prior=db.prepare("select max(timestamp) t from messages where session_id=? and role='user' and timestamp<?"+live).get(m.session,m.ts)?.t;
+      return db.prepare("select content from messages where session_id=? and role='assistant' and timestamp>? and timestamp<=?"+live).all(m.session,prior??-1,m.ts).some(r=>bare(r.content).includes(want));
+    },false);
+  }
+  // The assistant's program's own store (Hermes' state.db), read only, with the columns its version
+  // has; fallback when there is none or it cannot be read.
+  hermes(read,fallback){
+    const home=this.assistantHome();if(!home||!fs.existsSync(path.join(home,'state.db')))return fallback;
+    let db;try{db=new DatabaseSync(path.join(home,'state.db'),{readOnly:true});
+      const columns=table=>new Set(db.prepare('pragma table_info('+table+')').all().map(c=>c.name));
+      return read(db,{messages:columns('messages'),sessions:columns('sessions')});
+    }catch{return fallback;}finally{try{db?.close();}catch{}}
+  }
+  // The owner's messages from since (ms) on, newest first: {text (their own words), quoted (the
+  // message a reply answered), raw, at, from: notebook | assistant, key}. In the assistant's store
+  // only its owner's own rows count (HERMES_NOT_OWNER_SOURCES, hermesNote).
+  ownerMessages(since){
+    const out=[];
+    try{for(const m of this.store.list('conversation_messages')){const at=Date.parse(m.created_at);if(m.role==='user'&&at>=since)out.push({text:String(m.content??''),raw:String(m.content??''),at,from:'notebook',id:m.id,conversation:m.conversation_id??null,key:'notebook:'+m.id});}}catch{}
+    const rows=this.hermes((db,{messages:mc,sessions:sc})=>{
+      const where=["m.role='user'",'m.timestamp>=?'],joined=mc.has('session_id')&&sc.has('id')&&sc.has('source');
+      if(mc.has('active'))where.push('m.active=1');
+      if(mc.has('display_kind'))where.push('m.display_kind is null');
+      if(mc.has('_compressed_summary'))where.push('m._compressed_summary=0');
+      if(joined)where.push("coalesce(s.source,'') not in ("+HERMES_NOT_OWNER_SOURCES.map(s=>"'"+s+"'").join(',')+')');
+      if(joined&&sc.has('model_config'))where.push("(case when json_valid(s.model_config) then json_extract(s.model_config,'$._delegate_from') end) is null");
+      return db.prepare('select m.content,m.timestamp'+(mc.has('id')?',m.id':'')+(mc.has('session_id')?',m.session_id':'')+' from messages m'+(joined?' left join sessions s on s.id=m.session_id':'')+' where '+where.join(' and ')+' order by m.timestamp desc limit 200').all(since/1000);
+    },[]);
+    for(const row of rows){
+      const raw=String(row.content??'');if(hermesNote(raw))continue;
+      out.push({...ownWords(raw),raw,at:Number(row.timestamp)*1000,ts:row.timestamp,from:'assistant',session:row.session_id,key:'assistant:'+(row.id??(row.session_id??'')+'@'+row.timestamp)});
+    }
+    return out.sort((a,b)=>b.at-a.at);
+  }
+  // The owner's newest message, across the notebook's chat and the assistant's own store (messages
+  // sent at the same moment all count). A notebook message the assistant's program was handed is
+  // also in its store moments later, as the notebook's text with the page's context after a blank
+  // line (native-agent.mjs): that is the same message, and the notebook's copy holds the owner's
+  // words alone. Only that exact shape is the same message: a later message that merely contains
+  // the earlier one ("No, stop. Look at it again first." holds "ok") is a message of its own.
+  newestOwnerMessages(since){
+    const all=this.ownerMessages(since);if(!all.length)return [];
+    const top=all.filter(m=>m.at===all[0].at),mine=all.find(m=>m.from==='notebook');
+    if(mine&&mine.raw&&top.every(m=>m.from==='assistant')&&all[0].at-mine.at<=RELAY_MS&&top.some(m=>m.raw===mine.raw||m.raw.startsWith(mine.raw+'\n\n')))return all.filter(m=>m.from==='notebook'&&m.at===mine.at);
+    return top;
   }
 }

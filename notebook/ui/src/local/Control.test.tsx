@@ -86,7 +86,7 @@ describe("Settings opened at one of its sections", () => {
   });
 });
 
-// #455: whether a rule the assistant is asked for is added at once or shown first.
+// #455: how a rule the assistant is asked for is put to the owner (never added without their answer).
 describe("New rules in Settings", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -94,9 +94,9 @@ describe("New rules in Settings", () => {
     const { container } = settings("/dashboard/settings", { new_rules: "ask-first" });
     const section = container.querySelector("#new-rules") as HTMLElement;
     const choice = (label: string) => [...section.querySelectorAll("label")].find(l => l.textContent === label)!.querySelector("input") as HTMLInputElement;
-    await waitFor(() => expect(choice("Ask first").checked).toBe(true), WAIT);
-    expect(choice("Add new rules automatically").checked).toBe(false);
-    choice("Add new rules automatically").click();
+    await waitFor(() => expect(choice("Ask first, with the choice to change the wording or a rule much like it").checked).toBe(true), WAIT);
+    expect(choice("Ask yes or no, and add it as a new rule").checked).toBe(false);
+    choice("Ask yes or no, and add it as a new rule").click();
     await waitFor(() => expect((fetch as ReturnType<typeof vi.fn>).mock.calls.some(([url, init]) => url === "/api/identity/rules-setting" && init?.method === "POST" && init.body === JSON.stringify({ new_rules: "automatic" }))).toBe(true), WAIT);
   });
 });
