@@ -78,3 +78,16 @@ test('restoring a backup only reads it, so the same backup restores twice, also 
   const copy=restoreSeparateCopy(new Store(path.join(root,'third')),destination);
   assert.equal(copy.verified,true);assert.equal(copy.records,1);assert.deepEqual(copy.excluded_files,[]);assert.deepEqual(tree(destination),before);
 });
+
+// 9 December 2026: the nightly backup copied assistant-state/history, the
+// assistant's undo archive of several gigabytes that nothing reads back.
+test('a backup leaves out the undo archive and keeps the rest of assistant-state',()=>{
+  const root=temp(),store=new Store(path.join(root,'live'));
+  store.save('notes',{title:'Kept',content:'kept'});
+  const state=path.join(store.root,'assistant-state');fs.mkdirSync(path.join(state,'history'),{recursive:true});
+  fs.writeFileSync(path.join(state,'history','x.json'),'{"old":true}');fs.writeFileSync(path.join(state,'state.json'),'{"now":true}');
+  const destination=path.join(root,'backup');store.backup(destination);
+  assert.equal(fs.readFileSync(path.join(destination,'assistant-state','state.json'),'utf8'),'{"now":true}');
+  assert.equal(fs.existsSync(path.join(destination,'assistant-state','history')),false,'the undo archive is not in the backup');
+  assert.equal(Store.inspect(destination).records.size,1);
+});
