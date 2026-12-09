@@ -6,7 +6,7 @@ import {assistantEnvironment,scrubGitEnvironment} from './assistant-files.mjs';
 import {hermesPython} from './runtime.mjs';
 import {telegramInHermes} from './starting-routines.mjs';
 import {telegramAPI} from './telegram-api.mjs';
-import {foreignCheckout} from './hermes-update.mjs';
+import {foreignCheckout,updateLockLive} from './hermes-update.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 
 // THE CHAT'S OWN HEALTH CHECK (issue #384). On 10 November 2026 the Telegram chat stayed dead for
@@ -65,8 +65,8 @@ export class ChatHealth{
  }
  home(){return this.descriptor?.home;}
  // The test turn takes no lifecycle lease (the daily update would then skip its day); it waits out an
- // update, the assistant's or Godspeed's, instead.
- updating(){return !!this.lifecycle?.updating||fs.existsSync(path.join(this.store.state,'hermes-update.lock'));}
+ // update, the assistant's or Godspeed's, instead. A lock left by an update that died does not count (9 December 2026).
+ updating(){return !!this.lifecycle?.updating||updateLockLive(path.join(this.store.state,'hermes-update.lock'),this.now().getTime());}
  // One check at a time: a failing one takes over 30 s and the scheduler ticks every 30 s, and a
  // second check would read the same record and warn the owner again.
  tick(){

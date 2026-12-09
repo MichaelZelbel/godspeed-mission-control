@@ -91,11 +91,17 @@ test('a Hermes copy another account owns is said once',async t=>{
  assert.deepEqual(f.said(),[CHAT_HEALTH_WORDS['not-ours']]);assert.deepEqual(chatStatus(f.store).problems,['not-ours']);
 });
 
+test('a Hermes update lock counts only while its process is alive',async t=>{
+ const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock');
+ fs.writeFileSync(lock,String(process.pid));assert.equal(f.health.updating(),true);
+ fs.writeFileSync(lock,'2147483646');assert.equal(f.health.updating(),false);
+});
+
 test('no check within the hour, during a Hermes update, or without Telegram',async t=>{
  const f=fixture(t);
  assert.equal(await f.health.tick(),null,'the first check waits an hour after start');
  f.later();await f.health.tick();f.later(HOUR-60000);assert.equal(await f.health.tick(),null);assert.equal(f.turns.length,1);
- f.later(60000);fs.writeFileSync(path.join(f.store.state,'hermes-update.lock'),'1');assert.equal(await f.health.tick(),null);
+ f.later(60000);fs.writeFileSync(path.join(f.store.state,'hermes-update.lock'),String(process.pid));assert.equal(f.health.updating(),true);assert.equal(await f.health.tick(),null);
  fs.rmSync(path.join(f.store.state,'hermes-update.lock'));
  for(const kind of ['assistant update','godspeed update']){
   f.health.lifecycle=new HermesLifecycle();const release=f.health.lifecycle.acquire(kind);

@@ -75,6 +75,18 @@ export function releaseDecision(releases,installed,now=Date.now(),failed={},test
  return {target:newest};
 }
 
+// (9 December 2026): An update that died half way (a reboot, out of memory, a power cut, Godspeed restarted
+// by "Update now") left its lock behind for ever, so every later update said "already running" and the
+// daily chat check stayed away too. The lock holds its owner's process number: it counts only while that
+// process is alive (EPERM means alive but not ours). A lock with no number is believed for as long as the
+// longest update can take, which also covers the instant between creating the file and writing the number.
+export const updateLockLive=(lock,now=Date.now())=>{
+ let text,stat;try{text=fs.readFileSync(lock,'utf8');stat=fs.statSync(lock);}catch{return false;}
+ const pid=/^\d+$/.test(text.trim())?Number(text.trim()):0;
+ if(!pid)return now-stat.mtimeMs<=UPDATE_TRANSACTION_LIMIT;
+ try{process.kill(pid,0);return true;}catch(error){return error?.code==='EPERM';}
+};
+
 export const eligibleRelease=(releases,installed,now,failed,tested)=>releaseDecision(releases,installed,now,failed,tested).target||null;
 
 export class HermesUpdate{
@@ -155,10 +167,16 @@ export class HermesUpdate{
   if(fs.existsSync(path.join(this.store.state,'workspace.lock')))return {result:'skipped',reason:'Another Godspeed process is using this workspace.'};
   const release=this.lifecycle?.acquire('assistant update');if(this.lifecycle&&!release)return {result:'skipped',reason:'Godspeed is still handling a chat or routine.'};
   const lock=path.join(this.store.state,'hermes-update.lock');let fd;
+  let interrupted=false;
   try{fd=fs.openSync(lock,'wx');fs.writeFileSync(fd,String(process.pid));}catch{
-   release?.();return {result:'skipped',reason:'A Hermes update is already running.'};
+   // The lock is taken over only when its owner is gone. Removing it and trying 'wx' once more means two
+   // processes finding the same dead lock cannot both win: the second one's 'wx' fails and it skips.
+   try{
+    if(updateLockLive(lock,this.now().getTime()))throw Error('live');
+    fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');fs.writeFileSync(fd,String(process.pid));interrupted=true;
+   }catch{release?.();return {result:'skipped',reason:'A Hermes update is already running.'};}
   }
-  this.running=this.runTransaction().catch(error=>this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)}));
+  this.running=this.runTransaction({interrupted}).catch(error=>this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)}));
   try{return await this.running;}finally{this.running=null;try{fs.closeSync(fd);}catch{}try{fs.unlinkSync(lock);}catch{}release?.();}
  }
  async tick(timezone){
@@ -166,9 +184,17 @@ export class HermesUpdate{
   if(parts.hour<'04'||parts.hour==='04'&&parts.minute<'15'||this.state().last?.day===day)return null;
   const result=await this.runNow();this.commit(state=>{const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};return {...state,last:{...last,day}};});return result;
  }
- async runTransaction(){
+ async runTransaction({interrupted=false}={}){
   const eligible=await this.eligibility();if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
   const before=await this.command(eligible.executable,['--version']);const installed=versionOf(before.stdout);if(before.code!==0||!installed)return this.record({result:'skipped',reason:'Hermes did not report its installed version.'});
+  if(interrupted){
+   // The earlier run may have died with the chat gateway stopped: check Hermes, start the gateway again if
+   // that is what is wrong, and only then go on to the normal decision.
+   this.record({result:'interrupted',version:installed,reason:'An earlier Hermes update did not finish.'});
+   let checked=await this.validate({expect:installed});
+   if(!checked.ok){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:installed}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
+   if(!checked.ok)return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
+  }
   if(this.store.list('notifications').some(entry=>entry.id.startsWith('hermes-update-')&&entry.status==='pending')){
    const checked=await this.validate({expect:installed});if(checked.ok){this.settleRestoredUpdates();return this.record({result:'checked',version:installed});}
    return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});

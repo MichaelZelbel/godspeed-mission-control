@@ -201,8 +201,20 @@ test('a held updater lock defers another process without an update command',asyn
  const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock');fs.writeFileSync(lock,'other process');assert.deepEqual(await f.updater.runNow(),{result:'skipped',reason:'A Hermes update is already running.'});assert.equal(f.calls.some(call=>call[1]==='update'),false);
 });
 
-test('an old updater lock still defers an update without changing Hermes',async t=>{
- for(const invoke of [updater=>updater.runNow(),updater=>updater.tick('UTC')]){const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock'),old=new Date(Date.now()-24*60*60*1000);fs.writeFileSync(lock,'interrupted process');fs.utimesSync(lock,old,old);const result=await invoke(f.updater);assert.equal(result.result,'skipped');assert.equal(result.reason,'A Hermes update is already running.');assert.equal(applied(f.calls),false);assert.equal(fs.existsSync(lock),true);}
+test('an updater lock of a process that is gone is taken over and the update goes on',async t=>{
+ for(const invoke of [updater=>updater.runNow(),updater=>updater.tick('UTC')]){const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock');fs.writeFileSync(lock,'2147483646');const result=await invoke(f.updater);assert.equal(result.result,'updated');assert.equal(applied(f.calls),true);assert.ok(f.calls.some(call=>call.join(' ')==='hermes gateway status'));assert.equal(fs.existsSync(lock),false);}
+});
+
+test('an interrupted update with no process number is taken over only once it is older than an update can be',async t=>{
+ const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock');fs.writeFileSync(lock,'');
+ assert.equal((await f.updater.runNow()).result,'skipped');assert.equal(applied(f.calls),false);
+ const old=new Date(Date.parse(at)-24*60*60*1000);fs.utimesSync(lock,old,old);
+ assert.equal((await f.updater.runNow()).result,'updated');assert.equal(fs.existsSync(lock),false);
+});
+
+test('an updater lock held by a live process still defers the update',async t=>{
+ const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock'),old=new Date(Date.now()-24*60*60*1000);fs.writeFileSync(lock,String(process.pid));fs.utimesSync(lock,old,old);
+ const result=await f.updater.runNow();assert.equal(result.result,'skipped');assert.equal(result.reason,'A Hermes update is already running.');assert.equal(applied(f.calls),false);assert.equal(fs.existsSync(lock),true);
 });
 
 test('a failed Hermes update restores the earlier checkout and scrubs its failure output',async t=>{
