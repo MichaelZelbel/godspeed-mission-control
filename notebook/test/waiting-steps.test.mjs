@@ -25,8 +25,14 @@ function fixture(t){
 }
 // `words` is the question as a routine or reply would print it itself: a Telegram step's own
 // message is empty, since the gateway's card asks it.
+// Two steps opened in the same millisecond carry the same asked_at, and which one is the first is
+// then the order the store happens to list them in: a fast test machine failed the tests that check
+// that order (8 December 2026). So each step here waits for the clock to move on, at most a few
+// milliseconds; under a test that fixed the clock it simply goes on.
+const nextMillisecond=()=>{const from=Date.now(),end=performance.now()+5;while(Date.now()===from&&performance.now()<end);};
 const open=(store,about,chat='telegram',extra={})=>{
  const opened=openStep(store,{about,question:'Shall I go on?',yes:'I will restart it now.',no:'I will leave it as it is.',by:'routine:test',chat,...extra});
+ nextMillisecond();
  return opened.outcome==='asked'?{...opened,words:store.get('approvals',opened.id).about+' Shall I go on?'}:opened;
 };
 // Words that carry a question reach the owner the way Hermes delivers a notice: the delivery record names the step.
