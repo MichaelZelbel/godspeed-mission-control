@@ -83,3 +83,10 @@ export const chatMarkdownComponents: Components = {
     <td {...props} className="border border-border px-2 py-1 align-top" />
   ),
 };
+
+/**
+ * For Markdown that keeps its own look (the Goals page, group briefings) but
+ * is still written by an AI or read from notes: only a picture is changed,
+ * into a link, so nothing loads or leaves on its own.
+ */
+export const imagesAsLinks: Components = { img: chatMarkdownComponents.img };

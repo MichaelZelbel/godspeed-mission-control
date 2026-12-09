@@ -94,8 +94,14 @@ test('failed sign-ins by a stranger never lock the owner out',async()=>{
     now+=1001;assert.equal((await request('/api/login',{username:'owner-test',password:'again'},stranger)).status,429);
     now+=1001;assert.equal((await request('/api/login',{username:'owner-test',password:'again'},stranger)).status,401);
     // Many addresses on one username: each failing address then waits; a clean one is still checked.
-    for(let i=0;i<12;i++)assert.equal((await request('/api/login',{username:'owner-test',password:'spread '+i},'203.0.113.'+(100+i))).status,401);
+    // The account allows ten wrong guesses in all, and after that even a new address waits.
+    const spread=[];for(let i=0;i<12;i++)spread.push((await request('/api/login',{username:'owner-test',password:'spread '+i},'203.0.113.'+(100+i))).status);
+    assert.deepEqual(spread,[401,401,401,...Array(9).fill(429)]);
     assert.equal((await request('/api/login',{username:'owner-test',password:'spread again'},'203.0.113.100')).status,429);
+    // Since 9 December 2026 the limit on the account holds for a clean address too, so a flood of wrong guesses
+    // on the owner's name slows the owner's own sign-in, never for longer than 15 minutes (the longest any one address waits).
+    assert.equal((await request('/api/login',owner,'192.0.2.44')).status,429);
+    now+=15*60000+1;
     assert.equal((await request('/api/login',owner,'192.0.2.44')).status,200);
     assert.equal((await request('/api/auth/recover',{recovery_code:setup.data.recovery_code,...owner},'192.0.2.45')).status,200);
   }finally{await service.close();}

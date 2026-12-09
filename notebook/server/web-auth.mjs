@@ -10,16 +10,19 @@ const scrypt = promisify(derive);
 // attempts at once (one 32 MiB hash each) starved file reads and the owner's
 // own sign-in: a file open went from 20 ms to 16 s under 120 attempts. At most
 // two hash at a time; the rest wait here, not on the pool.
-let scryptBusy = 0; const scryptWaiting = [];
+// The waiting line is capped too: past 64 waiting, a new attempt is refused at
+// once with a 429 instead of piling up memory and time without end.
+let scryptBusy = 0; const scryptWaiting = []; const SCRYPT_QUEUE = 64;
 async function hashPassword(password, salt) {
+  if (scryptBusy >= 2 && scryptWaiting.length >= SCRYPT_QUEUE) throw fail('The notebook is busy checking other sign-ins. Wait a minute, then try again.', 429, 'RATE_LIMIT');
   if (scryptBusy >= 2) await new Promise(resolve => scryptWaiting.push(resolve));
   scryptBusy++;
   try { return await scrypt(password, salt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }); }
   finally { scryptBusy--; scryptWaiting.shift()?.(); }
 }
+const fail = (message, status = 400, code = 'AUTH_ERROR') => Object.assign(new Error(message), { status, code });
 const digest = value => createHash('sha256').update(String(value || '')).digest('hex');
 const equal = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
-const fail = (message, status = 400, code = 'AUTH_ERROR') => Object.assign(new Error(message), { status, code });
 const recoveryCode = () => randomBytes(24).toString('hex').toUpperCase().match(/.{8}/g).join('-');
 const recoveryHash = value => digest(String(value || '').replace(/[-\s]/g, '').toUpperCase());
 const username = value => String(value || '').trim().toLowerCase();
@@ -57,37 +60,47 @@ export function clientAddress(req, proxies = trustedProxies()) {
   for (let i = hops.length - 1; i >= 0; i--) { if (!hops[i]) break; if (!trusted(proxies, hops[i])) return hops[i]; }
   return peer;
 }
+// One person can pick any address inside the /64 their provider gave them, so
+// an IPv6 address is counted as its /64 block. IPv4 stays as it is.
+export function limitKey(address) {
+  if (!net.isIPv6(address)) return address;
+  let host; try { host = new URL('http://[' + address + ']').hostname.slice(1, -1); } catch { return address; }
+  const parts = host.split('::'), head = parts[0] ? parts[0].split(':') : [], tail = parts.length > 1 && parts[1] ? parts[1].split(':') : [];
+  const groups = parts.length > 1 ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(g => g.padStart(4, '0')).join(':') + '::/64';
+}
 // Failed sign-ins, counted per client address and per username. Until
 // 6 October 2026 one counter of twelve a minute served everyone, so a
 // stranger's wrong guesses locked the owner out. Now an address that keeps
 // failing waits longer each time; a username under attack, or a flood of
-// failures overall, slows only addresses that have failed themselves. An
-// address with no failures always has its password or code checked.
+// failures overall, slows only addresses that have failed themselves. Every attempt, from a new address too,
+// meets the account and overall limits.
 const FREE = 5, USER_FREE = 10, CEILING = 1000, WINDOW = 10 * 60000, FORGET = 3600000, LONGEST = 15 * 60000, KEPT = 10000;
 const delay = (count, free) => count < free ? 0 : Math.min(LONGEST, 1000 * 2 ** (count - free));
 class Failures {
-  constructor(now) { this.now = now; this.addresses = new Map(); this.users = new Map(); this.recent = []; this.inflight = new Map(); }
+  constructor(now) { this.now = now; this.addresses = new Map(); this.users = new Map(); this.recent = []; this.inflight = new Map(); this.userFlying = new Map(); }
   entry(map, key) { const e = map.get(key); if (e && e.last + FORGET < this.now()) { map.delete(key); return null; } return e || null; }
   // An attempt whose check is still running counts against the gate, so that
   // many guesses fired at once (which all passed the wait check before any of
   // them recorded a failure) no longer all get checked. Until 7 October 2026
   // the count moved only after the slow scrypt, so 40 at once from one address
   // were all checked.
-  begin(address) { this.inflight.set(address, (this.inflight.get(address) || 0) + 1); }
-  end(address) { const n = (this.inflight.get(address) || 0) - 1; if (n > 0) this.inflight.set(address, n); else this.inflight.delete(address); }
+  begin(address, user) { this.inflight.set(address, (this.inflight.get(address) || 0) + 1); if (user) this.userFlying.set(user, (this.userFlying.get(user) || 0) + 1); }
+  end(address, user) {
+    const n = (this.inflight.get(address) || 0) - 1; if (n > 0) this.inflight.set(address, n); else this.inflight.delete(address);
+    if (user) { const m = (this.userFlying.get(user) || 0) - 1; if (m > 0) this.userFlying.set(user, m); else this.userFlying.delete(user); }
+  }
   wait(address, user) {
     const now = this.now(), own = this.entry(this.addresses, address), flying = this.inflight.get(address) || 0;
-    // An address with no failures and nothing in flight is always checked, so a
-    // username under attack never locks the owner out from a clean address. An
-    // in-flight attempt counts like a failure here, so a burst from one address
-    // still gates after the free allowance.
-    if (!own && !flying) return 0;
+    // The per-account and the global limits apply to every attempt, a new
+    // address included. Nothing here waits longer than LONGEST, which is also
+    // the longest a single address can be made to wait.
     let until = (own ? own.last : now) + delay((own ? own.count : 0) + flying, FREE);
-    const named = user ? this.entry(this.users, user) : null;
-    if (named) until = Math.max(until, named.last + delay(named.count, USER_FREE));
+    const named = user ? this.entry(this.users, user) : null, userFlying = user ? this.userFlying.get(user) || 0 : 0;
+    if (named || userFlying) until = Math.max(until, (named ? named.last : now) + delay((named ? named.count : 0) + userFlying, USER_FREE));
     this.recent = this.recent.filter(at => at > now - WINDOW);
     if (this.recent.length >= CEILING) until = Math.max(until, this.recent[this.recent.length - CEILING] + WINDOW);
-    return Math.max(0, until - now);
+    return Math.max(0, Math.min(until - now, LONGEST));
   }
   failed(address, user) {
     const now = this.now(), bump = (map, key) => { const e = this.entry(map, key) || { count: 0 }; map.delete(key); map.set(key, { count: e.count + 1, last: now }); while (map.size > KEPT) map.delete(map.keys().next().value); };
@@ -115,13 +128,13 @@ export class WebAuth {
   // Runs one credential check under the limits: refused while this address
   // must wait, counted when the check fails, forgotten when it succeeds.
   async limited(req, user, check) {
-    const address = clientAddress(req, this.proxies), wait = this.failures.wait(address, user);
+    const address = limitKey(clientAddress(req, this.proxies)), wait = this.failures.wait(address, user);
     if (wait > 0) throw fail(wait <= 60000 ? 'Too many attempts. Wait a minute, then try again.' : 'Too many attempts. Wait ' + Math.ceil(wait / 60000) + ' minutes, then try again.', 429, 'RATE_LIMIT');
     // Counted before the check runs, so attempts fired at once see each other.
-    this.failures.begin(address);
+    this.failures.begin(address, user);
     try { const result = await check(); this.failures.succeeded(address); return result; }
     catch (error) { if (error.status === 401 || error.status === 403) this.failures.failed(address, user); throw error; }
-    finally { this.failures.end(address); }
+    finally { this.failures.end(address, user); }
   }
   cookie(req) { return (req.headers.cookie || '').match(/(?:^|;\s*)godspeed_session=([^;]+)/)?.[1]; }
   authorized(req) {

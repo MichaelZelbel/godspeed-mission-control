@@ -510,6 +510,16 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if (req.headers.origin && !signInPress) { let from = null; try { from = new URL(req.headers.origin).host; } catch {} if (from !== req.headers.host) return 'Cross-site requests are refused'; }
     return null;
   };
+  // A browser marks a page load, a frame or a form post as a document navigation. The notebook's own screens
+  // call the API with fetch(), which is never one, so any change to the API that arrives as a navigation is a form
+  // posted from some page on this address (a clipped web page, say) and is refused before its body is read. Programs
+  // such as the Telegram runner and the command line send no Sec-Fetch headers and are not touched. The one-time
+  // sign-in page (/login/<code>) is a real form target, and it is not under /api/.
+  const formNavigation = (req, route) => {
+    if (!route.startsWith('/api/') || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return false;
+    const mode = String(req.headers['sec-fetch-mode'] || '').toLowerCase(), dest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
+    return mode === 'navigate' || ['document', 'iframe', 'frame'].includes(dest);
+  };
   // One handler for both doors; `remote` and `auth` are the door's own.
   const handle = (remote, auth, onWebDoor = false) => async (req, res) => {
     const addonSession = req => auth.remote ? 'web:'+hash(auth.cookie(req)) : 'local';
@@ -518,6 +528,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       const url = new URL(req.url, 'http://localhost'), route = url.pathname;
       const refused = refusedVisit(remote, req, route);
       if (refused) return send(res, 403, { error: refused });
+      if (formNavigation(req, route)) return send(res, 403, { error: 'A form post cannot change the notebook.' });
       // A one-time sign-in link opens a page with one button, and only pressing
       // it (a POST) uses the link. Until 6 October 2026 any GET used it, so
       // Telegram's link-preview fetcher got the session and the owner's tap failed.
@@ -546,7 +557,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         return send(res,200,result,cookie?{'Set-Cookie':cookie}:{});
       }
       if(route==='/api/pair/claim'&&req.method==='POST'){
-        const input=JSON.parse(await body(req)),expires=pairCodes.get(input.code);if(!expires||expires<Date.now())return send(res,401,{error:'Pairing code expired or was already used'});
+        const input=JSON.parse(await body(req,1024)),expires=pairCodes.get(input.code);if(!expires||expires<Date.now())return send(res,401,{error:'Pairing code expired or was already used'});
         pairCodes.delete(input.code);const key=randomBytes(32).toString('hex');pairKeys.push({id:randomBytes(8).toString('hex'),hash:hash(key),created_at:new Date().toISOString()});savePairKeys();return send(res,200,{key,device});
       }
       if (route === '/health') return send(res, 200, { ok: true, format: 1, version: VERSION,instance,scheduler_heartbeat:schedulerHeartbeat,chat:chatStatus(store) });
@@ -1106,8 +1117,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(req.method==='GET'){const config=embeddingConfig(store.state);return send(res,200,{configured:!!config,url:config?.url||null,model:config?.model||null,dimensions:config?.dimensions||null,has_key:!!config?.key,status:index.meaning?.status||null});}
         if(req.method==='DELETE'){saveEmbeddingConfig(store.state,null);connectMeaning(null);return send(res,200,{configured:false});}
         if(req.method==='POST'){
-          const input=JSON.parse(await body(req)),config={url:String(input.url||'').trim(),key:String(input.key||embeddingConfig(store.state)?.key||''),model:String(input.model||'').trim(),...(Number(input.dimensions)>0?{dimensions:Number(input.dimensions)}:{})};
+          const input=JSON.parse(await body(req)),savedEmbedding=embeddingConfig(store.state),newUrl=String(input.url||'').trim();
+          // The saved key goes only to the address it was saved for, as /api/provider does; a new address needs its own key.
+          const same=u=>baseAddress(u).replace(/\/embeddings$/,''),sameAddress=!!savedEmbedding&&!!newUrl&&same(newUrl)===same(savedEmbedding.url);
+          const config={url:newUrl,key:String(input.key||(sameAddress?savedEmbedding.key:'')||''),model:String(input.model||'').trim(),...(Number(input.dimensions)>0?{dimensions:Number(input.dimensions)}:{})};
           if(!config.url||!config.model)throw new Error('Give the embeddings address and model');
+          if(savedEmbedding?.key&&!input.key&&newUrl&&!sameAddress)throw new Error('This is a new address. Enter the key for it; the saved key is not sent there.');
           const {vectors}=await embedder(config)(['Godspeed Mission Control connection check']);
           saveEmbeddingConfig(store.state,config);connectMeaning(config);void meaningRound();
           return send(res,200,{configured:true,model:config.model,dimensions:vectors[0].length});
@@ -1180,7 +1195,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           // in-flight check, but jumps the five-second pacing other reads keep (#794). A check that
           // costs a billed chat (the assistant runtime's, #905) is run only by reads that ask for
           // one, so idle pages never bill it (#762).
-          if(!chatAICheck&&(url.searchParams.has('check')||(!provider.checkBilled&&Date.now()-lastChatCheckAt>=5000))){
+          // A forced check is a paid turn, so a page on another website (an image tag, say) cannot ask for one: the browser says where a request came from, and a program sends nothing.
+          const fromHere=!req.headers['sec-fetch-site']||req.headers['sec-fetch-site']==='same-origin';
+          if(!chatAICheck&&((fromHere&&url.searchParams.has('check'))||(!provider.checkBilled&&Date.now()-lastChatCheckAt>=5000))){
             lastChatCheckAt=Date.now();
             chatAICheck=(async()=>{try{await provider.check();}catch(error){console.error('Godspeed Mission Control: the chat AI connection check failed:',error.message);}})().finally(()=>{chatAICheck=null;});
           }
@@ -1267,7 +1284,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   let firstQueryTraced=false;
   const listen = (server, port, host) => new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   const server = http.createServer(handle(remote, auth));
-  const upgradeFor=(door,remote,auth)=>door.on('upgrade',(req,socket,head)=>{const route=new URL(req.url,'http://localhost').pathname;if(/^\/addons\//.test(route)&&!refusedVisit(remote,req,route)&&auth.authorized(req))pages.upgrade(req,socket,head);else socket.destroy();});
+  const upgradeFor=(door,remote,auth)=>door.on('upgrade',(req,socket,head)=>{try{const route=new URL(req.url,'http://localhost').pathname;if(/^\/addons\//.test(route)&&!refusedVisit(remote,req,route)&&auth.authorized(req))pages.upgrade(req,socket,head);else socket.destroy();}catch{socket.destroy();}});
   upgradeFor(server,remote,auth);
   // An older notebook gains its missing routines before the server answers, so Settings lists them at once.
   try{await scheduler.ensureStartingJobs?.();}catch{}
