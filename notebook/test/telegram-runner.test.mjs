@@ -62,7 +62,7 @@ test('a chat that stops is started again after a pause; once done, the gateway t
  f.advance(5001);await tick(f.runner);assert.equal(f.started.length,2);
  f.write('setup.json',{bot_id:4242,owner_id:111,chat_id:111,done:true});f.started[1].emit('exit',0);await tick(f.runner);
  assert.equal(f.started.length,3);const gateway=f.started[2];
- assert.deepEqual([gateway.command,gateway.args],['/fictional/hermes',['gateway','run']]);
+ assert.deepEqual([gateway.command,gateway.args],['/fictional/hermes',['gateway','run','--replace']]);
  assert.equal(gateway.options.env.TELEGRAM_BOT_TOKEN,connection.token);assert.equal(gateway.options.env.TELEGRAM_ALLOWED_USERS,'111');assert.equal(gateway.options.env.TELEGRAM_HOME_CHANNEL,'111');
  assert.equal(gateway.options.env.GODSPEED_TELEGRAM_TOKEN,undefined);
  // The assistant with tools never holds the web sign-in code or another bot's key.

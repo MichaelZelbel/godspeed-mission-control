@@ -12,7 +12,7 @@ import {readConfigValue,configList,godspeedHermesSettings} from '../core/hermes-
 import {PROVIDER,FREE_VOICE,VOICE_MODE_FILE,SPEECH_SCRIPT,ELEVENLABS_DEFAULTS,withElevenLabs,withFreeVoice,withoutElevenLabsTranscription,godspeedVoiceSettings,automaticTranscriptionLanguage,noteLocalTranscriptionCapability,speechCommand,chatVoiceDefaults,ownerChats,saveVoice,voiceStatus,elevenLabsChoice,sampleText} from '../core/voice-replies.mjs';
 import {elevenLabsProblem,elevenLabsSpeech,readVoiceRecord,noteVoiceFailed,noteVoiceWorked,failureWords,oneSecondSample,transcribePermissionWords,STT_MODEL,STT_PROVIDER,VOICE_FILE} from '../core/voice-speech.mjs';
 import {readNotices} from '../core/notices.mjs';
-import {TelegramRunner} from '../../docker/full-candidate/telegram-runner.mjs';
+import {GATEWAY_ARGS,TelegramRunner} from '../../docker/full-candidate/telegram-runner.mjs';
 
 // VOICE REPLIES (25 October 2026, discussion #41): a voice note in Telegram is answered with a voice
 // note and the same text, by default and only in the chat; the voice is the free one or the person's
@@ -432,7 +432,7 @@ test('on the one-click server the chat gets the default right before the gateway
  fs.writeFileSync(path.join(dir,'connection.json'),JSON.stringify({token:'123456789:AAHfictionalKeyForTestsOnly_0123456789',bot_id:4242,username:'fictional_bot',start_code:'fictionalStartCode0123456789abcd'}));
  fs.writeFileSync(path.join(dir,'setup.json'),JSON.stringify({bot_id:4242,owner_id:Number(CHAT),chat_id:Number(CHAT),done:true}));
  runner.tick();
- assert.deepEqual(started[0].args,['gateway','run']);
+ assert.deepEqual(started[0].args,[...GATEWAY_ARGS]);
  assert.deepEqual(started[0].modes,{['telegram:'+CHAT]:'voice_only'},'written before the gateway read it');
 });
 

@@ -11,7 +11,7 @@ import {installStarter} from '../core/starter-workspace.mjs';
 import {backupQuickCommand,readConfigValue} from '../core/hermes-config.mjs';
 import {fallbackChain} from '../core/backup-ai.mjs';
 import {main as backupCommand,requestBackupChat,REQUEST_FILE,FLOW_STATE,HANDED_OVER} from '../scripts/backup-ai.mjs';
-import {TelegramRunner} from '../../docker/full-candidate/telegram-runner.mjs';
+import {GATEWAY_ARGS,TelegramRunner} from '../../docker/full-candidate/telegram-runner.mjs';
 
 // /backupai on the one-click server (22 October 2026, discussion #20): a Hermes quick command that
 // needs no AI hands the Telegram chat to the setup helper's backup flow, then the gateway gets it back.
@@ -119,7 +119,7 @@ function runner(t){
 const tick=async r=>{r.tick();await new Promise(resolve=>setImmediate(resolve));};
 test('the gateway hands the bot to the backup chat after /backupai, and gets it back when the chat is done',async t=>{
  const f=runner(t);
- await tick(f.r);assert.deepEqual(f.started[0].args,['gateway','run']);
+ await tick(f.r);assert.deepEqual(f.started[0].args,[...GATEWAY_ARGS]);
  const request=requestBackupChat(f.dir,f.now());
  await tick(f.r);assert.equal(f.signals.length,0,'a few seconds for the gateway to send its one moment');
  f.advance(4000);await tick(f.r);assert.deepEqual(f.signals,[[1,'SIGTERM']]);await tick(f.r);
@@ -132,12 +132,12 @@ test('the gateway hands the bot to the backup chat after /backupai, and gets it 
  assert.equal(env.GODSPEED_TELEGRAM_START_CODE,undefined,'the owner is known; nobody can take the bot here');
  assert.equal(env.TELEGRAM_BOT_TOKEN,undefined,'Hermes does not read the bot meanwhile');
  f.write(FLOW_STATE,{request:request.id,done:true});chat.emit('exit',0);await tick(f.r);
- assert.deepEqual(f.started[2].args,['gateway','run'],'the gateway takes the bot back at once');
+ assert.deepEqual(f.started[2].args,[...GATEWAY_ARGS],'the gateway takes the bot back at once');
 });
 test('a backup chat that never finishes keeps the assistant away for half an hour at most',async t=>{
  const f=runner(t);await tick(f.r);
  requestBackupChat(f.dir,f.now());f.advance(5000);await tick(f.r);await tick(f.r);
  assert.equal(f.started[1].options.env.GODSPEED_TG_FLOW,'backup');
  f.advance(30*60000);await tick(f.r);await tick(f.r);
- assert.deepEqual(f.started.at(-1).args,['gateway','run']);
+ assert.deepEqual(f.started.at(-1).args,[...GATEWAY_ARGS]);
 });
