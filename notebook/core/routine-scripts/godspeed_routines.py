@@ -1367,8 +1367,55 @@ def stamp(c, kind):
         pass
 
 
+# The routines that look after this machine alone (its disk, its assistant's own chat) and say nothing;
+# they run wherever Hermes runs them (native-scheduler.mjs, MACHINE_ROUTINES).
+MACHINE_ROUTINES = ("cleanup", "chat-tidy")
+
+
+def this_device(c):
+    """This machine's name as the notebook knows it: the one it wrote into the config, else the
+    server's GODSPEED_DEVICE, else the name the machine gave itself in .godspeed/device.json
+    (device-id.mjs). None when none is known; the old shared name "local" names no machine."""
+    for named in (c.get("device"), os.environ.get("GODSPEED_DEVICE", "").strip()):
+        if isinstance(named, str) and named and named != "local":
+            return named
+    try:
+        with open(os.path.join(c["root"], ".godspeed", "device.json"), encoding="utf-8") as f:
+            named = json.load(f).get("id")
+        return named if isinstance(named, str) and named and named != "local" else None
+    except Exception:
+        return None
+
+
+def elsewhere(c, kind):
+    """Whether another machine runs the routines (9 December 2026, #1435). Until then a routine left
+    on in the Hermes of a machine the owner had moved the routines away from kept running, beside
+    the new machine's own, and every message arrived twice. The notebook there pauses them on its
+    next tick (native-scheduler.mjs, pauseForOwner); this is the backstop for a run before that tick,
+    or with no notebook running there. It reads the owner from the notebook's own settings record,
+    the way the context plugin reads its messages, and decides nothing it cannot read: no owner, the
+    old shared name "local", or no name for this machine all run as before."""
+    if kind in MACHINE_ROUTINES:
+        return False
+    try:
+        with open(os.path.join(c["root"], "notebook", "_system", "settings", "installation.json"), encoding="utf-8") as f:
+            owner = json.load(f).get("owner")
+    except Exception:
+        return False
+    if not isinstance(owner, str) or not owner or owner == "local":
+        return False
+    device = this_device(c)
+    return bool(device) and owner != device
+
+
 def main(kind):
     c = config()
+    if elsewhere(c, kind):
+        # Quiet, and the talk gate keeps its agent asleep: an empty gate would wake it.
+        if kind == "coach-gate":
+            sys.stdout.buffer.write((NO_WAKE + "\n").encode("utf-8"))
+            sys.stdout.flush()
+        return
     out = ROUTINES[kind](c)
     if not FAILED_THIS_RUN:
         stamp(c, kind)

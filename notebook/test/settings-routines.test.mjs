@@ -1024,3 +1024,43 @@ test('on an adopted mission control each queued notice is said exactly once, by 
  assert.equal(store.list('conversation_messages').filter(m=>m.source_app==='background').length,words.length,'and recorded once each');
  assert.deepEqual(fs.readdirSync(home).filter(f=>f.endsWith('.claim')),[],'no claim left behind');
 });
+
+// ROUTINES RUN ONLY ON THE MACHINE CHOSEN FOR THEM (9 December 2026, #1435). Until then choosing
+// another machine left the routines Godspeed made in this machine's Hermes on, a running gateway
+// ticked them, and the new machine made its own: every routine message arrived twice.
+test('after the routines move to another machine, its next tick pauses only the routines Godspeed made here, once, and moving back resumes exactly those',async t=>{
+ const {store,hermes,scheduler,job,home}=await withGoal(t),away=path.join(store.state,'routines-paused-for-owner.json'),record=()=>JSON.parse(fs.readFileSync(away,'utf8'));
+ await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+ // The person's own routine in Hermes, and a starting routine they paused themselves.
+ hermes.write([...hermes.jobs(),{id:'mine',name:'Plan my day',schedule:{kind:'cron',expr:'0 7 * * *'},prompt:'Plan my day.',workdir:store.root,enabled:true,state:'scheduled'}]);
+ const ownPaused=job('Deadline reminders').id;await scheduler.control({id:ownPaused,paused:true});
+ const brief=readNotebookRoutines(store).jobs.find(j=>j.key==='morning-brief').id,cleanup=readMachineRecord(store).jobs.find(j=>j.key==='cleanup').id;
+ const expected=[...readMachineRecord(store).jobs.map(j=>j.id),brief].filter(id=>id!==cleanup&&id!==ownPaused).sort();
+ assert.ok(expected.length>=6&&expected.includes(brief));
+ // An owner still called by the old shared name is no choice yet: nothing is paused for it.
+ store.save('settings',{id:'installation',owner:'local'});hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls,[]);
+ await scheduler.transfer('vps');
+ // A pause Hermes refuses never stops the tick, and leaves nothing marked: the next tick tries again.
+ const failing=new NativeScheduler(store,{home,executable:'hermes',device:'pc',run:async(exe,args,options)=>{if(args[1]==='pause')throw Error('Hermes could not pause it');return hermes.run(exe,args,options);}}),errors=[];failing.onFailure=error=>errors.push(error);
+ const config=path.join(home,'scripts','godspeed-routines.json');fs.rmSync(config);
+ await failing.tick();
+ assert.equal(errors.length,expected.length);assert.deepEqual(record().jobs,[]);
+ assert.equal(JSON.parse(fs.readFileSync(config,'utf8')).device,'pc','the scripts here learn this machine\'s name, for their own check');
+ assert.deepEqual(hermes.jobs().filter(j=>j.enabled===false).map(j=>j.id),[ownPaused]);
+ hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls.map(a=>a.slice(1).join(' ')).sort(),expected.map(id=>'pause '+id),'only Godspeed\'s running routines, and no cron tick here');
+ assert.deepEqual(record().jobs.map(j=>j.id).sort(),expected);assert.equal(record().owner,'vps');
+ assert.equal(hermes.jobs().find(j=>j.id==='mine').enabled,true,'the person\'s own routine stays on');
+ assert.equal(hermes.jobs().find(j=>j.id===cleanup).enabled,true,'the nightly cleanup looks after this machine and stays on');
+ // Once: a routine the person resumes here is not paused again.
+ await hermes.run('hermes',['cron','resume',expected[0]]);hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls,[]);
+ // Back here: exactly the routines it paused and that are still paused are resumed, and the mark goes.
+ await scheduler.transfer('pc');scheduler.lastTick=0;hermes.calls.length=0;await scheduler.tick();
+ assert.deepEqual(hermes.calls.filter(a=>a[1]==='resume').map(a=>a[2]).sort(),expected.slice(1));
+ assert.ok(hermes.jobs().filter(j=>expected.includes(j.id)).every(j=>j.enabled!==false));
+ assert.equal(job('Deadline reminders').enabled,false,'a routine the owner paused stays paused');
+ assert.ok(!hermes.calls.some(a=>['pause','resume'].includes(a[1])&&['mine',cleanup].includes(a[2])),'the person\'s own routine and the cleanup were never touched');
+ assert.equal(fs.existsSync(away),false);
+});

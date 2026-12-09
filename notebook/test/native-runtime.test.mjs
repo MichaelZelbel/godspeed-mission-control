@@ -336,9 +336,11 @@ test('a server that joins later and takes the routines over gets the starting ro
  // This server has a chat app, so the tick adds the night chat tidy-up, once, and nothing else.
  assert.deepEqual(named.filter(n=>!TICKED.some(([name])=>name===n)),[CHAT_TIDY_JOB]);
  assert.equal(serverHermes.jobs().filter(j=>j.name===CHAT_TIDY_JOB).length,1);
- // The computer no longer runs them: its Hermes is not ticked.
+ // The computer no longer runs them: its Hermes is not ticked, and the routines Godspeed made there
+ // are paused (9 December 2026, #1435), all but the nightly cleanup, which looks after the computer itself.
  pc.save('settings',{id:'installation',owner:'vps'});pcScheduler.lastTick=0;const before=pcHermes.calls.length;await pcScheduler.tick();
- assert.equal(pcHermes.calls.length,before);
+ const cleanup=pcHermes.jobs().find(j=>j.name==='Nightly cleanup').id;
+ assert.deepEqual(pcHermes.calls.slice(before).map(c=>c.args.slice(1).join(' ')).sort(),pcHermes.jobs().filter(j=>j.id!==cleanup).map(j=>'pause '+j.id).sort());
  // A server whose Hermes has routines of its own gets none (an adopted mission control gets none
  // anywhere: the test above).
  const busyRoot=fixture(t),busyHome=path.join(busyRoot,'.hermes-home');fs.cpSync(computer.root,busyRoot,{recursive:true,filter:source=>!['.godspeed','.hermes-home'].includes(path.basename(source))});

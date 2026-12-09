@@ -161,6 +161,44 @@ test('deadline reminders say nothing on a day a morning brief carries the dates,
  assert.match(runScript(paused.home,'godspeed-deadline-reminders.py').stdout,/Tax return/);
 });
 
+// THE BACKSTOP WHERE ANOTHER MACHINE RUNS THE ROUTINES (9 December 2026, #1435): a routine left on in
+// this machine's Hermes, before its notebook paused it or with no notebook running here, stays quiet.
+test('a routine on a machine that does not run the routines exits quietly, and as before where it does',{skip:!havePython&&'no Python here'},t=>{
+ const {root,home}=scriptFixture(t);addDue(root);
+ const file=path.join(home,'scripts','godspeed-routines.json');fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file,'utf8')),device:'laptop-1'}));
+ const store=new Store(root,{device:'laptop-1'});store.save('settings',{id:'installation',owner:'vps',timezone:'Europe/Berlin'});
+ const quiet=runScript(home,'godspeed-deadline-reminders.py');
+ assert.equal(quiet.status,0,quiet.stderr);assert.equal(quiet.stdout,'');
+ const gate=runScript(home,'godspeed-coach-talks.py');
+ assert.equal(gate.status,0,gate.stderr);assert.equal(gate.stdout.trim(),'{"wakeAgent": false}','an empty gate would wake the talk\'s agent');
+ store.save('settings',{id:'installation',owner:'laptop-1'});
+ assert.match(runScript(home,'godspeed-deadline-reminders.py').stdout,/Tax return/,'this machine runs the routines');
+ // Who decides: no owner, the old shared name or no name for this machine run as before, and so do the routines that look after this machine alone.
+ const code=`import sys,os,json,shutil;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
+import godspeed_routines as g
+root=sys.argv[1];os.environ.pop("GODSPEED_DEVICE",None)
+settings=os.path.join(root,"notebook","_system","settings","installation.json")
+def owner(name):
+    with open(settings,"w",encoding="utf-8") as f: json.dump({"id":"installation","owner":name},f)
+c={"root":root,"device":"laptop-1"}
+out=[]
+owner("vps");out+=[g.elsewhere(c,"due"),g.elsewhere(c,"cleanup"),g.elsewhere(c,"chat-tidy")]
+owner("local");out.append(g.elsewhere(c,"due"))
+owner("laptop-1");out.append(g.elsewhere(c,"due"))
+os.remove(settings);out.append(g.elsewhere(c,"due"))
+named=os.path.join(root,".godspeed","device.json")
+if os.path.exists(named): os.remove(named)
+owner("vps");out.append(g.elsewhere({"root":root},"due"))
+os.makedirs(os.path.join(root,".godspeed"),exist_ok=True)
+with open(os.path.join(root,".godspeed","device.json"),"w",encoding="utf-8") as f: json.dump({"id":"desk-1"},f)
+out+=[g.elsewhere({"root":root},"due"),g.this_device({"root":root})]
+os.environ["GODSPEED_DEVICE"]="vps";out.append(g.elsewhere({"root":root},"due"))
+print(json.dumps(out))`;
+ const run=spawnSync(python,['-c',code,root],{encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+ assert.equal(run.status,0,run.stderr);
+ assert.deepEqual(JSON.parse(run.stdout),[true,false,false,false,false,false,false,true,'desk-1',false]);
+});
+
 // The whole morning choice as Hermes runs it: the routine's script runs the original mc-decide,
 // which runs the next-action recipe through mc-run and "hermes" (here a stand-in that writes the
 // day's record the way the recipe does), and the person gets the record's line.
