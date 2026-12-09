@@ -20,7 +20,7 @@ function fixture(){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-adopt-test-')),knowledge=path.join(root,'knowledge.git'),hub=path.join(root,'hub.git');
   for(const bare of [knowledge,hub]){fs.mkdirSync(bare);git(bare,'init','--bare','--initial-branch=main');}
   const serverDir=path.join(root,'server');git(root,'clone',knowledge,serverDir);identity(serverDir);
-  const server=new Store(serverDir,{device:'vps'}),serverSync=new FileSync(server);serverSync.initialize('https://github.com/synthetic/private.git');
+  const server=new Store(serverDir,{device:'vps'}),serverSync=new FileSync(server);serverSync.initialize('https://github.com/synthetic/private.git');git(serverDir,'remote','set-url','origin',knowledge);
   atomic(path.join(serverDir,'AGENTS.md'),'Starter manual\n');atomic(path.join(serverDir,'rules','example.md'),'Starter rule\n');
   atomic(path.join(serverDir,'skills','demo','SKILL.md'),'Packaged skill\n');atomic(path.join(serverDir,'skills','packaged-only','SKILL.md'),'Only on the server\n');
   const imported=server.save('notes',{title:'From Menerio',content:'Imported on the server'});

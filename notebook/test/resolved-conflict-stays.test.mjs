@@ -20,7 +20,7 @@ const open=dir=>{const folder=path.join(dir,'conflicts');return fs.existsSync(fo
 test('a decided conflict does not come back when the other machines moved on elsewhere',t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-decided-')),remote=path.join(root,'remote.git');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   fs.mkdirSync(remote);git(remote,'init','--bare','--initial-branch=main');
-  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name',name);git(dir,'config','user.email',name+'@localhost');const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');return {dir,store,sync};};
+  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name',name);git(dir,'config','user.email',name+'@localhost');const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);return {dir,store,sync};};
   const desktop=machine('desktop'),rule=path.join('rules','own.md');
   fs.mkdirSync(path.join(desktop.dir,'rules'),{recursive:true});fs.writeFileSync(path.join(desktop.dir,rule),'Line one\n');
   assert.equal(desktop.sync.reconcile().state,'synced');

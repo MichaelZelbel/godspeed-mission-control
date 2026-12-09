@@ -18,7 +18,7 @@ function copy(t){
   fs.mkdirSync(remote);git(remote,'init','-q','--bare','--initial-branch=main');
   const install=(name,device)=>{
     const dir=path.join(root,name);fs.mkdirSync(dir);git(dir,'init','-q','-b','main');git(dir,'remote','add','origin',remote);
-    const store=new Store(dir,device?{device}:undefined),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');
+    const store=new Store(dir,device?{device}:undefined),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);
     return {dir,store,sync};
   };
   return {remote,install,authors:()=>git(remote,'log','--format=%an <%ae>','main').split('\n')};

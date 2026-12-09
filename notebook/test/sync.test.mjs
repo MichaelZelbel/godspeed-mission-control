@@ -13,6 +13,8 @@ function fixture(){
   const store=new Store(a,{device:'desktop'});atomic(path.join(a,'.gitignore'),'*\n!records/\n!records/**\n!.gitignore\n');
   const note=store.save('notes',{title:'Shared',content:'Base'});const sync=new FileSync(store);sync.commitLocal();git(a,'push','origin','main');
   const b=path.join(root,'laptop');git(root,'clone',remote,b);git(b,'config','user.name','Candidate Test');git(b,'config','user.email','test@localhost');
+  // initialize() points origin at the address it is given; here that address leads to the bare repository.
+  for(const dir of [a,b])git(dir,'config','url.'+remote+'.insteadOf','https://github.com/synthetic/private.git');
   return {a:store,b:new Store(b,{device:'laptop'}),note,remote};
 }
 test('offline independent edits and reconnect converge through actual Git',()=>{

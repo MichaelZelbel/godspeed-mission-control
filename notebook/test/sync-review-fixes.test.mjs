@@ -37,7 +37,7 @@ function folder({ignore=ownerIgnore,attributes='* text=auto eol=lf\nnotebook/** 
 function knowledge(){
   const root=tmp('review-knowledge'),origin=path.join(root,'origin.git');
   fs.mkdirSync(origin);git(origin,'init','--bare','--initial-branch=main');
-  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-c','core.autocrlf=false',origin,dir);identity(dir);const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');return {dir,store,sync};};
+  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-c','core.autocrlf=false',origin,dir);identity(dir);const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',origin);return {dir,store,sync};};
   return {root,origin,machine};
 }
 const synced=(...list)=>{for(const m of list)assert.equal(m.sync.reconcile().state,'synced',JSON.stringify(m.sync.last));};
@@ -176,7 +176,9 @@ test('knowledge: a second device set up on a plain folder joins the existing not
   const {root,origin,machine}=knowledge(),a=machine('desktop');a.store.save('notes',{title:'From the desktop',content:'A\n'});synced(a);
   const dir=path.join(root,'laptop');fs.mkdirSync(dir);
   const store=new Store(dir,{device:'laptop'}),sync=new FileSync(store);
-  store.save('notes',{title:'Written on the laptop before joining',content:'B\n'});atomic(path.join(dir,'AGENTS.md'),'Starter manual\n');
+  // Its manual is still the starter's copy, which the notebook's replaces without a review (a page
+  // it wrote itself is kept for review instead: sync-reconnect-and-first-join.test.mjs).
+  store.save('notes',{title:'Written on the laptop before joining',content:'B\n'});atomic(path.join(dir,'AGENTS.md'),fs.readFileSync(fileURLToPath(new URL('../../starter-godspeed/AGENTS.md',import.meta.url))));
   atomic(path.join(a.dir,'AGENTS.md'),'The real manual\n');synced(a);
   sync.initialize('https://github.com/synthetic/private.git');identity(dir);git(dir,'remote','set-url','origin',origin);
   const b={dir,store,sync};synced(b,a);
@@ -302,7 +304,7 @@ test('knowledge: a clone on a machine with no Git identity still commits and syn
     for(const k of ['GIT_AUTHOR_NAME','GIT_AUTHOR_EMAIL','GIT_COMMITTER_NAME','GIT_COMMITTER_EMAIL','EMAIL'])delete process.env[k];
     const root=tmp('no-identity-sync'),origin=path.join(root,'origin.git');fs.mkdirSync(origin);git(origin,'init','-q','--bare','--initial-branch=main');
     const dir=path.join(root,'server');git(root,'clone','-q','-c','core.autocrlf=false',origin,dir);
-    const store=new Store(dir),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');
+    const store=new Store(dir),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',origin);
     store.save('notes',{title:'First',content:'x\n'});
     assert.equal(sync.reconcile().state,'synced',JSON.stringify(sync.last));
     assert.match(git(dir,'log','-1','--format=%an'),/^Godspeed Mission Control \(.+\)$/);

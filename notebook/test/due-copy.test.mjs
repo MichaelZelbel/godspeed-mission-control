@@ -426,7 +426,7 @@ test('two machines copy the same folder and end, after both have synced, with on
     git(dir, 'config', 'user.email', name + '@localhost');
     if (first) write(dir);
     const store = new Store(dir, { device: name }), sync = new FileSync(store);
-    sync.initialize('https://github.com/synthetic/private.git');
+    sync.initialize('https://github.com/synthetic/private.git'); git(dir, 'remote', 'set-url', 'origin', remote);
     if (first) store.save('settings', { id: 'installation', owner: 'the owner', timezone: 'UTC' });
     return { dir, store, sync, name };
   };
