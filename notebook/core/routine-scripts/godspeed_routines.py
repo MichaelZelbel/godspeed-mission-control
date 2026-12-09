@@ -1387,25 +1387,46 @@ def this_device(c):
         return None
 
 
+# The key the notebook records a routine under, where it is not the routine's own kind: the morning
+# brief's script runs "brief" and the notebook keeps it as "morning-brief" (native-scheduler.mjs, godspeedJobs).
+RECORDED_AS = {"brief": "morning-brief"}
+
+
+def settings_record(c, name):
+    """One of the notebook's settings records, or None when it is missing, unreadable or removed."""
+    if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,180}$", name) or ".." in name:
+        return None
+    try:
+        with open(os.path.join(c["root"], "notebook", "_system", "settings", name + ".json"), encoding="utf-8") as f:
+            record = json.load(f)
+    except Exception:
+        return None
+    return record if isinstance(record, dict) and not record.get("removed_at") else None
+
+
 def elsewhere(c, kind):
-    """Whether another machine runs the routines (9 December 2026, #1435). Until then a routine left
+    """Whether another machine runs this routine (9 December 2026, #1435). Until then a routine left
     on in the Hermes of a machine the owner had moved the routines away from kept running, beside
     the new machine's own, and every message arrived twice. The notebook there pauses them on its
     next tick (native-scheduler.mjs, pauseForOwner); this is the backstop for a run before that tick,
     or with no notebook running there. It reads the owner from the notebook's own settings record,
-    the way the context plugin reads its messages, and decides nothing it cannot read: no owner, the
-    old shared name "local", or no name for this machine all run as before."""
+    the way the context plugin reads its messages, and the routines that machine runs from its own
+    record (routines-on-<machine>, native-scheduler.mjs, routinesOnId): a routine it does not name
+    runs here as before, since the new machine may not have made it, and stopped on both machines
+    would be worse than twice. It decides nothing it cannot read: no owner, a removed installation
+    record, the old shared name "local", no name for this machine or no record of the owner's all
+    run as before."""
     if kind in MACHINE_ROUTINES:
         return False
-    try:
-        with open(os.path.join(c["root"], "notebook", "_system", "settings", "installation.json"), encoding="utf-8") as f:
-            owner = json.load(f).get("owner")
-    except Exception:
-        return False
+    owner = (settings_record(c, "installation") or {}).get("owner")
     if not isinstance(owner, str) or not owner or owner == "local":
         return False
     device = this_device(c)
-    return bool(device) and owner != device
+    if not device or owner == device:
+        return False
+    theirs = settings_record(c, "routines-on-" + owner) or {}
+    keys = theirs.get("keys") if theirs.get("machine") == owner else None
+    return isinstance(keys, list) and RECORDED_AS.get(kind, kind) in keys
 
 
 def main(kind):
