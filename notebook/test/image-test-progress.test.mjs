@@ -121,13 +121,20 @@ echo '# cancelled 0'
  assert.ok(!script.includes('run-tests.mjs'),'test.sh holds no second copy of the invocation');
 });
 
-test('test.sh runs server tests at the committed limits with executable scratch and stops on failure',t=>{
+// test.sh run whole with stand-ins for docker and node. hermesVersion is what the image's Hermes answers to
+// `hermes --version`; the tested release is v9.9.9 here (a hermes-tested.json of the fixture's own).
+const verifierRun=(t,hermesVersion)=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-image-run-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const script=fileURLToPath(new URL('../../docker/full-candidate/test.sh',import.meta.url)).split(path.sep).join('/');
  fs.mkdirSync(path.join(dir,'notebook','bin'),{recursive:true});
  fs.copyFileSync(fileURLToPath(new URL('../bin/godspeed-docker-model.mjs',import.meta.url)),path.join(dir,'notebook','bin','godspeed-docker-model.mjs'));
+ fs.mkdirSync(path.join(dir,'notebook','core'),{recursive:true});
+ fs.writeFileSync(path.join(dir,'notebook','core','hermes-tested.json'),JSON.stringify({tag:'v9.9.9',commit:'ab'.repeat(20),image:'x'}));
  // Let the pre-server probes finish, then fail the stand-in runner to stop at the real server gate.
- const bin=fakeDocker(dir,`if [ "$2" = --workspace ]; then
+ const bin=fakeDocker(dir,`if [ "$1" = -p ]; then
+ exec "$FIXTURE_REAL_NODE" "$@"
+fi
+if [ "$2" = --workspace ]; then
  exec cat > host-model-request
 fi
 case "$1" in
@@ -160,6 +167,7 @@ case "$1" in
    *'process.kill(p.pid,'*) rm model-ready ;;
    *'mc-mail.js setup --check') echo 'Hermes: the mail tool answers' ;;
    *'mc-mail.js connect gmail-imap') echo '  docker exec -it -u hermes godspeed-image-verification connect gmail-imap' ;;
+   *' hermes --version') printf '%s\\n' "$FIXTURE_HERMES_VERSION" ;;
   esac ;;
 esac
 `,{mode:0o755});
@@ -176,8 +184,26 @@ esac
   . "$1" "$2"
  `,'verifier',script,image],{
   cwd:dir,encoding:'utf8',timeout:15000,
-  env:{...fixtureEnv(dir,bin),TMPDIR:dir,SERVER_TEST_DOCKER:'',SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:''},
+  env:{...fixtureEnv(dir,bin),TMPDIR:dir,SERVER_TEST_DOCKER:'',SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:'',
+   FIXTURE_REAL_NODE:process.execPath.split(path.sep).join('/'),FIXTURE_HERMES_VERSION:hermesVersion},
  });
+ return {dir,result,image};
+};
+
+test('test.sh stops before the server tests when the image does not run the tested Hermes',t=>{
+ const {dir,result}=verifierRun(t,'Hermes Agent v0.21.5 (2026.9.24) · upstream f97608f1');
+ assert.ifError(result.error);
+ assert.equal(result.status,1,result.stdout+result.stderr);
+ assert.match(result.stdout,/^This image runs: Hermes Agent v0\.21\.5 /m);
+ assert.match(result.stdout,/This image does not run Hermes v9\.9\.9, the release notebook\/core\/hermes-tested\.json names/);
+ assert.ok(!fs.existsSync(path.join(dir,'exec-argv')),'the server tests never ran');
+ // A version that only starts like the tested one is not it.
+ assert.equal(verifierRun(t,'Hermes Agent v9.9.90 (stand-in)').result.status,1);
+});
+
+test('test.sh runs server tests at the committed limits with executable scratch and stops on failure',t=>{
+ const {dir,result,image}=verifierRun(t,'Hermes Agent v9.9.9 (stand-in) · upstream abababab');
+ assert.match(result.stdout,/^The image runs Hermes v9\.9\.9, the release Godspeed was tested with\.$/m,result.stdout+result.stderr);
  assert.ifError(result.error);
  assert.equal(result.status,1,result.stdout+result.stderr);
  assert.equal(result.stdout.match(/^not ok 1 - stand-in server test$/gm)?.length,2,result.stdout);
