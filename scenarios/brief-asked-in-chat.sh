@@ -189,7 +189,7 @@ act() {
     "$EVIDENCE/.entry.json"
 
   phase 'the morning brief, turned on and run the way Settings runs it'
-  run_the_morning_brief "$EVIDENCE/brief-run.json" 1800
+  run_the_morning_brief "$EVIDENCE/brief-run.json" 1800 300
   read_the_notebook "$EVIDENCE/brief-job.txt" "$EVIDENCE/brief-note.txt" "$EVIDENCE/repairs.txt" "$EVIDENCE/notes-after-brief.txt"
   for file in brief-job.txt brief-note.txt repairs.txt notes-after-brief.txt; do sed "s/^/  $file | /" "$EVIDENCE/$file" >&2; done
   curl -sS -o /dev/null --max-time 300 -X POST -H 'Content-Type: application/json' \
