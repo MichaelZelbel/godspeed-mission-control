@@ -79,6 +79,13 @@ test('only published stable releases are taken, and the target is the newest one
  assert.equal(eligibleRelease([ago(8,'1.1.0'),{...ago(1,'1.2.0'),draft:true}],'1.0.0',Date.parse(at),{},'v1.0.0')?.version,'1.1.0','a draft is never taken');
 });
 
+test('Hermes old date-named releases are ignored, so a tested new main version is still taken',()=>{
+ const rows=[ago(9,'0.23.2'),ago(1.5,'1.0.0'),ago(80,'2026.9.24'),ago(90,'2026.9.21'),ago(100,'2026.8.31')];
+ const decision=releaseDecision(rows,'Hermes Agent v0.23.1 (2026.9.24)',Date.parse(at),{},'v1.0.0');
+ assert.equal(decision.target?.version,'1.0.0');assert.doesNotMatch(JSON.stringify(decision),/2026/);
+ assert.equal(releaseDecision([ago(80,'2026.9.24')],'0.23.1',Date.parse(at),{},'v1.0.0').reason,'Hermes is up to date.');
+});
+
 test('releases every 4 days: an install 8 days behind updates and one 3 days behind waits',()=>{
  const rows=[ago(2,'0.23.6'),ago(6,'0.23.5'),ago(10,'0.23.4'),ago(14,'0.23.3')],now=Date.parse(at);
  assert.equal(eligibleRelease(rows,'0.23.3',now,{},'v0.23.0')?.version,'0.23.6','the first newer release is 10 days old, so it goes to the newest');
