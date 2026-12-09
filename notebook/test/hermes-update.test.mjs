@@ -212,8 +212,15 @@ test('an interrupted update with no process number is taken over only once it is
  assert.equal((await f.updater.runNow()).result,'updated');assert.equal(fs.existsSync(lock),false);
 });
 
+// After a reboot the process number in a lock left behind can belong to another process: a lock
+// older than an update can take is stale whatever number it holds (9 December 2026).
+test('an updater lock older than an update can take is taken over even when its number is alive',async t=>{
+ const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock'),stale=new Date(Date.parse(at)-24*60*60*1000);fs.writeFileSync(lock,String(process.pid));fs.utimesSync(lock,stale,stale);
+ assert.equal((await f.updater.runNow()).result,'updated');assert.equal(fs.existsSync(lock),false);
+});
+
 test('an updater lock held by a live process still defers the update',async t=>{
- const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock'),old=new Date(Date.now()-24*60*60*1000);fs.writeFileSync(lock,String(process.pid));fs.utimesSync(lock,old,old);
+ const f=fixture(t),lock=path.join(f.store.state,'hermes-update.lock'),fresh=new Date(Date.parse(at)-60*1000);fs.writeFileSync(lock,String(process.pid));fs.utimesSync(lock,fresh,fresh);
  const result=await f.updater.runNow();assert.equal(result.result,'skipped');assert.equal(result.reason,'A Hermes update is already running.');assert.equal(applied(f.calls),false);assert.equal(fs.existsSync(lock),true);
 });
 

@@ -83,7 +83,10 @@ export function releaseDecision(releases,installed,now=Date.now(),failed={},test
 export const updateLockLive=(lock,now=Date.now())=>{
  let text,stat;try{text=fs.readFileSync(lock,'utf8');stat=fs.statSync(lock);}catch{return false;}
  const pid=/^\d+$/.test(text.trim())?Number(text.trim()):0;
- if(!pid)return now-stat.mtimeMs<=UPDATE_TRANSACTION_LIMIT;
+ // Older than the longest update can take, it is stale whatever number it holds: after a reboot that
+ // number can belong to some other process.
+ if(now-stat.mtimeMs>UPDATE_TRANSACTION_LIMIT)return false;
+ if(!pid)return true;
  try{process.kill(pid,0);return true;}catch(error){return error?.code==='EPERM';}
 };
 
