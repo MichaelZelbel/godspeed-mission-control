@@ -302,7 +302,12 @@ async function run() {
         return;
       }
       if (m.t === 'd') {
-        let p = null; try { p = JSON.parse(m.data); } catch { /* pass on */ }
+        const p = C.parseCommand(m.data);
+        if (!p) {
+          logLine('refused a browser message that is not a plain command');
+          try { sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: JSON.stringify({ error: { code: -32700, message: 'Godspeed: this computer does not take this message' } }) })); } catch { /* */ }
+          return;
+        }
         const denied = p && (DENIED.has(p.method) ? p.method : C.refusedCdpCommand(p));
         if (denied) {
           logLine('refused the browser command', denied);

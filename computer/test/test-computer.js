@@ -124,6 +124,19 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
       && !/secret/i.test(got.params.response.headersText) && /A: b/.test(got.params.response.headersText) && C.cleanBrowserEvent(other) === other
       && C.cleanBrowserEvent('not json') === 'not json') || { extra, extra2, sent, got };
   });
+  await check('Fetch.enable and the PWA file commands are refused', () =>
+    ['Fetch.enable', 'PWA.install', 'PWA.launchFilesInApp'].every(method => !!C.refusedCdpCommand({ method, params: {} })) || 'one got through');
+  await check('events of every kind lose cookie headers, including name/value lists', () => {
+    const paused = JSON.parse(C.cleanBrowserEvent(JSON.stringify({ method: 'Fetch.requestPaused', params: { requestId: '1', request: { url: 'https://x/', headers: { Cookie: 'sid=secret', A: 'b' } },
+      responseHeaders: [{ name: 'Set-Cookie', value: 'sid=secret' }, { name: 'A', value: 'b' }] } })));
+    return (paused.params.request.headers.Cookie === undefined && paused.params.request.headers.A === 'b'
+      && paused.params.responseHeaders.length === 1 && paused.params.responseHeaders[0].name === 'A') || paused;
+  });
+  await check('a message that is not a plain JSON object is not accepted as a command', () => {
+    const tab = '{"id":1,"method":"Storage.getCookies","params":{"x":"a	b"}}';
+    return (C.parseCommand(tab) === null && C.parseCommand('null') === null && C.parseCommand('[1]') === null && C.parseCommand('nope') === null
+      && C.parseCommand('{"id":1,"method":"Page.enable"}').id === 1) || 'wrong';
+  });
   await check('names: nas.local, a single word, fritz.box are home; github.com is not', () =>
     C.isHomeNetworkHost('nas.local') && C.isHomeNetworkHost('router') && C.isHomeNetworkHost('fritz.box') && C.isHomeNetworkHost('localhost')
       && !C.isHomeNetworkHost('github.com') || 'wrong');
@@ -240,6 +253,23 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
     });
     const ping = await new Promise(res => https.get({ host: '127.0.0.1', port: door, path: '/v1/ping', ca: certPem, checkServerIdentity: () => undefined }, x => res(x.statusCode)).on('error', e => res(e.message)));
     return (/^HTTP\/1.1 400/.test(answer) && ping === 200) || { answer, ping };
+  });
+  await check('a pair body of null, and a message the relay cannot read, do not end the relay or reach the computer', async () => {
+    const ndir = path.join(TMP, 'nullbody'); S.newPairCode(ndir);
+    const r5 = startRelay({ dir: ndir, doorPort: 0, cdpPort: 0, doorHost: '127.0.0.1', log: quietLog, runWaiting: () => {} });
+    await r5.ready; await until(() => r5.doorPort(), 3000);
+    const r = await post(r5.doorPort(), S.serverCert(ndir).certPem, '/v1/pair', null);
+    await r5.close();
+    const c = new WebSocket(`ws://127.0.0.1:${cdpP}/devtools/browser/abc`);
+    await new Promise(res => c.on('open', res));
+    const answer = new Promise(res => c.on('message', m => res(JSON.parse(m.toString()))));
+    c.send('{"id":1,"method":"Storage.getCookies","params":{"x":"a	b"}}');
+    const a = await answer;
+    await sleep(300);
+    const leaked = h1.messages.some(m => m.t === 'd' && m.data.includes('Storage.getCookies'));
+    c.close();
+    const ping = await new Promise(res => https.get({ host: '127.0.0.1', port: door, path: '/v1/ping', ca: certPem, checkServerIdentity: () => undefined }, x => res(x.statusCode)).on('error', e => res(e.message)));
+    return (r.status === 403 && !!a.error && !leaked && ping === 200) || { r, a, leaked, ping };
   });
   await check('the stand-in browser port answers only this machine\'s own names', async () => {
     const ask = host => new Promise(res => { http.get({ host: '127.0.0.1', port: cdpP, path: '/json/version', headers: { host } }, x => { x.resume(); res(x.statusCode); }).on('error', e => res(e.message)); });

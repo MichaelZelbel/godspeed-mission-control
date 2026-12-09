@@ -187,6 +187,16 @@ function serverDir() {
   return process.env.GODSPEED_COMPUTER_DIR || path.join(process.env.HOME || os.homedir(), '.godspeed', 'computer');
 }
 
+// A command must be a JSON object that JavaScript can read. Chrome's own reader is looser (it takes
+// raw control characters inside strings), so a message JavaScript cannot read could hide a command
+// from every check; such a message is refused, never passed on. Null when it is not acceptable.
+function parseCommand(text) {
+  try {
+    const m = JSON.parse(text);
+    return m && typeof m === 'object' && !Array.isArray(m) ? m : null;
+  } catch { return null; }
+}
+
 // Browser commands the server may never send through the home computer, beyond the plain list.
 // Returns the method name to report when the command is refused, or null.
 function refusedCdpCommand(p) {
@@ -194,6 +204,10 @@ function refusedCdpCommand(p) {
   const params = p.params || {};
   // Wrapping a command in a string would hide it from every check here.
   if (p.method === 'Target.sendMessageToTarget') return p.method;
+  // Paused requests carry the raw cookie headers; the browser tools only use this for network routing, which they do not offer.
+  if (p.method === 'Fetch.enable') return p.method;
+  // In a windowed Chrome these can hand local files to a page.
+  if (p.method === 'PWA.install' || p.method === 'PWA.launchFilesInApp') return p.method;
   // Only the flat form is used by the browser tools; the other form tunnels commands the same way.
   if (p.method === 'Target.attachToTarget' && params.flatten !== true) return p.method;
   // Dropping a file from the computer into a page.
@@ -206,14 +220,18 @@ function refusedCdpCommand(p) {
 function cleanBrowserEvent(text) {
   let m;
   try { m = JSON.parse(text); } catch { return text; }
-  if (!m || typeof m.method !== 'string' || !m.method.startsWith('Network.')) return text;
+  if (!m || typeof m !== 'object' || typeof m.method !== 'string') return text;   // not an event
   if (m.method === 'Network.requestWillBeSentExtraInfo' || m.method === 'Network.responseReceivedExtraInfo') return null;
   let changed = false;
   const walk = o => {
     if (!o || typeof o !== 'object') return;
     for (const k of Object.keys(o)) {
       const v = o[k];
-      if (/^(headers|requestHeaders|responseHeaders)$/i.test(k) && v && typeof v === 'object' && !Array.isArray(v)) {
+      if (Array.isArray(v) && /headers|headerEntries/i.test(k)) {
+        const kept = v.filter(e => !(e && typeof e === 'object' && /^(set-)?cookie2?$/i.test(String(e.name))));
+        if (kept.length !== v.length) { o[k] = kept; changed = true; }
+        walk(o[k]);
+      } else if (/^(headers|requestHeaders|responseHeaders)$/i.test(k) && v && typeof v === 'object' && !Array.isArray(v)) {
         for (const h of Object.keys(v)) if (/^(set-)?cookie2?$/i.test(h)) { delete v[h]; changed = true; }
       } else if (/^(headersText|requestHeadersText)$/i.test(k) && typeof v === 'string') {
         const kept = v.split(/\r?\n/).filter(line => !/^(set-)?cookie2?\s*:/i.test(line)).join('\r\n');
@@ -229,6 +247,6 @@ function cleanBrowserEvent(text) {
 
 module.exports = {
   PROTOCOL, VERSION, DOOR_PORT, CDP_PORT, PAIR_CODE_MINUTES, WAIT_HOURS, HEARTBEAT_MS, SILENCE_MS,
-  log, refusedCdpCommand, cleanBrowserEvent, isHomeNetworkIp, isHomeNetworkHost, refuseUrl, navTarget, encodePairLine, decodePairLine,
+  log, parseCommand, refusedCdpCommand, cleanBrowserEvent, isHomeNetworkIp, isHomeNetworkHost, refuseUrl, navTarget, encodePairLine, decodePairLine,
   normFingerprint, fingerprintOfPem, sha256, sameSecret, randomCode, homeDir, serverDir,
 };

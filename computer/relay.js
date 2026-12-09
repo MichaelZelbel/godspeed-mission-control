@@ -73,6 +73,7 @@ function startRelay(opts = {}) {
     req.on('end', () => {
       let o = {};
       try { o = JSON.parse(body); } catch { /* answered below */ }
+      if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
       const dev = o.code ? S.redeemPairCode(dir, String(o.code), o.name) : null;
       if (!dev) {
         // The ten-minute sweep may have removed this address while the body was still arriving.
@@ -242,8 +243,8 @@ function startRelay(opts = {}) {
       h.ws.send(JSON.stringify({ t: 'open', ch, path: req.url }));
       client.on('message', data => {
         const text = data.toString();
-        let msg = null;
-        try { msg = JSON.parse(text); } catch { /* pass it on as it is */ }
+        const msg = C.parseCommand(text);
+        if (!msg) return client.send(JSON.stringify({ error: { code: -32700, message: 'Godspeed: this is not a command the browser tools send' } }));
         const url = C.navTarget(msg);
         if (url !== null && url !== undefined) {
           const why = C.refuseUrl(url);
