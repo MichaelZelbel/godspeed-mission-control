@@ -12,6 +12,15 @@ import {REQUEST_FILE,REQUEST_MINUTES,FLOW_STATE as BACKUP_STATE} from '../../not
 import {chatVoiceDefaults} from '../../notebook/core/voice-replies.mjs';
 import {starterBorn} from '../../notebook/core/starter-workspace.mjs';
 const HANDOVER_MS=4000;
+// How the runner (and supervisor.mjs, for the operator's own bot) starts Hermes' gateway. Hermes 1.0
+// keeps one gateway per machine, and a command that needs one (a chat, a cron run) starts its own in
+// the background when none is running, without the bot's key. A plain "gateway run" then finds that
+// one, says the machine is served and quits within seconds. Until 9 December 2026 that happened
+// whenever the gateway was restarted for a new time zone: a waiting command had already started its
+// own, and the bot stayed silent for minutes while the runner retried with ever longer pauses.
+// --replace makes the gateway that holds the bot take the machine over (test-gateway-takeover.mjs
+// checks it in the built image).
+export const GATEWAY_ARGS=Object.freeze(['gateway','run','--replace']);
 
 // Telegram on the one-click server, switched on from the web page instead of a redeploy.
 // The page (notebook/server/telegram-connect.mjs) writes the bot's key to
@@ -83,7 +92,7 @@ export class TelegramRunner{
           GODSPEED_TG_STATE:path.join(this.dir,BACKUP_STATE),GODSPEED_TG_LOG:path.join(this.dir,'backup-setup.log'),
           GODSPEED_TG_BACKUP:`${JSON.stringify(process.execPath)} ${JSON.stringify(this.backup)}`}};
     if(owned)
-      return {kind:'gateway',key:'gateway:'+digest(connection.token,setup.owner_id,setup.chat_id),command:this.hermes,args:['gateway','run'],
+      return {kind:'gateway',key:'gateway:'+digest(connection.token,setup.owner_id,setup.chat_id),command:this.hermes,args:[...GATEWAY_ARGS],
         // The assistant with tools sees only what passedEnvironment allows (assistant-files.mjs), and
         // the commands wire-assistant.mjs puts in Hermes' bin folder (godspeed-brief for "today's
         // brief", godspeed-coach, godspeed-step), as a routine sees them (assistantEnvironment).

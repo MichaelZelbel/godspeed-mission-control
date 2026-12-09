@@ -44,6 +44,9 @@ case "$hermes_version" in
   *) echo "This image does not run Hermes $tested_hermes, the release notebook/core/hermes-tested.json names. Move docker/full-candidate/Dockerfile's base to the image docker/Dockerfile builds."; exit 1 ;;
 esac
 echo "The image runs Hermes $tested_hermes, the release Godspeed was tested with."
+# The Telegram gateway takes the machine over from a gateway another Hermes command started in the
+# background, in a throwaway Hermes home of its own (test-gateway-takeover.mjs says why).
+docker exec -u hermes "$name" timeout 300 node /opt/godspeed/kit/docker/full-candidate/test-gateway-takeover.mjs | tee "$evidence/gateway-takeover.log"; [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 docker exec "$name" /opt/hermes/.venv/bin/python3 -c 'import faster_whisper; print("Packaged local dictation dependency verified.")'
 # The free voice that answers voice notes, as the assistant's own account loads it through Hermes:
 # Hermes 1.0 would otherwise install edge-tts on first use, from the internet (Dockerfile says why).
