@@ -9,7 +9,7 @@ import { FileSync } from '../core/sync/git.mjs';
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']}).trim();
 function fixture(files){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-deletion-test-')),remote=path.join(root,'remote.git');fs.mkdirSync(remote);git(remote,'init','--bare','--initial-branch=main');
-  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name','Candidate Test');git(dir,'config','user.email','test@localhost');const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');return [store,sync];};
+  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name','Candidate Test');git(dir,'config','user.email','test@localhost');const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);return [store,sync];};
   const [a,sa]=machine('server');
   for(const [file,text] of Object.entries(files))atomic(path.join(a.root,file),text);
   assert.equal(sa.reconcile().state,'synced');

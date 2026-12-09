@@ -19,7 +19,7 @@ test('a file too large for the remote stays local and does not block the rest of
   fs.writeFileSync(path.join(remote,'hooks','pre-receive'),'#!/bin/sh\nwhile read old new ref; do\n  range="$new"; [ "$old" != "0000000000000000000000000000000000000000" ] && range="$old..$new"\n  for o in $(git rev-list --objects $range | cut -d" " -f1); do\n    if [ "$(git cat-file -t $o)" = blob ] && [ "$(git cat-file -s $o)" -gt 1048576 ]; then echo "remote: error: File exceeds the size limit" >&2; exit 1; fi\n  done\ndone\nexit 0\n',{mode:0o755});
   const dir=path.join(root,'desktop');git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name','Test');git(dir,'config','user.email','t@localhost');
   const store=new Store(dir,{device:'desktop'}),sync=new FileSync(store,{largeFile:1024*1024});
-  sync.initialize('https://github.com/synthetic/private.git');
+  sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);
   store.save('notes',{title:'First',content:'a\n'});
   assert.equal(sync.reconcile().state,'synced');
   // An oversized export lands in work/.
@@ -38,7 +38,7 @@ test('the notebook\'s carried pictures travel to a second machine, and the ignor
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-carried-knowledge-')),remote=path.join(root,'remote.git');
   fs.mkdirSync(remote);git(remote,'init','--bare','--initial-branch=main');
   const machine=name=>{const dir=path.join(root,name);git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name','Test');git(dir,'config','user.email','t@localhost');
-    const store=new Store(dir,{device:name}),sync=new FileSync(store,{largeFile:1024*1024});sync.initialize('https://github.com/synthetic/private.git');return {dir,store,sync};};
+    const store=new Store(dir,{device:name}),sync=new FileSync(store,{largeFile:1024*1024});sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);return {dir,store,sync};};
   const a=machine('desktop');a.store.save('notes',{title:'With a picture',content:'see below\n'});assert.equal(a.sync.reconcile().state,'synced');
   // The second machine already holds the notebook, so the picture arrives through a merge.
   const b=machine('laptop');assert.equal(b.sync.reconcile().state,'synced');

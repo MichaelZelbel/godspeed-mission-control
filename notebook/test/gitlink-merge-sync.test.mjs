@@ -12,7 +12,7 @@ function machines(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-gitlink-')),remote=path.join(root,'remote.git');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   fs.mkdirSync(remote);git(remote,'init','--bare','--initial-branch=main');
   const machine=name=>{const dir=path.join(root,name);git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);git(dir,'config','user.name',name);git(dir,'config','user.email',name+'@localhost');
-    const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');return {dir,store,sync,name};};
+    const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);return {dir,store,sync,name};};
   return {root,remote,machine};
 }
 const special=(cwd,ref)=>git(cwd,'ls-tree','-r',ref).split('\n').filter(line=>/^(160000|120000) /.test(line));

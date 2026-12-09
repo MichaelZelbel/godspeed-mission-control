@@ -26,7 +26,7 @@ function seed(store){return Array.from({length:items},(_,i)=>store.save('review_
 function knowledge(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-mass-k-')),remote=path.join(root,'remote.git');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   fs.mkdirSync(remote);git(remote,'init','--bare','--initial-branch=main');
-  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);identity(dir,name);const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');return {dir,store,sync};};
+  const machine=name=>{const dir=path.join(root,name);git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);identity(dir,name);const store=new Store(dir,{device:name}),sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);return {dir,store,sync};};
   // Git used by hand, or an older version: the files go, no tombstones.
   const byHand=()=>{const dir=path.join(root,'by-hand-'+Date.now());git(root,'clone','-q','-c','core.autocrlf=false',remote,dir);identity(dir,'Owner');git(dir,'rm','-q','-r','notebook/_system/review_queue');git(dir,'commit','-qm','Removed by hand');git(dir,'push','-q','origin','HEAD:main');};
   return {machine,byHand};

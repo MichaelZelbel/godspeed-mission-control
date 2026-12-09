@@ -28,7 +28,7 @@ function machines(mode){
     const dir=path.join(root,name);git(root,'clone','-c','core.autocrlf=false',origin,dir);identity(dir);
     const store=new Store(dir,{device:name});
     if(mode==='folder')atomic(path.join(store.state,'sync-config.json'),JSON.stringify({enabled:true,repository:'folder',paths:['notebook']}));
-    const sync=new FileSync(store);if(mode==='knowledge')sync.initialize('https://github.com/synthetic/private.git');
+    const sync=new FileSync(store);if(mode==='knowledge'){sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',origin);}
     return {dir,store,sync};
   };
   // A second machine joins a repository the first one already started.

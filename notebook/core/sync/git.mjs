@@ -12,7 +12,9 @@ import {CARRIED_FOLDER,CARRY_LIMIT,isCarriedPath} from '../media-store.mjs';
 import {resolveSavedConflict} from '../conflicts.mjs';
 import {queueNotice} from '../notices.mjs';
 import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
 import {machineDevice,LEGACY_DEVICE} from '../device-id.mjs';
+import {normalized} from '../packaged-skills.mjs';
 const {quietGit,signInMissing,signInNotice}=createRequire(import.meta.url)('../../../tools/unattended-git.cjs');
 
 // What sync never puts in a repository, whichever repository it is: build
@@ -35,6 +37,8 @@ export const folderModeRefusal='This notebook already syncs through the folder\'
 const posix=file=>file.split(path.sep).join('/');
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return null;}};
 const mergeReview=c=>c?.kind==='git'&&typeof c.remote_commit==='string'&&typeof c.path==='string'&&shared(c.path);
+// The starter every new notebook is made from (starter-workspace.mjs installs it).
+const starterFolder=fileURLToPath(new URL('../../../starter-godspeed/',import.meta.url));
 // One path kept for review in conflicts/ (conflicts.mjs): base, local and
 // remote as they were, as text unless one of them is binary.
 function reviewItem(id,name,versions,remoteCommit,extra={}){
@@ -280,7 +284,24 @@ export class FileSync {
     if(!this.gitDir&&!fs.existsSync(path.join(this.store.root,'.git'))){this.git(['init','-b',this.branch]);this.git(['config','user.name','Godspeed Mission Control']);this.git(['config','user.email','godspeed@localhost']);}
     this.git(['config','core.autocrlf','false']);this.git(['config','core.eol','lf']);if(process.platform==='win32')this.git(['config','core.longpaths','true']);
     this.writeIgnoreFile();
-    try {this.git(['remote','get-url',this.remote]);}catch{this.git(['remote','add',this.remote,remoteUrl]);}
+    // (9 December 2026) Connecting another private repository in Settings kept origin on the first
+    // one: only a missing origin was added, so Settings showed the new address while every push still
+    // went to the old one, checked as private only when it was connected. Origin is now exactly the
+    // address just checked (no second address, no separate push address), and the old repository's
+    // branch is forgotten, so the next round meets the new one the way a first connect does.
+    let urls=[],push='';try{urls=this.git(['config','--get-all','remote.'+this.remote+'.url']).split('\n');}catch{}try{push=this.git(['config','--get-all','remote.'+this.remote+'.pushurl']);}catch{}
+    if(urls.length===1&&urls[0]===remoteUrl&&!push)return;
+    if(!urls.length&&!push)return void this.git(['remote','add',this.remote,remoteUrl]);
+    this.git(['config','--replace-all','remote.'+this.remote+'.url',remoteUrl]);if(push)this.git(['config','--unset-all','remote.'+this.remote+'.pushurl']);
+    try{this.git(['update-ref','-d','refs/remotes/'+this.remote+'/'+this.branch]);}catch{}
+  }
+  // (9 December 2026) Whether `bytes` are `name` as the product shipped it, line endings aside: the
+  // starter's copy, or a packaged recipe as its package last put it here (its ledger,
+  // packaged-skills.mjs). Such a file is nobody's writing, so a first join may replace it unreviewed.
+  shipped(name,bytes,ledger=readJson(path.join(this.store.state,'packaged-skills.json'))){
+    const digest=normalized(bytes);
+    try{if(normalized(fs.readFileSync(path.join(starterFolder,...name.split('/'))))===digest)return true;}catch{}
+    return ledger?.[hash(path.join(this.store.root,...name.split('/')))]===digest;
   }
   // The folder's repository is someone else's when it tracks files that sync
   // would untrack (programs, settings, hooks). Adopting it would rewrite its
@@ -592,9 +613,11 @@ export class FileSync {
       const base=firstJoin?this.git(['mktree'],dir,{input:''}):this.git(['merge-base',localHead,remoteCommit],dir);
       // A record renamed or moved on either side is merged as one record
       // before any file of it is called a conflict (identity.mjs).
+      const planned=new Set();
       if(merging&&!(firstJoin&&this.gitDir)){
         const plan=identityPlan({git:(args,options)=>this.gitBytes(args,dir,options),mergeText:(b,l,r)=>this.mergeText(b,l,r),find:(type,id)=>this.store.records.get(type+'/'+id),base,local:localHead,remote:remoteCommit,preferRemote:firstJoin&&!this.gitDir});
         if(plan){
+          for(const name of [...plan.writes.keys(),...plan.deletes])planned.add(name);
           for(const name of plan.deletes){fs.rmSync(path.join(dir,name),{force:true});this.git(['--literal-pathspecs','rm','--cached','--quiet','--ignore-unmatch','--',name],dir);}
           for(const [name,text] of plan.writes){atomic(path.join(dir,name),text);this.git(['--literal-pathspecs','add','--',name],dir);}
           for(const review of plan.reviews){
@@ -602,6 +625,28 @@ export class FileSync {
             for(const name of [review.path,review.remote_path])if(name)hold(name);
           }
         }
+      }
+      // (9 December 2026) The first join above takes the notebook's text for every file both sides
+      // hold, and a page this computer wrote before it joined (a journal day, its profile, a coach or
+      // headache note) was written over without a word, kept only as a parent in Git's history. Each
+      // file both sides hold with different bytes is now held, as a conflict of a later round is: this
+      // computer keeps its version, the notebook keeps its own, and one review lets the owner choose.
+      // A file here exactly as the product shipped it (shipped), or one that differs only in its line
+      // endings, loses nobody's writing, and the notebook's version is taken unreviewed, as before.
+      // Records stay the identity merge's (above).
+      if(merging&&firstJoin&&!this.gitDir){
+        const both=this.names(['diff','--name-only','-z','--no-renames','--diff-filter=M',localHead,remoteCommit],dir).filter(n=>shared(n)&&!isCarriedPath(n)&&!planned.has(n));
+        const blobs=readBlobs((args,options)=>this.gitBytes(args,dir,options),both.flatMap(n=>[localHead+':'+n,remoteCommit+':'+n]));
+        const record=(bytes,name)=>{try{return !!decode(bytes.toString('utf8'),name);}catch{return false;}},ledger=readJson(path.join(this.store.state,'packaged-skills.json'));
+        both.forEach((name,i)=>{
+          const local=blobs[2*i],remote=blobs[2*i+1];
+          if(!local||!remote||isRecordPath(name)&&(record(local,name)||record(remote,name)))return;
+          if(held.has(name))return hold(name);
+          if(normalized(local)===normalized(remote)||this.shipped(name,local,ledger))return;
+          const id=hash(name).slice(0,24);
+          atomic(path.join(this.store.root,'conflicts',id+'.json'),JSON.stringify(reviewItem(id,name,{base:null,local,remote},remoteCommit,{reason:'Both computers had this file before they first synced'}),null,2));
+          hold(name);
+        });
       }
       const conflicted=merging?this.names(['diff','--name-only','-z','--diff-filter=U'],dir):[];
       if(conflicted.length){

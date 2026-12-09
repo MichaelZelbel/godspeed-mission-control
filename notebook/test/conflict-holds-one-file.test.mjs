@@ -20,7 +20,7 @@ function installs(t){
     const store=new Store(dir,{device:name});
     await new NoteProcessing({store,query:{rows:()=>[]},domains:{provider:null},device:name}).tick({now});
     before(store);
-    const sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');
+    const sync=new FileSync(store);sync.initialize('https://github.com/synthetic/private.git');git(dir,'remote','set-url','origin',remote);
     return {dir,store,sync};
   }};
 }
