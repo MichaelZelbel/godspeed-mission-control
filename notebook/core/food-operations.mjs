@@ -64,11 +64,19 @@ const presetSaid=(l,key)=>MEAL_SAID[l][key]||key;
 // at a time, however many lookups wait for it.
 const TABLE_ACTIONS=['search','track','answer','correct'];
 const installing=new Map();
-function withTable(domains,raw){
+const needsInstall=(domains,raw)=>{const state=stateOf(domains.store);return TABLE_ACTIONS.includes(raw.action||'track')&&!domains.noFoodDownload&&!foodTable(state)&&foodTableWanted(state,domains.foodEnv||process.env);};
+const install=domains=>{
  const state=stateOf(domains.store);
- if(!TABLE_ACTIONS.includes(raw.action||'track')||domains.noFoodDownload||foodTable(state)||!foodTableWanted(state,domains.foodEnv||process.env))return null;
  if(!installing.has(state))installing.set(state,installFoodTable(state,{fetcher:domains.foodFetcher,sha256:domains.foodSha256}).finally(()=>installing.delete(state)));
- return installing.get(state).then(()=>foodOperation(domains,raw),error=>{throw Error('The food table could not be fetched, so I cannot look up foods right now ('+error.message+'). Check the internet connection and try again.');});
+ return installing.get(state).catch(error=>{throw Error('The food table could not be fetched, so I cannot look up foods right now ('+error.message+'). Check the internet connection and try again.');});
+};
+function withTable(domains,raw){return needsInstall(domains,raw)?install(domains).then(()=>foodOperation(domains,raw)):null;}
+// The chat runs its operations inside one synchronous transaction, which cannot wait for a download:
+// before it starts, the table is fetched here when any food operation of the plan needs it (9 December
+// 2026). Until then a new device's "track dinner, 150 g eggs" stored the unfinished download as its
+// result, saved a receipt saying it was done, and lost the meal.
+export async function awaitFoodTable(domains,operations){
+ if(operations.some(op=>op&&op.type==='food'&&needsInstall(domains,op)))await install(domains);
 }
 export function foodOperation(domains,raw){
  const waiting=withTable(domains,raw);if(waiting)return waiting;

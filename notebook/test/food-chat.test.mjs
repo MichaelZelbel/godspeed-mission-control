@@ -4,6 +4,7 @@ import {chatContext} from '../core/chat-context.mjs';
 import {trackers,entries} from '../core/trackers.mjs';
 import {resetLimits} from '../core/food-products.mjs';
 import {withTable} from './food-fixture.mjs';
+import {createHash} from 'node:crypto';import {conversationOperations} from '../core/personal-operations.mjs';
 
 // The food tracker in the notebook's own chat (D-321 step 5), with a stand-in model: the model is given
 // the table's candidates with their ids, the checks are the notebook's own, and the answer is the
@@ -120,4 +121,43 @@ test('a bare or branded barcode is still looked up and given to the model',async
   assert.deepEqual(hosts,['world.openfoodfacts.org'],`looked up once for: ${message} (tracker: ${tracker})`);
   assert.ok(seen?.candidates.some(c=>c.products.some(p=>p.id==='off:'+code)),`the model was given the product for: ${message} (tracker: ${tracker})`);
  }
+});
+
+// A new device has no food table: the chat fetches it first, outside the transaction, then tracks the
+// meal and saves a receipt with the real result (9 December 2026). Until then the meal was lost and the
+// receipt said it was done.
+test('food tracked in the chat on a device without the table is saved, with its real receipt',async()=>{
+ const zip=fs.readFileSync(new URL('./fixtures/bls-4.0/BLS_4_0_2025_DE.zip',import.meta.url)),sha256=createHash('sha256').update(zip).digest('hex');
+ const f=await fixture();resetLimits();
+ const held=await f.op({type:'food',action:'track',items:[{food:'H861000',item:'tofu',grams:200}]});await f.op({type:'tracker-create',proposal_id:held.proposal_id});
+ const before=entries(f.store,food(f.store)).length;
+ fs.rmSync(path.join(f.root,'.godspeed','food'),{recursive:true,force:true});
+ let fetched=0;Object.assign(f.domains,{foodEnv:{},foodFetcher:async()=>{fetched++;return new Response(zip);},foodSha256:sha256});
+ const r=await say(f.domains,'track dinner, 150 g tofu',[{type:'food',action:'track',meal:'dinner',items:[{food:'H861000',item:'tofu',grams:150}]}]);
+ assert.equal(fetched,1,'the table was fetched once');
+ assert.equal(entries(f.store,food(f.store)).length,before+1,'the meal was saved');
+ assert.match(r.reply,/Tracked/);
+ const receipt=f.store.list('command_receipts').find(x=>x.operation==='food'&&x.state==='verified'&&x.result&&x.id.startsWith('personal-')&&Object.keys(x.result).length);
+ assert.ok(receipt&&typeof receipt.result.then!=='function','the receipt holds the real result, not an empty one');
+});
+
+test('a download that fails answers plainly and saves neither a meal nor a receipt',async()=>{
+ const f=await fixture();resetLimits();
+ const held=await f.op({type:'food',action:'track',items:[{food:'H861000',item:'tofu',grams:200}]});await f.op({type:'tracker-create',proposal_id:held.proposal_id});
+ const before=entries(f.store,food(f.store)).length,receipts=f.store.list('command_receipts').length;
+ fs.rmSync(path.join(f.root,'.godspeed','food'),{recursive:true,force:true});
+ Object.assign(f.domains,{foodEnv:{},foodFetcher:async()=>{throw new Error('offline');}});
+ await assert.rejects(say(f.domains,'track dinner, 150 g tofu',[{type:'food',action:'track',meal:'dinner',items:[{food:'H861000',item:'tofu',grams:150}]}]),/food table could not be fetched/);
+ assert.equal(entries(f.store,food(f.store)).length,before);assert.equal(f.store.list('command_receipts').length,receipts,'no receipt');
+});
+
+test('a result that is still a Promise inside the transaction throws and leaves no receipt',()=>{
+ return fixture().then(f=>{
+  const message='track dinner, 150 g tofu',op={type:'food',action:'track',meal:'dinner',items:[{food:'H861000',item:'tofu',grams:150}],source_quote:message};
+  const receipts=f.store.list('command_receipts').length;
+  // The trial run on a copy and the real transaction both refuse a Promise: here a food lookup that waits.
+  f.domains.foodEnv={};f.domains.foodFetcher=()=>new Promise(()=>{});fs.rmSync(path.join(f.root,'.godspeed','food'),{recursive:true,force:true});
+  assert.throws(()=>conversationOperations(f.domains,{message,conversation_id:'c9',request_id:'p1'},[op]),/not finished yet/);
+  assert.equal(f.store.list('command_receipts').length,receipts,'no receipt for work not done');
+ });
 });
