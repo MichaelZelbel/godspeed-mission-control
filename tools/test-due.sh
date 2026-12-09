@@ -246,6 +246,29 @@ contains "and the question again if it passes too" "$(said 2026-06-16)" "you aim
 GODSPEED_TODAY=2026-06-20 d done fence >/dev/null
 contains "done closes a target like anything else" "$(moments "$G")" "done (window 2026-04-01, aiming for 2026-06-15)"
 
+# --- a pause is not a target (9 December 2026) -----------------------------------------------------
+# The notebook's snooze ran `target` until then: a deadline was said through the pause, and a
+# repeating one without a target got that target in every later window. A pause is two words on the
+# window it pauses, and nothing else changes.
+fresh
+GODSPEED_TODAY=2026-12-01 d add rent --title "RENT" --to 2026-12-05 --done-when paid --cost "a fee" --repeats weekly >/dev/null
+contains "a pause until a day that is already here is refused" "$(GODSPEED_TODAY=2026-12-02 d snooze rent 2026-12-02)" "not after today"
+contains "a pause until a day" "$(GODSPEED_TODAY=2026-12-02 d snooze rent 2026-12-04)" "Paused rent until 2026-12-04"
+missing "the brief says nothing about it during the pause" "$(said 2026-12-03)" "RENT"
+missing "nor the full list" "$(GODSPEED_TODAY=2026-12-03 d)" "RENT"
+contains "from that day on it is said as before" "$(said 2026-12-04)" "RENT: 2 days left"
+GODSPEED_TODAY=2026-12-20 d >/dev/null
+check "no window got a target" "$(strips "$G" rent)" "STRIP: 2026-12-01 2026-12-05
+STRIP: 2026-12-08 2026-12-12
+STRIP: 2026-12-15 2026-12-19
+STRIP: 2026-12-22 2026-12-26"
+check "and the pause is on the one window it paused" "$(pg "$G" rent | grep -c '^ *- snoozed$')" "1"
+GODSPEED_TODAY=2026-12-01 d add backup --title "BACKUP" --to 2026-12-20 --done-when "backed up" --cost "lost" --self-check connection-ok --self-check-arg telegram >/dev/null
+contains "the check says what it waits for" "$(GODSPEED_TODAY=2026-12-02 d check backup)" "not yet: BACKUP"
+GODSPEED_TODAY=2026-12-02 d snooze backup 2026-12-06 >/dev/null
+missing "and nothing about it during the pause" "$(GODSPEED_TODAY=2026-12-03 d check)" "BACKUP"
+contains "until its day" "$(GODSPEED_TODAY=2026-12-06 d check backup)" "not yet: BACKUP"
+
 # --- a target and a deadline: the deadline rules, plus the target day ------------------------------
 fresh
 d add tax  --title "TAX"  --from 2026-10-01 --target 2027-01-31 --to 2027-02-28 --done-when filed --cost "a fee" >/dev/null

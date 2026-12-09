@@ -1,0 +1,97 @@
+// ONE BROKEN REMINDER PAGE NO LONGER STOPS THE OTHERS OR THE BRIEF, AND A SNOOZE LASTS UNTIL THE DAY
+// YOU SAID (9 December 2026, #1434). A review found that one page the check cannot read (the owner
+// sets `repeats: daily` by hand) made `mc-due check` exit 1, which remind() threw, so the 08:00
+// reminders and the morning brief failed every day; and that a snooze from the notebook ran
+// `mc-due target` with the UTC day, so "until 19 December" from Berlin was a target on the 18th, a
+// deadline was said through it, and a repeating one got that target in every later window.
+// Everything in here is made up.
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {createRequire} from 'node:module';
+import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
+import {personalOperation} from '../core/personal-operations.mjs';import {dueCommand,dueRows,localDay} from '../core/native-due.mjs';
+import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing} from '../core/briefing.mjs';
+const {createDueCommands}=createRequire(import.meta.url)('../../tools/due.js');
+
+const ZONE='Europe/Berlin';
+function berlin(t){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-reminders-survive-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
+ const store=new Store(root,{device:'pc'});store.save('settings',{id:'installation',owner:'pc',timezone:ZONE,delivery:'notebook'});
+ const query=new QueryService(store),domains=new Domains(query);domains.nativeScheduler={control:async()=>null};
+ return {root,store,query,domains};
+}
+// The reminders go by the person's day, on the installation's clock, so these do too.
+const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:ZONE}).format(new Date());
+const plus=(day,n)=>new Date(Date.parse(day+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
+const page=(store,slug)=>store.list('deadlines').find(r=>r.native_slug===slug);
+// The owner opens a reminder's page in their editor and writes a repeat the check cannot read.
+function breakRepeats(store,slug){const file=store.file(page(store,slug));fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(/^repeats: .*$/m,'repeats: daily'));store.scan(true);}
+function twoReminders(domains,day){
+ personalOperation(domains,{type:'obligation-add',title:'Renew the fictional passport',done_when:'Renewed.',due_at:plus(day,2)+'T12:00:00+01:00',cost:'No fictional trip.'});
+ personalOperation(domains,{type:'obligation-add',title:'Water the fictional plants',done_when:'Watered.',target_at:day+'T12:00:00+01:00'});
+}
+const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:'One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.';
+const checkNotices=store=>readNotices(store).filter(n=>n.id.startsWith('due-check-'));
+
+test('a check that exits 1 still gives the other reminders, and one notice that names the page',t=>{
+ const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);breakRepeats(store,'water-the-fictional-plants');
+ assert.throws(()=>dueCommand(store,['check']),error=>error.status===1&&/says it repeats "daily"/.test(error.stdout),'the check itself still says something is wrong');
+ const notices=[],result=remind({},{store,query,notices});
+ assert.equal(result.silent,false);assert.ok(result.lines.some(line=>/^Renew the fictional passport: /.test(line)),'the other reminder is said: '+result.lines);
+ const [notice,...more]=checkNotices(store);
+ assert.equal(more.length,0);assert.match(notice.text,/Deadlines\/Water the fictional plants\.md says it repeats "daily"/,'it names the page the owner opens');
+ assert.deepEqual(notices,[notice.text],'the caller hears it too');
+ // Said once: the next run neither throws nor says it again.
+ const again=[];remind({},{store,query,notices:again});
+ assert.deepEqual(again,[]);assert.equal(checkNotices(store).length,1);
+});
+
+test('the morning brief is written when the check exits 1, and when the dates cannot be checked at all it says so in one line',async t=>{
+ {
+  const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);breakRepeats(store,'water-the-fictional-plants');
+  const notices=[],result=await briefing({id:'brief-check-exits-1'},{store,query,provider,now:new Date(),notices});
+  const content=store.get('notes',result.record_id).content;
+  assert.match(content,/^Renew the fictional passport: /m,'the other date is in the brief: '+content);
+  assert.ok(notices.some(line=>/Water the fictional plants\.md/.test(line)),'and the page is named once');
+ }
+ {
+  // Whatever else goes wrong in the reminders: the brief goes on, and says so first.
+  const {store,query}=berlin(t);let first=true;
+  const failing=Object.create(query);failing.rows=function(table,...rest){if(table==='deadlines'&&first){first=false;throw Error('Fictional failure');}return query.rows(table,...rest);};
+  const result=await briefing({id:'brief-dates-unchecked'},{store,query:failing,provider,now:new Date()});
+  const content=store.get('notes',result.record_id).content;
+  assert.equal(content.split('\n')[0],'Your dates could not be checked today.');assert.match(content,/Next: walk 20 minutes after lunch\./);
+ }
+});
+
+test('a snooze until midnight in Berlin pauses until that day there, not the UTC day before, and writes no target',t=>{
+ const {store,domains}=berlin(t);
+ assert.equal(localDay(store,'2026-12-19T00:00+01:00','Pause until'),'2026-12-19');
+ const day=today(),until=plus(day,10);
+ personalOperation(domains,{type:'obligation-add',title:'Submit the fictional timesheet',done_when:'Submitted.',due_at:plus(day,20)+'T12:00:00+01:00',cost:'No fictional pay.',recurrence:{days:30}});
+ const row=dueRows(store).find(r=>r.native_slug==='submit-the-fictional-timesheet');
+ const {result}=personalOperation(domains,{type:'obligation-snooze',id:row.id,until:until+'T00:00+01:00',expected:row._hash});
+ assert.match(result,new RegExp('^Paused submit-the-fictional-timesheet until '+until));
+ assert.deepEqual(page(store,'submit-the-fictional-timesheet').windows,[{start:day,deadline:plus(day,20),target:'',moved:'',extra:['snoozed',until]}]);
+ const paused=dueRows(store).find(r=>r.native_slug==='submit-the-fictional-timesheet');
+ const localOf=at=>new Intl.DateTimeFormat('en-CA',{timeZone:ZONE}).format(new Date(at));
+ assert.equal(localOf(Date.parse(paused.snoozed_until)),until);assert.equal(localOf(Date.parse(paused.snoozed_until)-1),plus(until,-1),'it ends at midnight in Berlin');
+ assert.equal(paused.target_at,null);
+});
+
+test('a snooze on a weekly reminder pauses this window only: nothing says it until its day, and no later window changes',t=>{
+ const {root,store,domains}=berlin(t),day=today(),at=n=>new Date(plus(day,n)+'T10:00:00Z');
+ personalOperation(domains,{type:'obligation-add',title:'Pay the fictional rent',done_when:'Paid.',due_at:plus(day,4)+'T12:00:00+01:00',cost:'A fictional late fee.',recurrence:{days:7}});
+ const row=dueRows(store)[0];
+ personalOperation(domains,{type:'obligation-snooze',id:row.id,until:plus(day,3)+'T00:00+01:00',expected:row._hash});
+ // During the pause: not in the 08:00 reminders, the full list or the check, and not live for the brief.
+ for(const command of ['today','list','check'])assert.doesNotMatch(dueCommand(store,[command]).result,/fictional rent/i,command);
+ for(const n of [0,1,2]){const r=dueRows(store,at(n))[0];assert.equal(r.attention,false,'day '+n);assert.equal(deadlineLive(r,at(n).getTime()),false,'day '+n);}
+ // On its day it is said as before.
+ const on=dueRows(store,at(3))[0];
+ assert.equal(on.attention,true);assert.equal(on.snoozed_until,undefined);assert.ok(deadlineLive(on,at(3).getTime()));assert.match(on.sentence,/^Pay the fictional rent: 2 days left/);
+ // Three weeks on, the windows that grew carry neither a target nor the pause.
+ createDueCommands({root,commandArgs:[],date:plus(day,20),store,copy:false}).stateRows(plus(day,20),true);
+ const windows=page(store,'pay-the-fictional-rent').windows;
+ assert.equal(windows.length,4);assert.ok(windows.every(w=>!w.target&&!w.moved),JSON.stringify(windows));
+ assert.deepEqual(windows.map(w=>w.extra),[['snoozed',plus(day,3)],[],[],[]]);
+});

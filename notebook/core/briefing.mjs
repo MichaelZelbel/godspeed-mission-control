@@ -148,7 +148,9 @@ export async function briefing(job,{store,query,provider,now=new Date(),notices}
 async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=store.root}){
  if(!provider)throw Error('Connect an assistant before writing a briefing');
  let promises;try{promises=promiseSayings(checkPromises(promiseRoot,{now}));}catch{promises=[{line:'Your promises could not be checked today.',fallback:'Your promises could not be checked today.'}];}
- remind({},{store,query,notices},now.getTime());
+ // The dates go the same way (9 December 2026): a failure there was the end of the brief, every day
+ // until the page behind it was fixed. Now it is one plain line at the top, and the brief goes on.
+ try{remind({},{store,query,notices},now.getTime());}catch{promises=[...promises,{line:'Your dates could not be checked today.',fallback:'Your dates could not be checked today.'}];}
  const voiceFile=path.join(store.root,'profile','voice.md'),voice=fs.existsSync(voiceFile)?fs.readFileSync(voiceFile,'utf8'):null;
  // A line Godspeed requires word for word that breaks those same rules is left out and reported (issue #117).
  const leftOut=[];
