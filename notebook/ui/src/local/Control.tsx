@@ -39,16 +39,17 @@ function WorkoutsSettings(){
   const data=status.data;
   return <section className="border rounded p-4 space-y-3"><h2 className="text-xl">Workouts from Hevy</h2><p>Hevy Pro is required. Make a key in <a className="underline" href="https://hevy.com/settings?developer" target="_blank" rel="noreferrer">Hevy developer settings</a>.</p>{data.connected?<><p>Connected: {data.rows} workout rows. Hourly routine: {data.routine?.state||'pending'}{data.minute!==null?' at minute '+data.minute:''}.</p>{data.routine?.reason&&<p role="alert" className="text-red-400">{data.routine.state==='scheduled'?'The hourly routine is running, but Godspeed could not remove the standalone schedule: ':'Godspeed could not set up the hourly routine: '}{data.routine.reason}. {data.routine.state==='scheduled'?'Godspeed retries removing it automatically':'Any existing standalone schedule stays in place. Godspeed retries automatically'}{data.routine.retry_after?' after '+showDate(data.routine.retry_after,'time'):''}.</p>}{data.last_run&&<p>Last run: {data.last_run.summary||'not completed yet'}.</p>}{data.problems?.length>0&&<p>Needs attention: {data.problems.map((p:any)=>p.name).join(', ')}.</p>}<button type="button" className="border p-2" disabled={saving} onClick={disconnect}>Disconnect</button></>:<p>Connect a key to bring your workouts into the notebook and run one visible hourly routine.</p>}<form className="space-y-2" onSubmit={save}><label>Hevy API key<input required type="password" autoComplete="off" className="block bg-background border p-2" value={key} onChange={e=>setKey(e.target.value)}/></label><button className="border p-2" disabled={saving}>{saving?'Saving…':data.connected?'Replace key':'Connect Hevy'}</button></form>{error&&<p role="alert" className="text-red-400">{error}</p>}</section>;
 }
-// Whether a rule the assistant is asked for is added at once or shown first: the same setting
-// the assistant changes when asked in chat (identity_files rules_setting).
+// How a rule the assistant is asked for is put to the owner: yes or no, or first with choices. It
+// is never added without their answer (9 December 2026). The same setting the assistant changes
+// when asked in chat (identity_files rules_setting).
 function NewRulesSetting(){
   const qc=useQueryClient(),setting=useQuery({queryKey:['rules-setting'],queryFn:()=>call('identity/rules-setting')}),[error,setError]=useState('');
   const mode=setting.data?.new_rules==='ask-first'?'ask-first':'automatic';
   const choose=async(new_rules:string)=>{setError('');try{await call('identity/rules-setting',{new_rules});await qc.invalidateQueries({queryKey:['rules-setting']});}catch(e:any){setError(e.message);}};
   return <section id="new-rules" className="border rounded p-4 space-y-2"><h2 className="text-xl">New rules</h2>
-    <p>When you tell your assistant something like "never do this", it can add that as a rule straight away, or show it to you first.</p>
-    {[['automatic','Add new rules automatically'],['ask-first','Ask first']].map(([value,label])=><label key={value} className="flex gap-2 items-center"><input type="radio" name="new-rules" value={value} checked={mode===value} disabled={setting.isLoading} onChange={()=>choose(value)}/>{label}</label>)}
-    <p className="text-sm text-muted-foreground">You can also say "ask me before adding rules" in chat.</p>
+    <p>When you tell your assistant something like "never do this", it shows you the rule and adds it only after your answer.</p>
+    {[['automatic','Ask yes or no, and add it as a new rule'],['ask-first','Ask first, with the choice to change the wording or a rule much like it']].map(([value,label])=><label key={value} className="flex gap-2 items-center"><input type="radio" name="new-rules" value={value} checked={mode===value} disabled={setting.isLoading} onChange={()=>choose(value)}/>{label}</label>)}
+    <p className="text-sm text-muted-foreground">You can also change this in chat, for example "ask me first about new rules".</p>
     {error&&<p role="alert" className="text-red-400">{error}</p>}</section>;
 }
 export default function Control(){

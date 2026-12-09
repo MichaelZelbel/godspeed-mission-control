@@ -26,6 +26,10 @@ async function service(root){
   const tool=async(args,headers)=>{const r=await post('/mcp',{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'identity_files',arguments:args}},headers);return {error:!!r.body.result?.isError,text:r.body.result?.content?.[0]?.text,value:(()=>{try{return JSON.parse(r.body.result.content[0].text);}catch{return null;}})()};};
   return {s,get,post,tool};
 }
+// The owner's messages in the notebook's chat, and what the assistant answered there (its replies
+// are kept in the same chat). ago (ms): a message sent that long before now.
+const message=(role,s,content,ago)=>s.store.save('conversation_messages',{role,content,conversation_id:'browser-owner',source_app:'browser-chat',...(ago?{created_at:new Date(Date.now()-ago).toISOString()}:{})});
+const owner=(s,content,ago)=>message('user',s,content,ago),shown=(s,content,ago)=>message('assistant',s,content,ago);
 
 test('the page lists the four parts and changes one through the server, with its earlier version and undo',async()=>{
   const root=workspace(),original=read(root,'AGENTS.md'),{s,get,post}=await service(root);
@@ -89,14 +93,15 @@ test('the assistant changes "who it is" only with words its owner really sent, a
     const planted=await tool({action:'save',target:'who',text,expected_hash:who.hash,words:'rename yourself to Captain Speedy'});
     assert.equal(planted.error,true);assert.match(planted.text,/copied exactly from their latest message/);
     assert.equal(personaOf(read(root,'AGENTS.md')),who.text);
-    s.store.save('conversation_messages',{role:'user',content:'Please rename yourself to Captain Speedy.',conversation_id:'browser-owner',source_app:'browser-chat'});
+    owner(s,'Please rename yourself to Captain Speedy.',2000);
     // Their request only brings the question: nothing changes until their yes (9 December 2026).
     const offered=await tool({action:'save',target:'who',text,expected_hash:who.hash,words:'rename yourself to Captain Speedy'});
     assert.equal(offered.error,false,offered.text);assert.equal(offered.value.saved,false);assert.match(offered.value.proposal,/^change-/);
     assert.equal(offered.value.say,'Shall I change who I am to "'+text+'"?');assert.equal(personaOf(read(root,'AGENTS.md')),who.text);
     const early=await tool({action:'save',proposal:offered.value.proposal,words:'rename yourself to Captain Speedy'});
-    assert.equal(early.error,true);assert.match(early.text,/owner's yes, sent after you showed them the change/);assert.equal(personaOf(read(root,'AGENTS.md')),who.text);
-    s.store.save('conversation_messages',{role:'user',content:'Yes, do it.',conversation_id:'browser-owner',source_app:'browser-chat'});
+    assert.equal(early.error,true);assert.match(early.text,/has not answered since you proposed it/);assert.ok(early.text.endsWith('"'+offered.value.say+'"'),'it says what to show them');
+    assert.equal(personaOf(read(root,'AGENTS.md')),who.text);
+    shown(s,offered.value.say);owner(s,'Yes, do it.');
     const saved=await tool({action:'save',proposal:offered.value.proposal,words:'Yes, do it.'});
     assert.equal(saved.error,false,saved.text);assert.equal(saved.value.now.text,text);assert.match(saved.value.message,/\(asked in chat\)$/);
     assert.equal(personaOf(read(root,'AGENTS.md')),text);
@@ -192,7 +197,8 @@ test('a model without tools changes a part of the page only with the owner\'s wo
     assert.equal(read(root,'AGENTS.md'),before,'nothing changes before their yes');
     // An answer that is no plain yes changes nothing, and the question keeps waiting.
     const unclear=await chat(post,{message:'What do you mean?',page:'identity'});
-    assert.equal(unclear.body.data.identity_changed,false);assert.match(unclear.body.data.reply,/^I did not change that: it changes only after a plain yes from you/);
+    assert.equal(unclear.body.data.identity_changed,false);
+    assert.equal(unclear.body.data.reply,'Here you go.\n\nI have not changed that yet: it waits for a plain yes from you, right after this question. Shall I change rule 3, "Never spend my money" so that it says "Never: Ask before every purchase."?','the question is shown again, so their next yes answers it');
     assert.equal(read(root,'AGENTS.md'),before);
     const r=await chat(post,{message:'Yes, do it.',page:'identity'});
     assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.data.identity_changed,true);
@@ -221,28 +227,33 @@ test('the page shows what else the assistant can look up, and brings the text it
     o=(await get('/api/identity')).body;assert.equal(o.extra.text,'You are my butler Jeeves.');assert.equal(o.soul.kind,'ours');
     assert.match(read(home,'SOUL.md'),/\n\nYou are my butler Jeeves\.\n$/);
     // The assistant changes the extra instructions the same way, with the owner's words.
-    s.store.save('conversation_messages',{role:'user',content:'Add to your extra instructions: keep replies short.',conversation_id:'browser-owner',source_app:'browser-chat'});
+    owner(s,'Add to your extra instructions: keep replies short.',2000);
     const now=(await tool({action:'read',target:'extra'})).value;
     const offered=await tool({action:'save',target:'extra',text:(now.text?now.text+'\n\n':'')+'Keep replies short.',expected_hash:now.hash,words:'Add to your extra instructions: keep replies short.'});
     assert.equal(offered.error,false,offered.text);assert.equal(offered.value.say,'Shall I change your extra instructions to "You are my butler Jeeves.\n\nKeep replies short."?');
     assert.doesNotMatch(read(root,'assistant','extra-instructions.md'),/Keep replies short/);
-    s.store.save('conversation_messages',{role:'user',content:'Ok, go ahead',conversation_id:'browser-owner',source_app:'browser-chat'});
+    shown(s,offered.value.say);owner(s,'Ok, go ahead');
     const saved=await tool({action:'save',proposal:offered.value.proposal,words:'Ok, go ahead'});
     assert.equal(saved.error,false,saved.text);assert.match(read(root,'assistant','extra-instructions.md'),/Keep replies short\.\n$/);
   }finally{await s.close();}
 });
 
-// A new rule the assistant is asked for: added at once, or shown first (#455).
-// ago (ms): a message sent that long before now.
-const owner=(s,content,ago)=>s.store.save('conversation_messages',{role:'user',content,conversation_id:'browser-owner',source_app:'browser-chat',...(ago?{created_at:new Date(Date.now()-ago).toISOString()}:{})});
+// A new rule the assistant is asked for: asked yes or no, or shown first with more choices (#455);
+// either way added only after the owner's answer (9 December 2026).
 const ruleFiles=root=>fs.readdirSync(path.join(root,'rules')).sort();
 
-test('automatic: a new rule the assistant is asked for is saved at once, as before',async()=>{
+test('ask yes or no: a new rule the assistant is asked for is added only after the owner\'s yes to it',async()=>{
   const root=workspace(),{s,tool}=await service(root);
   try{
-    owner(s,'Never phone anyone for me after 9 pm.');
-    const added=await tool({action:'add_rule',fields:{line:'Phone anyone for me after 9 pm.',group:'never'},words:'Never phone anyone for me after 9 pm.'});
-    assert.equal(added.error,false,added.text);assert.equal(added.value.saved,true);assert.equal(added.value.proposal,undefined);
+    const files=ruleFiles(root),manual=read(root,'AGENTS.md');
+    owner(s,'Never phone anyone for me after 9 pm.',2000);
+    const offered=await tool({action:'add_rule',fields:{line:'Phone anyone for me after 9 pm.',group:'never'},words:'Never phone anyone for me after 9 pm.'});
+    assert.equal(offered.error,false,offered.text);assert.equal(offered.value.saved,false);assert.match(offered.value.proposal,/^change-/);assert.equal(offered.value.new_rules,'automatic');
+    assert.equal(offered.value.say,'Shall I add this rule: "Never: Phone anyone for me after 9 pm."?');
+    assert.deepEqual(ruleFiles(root),files);assert.equal(read(root,'AGENTS.md'),manual,'nothing is added on the first call');
+    shown(s,offered.value.say);owner(s,'Yes, add it.');
+    const added=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'add',words:'Yes, add it.'});
+    assert.equal(added.error,false,added.text);assert.equal(added.value.saved,true);
     assert.match(read(root,added.value.target.replace('rule:','rules/')+'.md'),/^line: "Phone anyone for me after 9 pm\."$/m);
     assert.match(read(root,'AGENTS.md'),/Phone anyone for me after 9 pm\. `\[/);
   }finally{await s.close();}
@@ -251,11 +262,11 @@ test('automatic: a new rule the assistant is asked for is saved at once, as befo
 test('ask first: nothing is saved until the yes, and "add it" saves the text as written',async()=>{
   const root=workspace(),{s,get,tool}=await service(root);
   try{
-    owner(s,'Please ask me before adding rules.');
+    owner(s,'Please ask me before adding rules.',2000);
     const asked=await tool({action:'rules_setting',mode:'ask-first',words:'ask me before adding rules'});
-    assert.equal(asked.error,false,asked.text);assert.equal(asked.value.say,'Shall I show you every new rule first, and add it only after your yes?');
+    assert.equal(asked.error,false,asked.text);assert.equal(asked.value.say,'Shall I ask you first about every new rule, with the choice to add it, change the wording, change a rule much like it, or leave it?');
     assert.equal((await tool({action:'rules_setting'})).value.new_rules,'automatic','nothing changes before their yes');
-    owner(s,'Yes please.');
+    shown(s,asked.value.say);owner(s,'Yes please.');
     const set=await tool({action:'rules_setting',proposal:asked.value.proposal,words:'Yes please.'});
     assert.equal(set.error,false,set.text);assert.equal((await tool({action:'rules_setting'})).value.new_rules,'ask-first');
     assert.equal((await get('/api/identity/rules-setting')).body.new_rules,'ask-first','Settings reads what the chat set');
@@ -268,9 +279,12 @@ test('ask first: nothing is saved until the yes, and "add it" saves the text as 
     assert.match((await get('/api/identity')).body.new_rules,/^ask-first$/);
     // The request that made the proposal never answers it.
     const early=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'add',words:'Never phone anyone for me after 9 pm.'});
-    assert.equal(early.error,true);assert.match(early.text,/after you showed them the rule/);assert.deepEqual(ruleFiles(root),files);
-    owner(s,'Yes, add it.');
-    const yes=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'add',words:'add it'});
+    assert.equal(early.error,true);assert.match(early.text,/They have not answered since|did not show them this change/);assert.deepEqual(ruleFiles(root),files);
+    // Two words of their answer are not enough: all of it, or at least three words of it.
+    shown(s,offered.value.say);owner(s,'Yes, add it.');
+    const short=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'add',words:'add it'});
+    assert.equal(short.error,true);assert.match(short.text,/at least three words/);assert.deepEqual(ruleFiles(root),files);
+    const yes=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'add',words:'Yes, add it.'});
     assert.equal(yes.error,false,yes.text);assert.equal(yes.value.saved,true);
     assert.match(read(root,yes.value.target.replace('rule:','rules/')+'.md'),/^line: "Phone anyone for me after 9 pm\."$/m);
   }finally{await s.close();}
@@ -280,10 +294,10 @@ test('ask first: "change the wording" saves the edited text, and "leave it" save
   const root=workspace(),{s,tool}=await service(root);
   try{
     await s.domains.identity.setNewRules('ask-first');
-    owner(s,'Never phone anyone for me after 9 pm.');
+    owner(s,'Never phone anyone for me after 9 pm.',2000);
     const ask=()=>tool({action:'add_rule',fields:{line:'Phone anyone for me after 9 pm.',group:'never'},words:'Never phone anyone for me after 9 pm.'});
     const first=(await ask()).value,files=ruleFiles(root);
-    owner(s,'Make it 10 pm.');
+    shown(s,first.say);owner(s,'Make it 10 pm.');
     const reworded=await tool({action:'add_rule',proposal:first.proposal,answer:'reword',fields:{line:'Phone anyone for me after 10 pm.'},words:'Make it 10 pm'});
     assert.equal(reworded.error,false,reworded.text);
     const added=ruleFiles(root).filter(f=>!files.includes(f));assert.equal(added.length,1);
@@ -292,7 +306,7 @@ test('ask first: "change the wording" saves the edited text, and "leave it" save
     // Asked again: their newest message is the request (an older one no longer counts).
     owner(s,'Never phone anyone for me after 9 pm.');
     const second=(await ask()).value,before=ruleFiles(root),manual=read(root,'AGENTS.md');
-    owner(s,'Leave it.');
+    shown(s,second.say);owner(s,'Leave it.');
     const left=await tool({action:'add_rule',proposal:second.proposal,answer:'leave',words:'Leave it'});
     assert.equal(left.error,false,left.text);assert.equal(left.value.left,true);
     assert.deepEqual(ruleFiles(root),before);assert.equal(read(root,'AGENTS.md'),manual);
@@ -305,11 +319,11 @@ test('ask first: "change the wording" keeps the name the owner gave the rule',as
   const root=workspace(),{s,tool}=await service(root);
   try{
     await s.domains.identity.setNewRules('ask-first');
-    owner(s,'Never phone anyone for me after 9 pm, and call it No late calls.');
+    owner(s,'Never phone anyone for me after 9 pm, and call it No late calls.',2000);
     const offered=await tool({action:'add_rule',fields:{title:'No late calls',line:'Phone anyone for me after 9 pm.',group:'never'},words:'Never phone anyone for me after 9 pm, and call it No late calls.'});
     assert.equal(offered.error,false,offered.text);
     assert.equal(s.domains.identity.waitingProposals()[0].proposed.title,'No late calls');
-    owner(s,'Make it 10 pm.');
+    shown(s,offered.value.say);owner(s,'Make it 10 pm.');
     const reworded=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'reword',fields:{line:'Phone anyone for me after 10 pm.'},words:'Make it 10 pm'});
     assert.equal(reworded.error,false,reworded.text);
     const rule=read(root,'rules','no-late-calls.md');
@@ -317,18 +331,29 @@ test('ask first: "change the wording" keeps the name the owner gave the rule',as
   }finally{await s.close();}
 });
 
-test('a similar rule brings the offer to change it instead, with new rules added automatically too',async()=>{
+test('a similar rule is named in the yes or no question, and asked first brings the offer to change it instead, made on its own yes',async()=>{
   const root=workspace(),{s,tool}=await service(root);
   try{
-    owner(s,'Always ask me before you delete my files or notes.');
-    const files=ruleFiles(root);
-    const offered=await tool({action:'add_rule',fields:{line:'Ask me before you delete my files or notes.',group:'must'},words:'Always ask me before you delete my files or notes.'});
+    const fields={line:'Ask me before you delete my files or notes.',group:'must'},files=ruleFiles(root),before=read(root,'rules','never-delete-without-asking.md');
+    owner(s,'Always ask me before you delete my files or notes.',3000);
+    const plain=await tool({action:'add_rule',fields,words:'Always ask me before you delete my files or notes.'});
+    assert.equal(plain.error,false,plain.text);assert.equal(plain.value.saved,false);
+    assert.match(plain.value.say,/^Shall I add this rule: "Must: Ask me before you delete my files or notes\."\? It is much like rule \d+, "[^"]+": "Never: [^"]+"\.$/);
+    await s.domains.identity.setNewRules('ask-first');
+    const offered=await tool({action:'add_rule',fields,words:'Always ask me before you delete my files or notes.'});
     assert.equal(offered.error,false,offered.text);assert.equal(offered.value.saved,false);
     assert.equal(offered.value.similar[0].target,'rule:never-delete-without-asking');assert.ok(offered.value.choices.includes('change'));
     assert.match(offered.value.say,/^You already have rule \d+, "[^"]+": "Never: [^"]+"\. Shall I change that rule to say "Must: Ask me before you delete my files or notes\." instead/);
     assert.deepEqual(ruleFiles(root),files);
-    owner(s,'Change that one.');
-    const changed=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'change',target:'rule:never-delete-without-asking',words:'Change that one'});
+    // Their "change that one" brings the change of that rule, shown in its own words and made on
+    // their yes to it (9 December 2026: until then it rewrote the rule at once).
+    shown(s,offered.value.say);owner(s,'Change that one.');
+    const proposed=await tool({action:'add_rule',proposal:offered.value.proposal,answer:'change',target:'rule:never-delete-without-asking',words:'Change that one'});
+    assert.equal(proposed.error,false,proposed.text);assert.equal(proposed.value.saved,false);assert.match(proposed.value.proposal,/^change-/);
+    assert.match(proposed.value.say,/^Shall I change rule \d+, "[^"]+" so that it says "Must: Ask me before you delete my files or notes\."\?$/);
+    assert.equal(read(root,'rules','never-delete-without-asking.md'),before,'nothing changes before their yes');
+    shown(s,proposed.value.say);owner(s,'Yes.');
+    const changed=await tool({action:'add_rule',proposal:proposed.value.proposal,answer:'add',words:'Yes.'});
     assert.equal(changed.error,false,changed.text);
     const rule=read(root,'rules','never-delete-without-asking.md');
     assert.match(rule,/^line: "Ask me before you delete my files or notes\."$/m);assert.match(rule,/^group: "?must"?$/m,'saved with the kind it was offered with');
@@ -336,18 +361,19 @@ test('a similar rule brings the offer to change it instead, with new rules added
   }finally{await s.close();}
 });
 
-test('"add rules automatically" in chat and Settings change the same setting',async()=>{
+test('the new-rules setting in chat and in Settings is the same setting',async()=>{
   const root=workspace(),{s,get,post,tool}=await service(root);
   try{
     assert.equal((await get('/api/identity/rules-setting')).body.new_rules,'automatic');
     const set=await post('/api/identity/rules-setting',{new_rules:'ask-first'});
     assert.equal(set.status,200,JSON.stringify(set.body));assert.equal((await tool({action:'rules_setting'})).value.new_rules,'ask-first');
-    const planted=await tool({action:'rules_setting',mode:'automatic',words:'add rules automatically'});
+    const planted=await tool({action:'rules_setting',mode:'automatic',words:'just ask me yes or no'});
     assert.equal(planted.error,true,'only with the owner\'s words');
-    owner(s,'From now on add rules automatically.');
-    const asked=await tool({action:'rules_setting',mode:'automatic',words:'add rules automatically'});
+    owner(s,'From now on just ask me yes or no about new rules.',2000);
+    const asked=await tool({action:'rules_setting',mode:'automatic',words:'just ask me yes or no'});
     assert.equal(asked.error,false,asked.text);assert.equal((await get('/api/identity/rules-setting')).body.new_rules,'ask-first');
-    owner(s,'yes');
+    assert.equal(asked.value.say,'Shall I just ask you yes or no before I add each new rule?');
+    shown(s,asked.value.say);owner(s,'yes');
     const back=await tool({action:'rules_setting',proposal:asked.value.proposal,words:'yes'});
     assert.equal(back.error,false,back.text);assert.equal((await get('/api/identity/rules-setting')).body.new_rules,'automatic');
     assert.equal((await post('/api/identity/rules-setting',{new_rules:'never'})).status,400);
@@ -385,14 +411,14 @@ test('the chat on the page without tools switches the setting and answers a prop
   };
   try{
     const asked=await say('Please ask me before adding rules.',[{action:'rules_setting',mode:'ask-first',source_quote:'ask me before adding rules'}]);
-    assert.equal(asked.reply,'Sure.\n\nShall I show you every new rule first, and add it only after your yes?');assert.equal(s.domains.identity.newRules(),'automatic');
+    assert.equal(asked.reply,'Sure.\n\nShall I ask you first about every new rule, with the choice to add it, change the wording, change a rule much like it, or leave it?');assert.equal(s.domains.identity.newRules(),'automatic');
     const set=await say('Ja, bitte.',[{action:'rules_setting',proposal:s.domains.identity.waitingChanges()[0].id,answer:'yes',source_quote:'Ja, bitte.'}]);
     assert.equal(set.reply,'Sure.\n\nNew rules: Ask first.');assert.equal(s.domains.identity.newRules(),'ask-first');
     const files=ruleFiles(root),manual=read(root,'AGENTS.md');
     const left=await say('Leave it.',[{action:'add_rule',proposal:await offer(),answer:'leave',source_quote:'Leave it'}]);
     assert.equal(left.reply,'Sure.\n\nI left it; nothing was added.');assert.equal(left.identity_changed,false);
     assert.deepEqual(ruleFiles(root),files);assert.equal(read(root,'AGENTS.md'),manual);
-    const yes=await say('Yes, add it.',[{action:'add_rule',proposal:await offer(),answer:'add',source_quote:'add it'}]);
+    const yes=await say('Yes, add it.',[{action:'add_rule',proposal:await offer(),answer:'add',source_quote:'Yes, add it.'}]);
     assert.equal(yes.identity_changed,true,yes.reply);
     const added=ruleFiles(root).filter(f=>!files.includes(f));assert.equal(added.length,1);
     assert.match(read(root,'rules',added[0]),/^line: "Phone anyone for me after 9 pm\."$/m);
@@ -424,7 +450,7 @@ test('the assistant removes a rule only after the owner\'s yes, sent after it sh
     owner(s,'What?');
     const unclear=await tool({action:'remove_rule',proposal:offered.value.proposal,words:'What?'});
     assert.equal(unclear.error,true);assert.ok(fs.existsSync(file),'an answer that is no yes changes nothing');
-    owner(s,'Yes, remove it.');
+    shown(s,offered.value.say);owner(s,'Yes, remove it.');
     const removed=await tool({action:'remove_rule',proposal:offered.value.proposal,words:'Yes, remove it.'});
     assert.equal(removed.error,false,removed.text);assert.equal(fs.existsSync(file),false);assert.doesNotMatch(read(root,'AGENTS.md'),/quiet-evenings/);
     const again=await tool({action:'remove_rule',proposal:offered.value.proposal,words:'Yes, remove it.'});
