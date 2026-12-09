@@ -420,10 +420,15 @@ DOCKER
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$KEEPER_SETPRIV"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$KB/bin/setpriv"
   chmod 755 "$KB/bin/docker" "$KB/bin/setpriv"
   old() { mkdir -p "$(dirname "$1")"; [ -e "$1" ] || printf 'x%.0s' $(seq 1 "${2:-100}") > "$1"; }
-  age() { find "$1" -depth -exec touch -h -d '10 days ago' {} +; }   # nothing in it for ten days
+  # A file's change time cannot be set: it is always the real moment of the last change. So the keeper's
+  # clock runs 40 days ahead (GODSPEED_NOW): what the test just made has a change time 40 days old, and
+  # the access and modification times the test sets decide.
+  CLOCK=$(( $(date +%s) + 40 * 86400 ))
+  age() { find "$1" -depth -exec touch -h -d "@$((CLOCK - 10 * 86400))" {} +; }   # nothing in it for ten days
+  fresh() { find "$1" -depth -exec touch -h -d "@$((CLOCK - 86400))" {} +; }    # used a day ago
   old "$H/tmp/old-checkout/a/b.txt" 5000; age "$H/tmp/old-checkout"
-  old "$H/tmp/old-with-new/old.txt"; age "$H/tmp/old-with-new"; old "$H/tmp/old-with-new/new.txt"
-  old "$H/tmp/fresh/x"
+  old "$H/tmp/old-with-new/old.txt"; age "$H/tmp/old-with-new"; old "$H/tmp/old-with-new/new.txt"; fresh "$H/tmp/old-with-new/new.txt"
+  old "$H/tmp/fresh/x"; fresh "$H/tmp/fresh"
   old "$H/tmp/systemd-private-abc/x"; age "$H/tmp/systemd-private-abc"
   ln -s /etc "$H/tmp/link-old"; touch -h -d '10 days ago' "$H/tmp/link-old"
   mkdir -p "$H/tmp/with-pipe"; mkfifo "$H/tmp/with-pipe/p"; age "$H/tmp/with-pipe"
@@ -432,7 +437,7 @@ DOCKER
   old "$H/tmp/lib-old/x.so"; age "$H/tmp/lib-old"; printf '7f00-7f01 r-xp 00000000 08:01 42 %s\n' "$H/tmp/lib-old/x.so" > "$P/4242/maps"
   old "$H/tmp/unreadable/inner/f"; age "$H/tmp/unreadable"; chmod 000 "$H/tmp/unreadable/inner"
   old "$H/home/forge/work.bin" 3000
-  keeper() { env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$H" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" KEEPER_SETPRIV="$KB/setpriv-calls" "$@" bash "$ROOT/docker/server/disk-keeper.sh"; }
+  keeper() { env PATH="$KB/bin:$PATH" GODSPEED_NOW="$CLOCK" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$H" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" KEEPER_SETPRIV="$KB/setpriv-calls" "$@" bash "$ROOT/docker/server/disk-keeper.sh"; }
   out="$(keeper GODSPEED_DISK_PERCENT=70 2>&1)"
   check "an entry nothing in for a week goes" test ! -e "$H/tmp/old-checkout"
   check "one with anything newer in it stays, and so does a new one" test -e "$H/tmp/old-with-new/old.txt" -a -e "$H/tmp/fresh/x"
@@ -457,6 +462,19 @@ DOCKER
   keeper GODSPEED_DISK_PERCENT=70 >/dev/null 2>&1
   check "while an install runs, no image is removed" bash -c "! grep -q '^image rm' '$KB/calls'"
   rm -f "$KD/compose.yaml.before"
+  # The three times (9 December 2026). With the real clock, a tree whose files are ten days old by access
+  # and modification time but were changed just now (what tar x leaves) is not old; and /var/tmp waits 30 days.
+  old "$H/tmp/extracted/a" 100; find "$H/tmp/extracted" -depth -exec touch -h -d '10 days ago' {} +
+  env PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$H" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" GODSPEED_DISK_PERCENT=70 GODSPEED_NOW="$(date +%s)" bash "$ROOT/docker/server/disk-keeper.sh" >/dev/null 2>&1
+  check "a tree changed lately stays even when its access and modification times are ten days old" test -e "$H/tmp/extracted/a"
+  rm -rf "$H/tmp/extracted"
+  eight() { find "$1" -depth -exec touch -h -d "@$((CLOCK - 8 * 86400))" {} +; }
+  old "$H/tmp/all-eight-days/a" 100; eight "$H/tmp/all-eight-days"
+  old "$H/var/tmp/ten-days/a" 100; age "$H/var/tmp/ten-days"
+  old "$H/var/tmp/thirty-five-days/a" 100; find "$H/var/tmp/thirty-five-days" -depth -exec touch -h -d "@$((CLOCK - 35 * 86400))" {} +
+  keeper GODSPEED_DISK_PERCENT=70 >/dev/null 2>&1
+  check "in /tmp an entry with all three times eight days old goes" test ! -e "$H/tmp/all-eight-days"
+  check "in /var/tmp a ten-day-old entry stays and one older than 30 days goes" test -e "$H/var/tmp/ten-days/a" -a ! -e "$H/var/tmp/thirty-five-days"
   # Under a test it sweeps only what a test made and marked: an unmarked folder, or this machine's own
   # /tmp when no other is given, stops it before anything. The second run could not remove a thing
   # even if that stop failed: it takes itself for an account that owns nothing and reads an empty /proc.
@@ -476,7 +494,7 @@ DOCKER
   check "and so does a test that gives it no temporary folder at all, before Docker is asked anything" bash -c "[ $rc = 3 ] && grep -q 'no temporary folder at all' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
   out="$(env PATH="$KB/bin:$PATH" GODSPEED_TEST_RUN_DIR="$KB/elsewhere" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$H" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" GODSPEED_DISK_PERCENT=95 bash docker/server/disk-keeper.sh 2>&1)"; rc=$?
   check "and a Docker that is not the test's own stand-in" bash -c "[ $rc = 3 ] && grep -q 'stand-in for Docker' <<<\"\$1\" && [ ! -s '$KB/calls' ]" _ "$out"
-  out="$(env -u GODSPEED_TEST_RUN_DIR PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/unmarked" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" GODSPEED_DISK_PERCENT=50 bash docker/server/disk-keeper.sh 2>&1)"
+  out="$(env -u GODSPEED_TEST_RUN_DIR GODSPEED_NOW="$CLOCK" PATH="$KB/bin:$PATH" GODSPEED_DIR="$KD" GODSPEED_HOST_ROOT="$KB/unmarked" GODSPEED_PROC="$P" KEEPER_CALLS="$KB/calls" KEEPER_TOLD="$KB/told.json" GODSPEED_DISK_PERCENT=50 bash docker/server/disk-keeper.sh 2>&1)"
   check "outside a test the same folder is swept" test ! -e "$KB/unmarked/tmp/old"
 else
   echo "SKIP  the server's disk keeper's run (needs Linux, python3 and an account other than root)"

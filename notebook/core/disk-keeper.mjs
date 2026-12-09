@@ -16,9 +16,9 @@ import {pruneOlderUpgradeCopies} from './upgrade-copies.mjs';
 // It runs every night (the Nightly cleanup routine) and at once whenever the daily connection
 // check finds a server's disk at or above KEEP_BELOW. In this order, each step logged with what it
 // freed:
-//   1. temporary files: top-level entries of the temporary folder in which nothing was written for
-//      TEMP_DAYS days, that no running program has open, and that are a plain file or folder of the
-//      temporary folder's own file system (never a link, a socket, a pipe, a device or a mount,
+//   1. temporary files: top-level entries of the temporary folder that nothing was read, written to or
+//      changed in for TEMP_DAYS days (VAR_TMP_DAYS in /var/tmp), that no running program has open, and
+//      that are a plain file or folder of the temporary folder's own file system (never a link, a socket, a pipe, a device or a mount,
 //      never a folder holding one of those, never the system's own entries such as
 //      systemd-private-*). On a desktop: the person's own temporary folder and only their own
 //      entries in it. On a server also /tmp and /var/tmp, everybody's entries when Godspeed runs as
@@ -39,7 +39,7 @@ import {pruneOlderUpgradeCopies} from './upgrade-copies.mjs';
 // around it has a keeper of its own with the same rules (docker/server/disk-keeper.sh, a daily timer
 // the install sets up), which leaves its figures in .godspeed/host-disk.json (readHostDisk).
 export const KEEP_BELOW=80,TELL_AT=85;
-export const TEMP_DAYS=7,REHEARSAL_DAYS=7,UPGRADE_COPIES_KEPT=3;
+export const TEMP_DAYS=7,VAR_TMP_DAYS=30,REHEARSAL_DAYS=7,UPGRADE_COPIES_KEPT=3;
 const DAY=86400000;
 const kitRoot=fileURLToPath(new URL('../../',import.meta.url));
 
@@ -107,17 +107,22 @@ function busyCheck({platform,openPaths}){
  return open?p=>open.has(p):()=>true;
 }
 
-// What an entry holds: 'recent' when anything in it was written since the cutoff, 'live' when it
+// The times an entry counts as recently used by: when it was read, written to or changed (what
+// `tar x` leaves in change time while it keeps the old modification time). Only the temporary
+// folders judge by all three (9 December 2026); everything else still goes by modification time.
+export const newestOf=s=>[s.atimeMs,s.mtimeMs,s.ctimeMs];
+const written=s=>[s.mtimeMs];
+// What an entry holds: 'recent' when anything in it was used since the cutoff, 'live' when it
 // holds a socket, a pipe, a device or another file system, 'unreadable' when a folder in it cannot
 // be read, else 'old'. shared: a folder in it is not root's own or others may write to it.
 const othersMayChange=s=>s.uid!==0||(s.mode&0o022)!==0;
-function inspect(entry,dev,cutoff){
+function inspect(entry,dev,cutoff,times=written){
  const stack=[entry];let shared=false;
  while(stack.length){
   const p=stack.pop(),s=lstat(p);
   if(!s)continue;
   if(s.dev!==dev||s.isSocket()||s.isFIFO()||s.isBlockDevice()||s.isCharacterDevice())return {state:'live'};
-  if(s.mtimeMs>=cutoff)return {state:'recent'};
+  if(Math.max(...times(s,p))>=cutoff)return {state:'recent'};
   if(s.isDirectory()){
    if(othersMayChange(s))shared=true;
    const names=readdir(p);if(!names)return {state:'unreadable'};
@@ -179,13 +184,13 @@ const keep=(report,why)=>{report.kept[why]=(report.kept[why]||0)+1;};
 // swap a folder in it for a link between reading the folder and removing what it holds, and have
 // root remove files anywhere. Such a tree goes by rm run as the account that owns it, which can then
 // only ever remove that account's own files; one root owns but others may change stays.
-function removeEntry(entry,{dev,cutoff,busy,uid,platform,report,keeper,run}){
+function removeEntry(entry,{dev,cutoff,busy,uid,platform,report,keeper,run,times}){
  const s=lstat(entry);
  if(!s||!(s.isFile()||s.isDirectory()))return keep(report,'not a plain file or folder');
  if(s.dev!==dev)return keep(report,'on another file system');
  if(uid!==undefined&&s.uid!==uid)return keep(report,'another user\'s');
  if(busy(entry))return keep(report,'in use');
- const {state,shared}=inspect(entry,dev,cutoff===null?Infinity:cutoff);
+ const {state,shared}=inspect(entry,dev,cutoff===null?Infinity:cutoff,times);
  if(state==='recent')return keep(report,'written recently');
  if(state==='live')return keep(report,'in use');
  if(state==='unreadable')return keep(report,'not readable');
@@ -253,8 +258,11 @@ function checkTestTemp(folders){
  if(unmarked.length)throw new Error('Under a test the disk keeper sweeps only temporary folders the test made and marked with '+TEST_TEMP_MARK+', and it was given '+unmarked.join(', ')+', so nothing was swept.');
 }
 
+// How long an entry in a temporary folder may sit unused: 30 days in /var/tmp, which programs use
+// for what has to outlast a reboot, and a week in every other one.
+export const tempDays=folder=>/(^|\/)var\/tmp$/.test(folder.split(String.fromCharCode(92)).join('/'))?VAR_TMP_DAYS:TEMP_DAYS;
 function sweepTemp(context){
- const {server,platform,uid,now,busy,refuse,tmpdir,systemTemp}=context,report=emptyStep('temp','temporary files');
+ const {server,platform,uid,now,busy,refuse,tmpdir,systemTemp,times}=context,report=emptyStep('temp','temporary files');
  // Root on a server may clear everybody's entries; anyone else clears only their own.
  const owner=uid===undefined||(server&&uid===0)?undefined:uid;
  for(const folder of tempFolders({server,platform,tmpdir,systemTemp})){
@@ -264,7 +272,7 @@ function sweepTemp(context){
   for(const name of readdir(folder)||[]){
    if(name===TEST_TEMP_MARK)continue;
    if(SYSTEM_TEMP.some(pattern=>pattern.test(name))){keep(report,'the system\'s own');continue;}
-   removeEntry(path.join(folder,name),{dev,cutoff:now-TEMP_DAYS*DAY,busy,uid:owner,platform,report,keeper:uid,run:context.run});
+   removeEntry(path.join(folder,name),{dev,cutoff:now-tempDays(folder)*DAY,busy,uid:owner,platform,report,keeper:uid,run:context.run,times});
   }
  }
  return report;
@@ -488,10 +496,10 @@ function sweepCaches(context){
 // Runs the steps in order and says what each freed. The last two run only on a server whose disk is
 // still at or above KEEP_BELOW after the first three. A step that fails is reported and the rest still run.
 export function keepDisk({root,home,server=false,kit=kitRoot,now=Date.now(),platform=process.platform,uid=process.getuid?.(),
- tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes,passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS,systemTemp=SYSTEM_TEMP_FOLDERS}){
+ tmpdir=os.tmpdir(),osHome=os.homedir(),env=process.env,openPaths=linuxOpenPaths,run=spawnSync,percent=diskPercent,free=freeBytes,passwd='/etc/passwd',systemAddons=SYSTEM_ADDONS,systemTemp=SYSTEM_TEMP_FOLDERS,times=newestOf}){
  root=path.resolve(root);home=home?path.resolve(home):null;
  if(underTest())checkTestTemp(tempFolders({server,platform,tmpdir,systemTemp}));
- const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,passwd,systemAddons,systemTemp,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
+ const context={root,home,server,now,platform,uid,tmpdir,osHome,env,run,free,passwd,systemAddons,systemTemp,times,busy:busyCheck({platform,openPaths}),refuse:guard({root,home,kit,osHome}).refuse};
  const reading=()=>{try{return percent(root);}catch{return null;}};
  const before=reading(),steps=[];
  const step=(name,sweep)=>{try{steps.push(sweep(context));}catch(error){steps.push({...emptyStep(name,name),failed:true,notes:['stopped early: '+String(error?.message||error).split('\n')[0]]});}};
