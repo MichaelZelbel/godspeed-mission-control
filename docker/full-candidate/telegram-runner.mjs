@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {passedEnvironment} from '../../notebook/core/assistant-files.mjs';
 import {notebookAddress} from '../../notebook/core/notebook-address.mjs';
 import {telegramAPI} from '../../notebook/core/telegram-api.mjs';
-import {setConfigValue} from '../../notebook/core/hermes-config.mjs';
+import {setConfigValue,readConfigValue} from '../../notebook/core/hermes-config.mjs';
 import {atomic} from '../../notebook/core/records/store.mjs';
 import {REQUEST_FILE,REQUEST_MINUTES,FLOW_STATE as BACKUP_STATE} from '../../notebook/core/backup-request.mjs';
 import {chatVoiceDefaults} from '../../notebook/core/voice-replies.mjs';
@@ -44,6 +44,29 @@ export function notebookLink(env,connection,address=notebookAddress){
   if(own&&!loopback(own))return own;
   const seen=connection?.web_address?connection.web_address.replace(/\/+$/,'')+'/dashboard':null;
   return seen&&!loopback(seen)?seen:'';
+}
+// NO "GATEWAY ONLINE" PING AFTER A RESTART (9 December 2026, Hermes 1.0). When the owner names a
+// city the runner restarts the gateway for the new time zone, and Hermes then sent "Gateway online -
+// Hermes is back and ready." about 14 seconds later, a second message in the owner's chat (it failed
+// the what-was-that scenario on 2.0.0-beta.42). platforms.telegram.gateway_restart_notification:
+// false turns it off, but in Hermes 1.0 the flag silences more than that one ping: it also mutes the
+// "shutting down" notices, to the home channel (gateway/run_shutdown_home_notice.py) and to chats
+// that were active (gateway/run_shutdown.py), along with the online notice and its replay
+// (gateway/run_notifications.py). A city-change restart is therefore silent at both ends, which is
+// the intent. Known and accepted: a chat cut off mid-turn by another stop (a backup handover, a key
+// change, a container update) no longer gets Hermes' notice to send any message. It is written only
+// where this gateway runs, never into the settings of an install without a bot (the coach and
+// journal add-ons take any platforms.telegram block as "Telegram is set up"), and only while the key
+// is missing, so an owner's own value stays. It never throws: the gateway starts without it.
+export function quietTelegramGateway(home){
+ if(!home)return false;
+ try{
+  const config=path.join(home,'config.yaml'),text=fs.readFileSync(config,'utf8');
+  if(readConfigValue(text,['platforms','telegram','gateway_restart_notification'])!==null)return true;
+  const next=setConfigValue(text,['platforms','telegram','gateway_restart_notification'],'false');
+  if(next!==text)atomic(config,next);
+  if(process.platform!=='win32')fs.chmodSync(config,0o600);return true;
+ }catch{return false;}
 }
 export function routeTelegramGateway(home,api){
  if(!home||!api)return false;
@@ -137,6 +160,7 @@ export class TelegramRunner{
     if(plan.kind==='gateway'&&this.env.GODSPEED_TELEGRAM_API&&!routeTelegramGateway(this.env.HERMES_HOME,this.env.GODSPEED_TELEGRAM_API)){
       this.report('gateway-route-failed');return;
     }
+    if(plan.kind==='gateway')quietTelegramGateway(this.env.HERMES_HOME);
     if(plan.kind==='gateway')this.voiceDefaults(plan.env.TELEGRAM_HOME_CHANNEL);
     const started=this.now(),child=this.spawnProcess(plan.command,plan.args,{env:plan.env,stdio:'inherit',detached:true});
     this.child={key:plan.key,kind:plan.kind,process:child,started,stopping:false,zone:plan.kind==='gateway'&&this.env.HERMES_HOME?hermesZone(this.env.HERMES_HOME):undefined};this.lastKey=plan.key;
