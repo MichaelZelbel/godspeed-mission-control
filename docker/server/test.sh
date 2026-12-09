@@ -472,8 +472,10 @@ DOCKER
   old "$H/tmp/all-eight-days/a" 100; eight "$H/tmp/all-eight-days"
   old "$H/var/tmp/ten-days/a" 100; age "$H/var/tmp/ten-days"
   old "$H/var/tmp/thirty-five-days/a" 100; find "$H/var/tmp/thirty-five-days" -depth -exec touch -h -d "@$((CLOCK - 35 * 86400))" {} +
+  old "$H/tmp/listed-only/sub/a" 100; age "$H/tmp/listed-only"; find "$H/tmp/listed-only" -type d -exec touch -a -h -d "@$((CLOCK - 86400))" {} +   # only the folders' access times are new
   keeper GODSPEED_DISK_PERCENT=70 >/dev/null 2>&1
   check "in /tmp an entry with all three times eight days old goes" test ! -e "$H/tmp/all-eight-days"
+  check "an entry only its folders' access times are new in goes, as the keeper's own listing sets them" test ! -e "$H/tmp/listed-only"
   check "in /var/tmp a ten-day-old entry stays and one older than 30 days goes" test -e "$H/var/tmp/ten-days/a" -a ! -e "$H/var/tmp/thirty-five-days"
   # Under a test it sweeps only what a test made and marked: an unmarked folder, or this machine's own
   # /tmp when no other is given, stops it before anything. The second run could not remove a thing

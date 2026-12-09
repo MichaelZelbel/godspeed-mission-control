@@ -416,6 +416,14 @@ test('temporary files: an entry changed or read lately stays even when its modif
  assert.ok(gone(stale)&&gone(staleFile),'old in all three, so it goes');
 });
 
+test('temporary files: only the access time of its folders being new does not keep an entry, as the keeper own listing sets it',t=>{
+ const f=fixture(t),tree=oldTree(path.join(f.tmp,'listed-only'),TEMP_DAYS+3);
+ const walk=p=>[p,...(fs.statSync(p).isDirectory()?fs.readdirSync(p).flatMap(n=>walk(path.join(p,n))):[])];
+ for(const p of walk(tree))if(fs.statSync(p).isDirectory())fs.utimesSync(p,old(1),old(TEMP_DAYS+3));
+ run(f,{times:s=>newestOf(Object.create(s,{ctimeMs:{value:NOW-30*DAY}}))});
+ assert.ok(gone(tree),'old but for the access time of its folders, so it goes');
+});
+
 test('temporary files: /var/tmp keeps an entry 30 days, /tmp a week',t=>{
  const f=fixture(t);
  const varTmp=path.join(f.base,'var','tmp');fs.mkdirSync(varTmp,{recursive:true});fs.writeFileSync(path.join(varTmp,TEST_TEMP_MARK),'');

@@ -110,7 +110,8 @@ function busyCheck({platform,openPaths}){
 // The times an entry counts as recently used by: when it was read, written to or changed (what
 // `tar x` leaves in change time while it keeps the old modification time). Only the temporary
 // folders judge by all three (9 December 2026); everything else still goes by modification time.
-export const newestOf=s=>[s.atimeMs,s.mtimeMs,s.ctimeMs];
+// A folder's access time is left out: listing it, as this keeper does, sets it to now.
+export const newestOf=s=>s.isDirectory()?[s.mtimeMs,s.ctimeMs]:[s.atimeMs,s.mtimeMs,s.ctimeMs];
 const written=s=>[s.mtimeMs];
 // What an entry holds: 'recent' when anything in it was used since the cutoff, 'live' when it
 // holds a socket, a pipe, a device or another file system, 'unreadable' when a folder in it cannot

@@ -111,7 +111,7 @@ in_use() { ENTRY="$1" awk 'BEGIN { e = ENVIRON["ENTRY"] } { sub(/ \(deleted\)$/,
 
 # What an entry holds, the way the container's keeper reads it (inspect in disk-keeper.mjs): live (a
 # socket, a pipe or a device, or another file system), recent (anything read, written to or changed
-# inside the folder's days: the newest of its access, modification and change time),
+# inside the folder's days (a folder's access time is left out: this walk sets it): the newest of its access, modification and change time),
 # unreadable (a folder find could not read), or old; "old shared" when a folder in it is not root's
 # or others may write to it.
 inspect() { # <entry> <device of its temporary folder>
@@ -120,7 +120,7 @@ inspect() { # <entry> <device of its temporary folder>
   printf '%s\n' "$out" | awk -v dev="$2" -v cutoff="$CUTOFF" -v rc="$rc" '
     NF < 7 { next }
     $1 != dev || $2 ~ /^[spbcD]$/ { live = 1 }
-    $5 >= cutoff || $6 >= cutoff || $7 >= cutoff { recent = 1 }
+    $6 >= cutoff || $7 >= cutoff || ($2 != "d" && $5 >= cutoff) { recent = 1 }
     $2 == "d" && ($3 != 0 || substr($4, length($4) - 1, 1) ~ /[2367]/ || substr($4, length($4), 1) ~ /[2367]/) { shared = 1 }
     END { if (live) print "live"; else if (recent) print "recent"; else if (rc != 0) print "unreadable"; else if (shared) print "old shared"; else print "old" }'
 }
