@@ -30,6 +30,18 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.43
+
+Fixes from a second code review.
+
+- The assistant changes your rules and who it is only after you said yes to that exact change in a message of your own, so text it reads in a mail or on a web page cannot change them. Rules it adds for you wait for your yes too.
+- A new Docker server's bot answers only the person who opens the start link the server prints when it starts, not whoever writes to it first.
+- Sync sends your notebook only to the repository you connected last, and a computer joining your notebook keeps its own pages and asks you which version to keep where they differ.
+- Food you track in the chat is saved on a new device too.
+- One reminder page the daily check cannot read no longer stops your other reminders or the morning brief, and a snooze lasts until the day you said without changing later repeats.
+- Routines run only on the machine you chose for them, so moving them no longer makes every message arrive twice.
+- Nightly backups leave out the assistant's undo archive, and an update of the assistant that was interrupted no longer blocks every later one.
+
 ## New in 2.0.0-beta.42.2
 
 Installs that update now move to Hermes 1.0.
