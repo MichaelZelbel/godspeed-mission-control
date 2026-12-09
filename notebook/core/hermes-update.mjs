@@ -51,7 +51,7 @@ const transactionState=state=>{const {enabled,...transaction}=state;return trans
 
 // GitHub's release record, rather than a local tag timestamp, is the authority
 // for when a stable Hermes release became available to an installation. Hermes' list still holds old
-// releases named by date (v2026.9.24); a first number of 2000 or more is a date, never a newer version.
+// releases named by date (v2026.9.24); a first number of four digits or more is a date, never a newer version (Hermes' own stable-tag rule).
 export function releaseCandidates(releases){
  if(!Array.isArray(releases))throw Error('Hermes releases did not return a release list.');
  return releases.map(release=>({tag:release?.tag_name,version:/^v?((?!\d{4,}\.)\d+\.\d+\.\d+)$/.exec(release?.tag_name||'')?.[1],at:Date.parse(release?.published_at),prerelease:release?.prerelease===true||release?.draft===true}))
