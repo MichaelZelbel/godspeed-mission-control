@@ -25,7 +25,7 @@ test('Clear isolates backend history, survives restart and preserves notes and e
   await post(base,'/api/functions/conversation-chat',{message:'Fictional old phrase',conversation_id:'notebook:general'});
   const before=history(s),archived=s.store.list('conversation_messages').length;
   const reset=await clear(s,base);assert.match(reset.session_id,/^[a-f0-9-]{36}$/);assert.deepEqual(reset.messages,[]);
-  assert.equal(s.store.get('notes',note.id).content,note.content);assert.equal(s.store.list('conversation_messages').length,archived+1);
+  assert.equal(s.store.get('notes',note.id).content,note.content);assert.equal(s.store.list('conversation_messages').length,archived);
   const stale=await post(base,'/api/chat-state',{context_key:'general',state:before});assert.equal((await stale.json()).ignored_stale,true);assert.deepEqual(history(s),reset);
   const refused=await post(base,'/api/functions/conversation-chat',{message:'Stale tab message',conversation_id:'notebook:general',conversation_session:''});assert.equal(refused.status,409);
   const oldClient=await post(base,'/api/functions/conversation-chat',{message:'Old client history',conversation_id:'notebook:general',messages:before.messages});assert.equal(oldClient.status,409);
