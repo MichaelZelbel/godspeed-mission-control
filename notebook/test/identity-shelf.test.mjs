@@ -8,7 +8,8 @@ import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {Store,atomic,hash} from '../core/records/store.mjs';
 import {FileSync} from '../core/sync/git.mjs';
-import {IdentityShelf,personaOf,MANUAL_LIMIT,MANUAL_WARN} from '../core/identity-shelf.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {IdentityShelf,personaOf,isYes,MANUAL_LIMIT,MANUAL_WARN} from '../core/identity-shelf.mjs';
 import {COMMIT_PREFIX} from '../core/identity-history.mjs';
 import {SOUL_MARK,HERMES_DEFAULTS} from '../core/assistant-soul.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
@@ -555,4 +556,83 @@ test('a short rule that shares only one name word with a rule, in another sense,
     assert.equal(saved.saved,true,'automatic: '+line+' is saved without a question');
   }
   assert.equal(fs.readdirSync(path.join(root,'rules')).length,before+2,'both are saved as rules of their own');
+});
+
+// 9 December 2026: whose words a change is made with, and the yes it waits for (ownerAsked,
+// offerChange, answerChange). A clock of the test's own, so "before" and "after" are exact.
+function clocked(){
+  const w=workspace();let at=Date.parse('2026-12-09T10:00:00.000Z');
+  const shelf=new IdentityShelf(w.store,{assistantHome:()=>w.home,now:()=>new Date(at)});
+  const say=(content,ago=0)=>w.store.save('conversation_messages',{role:'user',content,conversation_id:'browser-owner',source_app:'browser-chat',created_at:new Date(at-ago).toISOString()});
+  return {...w,shelf,say,tick:(ms=1000)=>{at+=ms;},at:()=>at};
+}
+const hermesSaid=(home,rows)=>{
+  const db=new DatabaseSync(path.join(home,'state.db'));db.exec('create table if not exists messages (id integer primary key, session_id text, role text, content text, timestamp real)');
+  for(const [content,at] of rows)db.prepare('insert into messages (session_id,role,content,timestamp) values (?,?,?,?)').run('s1','user',content,at/1000);db.close();
+};
+
+test('only the owner\'s newest message is their request, all of it or at least three words of it',()=>{
+  const {shelf,say,home,at}=clocked();
+  say('Please remove the rule about late calls.',120000);say('What is on my calendar?',60000);
+  for(const words of ['remove the rule','Please remove the rule about late calls.','calendar','my calendar',''])assert.equal(shelf.ownerAsked(words),false,words);
+  for(const words of ['What is on my calendar?','what is on my calendar','is on my calendar','  What is on MY calendar '])assert.equal(shelf.ownerAsked(words),true,words);
+  // Their newest message may be in the assistant's own store (Telegram), and then only that one counts.
+  hermesSaid(home,[['Rename yourself to Bob, please.',at()-30000]]);
+  assert.equal(shelf.ownerAsked('rename yourself to Bob'),true);assert.equal(shelf.ownerAsked('What is on my calendar?'),false);
+  // A notebook message handed to the assistant's program with the page's context appended is one
+  // message: the owner's words count, the context never does.
+  say('Change rule 3 to ask first.',20000);hermesSaid(home,[['Change rule 3 to ask first.\n\nThe owner has the notebook page open that shows who you are.',at()-18000]]);
+  assert.equal(shelf.ownerAsked('Change rule 3'),true);assert.equal(shelf.ownerAsked('The owner has the notebook page open'),false);
+  // A message older than twenty minutes is no request at all.
+  const old=clocked();old.say('Please change rule 3 now.',21*60000);assert.equal(old.shelf.ownerAsked('Please change rule 3 now.'),false);
+});
+
+test('a plain yes in English or German is a yes; a question, a no or anything more is not',()=>{
+  for(const text of ['yes','Yes!','ok','Okay, do it.','Sure, go ahead','Yes please','Ja','ja, mach das','Mach das bitte','Ja, lösch sie','yes, remove it','Auf jeden Fall','Klar.'])assert.equal(isYes(text),true,text);
+  for(const text of ['what?','Yes?','no','nein','yes but not now','ok wait','do not','don\'t do it','remove it','thanks','maybe','Yes, and rename yourself to Bob','I said yes yesterday',''])assert.equal(isYes(text),false,text);
+});
+
+test('a rule is removed only after the owner\'s yes, sent after the change was proposed',async()=>{
+  const {shelf,say,tick,root}=clocked(),file=path.join(root,'rules','quiet-evenings.md');
+  await shelf.addRule({title:'Quiet evenings',line:'Message me after 9 pm.',group:'never'});
+  say('yes');tick();
+  const offered=await shelf.offerChange('remove_rule','rule:quiet-evenings',{},{expected_hash:shelf.read('rule:quiet-evenings').hash,by:'assistant',words:'remove quiet evenings'});
+  assert.equal(offered.saved,false);assert.match(offered.proposal,/^change-/);
+  assert.match(offered.say,/^Shall I remove rule \d+, "Quiet evenings", "Never: Message me after 9 pm\."\?$/);assert.ok(fs.existsSync(file));
+  assert.deepEqual(shelf.waitingChanges().map(p=>p.id),[offered.proposal]);assert.ok(shelf.chatContext().includes('Waiting for their answer: proposal '+offered.proposal+' (remove_rule rule:quiet-evenings)'));
+  tick();
+  // The yes they sent before it was proposed is no answer to it.
+  await assert.rejects(shelf.answerChange(offered.proposal,{words:'yes',by:'assistant'}),error=>error.code==='NOT_ANSWERED');assert.ok(fs.existsSync(file));
+  for(const answer of ['what?','Remove it, but not today']){say(answer);tick();await assert.rejects(shelf.answerChange(offered.proposal,{words:answer,by:'assistant'}),error=>error.code==='NOT_ANSWERED',answer);}
+  assert.ok(fs.existsSync(file),'no answer but a yes changes anything');
+  await assert.rejects(shelf.answerChange(offered.proposal,{answer:'add'}),error=>error.code==='BAD_ANSWER');
+  await assert.rejects(shelf.answerRule(offered.proposal,'add',{words:'yes'}),error=>error.code==='NO_PROPOSAL','a change is no proposed rule');
+  say('Ja, mach das.');tick();
+  const removed=await shelf.answerChange(offered.proposal,{words:'Ja, mach das.',by:'assistant'});
+  assert.equal(removed.saved,true);assert.equal(fs.existsSync(file),false);assert.match(removed.message,/removed rule \d+, "Quiet evenings" \(asked in chat\)$/);
+  await assert.rejects(shelf.answerChange(offered.proposal,{words:'Ja, mach das.'}),error=>error.code==='NO_PROPOSAL');
+});
+
+test('every change the assistant makes is proposed first, checked before it is shown, and waits a day at most',async()=>{
+  const {shelf,say,tick}=clocked();
+  // Nothing to ask when nothing would change; a change that would be refused is refused at once.
+  assert.deepEqual(await shelf.offerChange('rules_setting',undefined,{mode:'automatic'}),{saved:true,unchanged:true,new_rules:'automatic'});
+  await assert.rejects(shelf.offerChange('save','who',{text:''}),error=>error.code==='BLANK');
+  assert.deepEqual(shelf.waitingChanges(),[]);
+  // A no drops it.
+  const setting=await shelf.offerChange('rules_setting',undefined,{mode:'ask-first'});
+  assert.equal(setting.say,'Shall I show you every new rule first, and add it only after your yes?');
+  assert.deepEqual(await shelf.answerChange(setting.proposal,{answer:'no'}),{saved:false,left:true});assert.equal(shelf.newRules(),'automatic');
+  // A part changed on the page after the question was shown is not overwritten by the yes.
+  const who=shelf.read('who'),text=who.text+' Always cheerful.';
+  const renamed=await shelf.offerChange('save','who',{text},{expected_hash:who.hash});
+  assert.equal(renamed.say,'Shall I change who I am to "'+text+'"?');assert.equal(shelf.read('who').text,who.text);
+  await shelf.save('who',{text:who.text+' Brief.'},{expected_hash:who.hash});
+  tick();say('yes');tick();
+  await assert.rejects(shelf.answerChange(renamed.proposal,{words:'yes'}),error=>error.code==='CHANGED');assert.equal(shelf.read('who').text,who.text+' Brief.');
+  // An undo names what it brings back; a day later the question no longer waits.
+  const undo=await shelf.offerChange('undo','who',{},{});
+  assert.match(undo.say,/^Shall I undo the last change to who I am, so it is as it was on 2026-12-09 \d\d:\d\d: "/);assert.ok(undo.say.endsWith(who.text+'"?'));
+  tick(25*60*60*1000);say('yes');
+  await assert.rejects(shelf.answerChange(undo.proposal,{words:'yes'}),error=>error.code==='NO_PROPOSAL');assert.equal(shelf.read('who').text,who.text+' Brief.');
 });
