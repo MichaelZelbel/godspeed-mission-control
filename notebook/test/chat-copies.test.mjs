@@ -20,7 +20,7 @@ test('saving a growing chat twice writes no copy of the whole conversation',t=>{
  assert.equal(copies(store).length,0);
 });
 
-test('the prune removes old whole-conversation copies and old chat history, and keeps real messages and recent history',async t=>{
+test('the prune trims old chat history, keeps recent history, real messages and, for now, the old copies',async t=>{
  const store=workspace(t);
  store.save('conversation_messages',{context_key:'note:fictional',state_snapshot:chat([{role:'user',content:'Old copy'}])});
  const real=store.save('conversation_messages',{role:'assistant',content:'A real message',conversation_id:'c1'});
@@ -32,9 +32,9 @@ test('the prune removes old whole-conversation copies and old chat history, and 
  await scheduler.prune(Date.now());
  assert.equal(copies(store).length,1,'a recent copy stays');
  assert.ok(store.list('record_history').some(h=>h.source_type==='note_conversations'),'recent history stays');
- // Three days on: the copy and the history go; the message and the chat stay.
+ // Three days on: the history goes; the old copy stays for now (machines on the last release could not take its removal), as do the message and the chat.
  scheduler.prunedAt=0;await scheduler.prune(Date.now()+3*86400000);
- assert.equal(copies(store).length,0);
+ assert.equal(copies(store).length,1,'the old copy stays until the release after this one');
  assert.equal(store.list('record_history').filter(h=>h.source_type==='note_conversations').length,0);
  assert.ok(store.get('conversation_messages',real.id),'a message with a role stays');
  assert.equal(store.get('note_conversations',chatRecord.id).state.messages.length,2,'the chat stays');
