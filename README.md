@@ -39,6 +39,7 @@ Fixes from a code review.
 - Saving a chat no longer stores a full extra copy of the conversation each time, and older versions of saved chats are trimmed after two days, so long chats stop slowing the notebook down.
 - A Docker server update that fails, even after the new version started, leaves the server running the version it had and can still update later, and the older Docker install line installs the version everybody gets instead of the newest untested one.
 - The daily disk cleanup no longer deletes files in temporary folders that were restored or read recently, and keeps /var/tmp entries for 30 days.
+- The Docker server edition now runs Hermes 1.0, like every other install.
 
 ## New in 2.0.0-beta.41
 
