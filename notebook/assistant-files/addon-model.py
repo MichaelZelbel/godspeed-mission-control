@@ -19,7 +19,7 @@ caller can try another Python of the same Hermes and the person hears the real c
 """
 import contextlib
 import io
-import importlib.util
+import importlib.machinery
 import json
 import os
 from pathlib import Path
@@ -209,7 +209,10 @@ def load_hermes():
         # Hermes' managed Python has no virtual environment. Its own bootstrap loads the
         # selected dependency generation from the source root named by the verified launcher.
         # A broken bootstrap fails this Python, never selects another account or provider.
-        if importlib.util.find_spec("hermes_bootstrap") is not None:
+        # Only the bootstrap of that source counts (PYTHONPATH, which core/addon-model.mjs sets to
+        # it): Hermes 1.0's venv puts its own folder on the path of every Python it runs, and that
+        # folder's bootstrap moves itself first, so another Hermes' modules would load instead.
+        if importlib.machinery.PathFinder.find_spec("hermes_bootstrap", [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]) is not None:
             with contextlib.redirect_stdout(io.StringIO()):
                 import hermes_bootstrap  # noqa: F401
         load_host_environment()

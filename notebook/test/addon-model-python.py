@@ -40,6 +40,34 @@ class HostModelTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertEqual(json.loads(done.stdout), {"configured": True, "provider": "owner-provider", "model": "owner-model"})
 
+    def test_only_the_named_sources_bootstrap_runs_never_one_the_python_brings_along(self):
+        # 9 December 2026: Hermes 1.0's venv puts its own folder on the path of every Python it runs,
+        # and that folder's bootstrap moves itself first, so its modules loaded instead of the source
+        # the launcher named.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, other = root / "hermes-source", root / "python-brings-along"
+            modules = {
+                "hermes_cli/__init__.py": "",
+                "hermes_cli/runtime_provider.py": "resolve_runtime_provider = _get_named_custom_provider = expand_direct_api_alias = None\n",
+                "agent/__init__.py": "",
+                "agent/auxiliary_client.py": "resolve_provider_client = _normalize_aux_provider = None\n",
+            }
+            for base, provider in ((source, "owner-provider"), (other, "other-provider")):
+                parts = {**modules, "hermes_cli/config.py": "def load_config_readonly():\n    return {'model': {'provider': " + repr(provider) + ", 'default': 'a-model'}}\n"}
+                for relative, content in parts.items():
+                    file = base / relative
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(content, encoding="utf-8")
+            (other / "hermes_bootstrap.py").write_text("import sys\nsys.path.insert(0, " + repr(str(other)) + ")\n", encoding="utf-8")
+            helper = Path(__file__).parents[1] / "assistant-files" / "addon-model.py"
+            # The folder comes after PYTHONPATH, where a venv's .pth file puts it.
+            run = "import runpy, site, sys\nsite.addsitedir(sys.argv[1])\nsys.argv = [sys.argv[2]]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
+            env = {**os.environ, "PYTHONPATH": str(source), "HERMES_HOME": str(root / "owner-home")}
+            done = subprocess.run([sys.executable, "-c", run, str(other), str(helper)], input='{"describe":true}', text=True, capture_output=True, env=env)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)["provider"], "owner-provider")
+
     @unittest.skipUnless(importlib.util.find_spec("dotenv"), "python-dotenv is supplied by the Hermes runtime")
     def test_current_host_credentials_override_stale_caller_environment(self):
         with tempfile.TemporaryDirectory() as folder:

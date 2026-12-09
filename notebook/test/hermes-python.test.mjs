@@ -56,3 +56,15 @@ test('every Python of the one Hermes, the launcher\'s first and its source\'s ow
  assert.deepEqual(hermesPythons({executable:outer,home:path.join(root,'root','.hermes'),platform:'linux'}),{pythons:[managed,venv],source});
  assert.deepEqual(hermesPython({executable:outer,home:path.join(root,'root','.hermes'),platform:'linux'}),{python:managed,source},'the first one is still the model list\'s');
 });
+
+// 9 December 2026, the server image on Hermes 1.0: /usr/local/bin holds the notebook's Node and the
+// bare Python of Hermes' tool store side by side. A launcher that runs Node made that bare Python
+// "Hermes' Python", so the model list under the chat could not load. Only a launcher (a file that
+// starts with "#!") is followed; a program it runs is not Hermes.
+test('a launcher that runs a program never makes the Python beside that program Hermes\' Python',t=>{
+ const root=temporary(t),program=file(path.join(root,'usr','local','bin','node'),'\x7fELF a program, not a launcher\n'),beside=file(path.join(root,'usr','local','bin','python3'));
+ const venv=file(path.join(root,'venv','bin','python3')),hermes=file(path.join(root,'bin','hermes'),'#!/bin/sh\nexec "'+program+'" "'+path.join(root,'chat')+'"\n');
+ const found=hermesPythons({executable:hermes,sourceRoot:root,platform:'linux'});
+ assert.equal(found.pythons[0],venv,'the venv of the source the descriptor names comes first');
+ assert.ok(!found.pythons.includes(beside),'the Python beside the program is never one of Hermes\'');
+});

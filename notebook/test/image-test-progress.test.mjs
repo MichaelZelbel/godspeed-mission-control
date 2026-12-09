@@ -187,7 +187,7 @@ esac
   env:{...fixtureEnv(dir,bin),TMPDIR:dir,SERVER_TEST_DOCKER:'',SERVER_TEST_OVERALL_LIMIT:'',SERVER_TEST_EACH_LIMIT_MS:'',
    FIXTURE_REAL_NODE:process.execPath.split(path.sep).join('/'),FIXTURE_HERMES_VERSION:hermesVersion},
  });
- return {dir,result};
+ return {dir,result,image};
 };
 
 test('test.sh stops before the server tests when the image does not run the tested Hermes',t=>{
@@ -202,7 +202,7 @@ test('test.sh stops before the server tests when the image does not run the test
 });
 
 test('test.sh runs server tests at the committed limits with executable scratch and stops on failure',t=>{
- const {dir,result}=verifierRun(t,'Hermes Agent v9.9.9 (stand-in) · upstream abababab');
+ const {dir,result,image}=verifierRun(t,'Hermes Agent v9.9.9 (stand-in) · upstream abababab');
  assert.match(result.stdout,/^The image runs Hermes v9\.9\.9, the release Godspeed was tested with\.$/m,result.stdout+result.stderr);
  assert.ifError(result.error);
  assert.equal(result.status,1,result.stdout+result.stderr);

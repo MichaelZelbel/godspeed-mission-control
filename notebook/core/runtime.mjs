@@ -99,7 +99,10 @@ export function hermesProvider({executable='hermes',home,cwd,model,provider,sour
 //   exec <python> -I -c '... sys.path.insert(0, '<source>') ...' "$@"     Hermes 0.22, no venv
 //   exec "<venv>/bin/python" "<source>/hermes" "$@"      Hermes 0.20 and 0.21
 //   #!<venv>/bin/python3                                 a venv's own script, linked
-// The chain is followed here (three steps at most), then the places a venv is kept.
+// The chain is followed here (three steps at most), then the places a venv is kept. Only a launcher
+// is followed, a file that starts with "#!": a program it runs, such as Node, is not Hermes, and the
+// Python beside it is not Hermes' Python (9 December 2026: in the server image on Hermes 1.0,
+// /usr/local/bin holds both the notebook's Node and the bare Python of Hermes' tool store).
 // {python, source}: python is null when none is found; source is Hermes' own folder, which the
 // helper puts first on Python's path.
 export function hermesPython(options={}){
@@ -115,6 +118,7 @@ export function hermesPython(options={}){
 // and the venv or .venv of Hermes' own source folder, never another installation or account.
 export function hermesPythons({executable='hermes',sourceRoot,home,platform=process.platform}={}){
   const exists=file=>{try{return fs.statSync(file).isFile();}catch{return false;}};
+  const launcher=file=>{let fd;try{fd=fs.openSync(file,'r');const start=Buffer.alloc(2);return fs.readSync(fd,start,0,2,0)===2&&start.toString('latin1')==='#!';}catch{return false;}finally{if(fd!==undefined)fs.closeSync(fd);}};
   const isSource=dir=>!!dir&&exists(path.join(dir,'hermes_cli','__init__.py'));
   if(platform==='win32'){
     const source=sourceRoot||path.resolve(executable,'../../hermes-agent'),python=path.join(source,'venv','Scripts','python.exe');
@@ -131,7 +135,7 @@ export function hermesPythons({executable='hermes',sourceRoot,home,platform=proc
     if(exec&&path.isAbsolute(exec[1]||exec[2])){
       const target=exec[1]||exec[2],rest=exec[3]||'',entry=/^\s*"([^"]+)"/.exec(rest),inserted=/sys\.path\.insert\(0,[\s'"]*([^'"\s][^'"]*)/.exec(text);
       if(/^python[\d.]*$/.test(path.basename(target))){pythons.push(target);if(inserted)sources.unshift(inserted[1]);if(entry)sources.unshift(path.dirname(entry[1]));}
-      else if(steps<3)return follow(target,steps+1);
+      else if(steps<3&&launcher(target))return follow(target,steps+1);
     }
     return real;
   };
