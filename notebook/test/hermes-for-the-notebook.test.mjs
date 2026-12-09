@@ -77,20 +77,6 @@ test('the chat shows the answer as it is written, leaves no "let me check" behin
  for(const text of ['',LIVE,HERMES_DEFAULTS]){const out=godspeedHermesSettings(text);assert.equal(godspeedHermesSettings(out),out);}
 });
 
-test('the Telegram gateway does not announce itself as online after a restart, and the owner may turn it back on',()=>{
- for(const text of ['',HERMES_DEFAULTS]){
-  const out=godspeedHermesSettings(text);
-  assert.equal(readConfigValue(out,['platforms','telegram','gateway_restart_notification']),'false');
-  assert.equal(readConfigValue(out,['platforms','telegram','enabled']),null,'no Telegram is set up by this');
- }
- const own=godspeedHermesSettings('platforms:\n  telegram:\n    enabled: true\n    gateway_restart_notification: true\n');
- assert.equal(readConfigValue(own,['platforms','telegram','gateway_restart_notification']),'false','Hermes own default is replaced');
- assert.equal(readConfigValue(own,['platforms','telegram','enabled']),'true');
- const other=godspeedHermesSettings('platforms:\n  telegram:\n    gateway_restart_notification: maybe\n');
- assert.equal(readConfigValue(other,['platforms','telegram','gateway_restart_notification']),'maybe');
- assert.equal(godspeedHermesSettings(other),other);
-});
-
 test('a value the owner set themselves stays',()=>{
  const owner=godspeedHermesSettings('compression:\n  threshold_tokens: 150000\n');
  assert.equal(readConfigValue(owner,['compression','threshold_tokens']),'150000');

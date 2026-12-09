@@ -342,12 +342,6 @@ export const QUICK_ALIASES=[['radar','/mc-radar'],['subs','/subscription-review'
 //   footer on how to stop the job (9 November 2026): Hermes wraps what a routine delivers unless
 //   cron.wrap_response is false, so the owner got a code in each one, and the words the notebook
 //   records for the chat (godspeed-cron-provider.py) were not the words he read.
-// - A second message after every restart of the gateway (9 December 2026, Hermes 1.0): the Telegram
-//   runner restarts the gateway when the owner names a city (a time-zone change), and Hermes then
-//   sends "Gateway online - Hermes is back and ready." about 14 seconds after the new one starts.
-//   platforms.telegram.gateway_restart_notification: false turns that ping off (gateway/config.py,
-//   gateway/run_notifications.py); the "shutting down" message does not read it and stays. A
-//   platforms.telegram block without enabled: true is a disabled platform, so writing it sets nothing up.
 export const COMPRESSION_THRESHOLD_TOKENS=100000;
 // Hermes' own words for true and false (gateway/display_config.py), plus YAML's bare off, and the
 // ways a file says a key holds nothing.
@@ -382,7 +376,6 @@ export function godspeedHermesSettings(text){
   [['display','platforms','telegram','long_running_notifications'],'false',HERMES_TRUE],
   [['compression','threshold_tokens'],String(COMPRESSION_THRESHOLD_TOKENS),HERMES_UNSET],
   [['cron','wrap_response'],'false',HERMES_TRUE],
-  [['platforms','telegram','gateway_restart_notification'],'false',HERMES_TRUE],
  ])if(hermesOwn(out,keys,defaults))out=setConfigValue(out,keys,value);
  return out;
 }

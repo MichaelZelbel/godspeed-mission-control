@@ -869,9 +869,6 @@ display:
       streaming: true
       interim_assistant_messages: false
       long_running_notifications: false
-platforms:
-  telegram:
-    gateway_restart_notification: false
 cron:
   provider: godspeed_notebook
   script_timeout_seconds: 9000
@@ -918,10 +915,6 @@ sed -i 's/^      streaming: true$/      streaming: false/' \
   "$S/lost-a-key/config-after-owner-change.yaml"
 refuses "a second run that switched Telegram's live draft off again" settings-on-install "$S/lost-a-key" \
   "display.platforms.telegram.streaming is false"
-
-copy "$S/good" "$S/pings-online"
-sed -i 's/^    gateway_restart_notification: false$/    gateway_restart_notification: true/'   "$S/pings-online/config-after-install.yaml"
-refuses "an install that left the gateway's \"online\" message on" settings-on-install "$S/pings-online"   "platforms.telegram.gateway_restart_notification is true"
 
 # ======================================================================= 2. night-tidy
 night_good() { # <folder>
