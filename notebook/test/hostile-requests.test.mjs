@@ -79,8 +79,8 @@ const setup=async t=>{
  let clock=1e12;const auth=new WebAuth(state,{token:'synthetic-setup-code',remote:true,now:()=>clock});
  const req=address=>({method:'POST',headers:{},socket:{remoteAddress:address}});
  const invite=(await auth.handle('/api/auth/bootstrap',req('203.0.113.9'),{token:'synthetic-setup-code'})).path.split('#invite=')[1];
- await auth.handle('/api/auth/setup',req('203.0.113.9'),{invite,username:'owner',password:'correct horse battery staple'});
- return {auth,req,tick:ms=>{clock+=ms;}};
+ const made=await auth.handle('/api/auth/setup',req('203.0.113.9'),{invite,username:'owner',password:'correct horse battery staple'});
+ return {auth,req,recovery:made.recovery_code,tick:ms=>{clock+=ms;}};
 };
 const guess=async(auth,req,address,password)=>auth.handle('/api/login',req(address),{username:'owner',password}).then(()=>200,e=>e.status);
 
@@ -116,4 +116,55 @@ test('the password-checking line is capped and answers 429 when full',async t=>{
  // Different usernames and addresses so only the line, not the per-address wait, can refuse.
  const results=await Promise.all(Array.from({length:120},(_,i)=>auth.handle('/api/login',req('2001:db8:'+i.toString(16)+'::1'),{username:'user'+i+'x',password:'wrong '+i}).then(()=>200,e=>e.code+':'+e.status)));
  assert.ok(results.some(r=>r==='RATE_LIMIT:429'));
+});
+
+// An address that signed in before is not held out by what strangers do.
+const OWNER='correct horse battery staple';
+test('one address re-guessing every 15 minutes for hours never keeps the owner out of an address that signed in before',async t=>{
+ const {auth,req,tick}=await setup(t);
+ assert.equal(await guess(auth,req,'192.0.2.7',OWNER),200);
+ const owner=[];
+ for(let round=0;round<14;round++){
+  // The attacker guesses again the moment the last wait ends, and keeps every wait at its longest.
+  for(let i=0;i<3;i++)await guess(auth,req,'198.51.100.'+(1+(round*3+i)%40),'guess '+round+' '+i);
+  await guess(auth,req,'198.51.100.99','guess again '+round);
+  owner.push(await guess(auth,req,'192.0.2.7',OWNER));
+  tick(15*60000+1);
+ }
+ assert.deepEqual(owner,Array(14).fill(200));
+});
+
+test('the same for account recovery: a known address is not shut out by one address that keeps failing it',async t=>{
+ const {auth,req,recovery,tick}=await setup(t);
+ assert.equal(await guess(auth,req,'192.0.2.7',OWNER),200);
+ const recover=(address,code)=>auth.handle('/api/auth/recover',req(address),{recovery_code:code,username:'owner',password:OWNER}).then(()=>200,e=>e.status);
+ for(let round=0;round<8;round++){for(let i=0;i<12;i++)await recover('198.51.100.'+(1+i),'WRONG-'+round+'-'+i);if(round<7)tick(15*60000+1);}
+ assert.equal(await recover('198.51.100.50','WRONG'),429,'a stranger is held');
+ assert.equal(await recover('192.0.2.7',recovery),200);
+});
+
+test('a flood of failures from many addresses does not slow an address that signed in before',async t=>{
+ const {auth,req}=await setup(t);
+ assert.equal(await guess(auth,req,'192.0.2.7',OWNER),200);
+ for(let i=0;i<1100;i++)auth.failures.failed('203.0.'+Math.floor(i/250)+'.'+(i%250),'someone'+i);
+ assert.equal(await guess(auth,req,'192.0.2.99',OWNER),429,'a new address waits while the flood lasts');
+ assert.equal(await guess(auth,req,'192.0.2.7',OWNER),200);
+});
+
+test('the addresses that signed in are kept with the sessions, so a restart keeps them',async t=>{
+ const {auth,req}=await setup(t);
+ assert.equal(await guess(auth,req,'2001:db8:5:6::1',OWNER),200);
+ const again=new WebAuth(path.dirname(auth.file),{token:'synthetic-setup-code',remote:true,now:()=>1e12+1000});
+ assert.equal(again.knownAddress(limitKey('2001:db8:5:6:ffff::2')),true);assert.equal(again.knownAddress('198.51.100.1'),false);
+});
+
+test('a form post to the MCP door is refused and creates nothing',async t=>{
+ const {base,root}=await start(t);
+ const call={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'capture_note',arguments:{content:'planted by a form post'}}};
+ const files=()=>{const out=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true}))e.isDirectory()?walk(path.join(d,e.name)):out.push(path.join(d,e.name));};walk(root);return out.filter(f=>fs.readFileSync(f,'utf8').includes('planted by a form post'));};
+ const refused=await fetch(base+'/mcp',{method:'POST',headers:{'Content-Type':'text/plain','Sec-Fetch-Mode':'navigate','Sec-Fetch-Dest':'document'},body:JSON.stringify(call)});
+ assert.equal(refused.status,403);assert.equal(files().length,0);
+ // A program that sends no Sec-Fetch headers still reaches it.
+ const list=await fetch(base+'/mcp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})});
+ assert.equal(list.status,200);
 });

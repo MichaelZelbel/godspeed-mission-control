@@ -510,13 +510,13 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if (req.headers.origin && !signInPress) { let from = null; try { from = new URL(req.headers.origin).host; } catch {} if (from !== req.headers.host) return 'Cross-site requests are refused'; }
     return null;
   };
-  // A browser marks a page load, a frame or a form post as a document navigation. The notebook's own screens
+  // A browser marks a page load, a frame or a form post as a document navigation. The MCP door (/mcp) reads any body as JSON and takes the session cookie too, so it is guarded like /api/. The notebook's own screens
   // call the API with fetch(), which is never one, so any change to the API that arrives as a navigation is a form
   // posted from some page on this address (a clipped web page, say) and is refused before its body is read. Programs
   // such as the Telegram runner and the command line send no Sec-Fetch headers and are not touched. The one-time
   // sign-in page (/login/<code>) is a real form target, and it is not under /api/.
   const formNavigation = (req, route) => {
-    if (!route.startsWith('/api/') || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return false;
+    if (!(route.startsWith('/api/') || route === '/mcp') || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return false;
     const mode = String(req.headers['sec-fetch-mode'] || '').toLowerCase(), dest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
     return mode === 'navigate' || ['document', 'iframe', 'frame'].includes(dest);
   };

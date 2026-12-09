@@ -90,12 +90,15 @@ class Failures {
     const n = (this.inflight.get(address) || 0) - 1; if (n > 0) this.inflight.set(address, n); else this.inflight.delete(address);
     if (user) { const m = (this.userFlying.get(user) || 0) - 1; if (m > 0) this.userFlying.set(user, m); else this.userFlying.delete(user); }
   }
-  wait(address, user) {
+  wait(address, user, known = false) {
     const now = this.now(), own = this.entry(this.addresses, address), flying = this.inflight.get(address) || 0;
     // The per-account and the global limits apply to every attempt, a new
     // address included. Nothing here waits longer than LONGEST, which is also
     // the longest a single address can be made to wait.
     let until = (own ? own.last : now) + delay((own ? own.count : 0) + flying, FREE);
+    // An address that signed in before keeps only its own wait. The account and overall waits are shared by
+    // everyone, so a stranger who keeps guessing could otherwise hold the owner out for good.
+    if (known) return Math.max(0, Math.min(until - now, LONGEST));
     const named = user ? this.entry(this.users, user) : null, userFlying = user ? this.userFlying.get(user) || 0 : 0;
     if (named || userFlying) until = Math.max(until, (named ? named.last : now) + delay((named ? named.count : 0) + userFlying, USER_FREE));
     this.recent = this.recent.filter(at => at > now - WINDOW);
@@ -127,12 +130,22 @@ export class WebAuth {
   configured() { return !!this.read().owner; }
   // Runs one credential check under the limits: refused while this address
   // must wait, counted when the check fails, forgotten when it succeeds.
-  async limited(req, user, check) {
-    const address = limitKey(clientAddress(req, this.proxies)), wait = this.failures.wait(address, user);
+  // The addresses (the same /64-or-IPv4 key the limits count by) that signed in, kept 30 days with the
+  // sessions so a restart keeps them. They skip the account, recovery and overall limits.
+  knownAddress(key) { try { return (this.read().known?.[key] || 0) > this.now(); } catch { return false; } }
+  rememberAddress(key) {
+    const data = this.read(), now = this.now();
+    data.known = Object.fromEntries(Object.entries(data.known || {}).filter(([, until]) => until > now));
+    data.known[key] = now + 30 * 86400000;
+    for (const old of Object.keys(data.known).slice(0, Math.max(0, Object.keys(data.known).length - 200))) delete data.known[old];
+    this.save(data);
+  }
+  async limited(req, user, check, remember = !!user) {
+    const address = limitKey(clientAddress(req, this.proxies)), wait = this.failures.wait(address, user, this.knownAddress(address));
     if (wait > 0) throw fail(wait <= 60000 ? 'Too many attempts. Wait a minute, then try again.' : 'Too many attempts. Wait ' + Math.ceil(wait / 60000) + ' minutes, then try again.', 429, 'RATE_LIMIT');
     // Counted before the check runs, so attempts fired at once see each other.
     this.failures.begin(address, user);
-    try { const result = await check(); this.failures.succeeded(address); return result; }
+    try { const result = await check(); this.failures.succeeded(address); if (remember) this.rememberAddress(address); return result; }
     catch (error) { if (error.status === 401 || error.status === 403) this.failures.failed(address, user); throw error; }
     finally { this.failures.end(address, user); }
   }
@@ -190,7 +203,7 @@ export class WebAuth {
         data.invitations = {}; data.sessions = {};
         return { ok: true, recovery_code: code, cookie: this.startSession(data, input.remember === true) };
       } finally { this.busy = false; }
-    });
+    }, true);
     if (route === '/api/login' && req.method === 'POST') return this.limited(req, username(input.username) || null, async () => {
       const data = this.read();
       // Old installer helpers can create a private setup link until the owner is created.
