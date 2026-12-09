@@ -30,6 +30,15 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.41
+
+Hermes 1.0, and Hermes updates that happen.
+
+- Godspeed works on Hermes 1.
+- One place in the product names the Hermes release this Godspeed was tested with, v1.
+- The Docker server's image is built on the Hermes 1.
+- The updater takes updates again: it waits a week from the day your Hermes fell behind instead of waiting for a release that is a week old; it moves to a new main version once the Godspeed you run names that version as tested; and Settings says in one plain line why an update is waiting, if one is (ticket 05).
+
 ## New in 2.0.0-beta.40
 
 Ask before sending.
