@@ -26,7 +26,8 @@ FASTER_CHAT="streaming.enabled=true
 display.platforms.telegram.streaming=true
 display.platforms.telegram.interim_assistant_messages=false
 display.platforms.telegram.long_running_notifications=false
-compression.threshold_tokens=100000"
+compression.threshold_tokens=100000
+platforms.telegram.gateway_restart_notification=false"
 
 act() {
   fresh_evidence
