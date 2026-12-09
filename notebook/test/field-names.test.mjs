@@ -248,7 +248,11 @@ test('the daily closing ends the older of two current values across names and st
 test('a world subject is a notebook person by the id the import kept, or by their one name; a name two people share stays its own',t=>{
   const {root,store,query}=offline(t);
   const lea=store.save('contacts',{name:'Fictional Lea'}),merged=store.save('contacts',{name:'Fictional Lea (old card)',merged_into:lea.id});
-  store.save('contacts',{name:'Fictional Twin'});store.save('contacts',{name:'Fictional Twin'});
+  // Two cards with one name are one person, the older standing for them (world-copy.mjs), so the two
+  // cards must be made in two different milliseconds: in one they tie on created_at, and which is the
+  // older was then the order they happen to be listed in (a fast test machine failed this, 8 December 2026).
+  const nextMillisecond=()=>{const from=Date.now(),end=performance.now()+5;while(Date.now()===from&&performance.now()<end);};
+  store.save('contacts',{name:'Fictional Twin'});nextMillisecond();store.save('contacts',{name:'Fictional Twin'});
   worldFile(root,'entities','lea.md',{slug:'lea',name:'Fictional Lea',menerio_id:merged.id});
   worldFile(root,'entities','twin.md',{slug:'twin',name:'Fictional Twin'});
   worldFile(root,'claims','lea--location--2026-04-01.md',{subject:'lea',attribute:'location',value:'Fictional Port',valid_from:'2026-04-01'});
