@@ -51,6 +51,12 @@ test('a second citation of the same item reuses its number; an item without a li
   assert.ok(!/\[\d+\] Anna/.test(r.text));
 });
 
+test('one item cited twice in a line is marked once', () => {
+  const d = sample();
+  d.day[0].cites = ['n1', 'n2', 'n1'];
+  assert.match(render(d).text, /Call at 10:00\. \[1\]\[2\]\n/);
+});
+
 test('the result lists the options and the cited ids', () => {
   const r = render(sample());
   assert.deepEqual(r.cited, ['n1', 'm1', 'n2', 'w1', 'w2', 'd2', 'd1']);
@@ -82,6 +88,8 @@ test('each refusal comes back for its own bad draft', () => {
   one(bad(d => d.main[0].happened.text = 'See https://x.test now.'), /no web address/);
   one(bad(d => d.day[0].text = 'Visit www.x.test'), /no web address/);
   one(bad(d => d.world[1].text = 'Quiet \u2014 mostly.'), /no em dash/);
+  assert.ok(bad(d => d.main[0].means.likelihood = 'likely, see https://x.test').some(e => /no web address/.test(e)));
+  one(checkDraft((() => { const d = sample(); d.main[0].means.likelihood = 'likely www.x.test'; return d; })(), {items, labels}), /no web address/);
   assert.match(check(null)[0], /JSON object/);
 });
 

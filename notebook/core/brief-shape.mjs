@@ -46,7 +46,7 @@ export function checkDraft(draft, {items = [], labels, limit, likelihoods} = {})
   const texts = [];
   main.forEach((m, k) => {
     const where = 'Main item ' + (k + 1);
-    texts.push(m?.headline, m?.happened?.text, m?.means?.text, m?.recommend?.why, m?.recommend?.when);
+    texts.push(m?.headline, m?.happened?.text, m?.means?.text, m?.means?.likelihood, m?.recommend?.why, m?.recommend?.when);
     if (!str(m?.headline)) errors.push(where + ' has no headline.');
     if (!str(m?.happened?.text) || !arr(m?.happened?.cites).length) errors.push(where + ': "happened" must cite at least one collected item by id.');
     checkCites(where + ' ("happened")', m?.happened?.cites);
@@ -69,7 +69,7 @@ export function checkDraft(draft, {items = [], labels, limit, likelihoods} = {})
   if (texts.some(t => String(t ?? '').includes('\u2014'))) errors.push('Write no em dash; use a comma, a colon or a full stop.');
   const max = cap(limit ?? DEFAULT_LIMIT);
   if (main.length && max != null) {
-    const alone = build({main, world: [], day: [], more: 0}, items, labelsOf(labels), {}, 0, 0);
+    const alone = build({main, world: [], day: [], more: 0}, items, labelsOf(labels), {}, 0);
     const size = measure(alone.body, limit ?? DEFAULT_LIMIT);
     if (size > max) errors.push('The main items alone are ' + size + (limit?.chars != null ? ' characters' : ' words') + ', over the limit of ' + max + '. Shorten them.');
   }
@@ -82,7 +82,7 @@ function build(draft, items, L, drop, extra) {
   const byId = new Map(arr(items).map(i => [String(i?.id), i]));
   const links = [], urlNumber = new Map(), cited = [];
   const mark = cites => {
-    let out = '';
+    let out = '';const seen=new Set();
     for (const id of arr(cites).map(String)) {
       const item = byId.get(id);
       if (!item) continue;
@@ -91,7 +91,7 @@ function build(draft, items, L, drop, extra) {
       if (!url) { out += ' (' + (str(item.from) || str(item.source) || id) + ')'; continue; }
       if (!urlNumber.has(url)) { urlNumber.set(url, links.length + 1); links.push({n: links.length + 1, id, url, item}); }
       const tag = '[' + urlNumber.get(url) + ']';
-      if (!out.endsWith(tag)) out += (out.endsWith(']') ? '' : ' ') + tag;
+      if (!seen.has(tag) && seen.add(tag)) out += (out.endsWith(']') ? '' : ' ') + tag;
     }
     return out;
   };
