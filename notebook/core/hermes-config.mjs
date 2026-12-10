@@ -359,6 +359,10 @@ export function godspeedHermesSettings(text){
  out=setConfigValue(out,['agent','disabled_toolsets'],'['+wanted.map(n=>JSON.stringify(n)).join(', ')+']');
  out=setConfigValue(out,['tools','tool_search','enabled'],'"off"');
  out=setConfigValue(out,['cron','provider'],CRON_PROVIDER);
+ // The brief never enters the chat AI's conversation (2.0.0-beta.44): a brief that quotes mail would sit there as if
+ // the owner had written it. A chosen option reaches the AI in Godspeed's own words (core/brief-options.mjs); "what did
+ // item 3 mean?" is answered from the saved brief (godspeed-brief). Off on every wiring, also where it was on.
+ out=setConfigValue(out,['cron','mirror_delivery'],'false');
  // /radar and /subs, which the radar and subscription recipes give a person to type, answered
  // "Unknown command" in Telegram (18 October 2026): Hermes names a recipe's command after the recipe,
  // /mc_radar and /subscription_review. Each is now also a short name for its recipe (Hermes'
