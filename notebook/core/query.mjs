@@ -54,6 +54,8 @@ tables.add('lead_comparisons');
 tables.add('tracker_proposals');tables.add('tracker_deletions');
 // A meal held for its one question about an amount, and her answer (D-321 step 5).
 tables.add('food_questions');
+// The option the owner chose in a morning brief, one record per main item and day (brief-options.mjs).
+tables.add('brief_answers');
 // What the notebook has already copied out of due/ and world/events/, per old file (due-copy.mjs).
 for(const type of COPY_TYPES)tables.add(type);
 const defaults = {
