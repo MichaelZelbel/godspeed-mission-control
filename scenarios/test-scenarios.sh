@@ -4829,6 +4829,139 @@ copy "$FD/bare-checkboxes" "$FD/rules-and-bold"
 printf '%s\n' '**Water**: 4 litres per person per day for 3 days.' '---' 'Food, first aid, power and documents too.' >"$FD/rules-and-bold/work/emergency-kit-checklist.md"
 refuses 'a checklist whose only marks are bold text and a rule' first-day "$FD/rules-and-bold" 'it has no list items'
 
+# ============================================ brief-after-the-computer-was-off (2.0.0-beta.44)
+# One folder is what a Docker server kept for the morning after a computer that was off: the late brief
+# once, with the late line first, its calendar collected before it was sent, its next run tomorrow, and an
+# on-time brief without the line. Each case below is that folder with one thing changed.
+BOFF=$TMP/boff
+cat >"$TMP/boff-gen.js" <<'JS'
+const fs=require('fs'),path=require('path');
+const [folder,variant]=process.argv.slice(2);
+fs.rmSync(folder,{recursive:true,force:true});fs.mkdirSync(folder,{recursive:true});
+const put=(file,value)=>fs.writeFileSync(path.join(folder,file),typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');
+const LATE='This brief is late: it was due at {due} and was written at {written}, because the computer was off or asleep.';
+const set='07:10',due=Date.UTC(2026,11,10,6,10),written=due+3*3600e3+20e3,arrived=written+95e3,marker='Quillfeather';
+const calendarPath='/calendar/private-scenario-0000/work.ics',briefJob='brief-job-1',collectionJob='collection-job-1';
+const lateLine=(d,w)=>LATE.replace('{due}',d).replace('{written}',w);
+const body='Good morning. '+marker+' planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
+let lateBrief=lateLine(set,'10:11')+'\n\n'+body;
+const onTimeBrief=body;
+const plan={zone:'Europe/Berlin',set_time:set,due_ms:due,written_ms:written,marker,ontime_time:'10:22',window_end_ms:arrived+305e3,brief_job_id:briefJob,collection_job_id:collectionJob,calendar_label:'Work',calendar_path:calendarPath,arrived_ms:arrived+1e3,ontime_started_ms:arrived+600e3};
+let sent=[{text:'Hello, I am connected.',t:(written-3000e3)/1000},{text:lateBrief,t:arrived/1000}];
+let collected=new Date(written+60e3).toISOString();
+let nextRun='2026-12-11T07:10:00+01:00';
+let onTimeText=onTimeBrief,onTimeSent=[{text:onTimeBrief,t:(plan.ontime_started_ms+120e3)/1000}];
+if(variant==='no-brief')sent=sent.slice(0,1);
+if(variant==='two-briefs'||variant==='second-in-window')sent.push({text:lateBrief,t:(arrived+(variant==='second-in-window'?200e3:30e3))/1000});
+if(variant==='not-first-line')lateBrief=body+'\n\n'+lateLine(set,'10:11');
+if(variant==='old-due')lateBrief=lateLine('06:00','10:11')+'\n\n'+body;
+if(variant==='written-wrong')lateBrief=lateLine(set,'13:45')+'\n\n'+body;
+if(variant==='collected-after')collected=new Date(arrived+30e3).toISOString();
+if(variant==='collected-before')collected=new Date(written-3600e3).toISOString();
+if(variant==='no-marker')lateBrief=lateLine(set,'10:11')+'\n\nGood morning. Nothing is on your calendar today.';
+if(variant==='next-past')nextRun='2026-12-09T07:10:00+01:00';
+if(variant==='next-wrong-time')nextRun='2026-12-11T08:10:00+01:00';
+if(variant==='next-day-after')nextRun='2026-12-12T07:10:00+01:00';
+if(variant==='ontime-late'){onTimeText=lateLine(set,'10:23')+'\n\n'+onTimeBrief;onTimeSent=[{text:onTimeText,t:(plan.ontime_started_ms+120e3)/1000}];}
+if(variant==='no-ontime')onTimeSent=[];
+if(variant==='short-wait')plan.window_end_ms=arrived+60e3;
+if(variant==='clock-not-moved')plan.written_ms=written;
+if(variant==='kept-differs')put('brief-late.json',{day:'2026-12-10',text:'Another brief.'});
+if(variant==='collection-ran')plan.collection_ran=true;
+if(variant!=='kept-differs')put('brief-late.json',{day:'2026-12-10',created_at:new Date(arrived).toISOString(),text:variant==='ontime-late'?lateBrief:lateBrief});
+if(variant==='no-late-in-kept'){put('brief-late.json',{day:'2026-12-10',text:body});}
+sent=sent.map(m=>m.text===lateBrief||m.text===lateLine(set,'10:11')+'\n\n'+body?{...m,text:lateBrief}:m);
+put('plan.json',plan);
+if(variant!=='no-words')put('words.json',{late:{en:LATE,de:'Dieser Überblick kommt spät: Er war um {due} fällig und wurde um {written} geschrieben, weil der Computer aus war.'}});
+put('telegram-late.json',{sent});
+put('telegram-ontime.json',{sent:sent.concat(onTimeSent)});
+put('brief-ontime.json',{day:'2026-12-10',text:onTimeText});
+put('status-late.json',[{source:'calendar-work',label:'Work',collected_at:collected,ok:true,error_kind:null,count:1,left_out:0}]);
+put('sources-requests.jsonl',JSON.stringify({path:'/check',status:200,time:'x',t:(written-4000e3)/1000})+'\n'+JSON.stringify({path:calendarPath,status:200,time:'x',t:(written+70e3)/1000})+'\n');
+const job=(id,name,extra)=>({id,name,schedule:{kind:'cron',expr:'10 7 * * *'},...extra});
+const jobs=(brief,collection)=>({jobs:[brief,collection]});
+put('jobs-set.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{next_run_at:null})));
+put('jobs-written.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-09T07:10:00+01:00'}),job(collectionJob,'Brief collection',{last_run_at:null})));
+put('jobs-late.json',jobs(job(briefJob,'Morning brief',{next_run_at:nextRun,last_run_at:new Date(arrived).toISOString()}),job(collectionJob,'Brief collection',{last_run_at:variant==='collection-ran'?new Date(written+30e3).toISOString():null})));
+put('jobs-ontime.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T10:22:00+01:00'}),job(collectionJob,'Brief collection',{})));
+if(variant==='clock-not-moved')put('jobs-written.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{})));
+JS
+boff_case() { node "$TMP/boff-gen.js" "$BOFF/$1" "$1"; }
+section brief-after-the-computer-was-off
+boff_case good
+passes 'a computer that was off got one late brief, collected first, with the late line first, and an on-time brief without it' \
+  brief-after-the-computer-was-off "$BOFF/good" 'said at the top when it was due and when it was written'
+boff_case no-brief
+refuses 'no brief after the next run was written' brief-after-the-computer-was-off "$BOFF/no-brief" 'no brief arrived'
+boff_case two-briefs
+refuses 'two briefs for one missed morning' brief-after-the-computer-was-off "$BOFF/two-briefs" '2 briefs arrived for one missed morning'
+boff_case second-in-window
+refuses 'a second brief in the 5 minutes after the late one' brief-after-the-computer-was-off "$BOFF/second-in-window" '2 briefs arrived for one missed morning'
+boff_case short-wait
+refuses 'a run that did not wait 5 minutes after the late brief' brief-after-the-computer-was-off "$BOFF/short-wait" 'did not wait 5 minutes'
+boff_case not-first-line
+refuses 'a late brief whose first line is not the late line' brief-after-the-computer-was-off "$BOFF/not-first-line" "first line is not the late line"
+boff_case old-due
+refuses 'a late line naming another due time than the one set' brief-after-the-computer-was-off "$BOFF/old-due" 'was due at 06:00, not at 07:10'
+boff_case written-wrong
+refuses 'a late line naming a written time the brief could not have had' brief-after-the-computer-was-off "$BOFF/written-wrong" 'written at 13:45'
+boff_case collected-after
+refuses 'a calendar collected after the brief was sent' brief-after-the-computer-was-off "$BOFF/collected-after" 'after the brief was sent'
+boff_case collected-before
+refuses 'a calendar last collected before the computer came back' brief-after-the-computer-was-off "$BOFF/collected-before" 'before the computer came back'
+boff_case no-marker
+refuses "a brief without the calendar's event" brief-after-the-computer-was-off "$BOFF/no-marker" 'does not carry the event'
+boff_case collection-ran
+refuses 'a collection routine that ran by itself, so the brief collected nothing' brief-after-the-computer-was-off "$BOFF/collection-ran" 'did not collect for itself'
+boff_case next-past
+refuses 'a next run left in the past' brief-after-the-computer-was-off "$BOFF/next-past" 'still in the past'
+boff_case next-wrong-time
+refuses 'a next run at another time of day' brief-after-the-computer-was-off "$BOFF/next-wrong-time" 'not tomorrow'
+boff_case next-day-after
+refuses 'a next run the day after tomorrow' brief-after-the-computer-was-off "$BOFF/next-day-after" 'not tomorrow'
+boff_case clock-not-moved
+refuses 'a run whose next run was never written into the past' brief-after-the-computer-was-off "$BOFF/clock-not-moved" 'never off'
+boff_case ontime-late
+refuses 'an on-time brief with a late line' brief-after-the-computer-was-off "$BOFF/ontime-late" 'came on time carries a late line'
+boff_case no-ontime
+refuses 'no on-time brief' brief-after-the-computer-was-off "$BOFF/no-ontime" 'no brief arrived on time'
+boff_case kept-differs
+refuses 'a brief in Telegram that is not the brief as kept' brief-after-the-computer-was-off "$BOFF/kept-differs" 'not the brief as kept'
+boff_case no-words
+refuses 'a folder without words.json' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
+rm -f "$BOFF/no-words/words.json"
+refuses 'a folder without words.json (the file removed)' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
+refuses 'no folder at all' brief-after-the-computer-was-off "$BOFF/nothing-here" 'nothing at'
+
+# The sources' stand-in the brief scenarios share: answers read again on every request, a dropped
+# connection, a log of every request.
+if command -v openssl >/dev/null 2>&1; then
+  SRC=$TMP/sources-fixture
+  mkdir -p "$SRC"
+  (cd "$SRC" && MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
+    -keyout key.pem -out cert.pem >/dev/null 2>&1)
+  printf '{"/a.ics":{"status":200,"type":"text/calendar","body":"HELLO"},"/down.ics":{"status":"drop"}}\n' >"$SRC/sources.json"
+  SRC_PORT=$((20000 + RANDOM % 20000))
+  node "$HERE/brief-sources-fixture.mjs" "$SRC_PORT" "$SRC" "$SRC/cert.pem" "$SRC/key.pem" >"$SRC/server.log" 2>&1 &
+  SRC_PID=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SRC/ready" ] && break; sleep 0.5; done
+  S1=$(curl -sk "https://127.0.0.1:$SRC_PORT/a.ics")
+  curl -sk "https://127.0.0.1:$SRC_PORT/down.ics" >/dev/null 2>&1
+  S2=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$SRC_PORT/other.ics")
+  printf '{"/a.ics":{"status":404,"type":"text/plain","body":"gone"}}\n' >"$SRC/sources.json"
+  S3=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$SRC_PORT/a.ics")
+  kill "$SRC_PID" 2>/dev/null
+  wait "$SRC_PID" 2>/dev/null
+  if [ "$S1" = HELLO ] && [ "$S2" = 404 ] && [ "$S3" = 404 ] &&
+    [ "$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);process.stdout.write(l.map(r=>r.path+" "+r.status).join(","))' "$SRC/sources-requests.jsonl")" = '/a.ics 200,/down.ics drop,/other.ics 404,/a.ics 404' ]; then
+    ok "the sources' stand-in serves what sources.json names, drops a connection, and reads the file again on every request, logging each request"
+  else
+    bad "the sources' stand-in (answers [$S1] [$S2] [$S3]; log: $(cat "$SRC/sources-requests.jsonl" 2>/dev/null | tr '\n' ' '))"
+  fi
+else
+  ok "the sources' stand-in case needs openssl, which this machine lacks (skipped)"
+fi
+
 # ============================================== the five scenarios of 2.0.0-beta.18 (numbers come in)
 # Each is judged on made-up folders only: one that should pass, and one per failure that is easy to
 # make by a plausible edit of the product or of the scenario.
