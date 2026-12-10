@@ -1378,6 +1378,54 @@ def test_fake_api_record_is_atomic():
             srv.shutdown()
 
 
+def test_fake_api_refuses_sends():
+    token = "123:refuse-token"
+    with tempfile.TemporaryDirectory() as d:
+        refuse = os.path.join(d, "refuse.json")
+        fk = fake_telegram.Fake(token, {"users": USERS}, None, refuse)
+        srv = fake_telegram.serve(fk)
+        api = "http://127.0.0.1:%d" % srv.server_address[1]
+        try:
+            def send(chat, text):
+                req = urllib.request.Request(api + "/bot%s/sendMessage" % token,
+                                             data=json.dumps({"chat_id": chat, "text": text}).encode(),
+                                             headers={"Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(req) as r:
+                        return r.status, json.loads(r.read())
+                except urllib.error.HTTPError as error:
+                    return error.code, json.loads(error.read())
+            check("with no refuse file every send is delivered", send(111, "one")[0] == 200)
+            with open(refuse, "w", encoding="utf-8") as f:
+                json.dump({"method": "sendMessage", "chat": 111, "times": 2, "code": 403,
+                           "description": "Forbidden: bot was blocked by the user"}, f)
+            code, body = send(111, "two")
+            check("the first send to the owner is refused with the file's error",
+                  code == 403 and body == {"ok": False, "error_code": 403, "description": "Forbidden: bot was blocked by the user"})
+            check("a send to another chat is delivered while the owner's are refused", send(222, "other")[0] == 200)
+            check("the second send to the owner is refused", send(111, "three")[0] == 403)
+            code, body = send(111, "four")
+            check("the third send to the owner is delivered", code == 200 and body["ok"] is True)
+            check("a refused send is not kept as sent, and is kept as refused",
+                  [m["text"] for m in fk.sent] == ["one", "other", "four"]
+                  and [r["text"] for r in fk.refused] == ["two", "three"] and all(r["code"] == 403 for r in fk.refused))
+            marked = [r for r in fk.requests if r.get("refused")]
+            check("the request log marks the two refused sends and no other", len(marked) == 2 and all(r["code"] == 403 for r in marked))
+            fk.save()
+            with open(refuse, "w", encoding="utf-8") as f:
+                json.dump({"method": "sendMessage", "chat": 111, "times": 1, "code": 403, "description": "Forbidden"}, f)
+            os.utime(refuse, (time.time() + 5, time.time() + 5))
+            check("writing the file again starts the count again", send(111, "five")[0] == 403 and send(111, "six")[0] == 200)
+            os.unlink(refuse)
+            check("without the file the owner's sends are delivered again", send(111, "seven")[0] == 200)
+        finally:
+            srv.shutdown()
+    plain = fake_telegram.Fake(token, {"users": USERS})
+    plain.request("sendMessage", True, {"chat_id": 111, "text": "x"})
+    check("a stand-in started without --refuse refuses nothing and keeps no refused list",
+          plain.refusal("sendMessage", {"chat_id": 111, "text": "x"}) is None and plain.refused == [])
+
+
 if __name__ == "__main__":
     test_codes()
     test_telegram_api_endpoint()
@@ -1405,6 +1453,7 @@ if __name__ == "__main__":
     test_nothing_to_do()
     test_fake_api_evidence()
     test_fake_api_record_is_atomic()
+    test_fake_api_refuses_sends()
     print()
     if FAILS:
         print("%d FAILED" % FAILS)

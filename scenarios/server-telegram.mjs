@@ -129,7 +129,7 @@ async function setup(){
   // It is deliberately the stage image's copy, just as the full-candidate proof does.
   inServer(['sh','-c','pkill -f [g]odspeed-scenario-telegram.py 2>/dev/null || true']);
   inServer(['cp','/opt/godspeed/kit/docker/test/fake-telegram.py','/tmp/godspeed-scenario-telegram.py']);
-  inServer(['sh','-c',`python3 /tmp/godspeed-scenario-telegram.py --port 8081 --token ${JSON.stringify(token)} --scenario /tmp/godspeed-scenario-telegram.json --record /tmp/godspeed-scenario-telegram-record.json >/tmp/godspeed-scenario-telegram.log 2>&1 &`]);
+  inServer(['sh','-c',`python3 /tmp/godspeed-scenario-telegram.py --port 8081 --token ${JSON.stringify(token)} --scenario /tmp/godspeed-scenario-telegram.json --record /tmp/godspeed-scenario-telegram-record.json --refuse /tmp/godspeed-scenario-telegram-refuse.json >/tmp/godspeed-scenario-telegram.log 2>&1 &`]);
   const record=await waitFor('API',copyRecord,record=>record!==null && typeof record==='object',15);
   // A fake from before #275 writes its record without the request log every step below reads.
   if(!Array.isArray(record.requests)) throw Error("the installed fake Telegram API keeps no request log: the stage's server image is older than these scenarios");
