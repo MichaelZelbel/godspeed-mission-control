@@ -148,3 +148,15 @@ test('linkedinSenders lists the eight sender addresses', () => {
   assert.ok(linkedinSenders.includes('messages-noreply@linkedin.com'));
   assert.ok(linkedinSenders.every(a => a.endsWith('@linkedin.com')));
 });
+
+test('a comment email that also quotes the post below the comment keeps only the comment', () => {
+  const mail = mailOf('comment-de');
+  mail.text = 'Hallo Alex,\n\nJane Example hat deinen Beitrag kommentiert.\n\n„Erster Satz. Zweiter Satz.“\n\nDein Beitrag: „Ein Auszug aus dem Beitrag.“';
+  assert.equal(linkedinItem(mail, 'comment').what, 'Erster Satz. Zweiter Satz.');
+});
+
+test('a bare LinkedIn display name falls back to a name line, not the greeting', () => {
+  const mail = {from: 'LinkedIn <messages-noreply@linkedin.com>', subject: 's', text: 'Hi Alex,\n\nJane Example\n\n"Hi"',
+    links: ['https://www.linkedin.com/comm/feed/update/urn:li:activity:5?trk=eml-email_notification_single_commented_on_your_update_01-hero-0']};
+  assert.equal(linkedinItem(mail).from, 'Jane Example');
+});

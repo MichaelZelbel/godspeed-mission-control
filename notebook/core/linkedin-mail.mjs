@@ -26,8 +26,6 @@ export const linkedinSenders = Object.freeze([
   'editors-noreply@linkedin.com',
 ]);
 
-export const LINKEDIN_KINDS = Object.freeze(['comment', 'mention', 'message', 'new-message', 'invitation', 'impressions', 'left-out']);
-
 const COMMENT_MAX = 600;
 
 // ---- the sender ------------------------------------------------------------------------------
@@ -149,11 +147,11 @@ function pathLink(links, prefixes, keepComment = false) {
   return null;
 }
 
-function feedLink(links, wantComment) {
+// The feed update link of a comment or mention, the one with the comment's own address first.
+function commentLink(links) {
   const feed = links.filter(l => linkedinUrl(l)?.pathname.startsWith('/comm/feed/update/'));
-  const withComment = feed.find(l => linkedinUrl(l).searchParams.get('commentUrn'));
-  const pick = wantComment ? (withComment ?? feed[0]) : feed[0];
-  return pick ? cleanLink(pick, wantComment) : null;
+  const pick = feed.find(l => linkedinUrl(l).searchParams.get('commentUrn')) ?? feed[0];
+  return pick ? cleanLink(pick, true) : null;
 }
 
 // The person's name from the sender's display name ("Jane Example via LinkedIn"), else from the
@@ -162,20 +160,26 @@ function whoOf(mail) {
   const {name} = parseFrom(mail.from);
   const base = name.replace(/\s+via\s+LinkedIn\s*$/i, '').trim();
   if (base && !/^linkedin\b/i.test(base)) return base;
-  const first = String(mail.text ?? '').split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
+  // A greeting line ("Hi Alex,") is not a name.
+  const first = String(mail.text ?? '').split(/\r?\n/).map(l => l.trim()).find(l => l && !/[,:\uff0c\u3001]$/.test(l)) ?? '';
   return first.slice(0, 80);
 }
 
 const QUOTE_PAIRS = [['"', '"'], ['“', '”'], ['„', '“'], ['„', '”'], ['「', '」'], ['『', '』'], ['«', '»'], ['»', '«'], ['‘', '’']];
 
-// The whole comment: from the first opening quote to the last matching closing quote.
+// The whole comment: from the first opening quote to the first closing quote that ends the
+// paragraph (a quote of the post below the comment is not part of it); with none, to the last.
 function quotedComment(text) {
   const s = String(text ?? '').replace(/\r\n/g, '\n');
   let best = null;
   for (const [open, close] of QUOTE_PAIRS) {
     const a = s.indexOf(open);
     if (a < 0) continue;
-    const b = s.lastIndexOf(close);
+    let b = -1;
+    for (let i = s.indexOf(close, a + 1); i >= 0; i = s.indexOf(close, i + 1)) {
+      if (/^[ \t]*(\n[ \t]*\n|$)/.test(s.slice(i + 1))) { b = i; break; }
+    }
+    if (b < 0) b = s.lastIndexOf(close);
     if (b <= a) continue;
     if (!best || a < best.a) best = {a, b};
   }
@@ -205,7 +209,7 @@ export function linkedinItem(mail, kind = linkedinKind(mail)) {
 
   if (kind === 'comment' || kind === 'mention') {
     const comment = cut(quotedComment(mail.text), COMMENT_MAX);
-    return item(whoOf(mail), comment, feedLink(links, true));
+    return item(whoOf(mail), comment, commentLink(links));
   }
   if (kind === 'message') {
     return item(whoOf(mail), '', pathLink(links, ['/comm/messaging/thread/', '/comm/messaging/']));
