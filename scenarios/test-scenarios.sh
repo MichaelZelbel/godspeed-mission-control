@@ -4004,6 +4004,122 @@ copy "$B/good" "$B/no-chat"
 rm "$B/no-chat/chat-brief-2.txt"
 refuses 'a second question that was never answered' brief-asked-in-chat "$B/no-chat" 'chat-brief-2.txt is not in what the scenario kept'
 
+# ======================================================= brief-mornings-in-six-cities (2.0.0-beta.44)
+# Six cities, each with the brief's job in its zone, the minute that was set, the one brief the
+# Telegram stand-in received and the brief as kept. The folder is made by a small program so every
+# case below changes one thing in it.
+six_cities_good() { # <folder>
+  local folder=$1
+  rm -rf "$folder"
+  mkdir -p "$folder"
+  node - "$folder" <<'NODE'
+const fs=require('fs'),path=require('path'),folder=process.argv[2];
+const put=(f,v)=>fs.writeFileSync(path.join(folder,f),typeof v==='string'?v:JSON.stringify(v,null,1)+'\n');
+const w=(en,pt,de,hi,ja)=>({en,pt,de,hi,ja,es:en,fr:en,it:en,nl:en,ko:en,id:en,tr:en,ar:en});
+const table={
+ 'label.sources':w('Sources','Fontes','Quellen','स्रोत','出典'),
+ 'label.reply-hint':w("Answer with the option's number",'Responda com o número da opção','Antworte mit der Nummer der Option','विकल्प की संख्या के साथ उत्तर दें','選択肢の番号で答えてください'),
+ 'label.cost':w('Cost','Custo','Kosten','लागत','費用'),
+ 'label.risk':w('Risk','Risco','Risiko','जोखिम','リスク'),
+ 'closing.read':w('Read:','Lido:','Gelesen:','पढ़ा:','読んだもの:'),
+ 'closing.not-read':w('Not read:','Não lido:','Nicht gelesen:','नहीं पढ़ा:','読めなかったもの:')};
+put('words.json',table);
+const cities=[['los-angeles','Los Angeles','America/Los_Angeles','en'],['sao-paulo','São Paulo','America/Sao_Paulo','pt'],['berlin','Berlin','Europe/Berlin','de'],['mumbai','Mumbai','Asia/Kolkata','hi'],['tokyo','Tokyo','Asia/Tokyo','ja'],['sydney','Sydney','Australia/Sydney','en']];
+const hm=(s,z)=>new Intl.DateTimeFormat('en-GB',{timeZone:z,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(s*1000);
+cities.forEach(([id,name,zone,lang],i)=>{
+ const at=1796900000+i*3600,time=hm(at,zone),[h,m]=time.split(':');
+ const t=k=>table[k][lang];
+ put(`job-${id}.json`,{id:'brief-1',name:'Morning brief',schedule:{kind:'cron',expr:`${Number(m)} ${Number(h)} * * *`},timezone:zone});
+ put(`set-${id}.json`,{city:name,zone,language:lang,time,at_epoch:at,window_start:at-180});
+ const brief=['Good morning.',`1. Atlas. ${t('label.cost')}: low. ${t('label.risk')}: low.`,`${t('label.sources')}:`,'[1] Atlas Weekly https://news.example.invalid/atlas-or-river',t('label.reply-hint'),`${t('closing.read')} your notebook and journal.`].join('\n')+'\n';
+ put(`brief-${id}.txt`,brief);
+ put(`messages-${id}.json`,[{t:at-100,text:'The gateway started again.'},{t:at+70,text:brief}]);
+});
+NODE
+}
+six_cities_edit() { # <folder> <file> <node expression on the parsed json or the text, called d> [json|text]
+  node - "$1/$2" "$3" "${4:-json}" <<'NODE'
+const fs=require('fs'),[file,expr,kind]=process.argv.slice(2);
+let d=fs.readFileSync(file,'utf8');if(kind==='json')d=JSON.parse(d);
+d=eval(expr);
+fs.writeFileSync(file,kind==='json'?JSON.stringify(d,null,1)+'\n':d);
+NODE
+}
+# One change to what both Telegram received and the notebook kept.
+six_cities_both() { # <folder> <city id> <node expression on the text, called d>
+  six_cities_edit "$1" "brief-$2.txt" "$3" text
+  six_cities_edit "$1" "messages-$2.json" "d.map(m=>m.text.startsWith('Good')?Object.assign(m,{text:(d=>$3)(m.text)}):m)"
+}
+section brief-mornings-in-six-cities
+SC=$TMP/six-cities
+six_cities_good "$SC/good"
+passes 'six cities, each brief once at its minute, in its zone and language, closing line last, sent as kept' \
+  brief-mornings-in-six-cities "$SC/good" 'each of 6 cities got its brief once'
+
+copy "$SC/good" "$SC/utc-in-tokyo"
+six_cities_edit "$SC/utc-in-tokyo" job-tokyo.json 'Object.assign(d,{timezone:"Etc/UTC"})'
+refuses 'a job whose zone is Etc/UTC in Tokyo' brief-mornings-in-six-cities "$SC/utc-in-tokyo" "Tokyo: the brief's job is in zone Etc/UTC, not Asia/Tokyo"
+
+copy "$SC/good" "$SC/no-zone"
+six_cities_edit "$SC/no-zone" job-berlin.json '(delete d.timezone,d)'
+refuses 'a job made without a zone' brief-mornings-in-six-cities "$SC/no-zone" "Berlin: the brief's job is in zone (none)"
+
+copy "$SC/good" "$SC/ten-minutes-late"
+six_cities_edit "$SC/ten-minutes-late" messages-sydney.json 'd.map(m=>m.text.startsWith("Good")?Object.assign(m,{t:m.t+530}):m)'
+refuses 'a brief that came 10 minutes after its minute' brief-mornings-in-six-cities "$SC/ten-minutes-late" 'Sydney: the brief came 600 s after its minute'
+
+copy "$SC/good" "$SC/early"
+six_cities_edit "$SC/early" messages-mumbai.json 'd.map(m=>m.text.startsWith("Good")?Object.assign(m,{t:m.t-100}):m)'
+refuses 'a brief that came before its minute' brief-mornings-in-six-cities "$SC/early" 'Mumbai: the brief came 30 s before its minute'
+
+copy "$SC/good" "$SC/two-briefs"
+six_cities_edit "$SC/two-briefs" messages-tokyo.json '[...d,Object.assign({},d[1],{t:d[1].t+60})]'
+refuses 'two briefs in one window' brief-mornings-in-six-cities "$SC/two-briefs" 'Tokyo: 2 briefs reached Telegram, not one'
+
+copy "$SC/good" "$SC/no-brief"
+six_cities_edit "$SC/no-brief" messages-berlin.json 'd.slice(0,1)'
+refuses 'a window with no brief in it' brief-mornings-in-six-cities "$SC/no-brief" 'Berlin: no brief reached Telegram'
+
+copy "$SC/good" "$SC/english-sources"
+six_cities_both "$SC/english-sources" berlin 'd.replace("Quellen:","Sources:")'
+refuses 'a German brief with an English Sources label' brief-mornings-in-six-cities "$SC/english-sources" 'Berlin: the brief has no "Quellen" label'
+
+copy "$SC/good" "$SC/english-cost"
+six_cities_both "$SC/english-cost" sao-paulo 'd.replace("Custo:","Cost:")'
+refuses 'a Portuguese brief that still says Cost' brief-mornings-in-six-cities "$SC/english-cost" 'the brief has the English label "Cost" (label.cost) in a pt brief'
+
+copy "$SC/good" "$SC/english-sources-too"
+six_cities_both "$SC/english-sources-too" tokyo 'd.replace("出典:","出典:\nSources: more")'
+refuses 'a Japanese brief that has an English Sources line beside its own' brief-mornings-in-six-cities "$SC/english-sources-too" 'the brief has the English label "Sources" (label.sources) in a ja brief'
+
+copy "$SC/good" "$SC/no-hint"
+six_cities_both "$SC/no-hint" mumbai 'd.replace("विकल्प की संख्या के साथ उत्तर दें\n","")'
+refuses 'a brief with options and no reply hint' brief-mornings-in-six-cities "$SC/no-hint" 'Mumbai: the brief has no reply hint'
+
+copy "$SC/good" "$SC/closing-not-last"
+six_cities_both "$SC/closing-not-last" los-angeles 'd+"Have a good day.\n"'
+refuses 'a brief whose last line is not the closing line' brief-mornings-in-six-cities "$SC/closing-not-last" "Los Angeles: the brief's last line is not the closing line"
+
+copy "$SC/good" "$SC/closing-not-last-in-kept"
+six_cities_edit "$SC/closing-not-last-in-kept" brief-los-angeles.txt 'd+"Have a good day.\n"' text
+refuses 'a kept brief whose last line is not the closing line' brief-mornings-in-six-cities "$SC/closing-not-last-in-kept" "Los Angeles: the brief's last line is not the closing line"
+
+copy "$SC/good" "$SC/sent-differs"
+six_cities_edit "$SC/sent-differs" brief-sydney.txt 'd.replace("Good morning.","Good morning, early.")' text
+refuses 'a sent text that differs from the kept one' brief-mornings-in-six-cities "$SC/sent-differs" 'Sydney: the text Telegram received is not the brief as the notebook kept it'
+
+copy "$SC/good" "$SC/nothing-kept"
+: >"$SC/nothing-kept/brief-sydney.txt"
+refuses 'a city whose brief the notebook did not keep' brief-mornings-in-six-cities "$SC/nothing-kept" 'Sydney: the notebook kept no brief'
+
+copy "$SC/good" "$SC/no-words"
+rm "$SC/no-words/words.json"
+refuses 'a folder without words.json' brief-mornings-in-six-cities "$SC/no-words" 'words.json is not in what the scenario kept'
+
+copy "$SC/good" "$SC/no-job"
+rm "$SC/no-job/job-mumbai.json"
+refuses "a city without Hermes' record of its job" brief-mornings-in-six-cities "$SC/no-job" 'job-mumbai.json is not in what the scenario kept'
+
 # ======================================================= talk-prep-honest (2.0.0-beta.16)
 TALK_SENTENCE='The preparation for this talk is not ready: the second check did not pass.'
 PREP_A_OPENING='Good evening. Tonight: your LDL result, the half hour of sleep, and one thing to try.'
