@@ -19,8 +19,10 @@ export function privateFile(relative,text){
 // The journal add-on keeps its entries under routines/journal/entries/<year>/<month>/<day>/
 // (third-party/addons/godspeed-journal/lib/store.mjs, writeEntry), not in journal/. The days of
 // the last `journalDays` days, newest first, by the folder's own date.
-const journalDayFolders=(days,now)=>{const out=[];for(let i=0;i<days;i++){const d=new Date(now.getTime()-i*86400000);const p=n=>String(n).padStart(2,'0');out.push(`routines/journal/entries/${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())}`);}return out;};
-export function fileContext(store,limit=40000,{exclude=[],journalDays=0,now=new Date()}={}){
+const journalDayFolders=(days,now,zone)=>{const today=new Intl.DateTimeFormat('en-CA',{timeZone:zone||undefined,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const [y,m,d]=today.split('-').map(Number);const out=[];
+  // Calendar dates in the owner's zone (the zone writeEntry names its folders in), stepped on the calendar so a clock change cannot skip or repeat a day.
+  for(let i=0;i<days;i++)out.push('routines/journal/entries/'+new Date(Date.UTC(y,m-1,d-i)).toISOString().slice(0,10).replaceAll('-','/'));return out;};
+export function fileContext(store,limit=40000,{exclude=[],journalDays=0,now=new Date(),zone=undefined}={}){
   const result=[];let remaining=limit;
   const walk=(relative)=>{
     if(exclude.some(folder=>relative===folder||relative.startsWith(folder+'/')))return;
@@ -39,7 +41,7 @@ export function fileContext(store,limit=40000,{exclude=[],journalDays=0,now=new 
   // Off unless asked for. It goes first, newest day first and newest entry first inside a day, but
   // takes at most half of the limit, so a long journal cannot push the rest out.
   if(journalDays>0){const total=remaining;remaining=Math.floor(total/2);const budget=remaining;
-    for(const day of journalDayFolders(journalDays,now)){const dir=path.join(store.root,day);if(!fs.existsSync(dir)||fs.lstatSync(dir).isSymbolicLink())continue;
+    for(const day of journalDayFolders(journalDays,now,zone)){const dir=path.join(store.root,day);if(!fs.existsSync(dir)||fs.lstatSync(dir).isSymbolicLink())continue;
       for(const name of fs.readdirSync(dir).sort().reverse())if(remaining>0)walk(path.posix.join(day,name));}
     remaining=total-(budget-remaining);}
   for(const name of ['profile','goals','coach','journal','work','observations','rules'])walk(name);

@@ -29,3 +29,13 @@ test('a journal entry marked private stays out, and the journal cannot crowd out
  assert.ok(files.some(f=>f.path==='profile/me.md'),'profile still read');
  assert.ok(files.reduce((n,f)=>n+f.content.length,0)<=4000);
 });
+test('the seven days are the owner\'s days in the installation zone, whatever zone the machine is in',()=>{
+ for(const timezone of ['Pacific/Kiritimati','Pacific/Pago_Pago','Europe/Berlin']){
+  const {root,store}=setup();const settings={timezone};const now=new Date('2026-12-10T09:30:00Z');
+  writeEntry(root,settings,{kind:'note',words:'Fictional this morning'},now);
+  writeEntry(root,settings,{kind:'note',words:'Fictional six days back'},new Date(now.getTime()-6*86400000));
+  writeEntry(root,settings,{kind:'note',words:'Fictional eight days back'},new Date(now.getTime()-8*86400000));
+  const texts=fileContext(store,20000,{journalDays:7,now,zone:timezone}).files.map(f=>f.content).join('\n');
+  assert.ok(texts.includes('this morning'),timezone);assert.ok(texts.includes('six days back'),timezone);assert.ok(!texts.includes('eight days back'),timezone);
+ }
+});
