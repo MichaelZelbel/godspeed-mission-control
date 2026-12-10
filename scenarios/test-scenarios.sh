@@ -6232,7 +6232,7 @@ BASH_SCENARIOS=(settings-on-install night-tidy voice local-voice update-keeps-ev
   brief-asked-in-chat talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
   first-day established-daily-trust phone-health-days incomplete-day phone-goes-quiet mail-count talk-on-talk-day
   chat-tidy-at-night disk-filling missed-routine deadline-closes-itself held-by-a-claim
-  workouts-from-hevy day-becomes-facts hermes-update-rollback server-update-keeps-everything)
+  workouts-from-hevy day-becomes-facts hermes-update-rollback server-update-keeps-everything brief-failures-say-so)
 for file in scenario-lib.sh numbers-lib.sh server-lib.sh update-keeps-everything-release.sh "${BASH_SCENARIOS[@]/%/.sh}" test-scenarios.sh; do
   if bash -n "$ROOT/scenarios/$file" 2>/dev/null; then
     ok "bash reads scenarios/$file"
@@ -6979,6 +6979,181 @@ if grep -q 'night-proof.sh' "$ROOT/.github/workflows/scenarios.yml" && grep -q "
   ok "scenarios.yml uses night-proof.sh for the schedule and hands its commit to every job as proof"
 else
   bad "scenarios.yml does not use night-proof.sh"
+fi
+
+# ============================================================ brief-failures-say-so (2.0.0-beta.44, ticket 21)
+section 'brief-failures-say-so'
+BF=$TMP/bf
+BF_OWNER=31415
+BF_PRELUDE='const fs=require("fs"),path=require("path"),dir=process.argv[1];
+const J=n=>JSON.parse(fs.readFileSync(path.join(dir,n),"utf8"));
+const W=(n,o)=>fs.writeFileSync(path.join(dir,n),typeof o==="string"?o:JSON.stringify(o));
+const OWNER='"$BF_OWNER"';
+'
+# A folder as the acting part keeps it when every round worked: the brief of round A ends with the closing line, the
+# credit sentence is all round B's owner received, and the blocked bot is sent to three times in round C.
+bf_good() { # <folder>
+  rm -rf "$1"; mkdir -p "$1"
+  node -e "$BF_PRELUDE"'
+const word=(de)=>({de});
+const words={"closing.read":word("Gelesen:"),"closing.not-read":word("Nicht gelesen:"),
+ "closing.reason.not-connected":word("nicht verbunden"),"closing.reason.refused":word("der Zugang wurde abgelehnt"),
+ "closing.reason.unreachable":word("der Server antwortet nicht"),"closing.reason.not-a-calendar":word("das ist kein Kalender"),
+ "closing.reason.not-supported":word("hier nicht möglich"),"closing.reason.timeout":word("zu langsam"),"closing.reason.failed":word("fehlgeschlagen"),
+ "failure.ai-credit":word("Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei {provider} hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.")};
+W("words.json",words);
+const briefA="Guten Morgen.\n\nHeute um 09:00: Besprechung.\n\nGelesen: dein Notizbuch und Tagebuch. Nicht gelesen: Gmail (der Zugang wurde abgelehnt), Kalender Arbeit (der Zugang wurde abgelehnt), Kalender Familie (der Server antwortet nicht).";
+const check="Gmail und der Kalender Arbeit sind nicht mehr verbunden. Morgen früh fehlen sie im Brief.";
+const sentence="Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei OpenRouter hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.";
+const msg=(text,n)=>({chat_id:OWNER,text,message_id:100+n,buttons:[],t:1});
+const ask=(refused)=>refused?{method:"sendMessage",authorized:true,chat_id:OWNER,refused:true,code:403}:{method:"sendMessage",authorized:true,chat_id:OWNER};
+const rec=(sent,requests,refused)=>Object.assign({sent,requests,edits:[],calls:{},deleted:[],actions:[]},refused.length?{refused}:{});
+const refusal={method:"sendMessage",chat_id:OWNER,text:briefA,code:403,description:"Forbidden: bot was blocked by the user"};
+W("tg-start.json",rec([msg("Hallo, ich bin Godspeed.",1)],[ask()],[]));
+W("tg-a-brief.json",rec([msg("Hallo, ich bin Godspeed.",1),msg(briefA,2)],[ask(),ask()],[]));
+W("tg-a-check.json",rec([msg("Hallo, ich bin Godspeed.",1),msg(briefA,2),msg(check,3)],[ask(),ask(),ask()],[]));
+const upto3=[msg("Hallo, ich bin Godspeed.",1),msg(briefA,2),msg(check,3)];
+W("tg-b-brief.json",rec([...upto3,msg(sentence,4)],[ask(),ask(),ask(),ask()],[]));
+const chat=[...upto3,msg(sentence,4),msg("Connected.",5),msg("Connected.",6)];
+const sends=[ask(),ask(),ask(),ask(),ask(),ask()];
+W("tg-b-chat.json",rec(chat,sends,[]));
+W("tg-c-brief.json",rec(chat,[...sends,ask(true)],[refusal]));
+W("tg-c-11.json",rec(chat,[...sends,ask(true),ask(true)],[refusal,refusal]));
+W("tg-c-31.json",rec([...chat,msg(briefA,7)],[...sends,ask(true),ask(true),ask()],[refusal,refusal]));
+W("tg-c-41.json",rec([...chat,msg(briefA,7)],[...sends,ask(true),ask(true),ask()],[refusal,refusal]));
+W("kept-a.json",{data:{day:"2026-12-11",text:briefA}});
+W("kept-b.json",{data:{day:"2026-12-11",text:sentence,failed:true}});
+W("kept-c-brief.json",{data:{day:"2026-12-11",text:briefA}});
+W("kept-c-41.json",{data:{day:"2026-12-11",text:briefA,delivery:{tries:[{at:"2026-12-11T09:41:00Z",ok:false},{at:"2026-12-11T10:01:00Z",ok:true}]}}});
+W("collection-status-a.json",{sources:[{source:"gmail",ok:false,error_kind:"refused"}]});
+W("marks.json",{b_brief_end:1000});
+W("ai-log.jsonl",[{t:900,message:"the brief that was refused"},{t:2000,message:"[godspeed-brief] "+sentence+"\n\nHallo"},{t:3000,message:"Danke"}].map(x=>JSON.stringify(x)).join("\n")+"\n");
+for(const n of ["brief","11","31","41"])W("hermes-jobs-c-"+n+".json",{jobs:[{name:"Morning brief",last_status:"delivery_failed",last_delivery_error:"Forbidden: bot was blocked by the user"}]});
+' "$1"
+}
+bf_case() { # <case> <words the verdict has to say> <js that spoils the folder>
+  local d="$BF-$((++BF_N))"
+  bf_good "$d"
+  node -e "$BF_PRELUDE$3" "$d"
+  refuses "$1" brief-failures-say-so "$d" "$2"
+}
+BF_N=0
+bf_good "$BF-good"
+passes 'brief-failures-say-so: a folder where every round worked passes' brief-failures-say-so "$BF-good" 'the prewritten sentence'
+bf_case 'brief-failures-say-so: a round A brief that names Gmail after the word for Read is refused' 'round A' \
+  'const k=J("kept-a.json"),t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gelesen: dein","Gelesen: Gmail, dein");W("tg-a-brief.json",t);'
+bf_case 'brief-failures-say-so: a round A that never names Gmail among what was not read is refused' 'Gmail is missing after' \
+  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gmail (der Zugang wurde abgelehnt), ","");W("tg-a-brief.json",t);'
+bf_case 'brief-failures-say-so: a round A source without a reason is refused' 'with no reason' \
+  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Kalender Familie (der Server antwortet nicht)","Kalender Familie");W("tg-a-brief.json",t);'
+bf_case 'brief-failures-say-so: a round A brief that does not end with the closing line is refused' 'does not end with the closing line' \
+  'const t=J("tg-a-brief.json");t.sent[1].text+="\n\nBis morgen.";W("tg-a-brief.json",t);'
+bf_case 'brief-failures-say-so: a round A without the connection check message is refused' 'connection check sent 0 messages' \
+  'W("tg-a-check.json",J("tg-a-brief.json"));'
+bf_case 'brief-failures-say-so: a round A connection check that does not name Arbeit is refused' 'does not name Arbeit' \
+  'const t=J("tg-a-check.json");t.sent[2].text="Gmail ist nicht mehr verbunden.";W("tg-a-check.json",t);'
+bf_case 'brief-failures-say-so: a round B where Telegram received nothing is refused' 'Telegram received nothing' \
+  'W("tg-b-brief.json",J("tg-a-check.json"));'
+bf_case 'brief-failures-say-so: a round B message that is not the prewritten sentence is refused' 'not the prewritten sentence' \
+  'const t=J("tg-b-brief.json");t.sent[3].text="Es ist etwas schiefgegangen.";W("tg-b-brief.json",t);'
+bf_case 'brief-failures-say-so: a round B that also sent a second message is refused' 'not only the failure sentence' \
+  'const t=J("tg-b-brief.json");t.sent.push({chat_id:OWNER,text:"Noch ein Brief",message_id:300,buttons:[],t:1});W("tg-b-brief.json",t);'
+bf_case 'brief-failures-say-so: a round B day record that does not say failed is refused' 'failed: true' \
+  'const k=J("kept-b.json");k.data.failed=false;W("kept-b.json",k);'
+bf_case 'brief-failures-say-so: a round B where the AI stand-in received a call before Hallo is refused' 'call(s) after the refused brief and before' \
+  'W("ai-log.jsonl",fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").replace("{\"t\":2000","{\"t\":1500,\"message\":\"unasked\"}\n{\"t\":2000"));'
+bf_case 'brief-failures-say-so: a round B where Danke still carries the failure sentence is refused' 'request for "Danke" still carries' \
+  'const l=fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").split("\n").filter(Boolean).map(x=>JSON.parse(x));l[2].message="Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei X hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.\n\nDanke";W("ai-log.jsonl",l.map(x=>JSON.stringify(x)).join("\n")+"\n");'
+bf_case 'brief-failures-say-so: a round B where Hallo does not carry the failure sentence is refused' 'request for "Hallo" does not carry' \
+  'const l=fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").split("\n").filter(Boolean).map(x=>JSON.parse(x));l[1].message="Hallo";W("ai-log.jsonl",l.map(x=>JSON.stringify(x)).join("\n")+"\n");'
+bf_case 'brief-failures-say-so: a round C with a third resend is refused' 'a third resend' \
+  'const t=J("tg-c-41.json");t.requests.push({method:"sendMessage",authorized:true,chat_id:OWNER});W("tg-c-41.json",t);'
+bf_case 'brief-failures-say-so: a round C with no resend after 11 minutes is refused' 'no resend after the 11-minute step' \
+  'W("tg-c-11.json",J("tg-c-brief.json"));'
+bf_case 'brief-failures-say-so: a round C with no second resend after 31 minutes is refused' 'no second resend' \
+  'W("tg-c-31.json",J("tg-c-11.json"));W("tg-c-41.json",J("tg-c-11.json"));'
+bf_case 'brief-failures-say-so: a round C where the second resend is not accepted is refused' 'was not accepted' \
+  'const t=J("tg-c-31.json");t.sent.pop();W("tg-c-31.json",t);W("tg-c-41.json",t);'
+bf_case 'brief-failures-say-so: a round C where Hermes recorded no failed delivery is refused' 'did not record the brief' \
+  'W("hermes-jobs-c-brief.json",{jobs:[{name:"Morning brief",last_status:"ok"}]});'
+bf_case 'brief-failures-say-so: a round C day record that lists no tries is refused' 'does not list the tries' \
+  'const k=J("kept-c-41.json");delete k.data.delivery;W("kept-c-41.json",k);'
+bf_nowords="$BF-nowords"; bf_good "$bf_nowords"; rm -f "$bf_nowords/words.json"
+refuses 'brief-failures-say-so: a folder without words.json is refused' brief-failures-say-so "$bf_nowords" 'words.json is not in what the scenario kept'
+bf_nolog="$BF-nolog"; bf_good "$bf_nolog"; rm -f "$bf_nolog/ai-log.jsonl"
+refuses 'brief-failures-say-so: a folder without the AI stand-in log is refused' brief-failures-say-so "$bf_nolog" 'ai-log.jsonl is not in what the scenario kept'
+
+# The stand-ins it uses.
+MAILBOX_OUT=$(node -e '
+const net=require("net"),fs=require("fs"),os=require("os"),path=require("path");
+const F=require(process.argv[1]+"/tools/test-mc-mail-imap-fixture.js"),{watchRejectAuth}=require(process.argv[1]+"/scenarios/mail-fixture.cjs");
+(async()=>{
+ const out=fs.mkdtempSync(path.join(os.tmpdir(),"bf-mail-")),f=await F.start();
+ const timer=watchRejectAuth(f,out,30);
+ const login=()=>new Promise(resolve=>{const s=net.connect(f.port,"127.0.0.1");let b="",sent=false;
+  s.on("data",d=>{b+=d;if(!sent&&b.includes("\r\n")){sent=true;s.write("a1 LOGIN "+F.USER+" "+F.PASSWORD+"\r\n");}
+   if(/a1 (OK|NO|BAD)/.test(b)){s.destroy();resolve(/a1 NO \[AUTHENTICATIONFAILED\]/.test(b)?"refused":/a1 OK/.test(b)?"accepted":"other");}});});
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const seen=[await login()];
+ fs.writeFileSync(path.join(out,"reject-auth"),"");await wait(120);seen.push(await login());
+ fs.rmSync(path.join(out,"reject-auth"));await wait(120);seen.push(await login());
+ console.log(seen.join(","));clearInterval(timer);await f.close();process.exit(0);
+})();' "$ROOT" 2>&1)
+if [ "$MAILBOX_OUT" = 'accepted,refused,accepted' ]; then
+  ok 'the mailbox stand-in refuses a sign-in while reject-auth exists and accepts it again after'
+else
+  bad "the mailbox stand-in with reject-auth gave: $MAILBOX_OUT"
+fi
+AI_OUT=$(node -e '
+const net=require("net"),fs=require("fs"),os=require("os"),path=require("path"),cp=require("child_process");
+const freePort=()=>new Promise(r=>{const s=net.createServer();s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>r(p));});});
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const ask=(port,content)=>fetch("http://127.0.0.1:"+port+"/v1/chat/completions",{method:"POST",headers:{"content-type":"application/json"},
+ body:JSON.stringify({messages:[{role:"system",content:"s"},{role:"user",content}]})}).then(async r=>({status:r.status,body:await r.json()}));
+(async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"bf-ai-")),log=path.join(dir,"log"),mode=path.join(dir,"mode");
+ const run=async(args)=>{const port=await freePort();const c=cp.spawn(process.execPath,[process.argv[1]+"/scenarios/brief-ai-fixture.mjs",String(port),...args],{stdio:"ignore"});
+  for(let i=0;i<100;i++){try{await ask(port,"ping");break;}catch{await wait(50);}}return {port,stop:()=>c.kill()};};
+ const plain=await run([]);const p=await ask(plain.port,"hello");plain.stop();
+ const f=await run(["--log",log,"--mode",mode]);
+ const a=await ask(f.port,"Hallo, wie geht es?");
+ fs.writeFileSync(mode,"no-credit\n");const b=await ask(f.port,"zweite Frage");
+ fs.writeFileSync(mode,"ok\n");const c=await ask(f.port,"dritte Frage");f.stop();
+ const lines=fs.readFileSync(log,"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l));
+ console.log(JSON.stringify([p.status,p.body.choices[0].message.content,a.status,b.status,b.body,c.status,lines.length,lines.filter(l=>l.message.includes("Hallo")).length===1&&lines.every(l=>typeof l.t==="number")]));
+ process.exit(0);
+})();' "$ROOT" 2>&1)
+if [ "$AI_OUT" = '[200,"Connected.",200,402,{"error":{"message":"Insufficient credits","code":402}},200,4,true]' ]; then
+  ok 'the AI stand-in answers 402 while its mode file says no-credit, answers as before otherwise, and logs each request'
+else
+  bad "the AI stand-in with a log and a mode file gave: $AI_OUT"
+fi
+if command -v openssl >/dev/null 2>&1; then
+  SOURCES_OUT=$(node -e '
+const fs=require("fs"),os=require("os"),path=require("path"),https=require("https"),cp=require("child_process"),net=require("net");
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const freePort=()=>new Promise(r=>{const s=net.createServer();s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>r(p));});});
+(async()=>{
+ const out=fs.mkdtempSync(path.join(os.tmpdir(),"bf-src-")),tls=path.join(out,"tls"),script=process.argv[1]+"/scenarios/brief-sources-fixture.mjs";
+ cp.execFileSync(process.execPath,[script,"certs",tls]);
+ const ca=fs.readFileSync(path.join(tls,"ca.pem")),port=await freePort();
+ fs.writeFileSync(path.join(out,"sources.json"),JSON.stringify({"/a.ics":{status:200,type:"text/calendar",body:"BEGIN:VCALENDAR"},"/d.ics":{status:"drop"}}));
+ const c=cp.spawn(process.execPath,[script,"serve",String(port),out,tls],{stdio:"ignore"});
+ for(let i=0;i<100&&!fs.existsSync(path.join(out,"sources-ready"));i++)await wait(50);
+ const get=p=>new Promise(r=>https.get({host:"localhost",port,path:p,ca},res=>{let b="";res.on("data",d=>b+=d);res.on("end",()=>r(res.statusCode+" "+b+" "+res.headers["content-type"]));}).on("error",e=>r("error "+e.code)));
+ const seen=[await get("/a.ics"),await get("/nothing.ics"),(await get("/d.ics")).split(" ")[0]];
+ fs.writeFileSync(path.join(out,"sources.json"),JSON.stringify({"/d.ics":{status:200,type:"text/plain",body:"back"}}));
+ seen.push(await get("/d.ics"));c.kill();
+ const log=fs.readFileSync(path.join(out,"sources-requests.jsonl"),"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l).status);
+ console.log(JSON.stringify([seen,log]));process.exit(0);
+})();' "$ROOT" 2>&1)
+  if [ "$SOURCES_OUT" = '[["200 BEGIN:VCALENDAR text/calendar","404 Not found text/plain","error","200 back text/plain"],[200,404,"drop",200]]' ]; then
+    ok 'the calendars stand-in serves a file, answers 404 for what it does not hold, drops a connection on request, reads its answers again on every request and logs each'
+  else
+    bad "the calendars stand-in gave: $SOURCES_OUT"
+  fi
+else
+  ok 'the calendars stand-in test needs the openssl command, which this computer does not have (the CI machines do)'
 fi
 
 printf '\n%s of %s pass.\n' "$PASS" "$((PASS + FAIL))"
