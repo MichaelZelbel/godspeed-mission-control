@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {runChild} from '../core/child-process.mjs';
 import {telegramAPI} from '../core/telegram-api.mjs';
 import {telegramPhase} from '../shared/telegram-status.mjs';
 
@@ -15,6 +17,12 @@ import {telegramPhase} from '../shared/telegram-status.mjs';
 // code. A bot's name can be found in Telegram's search, so "the first to press Start" was not
 // enough for a server anybody can reach (decision D-291).
 const KEY=/^[0-9]{5,15}:[A-Za-z0-9_-]{30,60}$/;
+// Telegram by QR code (2.0.0-beta.44): Hermes' own onboarding service makes the bot when the
+// person taps "Create Bot" in Telegram, and its token comes back to this server only. The
+// helper below runs Hermes' own code with Hermes' own Python; the poll token and the bot token
+// never leave this file's folder and are never part of an answer to a browser.
+const PAIRING_HELPER=fileURLToPath(new URL('../assistant-files/telegram-pairing.py',import.meta.url));
+export const PAIRING_WINDOW_MS=180000,PAIRING_POLL_MS=2000;
 const fail=(message,status=400)=>Object.assign(new Error(message),{status});
 // What the owner's browser says along with the key (since 16 October 2026), for the setup chat:
 // its time zone, offered as the city button (it was the image's TZ, Berlin, for everybody), and
@@ -30,8 +38,10 @@ export function browserAddress(value){
 }
 
 export class TelegramConnection{
-  constructor({dir=process.env.GODSPEED_TELEGRAM_DIR,mode=process.env.GODSPEED_TELEGRAM,environmentBot=!!process.env.GODSPEED_CANDIDATE_BOT_TOKEN,originalRuntime=process.env.GODSPEED_ORIGINAL_RUNTIME==='on',hermesHome=process.env.HERMES_HOME,api=process.env.GODSPEED_TELEGRAM_API||'https://api.telegram.org',fetcher=fetch}={}){
-    Object.assign(this,{dir,mode,environmentBot,originalRuntime,hermesHome,api,fetcher});
+  // hermes: () => {python, source}, Hermes' own Python and folder (core/runtime.mjs, hermesPython), for the QR way.
+  constructor({dir=process.env.GODSPEED_TELEGRAM_DIR,mode=process.env.GODSPEED_TELEGRAM,environmentBot=!!process.env.GODSPEED_CANDIDATE_BOT_TOKEN,originalRuntime=process.env.GODSPEED_ORIGINAL_RUNTIME==='on',hermesHome=process.env.HERMES_HOME,api=process.env.GODSPEED_TELEGRAM_API||'https://api.telegram.org',fetcher=fetch,hermes=null,clock=Date.now,pairWindowMs=PAIRING_WINDOW_MS,pairPollMs=PAIRING_POLL_MS}={}){
+    Object.assign(this,{dir,mode,environmentBot,originalRuntime,hermesHome,api,fetcher,hermes,clock,pairWindowMs,pairPollMs});
+    this.lastPoll=0;this.polling=null;
   }
   // On a server whose operator set the bot in its environment, or switched Telegram off,
   // the page has nothing to connect. So does any install the supervisor does not run.
@@ -84,6 +94,48 @@ export class TelegramConnection{
     this.write({token,bot_id:me.id,username:me.username,name:me.first_name||me.username,start_code:same&&old.start_code?old.start_code:randomBytes(24).toString('base64url'),connected_at:same?old.connected_at:new Date().toISOString(),
       ...(zone?{timezone:zone}:{}),...(web?{web_address:web}:{})});
     return this.status();
+  }
+  // Runs Hermes' onboarding code once and returns its one JSON line, or null when it cannot run.
+  async helper(args,{stdin}={}){
+    let found;try{found=this.hermes?.();}catch{found=null;}
+    if(!found?.python)return null;
+    try{
+      const result=await runChild(found.python,['-B','-I',PAIRING_HELPER,found.source||'',...args],{cwd:this.dir,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},input:stdin,timeoutMs:30000,maxBytes:64*1024});
+      return result.code===0?JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)):null;
+    }catch{return null;}
+  }
+  // The quick way: the owner scans a code and taps "Create Bot" in Telegram. Only the link, the
+  // QR payload and the expiry go to the page; {quick:false} means today's BotFather way is the
+  // way for now.
+  async pair({timezone,address}={}){
+    if(!this.available)throw fail('Telegram is not connected from this page on this server.',409);
+    fs.mkdirSync(this.dir,{recursive:true,mode:0o700});
+    const made=await this.helper(['create']);
+    if(!made||made.error||typeof made.pairing_id!=='string'||typeof made.poll_token!=='string'||typeof made.deep_link!=='string'){this.dropPairing();return {quick:false};}
+    const zone=browserZone(timezone),web=browserAddress(address);
+    this.writePairing({pairing_id:made.pairing_id,poll_token:made.poll_token,started_at:this.clock(),...(zone?{timezone:zone}:{}),...(web?{web_address:web}:{})});
+    this.lastPoll=0;
+    return {quick:true,deep_link:made.deep_link,qr_payload:typeof made.qr_payload==='string'&&made.qr_payload?made.qr_payload:made.deep_link,expires_at:typeof made.expires_at==='string'?made.expires_at:null};
+  }
+  // Asked again and again by the page: the service itself is asked at most every two seconds, for
+  // at most three minutes. When the bot is made, its token goes into today's connect().
+  async pairStatus(){
+    if(!this.available)throw fail('Telegram is not connected from this page on this server.',409);
+    const pairing=this.read('pairing.json');
+    if(!pairing?.pairing_id||!pairing.poll_token)return {state:'none'};
+    if(this.clock()-pairing.started_at>=this.pairWindowMs){this.dropPairing();return {state:'expired'};}
+    if(this.polling||this.clock()-this.lastPoll<this.pairPollMs)return {state:'waiting'};
+    this.lastPoll=this.clock();
+    this.polling=this.helper(['poll',pairing.pairing_id,'-'],{stdin:pairing.poll_token+'\n'});
+    let answer;try{answer=await this.polling;}finally{this.polling=null;}
+    if(!answer?.ready||typeof answer.token!=='string')return {state:'waiting'};
+    this.dropPairing();
+    return {state:'connected',status:await this.connect(answer.token,{timezone:pairing.timezone,address:pairing.web_address})};
+  }
+  dropPairing(){fs.rmSync(this.file('pairing.json'),{force:true});}
+  writePairing(pairing){
+    const file=this.file('pairing.json'),temporary=file+'.'+process.pid+'.tmp';
+    fs.writeFileSync(temporary,JSON.stringify(pairing),{mode:0o600});fs.renameSync(temporary,file);
   }
   disconnect(){
     if(!this.available)throw fail('Telegram is not connected from this page on this server.',409);

@@ -108,6 +108,39 @@ describe("TelegramConnect", () => {
       expect(screen.getByLabelText("Your bot's key")).toBeInTheDocument();
     });
   });
+  // Telegram by QR code (2.0.0-beta.44): the code and the link come first, today's BotFather way
+  // below it under "Make the bot yourself"; when the quick way is not reachable, today's steps show at once.
+  describe("the quick way", () => {
+    const pair = { quick: true, deep_link: "https://t.me/fictional_bot?start=pair-1", qr_payload: "https://t.me/fictional_bot?start=pair-1", expires_at: "2026-12-10T12:30:00Z" };
+    it("shows the QR code and the link first, and the BotFather way below it", async () => {
+      const calls = show({ telegram: none, "telegram/pair": pair });
+      expect(await screen.findByRole("heading", { name: "Scan with your phone, then tap Create Bot" }, WAIT)).toBeInTheDocument();
+      const code = screen.getByRole("img", { name: "QR code that opens Telegram to make your bot" });
+      expect(code.querySelector("svg")).not.toBeNull();
+      const link = screen.getByRole("link", { name: /Open Telegram/ });
+      expect(link).toHaveAttribute("href", "https://t.me/fictional_bot?start=pair-1");
+      const below = screen.getByRole("heading", { name: "Make the bot yourself" });
+      expect(code.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(link.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByText(/In Telegram, open/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Your bot's key")).toBeInTheDocument();
+      expect(calls.find(c => c.route === "telegram/pair")?.body).toEqual({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, address: window.location.origin });
+    });
+    it("goes on to the Start step once the server says the bot is made", async () => {
+      let asked = 0;
+      show({ telegram: none, "telegram/pair": () => (++asked === 1 ? pair : { state: "connected", status: waiting }) });
+      expect(await screen.findByRole("heading", { name: "Scan with your phone, then tap Create Bot" }, WAIT)).toBeInTheDocument();
+      expect(await screen.findByText("/start fictionalCode0123456789abcdefgh", {}, { timeout: 4500 })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Make the bot yourself" })).not.toBeInTheDocument();
+    }, 6000);
+    it("shows the BotFather steps at once, and says the quick way is not reachable, when pairing fails", async () => {
+      show({ telegram: none, "telegram/pair": { quick: false } });
+      expect(await screen.findByText(/The quick way is not reachable just now/, undefined, WAIT)).toBeInTheDocument();
+      expect(screen.getByText(/In Telegram, open/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Your bot's key")).toBeInTheDocument();
+      expect(screen.queryByRole("img", { name: /QR code that opens Telegram/ })).not.toBeInTheDocument();
+    });
+  });
   it("treats a server phase it does not know as an error", async () => {
     show({ telegram: { available: true, managed: "web", connected: true, phase: "later", bot: { username: "fictional_bot", name: "Fictional" } } });
     expect(await screen.findByRole("alert", undefined, WAIT)).toHaveTextContent("Telegram returned a status this page does not understand.");

@@ -52,6 +52,48 @@ function safeNext(value:string|null){
   return value;
 }
 
+// The quick way (2.0.0-beta.44): Hermes' onboarding service makes the bot when the person scans this
+// code and taps "Create Bot" in Telegram; the bot's key goes to the server and never to this page.
+// While the page waits it asks the server every three seconds. When the quick way cannot be
+// reached, the page says so and today's BotFather steps below are the way.
+type Pair='loading'|'expired'|{quick:true;deep_link:string;qr_payload:string}|{quick:false};
+function QuickPair({onConnected,onError}:{onConnected:(next:Status)=>void;onError:(message:string)=>void}){
+  const [pair,setPair]=useState<Pair>('loading'),[round,setRound]=useState(0);
+  useEffect(()=>{
+    let live=true;setPair('loading');
+    call('telegram/pair',browserFacts()).then(data=>{
+      if(!live)return;
+      setPair(record(data)&&data.quick===true&&typeof data.deep_link==='string'&&typeof data.qr_payload==='string'?{quick:true,deep_link:data.deep_link,qr_payload:data.qr_payload}:{quick:false});
+    }).catch(()=>{if(live)setPair({quick:false});});
+    return ()=>{live=false;};
+  },[round]);
+  const quick=typeof pair==='object'&&pair.quick;
+  useEffect(()=>{
+    if(!quick)return;
+    let live=true,asking=false;
+    const timer=setInterval(async()=>{
+      if(asking)return;asking=true;
+      try{
+        const data=await call('telegram/pair');
+        if(!live||!record(data))return;
+        if(data.state==='connected'){clearInterval(timer);onConnected(status(data.status));}
+        else if(data.state==='expired'||data.state==='none'){clearInterval(timer);setPair('expired');}
+      }catch(err:any){if(live){clearInterval(timer);onError(err.message);setPair({quick:false});}}
+      finally{asking=false;}
+    },3000);
+    return ()=>{live=false;clearInterval(timer);};
+  },[quick,pair]);
+  const code=useMemo(()=>typeof pair==='object'&&pair.quick?renderSVG(pair.qr_payload,{border:2,pixelSize:6}):'',[pair]);
+  if(pair==='loading')return <p role="status" className="text-sm text-muted-foreground">Getting your code…</p>;
+  if(pair==='expired')return <div className="space-y-3"><p>The code ran out before the bot was made.</p><Button type="button" className="min-h-11" onClick={()=>setRound(round+1)}>Show a new code</Button></div>;
+  if(!pair.quick)return <p role="status">The quick way is not reachable just now. Make the bot yourself with BotFather, as below.</p>;
+  return <div className="space-y-4">
+    <h3 className="text-lg font-semibold">Scan with your phone, then tap Create Bot</h3>
+    <div className="flex flex-wrap items-center gap-4"><div className="w-40 h-40 bg-white rounded p-1 [&>svg]:w-full [&>svg]:h-full" role="img" aria-label="QR code that opens Telegram to make your bot" dangerouslySetInnerHTML={{__html:code}}/><p className="max-w-xs text-sm">Point your phone's camera at this code. Telegram opens; tap <strong>Create Bot</strong>. This page follows along.</p></div>
+    <Button asChild variant="outline" className="min-h-11 h-auto max-w-full whitespace-normal py-2 gap-2"><a href={pair.deep_link} target="_blank" rel="noopener noreferrer"><MessageCircle className="h-4 w-4" aria-hidden="true"/>On this device? Open Telegram<ExternalLink className="h-4 w-4" aria-hidden="true"/></a></Button>
+  </div>;
+}
+
 export function TelegramConnect({welcome=false,onContinue}:{welcome?:boolean;onContinue?:()=>void}){
   const qc=useQueryClient();
   const query=useQuery({queryKey:['telegram-status'],queryFn:telegramStatus,refetchInterval:q=>{const value=q.state.data?.phase,phase=knownTelegramPhase(value)?String(value):'';return telegramPollingPhases.includes(phase)?3000:false;}});
@@ -77,7 +119,10 @@ export function TelegramConnect({welcome=false,onContinue}:{welcome?:boolean;onC
     {welcome&&<p className="text-sm text-muted-foreground">You can also connect Telegram later, in Settings.</p>}
   </form>;
   let body;
-  if(phase==='none'||replacing)body=form;
+  if(phase==='none'||replacing)body=<div className="space-y-6">
+    <QuickPair onConnected={update} onError={setError}/>
+    <section className="space-y-3"><h3 className="text-lg font-semibold">Make the bot yourself</h3>{form}</section>
+  </div>;
   else if(phase==='refused')body=<><p role="alert">Telegram no longer accepts the key of @{username}. In BotFather, send <code>/token</code> to see its current key, and paste that here.</p>{form}</>;
   else if(phase==='gateway-route-failed')body=<p role="alert">Telegram cannot start because this server cannot apply its Telegram API address. Ask the person who runs this server to use an HTTPS address or a loopback HTTP address for <code>GODSPEED_TELEGRAM_API</code>, then this page will reconnect.</p>;
   else if(phase==='waiting')body=<div className="space-y-4">
