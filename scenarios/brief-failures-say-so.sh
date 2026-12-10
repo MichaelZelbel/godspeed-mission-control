@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# PROVING SCENARIO OF 2.0.0-beta.44: every way a morning brief can fail reaches the person, in their own
+# language, in one plain sentence that needs no AI.
+#
+# What it proves (godspeed-dev, releases/godspeed-2.0.0-beta.44-morning-brief, ticket 21, issue #1469),
+# on one installed Docker server whose Telegram is the stand-in, whose brief is in German, and whose
+# routines are paused and run by hand:
+#   A  a source down and an expired sign-in: Gmail (the mailbox refuses every sign-in), the calendar
+#      "Arbeit" (its link answers 404) and the calendar "Familie" (its server closes every connection)
+#      all stand after "Nicht gelesen" in the brief's closing line, none after "Gelesen", and the
+#      connection check tells the owner about Gmail and "Arbeit" in one message
+#   B  the AI account out of credit (HTTP 402): Telegram receives the prewritten sentence, nothing else;
+#      the day's record says it failed; the AI is not asked anything more until the owner writes
+#      "Hallo" in the chat; that request carries the sentence and the one for "Danke" does not
+#   C  a bot the owner blocked (the first two sends are refused with 403): Hermes records the delivery
+#      as failed, the delivery check sends the brief again once after 11 minutes (refused again) and
+#      once after 31 minutes (accepted), and nothing after 41 minutes
+#
+# THE STAND-INS run INSIDE the server container, because that is the only place its loopback reaches:
+# the mailbox (scenarios/mail-fixture.cjs, connected as Gmail is), the calendars' HTTPS server
+# (scenarios/brief-sources-fixture.mjs, its test authority trusted through a compose file of this
+# scenario's own) and the AI (scenarios/brief-ai-fixture.mjs, with its log and its mode file). The
+# Telegram stand-in is the installed one (docker/test/fake-telegram.py with --refuse).
+# THE CLOCK IS MOVED BY WRITING, as scenarios/missed-routine.sh does it: the brief job's last run is
+# written 11, 31 and 41 minutes into the past in Hermes' own list of jobs.
+# Every mailbox, address and calendar here is invented (example.invalid, loopback).
+#
+#   bash scenarios/brief-failures-say-so.sh candidate/2.0.0-beta.44
+#   bash scenarios/brief-failures-say-so.sh --check <folder>
+#
+# What it keeps for its checking part:
+#   words.json                   the stage's own notebook/core/brief-words.json
+#   tg-start.json, tg-a-brief.json, tg-a-check.json, tg-b-brief.json, tg-b-chat.json,
+#   tg-c-brief.json, tg-c-11.json, tg-c-31.json, tg-c-41.json
+#                                the Telegram stand-in's whole record after each step
+#   kept-a.json, kept-b.json, kept-c-brief.json, kept-c-41.json   GET /api/brief/sent after each step
+#   collection-status-a.json     the collection's status for round A
+#   ai-log.jsonl, marks.json     every request the AI stand-in received, and when round B's brief ended
+#   hermes-jobs-c-brief.json, hermes-jobs-c-11.json, hermes-jobs-c-31.json, hermes-jobs-c-41.json
+#                                Hermes' own list of jobs after each step of round C
+#   sources-requests.jsonl       every request the calendars' stand-in answered
+SCENARIO=brief-failures-say-so
+# shellcheck source=scenarios/scenario-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
+# shellcheck source=scenarios/server-lib.sh
+. "$HERE/server-lib.sh"
+scenario_arguments "$@"
+
+BRIEF='Morning brief'
+COLLECT='Brief collection'
+DELIVERY_CHECK='Brief delivery check'
+CONNECTION_CHECK='Daily connection check'
+ANY_END='ok|error|failed|delivery_failed'
+SOURCES_PORT=47900
+AI_PORT=47951
+# Inside the server container: the stand-ins' own folder (lost with the container), and the folder that
+# survives its restarts (the test authority and the CA bundle the server trusts).
+SCENE=/tmp/scenario-brief
+KEEP=/opt/data/scenario-brief
+REFUSE_FILE=/tmp/godspeed-scenario-telegram-refuse.json
+COMPOSE_SOURCES=compose.scenario-brief-sources.yaml
+
+# The server's own Compose project plus this scenario's file once it is written, so that every later
+# recreation (the Telegram setup's) keeps the server trusting the calendars' test authority.
+SOURCES_COMPOSE=no
+server_compose() {
+  local extra=()
+  [ "$SOURCES_COMPOSE" = yes ] && extra=(-f "$SERVER_DIR/$COMPOSE_SOURCES")
+  sudo docker compose -p godspeed-mission-control --project-directory "$SERVER_DIR" -f "$SERVER_DIR/compose.yaml" \
+    ${extra[@]+"${extra[@]}"} --env-file "$SERVER_DIR/.env" "$@"
+}
+
+in_scene() { in_server_as_hermes "$@"; }
+put_in_server() { # <host file> <path in the container>
+  in_server_as_hermes sh -c 'cat >"$1"' sh "$2" <"$1" || fail "the server would not take $2"
+}
+server_get() { # <path> <answer file>: the code
+  in_server curl -sS -o /tmp/answer-get -w '%{http_code}' --max-time 120 "http://127.0.0.1:$INGEST_PORT$1" >"$2.code" 2>"$2.err" || true
+  in_server cat /tmp/answer-get >"$2" 2>/dev/null || : >"$2"
+  cat "$2.code"
+}
+keep_brief_as_kept() { # <name>
+  [ "$(server_get /api/brief/sent "$EVIDENCE/kept-$1.json")" = 200 ] ||
+    fail "the server's notebook would not give the brief as kept ($1): $(tr -d '\n' <"$EVIDENCE/kept-$1.json" | cut -c1-200)"
+}
+keep_telegram() { # <name>
+  server_telegram_record "$EVIDENCE/tg-$1.json"
+}
+keep_hermes_jobs() { # <name>
+  in_server_as_hermes sh -c 'cat "$HERMES_HOME/cron/jobs.json"' >"$EVIDENCE/hermes-jobs-$1.json" ||
+    fail "Hermes' own list of jobs could not be read ($1)"
+}
+set_ai_mode() { # <mode>
+  printf '%s' "$1" | in_scene sh -c 'cat >"$1"' sh "$SCENE/ai-mode" || fail "the AI stand-in's mode could not be set to $1"
+}
+now_ms() { "$NODE" -e 'process.stdout.write(String(Date.now()))'; }
+
+# The brief's job in Hermes' list moves back in time, as a clock that went on without it would find it.
+move_brief_last_run() { # <minutes into the past>
+  in_scene env MINUTES="$1" BRIEF_NAME="$BRIEF" node -e '
+const fs=require("fs"),f=process.env.HERMES_HOME+"/cron/jobs.json",d=JSON.parse(fs.readFileSync(f,"utf8"));
+const jobs=Array.isArray(d)?d:d.jobs,job=(jobs||[]).find(j=>j&&j.name===process.env.BRIEF_NAME);
+if(!job){console.error("no job named "+process.env.BRIEF_NAME);process.exit(1);}
+job.last_run_at=new Date(Date.now()-Number(process.env.MINUTES)*60000).toISOString();
+fs.writeFileSync(f+".tmp",JSON.stringify(d,null,2)+"\n");fs.renameSync(f+".tmp",f);
+' || fail "the brief's last run could not be moved $1 minutes into the past in Hermes' list of jobs"
+}
+
+CALENDAR_ICS='
+const day=process.argv[1],who=process.argv[2];
+process.stdout.write(["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//scenario//EN","BEGIN:VEVENT","UID:scenario-"+who+"@example.invalid",
+ "DTSTAMP:20261210T000000Z","DTSTART:"+day+"T090000Z","DTEND:"+day+"T100000Z","SUMMARY:Besprechung "+who,"END:VEVENT","END:VCALENDAR",""].join("\r\n"));
+'
+# What the calendars' stand-in answers: both calendars good (to add them), or the way round A breaks them.
+write_sources() { # <good|broken>
+  local day
+  day=$(day_in +1 | tr -d '-')
+  "$NODE" -e '
+const [mode,day,ics]=process.argv.slice(1);
+const make=(who)=>require("child_process").execFileSync(process.execPath,["-e",ics,day,who]).toString();
+const good={"/arbeit.ics":{status:200,type:"text/calendar",body:make("arbeit")},"/familie.ics":{status:200,type:"text/calendar",body:make("familie")}};
+const broken={"/arbeit.ics":{status:404,type:"text/plain",body:"Not found"},"/familie.ics":{status:"drop"}};
+process.stdout.write(JSON.stringify(mode==="good"?good:broken));
+' "$1" "$day" "$CALENDAR_ICS" >"$EVIDENCE/.sources.json" || fail 'the calendars the stand-in serves could not be written'
+  put_in_server "$EVIDENCE/.sources.json" "$SCENE/sources.json"
+}
+
+# --------------------------------------------------------------------------------- the stand-ins
+tls_in_server() {
+  local tls=$EVIDENCE/.tls
+  rm -rf "$tls"
+  "$NODE" "$HERE/brief-sources-fixture.mjs" certs "$tls" || fail 'the calendars stand-in could not make its test authority (it needs the openssl command)'
+  in_server mkdir -p "$KEEP/tls" && in_server chown -R hermes "$KEEP" || fail 'the server has no place for the test authority'
+  put_in_server "$tls/ca.pem" "$KEEP/tls/ca.pem"
+  put_in_server "$tls/server.key" "$KEEP/tls/server.key"
+  put_in_server "$tls/server.pem" "$KEEP/tls/server.pem"
+  in_scene sh -c 'cat /etc/ssl/certs/ca-certificates.crt "$1/tls/ca.pem" >"$1/ca-bundle.pem"' sh "$KEEP" ||
+    fail "the server has no system certificates to put the test authority beside"
+  rm -rf "$tls"
+  printf 'services:\n  godspeed:\n    environment:\n      NODE_EXTRA_CA_CERTS: %s/tls/ca.pem\n      SSL_CERT_FILE: %s/ca-bundle.pem\n      REQUESTS_CA_BUNDLE: %s/ca-bundle.pem\n' \
+    "$KEEP" "$KEEP" "$KEEP" | sudo tee "$SERVER_DIR/$COMPOSE_SOURCES" >/dev/null ||
+    fail 'the server could not be told to trust the calendars stand-in'
+  SOURCES_COMPOSE=yes
+}
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+stand_in_ready() { in_scene test -f "$1"; }
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+mailbox_ready() { in_scene grep -q '^ready$' "$SCENE/mail/out"; }
+start_stand_ins() {
+  in_scene mkdir -p "$SCENE/mail" || fail 'the server has no place for the stand-ins'
+  for file in brief-sources-fixture.mjs brief-ai-fixture.mjs mail-fixture.cjs; do put_in_server "$HERE/$file" "$SCENE/$file"; done
+  printf 'BRIEF-FAILURES-MARKER-1\n' | in_scene sh -c 'cat >"$1"' sh "$SCENE/mail/marker.txt"
+  write_sources good
+  set_ai_mode ok
+  in_scene sh -c 'cd "$1" && nohup node brief-sources-fixture.mjs serve "$2" "$1" "$3/tls" >sources.out 2>&1 </dev/null &' sh "$SCENE" "$SOURCES_PORT" "$KEEP"
+  in_scene sh -c 'cd "$1" && nohup node brief-ai-fixture.mjs "$2" --log "$1/ai-log.jsonl" --mode "$1/ai-mode" >ai.out 2>&1 </dev/null &' sh "$SCENE" "$AI_PORT"
+  wait_for 60 'the calendars stand-in to listen' stand_in_ready "$SCENE/sources-ready" || fail 'the calendars stand-in did not start'
+  # The mailbox is connected the way a person connects Gmail; a refusal here would be the scenario's own fault.
+  in_scene sh -c 'cd "$1/mail" && nohup node /opt/godspeed/kit/scenarios/mail-fixture.cjs /opt/godspeed/kit/tools "$GODSPEED_WORKSPACE" "$1/mail" >out 2>err </dev/null &' sh "$SCENE"
+  wait_for 300 'the mailbox to be connected' mailbox_ready ||
+    fail "the mail tool could not be connected to the mailbox stand-in: $(in_scene tail -n 1 "$SCENE/mail/err" 2>/dev/null)"
+}
+settings_say() { # <JSON> <label>: one operation of the brief's Settings, which must be accepted
+  printf '%s' "$1" >"$EVIDENCE/.ask.json"
+  [ "$(server_post /api/brief/settings "$EVIDENCE/.ask.json" "$EVIDENCE/.ask.answer")" = 200 ] ||
+    fail "Settings would not take $2: $(tr -d '\n' <"$EVIDENCE/.ask.answer" | cut -c1-200)"
+}
+server_has_job() { # <name> <jobs file>
+  [ -n "$(server_job_id "$1" "$2")" ]
+}
+
+act() {
+  fresh_evidence
+  install_paths
+  need_node
+  phase 'the server, its Telegram, its stand-ins'
+  server_install
+  tls_in_server
+  server_telegram_setup without-ai
+  server_remember_gateway
+  printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
+  [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
+    fail 'the installed notebook would not make routines for the scenario'
+  server_settle_gateway
+  start_stand_ins
+  printf '{"url":"http://127.0.0.1:%s/v1","key":"stand-in","model":"stand-in","routines":true}\n' "$AI_PORT" >"$EVIDENCE/.provider.json"
+  [ "$(server_post /api/provider "$EVIDENCE/.provider.json" "$EVIDENCE/.provider.answer")" = 200 ] ||
+    fail "Settings on the server refused the AI stand-in: $(tr -d '\n' <"$EVIDENCE/.provider.answer" | cut -c1-200)"
+  cp "$HERE/../notebook/core/brief-words.json" "$EVIDENCE/words.json" 2>/dev/null ||
+    fail 'the stage has no notebook/core/brief-words.json to keep'
+  settings_say '{"operation":"language","language":"de","code":"de"}' 'the brief in German'
+  settings_say "{\"operation\":\"calendar-add\",\"label\":\"Arbeit\",\"url\":\"https://localhost:$SOURCES_PORT/arbeit.ics\"}" 'the calendar Arbeit'
+  settings_say "{\"operation\":\"calendar-add\",\"label\":\"Familie\",\"url\":\"https://localhost:$SOURCES_PORT/familie.ics\"}" 'the calendar Familie'
+  server_table jobs "$EVIDENCE/jobs-before.json"
+  server_has_job "$BRIEF" "$EVIDENCE/jobs-before.json" || {
+    printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-ask.json"
+    [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
+      fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
+    server_table jobs "$EVIDENCE/jobs-before.json"
+  }
+  for name in "$BRIEF" "$COLLECT" "$DELIVERY_CHECK" "$CONNECTION_CHECK"; do
+    server_has_job "$name" "$EVIDENCE/jobs-before.json" || fail "the installed server has no routine called \"$name\""
+  done
+  server_pause_all_jobs
+  keep_telegram start
+
+  phase 'A: a source down and an expired sign-in'
+  in_scene touch "$SCENE/mail/reject-auth"
+  write_sources broken
+  server_run_job a-collect "$COLLECT" 900 "$ANY_END"
+  in_scene sh -c 'cat "$GODSPEED_WORKSPACE/.godspeed/brief-items/status.json"' >"$EVIDENCE/collection-status-a.json" ||
+    fail 'the collection left no status of its sources'
+  server_run_job a-brief "$BRIEF" 1800 "$ANY_END"
+  keep_telegram a-brief
+  keep_brief_as_kept a
+  server_run_job a-check "$CONNECTION_CHECK" 600 "$ANY_END"
+  keep_telegram a-check
+
+  phase 'B: the AI account out of credit'
+  set_ai_mode no-credit
+  server_run_job b-brief "$BRIEF" 1800 "$ANY_END"
+  "$NODE" -e 'process.stdout.write(JSON.stringify({b_brief_end:Number(process.argv[1])})+"\n")' "$(now_ms)" >"$EVIDENCE/marks.json"
+  keep_telegram b-brief
+  keep_brief_as_kept b
+  set_ai_mode ok
+  server_telegram_say hallo 'Hallo'
+  server_telegram_say danke 'Danke'
+  keep_telegram b-chat
+
+  phase 'C: a bot the owner blocked'
+  printf '{"method":"sendMessage","chat":%s,"times":2,"code":403,"description":"Forbidden: bot was blocked by the user"}\n' "$SERVER_TELEGRAM_OWNER" |
+    in_server sh -c "cat >$REFUSE_FILE" || fail 'the Telegram stand-in could not be told to refuse the owner'
+  server_run_job c-brief "$BRIEF" 1800 "$ANY_END"
+  keep_telegram c-brief
+  keep_brief_as_kept c-brief
+  keep_hermes_jobs c-brief
+  for minutes in 11 31 41; do
+    move_brief_last_run "$minutes"
+    server_run_job "c-$minutes" "$DELIVERY_CHECK" 600 "$ANY_END"
+    keep_telegram "c-$minutes"
+    keep_hermes_jobs "c-$minutes"
+  done
+  keep_brief_as_kept c-41
+  in_server rm -f "$REFUSE_FILE"
+
+  in_scene cat "$SCENE/ai-log.jsonl" >"$EVIDENCE/ai-log.jsonl" 2>/dev/null || : >"$EVIDENCE/ai-log.jsonl"
+  in_scene cat "$SCENE/sources-requests.jsonl" >"$EVIDENCE/sources-requests.jsonl" 2>/dev/null || : >"$EVIDENCE/sources-requests.jsonl"
+  server_telegram_snapshot
+  rm -f "$EVIDENCE"/.[a-z]*
+}
+
+# ------------------------------------------------------------------------------ what it judges
+CHECK_NODE='
+const fs=require("fs"),path=require("path");
+const folder=process.argv[1],owner=Number(process.argv[2]);
+const read=name=>fs.readFileSync(path.join(folder,name),"utf8");
+const json=name=>JSON.parse(read(name));
+const wrong=(round,what)=>{console.error(round+": "+what);process.exit(1)};
+const words=json("words.json");
+const word=(key,lang="de")=>{const w=(words[key]&&words[key][lang])??(words[lang]&&words[lang][key]);
+ if(typeof w!=="string"||!w.trim())wrong("words.json","it has no German text for "+key);return w;};
+const fold=text=>String(text||"").replace(/\r\n?/g,"\n").replace(/[*_~`]/g,"").replace(/[ \t]+/g," ").replace(/\s*\n\s*/g,"\n").trim();
+const flat=text=>fold(text).replace(/\s+/g," ");
+// a prewritten sentence as a pattern: its {placeholders} match any text
+const pattern=template=>new RegExp(flat(template).split(/\{[A-Za-z0-9_.-]+\}/).map(s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(".+?"),"s");
+const ownerSends=r=>(r.sent||[]).filter(m=>Number(m.chat_id)===owner);
+const attempts=r=>(r.requests||[]).filter(q=>q.method==="sendMessage"&&Number(q.chat_id)===owner).length;
+const fresh=(after,before)=>ownerSends(after).slice(ownerSends(before).length).map(m=>fold(m.text));
+const kept=name=>{const d=json(name);return d&&d.data!==undefined?d.data:d;};
+const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-supported","timeout","failed"];
+
+// ---- round A
+{
+ const R="round A (a source down and an expired sign-in)";
+ const got=fresh(json("tg-a-brief.json"),json("tg-start.json"));
+ if(!got.length)wrong(R,"the owner received no brief, so a source that failed looks like a quiet morning");
+ const brief=got[got.length-1];
+ const lines=brief.split("\n").map(l=>l.trim()).filter(Boolean);
+ const last=lines[lines.length-1];
+ const read_=word("closing.read").trim(),notRead=word("closing.not-read").trim();
+ if(!last.startsWith(read_))wrong(R,"the brief does not end with the closing line (its last line is: "+last.slice(0,160)+")");
+ const at=last.indexOf(notRead);
+ if(at<0)wrong(R,"the closing line has no \""+notRead+"\" part, though Gmail and two calendars were not read: "+last.slice(0,200));
+ const readPart=last.slice(read_.length,at),notPart=last.slice(at+notRead.length);
+ const names=["Gmail","Arbeit","Familie"];
+ for(const n of names)if(readPart.includes(n))wrong(R,n+" stands after \""+read_+"\" in the closing line though it could not be read: "+last.slice(0,200));
+ const where=names.map(n=>[n,notPart.indexOf(n)]);
+ for(const [n,i] of where)if(i<0)wrong(R,n+" is missing after \""+notRead+"\" in the closing line: "+last.slice(0,200));
+ const sorted=[...where].sort((a,b)=>a[1]-b[1]);
+ const reasons=KINDS.map(k=>pattern(word("closing.reason."+k)));
+ sorted.forEach(([n,i],k)=>{
+  const part=notPart.slice(i,k+1<sorted.length?sorted[k+1][1]:undefined);
+  if(!reasons.some(re=>re.test(flat(part))))wrong(R,n+" stands after \""+notRead+"\" with no reason from the table: "+part.slice(0,160));
+ });
+ const checks=fresh(json("tg-a-check.json"),json("tg-a-brief.json"));
+ if(checks.length!==1)wrong(R,"the connection check sent "+checks.length+" messages, not one");
+ for(const n of ["Gmail","Arbeit"])if(!checks[0].includes(n))wrong(R,"the connection check message does not name "+n+": "+checks[0].slice(0,200));
+ read("collection-status-a.json");
+ const keptA=kept("kept-a.json");
+ if(!keptA||!String(keptA.text||"").trim())wrong(R,"the brief as kept holds no text");
+}
+// ---- round B
+{
+ const R="round B (the AI account out of credit)";
+ const got=fresh(json("tg-b-brief.json"),json("tg-a-check.json"));
+ if(!got.length)wrong(R,"Telegram received nothing, so a brief that could not be written looks like a quiet morning");
+ const sentence=pattern(word("failure.ai-credit"));
+ if(got.length!==1)wrong(R,"Telegram received "+got.length+" messages, not only the failure sentence");
+ if(!sentence.test(flat(got[0])))wrong(R,"the message Telegram received is not the prewritten sentence \"failure.ai-credit\": "+got[0].slice(0,200));
+ const day=kept("kept-b.json");
+ if(!day||day.failed!==true)wrong(R,"the day\x27s record does not say failed: true");
+ const marks=json("marks.json");
+ const calls=read("ai-log.jsonl").split("\n").filter(Boolean).map(l=>JSON.parse(l));
+ const hallo=calls.find(c=>c.t>marks.b_brief_end&&String(c.message).includes("Hallo"));
+ if(!hallo)wrong(R,"the AI stand-in received no request for \"Hallo\", so the chat was never asked");
+ const between=calls.filter(c=>c.t>marks.b_brief_end&&c.t<hallo.t);
+ if(between.length)wrong(R,"the AI stand-in received "+between.length+" call(s) after the refused brief and before \"Hallo\": "+String(between[0].message).slice(0,120));
+ if(!sentence.test(flat(hallo.message)))wrong(R,"the AI\x27s request for \"Hallo\" does not carry the failure sentence");
+ const danke=calls.find(c=>c.t>hallo.t&&String(c.message).includes("Danke"));
+ if(!danke)wrong(R,"the AI stand-in received no request for \"Danke\"");
+ if(sentence.test(flat(danke.message)))wrong(R,"the AI\x27s request for \"Danke\" still carries the failure sentence");
+}
+// ---- round C
+{
+ const R="round C (a bot the owner blocked)";
+ const jobOf=name=>{const d=json(name),jobs=Array.isArray(d)?d:d.jobs;return (jobs||[]).find(j=>j&&j.name==="Morning brief");};
+ const job=jobOf("hermes-jobs-c-brief.json");
+ if(!job)wrong(R,"Hermes\x27 list of jobs holds no brief job");
+ if(!(job.last_status==="delivery_failed"||String(job.last_delivery_error||"").trim()))
+  wrong(R,"Hermes did not record the brief\x27s delivery as failed (last_status: "+job.last_status+")");
+ const before=json("tg-b-chat.json"),brief=json("tg-c-brief.json"),r11=json("tg-c-11.json"),r31=json("tg-c-31.json"),r41=json("tg-c-41.json");
+ if((brief.refused||[]).length<1)wrong(R,"the Telegram stand-in refused no send, so the delivery never failed");
+ const first=attempts(brief)-attempts(before);
+ if(first<1)wrong(R,"the brief was not sent to the owner at all");
+ const a=[attempts(brief),attempts(r11),attempts(r31),attempts(r41)];
+ if(a[1]-a[0]===0)wrong(R,"no resend after the 11-minute step");
+ if(a[1]-a[0]>1)wrong(R,"more than one resend after the 11-minute step ("+(a[1]-a[0])+")");
+ if(a[2]-a[1]===0)wrong(R,"no second resend after the 31-minute step");
+ if(a[2]-a[1]>1)wrong(R,"more than one resend after the 31-minute step ("+(a[2]-a[1])+")");
+ if(a[3]-a[2]>0)wrong(R,"the brief was sent again after the 41-minute step: a third resend ("+(a[3]-a[2])+")");
+ if((r11.refused||[]).length!==2)wrong(R,"the first resend was not the second refused send ("+(r11.refused||[]).length+" refused in all)");
+ if(ownerSends(r11).length!==ownerSends(brief).length)wrong(R,"a brief arrived after the 11-minute step though the bot was still blocked");
+ const accepted=fresh(r31,r11);
+ if(accepted.length!==1)wrong(R,"the second resend was not accepted ("+accepted.length+" new messages after the 31-minute step)");
+ if((r31.refused||[]).length!==2)wrong(R,"the second resend was refused too");
+ const day=kept("kept-c-41.json");
+ const tries=Array.isArray(day&&day.delivery)?day.delivery:Object.values((day&&day.delivery)||{}).find(Array.isArray);
+ if(!tries||tries.length<2)wrong(R,"the day\x27s record does not list the tries of the delivery");
+}
+console.log("ok");
+'
+
+check() { # <evidence folder>
+  local folder=$1 reason
+  [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of failed briefs"
+  need_node
+  kept_all "$folder" 'what the failed briefs left' words.json marks.json ai-log.jsonl collection-status-a.json \
+    tg-start.json tg-a-brief.json tg-a-check.json tg-b-brief.json tg-b-chat.json tg-c-brief.json tg-c-11.json tg-c-31.json tg-c-41.json \
+    kept-a.json kept-b.json kept-c-41.json hermes-jobs-c-brief.json
+  if ! reason=$("$NODE" -e "$CHECK_NODE" "$folder" "${SERVER_TELEGRAM_OWNER:-31415}" 2>&1 >/dev/null); then
+    fail "$reason"
+  fi
+  pass "with Gmail refused and two calendars down the brief's closing line named all three after \"Nicht gelesen\" and the connection check told the owner; with the AI out of credit Telegram received the prewritten sentence and no AI call was made until the owner wrote, when the chat carried it once; with the bot blocked the delivery check sent the brief again once after 11 and once after 31 minutes, accepted the second, and sent nothing after 41"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  if [ "$CHECK_ONLY" = yes ]; then
+    install_paths
+    need_node
+    check "$EVIDENCE"
+  else
+    act
+    check "$EVIDENCE"
+  fi
+fi
