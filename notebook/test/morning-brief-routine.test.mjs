@@ -1,4 +1,6 @@
 // THE MORNING BRIEF ROUTINE RUNS THE NOTEBOOK'S OWN BRIEFING (3 November 2026, #160).
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {sentFolder} from '../core/brief-sent.mjs';
 //
 // On every install the assistant runs the routines, and its Morning brief was the starter recipe, so
 // the notebook's briefing (core/briefing.mjs: the Charm Challenge line word for word, a sentence that
@@ -47,8 +49,8 @@ test('the routine\'s entry saves the notebook\'s own briefing, with the Charm li
  const {text,result}=await runMorningBrief({root,provider});
  assert.ok(line&&/^Charm Challenge: day 1 of 21/.test(line),'the briefing was given the Charm line: '+line);
  assert.ok(text.split(/\r?\n/).includes(line),'the words to deliver carry it as a line of its own');
- const notes=new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief');
- assert.equal(notes.length,1);assert.equal(notes[0].id,result.record_id);assert.equal(notes[0].content.trim(),text);
+ const notes=sentNotes(new Store(root));
+ assert.equal(notes.length,1);assert.equal(notes[0].brief_day,result.brief_day);assert.equal(notes[0].content.trim(),text);
  // Asked again the same day, the saved briefing is given back and the AI is not asked.
  const again=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');}});
  assert.equal(again.text,text);
@@ -202,7 +204,7 @@ test('a briefing that could not be written fails the routine in one sentence',{s
 
 // "TODAY'S BRIEF" IN THE CHAT (#193). The chat runs `godspeed-brief` (morning-brief.mjs --today): the
 // morning's own note when it is saved, else the briefing once; never a second note.
-const briefNotes=root=>new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief');
+const briefNotes=root=>sentNotes(new Store(root));
 
 test('asked for in the chat, a saved briefing of today is printed unchanged and nothing is written',async t=>{
  const {root}=workspace(t);
@@ -227,7 +229,7 @@ test('a saved briefing keeps its boundary whitespace when asked for in the chat'
  const provider=async input=>verifies(input)||OK;
  await runMorningBrief({root,provider});
  const store=new Store(root),note=briefNotes(root)[0],content='\n  '+note.content+'  \n\n';
- store.save('notes',{...store.get('notes',note.id),content});
+ {const file=path.join(sentFolder(root),note.brief_day+'.json');const day=JSON.parse(fs.readFileSync(file,'utf8'));day.text=content;fs.writeFileSync(file,JSON.stringify(day));}
  const asked=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');}});
  assert.equal(asked.text,content);
 });
@@ -301,7 +303,7 @@ test('a briefing asked for before local midnight and committed after it stays th
  const [note]=briefNotes(root);
  assert.equal(note.brief_day,'2026-11-04');
  // Its commit time lands after midnight in Berlin; the next day's request must still run its own.
- new Store(root).save('notes',{...note,created_at:'2026-11-04T23:30:00Z'});
+ {const file=path.join(sentFolder(root),'2026-11-04.json');const day=JSON.parse(fs.readFileSync(file,'utf8'));day.created_at='2026-11-04T23:30:00Z';fs.writeFileSync(file,JSON.stringify(day));}
  assert.equal(await seen(root,'2026-11-04T23:50:00Z'),'asked','5 November does not take 4 November\'s note');
  assert.equal((await runMorningBrief({root,provider:async()=>{throw Error('asked');},now:new Date('2026-11-04T22:55:00Z')})).text,note.content.trim());
 });
@@ -311,7 +313,7 @@ for(const [name,fields] of [['hidden',{ai_visibility:'hidden'}],['sensitive',{is
   const {root,store}=workspace(t);
   save(store,{content:'PRIVATE',brief_day:'2026-11-04',created_at:'2026-11-04T08:00:00Z',...fields});
   const r=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');},now:new Date('2026-11-04T09:00:00Z')});
-  assert.equal(r.text,'');assert.equal(briefNotes(root).length,1);
+  assert.equal(r.text,'');assert.equal(new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief').length,1);assert.equal(sentNotes(new Store(root)).length,0,'the legacy note stands; no day file was written');
  });
 
 // #418: one reminder whose self check names a connection the daily check does not list stopped the
@@ -326,7 +328,7 @@ function unknownConnectionReminder(t){
  fs.writeFileSync(path.join(root,'.godspeed','connection-check.json'),JSON.stringify({day,connections:{telegram:{set_up:true,ok:true}}}));
  return root;
 }
-const briefCount=root=>new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief').length;
+const briefCount=root=>sentNotes(new Store(root)).length;
 const telegramReminder=root=>new QueryService(new Store(root)).rows('deadlines').find(d=>d.native_slug==='reconnect-telegram')?.status;
 
 test('one reminder whose self check names an unknown connection does not stop the briefing, and is said once',async t=>{

@@ -41,6 +41,9 @@ server_post() { # <path> <json file> <answer file>
   cat "$3.code"
 }
 server_post_record() { server_post "$@"; echo; cat "$3"; }
+server_get() { in_server curl -sS -f --max-time 60 "http://127.0.0.1:$INGEST_PORT$1" >"$2"; }
+# The briefs the server's notebook keeps, as rows (sent_briefs, scenario-lib.sh).
+server_briefs() { sent_briefs server_get "$1"; }
 server_table() { # <table> <file>
   printf '{"table":"%s"}' "$1" >"$EVIDENCE/.q.json"
   [ "$(server_post /api/query "$EVIDENCE/.q.json" "$2")" = 200 ] ||
@@ -74,12 +77,12 @@ server_brief() { # <note file> <seconds>
       fail "the server turned its morning brief on but named no routine"
   fi
   id=$SERVER_BRIEF_ID
-  server_table notes "$notes"
+  server_briefs "$notes"
   before=$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$notes")
   printf '{"id":%s}' "$(quoted_json "$id")" >"$EVIDENCE/.brief-ask.json"
   server_post /api/jobs/run "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-run.json" >/dev/null
   while [ "$waited" -lt "$2" ]; do
-    server_table notes "$notes"
+    server_briefs "$notes"
     [ "$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$notes")" -gt "$before" ] && break
     sleep 5; waited=$((waited + 5))
   done
@@ -100,12 +103,12 @@ server_scheduled_brief() { # <note file> <seconds>
     fail "the server scheduled its morning brief but named no routine"
   server_table jobs "$jobs"
   before_run=$("$NODE" -e 'const fs=require("fs"),d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")),rows=Array.isArray(d)?d:d.data||[],j=rows.find(v=>v?.id===process.argv[2]);process.stdout.write(JSON.stringify(j?.last_run_at??null))' "$jobs" "$id")
-  server_table notes "$notes"
+  server_briefs "$notes"
   before_notes=$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$notes")
   server_scheduled_brief_finished() {
     server_table jobs "$jobs" 2>/dev/null || return 1
     "$NODE" -e 'const fs=require("fs"),d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")),rows=Array.isArray(d)?d:d.data||[],j=rows.find(v=>v?.id===process.argv[2]),before=JSON.parse(process.argv[3]);process.exit(j?.last_run_at&&j.last_run_at!==before&&j?.last_status==="ok"?0:1)' "$jobs" "$id" "$before_run" || return 1
-    server_table notes "$notes" 2>/dev/null || return 1
+    server_briefs "$notes" 2>/dev/null || return 1
     [ "$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$notes")" -gt "$before_notes" ] || return 1
     in_server_as_hermes hermes cron runs >"$EVIDENCE/brief-cron-runs.txt" 2>/dev/null || return 1
     grep -Eqi 'source[[:space:]]*[:=][[:space:]]*"?builtin' "$EVIDENCE/brief-cron-runs.txt"

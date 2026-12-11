@@ -10,6 +10,7 @@ import {createRequire} from 'node:module';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {dueCommand,dueRows,localDay} from '../core/native-due.mjs';
 import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing} from '../core/briefing.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 const {createDueCommands}=createRequire(import.meta.url)('../../tools/due.js');
 
 const ZONE='Europe/Berlin';
@@ -49,7 +50,7 @@ test('the morning brief is written when the check exits 1, and when the dates ca
  {
   const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);breakRepeats(store,'water-the-fictional-plants');
   const notices=[],result=await briefing({id:'brief-check-exits-1'},{store,query,provider,now:new Date(),notices});
-  const content=store.get('notes',result.record_id).content;
+  const content=sentNote(store,result).content;
   assert.match(content,/^Renew the fictional passport: /m,'the other date is in the brief: '+content);
   assert.ok(notices.some(line=>/Water the fictional plants\.md/.test(line)),'and the page is named once');
  }
@@ -58,7 +59,7 @@ test('the morning brief is written when the check exits 1, and when the dates ca
   const {store,query}=berlin(t);let first=true;
   const failing=Object.create(query);failing.rows=function(table,...rest){if(table==='deadlines'&&first){first=false;throw Error('Fictional failure');}return query.rows(table,...rest);};
   const notices=[],result=await briefing({id:'brief-dates-unchecked'},{store,query:failing,provider,now:new Date(),notices});
-  const content=store.get('notes',result.record_id).content;
+  const content=sentNote(store,result).content;
   assert.equal(content.split('\n')[0],'Your dates could not be checked today.');assert.match(content,/Next: walk 20 minutes after lunch\./);
   assert.deepEqual(notices,['Your dates could not be checked today: Fictional failure'],'and the cause is kept');
  }
@@ -71,7 +72,7 @@ test('the morning brief is written when the check exits 1, and when the dates ca
   let seen=null;const capture=async input=>{if(input.kind!=='brief-verification')seen=input.context;return provider(input);};
   const result=await briefing({id:'brief-paused'},{store,query,provider:capture,now:new Date()});
   assert.deepEqual(seen.deadlines.map(d=>d.native_slug),['renew-the-fictional-passport'],'the one not paused is there');
-  assert.doesNotMatch(store.get('notes',result.record_id).content,/fictional rent/i);
+  assert.doesNotMatch(sentNote(store,result).content,/fictional rent/i);
  }
 });
 

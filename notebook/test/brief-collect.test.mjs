@@ -24,6 +24,7 @@ import {collectAll} from '../scripts/brief-collect.mjs';
 import {NativeScheduler,collectionSchedule} from '../core/native-scheduler.mjs';
 import {readNotebookRoutines,BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_COLLECT_JOB} from '../core/notebook-routines.mjs';
 import {routineFiles,writeRoutineFiles} from '../core/starting-routines.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 
 const workspace=t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-collect-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
@@ -100,7 +101,7 @@ const brief=async(store,query,{now=new Date(),order=[]}={})=>{
  const writes=[];
  const provider=async input=>{if(input.kind==='brief-verification')return pass;if(input.kind==='morning-brief'){order.push('write');writes.push(input);}return HEALTH;};
  const result=await briefing({kind:'morning-brief',id:'brief-1449'},{store,query,provider,now});
- return {result,writes,note:result.record_id?store.get('notes',result.record_id):null};
+ return {result,writes,note:result.brief_day?sentNote(store,result):null};
 };
 const filesUnder=dir=>fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?filesUnder(path.join(dir,e.name)):[path.join(dir,e.name)]):[];
 
@@ -120,7 +121,7 @@ test('the brief collects a source not collected today before it writes, and keep
  assert.equal(given.sources.find(s=>s.source==='watch').collected_today,true);
  assert.deepEqual(given.items.map(i=>[i.source,i.what,i.link,i.note]),[['school',SAID,'https://school.invalid/evening','Fictional: parent evenings matter.']]);
  // The saved note keeps how each source went, never what a source brought.
- assert.deepEqual(Object.keys(note.evidence.collection),['sources']);
+ assert.deepEqual(Object.keys(note.evidence.collection).sort(),['items','sources'],'kept on this computer only; the synced check below proves none is synced');
  const synced=filesUnder(store.recordsRoot).filter(file=>fs.readFileSync(file,'utf8').includes('Thursday at 18:00'));
  assert.deepEqual(synced,[],'no collected item in the notebook\'s records');
 });

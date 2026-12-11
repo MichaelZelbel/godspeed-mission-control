@@ -94,6 +94,7 @@ import {SETTINGS_ONLY_AI_HELP,SETTINGS_ONLY_AI_STATUS,NO_AI_STATUS,AI_CONNECTION
 import {plainAIError,connectionTestError} from '../core/ai-outcome.mjs';
 import {MEDIA_CARRY_MAX_MB,MEDIA_PRESENCE_BATCH_SIZE,MEDIA_UPLOAD_MAX_BYTES,MEDIA_UPLOAD_MAX_MB,MEDIA_UPLOAD_REQUEST_EXTRA_BYTES} from '../shared/media-limits.mjs';
 import {spendGuardStatus,saveSpendGuardSettings} from '../core/spend-guard.mjs';
+import {sentBrief,sentBriefDays,isDay as isBriefDay,briefToday,KEEP_DAYS as SENT_BRIEF_DAYS} from '../core/brief-sent.mjs';
 
 // A backup AI is another service than the main AI, in Settings and in /backupai alike: when one
 // service fails, its other models and keys usually fail with it, and Hermes counts the same service
@@ -602,6 +603,19 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(route==='/api/telegram/pair'&&req.method==='GET')return send(res,200,await telegramConnection.pairStatus());
         if(route==='/api/telegram/disconnect'&&req.method==='POST')return send(res,200,telegramConnection.disconnect());
         return send(res,404,{error:'Unknown operation'});
+      }
+      // The morning brief as sent, kept on this computer only (core/brief-sent.mjs): today's, or the day asked for, and the days kept.
+      // Its text goes to the signed-in owner and nowhere else; the evidence and the drafts behind it never leave the file.
+      if(route==='/api/brief/sent'||route==='/api/brief/sent/days'){
+        if(!auth.authorized(req))return send(res,403,{error:'Sign in as the server owner to read your brief.'});
+        if(req.method!=='GET')return send(res,405,{error:'Use GET'});
+        const today=briefToday(store);
+        if(route==='/api/brief/sent/days')return send(res,200,{today,days:sentBriefDays(store.root,{days:SENT_BRIEF_DAYS,today})});
+        const day=url.searchParams.get('day')||today;
+        if(!isBriefDay(day))return send(res,400,{error:'A day is written like 2026-12-10'});
+        const brief=sentBrief(store.root,day);
+        if(!brief)return send(res,404,{error:'No brief is kept for '+day,day,brief:null});
+        return send(res,200,{day:brief.day,created_at:brief.created_at,text:brief.text,delivery:brief.delivery});
       }
       // The dashboard's "Tell Godspeed about you" card (core/context-setup.mjs): shown until the
       // getting-to-know-you chat ended; "Hide" ends it as skipped.

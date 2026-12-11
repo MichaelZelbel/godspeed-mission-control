@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';import {briefing} from '../core/briefing.mjs';
 import {dueCommand} from '../core/native-due.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 // Where one reminder is kept: its page under notebook/Deadlines/, which is what a rehearsal must
 // leave exactly as it was (since 30 October 2026 a reminder is a record, not a file in due/).
 const page=(store,slug)=>store.file(store.list('deadlines').find(r=>r.native_slug===slug));
@@ -17,19 +18,19 @@ test('a briefing offers exact linked decisions and centers its ready contributio
  const entry=store.save('lead_entries',{title:note.title,content:note.content,goal_id:goal.id,note_id:note.id,status:'ready',delivery_day:'2026-01-01'});
  store.save('work_items',{title:'Unprepared fictional research',state:'awaiting_approval',goal_id:goal.id});
  const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fictional checked source and reader.'};assert.equal(input.context.action_artifacts.length,1);const action=input.context.action_artifacts[0];assert.equal(action.record_id,entry.id);assert.equal(action.goal,goal.title);assert.equal(action.link,'/dashboard/notes/'+note.id);assert.match(input.contract,/main user action/);return 'No fresh fictional health observations are available. Review this fictional script for teaching source inspection.\n\n'+note.content+'\n\n'+action.link;};
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-actions'},{store,settings:{}});assert.ok(store.get('notes',result.record_id).content.includes(note.content));
+ const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-actions'},{store,settings:{}});assert.ok(sentNote(store,result).content.includes(note.content));
 });
 test('the briefing preserves the full ready contribution and link without claiming the user saw or posted it',async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-lead-'))),query=new QueryService(store),content='Fictional copy-ready option one.\n\nFictional copy-ready option two.\n\nFictional copy-ready option three.',note=store.save('notes',{title:'Fictional contribution',content}),entry=store.save('lead_entries',{title:note.title,content,note_id:note.id,status:'ready',delivery_day:'2026-01-01'});let writes=0;
  const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fixture current sources and reader checked'};writes++;if(writes===1)return 'No fresh fictional health observations are available. A fictional post is ready.';assert.ok(input.context.check_feedback.some(f=>/complete checked contribution/.test(f)));return 'No fresh fictional health observations are available. Choose a draft to post.\n\n'+input.context.contribution.content+'\n\n'+input.context.contribution.link;};
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'fictional-lead-brief'},{store,settings:{}}),saved=store.get('notes',result.record_id),queued=store.get('lead_entries',entry.id);assert.equal(writes,2);assert.ok(saved.content.includes(content));assert.ok(saved.content.includes('/dashboard/notes/'+note.id));assert.equal(queued.status,'queued');assert.equal(queued.shown_at,undefined);assert.equal(queued.posted_at,undefined);assert.equal(queued.delivery_note_id,saved.id);
+ const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'fictional-lead-brief'},{store,settings:{}}),saved=sentNote(store,result),queued=store.get('lead_entries',entry.id);assert.equal(writes,2);assert.ok(saved.content.includes(content));assert.ok(saved.content.includes('/dashboard/notes/'+note.id));assert.equal(queued.status,'queued');assert.equal(queued.shown_at,undefined);assert.equal(queued.posted_at,undefined);assert.equal(queued.delivery_brief_day,saved.brief_day);
 });
 test('brief sources are prepared before writing and a failed judgment delivers checked facts only',async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-'))),query=new QueryService(store),calls=[];
  store.save('health_observations',{metric:'Fictional energy',value:6,observed_at:new Date().toISOString()});
  const provider=async i=>{calls.push(i);return i.kind==='brief-verification'?JSON.stringify(readerFails(i,'Invented result absent from sources')):'Fictional energy improved to 10.';};
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief'},{store,settings:{}});
- const note=store.get('notes',result.record_id);assert.equal(result.fallback,true);assert.doesNotMatch(note.content,/improved to 10/);
+ const note=sentNote(store,result);assert.equal(result.fallback,true);assert.doesNotMatch(note.content,/improved to 10/);
  // The fallback tells no health value: a routine number is what the person's rules refuse (8 December 2026).
  assert.match(note.content,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(note.content,/Fictional energy/);
  assert.ok(calls.find(i=>i.kind==='morning-brief').context.health.some(h=>h.value===6));assert.ok(query.rows('job_receipts').some(r=>r.kind==='brief-delivery-verification'&&r.state==='failed'));
@@ -52,12 +53,12 @@ test('a briefing treats a short phone day as unknown until a manual settlement a
   }
   assert.deepEqual(protein,{value:80,source:'manual',state:'settled'});return 'Protein was 80 g. Weekly protein: 1 known day and 0 unknown days.\n\nNext: add your protein for today by hand.';
  };
- const first=await briefing({id:'brief-incomplete-one'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),firstNote=store.get('notes',first.record_id).content;
+ const first=await briefing({id:'brief-incomplete-one'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),firstNote=sentNote(store,first).content;
  assert.equal(writes,1,'the draft was kept');assert.equal(first.fallback,undefined);
  assert.doesNotMatch(firstNote,/50 g|short day|so far/);assert.match(firstNote,/Weekly protein: 0 known days and 1 unknown day\./);
- const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['Protein was 50 g on 2026-11-04, a short day.']);
+ const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');assert.equal(gate.state,'verified');assert.equal(gate.health_cut.count,1);assert.equal(gate.health_cut.hashes.length,1);
  personalOperation({store,query},{type:'health-add',metric:'protein_g',value:80,unit:'g',observed_at:day+'T12:00:00Z'});
- const second=await briefing({id:'brief-incomplete-two'},{store,query,provider,now:new Date('2026-11-06T08:00:00Z')});assert.match(store.get('notes',second.record_id).content,/1 known day and 0 unknown days/);
+ const second=await briefing({id:'brief-incomplete-two'},{store,query,provider,now:new Date('2026-11-06T08:00:00Z')});assert.match(sentNote(store,second).content,/1 known day and 0 unknown days/);
 });
 test('a briefing counts several unknown phone columns on one day once, in one sentence, and never their numbers',async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-unknown-day-count-'))),query=new QueryService(store),day='2026-11-04';
@@ -67,7 +68,7 @@ test('a briefing counts several unknown phone columns on one day once, in one se
   if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the incomplete phone day count.'};
   partial=input.context.health_partial_days;return 'Your phone sent only part of one day of health data this week.\n\nNext: walk 20 minutes after lunch.';
  };
- const result=await briefing({id:'brief-unknown-day-count'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),content=store.get('notes',result.record_id).content;
+ const result=await briefing({id:'brief-unknown-day-count'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),content=sentNote(store,result).content;
  assert.equal(partial.sentence,"Your phone sent only part of one day's health data this week, so that day is left out.");assert.deepEqual(partial.days.map(d=>d.date),[day]);
  assert.doesNotMatch(content,/4200|50|so far|unknown phone-health/);
 });
@@ -82,7 +83,7 @@ test('a mechanical briefing failure gets one evidence-led rewrite and only the c
   assert.equal(input.phase,'one-rewrite');assert.ok(input.context.check_feedback.some(reason=>/writing style/.test(reason)));return corrected;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-rewrite'},{store,settings:{}});
- assert.equal(writes,2);assert.equal(store.get('notes',result.record_id).content,corrected);assert.equal(query.rows('notifications').length,1);
+ assert.equal(writes,2);assert.equal(sentNote(store,result).content,corrected);assert.equal(query.rows('notifications').length,1);
  assert.equal(query.rows('job_receipts').filter(r=>r.kind==='brief-code-gate'&&r.state==='failed').length,1);
 });
 
@@ -162,7 +163,7 @@ test('a briefing cannot deliver after a previous briefing changes during judgmen
 test('overlapping checked briefings file identical content only once',async()=>{
  const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-overlap-'))),query=new QueryService(store),provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked'}:'No fresh fictional health observations are available. Inspect the fictional source.';
  const run=jobExecutor(provider,query),results=await Promise.all([run({kind:'morning-brief',id:'brief-one'},{store,settings:{}}),run({kind:'morning-brief',id:'brief-two'},{store,settings:{}})]);
- assert.equal(store.list('notes').filter(n=>n.source_app==='morning-brief').length,1);assert.equal(store.list('notifications').length,1);assert.equal(results.filter(r=>r.silent).length,1);
+ assert.equal(sentNotes(store).length,1);assert.equal(store.list('notifications').length,1);assert.equal(results.filter(r=>r.silent).length,1);
 });
 
 
@@ -200,7 +201,7 @@ test('a briefing never judges today\'s phone day: it is unknown, while a settled
   assert.equal(input.context.health_partial_days,null,'today is not over, so it is no day the phone sent only part of');
   return {text:'Steps were 4200, a short day, and you missed the target. Protein was 80 g.\n\nNext: walk 20 minutes after lunch.',health_claims:[]};
  };
- const result=await briefing({id:'brief-today-unknown'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),saved=store.get('notes',result.record_id).content;
+ const result=await briefing({id:'brief-today-unknown'},{store,query,provider,now:new Date('2026-11-05T08:00:00Z')}),saved=sentNote(store,result).content;
  assert.equal(writes,1,'the draft was kept');
  assert.match(saved,/Protein was 80 g\./);assert.doesNotMatch(saved,/4200|short day|missed/i);
 });
@@ -212,7 +213,7 @@ for(const [name,offset,until] of [['today\'s phone day',0,'07:40:00'],['an earli
  store.save('settings',{id:'installation',timezone:'UTC'});store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  store.save('health_observations',{metric:'steps',value:4200,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:until});
  const provider=async input=>input.kind==='brief-verification'?readerFails(input,'No useful action'):'Unsupported draft.';
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-fallback-phone-'+offset},{store,settings:{}}),content=store.get('notes',result.record_id).content;
+ const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-fallback-phone-'+offset},{store,settings:{}}),content=sentNote(store,result).content;
  assert.equal(result.fallback,true);assert.doesNotMatch(content,/4200|so far/);
  if(offset)assert.ok(content.includes("Your phone sent only part of one day's health data this week, so that day is left out."),content);
  else assert.match(content,/There are no fresh health observations to report\./);

@@ -7,6 +7,9 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import http from 'node:http';import {spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {createService} from '../server/main.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {hash} from '../core/records/store.mjs';
+import {sentBrief} from '../core/brief-sent.mjs';
 
 const CALENDAR='Nothing from the calendar needs attention.';
 const REST='Next: review the fictional reading list and pick one chapter.';
@@ -18,7 +21,7 @@ function workspace(t){
  store.save('goals',{title:'Read the fictional reading list',status:'adopted'});
  return {root,store,query:new QueryService(store)};
 }
-const briefs=query=>query.rows('notes').filter(n=>n.source_app==='morning-brief');
+const briefs=store=>sentNotes(store.store||store);
 
 test('a calendar claim with no calendar read is dropped, and the rest of the brief is saved',async t=>{
  const {store,query}=workspace(t);let refused=0;
@@ -32,11 +35,11 @@ test('a calendar claim with no calendar read is dropped, and the rest of the bri
   return CALENDAR+'\n\n'+REST;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-calendar-claim'},{store,settings:{}});
- const saved=store.get('notes',result.record_id);
+ const saved=sentNote(store,result);
  assert.ok(refused>=2,'the source check refused the claim on the draft and on its rewrite');
  assert.doesNotMatch(saved.content,/calendar/i);assert.match(saved.content,/review the fictional reading list/);
  assert.equal(result.fallback,undefined,'what passed is the brief, not the fallback');
- assert.equal(briefs(query).length,1);assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
+ assert.equal(briefs(store).length,1);assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
 });
 
 const SAME='The fictional garden club meets on Saturday.',OTHER='Health: the fictional step count is steady.';
@@ -53,15 +56,15 @@ test('a refused sentence inside a paragraph goes alone, and the paragraph keeps 
   return draft;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-calendar-in-paragraph'},{store,settings:{}});
- const saved=store.get('notes',result.record_id);
+ const saved=sentNote(store,result);
  assert.ok(refused>=2,'the source check refused the claim on the draft and on its rewrite');
  assert.equal(result.fallback,undefined,'what passed is the brief, not the honest note');
  assert.doesNotMatch(saved.content,/calendar/i,'the refused sentence never reaches the brief');
  for(const text of kept)assert.ok(saved.content.includes(text),'kept: '+text);
  const repair=query.rows('job_receipts').filter(r=>r.kind==='brief-repair').at(-1);
  assert.equal(repair.state,'verified',repair.error);
- assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence]),[['drop-sentence',CALENDAR]]);
- assert.equal(briefs(query).length,1);assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
+ assert.deepEqual(repair.changes.map(c=>[c.action,c.sentence_hash]),[['drop-sentence',hash(CALENDAR)]]);
+ assert.equal(briefs(store).length,1);assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
 });
 
 test('when the source check refuses every sentence, the honest note is saved and the routine exits 0',async t=>{
@@ -83,17 +86,17 @@ test('when the source check refuses every sentence, the honest note is saved and
  const status=await new Promise(resolve=>child.on('close',resolve));clearTimeout(timer);
  assert.equal(status,0,stderr);
  assert.match(stdout,/^Your full morning briefing for \d{4}-\d{2}-\d{2} could not be written today, because the checks refused what was drafted\. A repair item has been opened for it\.\s+One of your saved goals is Read the fictional reading list\.\s+Next: open Submit the fictional reading plan and choose the first step to finish before 2027-01-15\.\s*$/);
- const fresh=new QueryService(new Store(root)),notes=briefs(fresh);
- assert.equal(notes.length,1);assert.equal(notes[0].fallback,true);assert.equal(notes[0].content.trim(),stdout.trim());
+ const fresh=new QueryService(new Store(root)),notes=briefs(new Store(root));
+ assert.equal(notes.length,1);assert.equal(fresh.rows('job_receipts').filter(r=>r.kind==='brief-factual-fallback').length,1);assert.equal(notes[0].content.trim(),stdout.trim());
  assert.doesNotMatch(notes[0].content,/calendar|review the fictional reading list/i,'none of the refused draft claims reaches the fallback');
  const receipt=fresh.rows('job_receipts').find(r=>r.kind==='brief-factual-fallback');
- assert.equal(receipt.honest_note,true);assert.match(receipt.rejected_draft,/calendar/);
- assert.equal(fresh.rows('work_items').filter(w=>w.kind==='repair'&&w.note_id===notes[0].id).length,1);
+ assert.equal(receipt.honest_note,true);assert.equal(receipt.rejected_draft,undefined);assert.match(sentBrief(root,notes[0].brief_day).drafts.rejected,/calendar/,'the refused draft is kept on this computer only');
+ assert.equal(fresh.rows('work_items').filter(w=>w.kind==='repair'&&w.brief_day===notes[0].brief_day).length,1);
  const before=JSON.stringify(notes),chat=spawn(process.execPath,[script,'--saved','--godspeed',root],{env:{...process.env,GODSPEED_WORKSPACE:root}});
  let chatOut='',chatErr='';chat.stdout.on('data',c=>chatOut+=c);chat.stderr.on('data',c=>chatErr+=c);
  const chatStatus=await new Promise(resolve=>chat.on('close',resolve));
  assert.equal(chatStatus,0,chatErr);assert.equal(chatOut.trim(),notes[0].content.trim(),'chat returns the saved fallback without redrafting');
- assert.equal(JSON.stringify(briefs(new QueryService(new Store(root)))),before,'chat writes no second brief');
+ assert.equal(JSON.stringify(briefs(new Store(root))),before,'chat writes no second brief');
 });
 
 test('the public job API saves a factual fallback that says its checks failed',async t=>{
@@ -108,9 +111,9 @@ test('the public job API saves a factual fallback that says its checks failed',a
  const response=await fetch(base+'/api/jobs/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:'public-brief'})});
  const payload=await response.json();assert.equal(response.status,200,JSON.stringify(payload));
  assert.equal(payload.results.find(result=>result.id==='public-brief')?.state,'verified',JSON.stringify(payload));
- const saved=briefs(service.query).at(-1);
+ const saved=briefs(service.store).at(-1);
  assert.match(saved.content,/^Your full morning briefing for \d{4}-\d{2}-\d{2} could not be written today, because the checks refused what was drafted\./);
  assert.match(saved.content,/Next: Ask Godspeed to work on Read the fictional reading list and show you one concrete result today\./);
  assert.doesNotMatch(saved.content,/Nothing from the calendar needs attention|review the fictional reading list and pick one chapter/);
- assert.equal(saved.fallback,true);
+ assert.equal(service.query.rows('job_receipts').filter(r=>r.kind==='brief-factual-fallback').length,1);
 });

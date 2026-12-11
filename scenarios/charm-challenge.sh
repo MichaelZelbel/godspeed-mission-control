@@ -248,7 +248,7 @@ the_brief_runs() {
   say 'The morning brief, turned on and run the way Settings runs it'
   run_the_morning_brief "$EVIDENCE/brief-run.json" 1800
   one_table jobs "$EVIDENCE/.jobs.json"
-  one_table notes "$EVIDENCE/.notes.json"
+  notebook_briefs "$EVIDENCE/.notes.json"
   BRIEF_ID=$BRIEF_ID "$NODE" -e "$BRIEF_READER" "$EVIDENCE/.jobs.json" "$EVIDENCE/.notes.json" \
     "$EVIDENCE/brief-job.txt" "$EVIDENCE/brief-note.txt" ||
     fail "what the notebook holds of its morning brief and its note could not be read"

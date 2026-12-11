@@ -33,6 +33,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {atomic} from './records/store.mjs';
 import {dayOf} from './trackers.mjs';
+import {forgetSentBriefs} from './brief-sent.mjs';
 
 export const ITEMS_FOLDER='brief-items';
 export const MAX_ITEMS_PER_DAY=20;
@@ -157,10 +158,12 @@ export function writeStatus(of,sources){
 // Whether a source was collected on the day given, in the installation's time zone.
 export const collectedOn=(entry,today,zone)=>!!entry?.collected_at&&Number.isFinite(Date.parse(entry.collected_at))&&dayOf(new Date(entry.collected_at),zone)===today;
 
-// A source disconnected: its items and its status go at once.
+// A source disconnected: its items and its status go at once, and so does every brief that cites one
+// of its items, with that day's saved options (brief-sent.mjs; ticket 08).
 export function forgetSource(of,id){
  if(!SOURCE_ID.test(String(id||'')))throw Error('Choose a source by its id');
  fs.rmSync(sourceFolder(of,id),{recursive:true,force:true});
+ forgetSentBriefs(root(of),id);
  const status=readStatus(of);
  if(id in status){delete status[id];writeStatus(of,status);}
 }

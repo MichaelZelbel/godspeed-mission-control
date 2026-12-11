@@ -1,6 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {briefing} from '../core/briefing.mjs';
+import {hash} from '../core/records/store.mjs';
 import {newsWindow,classify,thinCheck,MAX_GAP_DAYS} from '../core/briefing-news.mjs';import {draftItems,applyFindings} from '../core/briefing-cut.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 // Issue #387: on 10 November 2026 the brief went out at 153 words. Repair cut both numbered items
 // over a wording nit each, week-old news counted as new without its date, a partly read pool was
 // never widened, and the thin result passed every check.
@@ -18,7 +20,7 @@ const run=async(store,query,{write,check=()=>pass,repair=()=>({sentence:''}),now
   return write(input);
  };
  const result=await briefing({kind:'morning-brief',id:job},{store,query,provider,now});
- const note=result.record_id?store.get('notes',result.record_id):null;
+ const note=result.brief_day?sentNote(store,result):null;
  return {result,note,calls,writes:calls.filter(c=>c.kind==='morning-brief'),receipt:kind=>store.list('job_receipts').filter(r=>r.kind===kind).at(-1)};
 };
 
@@ -53,8 +55,8 @@ test('only an item whose core fact is unsupported is cut, and the cut names its 
  assert.doesNotMatch(note.content,/sales pause/);
  assert.match(note.content,/^1\. Your 10:00 call clashes with the fictional dentist visit\. Pick one of the two\.$/m);
  const cut=receipt('brief-repair').changes.find(c=>c.action==='cut-item');
- assert.equal(cut.reason,'No source mentions a sales pause.');
- assert.match(cut.item,/^2\./);
+ assert.equal(cut.reason_hash,hash('No source mentions a sales pause.'));
+ assert.match(cut.item_hash,/^[0-9a-f]{64}$/);
 });
 
 test('a flagged sentence with no usable rewrite is dropped alone, never its item',async()=>{
@@ -83,7 +85,7 @@ test('a recheck that fails without naming its sentences takes the factual fallba
  assert.equal(result.fallback,true);
  assert.doesNotMatch(note.content,/Pick one of the two/);
  assert.equal(receipt('brief-repair').state,'failed');
- assert.equal(receipt('brief-repair').error,'The recheck failed without naming its sentences');
+ assert.equal(receipt('brief-repair').error_hash,hash('The recheck failed without naming its sentences'));
 });
 
 const earlierBrief=(store,day,at)=>store.save('notes',{title:'Your morning briefing',content:'An earlier fictional brief of '+day+'.',source_app:'morning-brief',brief_day:day,created_at:at});
@@ -248,7 +250,7 @@ test('a sentence both checks flag is cut once and the rest of the brief goes out
  assert.equal(result.fallback,undefined);
  assert.equal(note.content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.');
  const repair=receipt('brief-repair');assert.equal(repair.state,'verified');
- assert.deepEqual(repair.changes.filter(c=>c.sentence===STEPS).map(c=>c.action),['drop-sentence'],'handled once');
+ assert.deepEqual(repair.changes.filter(c=>c.sentence_hash===hash(STEPS)).map(c=>c.action),['drop-sentence'],'handled once');
  // A core-unsupported finding wins over a wording one for the same sentence.
  const both=await applyFindings('1. Keep this.\n2. Gone. Also gone.',[{sentence:'Gone.',problem:'wording',reason:'w'},{sentence:'Gone.',problem:'core-unsupported',reason:'c'}],{rewrite:async()=>'Rewritten.'});
  assert.equal(both.text,'1. Keep this.');assert.deepEqual(both.changes.map(c=>c.action),['cut-item']);

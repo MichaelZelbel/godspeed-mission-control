@@ -13,6 +13,7 @@
 import {visibleRows} from '../visibility.mjs';
 import {procedure} from '../procedures.mjs';
 import {watchCommand} from '../watch-commands.mjs';
+import {sentDaysBefore} from '../brief-sent.mjs';
 import {newsWindow,classify,newsPool,freshLinks,briefDayOf,THIN_POOL} from '../briefing-news.mjs';
 import {dayOf} from '../trackers.mjs';
 
@@ -27,7 +28,7 @@ export const briefTopics=query=>visibleRows(query,'watch_topics').filter(t=>!t.p
 // search_start, two days back plus the mornings without a brief; an older item only when no
 // earlier brief could have told it, with its date (#387). extraTopics: topics the wider read added.
 export function watchNews({store,query,now=new Date(),zone=zoneOf(store),today=dayOf(now,zone),watch=briefTopics(query),extraTopics=[]}){
- const span=newsWindow({previousBriefs:query.rows('notes').map(n=>({day:briefDayOf(n,zone),created_at:n.created_at})).filter(b=>b.day),today});
+ const span=newsWindow({previousBriefs:[...query.rows('notes').map(n=>({day:briefDayOf(n,zone),created_at:n.created_at})).filter(b=>b.day),...sentDaysBefore(store.root,today)],today});
  const aged=(row,c)=>c.state==='older'?{...row,age_label:c.age_label,published:c.published}:row;
  const observations=visibleRows(query,'watch_observations'),byId=new Map(observations.map(o=>[o.id,o]));
  const findings=JSON.parse(watchCommand({store,query},['queue']).result).map(f=>({row:{...f,found_at:f.created_at},...classify({published:byId.get(f.source_observation_id)?.comparison?.published,found_at:f.created_at},span,today,zone)}));

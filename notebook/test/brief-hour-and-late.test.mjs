@@ -1,4 +1,5 @@
 // YOUR HOUR IN YOUR ZONE, AND A LATE BRIEF SAYS SO (release 2.0.0-beta.44, ticket 15).
+import {sentNote,sentNotes} from './sent-brief.mjs';
 // The brief's Hermes job carries the installation's zone and catch-up; a brief written more than 30
 // minutes after its hour begins with one program line; the brief script reads the frozen clock.
 // Every clock in here is moved inside the test; none reads the real hour. Everything is made up.
@@ -117,7 +118,7 @@ test('the brief script takes GODSPEED_NOW as now and writes the brief of that da
  const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK;
  const env={GODSPEED_NOW:'2026-12-10T05:00:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')};
  const {result}=await runMorningBrief({root,provider,env});
- const note=new QueryService(new Store(root)).rows('notes').find(n=>n.id===result.record_id);
+ const note=sentNote(new Store(root),result);
  assert.equal(note.brief_day,'2026-12-10','the day of the frozen clock (02:00 in Sao Paulo is still the 10th)');
  // Asked the same day again, the day's brief is the one saved.
  const again=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');},env});
@@ -134,7 +135,7 @@ test('a brief written late begins with the program\'s line and the line is saved
  const {text,result}=await runMorningBrief({root,provider,env:{...env,GODSPEED_NOW:'2026-12-10T12:12:00Z'},late:{jobs}});
  const first=text.split(/\r?\n/)[0];
  assert.equal(first,words('pt','late',{due:'06:00',written:'09:12'}));
- assert.equal(new QueryService(new Store(root)).rows('notes').find(n=>n.id===result.record_id).content.split(/\r?\n/)[0],first,'saved with the note, so the chat shows it too');
+ assert.equal(sentNote(new Store(root),result).content.split(/\r?\n/)[0],first,'saved with the note, so the chat shows it too');
  // The next day, on time: no line.
  const onTime=await runMorningBrief({root,provider:async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK+' Another fictional line.',env:{...env,GODSPEED_NOW:'2026-12-11T09:05:00Z'},late:{jobs}});
  assert.doesNotMatch(onTime.text,/atrasado/);

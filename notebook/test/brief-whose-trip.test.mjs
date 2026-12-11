@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';import {dayOf} from '../core/trackers.mjs';import {copyOldWorld} from '../core/world-copy.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 // Issue #386: the calendar made a booking mail into an event the owner organized, a collected
 // summary turned that into "with <owner>", and the brief said "you fly" about someone else's flight.
 const DAY=86400000,today=dayOf(new Date(),'UTC'),later=new Date(Date.now()+30*DAY).toISOString().slice(0,10);
@@ -23,7 +24,7 @@ const run=async(store,duringCheck=()=>{})=>{
   return 'Fictional Anna flies to Lisbon at 10:25. '+HEALTH;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-whose-trip'},{store,settings:{}});
- const note=store.get('notes',result.record_id);
+ const note=sentNote(store,result);
  return {saved:note.content,evidence:JSON.stringify(note.evidence??null),calls,writes:calls.filter(c=>c.kind==='morning-brief')};
 };
 

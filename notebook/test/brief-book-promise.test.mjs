@@ -18,6 +18,7 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {PHONE_SUM_METRICS} from '../core/phone-health-columns.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 
 const now=new Date('2026-12-08T07:00:00Z'),today='2026-12-08';
 const PARTIAL_THREE='Your phone sent only part of the day\'s health data on 3 days this week, so those days are left out.';
@@ -28,7 +29,7 @@ function workspace(t){
  return {root,store,query:new QueryService(store)};
 }
 const phone=(store,day,metric,value,until)=>store.save('health_observations',{metric,value,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:until});
-const noteOf=(store,result)=>store.get('notes',result.record_id).content;
+const noteOf=(store,result)=>sentNote(store,result).content;
 const page=(store,slug)=>store.list('deadlines').find(r=>r.native_slug===slug);
 const passes=input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:null;
 const readerFails=input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:true,reason:'Fictional sources checked.'}:{passed:false,reason:'The fictional draft is not useful.',rejection_scope:'non-source',rejected_source_ids:[]}):null;
@@ -66,7 +67,7 @@ test('a phone that stopped early on some days of the week no longer costs the wr
  // values in a sentence that is not about health is kept.
  assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.');
  const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');
- assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['On 1 December you managed only 2,112 steps.','You were short on steps on 3 December, so walk more today.']);
+ assert.equal(gate.state,'verified');assert.equal(gate.health_cut.count,2);
 });
 
 test('the days the phone sent only part of are one sentence, and the short fallback stays short',async t=>{
@@ -235,7 +236,7 @@ test('weekdays are the program\'s: every check gets them, a wrong one is correct
   else{
    assert.ok(feedback.some(reason=>reason.includes('it is a Monday (calendar)')),name);
    assert.doesNotMatch(content,/Sunday/);
-   assert.deepEqual(query.rows('job_receipts').find(row=>row.kind==='brief-code-gate'&&row.attempt===1).program_cut,[WRONG]);
+   assert.equal(query.rows('job_receipts').find(row=>row.kind==='brief-code-gate'&&row.attempt===1).program_cut.count,1);
   }
  }
 });

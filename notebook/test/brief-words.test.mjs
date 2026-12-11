@@ -14,6 +14,7 @@ import {words,briefLimit,wordTable,WORD_KEYS} from '../core/brief-words.mjs';
 import {finishedLine,isNextLine,hasNextLine,nextLineError} from '../core/briefing-done.mjs';
 import {ensureAgeLabels} from '../core/briefing-news.mjs';
 import {remind} from '../core/deadline-reminders.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 
 const CODES=['en','es','pt','fr','de','it','nl','hi','ja','ko','id','tr','ar'];
 const TUESDAY={en:'Tuesday',es:'martes',pt:'terça-feira',fr:'mardi',de:'Dienstag',it:'martedì',nl:'dinsdag',hi:'मंगलवार',ja:'火曜日',ko:'화요일',id:'Selasa',tr:'Salı',ar:'الثلاثاء'};
@@ -88,7 +89,7 @@ test('a program-written line is in the brief\'s language: the "Next:" fallback, 
  for(const [code,label,sentence] of [['de','Als Nächstes:','Bitte Godspeed, an Fiktiver Garten zu arbeiten'],['ja','次にやること:','Godspeedに「Fiktiver Garten」に取り組んでもらい']]){
   const {store,query}=workspace(t,code);store.save('goals',{title:'Fiktiver Garten',status:'adopted'});
   const provider=async input=>input.kind==='brief-verification'?{passed:false,reason:'The fictional draft is not useful.',rejection_scope:'non-source',rejected_source_ids:[]}:'A fictional draft the reader refuses.';
-  const result=await briefing({id:'brief-words-'+code},{store,query,provider,now}),content=store.get('notes',result.record_id).content;
+  const result=await briefing({id:'brief-words-'+code},{store,query,provider,now}),content=sentNote(store,result).content;
   assert.equal(result.fallback,true,code);
   const next=content.split('\n').filter(l=>l.startsWith(label));
   assert.equal(next.length,1,code+': '+content);assert.ok(next[0].includes(sentence),code+': '+next[0]);assert.doesNotMatch(content,/^Next:/m,code);
@@ -147,7 +148,7 @@ test('review fixes: Hindi and Arabic sentences end where they end, Korean date l
  for(const [code,due,nothing] of [['de','Fiktive Frist ist fällig am Freitag, 11. Dezember.','Nichts in deinen Gesundheitsdaten braucht heute deine Aufmerksamkeit.'],['ja','Fiktive Fristの期限は12月11日(金)です。','今日、健康の記録で対応が必要なことはありません。']]){
   const {store,query}=workspace(t,code);store.save('deadlines',{title:'Fiktive Frist',status:'open',due_at:'2026-12-11T12:00:00Z'});
   const provider=async input=>input.kind==='brief-verification'?{passed:false,reason:'no',rejection_scope:'non-source',rejected_source_ids:[]}:'x';
-  const content=store.get('notes',(await briefing({id:'brief-words-fix-'+code},{store,query,provider,now})).record_id).content;
+  const content=sentNote(store,await briefing({id:'brief-words-fix-'+code},{store,query,provider,now})).content;
   assert.ok(content.includes(due),code+': '+content);assert.ok(content.includes(words(code,'health.no-fresh')),code+': '+content);assert.doesNotMatch(content,/is due on|There are no fresh/);
   assert.equal(words(code,'health.nothing-needs-you'),nothing);
  }

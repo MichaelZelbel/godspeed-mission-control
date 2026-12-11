@@ -136,7 +136,7 @@ act() {
   phase 'the morning brief, turned on and run the way Settings runs it'
   run_the_morning_brief "$EVIDENCE/brief-run.json" 1800 300
   one_table jobs "$EVIDENCE/.jobs.json"
-  one_table notes "$EVIDENCE/.notes.json"
+  notebook_briefs "$EVIDENCE/.notes.json"
   one_table notifications "$EVIDENCE/.notifications.json"
   one_table work_items "$EVIDENCE/.work.json"
   BRIEF_ID=$BRIEF_ID "$NODE" -e "$READER" "$EVIDENCE/.jobs.json" "$EVIDENCE/.notes.json" "$EVIDENCE/.notifications.json" \

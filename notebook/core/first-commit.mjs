@@ -10,7 +10,7 @@ const {quietGit}=createRequire(import.meta.url)('../../tools/unattended-git.cjs'
 // assistant's own undo archive, the notebook's review copies, and the links and
 // settings the AI apps on this computer keep in the folder. wire-assistant.mjs
 // writes the same list on every install and update.
-export const keptOutOfGit=['/.godspeed/','/.codex/','/.vscode/','/.agents/','/.claude/skills','/.claude/settings.local.json','/assistant-state/history/','/conflicts/'];
+export const keptOutOfGit=['/.godspeed/','/.codex/','/.vscode/','/.agents/','/.claude/skills','/.claude/settings.local.json','/assistant-state/history/','/assistant-state/briefs/','/conflicts/'];
 
 // Adds to the folder's .gitignore the lines of keptOutOfGit it does not have yet,
 // and never removes or changes a line of the owner's. Returns the lines it added.

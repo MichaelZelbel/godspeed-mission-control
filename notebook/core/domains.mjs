@@ -7,6 +7,8 @@ import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
 import {matchAnswer as matchBriefOption,recordAnswer as recordBriefOption} from './brief-options.mjs';
 import {savedBriefAnswer,missingBriefAnswer} from './briefing.mjs';
+import {briefLanguage} from './brief-language.mjs';
+import {words} from './brief-words.mjs';
 import {AddonChat,guideLink} from './addon-chat.mjs';
 import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
 
@@ -402,7 +404,8 @@ export class Domains {
       const saved=savedBriefAnswer(this.store,input.message);
       if(saved){
         const reply=String(saved.content||'');
-        await this.store.saveAsync('conversation_messages',{role:'assistant',content:reply,conversation_id:input.conversation_id||null,contact_id:input.contact_id||null,source_app:'morning-brief'},undefined,{signal:input.signal});
+        // The brief stays on this computer (core/brief-sent.mjs): the chat keeps one line saying it was shown, never the brief.
+        await this.store.saveAsync('conversation_messages',{role:'assistant',content:words(briefLanguage(this.store),'chat.brief-shown'),conversation_id:input.conversation_id||null,contact_id:input.contact_id||null,source_app:'morning-brief'},undefined,{signal:input.signal});
         return {reply};
       }
       const missing=missingBriefAnswer(this.store,input.message);
