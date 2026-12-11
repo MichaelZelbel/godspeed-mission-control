@@ -114,11 +114,12 @@ const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // (2), #2, a full-width ２, "option 2" in the brief's language) or a keyboard button's exact text.
 // The brief must be today's or yesterday's. Anything else is null and the message goes on unchanged.
 // Returns {day, option, via, words}; `words` is the message the chat AI gets instead.
-export function matchAnswer(text, {root, now = new Date(), zone} = {}) {
+export function matchAnswer(text, {root, now = new Date(), zone, anyDay = false} = {}) {
   const brief = root ? newestOptions(root) : null;
   if (!brief || !DAY.test(String(brief.day))) return null;
   const today = dayIn(now, zone);
-  if (brief.day !== today && brief.day !== shiftDay(today, -1)) return null;
+  // anyDay: a cheap first look that needs no time zone; the real match still checks the day.
+  if (!anyDay && brief.day !== today && brief.day !== shiftDay(today, -1)) return null;
   const message = normal(text);
   if (!message || message.length > 80) return null;
   const language = Object.hasOwn(WORDS, brief.language) ? brief.language : 'en';
@@ -131,7 +132,7 @@ export function matchAnswer(text, {root, now = new Date(), zone} = {}) {
     found = n === null ? null : brief.options.find(option => option.n === n);
   }
   if (!found) return null;
-  const which = brief.day === today ? words.thisMorning : words.yesterday;
+  const which = anyDay || brief.day === today ? words.thisMorning : words.yesterday;
   const said = plain(found.text), ended = /[.!?]$/.test(said) ? said : said + '.';
   return {day: brief.day, option: found.n, via, words: words.choose(found.n, which, ended)};
 }

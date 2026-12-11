@@ -20,11 +20,25 @@ const root=option('--godspeed')||process.env.GODSPEED_WORKSPACE,verb=args[0];
 if(verb!=='match')throw Error('godspeed-brief-option match --godspeed <folder>   (the message on standard input)');
 if(!root)throw Error('Say which mission control folder: --godspeed <folder>.');
 if(process.env.GODSPEED_SCHEDULED_RUN)throw Error('A scheduled run cannot answer a brief.');
-const store=new Store(root,{device:machineDevice(root).id});
+// Most messages are no answer: they are told so from the saved options alone, without opening the record store
+// (which takes a second or more on a big notebook, and this runs on every message the owner sends).
+const text=fs.readFileSync(0,'utf8');
+if(!matchAnswer(text,{root,anyDay:true})){process.stdout.write(JSON.stringify({matched:false})+'\n');process.exit(0);}
+// A writer that holds the workspace for a moment (the server, a routine) is waited for, not given up on:
+// a lost tap would reach the assistant as a bare number.
+const patiently=work=>{
+ for(let waited=0;;waited+=250){
+  try{return work();}catch(error){
+   if(error?.code!=='WRITER_BUSY'||waited>=6000)throw error;
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,250);
+  }
+ }
+};
+const store=patiently(()=>new Store(root,{device:machineDevice(root).id}));
 const zone=store.get('settings','installation')?.timezone||undefined;
-const found=matchAnswer(fs.readFileSync(0,'utf8'),{root,zone});
+const found=matchAnswer(text,{root,zone});
 if(!found)process.stdout.write(JSON.stringify({matched:false})+'\n');
 else{
- recordAnswer(store,{day:found.day,option:found.option,via:found.via});
+ patiently(()=>recordAnswer(store,{day:found.day,option:found.option,via:found.via}));
  process.stdout.write(JSON.stringify({matched:true,day:found.day,option:found.option,words:found.words})+'\n');
 }

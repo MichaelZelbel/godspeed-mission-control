@@ -153,6 +153,7 @@ test('godspeed-brief-option match records the answer and prints Godspeed\'s word
  const run=input=>spawnSync(process.execPath,[script,'match','--godspeed',root],{input,encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_SCHEDULED_RUN:''}});
  const none=run('hello there');
  assert.equal(none.status,0,none.stderr);assert.deepEqual(JSON.parse(none.stdout),{matched:false});
+ assert.deepEqual(fs.readdirSync(root),['.godspeed'],'a message that is no answer never opens the record store');
  assert.equal(new Store(root).list('brief_answers').length,0);
  const hit=run('3');
  assert.equal(hit.status,0,hit.stderr);
