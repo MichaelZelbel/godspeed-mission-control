@@ -1,0 +1,294 @@
+// THE WRITING STEP OF THE MORNING BRIEF (2.0.0-beta.44, ticket 14, #1462).
+//
+// Until this release one long free-text contract asked the writer for a note from the whole context,
+// and both checks were handed every source again: three AI calls over everything, growing without
+// limit once mail, calendars, LinkedIn and the world came in, with a stranger's mail standing beside
+// the instruction and nothing marking it as data. Now:
+//
+//   the instruction  one fixed text, brief-instruction.md (briefInstruction), to the standard of the
+//                    President's Daily Brief, with the rule that everything in `items` is data;
+//   the writer       is given the notebook's own records, the program's own lines, the world's ranked
+//                    stories (as items) and today's collected items, each {id, source, kind, at, from,
+//                    what, link?, note} inside one `items` list, never anywhere else (writerView), the
+//                    whole call held under 50,000 tokens (boundView) and its answer under 4,000;
+//   the answer       is the JSON shape of brief-shape.mjs plus `triage`, Hermes's inbox dispositions for
+//                    every mail and LinkedIn item (draftRefusals, cutDraft); the program renders it;
+//   the checks       read only the rendered draft and what it cites, at most 15,000 tokens, and answer
+//                    in at most 1,000 (checkContext).
+//
+// Pure: no AI, no files but the instruction, no clock. briefing.mjs calls these in its writer loop.
+import fs from 'node:fs';
+import {checkDraft,MAX_MAIN} from './brief-shape.mjs';
+import {plainText} from './brief-items.mjs';
+
+export const WRITER_INPUT_TOKENS=50000;
+export const WRITER_OUTPUT_TOKENS=4000;
+export const CHECK_INPUT_TOKENS=15000;
+export const CHECK_OUTPUT_TOKENS=1000;
+// The writer's first call keeps room for what the one rewrite adds (the rejected draft and the reasons),
+// so both calls read the same items and the same "and N more".
+export const REWRITE_ROOM=WRITER_OUTPUT_TOKENS+1000;
+// Suggested replies in one brief, urgent ones first.
+export const MAX_REPLIES=3;
+// Hermes v1.0.0, skills/email/email-inbox-triage/SKILL.md, step 3.
+export const DISPOSITIONS=Object.freeze(['urgent reply','reply','action without reply','waiting','reference','noise']);
+export const TRIAGED_KINDS=Object.freeze(['mail','linkedin']);
+const WORLD_KINDS=['feed','search'];
+const REPLY_DISPOSITIONS=['urgent reply','reply'];
+const ADDRESS=/\bhttps?\b|www\./i;
+const EM_DASH='—';
+const REPLY_LIMIT=600,RECORD_TEXT=1500,REJECTED_LIMIT=16000;
+
+const arr=value=>Array.isArray(value)?value:[];
+const str=value=>typeof value==='string'?value.trim():'';
+
+// THE INSTRUCTION ----------------------------------------------------------------------------------
+
+const INSTRUCTION=fs.readFileSync(new URL('./brief-instruction.md',import.meta.url),'utf8').replace(/^﻿?<!--[\s\S]*?-->\s*/,'');
+// The fixed instruction with the brief's language and limits filled in: {language}, {code}, {next_label},
+// {output_tokens}, {limit}. A placeholder not given stays as written.
+export function briefInstruction(values={}){
+ return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim();
+}
+
+// TOKENS -------------------------------------------------------------------------------------------
+
+// Four characters a token, or the provider's own count where it offers one (provider.countTokens(text)).
+export function tokensOf(text,provider){
+ const own=typeof provider?.countTokens==='function'?Number(provider.countTokens(String(text))):NaN;
+ return Number.isFinite(own)&&own>=0?Math.ceil(own):Math.ceil(String(text).length/4);
+}
+// What one call sends: the AI connection puts the instruction in the system message and the whole
+// request, instruction included, in the user message (runtime.mjs modelProvider), so it counts twice.
+export const callTokens=(input,provider)=>tokensOf(JSON.stringify(input),provider)+tokensOf(str(input?.contract),provider);
+
+// WHAT THE WRITER IS GIVEN -------------------------------------------------------------------------
+
+// A collected item in the one shape every source shares; link only when it has one.
+export function writerItem(item){
+ const out={id:String(item.id),source:item.source,kind:item.kind,at:item.at,from:item.from??null,what:item.what};
+ if(item.link)out.link=item.link;
+ out.note=item.note??null;
+ return out;
+}
+
+// The world's ranked stories (worldForBrief) as items, and the areas pointing at them by id, best first.
+// A story's text is its first article's (title and summary), its note the program's account of it.
+export function worldView(world,collected=[]){
+ const byLink=new Map();
+ for(const item of arr(collected))if(WORLD_KINDS.includes(item?.kind)&&item.link&&!byLink.has(item.link))byLink.set(item.link,item);
+ const areas=[],items=[];
+ for(const area of arr(world?.areas)){
+  const ids=[];
+  for(const story of arr(area?.stories)){
+   if(!story?.key)continue;
+   const first=arr(story.links)[0]||null,raw=first?byLink.get(first.link):null;
+   const note=[area.name,story.independent+' independent '+(story.independent===1?'outlet':'outlets'),
+    arr(story.countries).length?'countries: '+story.countries.join(', '):null,story.primary?'the maker\'s own announcement':null,
+    story.big?'widely reported':null,story.changed==='wider'?'reported more widely since the brief told it':story.changed==='maker'?'the maker announced it since the brief told it':null].filter(Boolean).join('; ');
+   const item={id:story.key,source:'world',kind:'story',at:story.first_seen,from:story.from||first?.outlet||null,what:plainText(raw?.what||story.title)};
+   if(first?.link)item.link=first.link;
+   item.note=note;
+   items.push(item);ids.push(story.key);
+  }
+  areas.push({area:area.area,name:area.name,stake:area.stake??null,coverage:area.coverage||'ok',failed_sources:arr(area.failed_sources),quiet:!!area.quiet,more:Number(area.more)||0,stories:ids});
+ }
+ return {areas,items};
+}
+
+// Mail that is reference by its sender alone (a newsletter, a notification, a no-reply address): the
+// first mail left out when a call is too long, before any mail a person wrote.
+const AUTOMATED=/(?:^|[\s<"(])[^\s<>"@]*(?:no-?reply|do-?not-?reply|newsletter|notification|notify|mailer|digest|updates|alert|marketing|bounce|news|info)[^\s<>"@]*@/i;
+export const referenceMail=item=>TRIAGED_KINDS.includes(item?.kind)&&AUTOMATED.test(String(item.from||''));
+
+const notebookOrder=[['day_notes'],['previous'],['workspace_sources','files'],['work'],['rehearsals'],['people','facts'],['deadlines'],['goals']];
+// One call held under its budget. Left out in this order: the world's lower-ranked stories (each area
+// keeps its best one), reference mail, then the oldest items, all counted in left_out; only when no
+// item is left are the notebook's longest lists shortened (never counted: they are the person's own).
+// extra is what this call adds to the view (a rewrite's rejected draft and reasons).
+export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS-REWRITE_ROOM,provider,kind='morning-brief',extra={}}={}){
+ const current={...view,items:[...arr(view.items)],world:arr(view.world).map(area=>({...area,stories:[...arr(area.stories)]}))};
+ const measure=()=>callTokens({kind,context:{...current,...extra},contract},provider);
+ let total=measure(),left_out=0;
+ if(total<=budget)return {view:current,left_out,tokens:total};
+ const order=[];
+ const ranks=Math.max(0,...current.world.map(area=>area.stories.length));
+ for(let rank=ranks-1;rank>=1;rank--)for(const area of current.world)if(area.stories[rank])order.push(area.stories[rank]);
+ const at=item=>Date.parse(item.at)||0,oldest=(a,b)=>at(a)-at(b)||String(a.id).localeCompare(String(b.id));
+ order.push(...current.items.filter(referenceMail).sort(oldest).map(item=>item.id));
+ order.push(...[...current.items].sort(oldest).map(item=>item.id));
+ const gone=new Set();
+ for(const id of order){
+  if(total<=budget)break;
+  if(gone.has(id))continue;
+  const index=current.items.findIndex(item=>item.id===id);if(index<0)continue;
+  const [item]=current.items.splice(index,1);gone.add(id);left_out++;
+  for(const area of current.world){const k=area.stories.indexOf(id);if(k>=0)area.stories.splice(k,1);}
+  total-=tokensOf(JSON.stringify(item),provider)+1;
+  if(total<=budget)total=measure();
+ }
+ total=measure();
+ for(const keys of notebookOrder){
+  while(total>budget){
+   const parent=keys.length>1?current[keys[0]]:current,list=parent?.[keys.at(-1)];
+   if(!Array.isArray(list)||!list.length)break;
+   const shorter=list.slice(0,-1);
+   if(keys.length>1)current[keys[0]]={...parent,[keys[1]]:shorter};else current[keys[0]]=shorter;
+   total=measure();
+  }
+ }
+ return {view:current,left_out,tokens:total};
+}
+
+// The notebook's own records a line may cite, by id: what a check is given for a cited one. "health"
+// stands for the health sentence's sources. Long texts are cut; a record is the person's own, not data
+// from others, and is never put among the items.
+export function notebookRecords(context){
+ const records=new Map();
+ const cut=value=>typeof value==='string'&&value.length>RECORD_TEXT?value.slice(0,RECORD_TEXT):value;
+ const compact=row=>Object.fromEntries(Object.entries(row||{}).filter(([key])=>!key.startsWith('_')).map(([key,value])=>[key,cut(value)]));
+ const add=(id,row)=>{if(id!=null&&String(id)&&!records.has(String(id)))records.set(String(id),compact(row));};
+ for(const name of ['goals','waiting_steps','work','deadlines','episodes','medications','day_notes','previous','health'])for(const row of arr(context[name]))add(row?.id,row);
+ if(context.current_decision)add(context.current_decision.id,context.current_decision);
+ for(const artifact of arr(context.action_artifacts))add(artifact?.record_id,artifact);
+ if(context.contribution){add(context.contribution.id,context.contribution);add(context.contribution.note_id,context.contribution);}
+ for(const fact of arr(context.people?.facts))add(fact?.id,fact);
+ records.set('health',{health_latest:context.health_latest??null,health_partial_days:context.health_partial_days??null,health_freshness:context.health_freshness??null});
+ return records;
+}
+
+// THE ANSWER ---------------------------------------------------------------------------------------
+
+// The writer's answer as an object, or null. A code fence or words around the one object are tolerated.
+export function parseDraft(raw){
+ const object=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:null;
+ if(raw&&typeof raw==='object')return object(raw);
+ if(typeof raw!=='string')return null;
+ const text=raw.trim().replace(/^```(?:json)?\s*|\s*```$/g,'');
+ try{return object(JSON.parse(text));}catch{}
+ const start=text.indexOf('{'),end=text.lastIndexOf('}');
+ if(start>=0&&end>start)try{return object(JSON.parse(text.slice(start,end+1)));}catch{}
+ return null;
+}
+// The rejected answer as the rewrite is given it: the object, or the start of what was not one.
+export const rejectedDraft=raw=>parseDraft(raw)??String(raw??'').slice(0,REJECTED_LIMIT);
+
+const disposition=value=>{
+ const said=String(value??'').toLowerCase().replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim();
+ return DISPOSITIONS.includes(said)?said:said==='action'?'action without reply':null;
+};
+const cleanReply=value=>{const text=plainText(value,REPLY_LIMIT);return text&&!ADDRESS.test(text)&&!text.includes(EM_DASH)?text:'';};
+
+// The writer's triage of the mail and LinkedIn items it was given: {entries: Map id -> {id, disposition,
+// reason, reply}, noise: Set of ids, errors: what it must fix}.
+export function triageOf(draft,items=[]){
+ const mail=arr(items).filter(item=>TRIAGED_KINDS.includes(item?.kind)),ids=new Set(mail.map(item=>String(item.id)));
+ const entries=new Map(),noise=new Set(),errors=[];
+ for(const entry of arr(draft?.triage)){
+  const id=String(entry?.id??''),said=disposition(entry?.disposition);
+  if(!ids.has(id)){errors.push('triage names "'+id+'", which is not one of the mail or LinkedIn items you were given.');continue;}
+  if(entries.has(id)){errors.push('The mail "'+id+'" has more than one disposition in triage; give it one.');continue;}
+  if(!said){errors.push('The mail "'+id+'" needs one of these dispositions: '+DISPOSITIONS.join(', ')+'.');continue;}
+  if(!str(entry.reason))errors.push('The mail "'+id+'" needs the reason for its disposition.');
+  const reply=REPLY_DISPOSITIONS.includes(said)?cleanReply(entry.reply):'';
+  if(REPLY_DISPOSITIONS.includes(said)&&str(entry.reply)&&!reply)errors.push('The suggested reply to "'+id+'" may hold no web address and no em dash.');
+  entries.set(id,{id,disposition:said,reason:str(entry.reason),reply});
+  if(said==='noise')noise.add(id);
+ }
+ const missing=mail.filter(item=>!entries.has(String(item.id)));
+ if(missing.length)errors.push('Give every mail and LinkedIn item one disposition in triage; these have none: '+missing.map(item=>item.id).join(', ')+'.');
+ return {entries,noise,errors};
+}
+
+// The suggested replies a brief shows: urgent ones first, at most three, each with its mail's sender.
+export function suggestedReplies(triage,items=[]){
+ const byId=new Map(arr(items).map(item=>[String(item.id),item]));
+ const sender=item=>{const from=String(item?.from||'').replace(/\s*<[^>]*>\s*/g,' ').replace(/["']/g,'').trim();return from||String(item?.from||item?.source||'');};
+ return [...triage.entries.values()].filter(entry=>entry.reply&&REPLY_DISPOSITIONS.includes(entry.disposition))
+  .sort((a,b)=>REPLY_DISPOSITIONS.indexOf(a.disposition)-REPLY_DISPOSITIONS.indexOf(b.disposition))
+  .slice(0,MAX_REPLIES).map(entry=>({id:entry.id,reply:entry.reply,from:sender(byId.get(entry.id))||entry.id}));
+}
+
+const partialArea=(areas,name)=>{const said=str(name).toLowerCase();return arr(areas).some(area=>area.coverage==='partial'&&(String(area.name||'').toLowerCase()===said||String(area.area||'').toLowerCase()===said));};
+const linesOf=draft=>[...arr(draft?.main).map((m,k)=>['Main item '+(k+1),m?.happened?.cites]),...arr(draft?.world).map((l,k)=>['World line '+(k+1),l?.cites]),...arr(draft?.day).map((l,k)=>['Day line '+(k+1),l?.cites])];
+
+// What the writer must fix, one sentence each: checkDraft's refusals (brief-shape.mjs), then a brief
+// with no line, the triage, noise mentioned, and an area called quiet whose sources failed.
+// items: what the writer was given; notebookIds: the notebook's records a line may cite; world: the areas.
+export function draftRefusals(draft,{items=[],notebookIds=[],labels,limit,likelihoods,world=[]}={}){
+ if(!draft||typeof draft!=='object'||Array.isArray(draft))return ['Answer with the one JSON object asked for: main, world and day.'];
+ const known=[...arr(items),...arr(notebookIds).map(id=>({id}))];
+ const errors=checkDraft(draft,{items:known,labels,limit,likelihoods});
+ if(!arr(draft.main).length&&!arr(draft.world).length&&!arr(draft.day).length)errors.push('The brief has no line: write its main items, world lines and day lines.');
+ const triage=triageOf(draft,items);errors.push(...triage.errors);
+ for(const [where,cites] of linesOf(draft))for(const id of arr(cites))if(triage.noise.has(String(id)))errors.push(where+' mentions "'+id+'", which you sorted as noise: never mention noise.');
+ arr(draft.world).forEach((line,k)=>{if(line?.quiet&&partialArea(world,line.area))errors.push('World line '+(k+1)+' calls '+str(line.area)+' quiet, but some of its sources failed: its coverage is unknown, so never call it quiet.');});
+ return errors;
+}
+
+// The cut of a refused rewrite: what still breaks a rule goes, the rest stays. Lines and main items that
+// break a rule of their own are dropped, cites of unknown ids and noise are left out, a partly read area
+// is not called quiet, main items beyond three and beyond the limit go from the end. null when nothing
+// is left. The triage is kept for the replies and the noise.
+export function cutDraft(draft,{items=[],notebookIds=[],labels,limit,likelihoods,world:areas=[]}={}){
+ if(!draft||typeof draft!=='object'||Array.isArray(draft))return null;
+ const known=[...arr(items),...arr(notebookIds).map(id=>({id}))],ids=new Set(known.map(item=>String(item.id)));
+ const triage=triageOf(draft,items);
+ const opts={items:known,labels,limit,likelihoods};
+ const ok=part=>!checkDraft({main:[],world:[],day:[],...part},opts).length;
+ const noisy=cites=>arr(cites).some(id=>triage.noise.has(String(id)));
+ const keep=cites=>arr(cites).map(String).filter(id=>ids.has(id));
+ const main=arr(draft.main).filter(m=>m&&typeof m==='object'&&!noisy(m.happened?.cites))
+  .map(m=>({...m,happened:{...(m.happened||{}),cites:keep(m.happened?.cites)}})).filter(m=>ok({main:[m]})).slice(0,MAX_MAIN);
+ const world=arr(draft.world).filter(l=>l&&typeof l==='object'&&!noisy(l.cites))
+  .map(l=>({...l,cites:keep(l.cites),quiet:!!l.quiet&&!partialArea(areas,l.area)})).filter(l=>(str(l.text)||l.quiet)&&ok({world:[l]}));
+ const day=arr(draft.day).filter(l=>l&&typeof l==='object'&&!noisy(l.cites)).map(l=>({...l,cites:keep(l.cites)})).filter(l=>str(l.text)&&ok({day:[l]}));
+ const cut={main,world,day,more:draft.more,triage:arr(draft.triage)};
+ while(cut.main.length&&checkDraft(cut,opts).length)cut.main.pop();
+ return cut.main.length||cut.world.length||cut.day.length?cut:null;
+}
+
+// Every id the draft cites, in order of first citation.
+export function citedIds(draft){
+ const seen=[];
+ for(const [,cites] of linesOf(draft))for(const id of arr(cites))if(!seen.includes(String(id)))seen.push(String(id));
+ return seen;
+}
+
+// The draft the program renders: the program's own lines as day lines marked stake, which the length
+// limit never drops (before: the finished-work line; after: the cycle, Charm Challenge, "Next:" and
+// date lines, in today's order), a line of the writer's that only repeats one of them left out, the
+// suggested replies after the first line citing their mail, noise left out, and the items the program
+// left out counted into "and N more".
+export function assemble(draft,{before=[],after=[],replies=[],replyLine=reply=>reply.reply,noise=new Set(),leftOut=0}={}){
+ const program=new Set([...before,...after].filter(Boolean).map(line=>line.trim()));
+ const strip=text=>String(text??'').split(/\r?\n/).filter(line=>!program.has(line.trim())).join('\n').trim();
+ const quiet=cites=>arr(cites).some(id=>noise.has(String(id)));
+ const day=[];
+ for(const line of arr(draft?.day)){if(quiet(line?.cites))continue;const text=strip(line?.text);if(text)day.push({...line,text});}
+ // A suggested reply goes under the line about its mail, which already names the sender; with no such
+ // line it comes last and cites the mail itself.
+ for(const reply of replies){
+  const at=day.findIndex(d=>!d.reply&&arr(d.cites).map(String).includes(reply.id));
+  const line={text:replyLine(reply),cites:at>=0?[]:[reply.id],reply:true};
+  if(at>=0)day.splice(at+1,0,line);else day.push(line);
+ }
+ const stake=text=>({text,cites:[],stake:true});
+ const more=(Number.isFinite(Number(draft?.more))?Math.max(0,Math.floor(Number(draft.more))):0)+leftOut;
+ return {main:arr(draft?.main).filter(m=>!quiet(m?.happened?.cites)),world:arr(draft?.world).filter(l=>!quiet(l?.cites)),
+  day:[...before.filter(Boolean).map(stake),...day,...after.filter(Boolean).map(stake)],more};
+}
+
+// THE CHECKS ---------------------------------------------------------------------------------------
+
+// What a check (or a sentence repair) is given: the rendered draft, the collected items it cites and the
+// notebook records it cites, with the calendar and the language, held under 15,000 tokens by leaving
+// out cited items from the end, then cited records. Never the whole context.
+export function checkContext({draft,cited=[],items=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,extra={}}){
+ const byId=new Map(arr(items).map(item=>[String(item.id),item]));
+ let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>byId.get(id));
+ let notebook=arr(cited).map(String).filter(id=>records.has(id)).map(id=>({id,...records.get(id)}));
+ const make=()=>({draft,items:given,notebook,calendar,language,...extra});
+ while(callTokens({kind,context:make(),contract},provider)>budget&&(given.length||notebook.length)){if(given.length)given=given.slice(0,-1);else notebook=notebook.slice(0,-1);}
+ return make();
+}
