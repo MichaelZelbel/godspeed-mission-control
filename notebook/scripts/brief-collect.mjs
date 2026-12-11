@@ -23,6 +23,7 @@ import {dayOf} from '../core/trackers.mjs';
 import {scrubCredentials} from '../core/runtime.mjs';
 import {briefSources,addItems,readItems,countItems,readStatus,writeStatus,pruneItems,takeCollectLock,collectedOn} from '../core/brief-items.mjs';
 import {collectorFor,DEFAULT_TIMEOUT_MS} from '../core/brief-collectors.mjs';
+import {sweepCalendars} from '../core/brief-calendar.mjs';
 
 // How much longer than the longest source a caller waits for a running collection.
 export const LOCK_MARGIN_MS=5000;
@@ -68,6 +69,8 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
  if(!lock)return {ran:false,busy:true,results:[]};
  try{
   pruneItems(store.root,{today,defined:briefSources(store).map(s=>s.id)});
+  // A calendar removed, here or on another computer, leaves no link or copy behind (brief-calendar.mjs).
+  try{sweepCalendars(store,{now:now.getTime()});}catch{}
   const status=readStatus(store.root);
   // A caller that waited collects only what the run it waited for did not.
   const todo=wanted.filter(s=>!(missing&&collectedOn(status[s.id],today,zone))&&!(lock.waited&&status[s.id]?.collected_at&&status[s.id].collected_at!==before[s.id]?.collected_at));

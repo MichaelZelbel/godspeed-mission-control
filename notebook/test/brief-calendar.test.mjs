@@ -20,7 +20,8 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {saveBriefSource,readStatus,readItems,addItems,itemsFolder} from '../core/brief-items.mjs';
-import {addCalendarLink,removeCalendarLink,checkCalendarLink,splitCalendar} from '../core/brief-calendar.mjs';
+import {addCalendarLink,removeCalendarLink,checkCalendarLink,splitCalendar,sweepCalendars,SWEEP_GRACE_MS} from '../core/brief-calendar.mjs';
+import {removeBriefSource} from '../core/brief-items.mjs';
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
 
@@ -244,7 +245,30 @@ test('removing a calendar deletes its locked link, its downloaded copy, its sour
  assert.deepEqual(removeCalendarLink(store,added.id),{removed:false},'removing twice is harmless');
 });
 
-test('the command adds a calendar whose link it reads from standard input, checks and removes it, and never prints the link',async t=>{
+test('a calendar removed elsewhere, or without removeCalendarLink, loses its link and copy at the next collection, and another mission control\'s calendars are never touched',async t=>{
+ const here=workspace(t),there=workspace(t);
+ const gone=await addCalendarLink(here.store,{label:'Fictional gone',url:serve(EMPTY).link});
+ const stays=await addCalendarLink(here.store,{label:'Fictional stays',url:serve(EMPTY).link});
+ const theirs=await addCalendarLink(there.store,{label:'Fictional theirs',url:serve(EMPTY).link});
+ // The source went the way a removal on another computer arrives: through the synced settings only.
+ removeBriefSource(here.store,gone.id);
+ // A download of the calendar that stays died between its two moves.
+ const left=copyFolder(stays.id)+'.new-0badf00d';fs.mkdirSync(left);fs.writeFileSync(path.join(left,'e-fictional.ics'),'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n');
+ // Within ten minutes nothing goes: a calendar being added this minute is never taken.
+ await collectAll({root:here.root,store:here.store,only:['watch']});
+ assert.ok(fs.existsSync(lockedFile(gone.id))&&fs.existsSync(left));
+ // Eleven minutes on, by this test's clock.
+ const later=new Date(Date.now()+SWEEP_GRACE_MS+60000);
+ await collectAll({root:here.root,store:here.store,now:later,only:['watch']});
+ assert.ok(!fs.existsSync(lockedFile(gone.id)),'the removed calendar\'s locked link is gone');
+ assert.ok(!fs.existsSync(copyFolder(gone.id)),'and its copy of the events');
+ assert.ok(!fs.existsSync(left),'a half-written copy is gone');
+ assert.ok(fs.existsSync(lockedFile(stays.id))&&fs.existsSync(copyFolder(stays.id)),'the calendar still connected stays');
+ assert.ok(fs.existsSync(lockedFile(theirs.id))&&fs.existsSync(copyFolder(theirs.id)),'another mission control\'s calendar in the same folder stays');
+ assert.deepEqual(sweepCalendars(there.store,{now:later.getTime()}),[],'and its own sweep finds nothing to remove');
+});
+
+test('the command adds a calendar whose link it reads from standard input only, checks and removes it, and never prints the link',async t=>{
  const {root,store}=workspace(t);const {at,link}=serve(CALENDAR);
  const secret=at.split('/').find(part=>part.startsWith('private-'));
  const run=(args,input='')=>new Promise(resolve=>{
@@ -259,6 +283,11 @@ test('the command adds a calendar whose link it reads from standard input, check
  assert.ok(!(added.stdout+added.stderr).includes(secret),'the link is not printed');
  assert.deepEqual(new Store(root).get('settings','brief').sources,[{id:added.json.id,kind:'calendar',label:'Fictional family',note:'Fictional: only the school runs.',enabled:true}]);
  assert.equal(unlock(added.json.id),link);
+ const inline=await run(['add','Fictional inline',link]);
+ assert.equal(inline.code,2,'a link in the command line is refused');
+ assert.deepEqual([inline.json.ok,inline.json.error_kind],[false,'link-in-command-line']);
+ assert.ok(!(inline.stdout+inline.stderr).includes(secret));
+ assert.equal(new Store(root).get('settings','brief').sources.length,1,'and nothing was kept for it');
  const refused=await run(['add','Fictional plain','-'],'http://127.0.0.1:'+stand.port+at+'\n');
  assert.equal(refused.code,1);assert.deepEqual([refused.json.ok,refused.json.error_kind],[false,'not-https']);
  assert.ok(!(refused.stdout+refused.stderr).includes(secret),'not in an error either');

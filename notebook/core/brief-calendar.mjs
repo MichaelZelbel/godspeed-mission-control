@@ -20,7 +20,9 @@
 // program's command line: age gets it on its standard input, Calendula never gets it at all. The
 // brief's settings record (brief-items.mjs) holds only {id, kind: 'calendar', label, note}. A
 // settings record syncs to the person's other computers; the locked link does not, so a calendar
-// is read on the computer it was added on (error kind no-link-here anywhere else).
+// is read on the computer it was added on (error kind no-link-here anywhere else). A calendar whose
+// source is gone, also when it was removed on another computer, loses its link and copy at this
+// computer's next collection (sweepCalendars).
 //
 // READING. The file is downloaded over HTTPS only (at most three redirects, at most 10 MB, 30
 // seconds), split into one .ics file per event UID with the file's time zone blocks copied into each,
@@ -174,7 +176,40 @@ function writeCopy(id,files){
  move(fresh,target);
  fs.rmSync(old,{recursive:true,force:true});
 }
-const removeCopy=id=>fs.rmSync(vdirOf(id),{recursive:true,force:true});
+// The copy, and what a download that died between its two moves left beside it (<id>.new-…, <id>.old-…).
+const leftovers=id=>{try{return fs.readdirSync(vdirRoot()).filter(name=>name.startsWith(id+'.new-')||name.startsWith(id+'.old-'));}catch{return [];}};
+function removeCopy(id){
+ fs.rmSync(vdirOf(id),{recursive:true,force:true});
+ for(const name of leftovers(id))fs.rmSync(path.join(vdirRoot(),name),{recursive:true,force:true});
+}
+
+// WHOSE A CALENDAR IS. Beside each locked link, <id>.owner names the mission control folder it was
+// added to, so the sweep below only ever touches that mission control's own calendars (another one
+// on this computer, or a test's, never removes them).
+const ownerFile=id=>path.join(C.base(),id+'.owner');
+const ownRoot=store=>path.resolve(store.root);
+const ownerOf=id=>{try{return fs.readFileSync(ownerFile(id),'utf8').trim();}catch{return null;}};
+function forgetCalendar(id){C.forgetLink(id);fs.rmSync(ownerFile(id),{force:true});removeCopy(id);}
+
+// A calendar whose source is gone leaves nothing behind. Removed here, removeCalendarLink deletes it
+// at once; removed on another computer (the settings sync, the locked link does not), or removed
+// without removeCalendarLink, its link, its copy and any half-written copy go at this computer's
+// next collection (scripts/brief-collect.mjs). Ten minutes' grace, so a calendar being added or read
+// this minute is never taken.
+export const SWEEP_GRACE_MS=10*60000;
+export function sweepCalendars(store,{now=Date.now()}={}){
+ const base=C.base(),root=ownRoot(store),removed=[];
+ let names;try{names=fs.readdirSync(base);}catch{return removed;}
+ const kept=new Set(briefSources(store).filter(s=>s.kind==='calendar').map(s=>s.id));
+ const old=file=>{try{return now-fs.statSync(file).mtimeMs>SWEEP_GRACE_MS;}catch{return false;}};
+ for(const name of names){
+  const id=/^(.+)\.owner$/.exec(name)?.[1];
+  if(!id||!SOURCE_ID.test(id)||ownerOf(id)!==root)continue;
+  if(!kept.has(id)){if(old(ownerFile(id))){forgetCalendar(id);removed.push(id);}continue;}
+  for(const left of leftovers(id))if(old(path.join(vdirRoot(),left))){fs.rmSync(path.join(vdirRoot(),left),{recursive:true,force:true});removed.push(left);}
+ }
+ return removed;
+}
 
 // Calendula's settings: Godspeed's own file, which names only the folder of downloaded copies.
 const CONFIG='# Godspeed Mission Control\'s own settings for Calendula: it reads the calendar copies Godspeed\n# downloaded into ./vdir and nothing else. Written by notebook/core/brief-calendar.mjs; no secret in it.\n[accounts.godspeed]\ndefault = true\nvdir.root = "./vdir"\n';
@@ -272,7 +307,7 @@ export async function collectCalendar({store,source,now=new Date(),signal}){
 // ============================================================ adding, checking, removing
 const calendarSource=(store,id)=>briefSources(store).find(s=>s.id===id)||null;
 function newId(store){
- for(;;){const id='calendar-'+randomBytes(4).toString('hex');if(!calendarSource(store,id)&&!C.hasLink(id)&&!fs.existsSync(vdirOf(id)))return id;}
+ for(;;){const id='calendar-'+randomBytes(4).toString('hex');if(!calendarSource(store,id)&&!C.hasLink(id)&&!fs.existsSync(ownerFile(id))&&!fs.existsSync(vdirOf(id)))return id;}
 }
 
 // Adds a calendar by its secret link: downloads it once to check it is a calendar, locks the link on
@@ -286,10 +321,11 @@ export async function addCalendarLink(store,{label,url,note=null}={},{signal=nul
  const id=newId(store);
  await C.lockLink(id,link);
  try{
+  fs.writeFileSync(ownerFile(id),ownRoot(store)+'\n',{mode:0o600});
   const saved=saveBriefSource(store,{id,kind:'calendar',label:name,note});
   writeCopy(id,parsed.files);
   return {...saved,events:parsed.events};
- }catch(error){C.forgetLink(id);removeCopy(id);try{removeBriefSource(store,id);}catch{}throw error;}
+ }catch(error){forgetCalendar(id);try{removeBriefSource(store,id);}catch{}throw error;}
 }
 
 // Reads the calendar now, as the collection would, without keeping any item: how many of its
@@ -308,6 +344,6 @@ export function removeCalendarLink(store,id){
  if(!SOURCE_ID.test(String(id||'')))throw Error('Choose a calendar by its id');
  const source=calendarSource(store,id);
  if(source&&source.kind!=='calendar')throw Error('"'+id+'" is not a calendar');
- C.forgetLink(id);removeCopy(id);removeBriefSource(store,id);
+ forgetCalendar(id);removeBriefSource(store,id);
  return {removed:!!source};
 }

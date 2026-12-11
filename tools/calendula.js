@@ -14,6 +14,7 @@
  * WHERE THINGS LIVE, all on THIS computer and never in the mission control folder or its Git history:
  *   ~/.godspeed/calendar/bin/              the pinned Calendula (and installed.json, what was checked)
  *   ~/.godspeed/calendar/<source id>.age   a calendar's secret link, locked with age to the key below
+ *   ~/.godspeed/calendar/<source id>.owner the mission control folder the calendar belongs to
  *   ~/.godspeed/calendar/key.txt           that key
  *   ~/.godspeed/calendar/vdir/<source id>/ the last downloaded copy, one .ics file per event
  *   ~/.godspeed/calendar/calendula.toml    Calendula's settings, Godspeed's own (no secret in it)
