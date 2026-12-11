@@ -5,6 +5,7 @@ import {assertRealClaimDates} from './real-dates.mjs';
 import {conversationRuntimeId,bindConversationSession} from './conversation-state.mjs';
 import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
+import {matchAnswer as matchBriefOption,recordAnswer as recordBriefOption} from './brief-options.mjs';
 import {savedBriefAnswer,missingBriefAnswer} from './briefing.mjs';
 import {AddonChat,guideLink} from './addon-chat.mjs';
 import {ADDON_CHAT_FUNCTION,NOTEBOOK_CHAT_FUNCTIONS,RETAINED_NOTEBOOK_CHAT_FUNCTIONS} from './notebook-chat.mjs';
@@ -411,6 +412,12 @@ export class Domains {
       }
     }
     if(name==='conversation-chat'&&chatOf(input.conversation_id)&&!String(input.message||'').startsWith('/')){
+      // A number or button of the morning brief's options reaches the assistant as the chosen option in Godspeed's own
+      // words, never the brief (core/brief-options.mjs). A failure to look leaves the message as written.
+      try{
+        const option=matchBriefOption(input.message,{root:this.store.root,zone:this.store.get('settings','installation')?.timezone||undefined});
+        if(option){recordBriefOption(this.store,{day:option.day,option:option.option,via:option.via});input={...input,message:option.words};}
+      }catch{}
       const step=await this.waitingStepTurn(input);
       if(step?.reply!==undefined)return step;
       if(step?.context)input={...input,step_context:step.context};

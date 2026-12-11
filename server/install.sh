@@ -149,8 +149,19 @@ telegram_write() {   # $1 env file  $2 owner  $3 token  $4 user id  $5 chat id
 
 # Waits for the reader's first message to the bot and writes the three lines.
 # Returns 0 when connected, 1 when no message came.
-telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username
-  local env_file="$1" owner="$2" token="$3" bot="$4" upd="" last="" uid="" cid="" who="" i
+telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owner's Telegram id, when the QR way named it
+  local env_file="$1" owner="$2" token="$3" bot="$4" named="${5:-}" upd="" last="" uid="" cid="" who="" i
+  # The onboarding service named the person who tapped "Create Bot": in a private chat their
+  # chat id is their own id, so there is no first message to wait for.
+  case "$named" in
+    ''|*[!0-9]*) named="" ;;
+  esac
+  if [ -n "$named" ]; then
+    telegram_write "$env_file" "$owner" "$token" "$named" "$named"
+    ok "Telegram: @$bot answers the person who made it (id $named) and nobody else; a stranger gets a pairing code and waits for you"
+    log "One last thing: open @$bot in Telegram and press Start (or send it \"hi\") once. A bot can only write to someone who has opened it, and the morning brief and the watchdog's alerts arrive in that chat."
+    return 0
+  fi
   cat <<HOW
    Now open @$bot in Telegram and send it any message; "hi" will do. A bot can
    only see a chat somebody has written to, and that first message is how the
@@ -178,6 +189,75 @@ HOW
   return 0
 }
 
+# --- Telegram by QR code (2.0.0-beta.44) -------------------------------------------
+# Hermes 1.0 makes the bot itself: the person scans a QR code, Telegram opens, one tap on
+# "Create Bot", and the token comes back here. This runs Hermes' own code with Hermes' own
+# Python (notebook/assistant-files/telegram-pairing.py `terminal`, which draws the code on the
+# screen and waits up to three minutes); nothing here speaks the onboarding service's protocol.
+# When anything fails the BotFather way below follows, unchanged.
+# Hermes' Python: KB_HERMES_PYTHON, else the one Hermes' launcher runs, else its own venv.
+hermes_python() {
+  local launcher="${HERMES_BIN:-}" real py="" line cand
+  [ -n "$launcher" ] || launcher="$(kb_hermes_bin 2>/dev/null)" || launcher=""
+  if [ -n "${KB_HERMES_PYTHON:-}" ]; then printf '%s' "$KB_HERMES_PYTHON"; return 0; fi
+  if [ -n "$launcher" ] && [ -r "$launcher" ]; then
+    real="$(readlink -f "$launcher" 2>/dev/null || printf '%s' "$launcher")"
+    line="$(head -n1 "$real" 2>/dev/null)"
+    case "$line" in
+      '#!'*) cand="${line#\#!}"; cand="${cand%% *}"; case "$cand" in */env|*/sh|*/bash) ;; *) py="$cand" ;; esac ;;
+    esac
+    if [ -z "$py" ]; then
+      cand="$(sed -n 's/^[[:space:]]*exec[[:space:]]\{1,\}"\{0,1\}\([^" ]*python[0-9.]*\)"\{0,1\}.*/\1/p' "$real" 2>/dev/null | head -1)"
+      [ -n "$cand" ] && py="$cand"
+    fi
+    if [ -z "$py" ]; then
+      for cand in "$(dirname "$real")/python3" "$(dirname "$real")/../../venv/bin/python3" "$(dirname "$real")/../../.venv/bin/python3"; do
+        [ -x "$cand" ] && { py="$cand"; break; }
+      done
+    fi
+  fi
+  if [ -z "$py" ]; then
+    for cand in "${HERMES_DIR:-$HOME/.hermes}/hermes-agent/venv/bin/python3" "${AI_HOME:-$HOME}/.hermes/hermes-agent/venv/bin/python3"; do
+      [ -x "$cand" ] && { py="$cand"; break; }
+    done
+  fi
+  if [ -z "$py" ] || [ ! -x "$py" ]; then return 1; fi
+  printf '%s' "$py"
+}
+# The helper beside this script, in the kit, or from the public stage when run through a pipe.
+telegram_pairing_helper() {
+  local here="" f
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"; fi
+  for f in "${KB_TELEGRAM_PAIRING_HELPER:-}" "${KB_KIT_DIR:+$KB_KIT_DIR/notebook/assistant-files/telegram-pairing.py}" "${here:+$here/../notebook/assistant-files/telegram-pairing.py}"; do
+    if [ -n "$f" ] && [ -s "$f" ]; then printf '%s' "$f"; return 0; fi
+  done
+  f="$(mktemp 2>/dev/null)" || return 1
+  curl -fsSL "${KB_SELF_URL%/server/install.sh}/notebook/assistant-files/telegram-pairing.py" -o "$f" 2>/dev/null && [ -s "$f" ] && { printf '%s' "$f"; return 0; }
+  rm -f "$f"; return 1
+}
+# Sets QUICK_TOKEN, QUICK_BOT and QUICK_OWNER (the last may be empty); returns 1 when the quick way did not work.
+telegram_quick() {
+  local py helper src out="" token="" me="" bot=""
+  QUICK_TOKEN=""; QUICK_BOT=""; QUICK_OWNER=""
+  py="$(hermes_python)" || return 1
+  helper="$(telegram_pairing_helper)" || return 1
+  src="${KB_HERMES_SOURCE:-$(cd "$(dirname "$py")/../.." 2>/dev/null && pwd)}"
+  [ -f "$src/hermes_cli/__init__.py" ] || src="${HERMES_DIR:-$HOME/.hermes}/hermes-agent"
+  log "Making your bot the quick way: scan the code below with your phone's camera."
+  # Hermes draws its code and progress on standard error (the screen); the one answer line is on standard output.
+  out="$("$py" -B -I "$helper" "$src" terminal)" || return 1
+  token="$(printf '%s' "$out" | tail -n1 | jq -r '.token // empty' 2>/dev/null)"
+  [ -n "$token" ] || return 1
+  if me="$(telegram_api "$token" getMe)" && printf '%s' "$me" | grep -q '"ok":true'; then
+    bot="$(printf '%s' "$me" | jq -r '.result.username // empty')"
+  else
+    warn "Telegram did not accept the token the quick way returned"; return 1
+  fi
+  QUICK_TOKEN="$token"; QUICK_BOT="$bot"
+  QUICK_OWNER="$(printf '%s' "$out" | tail -n1 | jq -r '.owner_user_id // empty' 2>/dev/null)"
+  return 0
+}
+
 # The stop itself. Returns 0 when Telegram is connected at the end of it.
 connect_telegram() {   # $1 env file  $2 owner
   local env_file="$1" owner="$2" token="" me="" bot="" tries=0
@@ -193,6 +273,13 @@ connect_telegram() {   # $1 env file  $2 owner
     warn "the bot token kept here from an earlier run is no longer accepted by Telegram; asking for a fresh one"
     sed -i "/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d" "$env_file"
   fi
+  # The quick way first, unless a token was handed over in the environment (KB_TELEGRAM_TOKEN).
+  if [ -z "${KB_TELEGRAM_TOKEN:-}" ] && telegram_quick; then
+    ok "your bot is made: @$QUICK_BOT"
+    telegram_hello "$env_file" "$owner" "$QUICK_TOKEN" "$QUICK_BOT" "$QUICK_OWNER"
+    local rc=$?; QUICK_TOKEN=""; return $rc
+  fi
+  if [ -z "${KB_TELEGRAM_TOKEN:-}" ]; then warn "the quick way did not work just now; the BotFather way follows"; fi
   cat <<'WHY'
    Your assistant needs an ear. On a server there is no screen, so the ear is a
    Telegram bot of your own: you write to it from your phone, your assistant

@@ -268,14 +268,15 @@ if [ "$KB_OBSERVED_STATE" = "yes" ]; then
   ok "morning brief: it ends with one line about the world from Observed State (observedstate.com)"
 fi
 
-# YOUR ASSISTANT KNOWS WHAT IT SENT YOU (2026-09-24). Without this, the brief arrives on Telegram
-# but never enters the conversation you reply into, and "what did item 3 mean?" meets an
-# assistant that has not seen item 3. The author's own bot could not answer exactly that. With it,
-# Hermes writes each delivered brief into your chat, and opens one if none is open.
-if "$HERMES" config set cron.mirror_delivery true >/dev/null 2>&1; then
-  ok "chat: the morning brief lands in your conversation too, so you can ask about it"
+# THE BRIEF STAYS OUT OF YOUR CHAT (2.0.0-beta.44). A brief that quotes mail would sit in the
+# assistant's conversation as if you had written it, where a sentence in a stranger's mail reads as
+# your instruction. So Hermes does not write each delivered brief into your chat. A tap or a number
+# for one of its options reaches the assistant in Godspeed's own words (notebook/core/brief-options.mjs),
+# and "what did item 3 mean?" is answered from the saved brief (godspeed-brief).
+if "$HERMES" config set cron.mirror_delivery false >/dev/null 2>&1; then
+  ok "chat: the morning brief stays out of your conversation; an option you pick reaches the assistant on its own"
 else
-  warn "chat: could not switch on cron.mirror_delivery. Run: $HERMES config set cron.mirror_delivery true"
+  warn "chat: could not switch off cron.mirror_delivery. Run: $HERMES config set cron.mirror_delivery false"
 fi
 fi
 
