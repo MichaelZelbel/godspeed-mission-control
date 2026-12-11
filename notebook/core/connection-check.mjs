@@ -18,6 +18,8 @@ import {addonDeadlines} from './addon-deadlines.mjs';
 import {briefSources} from './brief-items.mjs';
 import {briefLanguage} from './brief-language.mjs';
 import {words} from './brief-words.mjs';
+import {jobsOf} from './brief-late.mjs';
+import {briefJob,deliveryTarget} from './brief-failure.mjs';
 import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperRecord,rememberRun,freedSince,diskNotice,spacePlaces,biggestPlaces,readDeclarations,usedBytes,readHostDisk} from './disk-keeper.mjs';
 
 // THE DAILY CONNECTION CHECK (4 November 2026, #200). Godspeed only noticed a broken connection (the
@@ -293,12 +295,14 @@ export const calendarProbe=({id,linkOf,download})=>async()=>{
  try{await (download||(await import('./brief-calendar.mjs')).downloadCalendar)(link);return outcome(true);}
  catch(error){return outcome(false,error?.kind==='refused'?'sign-in':'other');}
 };
-// The probes of what tomorrow's brief reads, by key: gmail, telegram, calendar:<source id>.
+// The probes of what tomorrow's brief reads, by key: gmail, telegram, calendar:<source id>. Telegram only
+// when the brief goes there (its job's delivery), or when no brief job is found to say where it goes.
+const briefGoesToTelegram=(home,root)=>{const job=briefJob(jobsOf(home),root);return !job||/^telegram(?::|$)/i.test(deliveryTarget(job)||'');};
 export function briefSourceProbes({store,home,env=process.env,api,fetcher,imap,legacy,linkOf,download}){
  const sources=briefSources(store).filter(s=>s.enabled!==false),probes={};
  if(sources.some(s=>MAIL_KINDS.has(s.kind)))probes.gmail=mailProbe({store,...(imap?{imap}:{}),...(legacy?{legacy}:{})});
  for(const s of sources.filter(s=>s.kind==='calendar'))probes['calendar:'+s.id]=calendarProbe({id:s.id,linkOf,download});
- probes.telegram=telegramSendProbe({home,env,...(fetcher?{fetcher}:{}),...(api?{api}:{})});
+ if(briefGoesToTelegram(home,store.root))probes.telegram=telegramSendProbe({home,env,...(fetcher?{fetcher}:{}),...(api?{api}:{})});
  return probes;
 }
 const MORNING_NAME={gmail:'mail',telegram:'telegram'};
@@ -330,7 +334,7 @@ export async function checkBriefSources({store,day,probes,now=()=>new Date()}){
   if(waiting&&needsOwner(waiting.kind)&&waiting.told)continue;
   const say=eveningWords(key,store,language);
   try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}evening-${key.replace(/[^a-z0-9-]/gi,'-')}-${day}`,text:say});told.push(key);}
-  catch{delete failing[key];}
+  catch{delete failing[key];continue;}
   await bell(store,{id,status:'pending',title:'Tomorrow\'s morning brief needs your attention',body:say,link:'/dashboard/settings'});
  }
  const record={at:now().toISOString(),day,failing};

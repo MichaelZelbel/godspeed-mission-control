@@ -30,6 +30,7 @@ import {BRIEF_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,
 import {NativeScheduler,deliveryCheckSchedule} from '../core/native-scheduler.mjs';
 import {FAILURE_KINDS,failureKind,failureSentence,providerOfUrl,checkDelivery,briefNotice} from '../core/brief-failure.mjs';
 import {checkBriefSources,briefSourceProbes} from '../core/connection-check.mjs';
+import {checkRoutines} from '../core/routine-check.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -132,6 +133,13 @@ test('the failed run prints its sentence for Hermes to deliver, and is kept as t
  const still=sentBrief(root,'2026-12-11');
  assert.equal(still.chat_shown_at,'2026-12-11T05:40:00.000Z','the chat does not tell it twice');
  assert.deepEqual(still.resends,[{at:'2026-12-11T05:30:00.000Z',ok:false}],'the tries are not counted again');
+ // Another failure that day changes the sentence, and the day keeps its tries and the chat's mark: never
+ // more than two resends of one morning.
+ const other=spawnSync(process.execPath,[BRIEF,'--failed','timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T06:00:00Z'}});
+ assert.equal(other.status,3,other.stderr);
+ const changed=sentBrief(root,'2026-12-11');
+ assert.equal(changed.text,failureSentence('timeout','de'));assert.equal(changed.failure.kind,'timeout');
+ assert.equal(changed.chat_shown_at,'2026-12-11T05:40:00.000Z');assert.deepEqual(changed.resends,[{at:'2026-12-11T05:30:00.000Z',ok:false}]);
  // A brief written later replaces it.
  saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief.'});
  assert.equal((await runBrief(root,{GODSPEED_NOW:'2026-12-11T06:00:00Z'})).status,0,'a written brief is today\'s brief');
@@ -165,6 +173,24 @@ test('--failed keeps and prints the sentence of a kind without asking any AI',as
  assert.equal(run.status,3,run.stderr);
  assert.equal(run.stdout.trim(),words('ko','failure.timeout'));
  assert.equal(sentBrief(root,'2026-12-11').failure.kind,'timeout');
+ // A day that holds a brief written before the run was stopped keeps it, and the run delivers it.
+ saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief.'});
+ const written=spawnSync(process.execPath,[BRIEF,'--failed','timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T05:20:00Z'}});
+ assert.equal(written.status,0,written.stderr);assert.equal(written.stdout,'Your made-up brief.\n');
+ assert.equal(sentBrief(root,'2026-12-11').failed,undefined);
+});
+
+// The brief tells its own failure, in its language; the daily connection check's list of routines that
+// failed twice does not tell it again in English. A brief that missed its time is still told there.
+test('a brief that failed twice is not told again by the routine check, a brief that missed its time is',async t=>{
+ const {store}=workspace(t),home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-failures-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const now=Date.parse('2026-12-12T04:00:00Z'),ran='2026-12-11T04:16:30Z';
+ fs.writeFileSync(path.join(home,'godspeed-routines-status.json'),JSON.stringify({brief:{failed:failureSentence('ai-credit','en',{provider:'OpenRouter'}),at:ran,failure_streak:2}}));
+ const brief=over=>({id:'brief-job',name:'Morning brief',script:BRIEF_SCRIPT,workdir:store.root,enabled:true,schedule:{kind:'cron',expr:'16 5 * * *'},created_at:'2026-11-01T00:00:00Z',last_run_at:ran,last_status:'ok',next_run_at:'2026-12-12T04:16:00Z',...over});
+ checkRoutines({store,home,day:'2026-12-12',timezone:'Europe/Berlin',now:()=>new Date(now),jobs:[brief()]});
+ assert.deepEqual(readNotices(store).map(n=>n.text),[],'the failure is not told a second time');
+ checkRoutines({store,home,day:'2026-12-12',timezone:'Europe/Berlin',now:()=>new Date(now),jobs:[brief({last_run_at:'2026-12-10T04:16:30Z',next_run_at:'2026-12-11T04:16:00Z'})]});
+ assert.match(readNotices(store).map(n=>n.text).join('\n'),/"Morning brief" did not run when it was due/);
 });
 
 // THE DELIVERY CHECK. Hermes's record of the brief's run, as cron/jobs.py writes it (v1.0.0).
@@ -220,6 +246,10 @@ test('the evening run tells a calendar link that answers 404, once, in the brief
  const home=path.join(root,'.hermes');fs.mkdirSync(home,{recursive:true});
  const probes=()=>briefSourceProbes({store,home,env:{},linkOf:id=>id==='calendar-0badc0de'?stand.origin+'/secret-made-up/basic.ics':null});
  assert.deepEqual(Object.keys(probes()),['calendar:calendar-0badc0de','telegram'],'no mail source, so no Gmail check');
+ // Telegram is checked only when the brief goes there.
+ const briefTo=deliver=>{fs.mkdirSync(path.join(home,'cron'),{recursive:true});fs.writeFileSync(path.join(home,'cron','jobs.json'),JSON.stringify({jobs:[{id:'brief-job',script:BRIEF_SCRIPT,workdir:root,deliver}]}));};
+ briefTo('local');assert.deepEqual(Object.keys(probes()),['calendar:calendar-0badc0de'],'a brief kept here needs no Telegram');
+ briefTo('telegram');assert.deepEqual(Object.keys(probes()),['calendar:calendar-0badc0de','telegram']);
  const first=await checkBriefSources({store,day:'2026-12-11',probes:probes()});
  assert.deepEqual(first.told,['calendar:calendar-0badc0de']);
  const said=readNotices(store).filter(n=>n.id.includes('evening-calendar'));

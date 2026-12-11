@@ -94,6 +94,12 @@ class Wrapper(unittest.TestCase):
         c = self.config(own="sys.exit(1)", failed="sys.stdout.write('Satz der Art ' + sys.argv[-1] + '\\n'); sys.exit(3)")
         self.assertEqual(self.routines.brief(c), "Satz der Art failed")
 
+    def test_a_brief_written_before_its_run_was_stopped_is_delivered_as_the_brief(self):
+        self.routines.LIMIT = 2
+        c = self.config(own="time.sleep(30)", failed="sys.stdout.write('Dein ausgedachtes Briefing.\\n'); sys.exit(0)")
+        self.assertEqual(self.routines.brief(c), "Dein ausgedachtes Briefing.")
+        self.assertFalse(self.routines.FAILED_THIS_RUN)
+
     def test_a_brief_that_was_written_is_delivered_and_not_kept_failed(self):
         c = self.config(own="sys.stdout.write('Dein ausgedachtes Briefing.\\n')", failed="sys.exit(1)")
         self.assertEqual(self.routines.brief(c), "Dein ausgedachtes Briefing.")
@@ -146,8 +152,10 @@ class ChatBlock(unittest.TestCase):
         self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": True}]})
         self.assertIsNone(self.context.brief_block(self.root, self.NOW), "a resend went out")
         self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": False}]})
-        self.assertIn(notice, self.context.brief_block(self.root, self.NOW))
-        self.assertNotIn("Your made-up brief.", self.context.brief_block(self.root, self.NOW) or "")
+        block = self.context.brief_block(self.root, self.NOW)
+        self.assertIn(notice, block)
+        self.assertNotIn("Your made-up brief.", block, "the block says it did not arrive, it does not resend the brief")
+        self.assertIsNone(self.context.brief_block(self.root, self.NOW), "told once")
 
     def test_a_brief_that_arrived_gives_no_block(self):
         self.save({"text": "Your made-up brief."})

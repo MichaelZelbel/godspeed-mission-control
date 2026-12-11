@@ -719,6 +719,9 @@ def brief_failed(c, env, day, kind, result):
     sentence = ""
     try:
         k = run([c["node"], c["brief"], "--failed", kind], c, env, timeout=120)
+        if k.returncode == 0 and k.stdout.strip():
+            # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
+            return k.stdout.strip()
         if k.returncode == BRIEF_FAILED:
             sentence = k.stdout.strip()
     except Exception:

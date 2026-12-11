@@ -38,7 +38,8 @@
 // (BRIEF_FAILED), so the routine's script records the run as failed while it delivers the sentence. No AI
 // is asked for any of it. --today (the chat's call) prints the sentence the same way and keeps nothing:
 // the chat already shows it. --failed <kind> keeps and prints the sentence of a kind without writing a
-// brief: the routine's script calls it when this script itself crashed or ran out of time.
+// brief: the routine's script calls it when this script itself crashed or ran out of time. When the
+// day already holds a brief written before that, --failed prints that brief and exits 0 instead.
 //
 // The AI is the notebook's own: the one connected in Settings (.godspeed/provider.json), else the
 // assistant the notebook was wired to (assistant.json), as the notebook's server chooses it.
@@ -151,9 +152,11 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
   const failedAt=process.argv.indexOf('--failed');
   if(failedAt>0){
    const kind=process.argv[failedAt+1];
-   const {text}=recordFailedBrief({store:new Store(root,{device:machineDevice(root).id}),kind:FAILURE_KINDS.includes(kind)?kind:'failed',now:briefNow()});
+   // A day that already holds a written brief keeps it: the run wrote it before it was stopped, so
+   // its text is printed and the run delivered it (exit 0), as the brief's own catch below does.
+   const {text,kept}=recordFailedBrief({store:new Store(root,{device:machineDevice(root).id}),kind:FAILURE_KINDS.includes(kind)?kind:'failed',now:briefNow()});
    process.stdout.write(text+'\n');
-   process.exit(BRIEF_FAILED);
+   process.exit(kept?0:BRIEF_FAILED);
   }
   const today=process.argv.includes('--today');
   try{

@@ -122,7 +122,10 @@ export function recordFailedBrief({store,error=null,kind=null,now=new Date(),env
  if(existing&&!existing.failed)return {kind:found,text:existing.text,day,kept:true};
  // The same failure again (a second run, a catch-up) keeps the day as it is: the chat told it, the delivery check counted its tries.
  if(existing?.failed&&existing.text===text)return {kind:found,text,day,kept:false};
- saveSentBrief(store.root,{day,text,created_at:now.toISOString(),delivery:'notebook',failed:true,failure:{kind:found}});
+ // Another failure the same day changes the sentence and its kind only: the delivery check's tries, and
+ // that the chat told it, stay with the day, so a day is never sent more than twice again.
+ const {delivery_failed,not_delivered,resends,chat_shown_at}=existing?.failed?existing:{};
+ saveSentBrief(store.root,{day,text,created_at:now.toISOString(),delivery:'notebook',failed:true,failure:{kind:found},delivery_failed,not_delivered,resends,chat_shown_at});
  return {kind:found,text,day,kept:false};
 }
 
