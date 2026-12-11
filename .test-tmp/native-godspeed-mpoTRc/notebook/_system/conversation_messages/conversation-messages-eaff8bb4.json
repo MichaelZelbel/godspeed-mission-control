@@ -1,0 +1,20 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "role": "assistant",
+  "content": "The preparation for this talk is not ready: none was written. What would you like to try next in Health?",
+  "conversation_id": "notebook:general",
+  "contact_id": null,
+  "source_app": "hermes",
+  "format": 1,
+  "type": "conversation_messages",
+  "id": "conversation-messages-eaff8bb4",
+  "uid": "eaff8bb4-b6fc-4ef3-834c-51865bf60593",
+  "device": "local",
+  "revision": 1,
+  "created_at": "2026-12-11T14:26:34.799Z",
+  "updated_at": "2026-12-11T14:26:34.799Z"
+}

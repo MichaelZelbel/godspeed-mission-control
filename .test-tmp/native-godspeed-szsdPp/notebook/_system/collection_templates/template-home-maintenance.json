@@ -1,0 +1,58 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "slug": "home-maintenance",
+  "name": "Home Maintenance",
+  "icon": "🔧",
+  "category": "home",
+  "description": "Track home assets, vendors, service dates, costs, notes, and warranties.",
+  "field_schema": [
+    {
+      "key": "asset",
+      "label": "Asset",
+      "type": "text",
+      "primary": true
+    },
+    {
+      "key": "vendor",
+      "label": "Vendor",
+      "type": "link_person"
+    },
+    {
+      "key": "service_date",
+      "label": "Service Date",
+      "type": "date",
+      "indexable": true
+    },
+    {
+      "key": "cost",
+      "label": "Cost",
+      "type": "currency"
+    },
+    {
+      "key": "notes",
+      "label": "Notes",
+      "type": "longtext"
+    },
+    {
+      "key": "warranty_expires",
+      "label": "Warranty Expires",
+      "type": "date",
+      "indexable": true
+    }
+  ],
+  "agent_instructions": "Capture entries when the user mentions repairs, maintenance visits, appliance details, contractors, warranties, or home assets that may matter later. Extract the asset, vendor or service person, service date, cost, notes, and any warranty expiration automatically when stated. Ask a brief follow-up if a warranty, next service date, or vendor name is implied but missing. Pay special attention to time-bridging warnings: if a warranty is near expiry, a service date suggests recurring maintenance, or a cost/vendor detail could help future troubleshooting, preserve it clearly.",
+  "official": true,
+  "usage_count": 0,
+  "id": "template-home-maintenance",
+  "uid": "afaf5aa4-4aba-5833-a443-b3f114addeff",
+  "created_at": "2026-10-02T00:00:00.000Z",
+  "format": 1,
+  "type": "collection_templates",
+  "device": "seed",
+  "revision": 1,
+  "updated_at": "2026-10-02T00:00:00.000Z"
+}

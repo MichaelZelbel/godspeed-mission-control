@@ -1,0 +1,76 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "slug": "recipes",
+  "name": "Recipes",
+  "icon": "🍳",
+  "category": "home",
+  "description": "Recipes you cook or want to try: ingredients, steps, time and where they came from",
+  "field_schema": [
+    {
+      "key": "name",
+      "label": "Recipe",
+      "type": "text",
+      "primary": true
+    },
+    {
+      "key": "course",
+      "label": "Course",
+      "type": "select",
+      "indexable": true,
+      "options": [
+        "breakfast",
+        "lunch",
+        "dinner",
+        "dessert",
+        "snack",
+        "drink"
+      ]
+    },
+    {
+      "key": "cuisine",
+      "label": "Cuisine",
+      "type": "text",
+      "indexable": true
+    },
+    {
+      "key": "total_minutes",
+      "label": "Total time (minutes)",
+      "type": "number"
+    },
+    {
+      "key": "servings",
+      "label": "Servings",
+      "type": "number"
+    },
+    {
+      "key": "ingredients",
+      "label": "Ingredients",
+      "type": "longtext"
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "longtext"
+    },
+    {
+      "key": "source",
+      "label": "Source",
+      "type": "url"
+    }
+  ],
+  "agent_instructions": "Capture recipes the user cooks, shares, or wants to try. Fill in the name, course, cuisine, total time, servings, ingredients, steps, and the link or book it came from when available. Keep the user's own changes to a recipe in the steps. Confirm with the user before the first capture in a session.",
+  "official": true,
+  "usage_count": 0,
+  "id": "template-recipes",
+  "uid": "e75ac1eb-a698-56da-a921-51dc88bfcccd",
+  "created_at": "2026-10-02T00:00:00.000Z",
+  "format": 1,
+  "type": "collection_templates",
+  "device": "seed",
+  "revision": 1,
+  "updated_at": "2026-10-02T00:00:00.000Z"
+}
