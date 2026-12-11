@@ -41,7 +41,7 @@ export function closingLine({status={},sources=[],notebook=null,language='en',no
     for(const topic of Array.isArray(entry.unread)?entry.unread:[])if(topic&&typeof topic.title==='string'&&topic.title.trim())notRead.push(topic.title.trim()+' ('+w('closing.reason.failed')+')');
    }else notRead.push(label+' ('+w('closing.reason.'+reasonKind(entry?.error_kind))+')');
   }else{
-   const last=entry?.collected_at&&Number.isFinite(Date.parse(entry.collected_at))?dayOf(new Date(entry.collected_at),zone):null;
+   const last=entry?.ok===true&&entry?.collected_at&&Number.isFinite(Date.parse(entry.collected_at))?dayOf(new Date(entry.collected_at),zone):null;
    notRead.push(label+' ('+(last?w('closing.reason.earlier',{day:dayAndMonth(last,language)}):w('closing.reason.not-collected'))+')');
   }
  }
@@ -66,8 +66,9 @@ export function closingBlock({status={},sources=[],notebook=null,language='en',n
 }
 
 // The same, from the notebook's own records (what briefing.mjs calls).
-export function closingFor({store,language,now,zone,notebook={journal:true}}){
- return closingBlock({status:readStatus(store.root),sources:briefSources(store).filter(s=>s.enabled!==false),notebook,language,now,zone,observed:observedStateOn(store)});
+// status and sources: what the brief itself was written from (its collection), so the line never says what the brief did not see.
+export function closingFor({store,language,now,zone,notebook={journal:true},status=null,sources=null}){
+ return closingBlock({status:status||readStatus(store.root),sources:sources||briefSources(store).filter(s=>s.enabled!==false),notebook,language,now,zone,observed:observedStateOn(store)});
 }
 
 const linesOf=text=>String(text??'').split(/\r?\n/);

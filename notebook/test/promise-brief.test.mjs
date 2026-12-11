@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
+const CLOSE=/\n\nRead: [^\n]*$/;
 
 // A promise of the mission control's that was missed, never kept or cannot be read opens the
 // morning brief (tools/promises.js); a day with none leaves the brief exactly as it was, and no
@@ -18,7 +19,7 @@ function fixture(promises,{voice}={}){
 }
 const promise=(what,started='2020-01-01')=>'PROMISE: letter\nWHAT YOU GET: '+what+'\nCADENCE: weekly\nDUE: monday 09:00 UTC\nSTARTED: '+started+'\nRUNS IT: a routine\nPROOF: dates-in routines/ran/letter.txt\n';
 const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:OK;
-async function brief(store,query,id){const result=await jobExecutor(provider,query)({kind:'morning-brief',id},{store,settings:{}});return store.get('notes',result.record_id).content;}
+async function brief(store,query,id){const result=await jobExecutor(provider,query)({kind:'morning-brief',id},{store,settings:{}});return store.get('notes',result.record_id).content.replace(CLOSE,'');}
 
 test('a promise never kept opens the brief, above what the writer wrote',async()=>{
  const {store,query}=fixture({'letter.md':promise('a weekly letter')});

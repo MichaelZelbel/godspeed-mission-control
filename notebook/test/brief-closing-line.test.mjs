@@ -166,3 +166,24 @@ test('a brief with the observed state off ends with the closing line alone, and 
  assert.ok(!note.content.includes('observedstate.com'));
  assert.ok(!(result.thin?.reasons||[]).some(r=>/could not be read/.test(r)));
 });
+
+test('a source whose earlier collection failed is not said to have been read on that day', () => {
+ const failedYesterday={...status().gmail,ok:false,error_kind:'refused',collected_at:'2026-12-10T05:00:00Z'};
+ const line=closingLine({status:{gmail:failedYesterday},sources:[defs[0]],language:'en',now:NOW,zone:ZONE});
+ assert.equal(line,'Not read: Gmail (it was not read today).');
+});
+
+test('an em dash in a source label does not stop the brief, and the closing line is built from what the brief itself collected', async t => {
+ const {root,store,query}=workspace(t);
+ collector(t,'test-closing-dash',{collect:()=>[{ref:'a',what:'A fictional parent evening is on Thursday.'}]});
+ saveBriefSource(store,{id:'team',kind:'test-closing-dash',label:'Fictional Work \u2014 Team'});
+ const {note}=await brief(store,query);
+ const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
+ assert.match(lines.at(-1),/^Read: .*Fictional Work \u2014 Team \(1\)/,'the label as the person gave it, dash and all');
+ // A collection that runs after the brief's own read does not change what the brief says it read.
+ const {closingFor}=await import('../core/brief-closing.mjs');
+ const mine={team:{...readStatus(root).team,count:1}};
+ const later=closingFor({store,language:'en',now:new Date(),zone:'UTC',status:{team:{...mine.team,ok:false,error_kind:'refused'}}});
+ assert.match(later.closing,/Not read: .*Fictional Work/);
+ assert.match(closingFor({store,language:'en',now:new Date(),zone:'UTC',status:mine}).closing,/Read: .*Fictional Work \u2014 Team \(1\)/);
+});
