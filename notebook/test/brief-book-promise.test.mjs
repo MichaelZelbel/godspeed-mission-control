@@ -53,8 +53,11 @@ test('a phone that stopped early on some days of the week no longer costs the wr
  };
  const result=await briefing({id:'brief-promise-health'},{store,query,provider,now}),content=noteOf(store,result);
  assert.equal(result.fallback,undefined,'the written brief went out, not the fallback');assert.equal(writes,1);
- const given=JSON.stringify([seen.health,seen.health_freshness]);
- for(const value of values)assert.ok(!given.includes(String(value)),'the writer was not given '+value);
+ // Without the record's random parts (its uid, hash and save times), whose digits can hold a value
+ // by chance (11 December 2026: the check failed on "3112" inside one of them), and only as a whole
+ // number.
+ const given=JSON.stringify([seen.health,seen.health_freshness],(key,value)=>['uid','_hash','id','created_at','updated_at'].includes(key)?undefined:value);
+ for(const value of values)assert.doesNotMatch(given,new RegExp('\\b'+value+'\\b'),'the writer was not given '+value);
  assert.ok(given.includes('9500'),'a complete day is known and given');
  // A known day exists, so the one health sentence is about it, not about the days left out.
  assert.equal(seen.health_partial_days,null);
