@@ -46,13 +46,18 @@ server_table() { # <table> <file>
   [ "$(server_post /api/query "$EVIDENCE/.q.json" "$2")" = 200 ] ||
     fail "the server's notebook would not answer a query of $1: $(tr -d '\n' <"$2" | cut -c1-200)"
 }
-server_clock_at() { # <moment, ISO with Z>
-  say "The server notebook's own clock is set to $1"
-  printf 'services:\n  godspeed:\n    environment:\n      GODSPEED_NOW: "%s"\n' "$1" |
+# A scenario that keeps compose files of its own (a trusted test authority, a Telegram endpoint) names
+# them after the moment, and they follow the clock's override, so a move of the clock does not drop them.
+server_clock_at() { # <moment, ISO with Z> [compose file ...]
+  local moment=$1 extra=() file
+  shift
+  for file in "$@"; do extra+=(-f "$file"); done
+  say "The server notebook's own clock is set to $moment"
+  printf 'services:\n  godspeed:\n    environment:\n      GODSPEED_NOW: "%s"\n' "$moment" |
     sudo tee "$SERVER_DIR/compose.override.yaml" >/dev/null || fail "the server's clock could not be moved"
-  server_compose -f "$SERVER_DIR/compose.override.yaml" up -d --force-recreate >&2 ||
-    fail "the server could not be started again with its clock moved to $1"
-  server_healthy 300 || fail "the server is not healthy after its clock was moved to $1"
+  server_compose -f "$SERVER_DIR/compose.override.yaml" ${extra[@]+"${extra[@]}"} up -d --force-recreate >&2 ||
+    fail "the server could not be started again with its clock moved to $moment"
+  server_healthy 300 || fail "the server is not healthy after its clock was moved to $moment"
 }
 
 server_connects_the_model() {

@@ -186,6 +186,11 @@ class Fake:
                      "buttons": [{"label": b.get("text"), "callback": b.get("callback_data")}
                                  for row in kb for b in row], "t": time.time(),
                      "monotonic_ns": time.monotonic_ns()}
+                # A reply keyboard (the buttons under the text field, whose tap sends their text as the
+                # person's own message) is kept as the texts of its buttons, row after row.
+                rows = (p.get("reply_markup") or {}).get("keyboard")
+                if rows:
+                    m["keyboard"] = [[b.get("text") if isinstance(b, dict) else b for b in row] for row in rows]
                 self.next_msg += 1
                 self.sent.append(m)
                 for r in self.rules:

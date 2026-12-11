@@ -1348,6 +1348,9 @@ def test_fake_api_evidence():
               and token not in record and "private setup key" not in json.dumps(fk.requests))
         check("the fake API keeps callback updates and each message button's label with its callback",
               fk.updates and fk.sent[0]["buttons"] == [{"label": "No", "callback": "no"}, {"label": "Yes", "callback": "yes"}])
+        call("/bot%s/sendMessage" % token, {"chat_id": 111, "text": "pick one", "reply_markup": {"keyboard": [[{"text": "1: first"}], ["2: second"]], "one_time_keyboard": True}})
+        check("the fake API keeps a reply keyboard's button texts, and only on the message that carried one",
+              fk.sent[1]["keyboard"] == [["1: first"], ["2: second"]] and "keyboard" not in fk.sent[0])
     finally:
         srv.shutdown()
 
