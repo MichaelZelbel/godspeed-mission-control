@@ -18,6 +18,10 @@ export const BIG_SPREAD=2;
 export const TITLE_SHARE=0.5;
 // Distinctive names two articles must share to be one story without alike titles.
 export const SHARED_NAMES=2;
+// Words in at least this share of an area's titles (when it has at least BACKGROUND_MIN_TITLES different
+// titles) are what every page found for the area shares (its search words): they never make titles alike.
+export const BACKGROUND_SHARE=0.6;
+export const BACKGROUND_MIN_TITLES=10;
 export const TOP_STORIES=5;
 export const MAX_LINKS=3;
 export const MEMORY_DAYS=30;
@@ -161,14 +165,60 @@ function prepare(items,sourceById,areaById){
  return [...byAddress.values()].sort((a,b)=>a.at-b.at||(a.address<b.address?-1:a.address>b.address?1:0));
 }
 
+// The words every page of an area shares: its name always, and any word in most of its titles (its
+// search words). When taking those words out would leave most titles with under two words, they are
+// not search words but the words of one big story, and they stay.
+export function backgroundWords(articles,areaName=''){
+ const background=new Set(titleTokens(areaName).concat(String(areaName).toLowerCase().split(/\s+/).filter(Boolean)));
+ const titles=new Map(articles.map(a=>[a.title_key,a.tokens]));
+ if(titles.size<BACKGROUND_MIN_TITLES)return background;
+ const count=new Map(),shared=new Set();
+ for(const tokens of titles.values())for(const token of tokens)count.set(token,(count.get(token)||0)+1);
+ for(const [token,n] of count)if(n/titles.size>=BACKGROUND_SHARE)shared.add(token);
+ const left=[...titles.values()].filter(tokens=>tokens.filter(t=>!shared.has(t)&&!background.has(t)).length>=2).length;
+ if(left*2>=titles.size)for(const token of shared)background.add(token);
+ return background;
+}
+
+// Stories by average linkage: two groups of pages merge only when more than half of the pairs between
+// them are alike, so a page that is alike to only one page of a group (A like B, B like C) does not
+// pull its group in. Pages with one address are one page.
+export function storyGroups(count,alike){
+ const size=new Array(count).fill(1),cross=Array.from({length:count},()=>new Map()),gone=new Array(count).fill(false);
+ for(let i=0;i<count;i++)for(let j=i+1;j<count;j++)if(alike(i,j)){cross[i].set(j,1);cross[j].set(i,1);}
+ const members=Array.from({length:count},(_,i)=>[i]);
+ for(;;){
+  let best=null;
+  for(let a=0;a<count;a++){
+   if(gone[a])continue;
+   for(const [b,n] of cross[a]){
+    if(b<a)continue;
+    const share=n/(size[a]*size[b]);
+    if(share<=0.5)continue;
+    if(!best||share>best.share||(share===best.share&&n>best.n)||(share===best.share&&n===best.n&&(a<best.a||(a===best.a&&b<best.b))))best={a,b,n,share};
+   }
+  }
+  if(!best)break;
+  const {a,b}=best;
+  for(const [c,n] of cross[b]){
+   cross[c].delete(b);
+   if(c===a)continue;
+   cross[a].set(c,(cross[a].get(c)||0)+n);cross[c].set(a,cross[a].get(c));
+  }
+  cross[a].delete(b);cross[b]=new Map();gone[b]=true;
+  size[a]+=size[b];members[a]=members[a].concat(members[b]).sort((x,y)=>x-y);
+ }
+ return members.filter((_,i)=>!gone[i]);
+}
+
 function buildStories(articles){
- const joined=(i,j)=>{
+ const alike=(i,j)=>{
   const a=articles[i],b=articles[j];
   if(a.address===b.address)return true;
   if(Math.abs(a.at-b.at)>STORY_WINDOW_DAYS*DAY_MS)return false;
   return titlesAlike(a.tokens,b.tokens)||sharedNames(a.names,b.names);
  };
- return groups(articles.length,joined).map(ix=>{
+ return storyGroups(articles.length,alike).map(ix=>{
   const list=ix.map(i=>articles[i]);
   const first=list[0],start=first.at,window=list.filter(a=>a.at-start<=STORY_WINDOW_DAYS*DAY_MS);
   const m=measure(list),inWindow=measure(window);
@@ -226,7 +276,8 @@ export function worldStories({items=[],sources=[],areas=[],memory=null,now=new D
  const articles=prepare(items,sourceById,areaById),failedSet=new Set(failed);
  const pending=[],result=[];
  for(const area of areas){
-  const stories=buildStories(articles.filter(a=>a.area===area.id));
+  const inArea=articles.filter(a=>a.area===area.id),background=backgroundWords(inArea,area.name);
+  const stories=buildStories(inArea.map(a=>({...a,tokens:a.tokens.filter(t=>!background.has(t)),names:a.names.filter(t=>!background.has(t))})));
   const eligible=[];
   for(const story of stories){
    const entries=mem.told.filter(e=>matches(story,e));
