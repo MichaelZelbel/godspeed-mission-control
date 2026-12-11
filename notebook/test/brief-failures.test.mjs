@@ -22,8 +22,8 @@ import {modelProvider,providerTimeoutMessage} from '../core/runtime.mjs';
 import {aiFailed} from '../core/ai-outcome.mjs';
 import {words} from '../core/brief-words.mjs';
 import {LANGUAGES} from '../core/brief-language.mjs';
-import {sentBrief,saveSentBrief,updateSentBrief} from '../core/brief-sent.mjs';
-import {savedBriefToday} from '../core/briefing.mjs';
+import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief} from '../core/brief-sent.mjs';
+import {savedBriefToday,missingBriefAnswer} from '../core/briefing.mjs';
 import {saveBriefSource} from '../core/brief-items.mjs';
 import {readNotices} from '../core/notices.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT,readNotebookRoutines} from '../core/notebook-routines.mjs';
@@ -93,7 +93,7 @@ test('each answer of the AI gives its kind and one sentence with its fix, in Eng
 
 test('every failure sentence has all 13 languages, and no dash',()=>{
  const keys=[...FAILURE_KINDS.map(kind=>'failure.'+kind),'failure.ai-credit-unnamed','failure.ai-key-unnamed','failure.ai-unreachable-unnamed','failure.not-delivered',
-  'failure.checks-refused','failure.checks-refused-short','failure.rules-broke','evening.gmail','evening.calendar','evening.telegram'];
+  'failure.checks-refused','failure.checks-refused-short','failure.rules-broke','evening.gmail','evening.calendar','evening.telegram','chat.none-today'];
  const table=JSON.parse(fs.readFileSync(path.join(here,'..','core','brief-words.json'),'utf8'));
  for(const key of keys){
   assert.ok(table[key],key);
@@ -136,6 +136,27 @@ test('the failed run prints its sentence for Hermes to deliver, and is kept as t
  saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief.'});
  assert.equal((await runBrief(root,{GODSPEED_NOW:'2026-12-11T06:00:00Z'})).status,0,'a written brief is today\'s brief');
  assert.equal(sentBrief(root,'2026-12-11').failed,undefined);
+});
+
+// "Today's brief" in Telegram when none is saved (Mission Control's addition to this ticket): the sentence
+// is the brief's own, in the brief's language, and a failed day says nothing, so the assistant writes it again.
+test('with no brief saved, --none-today says so in the brief\'s language, and on a failed day says nothing',async t=>{
+ const {root}=workspace(t,{language:'ja'});
+ const noneToday=now=>spawnSync(process.execPath,[BRIEF,'--none-today','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:now}});
+ const none=noneToday('2026-12-11T09:00:00Z');
+ assert.equal(none.status,0,none.stderr);
+ assert.equal(none.stdout,'今日の朝のブリーフィングは保存されていません。\n');
+ assert.equal(sentBrief(root,'2026-12-11'),null,'it writes nothing');
+ saveSentBrief(root,{day:'2026-12-11',text:failureSentence('timeout','ja'),failed:true,failure:{kind:'timeout'}});
+ const failed=noneToday('2026-12-11T09:00:00Z');
+ assert.equal(failed.status,0,failed.stderr);assert.equal(failed.stdout,'','a failed day goes to the assistant');
+ // The notebook's chat steps aside the same way: the failure sentence asked the person to ask for it.
+ // The chat reads the real clock, so this part uses today's real day in the zone.
+ const store=new Store(root),realDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin'}).format(new Date());
+ forgetSentBrief(root,realDay);
+ assert.equal(missingBriefAnswer(store,'今日のブリーフィング'),words('ja','chat.no-brief-yet'));
+ saveSentBrief(root,{day:realDay,text:failureSentence('timeout','ja'),failed:true,failure:{kind:'timeout'}});
+ assert.equal(missingBriefAnswer(store,'今日のブリーフィング'),null);
 });
 
 test('--failed keeps and prints the sentence of a kind without asking any AI',async t=>{

@@ -110,8 +110,11 @@ export function missingBriefAnswer(store,message){
  const language=briefRequestLanguage(message);
  if(!language)return null;
  const today=savedBriefToday(store);
- return today.hidden||today.note?null:words(language,'chat.no-brief-yet');
+ return today.hidden||today.note||failedToday(store)?null:words(language,'chat.no-brief-yet');
 }
+// Whether today's brief could not be written (brief-sent.mjs, failed: true; ticket 17). Asked for, it is
+// written again: the failure sentence says "ask me for today's brief", so no answer may stand in its way.
+export function failedToday(store,now=new Date()){return sentBrief(store.root,dayOf(now,installationZone(store)))?.failed===true;}
 
 // Today's saved briefing when the message only asks for it, else null. Every chat answers such a
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).

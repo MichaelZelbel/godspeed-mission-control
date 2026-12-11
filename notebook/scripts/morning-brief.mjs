@@ -26,6 +26,9 @@
 // --saved only reads: today's saved briefing, word for word, or nothing when none is saved (or the
 // person hid it). Telegram's "today's brief" answers with it before the model sees the message
 // (assistant-files/godspeed-reply/todays_brief.py, 9 November 2026), so it never writes one.
+// --none-today only reads too: the sentence that none is saved, in the brief's language (brief-words.json,
+// chat.none-today), for Telegram to send when --saved printed nothing; or nothing when today's brief
+// could not be written, so the message goes to the assistant, which writes the brief again (ticket 17).
 //
 // A BRIEF THAT CANNOT BE WRITTEN SAYS SO (ticket 17, #1465). Until 2.0.0-beta.44 it failed the run with
 // one English sentence on stderr, which Hermes sent only to this computer. Now the cause is read from the
@@ -45,7 +48,8 @@ import {pathToFileURL} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
-import {briefing,savedBriefToday} from '../core/briefing.mjs';
+import {briefing,savedBriefToday,failedToday} from '../core/briefing.mjs';
+import {words} from '../core/brief-words.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
 import {lateLine,jobsOf} from '../core/brief-late.mjs';
@@ -137,6 +141,11 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
    const {note}=savedBriefToday(new Store(root,{device:machineDevice(root).id}));
    const text=String(note?.content||'').trim();
    if(text)process.stdout.write(text+'\n');
+   process.exit(0);
+  }
+  if(process.argv.includes('--none-today')){
+   const store=new Store(root,{device:machineDevice(root).id});
+   if(!failedToday(store,briefNow()))process.stdout.write(words(briefLanguage(store),'chat.none-today')+'\n');
    process.exit(0);
   }
   const failedAt=process.argv.indexOf('--failed');
