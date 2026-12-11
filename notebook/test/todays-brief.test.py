@@ -3,6 +3,7 @@ word for word, answered before the model. The plugin's own code runs against a s
 `godspeed-brief` and a stand-in gateway. Run: python todays-brief.test.py [-v]"""
 import asyncio
 import importlib.util
+import json
 import os
 import sqlite3
 import stat
@@ -11,6 +12,7 @@ import tempfile
 import types
 import unittest
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assistant-files", "godspeed-reply", "todays_brief.py")
 spec = importlib.util.spec_from_file_location("todays_brief", SOURCE)
 brief = importlib.util.module_from_spec(spec)
@@ -57,6 +59,16 @@ class TodaysBrief(unittest.TestCase):
             self.assertTrue(brief.asks_for_brief(text), text)
         for text in ("what was in yesterday's brief?", "make the brief shorter from tomorrow", "brief me on the garden",
                      "yes", "", None, "today's brief " * 10):
+            self.assertFalse(brief.asks_for_brief(text), text)
+
+    def test_the_asks_in_all_13_brief_languages(self):
+        with open(os.path.join(HERE, "brief-request-cases.json"), encoding="utf-8") as source:
+            cases = json.load(source)
+        self.assertEqual(len(cases["yes"]), 13)
+        for language, texts in cases["yes"].items():
+            for text in texts:
+                self.assertTrue(brief.asks_for_brief(text), language + ": " + text)
+        for text in cases["no"]:
             self.assertFalse(brief.asks_for_brief(text), text)
 
     def test_the_saved_briefing_word_for_word_and_nothing_written(self):

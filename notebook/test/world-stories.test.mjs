@@ -205,3 +205,70 @@ test('memory is loaded and saved under .godspeed/brief-stories.json', () => {
  assert.ok(fs.existsSync(path.join(root,'.godspeed','brief-stories.json')));
  assert.deepEqual(loadStoryMemory(root),told);
 });
+
+// An area's pages all carry its name and its search words (invented events, invented outlets).
+const searchArea=[{id:'pa',name:'Personal AI',stake:'a made-up stake'}];
+const searchSource=[{id:'s-pa',name:'Search',area:'pa',lang:'en',country:null,maker:false}];
+const EVENTS=[
+ {core:['zephyr','orion','planner','launch'],fillers:['today','early','fast','small','wide','calm']},
+ {core:['harbor','quill','leak','fined'],fillers:['court','audit','large','late','firm','quiet']},
+ {core:['maple','lisbon','research','lab'],fillers:['opens','team','hires','grand','north','proud']},
+ {core:['granite','silicon','chip','faster'],fillers:['bench','tests','local','cool','rival','slim']},
+ {core:['council','delta','transparency','rule'],fillers:['vote','draft','panel','broad','final','brief']}];
+const cap=w=>w[0].toUpperCase()+w.slice(1);
+function searchPages(){
+ const out=[];
+ EVENTS.forEach((event,e)=>event.fillers.forEach((filler,p)=>{
+  const k=e*6+p,core=event.core.filter((_,i)=>i!==p%4);          // three of the four core words, a different three each time
+  out.push({e,k,title:`Personal AI agent assistant news: ${core.map(cap).join(' ')} ${filler}`,
+   link:`https://outlet${String(k%14+1).padStart(2,"0")}.net/p/${k}`,at:`2026-12-09T${String(8+(k%10)).padStart(2,'0')}:00:00Z`});
+ }));
+ return out;
+}
+const run=pages=>worldStories({areas:searchArea,sources:searchSource,now:NOW,items:pages.map(p=>item('s-pa',p.link,p.title,p.at))});
+
+test('30 pages of one area, all carrying its name and search words, become five stories, not one',()=>{
+ const pages=searchPages();
+ assert.equal(pages.length,30);
+ assert.equal(new Set(pages.map(p=>new URL(p.link).host)).size,14);
+ const {areas:out}=run(pages);
+ const stories=out[0].stories;
+ assert.equal(stories.length+out[0].more,5);
+ assert.equal(stories.length,5);
+ for(const story of stories){
+  assert.equal(story.outlets,6,story.title);
+  const events=new Set(story.links.map(l=>pages.find(p=>p.link===l.link).e));
+  assert.equal(events.size,1,'one story is one event: '+story.title);
+ }
+});
+
+test('three outlets rewriting one event stay one story, also next to a dozen unrelated pages', () => {
+ const pages=searchPages().filter(p=>p.e<4||p.k===24||p.k===25||p.k===26);
+ const {areas:out}=run(pages);
+ const council=out[0].stories.filter(s=>s.links.some(l=>pages.find(p=>p.link===l.link).e===4));
+ assert.equal(council.length,1);
+ assert.equal(council[0].outlets,3);
+});
+
+test('one event reported by most of an area stays one story, not one per outlet', () => {
+ const rewrites=['Zephyr launches Orion planner today','Orion planner launched by Zephyr','Zephyr Orion planner launch arrives','New Orion planner from Zephyr arrives today','Zephyr unveils Orion planner everyone','Everyone gets Orion planner as Zephyr launches','Zephyr Orion planner launched today','Orion planner: Zephyr launches it'];
+ const others=['Harbor fined over Quill leak','Maple opens Lisbon lab','Granite chip tests faster','Council passes Delta rule'];
+ const pages=[...rewrites,...others].map((title,i)=>item('s-pa','https://outlet'+String(i+1).padStart(2,'0')+'.net/d/'+i,'Personal AI agent assistant: '+title,'2026-12-09T0'+(i%9)+':00:00Z'));
+ const {areas:out}=worldStories({areas:searchArea,sources:searchSource,now:NOW,items:pages});
+ const biggest=Math.max(...out[0].stories.map(s=>s.outlets));
+ assert.equal(biggest,8);
+ assert.equal(out[0].stories.filter(s=>s.outlets>1).length,1);
+});
+
+test('a chain of pages A like B, B like C does not put A and C, about different events, in one story', () => {
+ const a='https://alpha.net/a',b='https://beta.net/b',c='https://gamma.net/c';
+ const {areas:out}=worldStories({areas,sources,now:NOW,items:[
+  item('s-en',a,'Kestrel Basalt unveil Marlin Ridge'),
+  item('s-en',b,'Marlin Ridge needs Velvet Quarry'),
+  item('s-en',c,'Velvet Quarry meets Tundra Opal')]});
+ const stories=out[0].stories;
+ const holding=link=>stories.find(s=>s.links.some(l=>l.link===link));
+ assert.notEqual(holding(a),holding(c),'A and C are never one story');
+ assert.equal(stories.reduce((n,s)=>n+s.links.length,0),3);
+ assert.ok(stories.length>=2);
+});
