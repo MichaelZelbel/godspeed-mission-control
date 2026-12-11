@@ -121,7 +121,7 @@ test('the brief collects a source not collected today before it writes, and keep
  assert.equal(given.sources.find(s=>s.source==='watch').collected_today,true);
  assert.deepEqual(given.items.map(i=>[i.source,i.what,i.link,i.note]),[['school',SAID,'https://school.invalid/evening','Fictional: parent evenings matter.']]);
  // The saved note keeps how each source went, never what a source brought.
- assert.deepEqual(Object.keys(note.evidence.collection).sort(),['items','sources'],'kept on this computer only; the synced check below proves none is synced');
+ assert.deepEqual(Object.keys(note.evidence.collection).sort(),['items','sources','untrusted'],'kept on this computer only; the synced check below proves none is synced');
  const synced=filesUnder(store.recordsRoot).filter(file=>fs.readFileSync(file,'utf8').includes('Thursday at 18:00'));
  assert.deepEqual(synced,[],'no collected item in the notebook\'s records');
 });
