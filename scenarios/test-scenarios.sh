@@ -6555,6 +6555,31 @@ if (
 else
   bad "a clock recreate did not pass both Compose layers"
 fi
+# A scenario's own compose files follow the clock's override, in the order given; none given changes nothing.
+CLOCK_FILES_DIR=$TMP/server-clock-files
+mkdir -p "$CLOCK_FILES_DIR"
+if (
+  GODSPEED_SCENARIO_SERVER_DIR=$CLOCK_FILES_DIR
+  export GODSPEED_SCENARIO_SERVER_DIR
+  . "$ROOT/scenarios/server-lib.sh"
+  sudo() {
+    case $1 in
+      tee) shift; command tee "$@" ;;
+      *) return 1 ;;
+    esac
+  }
+  server_compose() { printf '%s\n' "$@" >"$TMP/clock-files-compose-command"; }
+  say() { :; }
+  server_healthy() { :; }
+  server_clock_at '2026-12-14T06:00:00Z' /one/compose.yaml "/two words/compose.yaml"
+  [ "$(cat "$TMP/clock-files-compose-command")" = "$(printf '%s\n' \
+    -f "$CLOCK_FILES_DIR/compose.override.yaml" -f /one/compose.yaml -f "/two words/compose.yaml" up -d --force-recreate)" ] && \
+    grep -Fqx '      GODSPEED_NOW: "2026-12-14T06:00:00Z"' "$CLOCK_FILES_DIR/compose.override.yaml"
+); then
+  ok "server_clock_at given compose files passes them after the override, in order"
+else
+  bad "server_clock_at given compose files did not pass them after the override"
+fi
 HEVY_DIR=$TMP/server-hevy
 mkdir -p "$HEVY_DIR"
 HEVY_PLATFORM_BEFORE_DIR=$TMP/hevy-platform-before
@@ -6979,6 +7004,232 @@ if grep -q 'night-proof.sh' "$ROOT/.github/workflows/scenarios.yml" && grep -q "
   ok "scenarios.yml uses night-proof.sh for the schedule and hands its commit to every job as proof"
 else
   bad "scenarios.yml does not use night-proof.sh"
+fi
+
+# ===================================================== brief-a-week-of-mornings (2.0.0-beta.44)
+# Eight mornings of one server on the frozen clock: each brief tells that day's mail, event and story and
+# none of an earlier day's; the second button of day 1's keyboard is recorded in brief_answers (via button)
+# and reaches the chat AI in Godspeed's words without a mail; on day 9 no collected item is older than seven
+# days and day 1's brief is still kept; no collected item's words are in a synced file.
+week_good() { # <folder>
+  local folder=$1
+  rm -rf "$folder"
+  mkdir -p "$folder"
+  node - "$folder" <<'NODE'
+const fs=require('fs'),path=require('path'),folder=process.argv[2];
+const put=(file,value)=>fs.writeFileSync(path.join(folder,file),typeof value==='string'?value:JSON.stringify(value));
+const numbers=[1,2,3,4,5,6,7,9],base=Date.parse('2026-12-14T00:00:00Z');
+const day=n=>new Date(base+(n-1)*86400000).toISOString().slice(0,10);
+const plan=numbers.map(n=>({n,day:day(n),mail:'WOMMAIL'+n+'Z',event:'WOMEVENT'+n+'Z',story:'WOMSTORY'+n+'Z'}));
+put('plan.json',{base:'2026-12-14',days:plan});
+put('markers.txt',plan.flatMap(d=>[d.mail,d.event,d.story]).join('\n')+'\n');
+for(const d of plan){
+ const text=`Good morning.\n\nA decision is waiting for you\n${d.n===1?'Options: 1. Take the first path now. 2. Take the second path later. 3. Leave it for now.\n':''}\nMail ${d.mail} from a colleague.\nCalendar ${d.event} at 10:00.\nMakers ${d.story} was announced.\n\nRead: Gmail (1), calendar Work (1), Personal AI (1 feed).\n`;
+ put(`brief-day-${d.n}.json`,{day:d.day,text,delivery:{ok:true},cited:[]});
+ const files=plan.filter(e=>e.n<=d.n&&Date.parse(e.day)>=Date.parse(d.day)-7*86400000).flatMap(e=>[`./gmail/${e.day}.jsonl`,`./calendar-work/${e.day}.jsonl`]);
+ put(`items-day-${d.n}.txt`,[...files,'./status.json'].join('\n')+'\n');
+ put(`collection-day-${d.n}.json`,[{source:'gmail',ok:true,count:1}]);
+ put(`telegram-day-${d.n}.json`,{sent:[]});
+ put(`ai-log-day-${d.n}.jsonl`,'');
+}
+put('brief-day-1-at-day-9.json',JSON.parse(fs.readFileSync(path.join(folder,'brief-day-1.json'),'utf8')));
+put('options-day-1.json',{day:'2026-12-14',language:'en',options:[1,2,3].map(n=>({n,main:1,headline:'A decision is waiting for you',text:['Take the first path now','Take the second path later','Leave it for now'][n-1]}))});
+const keyboard=['1: Take the first path now','2: Take the second path later','3: Leave it for now'];
+put('telegram-day-1.json',{sent:[{chat_id:31415,text:`Good morning. ${plan[0].mail} a decision is waiting.`,buttons:[]},{chat_id:31415,text:'Answer with a number.',buttons:[],keyboard:keyboard.map(t=>[t])}]});
+put('option-message.txt',keyboard[1]);
+put('option-said-at.txt','2026-12-10T10:00:00.000Z\n');
+const row={id:'a1',day:'2026-12-14',option:2,main:1,headline:'A decision is waiting for you',option_text:'Take the second path later',answered_at:'2026-12-10T10:00:01Z',via:'button'};
+put('answers-final.json',[row]);
+put('ai-log-day-1.jsonl',[
+ {t:'2026-12-10T09:55:00.000Z',text:`{"kind":"morning-brief","items":[{"id":"i1","what":"${plan[0].mail} which plan"}]}`},
+ {t:'2026-12-10T10:00:02.000Z',text:"I choose option 2 of this morning's brief: Take the second path later."}].map(x=>JSON.stringify(x)).join('\n')+'\n');
+put('synced-hits.txt','searched\n');
+NODE
+}
+W=$TMP/week
+week_good "$W/good"
+passes 'eight mornings that tell each thing once, the second button recorded, nothing older than seven days, no mail in a synced file' \
+  brief-a-week-of-mornings "$W/good" 'eight mornings each told'
+
+copy "$W/good" "$W/repeat-mail"
+sed -i 's/Mail WOMMAIL2Z/Mail WOMMAIL1Z and WOMMAIL2Z/' "$W/repeat-mail/brief-day-2.json"
+refuses "a day 2 brief that tells day 1's mail again" brief-a-week-of-mornings "$W/repeat-mail" 'morning 2 (2026-12-15): the brief tells morning 1'"'"'s mail (WOMMAIL1Z) again'
+
+copy "$W/good" "$W/repeat-story"
+sed -i 's/Makers WOMSTORY3Z/Makers WOMSTORY1Z and WOMSTORY3Z/' "$W/repeat-story/brief-day-3.json"
+refuses 'story 1 told on day 3' brief-a-week-of-mornings "$W/repeat-story" "morning 3 (2026-12-16): the brief tells morning 1's feed story (WOMSTORY1Z) again"
+
+copy "$W/good" "$W/repeat-event"
+sed -i 's/Calendar WOMEVENT4Z/Calendar WOMEVENT3Z and WOMEVENT4Z/' "$W/repeat-event/brief-day-4.json"
+refuses "a day 4 brief that tells day 3's event again" brief-a-week-of-mornings "$W/repeat-event" "morning 4 (2026-12-17): the brief tells morning 3's calendar event"
+
+copy "$W/good" "$W/missing-story"
+sed -i 's/WOMSTORY5Z/a story/' "$W/missing-story/brief-day-5.json"
+refuses "a day 5 brief without that day's story" brief-a-week-of-mornings "$W/missing-story" "morning 5 (2026-12-18): the brief does not tell that day's feed story (WOMSTORY5Z)"
+
+copy "$W/good" "$W/no-brief"
+printf '{}\n' >"$W/no-brief/brief-day-6.json"
+refuses 'a day with no brief kept' brief-a-week-of-mornings "$W/no-brief" 'morning 6 (2026-12-19): the notebook kept no brief for the day'
+
+copy "$W/good" "$W/no-keyboard"
+printf '{"sent":[{"chat_id":31415,"text":"Good morning. WOMMAIL1Z a decision is waiting.","buttons":[]}]}\n' >"$W/no-keyboard/telegram-day-1.json"
+refuses 'a day 1 without a keyboard' brief-a-week-of-mornings "$W/no-keyboard" 'no keyboard of options was sent after the brief'
+
+copy "$W/good" "$W/keyboard-before"
+node -e 'const fs=require("fs"),f=process.argv[1],d=JSON.parse(fs.readFileSync(f,"utf8"));d.sent.reverse();fs.writeFileSync(f,JSON.stringify(d))' "$W/keyboard-before/telegram-day-1.json"
+refuses 'a keyboard that came before the brief' brief-a-week-of-mornings "$W/keyboard-before" 'no keyboard of options was sent after the brief'
+
+copy "$W/good" "$W/few-buttons"
+node -e 'const fs=require("fs"),f=process.argv[1],d=JSON.parse(fs.readFileSync(f,"utf8"));d.sent[1].keyboard=d.sent[1].keyboard.slice(0,2);fs.writeFileSync(f,JSON.stringify(d))' "$W/few-buttons/telegram-day-1.json"
+refuses 'a keyboard with fewer buttons than options' brief-a-week-of-mornings "$W/few-buttons" 'the keyboard has 2 buttons for 3 options'
+
+copy "$W/good" "$W/typed-other"
+printf '2: something else' >"$W/typed-other/option-message.txt"
+refuses "an owner's message that is not the second button's text" brief-a-week-of-mornings "$W/typed-other" 'is not the exact text of the second button'
+
+copy "$W/good" "$W/no-answer"
+printf '[]\n' >"$W/no-answer/answers-final.json"
+refuses 'brief_answers with no answer' brief-a-week-of-mornings "$W/no-answer" 'holds no answer after the second button was pressed'
+
+copy "$W/good" "$W/option-three"
+sed -i 's/"option":2/"option":3/' "$W/option-three/answers-final.json"
+refuses 'brief_answers without option 2' brief-a-week-of-mornings "$W/option-three" 'holds no answer for option 2'
+
+copy "$W/good" "$W/via-number"
+sed -i 's/"via":"button"/"via":"number"/' "$W/via-number/answers-final.json"
+refuses 'an answer recorded as typed number when a button was pressed' brief-a-week-of-mornings "$W/via-number" 'recorded via "number"'
+
+copy "$W/good" "$W/mail-in-answers"
+sed -i 's/"headline":"A decision is waiting for you"/"headline":"WOMMAIL1Z which plan"/' "$W/mail-in-answers/answers-final.json"
+refuses "a mail's words in brief_answers" brief-a-week-of-mornings "$W/mail-in-answers" "brief_answers holds a mail's words (WOMMAIL1Z)"
+
+copy "$W/good" "$W/ai-without-option"
+printf '%s\n' '{"t":"2026-12-10T10:00:02.000Z","text":"Thanks, noted."}' >"$W/ai-without-option/ai-log-day-1.jsonl"
+refuses 'a chat request that never names option 2' brief-a-week-of-mornings "$W/ai-without-option" "does not name option 2 in Godspeed's words"
+
+copy "$W/good" "$W/ai-with-mail"
+printf '%s\n' '{"t":"2026-12-10T10:00:02.000Z","text":"I choose option 2 of this morning'"'"'s brief: Take the second path later. WOMMAIL1Z which plan should we back"}' >"$W/ai-with-mail/ai-log-day-1.jsonl"
+refuses "an AI request that holds a mail's words" brief-a-week-of-mornings "$W/ai-with-mail" "the chat AI was given a mail's words (WOMMAIL1Z)"
+
+copy "$W/good" "$W/old-file"
+printf './gmail/2026-12-14.jsonl\n./gmail/2026-12-22.jsonl\n./status.json\n' >"$W/old-file/items-day-9.txt"
+refuses 'a day file of day 1 still there on day 9' brief-a-week-of-mornings "$W/old-file" 'hold a day file of 2026-12-14'
+
+copy "$W/good" "$W/no-new-file"
+printf './gmail/2026-12-20.jsonl\n./status.json\n' >"$W/no-new-file/items-day-9.txt"
+refuses 'no day file of day 9' brief-a-week-of-mornings "$W/no-new-file" 'hold no day file of that day'
+
+copy "$W/good" "$W/day1-lost"
+printf '{"day":"2026-12-14","text":"something else"}\n' >"$W/day1-lost/brief-day-1-at-day-9.json"
+refuses "day 1's brief no longer kept on day 9" brief-a-week-of-mornings "$W/day1-lost" "day 1's brief is no longer kept as it was written"
+
+copy "$W/good" "$W/synced-hit"
+printf 'searched\n./notebook/notes/n1.md\n' >"$W/synced-hit/synced-hits.txt"
+refuses 'a marker found in a synced file' brief-a-week-of-mornings "$W/synced-hit" "a collected item's words are in the synced notebook folder (./notebook/notes/n1.md)"
+
+copy "$W/good" "$W/no-plan"
+rm "$W/no-plan/plan.json"
+refuses 'a folder without the plan' brief-a-week-of-mornings "$W/no-plan" 'plan.json'
+
+# the mailbox stand-in: exactly the mails of inbox.json, changed when the file changes; nine mails as before without it
+WEEK_MAIL=$(node -e '
+const fs=require("fs"),os=require("os"),path=require("path"),net=require("net");
+const F=require(process.argv[1]+"/tools/test-mc-mail-imap-fixture.js"),M=require(process.argv[1]+"/scenarios/mail-fixture.cjs");
+(async()=>{
+ const out=fs.mkdtempSync(path.join(os.tmpdir(),"week-mail-")),f=await F.start();
+ const subjects=async()=>{
+  const sock=net.connect(f.port,"127.0.0.1");let buf="";sock.on("data",d=>{buf+=d});
+  const send=async(c,tag)=>{sock.write(tag+" "+c+"\r\n");for(let i=0;i<100&&!buf.includes(tag+" OK");i++)await new Promise(r=>setTimeout(r,20))};
+  await new Promise(r=>setTimeout(r,100));
+  await send("LOGIN "+F.USER+" "+F.PASSWORD,"a1");await send("SELECT \"INBOX\"","a2");buf="";
+  await send("UID FETCH 1:* (BODY.PEEK[])","a3");const got=buf;sock.destroy();
+  return [...got.matchAll(/^Subject: (.*)\r$/gm)].map(m=>m[1]);
+ };
+ const dates=async()=>{};
+ const list=[{from:"Ann <ann@example.invalid>",subject:"first mail",text:"one",date:"2026-12-14T04:00:00Z"},{from:"Bo <bo@example.invalid>",subject:"second mail",text:"two",date:"2026-12-15T04:00:00Z"}];
+ const follow=M.follow(F,f,out),auth=M.followAuth(f,out);
+ const without=follow();                                   // no inbox.json yet: nothing is read
+ fs.writeFileSync(path.join(out,"inbox.json"),JSON.stringify(list));
+ const read1=follow(),first=await subjects();
+ const same=follow();                                       // the same text again changes nothing
+ fs.writeFileSync(path.join(out,"inbox.json"),JSON.stringify([...list,{from:"Cy <cy@example.invalid>",subject:"third mail",text:"three",date:"2026-12-16T04:00:00Z"}]));
+ const read2=follow(),second=await subjects();
+ const firstRaw=f.boxes.INBOX.messages[0].raw;
+ fs.writeFileSync(path.join(out,"reject-auth"),"");auth();const refusing=f.opts.rejectAuth;
+ fs.unlinkSync(path.join(out,"reject-auth"));auth();const accepting=!f.opts.rejectAuth;
+ console.log(JSON.stringify({without,read1,first,same,read2,second,dated:/Date: Mon, 14 Dec 2026 04:00:00 GMT/.test(firstRaw),refusing,accepting}));
+ await f.close();process.exit(0);
+})();' "$ROOT" 2>&1)
+if [ "$WEEK_MAIL" = '{"without":false,"read1":true,"first":["first mail","second mail"],"same":false,"read2":true,"second":["first mail","second mail","third mail"],"dated":true,"refusing":true,"accepting":true}' ]; then
+  ok "mail fixture: the inbox is exactly what inbox.json lists, each mail dated as listed, changed when the file changes, and sign-ins are refused only while reject-auth exists"
+else
+  bad "mail fixture with inbox.json is not as expected: $WEEK_MAIL"
+fi
+
+# the AI stand-in: the same answers as before, a log of each request, and the writer's draft from the items
+WEEK_AI=$(node -e '
+const {spawn}=require("child_process"),fs=require("fs"),os=require("os"),path=require("path"),http=require("http");
+const log=path.join(fs.mkdtempSync(path.join(os.tmpdir(),"week-ai-")),"log.jsonl"),port=47800+Math.floor(Math.random()*90);
+const child=spawn(process.execPath,[process.argv[1]+"/scenarios/brief-ai-fixture.mjs",String(port),"--log",log],{stdio:"ignore"});
+const ask=body=>new Promise(res=>{const r=http.request({host:"127.0.0.1",port,method:"POST",path:"/v1/chat/completions",headers:{"content-type":"application/json"}},x=>{let s="";x.on("data",d=>s+=d);x.on("end",()=>res(s))});r.on("error",()=>res(""));r.end(JSON.stringify(body))});
+(async()=>{
+ for(let i=0;i<50;i++){const a=await ask({messages:[{role:"user",content:"ping"}]});if(a)break;await new Promise(r=>setTimeout(r,100))}
+ fs.writeFileSync(log,"");
+ const content=a=>JSON.parse(a).choices[0].message.content;
+ const hello=content(await ask({messages:[{role:"user",content:"Hello"}]}));
+ const verify=JSON.parse(content(await ask({messages:[{role:"user",content:"{\"kind\":\"brief-verification\"}"}]}))).passed;
+ const items=[{id:"i1",kind:"mail",what:"WOMMAIL1Z [decide] which plan should we back"},{id:"i2",kind:"calendar",what:"WOMEVENT1Z team review"}];
+ const draft=JSON.parse(content(await ask({messages:[{role:"user",content:JSON.stringify({likelihoods:["likely","unlikely"],items})}]})));
+ const none=JSON.parse(content(await ask({messages:[{role:"user",content:"{\"kind\":\"morning-brief\",\"items\":[],\"line\":\"Next: take a walk\"}"}]})));
+ const streamed=await new Promise(res=>{const r=http.request({host:"127.0.0.1",port,method:"POST",path:"/v1/chat/completions",headers:{"content-type":"application/json"}},x=>{let s="";x.on("data",d=>s+=d);x.on("end",()=>res(s))});r.end(JSON.stringify({stream:true,messages:[{role:"user",content:"Hi"}]}))});
+ const logged=fs.readFileSync(log,"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l));
+ child.kill();
+ console.log(JSON.stringify({hello,verify,main:draft.main.length,options:draft.main[0]?.options.length,cites:draft.main[0]?.happened.cites,day:draft.day.map(d=>d.cites),likelihood:draft.main[0]?.means.likelihood,none:none.day.map(d=>d.text),streamed:streamed.includes("data: [DONE]"),logged:logged.length,loggedFirst:logged[0].text,timed:!isNaN(Date.parse(logged[0].t))}));
+ process.exit(0);
+})();' "$ROOT" 2>&1)
+if [ "$WEEK_AI" = '{"hello":"Connected.","verify":true,"main":1,"options":3,"cites":["i1"],"day":[["i2"]],"likelihood":"likely","none":["Next: take a walk"],"streamed":true,"logged":5,"loggedFirst":"Hello","timed":true}' ]; then
+  ok "AI stand-in: answers as before, logs each request, writes the draft of the brief's shape from the items (the [decide] item as the one main item with three options), and streams when asked"
+else
+  bad "AI stand-in is not as expected: $WEEK_AI"
+fi
+
+# the sources' stand-in (shared with the other brief scenarios): serves what sources.json names, read again on every request
+if command -v openssl >/dev/null 2>&1; then
+  WEEK_SRC_DIR=$TMP/week-sources
+  mkdir -p "$WEEK_SRC_DIR"
+  if node "$ROOT/scenarios/brief-sources-fixture.mjs" certs "$WEEK_SRC_DIR/tls" >"$WEEK_SRC_DIR/openssl.log" 2>&1; then
+    WEEK_SRC=$(node -e '
+const {spawn}=require("child_process"),fs=require("fs"),path=require("path"),https=require("https");
+const dir=process.argv[2],port=47900+Math.floor(Math.random()*90);
+const child=spawn(process.execPath,[process.argv[1]+"/scenarios/brief-sources-fixture.mjs","serve",String(port),dir,path.join(dir,"tls")],{stdio:"ignore"});
+const ca=fs.readFileSync(path.join(dir,"tls","ca.pem"));
+const get=p=>new Promise(res=>{const r=https.get({host:"127.0.0.1",port,path:p,ca},x=>{let s="";x.on("data",d=>s+=d);x.on("end",()=>res(x.statusCode+" "+x.headers["content-type"]+" "+s))});r.on("error",e=>res("error"))});
+(async()=>{
+ for(let i=0;i<50&&!fs.existsSync(path.join(dir,"sources-ready"));i++)await new Promise(r=>setTimeout(r,100));
+ fs.writeFileSync(path.join(dir,"sources.json"),JSON.stringify({"/a.ics":{status:200,type:"text/calendar",body:"ONE"},"/gone.ics":{status:404,body:"gone"},"/down.ics":{status:"drop"}}));
+ const one=await get("/a.ics"),gone=await get("/gone.ics"),down=await get("/down.ics"),unnamed=await get("/other");
+ fs.writeFileSync(path.join(dir,"sources.json"),JSON.stringify({"/a.ics":{status:200,type:"text/calendar",body:"TWO"}}));
+ const two=await get("/a.ics");
+ const log=fs.readFileSync(path.join(dir,"sources-requests.jsonl"),"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l));
+ child.kill();
+ console.log(JSON.stringify({one,gone,down,unnamed,two,log:log.map(l=>l.path+" "+l.status),timed:log.every(l=>Number.isFinite(l.t))}));
+ process.exit(0);
+})();' "$ROOT" "$WEEK_SRC_DIR" 2>&1)
+    if [ "$WEEK_SRC" = '{"one":"200 text/calendar ONE","gone":"404 text/plain gone","down":"error","unnamed":"404 text/plain Not found","two":"200 text/calendar TWO","log":["/a.ics 200","/gone.ics 404","/down.ics drop","/other 404","/a.ics 200"],"timed":true}' ]; then
+      ok "sources stand-in: serves what sources.json names over HTTPS, reads it again on every request, closes the connection on drop, and logs each request"
+    else
+      bad "sources stand-in is not as expected: $WEEK_SRC"
+    fi
+  else
+    bad "sources stand-in could not be tested: its certificate was not made ($(tr -d '\n' <"$WEEK_SRC_DIR/openssl.log" | cut -c1-120))"
+  fi
+else
+  ok "sources stand-in: skipped, this machine has no openssl to make its test certificate"
+fi
+if grep -q 'brief-a-week-of-mornings' "$ROOT/scenarios/scenario-catalog.tsv" && grep -q '^brief-a-week-of-mornings	release$' "$ROOT/scenarios/scenario-gate.tsv"; then
+  ok "brief-a-week-of-mornings is in the catalog and in the release gate"
+else
+  bad "brief-a-week-of-mornings is missing from the catalog or the release gate"
 fi
 
 printf '\n%s of %s pass.\n' "$PASS" "$((PASS + FAIL))"

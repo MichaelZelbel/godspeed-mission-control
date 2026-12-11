@@ -1189,10 +1189,44 @@ jobs:
         if: always()
         with: { name: server-update-keeps-everything-result, path: '${{ runner.temp }}/scenario-results/server-update-keeps-everything.txt', if-no-files-found: error }
 
+  brief-a-week-of-mornings:
+    name: a week of mornings tells each thing once and forgets it after seven days
+    needs: stage
+    if: ${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-a-week-of-mornings,') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
+      GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.stage || github.event.pull_request.head.sha || needs.stage.outputs.proof || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: ${{ !inputs.stage }}
+        with:
+          name: run-stage
+          path: ${{ runner.temp }}/run-stage
+      - name: The scenario, the stage's own copy of it
+        shell: bash
+        run: bash scenarios/capture-scenario-result.sh brief-a-week-of-mornings "$STAGE_REF"
+      - name: Keep what the scenario saw (each morning's brief, the items, the records)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: brief-a-week-of-mornings-evidence
+          path: ${{ runner.temp }}/brief-a-week-of-mornings
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: brief-a-week-of-mornings-result, path: '${{ runner.temp }}/scenario-results/brief-a-week-of-mornings.txt', if-no-files-found: error }
+
   verdict:
     name: the verdict
     if: always()
-    needs: [stage, pr-image, pooled, mac-install, linux-update, settings-on-install, voice, local-voice, update-keeps-everything, reminder-closed-elsewhere, reminders-move-keeps-everything, two-machines-move-at-once, late-reminder-file, closed-offline-on-both, reminder-from-settings, charm-challenge, no-video-skills-by-default, update-removes-only-unchanged-skills, briefing-breaks-a-rule, windows-old-names-move, telegram-language, brief-asked-in-chat, talk-prep-honest, no-question-he-cannot-judge, plain-yes, what-was-that, connection-check, workouts-from-hevy, day-becomes-facts, hermes-update-rollback, first-day, server-update-keeps-everything]
+    needs: [stage, pr-image, pooled, mac-install, linux-update, settings-on-install, voice, local-voice, update-keeps-everything, reminder-closed-elsewhere, reminders-move-keeps-everything, two-machines-move-at-once, late-reminder-file, closed-offline-on-both, reminder-from-settings, charm-challenge, no-video-skills-by-default, update-removes-only-unchanged-skills, briefing-breaks-a-rule, windows-old-names-move, telegram-language, brief-asked-in-chat, talk-prep-honest, no-question-he-cannot-judge, plain-yes, what-was-that, connection-check, workouts-from-hevy, day-becomes-facts, hermes-update-rollback, first-day, server-update-keeps-everything, brief-a-week-of-mornings]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
