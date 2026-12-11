@@ -11,6 +11,14 @@
 //   <mission control>/assistant-state/briefs/<YYYY-MM-DD>.json
 //     {day, created_at, text, delivery, cited:[{id, source}], evidence, drafts:{rejected, cut, reasons}}
 //
+// A brief that could not be written is kept the same way (ticket 17, #1465), so the dashboard shows it
+// at the top: its text is the one sentence that says why and what fixes it, with failed: true and
+// failure: {kind}. It is never an earlier brief to the next one (sentDaysBefore, sentAsNotes) and never
+// today's brief to the chat (briefing.mjs savedBriefToday), so asking for today's brief writes it again.
+// When Telegram refused the brief, the delivery check (brief-failure.mjs checkDelivery) adds
+// delivery_failed (when it saw it), not_delivered (the sentence that says so), resends ([{at, ok}], two
+// at most) and chat_shown_at (when the chat told it), through updateSentBrief.
+//
 // assistant-state/briefs is a device-private path (file-policy.mjs devicePrivatePaths): never synced,
 // never in the update copy, never indexed for search, never in a backup. The folder is this account's
 // only (0700), the files too (0600), where the system has modes. A file is deleted when it is older than 30 days
@@ -52,13 +60,39 @@ export function saveSentBrief(of,record){
  const cited=(Array.isArray(record.cited)?record.cited:[]).filter(c=>c&&typeof c.id==='string'&&typeof c.source==='string').map(c=>({id:c.id,source:c.source}));
  const drafts=record.drafts&&typeof record.drafts==='object'?record.drafts:{};
  const saved={day:record.day,created_at:record.created_at||new Date().toISOString(),text:record.text,delivery:record.delivery||'notebook',cited,
-  evidence:record.evidence??null,drafts:{rejected:drafts.rejected??null,cut:Array.isArray(drafts.cut)?drafts.cut:[],reasons:Array.isArray(drafts.reasons)?drafts.reasons:[]}};
+  evidence:record.evidence??null,drafts:{rejected:drafts.rejected??null,cut:Array.isArray(drafts.cut)?drafts.cut:[],reasons:Array.isArray(drafts.reasons)?drafts.reasons:[]},
+  ...(record.failed===true?{failed:true,failure:{kind:typeof record.failure?.kind==='string'?record.failure.kind:'failed'}}:{}),...deliveryFields(record)};
  folder(sentFolder(of));
  const file=fileOf(of,record.day);
  atomic(file,JSON.stringify(saved,null,1)+'\n',{mode:0o600});
  if(MODES)fs.chmodSync(file,0o600);
  pruneSentBriefs(of,record.day);
  return saved;
+}
+
+// What the delivery check and the chat add to a day (see the top): only these, each of its own type.
+const ISO=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+function deliveryFields(record){
+ const out={};
+ if(ISO(record.delivery_failed))out.delivery_failed=record.delivery_failed;
+ if(typeof record.not_delivered==='string'&&record.not_delivered.trim())out.not_delivered=record.not_delivered;
+ if(Array.isArray(record.resends))out.resends=record.resends.filter(r=>r&&ISO(r.at)).slice(0,2).map(r=>({at:r.at,ok:r.ok===true}));
+ if(ISO(record.chat_shown_at))out.chat_shown_at=record.chat_shown_at;
+ return out;
+}
+
+// Adds the delivery check's and the chat's fields to a day's brief, keeping the rest of it. Null when
+// that day holds no brief.
+export function updateSentBrief(of,day,change){
+ const current=sentBrief(of,day);
+ if(!current)return null;
+ const {delivery_failed,not_delivered,resends,chat_shown_at,...kept}=current;
+ const next={...kept,...deliveryFields({delivery_failed,not_delivered,resends,chat_shown_at,...change})};
+ folder(sentFolder(of));
+ const file=fileOf(of,day);
+ atomic(file,JSON.stringify(next,null,1)+'\n',{mode:0o600});
+ if(MODES)fs.chmodSync(file,0o600);
+ return next;
 }
 
 // The brief of one day, or null.
@@ -75,7 +109,7 @@ export function sentBriefs(of,{days=KEEP_DAYS,today=null}={}){
 }
 
 // The days that hold a brief, newest first, with when each was made.
-export const sentBriefDays=(of,options)=>sentBriefs(of,options).map(b=>({day:b.day,created_at:b.created_at,delivery:b.delivery}));
+export const sentBriefDays=(of,options)=>sentBriefs(of,options).map(b=>({day:b.day,created_at:b.created_at,delivery:b.delivery,...(b.failed?{failed:true}:{})}));
 
 // Day files older than the days kept (30 days back from today, that day included) are deleted. Returns the days removed.
 export function pruneSentBriefs(of,today,{keep=KEEP_DAYS}={}){
@@ -156,9 +190,9 @@ export function verdictDigest(verdict){
   findings:(Array.isArray(v.findings)?v.findings:[]).slice(0,MAX_HASHES).map(f=>({problem:typeof f?.problem==='string'?f.problem:null,sentence_hash:f?.sentence==null?null:hash(String(f.sentence)),reason_hash:f?.reason==null?null:hash(String(f.reason))}))};
 }
 // The earlier days that hold a brief, for the window of news the next brief tells.
-export const sentDaysBefore=(of,today)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<today).map(b=>({day:b.day,created_at:b.created_at}));
+export const sentDaysBefore=(of,today)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<today&&!b.failed).map(b=>({day:b.day,created_at:b.created_at}));
 // The kept briefs as the brief's earlier notes: {id, title, content, created_at}, oldest first.
-export const sentAsNotes=(of,today,count=3)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<=today).slice(0,count).reverse()
+export const sentAsNotes=(of,today,count=3)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<=today&&!b.failed).slice(0,count).reverse()
  .map(b=>({id:'brief-'+b.day,title:'Your morning briefing',content:b.text,created_at:b.created_at,source_app:'morning-brief',brief_day:b.day,sent:true,verification_id:null,delivery_verification_id:null}));
 
 // Today, in the installation's time zone: the real clock, or GODSPEED_NOW when a test freezes it.

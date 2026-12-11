@@ -8,7 +8,7 @@ import {addArea,findArea,listAreas,rhythmWords,nextTalkDay} from '../../third-pa
 import {loadSettings as coachSettings,saveSettings as saveCoach} from '../../third-party/addons/godspeed-coach/lib/settings.mjs';
 import {localParts,addDays,zonedToUtc} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {TALK_PROMPT,NOTEBOOK_TALK_JOB,NOTEBOOK_TICK_JOB,TALK_JOB,TICK_JOB} from '../../third-party/addons/godspeed-coach/lib/setup.mjs';
-import {SWITCHABLE_NOTEBOOK_ROUTINES,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,NOTICES_JOB,NOTICES_SCRIPT} from './notebook-routines.mjs';
+import {SWITCHABLE_NOTEBOOK_ROUTINES,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,NOTICES_JOB,NOTICES_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT} from './notebook-routines.mjs';
 import {CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
 import {NOTICES_FILE} from './notices.mjs';
 import {hermesPython} from './runtime.mjs';
@@ -181,9 +181,9 @@ export function routineFiles({root,home,state,device=null,timezone,node=process.
  // assistant's command folder, first on the path for the recipes they run.
  // device: this machine's name, so a routine run where another machine runs the routines stays quiet
  // (godspeed_routines.py, elsewhere; 9 December 2026, #1435).
- const config={root,home,device:typeof device==='string'&&device?device:null,bin:path.join(home,'bin'),tools:path.join(kit,'tools'),node,hermes:hermes&&path.isAbsolute(hermes)?hermes:null,...hermesRuntime({home,state,hermes}),brief:path.join(kit,'notebook','scripts','morning-brief.mjs'),brief_collect:path.join(kit,'notebook','scripts','brief-collect.mjs'),reports:path.join(kit,'notebook','scripts','background-report.mjs'),connection_check:path.join(kit,'notebook','scripts','connection-check.mjs'),mail_count:path.join(kit,'notebook','scripts','mail-count.mjs'),memory_daily:path.join(kit,'notebook','scripts','memory-daily.mjs'),connection_notice_prefix:CONNECTION_NOTICE_PREFIX,cleanup:path.join(kit,'notebook','scripts','nightly-cleanup.mjs'),coach:path.join(kit,'third-party','addons','godspeed-coach','bin','godspeed-coach.mjs'),coach_app:path.join(state,'coach-app'),journal:path.join(kit,'third-party','addons','godspeed-journal','bin','godspeed-journal.mjs'),journal_app:path.join(state,'journal-app'),workouts,workouts_notebook:workoutsNotebook,notices:path.join(state,NOTICES_FILE),adopted:adoptedMissionControl(root),timezone};
+ const config={root,home,device:typeof device==='string'&&device?device:null,bin:path.join(home,'bin'),tools:path.join(kit,'tools'),node,hermes:hermes&&path.isAbsolute(hermes)?hermes:null,...hermesRuntime({home,state,hermes}),brief:path.join(kit,'notebook','scripts','morning-brief.mjs'),brief_collect:path.join(kit,'notebook','scripts','brief-collect.mjs'),brief_delivery:path.join(kit,'notebook','scripts','brief-delivery-check.mjs'),brief_words:path.join(kit,'notebook','core','brief-words.json'),reports:path.join(kit,'notebook','scripts','background-report.mjs'),connection_check:path.join(kit,'notebook','scripts','connection-check.mjs'),mail_count:path.join(kit,'notebook','scripts','mail-count.mjs'),memory_daily:path.join(kit,'notebook','scripts','memory-daily.mjs'),connection_notice_prefix:CONNECTION_NOTICE_PREFIX,cleanup:path.join(kit,'notebook','scripts','nightly-cleanup.mjs'),coach:path.join(kit,'third-party','addons','godspeed-coach','bin','godspeed-coach.mjs'),coach_app:path.join(state,'coach-app'),journal:path.join(kit,'third-party','addons','godspeed-journal','bin','godspeed-journal.mjs'),journal_app:path.join(state,'journal-app'),workouts,workouts_notebook:workoutsNotebook,notices:path.join(state,NOTICES_FILE),adopted:adoptedMissionControl(root),timezone};
  const files={'godspeed_routines.py':fs.readFileSync(runner,'utf8').replace(/\r\n/g,'\n'),'godspeed-routines.json':JSON.stringify(config,null,2)+'\n'};
- for(const routine of [...STARTING_ROUTINES,...SWITCHABLE_NOTEBOOK_ROUTINES,{key:'chat-tidy',name:CHAT_TIDY_JOB,script:CHAT_TIDY_SCRIPT},{key:'brief',name:BRIEF_JOB,script:BRIEF_SCRIPT},{key:'brief-collect',name:BRIEF_COLLECT_JOB,script:BRIEF_COLLECT_SCRIPT},{key:'notices',name:NOTICES_JOB,script:NOTICES_SCRIPT}])files[routine.script]='# Written by the Godspeed Mission Control notebook for the routine "'+routine.name+'".\n# The notebook writes it again when its own folders change; the work is in godspeed_routines.py.\nfrom godspeed_routines import main\n\nmain('+JSON.stringify(routine.key)+')\n';
+ for(const routine of [...STARTING_ROUTINES,...SWITCHABLE_NOTEBOOK_ROUTINES,{key:'chat-tidy',name:CHAT_TIDY_JOB,script:CHAT_TIDY_SCRIPT},{key:'brief',name:BRIEF_JOB,script:BRIEF_SCRIPT},{key:'brief-collect',name:BRIEF_COLLECT_JOB,script:BRIEF_COLLECT_SCRIPT},{key:'brief-delivery',name:BRIEF_DELIVERY_JOB,script:BRIEF_DELIVERY_SCRIPT},{key:'connection-evening',name:EVENING_CHECK_JOB,script:EVENING_CHECK_SCRIPT},{key:'notices',name:NOTICES_JOB,script:NOTICES_SCRIPT}])files[routine.script]='# Written by the Godspeed Mission Control notebook for the routine "'+routine.name+'".\n# The notebook writes it again when its own folders change; the work is in godspeed_routines.py.\nfrom godspeed_routines import main\n\nmain('+JSON.stringify(routine.key)+')\n';
  return files;
 }
 export function writeRoutineFiles(home,files){
@@ -259,8 +259,11 @@ export function finalReply(text){
 // of that run, with its consecutive-failure count for the daily connection check, {} otherwise.
 // Only the record written by that very run counts.
 export const ROUTINE_STATUS='godspeed-routines-status.json';
+// The morning brief that could not be written delivers the sentence that says so, so Hermes records the
+// run as ok; its script keeps it as failed under "brief" (godspeed_routines.py brief, ticket 17).
+const STATUS_KEPT=[...STARTING_ROUTINES,{key:'brief',script:BRIEF_SCRIPT}];
 export function routineStatus(home,job){
- const routine=STARTING_ROUTINES.find(r=>r.script===job?.script);if(!routine||!job.last_run_at)return {};
+ const routine=STATUS_KEPT.find(r=>r.script===job?.script);if(!routine||!job.last_run_at)return {};
  let status;try{status=JSON.parse(fs.readFileSync(path.join(home,ROUTINE_STATUS),'utf8'))?.[routine.key];}catch{return {};}
  const ran=Date.parse(job.last_run_at),at=Date.parse(status?.at);
  if(!status?.failed||!Number.isFinite(ran)||!Number.isFinite(at)||Math.abs(ran-at)>10*60000)return {};
