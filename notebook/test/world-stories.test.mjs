@@ -250,6 +250,16 @@ test('three outlets rewriting one event stay one story, also next to a dozen unr
  assert.equal(council[0].outlets,3);
 });
 
+test('one event reported by most of an area stays one story, not one per outlet', () => {
+ const rewrites=['Zephyr launches Orion planner today','Orion planner launched by Zephyr','Zephyr Orion planner launch arrives','New Orion planner from Zephyr arrives today','Zephyr unveils Orion planner everyone','Everyone gets Orion planner as Zephyr launches','Zephyr Orion planner launched today','Orion planner: Zephyr launches it'];
+ const others=['Harbor fined over Quill leak','Maple opens Lisbon lab','Granite chip tests faster','Council passes Delta rule'];
+ const pages=[...rewrites,...others].map((title,i)=>item('s-pa','https://outlet'+String(i+1).padStart(2,'0')+'.net/d/'+i,'Personal AI agent assistant: '+title,'2026-12-09T0'+(i%9)+':00:00Z'));
+ const {areas:out}=worldStories({areas:searchArea,sources:searchSource,now:NOW,items:pages});
+ const biggest=Math.max(...out[0].stories.map(s=>s.outlets));
+ assert.equal(biggest,8);
+ assert.equal(out[0].stories.filter(s=>s.outlets>1).length,1);
+});
+
 test('a chain of pages A like B, B like C does not put A and C, about different events, in one story', () => {
  const a='https://alpha.net/a',b='https://beta.net/b',c='https://gamma.net/c';
  const {areas:out}=worldStories({areas,sources,now:NOW,items:[

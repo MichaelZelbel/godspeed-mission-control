@@ -20,7 +20,8 @@ export const TITLE_SHARE=0.5;
 export const SHARED_NAMES=2;
 // Words in at least this share of an area's titles (when it has at least BACKGROUND_MIN_TITLES different
 // titles) are what every page found for the area shares (its search words): they never make titles alike.
-export const BACKGROUND_SHARE=0.6;
+// Near all of them, so that the words of one event reported by most outlets are not taken for search words.
+export const BACKGROUND_SHARE=0.9;
 export const BACKGROUND_MIN_TITLES=10;
 export const TOP_STORIES=5;
 export const MAX_LINKS=3;
@@ -167,7 +168,8 @@ function prepare(items,sourceById,areaById){
 
 // The words every page of an area shares: its name always, and any word in most of its titles (its
 // search words). When taking those words out would leave most titles with under two words, they are
-// not search words but the words of one big story, and they stay.
+// not search words but the words of one big story, and they stay. Distinctive names (a company, a
+// product) are never background: they are what holds one event's rewrites together.
 export function backgroundWords(articles,areaName=''){
  const background=new Set(titleTokens(areaName).concat(String(areaName).toLowerCase().split(/\s+/).filter(Boolean)));
  const titles=new Map(articles.map(a=>[a.title_key,a.tokens]));
@@ -277,7 +279,7 @@ export function worldStories({items=[],sources=[],areas=[],memory=null,now=new D
  const pending=[],result=[];
  for(const area of areas){
   const inArea=articles.filter(a=>a.area===area.id),background=backgroundWords(inArea,area.name);
-  const stories=buildStories(inArea.map(a=>({...a,tokens:a.tokens.filter(t=>!background.has(t)),names:a.names.filter(t=>!background.has(t))})));
+  const stories=buildStories(inArea.map(a=>({...a,tokens:a.tokens.filter(t=>!background.has(t)),names:a.names})));
   const eligible=[];
   for(const story of stories){
    const entries=mem.told.filter(e=>matches(story,e));

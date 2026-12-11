@@ -81,6 +81,7 @@ const briefRequests=JSON.parse(fs.readFileSync(new URL('../assistant-files/godsp
 // nukta, accents typed apart), no Arabic vowel marks or stretching, one letter for every alef.
 const fold=text=>text.normalize('NFC').replace(/[\u064B-\u065F\u0640]/g,'').replace(/[\u0622\u0623\u0625]/g,'\u0627');
 const BRIEF_REQUESTS=Object.fromEntries(Object.entries(briefRequests.asks).map(([language,asks])=>[language,new Set(asks.map(fold))]));
+// The frames are applied to the folded message, so a frame is written in the folded spelling (no hamza on an alef).
 const BRIEF_REQUEST_FRAMES=Object.fromEntries(Object.entries(briefRequests.frames).map(([language,frames])=>[language,frames.map(frame=>new RegExp(frame))]));
 
 export function asksForTodaysBrief(text){return Boolean(briefRequestLanguage(text));}
