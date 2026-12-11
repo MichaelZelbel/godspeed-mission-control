@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {nativeAgent} from '../core/native-agent.mjs';import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {Domains} from '../core/domains.mjs';import {QueryService} from '../core/query.mjs';
 import {execFileSync} from 'node:child_process';import {installStarter,adoptedMissionControl} from '../core/starter-workspace.mjs';import {FLAG,STARTING_ROUTINES,readMachineRecord,writeMachineRecord} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {beginContext,scheduleInvite,setTimezone,writeContext,INVITE_JOB} from '../core/context-setup.mjs';
-import {CHAT_TIDY_JOB,BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
+import {CHAT_TIDY_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB} from '../core/notebook-routines.mjs';
 import {addArea,findArea} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';import {openTalk,readTalk} from '../../third-party/addons/godspeed-coach/lib/talks.mjs';import {addDays,localParts,now as coachNow,weekdayOf} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';import {resolvedCoachArea,coachTalkStart} from '../core/coach-chat.mjs';import {createService} from '../server/main.mjs';import {charmNow} from '../core/charm-operation.mjs';
 const goalsTool=fileURLToPath(new URL('../../tools/goals.js',import.meta.url));
 // The chat files a goal with the original tool. It finds its mission control from GODSPEED_ROOT or the
@@ -431,8 +431,9 @@ const CHAT_JOBS={
  'a one-time reminder':()=>({name:'Call the dentist',schedule:{kind:'once',run_at:'2026-10-20T09:00:00+02:00'},schedule_display:'once at 2026-10-20 09:00',repeat:{times:1,completed:0},prompt:'Remind me to call the dentist.',workdir:null,deliver:'origin'}),
 };
 // A Morning brief made the old way, as the recipe, is made again as the notebook's own briefing on the
-// tick (NativeScheduler.followBrief, #160), so it comes after the routines that tick started.
-const briefLast=(what,name)=>what==='a morning brief'?[...STARTING_NAMES,name]:[name,...STARTING_NAMES];
+// tick (NativeScheduler.followBrief, #160), so it comes after the routines that tick started, and its
+// collection half an hour before it is made right after it (NativeScheduler.followCollection, #1449).
+const briefLast=(what,name)=>what==='a morning brief'?[...STARTING_NAMES,name,BRIEF_COLLECT_JOB]:[name,...STARTING_NAMES];
 const chatJob=(job,{created_at=new Date().toISOString(),...more}={})=>({id:'chat-'+job.name.toLowerCase().replace(/\W+/g,'-'),repeat:{times:null,completed:0},...job,enabled:true,state:'scheduled',created_at,next_run_at:null,last_run_at:null,...more});
 
 test('a morning brief, a research watch or a reminder asked for in the chat before the first goal never keeps the routines away',async t=>{
@@ -504,7 +505,7 @@ test('after the update, a machine whose routines were kept away only by jobs mad
   assert.equal(store.get('settings',FLAG).state,'created',what);assert.equal(readMachineRecord(store).state,'created',what);
   // Made once: a routine the reader removes afterwards stays removed.
   hermes.write(hermes.jobs().filter(j=>j.name!=='Deadline reminders'));scheduler.lastTick=0;await scheduler.tick();
-  assert.equal(hermes.jobs().length,TICKED.length,what+': a routine the reader removed stays removed');
+  assert.equal(hermes.jobs().length,briefLast(what,make(root).name).length-1,what+': a routine the reader removed stays removed');
  }
  // The city filed first by the release of 16 October: an installation record and no record of starting routines.
  {const {root,home}=starterFixture(t),store=new Store(root,{device:'pc'}),hermes=fakeHermes(home);

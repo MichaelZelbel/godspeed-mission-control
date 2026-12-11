@@ -10,7 +10,7 @@ import path from 'node:path';
 import {NativeScheduler} from '../core/native-scheduler.mjs';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
-import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
+import {BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT} from '../core/notebook-routines.mjs';
 import {lateness,lateLine} from '../core/brief-late.mjs';
 import {words} from '../core/brief-words.mjs';
 import {runMorningBrief,briefNow} from '../scripts/morning-brief.mjs';
@@ -66,14 +66,16 @@ test('a brief job without a zone gets one on the next tick, and follows a zone c
  const id=brief(hermes).id;
  // A job made before this change has no zone.
  hermes.write(hermes.jobs().map(j=>{const {timezone,catch_up,...rest}=j;return rest;}));hermes.calls.length=0;
- assert.deepEqual(await scheduler.followBriefZone(),[id]);
+ // The brief's collection half an hour before it (#1449) keeps the same zone, so it stays half an hour before.
+ const collection=hermes.jobs().find(j=>j.script===BRIEF_COLLECT_SCRIPT).id;
+ assert.deepEqual(await scheduler.followBriefZone(),[id,collection]);
  const edit=hermes.calls.find(c=>c[1]==='edit');assert.equal(flagOf(edit,'--timezone'),'Asia/Tokyo');assert.equal(flagOf(edit,'--catch-up'),'on');
- assert.equal(brief(hermes).timezone,'Asia/Tokyo');
+ assert.equal(brief(hermes).timezone,'Asia/Tokyo');assert.equal(hermes.jobs().find(j=>j.id===collection).timezone,'Asia/Tokyo');
  // Nothing more to do while the zone is right.
  hermes.calls.length=0;assert.deepEqual(await scheduler.followBriefZone(),[]);assert.equal(hermes.calls.length,0);
  // A city named later: the installation's zone changes and the job's follows on the same tick.
  store.save('settings',{...store.get('settings','installation'),timezone:'Europe/Berlin'});
- assert.deepEqual(await scheduler.followBriefZone(),[id]);assert.equal(brief(hermes).timezone,'Europe/Berlin');
+ assert.deepEqual(await scheduler.followBriefZone(),[id,collection]);assert.equal(brief(hermes).timezone,'Europe/Berlin');assert.equal(hermes.jobs().find(j=>j.id===collection).timezone,'Europe/Berlin');
 });
 
 test('a brief job of the person\'s own is not changed',async t=>{

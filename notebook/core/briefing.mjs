@@ -1,11 +1,11 @@
 import {visibleRows} from './visibility.mjs';
 import {hash} from './records/store.mjs';
-import {procedure} from './procedures.mjs';
+import {briefCollection} from '../scripts/brief-collect.mjs';
+import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords} from './brief-language.mjs';
 import {words} from './brief-words.mjs';
-import {watchCommand} from './watch-commands.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
@@ -15,7 +15,7 @@ import {carriedRoot} from './media-store.mjs';
 import {QueryService} from './query.mjs';
 import {checkVoice,describeVoiceHits} from './voice-check.mjs';
 import {ruleRefusals,describeRefusal,cutRefused,applyFindings,validFindings} from './briefing-cut.mjs';
-import {newsWindow,classify,newsPool,freshLinks,ensureAgeLabels,thinCheck,thinReasons,newsLink,THIN_POOL} from './briefing-news.mjs';
+import {briefDayOf,ensureAgeLabels,thinCheck,thinReasons,newsLink} from './briefing-news.mjs';
 import {recipeContext} from './recipe-context.mjs';
 import {fileContext} from './context.mjs';
 import {waitingSteps} from './waiting-steps.mjs';
@@ -53,7 +53,7 @@ const BRIEFING_RAW_READS={job_receipts:briefRehearsals};
 export const briefingReads=(table,rows)=>(BRIEFING_RAW_READS[table]||(all=>all))(rows);
 // The day a briefing note belongs to is the day it was asked for (brief_day), which a write that
 // commits after local midnight must not move; notes saved before that field have only created_at.
-const briefedOn=(note,zone)=>note.source_app==='morning-brief'&&(note.brief_day||(note.created_at&&dayOf(new Date(note.created_at),zone)));
+const briefedOn=briefDayOf;
 const installationZone=store=>store.get('settings','installation')?.timezone||'UTC';
 // The notes that may say whose a trip or appointment of today is (#386): one naming today, or a date
 // range holding it, and anything written in the last three days.
@@ -119,6 +119,10 @@ export async function briefing(job,{store,query,provider,now=new Date(),notices}
    // read has no record on purpose and is said as "needs a look" every day until it is fixed: the
    // rehearsal must say the same thing the real brief would.
    for(const name of ['profile','rules','due','coach','journal','routines/journal','world','routines/headache','routines/charm']){const source=path.join(store.root,name);if(fs.existsSync(source))fs.cpSync(source,path.join(copy,name),{recursive:true,preserveTimestamps:true});}
+   // What was collected for the brief comes along too, so a rehearsal reads it as the brief would and
+   // fetches nothing a collection today already read (scripts/brief-collect.mjs). It stays in .godspeed.
+   const collected=path.join(store.state,'brief-items');
+   if(fs.existsSync(collected))fs.cpSync(collected,path.join(copy,'.godspeed','brief-items'),{recursive:true,preserveTimestamps:true,filter:source=>path.basename(source)!=='collect.lock'});
    // Today's decision of the daily round, which the brief's "Next:" line is built on; no other day's.
    const decided=decisionFile(store.root,dayOf(now,installationZone(store)));
    if(fs.existsSync(decided)){const target=path.join(copy,path.relative(store.root,decided));fs.mkdirSync(path.dirname(target),{recursive:true});fs.copyFileSync(decided,target);}
@@ -155,8 +159,11 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const voiceFile=path.join(store.root,'profile','voice.md'),voice=fs.existsSync(voiceFile)?fs.readFileSync(voiceFile,'utf8'):null;
  // A line Godspeed requires word for word that breaks those same rules is left out and reported (issue #117).
  const leftOut=[];
- const watch=visibleRows(query,'watch_topics').filter(t=>!t.paused&&t.include_in_brief);
- if(watch.length)await procedure({id:job.id+'-sources',kind:'watch',topic_ids:watch.map(t=>t.id)},{store,query,provider});
+ const watch=briefTopics(query);
+ // The brief fetches nothing while it writes (2.0.0-beta.44, #1449). Every source is collected before
+ // it (scripts/brief-collect.mjs), and one not collected today (a computer that was off, a routine
+ // that did not run) is collected now, through the same runner and lock, before anything is written.
+ const collection=await briefCollection({store,query,provider,now});
  const rehearsals=briefRehearsals(visibleRows(query,'job_receipts'));
  const previousNotes=visibleRows(query,'notes').filter(n=>n.source_app==='morning-brief').slice(-3);
  const zone=installationZone(store),today=dayOf(now,zone),dayNotes=notesAboutDay(visibleRows(query,'notes'),today,now.getTime());
@@ -186,6 +193,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // sentence would put it back in the note (review of #1442).
  const openDeadlines=()=>visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!(d.snoozed_until&&Date.parse(d.snoozed_until)>now.getTime()));
  const context={goals:visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status)),current_decision:currentDecision,waiting_steps:waitingSteps(store,now.toISOString()),work:visibleRows(query,'work_items').slice(-20),deadlines:openDeadlines(),health:visibleRows(query,'health_observations').filter(h=>Date.parse(h.observed_at)>=Date.now()-7*86400000),episodes:visibleRows(query,'health_episodes').filter(h=>Date.parse(h.onset_at)>=Date.now()-30*86400000),medications:visibleRows(query,'medications').filter(h=>Date.parse(h.taken_at)>=Date.now()-30*86400000),source_receipts:[],previous:previousNotes.map(n=>({id:n.id,title:n.title,content:n.content,created_at:n.created_at,verification_id:n.verification_id,delivery_verification_id:n.delivery_verification_id})),rehearsals:rehearsals.map(r=>({id:r.id,state:r.state,error:r.error,result:r.result,finished_at:r.finished_at}))};
+ // Each source's collection, and what the sources brought today (brief-items.mjs); a source not
+ // collected today says so in its status, and its items of an earlier day are never among these.
+ context.collection={sources:collection.sources,items:collection.items};
  // The writer and its checks read health without the numbers of a day the phone sent only part of,
  // or of today (#255): such a number is never told as that day's value. One sentence may say how many
  // days were left out (health_partial_days). Until 8 December 2026 every such number was put at the
@@ -201,37 +211,15 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const partial=partialDays(health);context.health_partial_days=partial.length&&!latest&&!known.observations.length?{sentence:partialDaysSentence(partial.length),days:partial}:null;
  context.language={code:language,name:languageName};context.labels=Object.fromEntries(['what-happened','what-it-means','options','cost','risk','recommendation','sources','quiet','reply-hint'].map(name=>[name,w('label.'+name)]));context.calendar=calendar(today,language);
  context.episodes=context.episodes.filter(row=>Date.parse(row.onset_at)<=Date.now());context.medications=context.medications.filter(row=>Date.parse(row.taken_at)<=Date.now());
- // News is what came out since search_start, two days back plus the mornings without a brief; an
- // older item only when no earlier brief could have told it, with its date (#387).
- const span=newsWindow({previousBriefs:query.rows('notes').map(n=>({day:briefedOn(n,zone),created_at:n.created_at})).filter(b=>b.day),today});
- const aged=(row,c)=>c.state==='older'?{...row,age_label:c.age_label,published:c.published}:row;
- // The brief's one finding, and the latest evidence of the selected feeds and of that finding, not
- // every repeat of every source collected by other workflows.
- const readNews=extraTopics=>{
-  const observations=visibleRows(query,'watch_observations'),byId=new Map(observations.map(o=>[o.id,o]));
-  const findings=JSON.parse(watchCommand({store,query},['queue']).result).map(f=>({row:{...f,found_at:f.created_at},...classify({published:byId.get(f.source_observation_id)?.comparison?.published,found_at:f.created_at},span,today,zone)}));
-  const told=findings.filter(f=>f.state!=='stale').slice(0,1),chosen=told.map(f=>aged(f.row,f));
-  const selected=new Set([...watch.map(t=>t.id),...chosen.map(f=>f.topic_id),...extraTopics]),latest=new Map();
-  for(const source of observations.filter(o=>selected.has(o.topic_id)&&Date.parse(o.observed_at)<=Date.now()).sort((a,b)=>a.observed_at.localeCompare(b.observed_at)))latest.set(JSON.stringify([source.topic_id,source.url]),source);
-  const receipts=[...latest.values()].map(o=>({row:o,...classify({published:o.comparison?.published,found_at:o.observed_at},span,today,zone)}));
-  // The pool counts the findings the writer gets, and the stale ones it was spared.
-  const items={findings:[...told,...findings.filter(f=>f.state==='stale')].map(f=>({link:f.row.link,state:f.state})),receipts:receipts.map(r=>({url:r.row.url,changed:r.row.changed,state:r.state}))};
-  return {selected,findings:chosen,receipts:receipts.filter(r=>r.state!=='stale').map(r=>aged(r.row,r)),pool:newsPool({window:span,topics:watch,runs:visibleRows(query,'watch_runs'),observations,...items}),links:freshLinks(items)};
- };
+ // The watch news, read from the records the collection wrote (brief-collectors/watch.mjs says what
+ // it is). Its wider read of a partly read or thin pool is the collection's now: the brief reads what
+ // that read added, and the pool's record says so as before (#387).
+ const readNews=extraTopics=>watchNews({store,query,now,zone,today,watch,extraTopics});
  let news=readNews([]);
- // A partly read or thin pool reads the owner's other watch topics, and retries the failed brief
- // sources once, before anything is written. A failure there costs that part, not the morning.
- if(news.pool.status==='partial'||news.pool.fresh<THIN_POOL){
-  const before=news,reason=[...(before.pool.status==='partial'?['partial']:[]),...(before.pool.fresh<THIN_POOL?['thin']:[])];
-  const briefIds=new Set(watch.map(t=>t.id)),topicsRead=[...before.pool.topics.filter(t=>t.status==='partial').map(t=>t.id),...visibleRows(query,'watch_topics').filter(t=>!t.paused&&!briefIds.has(t.id)).map(t=>t.id)];
-  const added=new Set();let error=null;
-  if(topicsRead.length){
-   const started=new Date().toISOString();
-   try{await procedure({id:job.id+'-wider-sources',kind:'watch',topic_ids:topicsRead,force_sources:true},{store,query,provider});}catch(e){error=e.message;}
-   for(const o of visibleRows(query,'watch_observations'))if(topicsRead.includes(o.topic_id)&&!briefIds.has(o.topic_id)&&String(o.observed_at)>=started&&o.status>=200&&o.status<300)added.add(o.topic_id);
-  }
-  news=readNews([...added]);
-  news.pool.widened={reason,topics_read:topicsRead,added:news.pool.fresh-before.pool.fresh,added_links:news.links.filter(link=>!before.links.includes(link)),...(error?{error}:{})};
+ const widened=collection.watch?.widened;
+ if(widened){
+  const before=news;news=readNews(Array.isArray(widened.added_topics)?widened.added_topics:[]);
+  news.pool.widened={reason:widened.reason,topics_read:widened.topics_read,added:news.pool.fresh-before.pool.fresh,added_links:news.links.filter(link=>!before.links.includes(link)),...(widened.error?{error:widened.error}:{})};
  }
  context.watch_findings=news.findings;context.source_receipts=news.receipts;context.news_pool=news.pool;
  const selectedTopics=news.selected;
@@ -594,7 +582,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  }
  const agedNews=[...context.watch_findings,...context.source_receipts].filter(item=>item.age_label);
  if(agedNews.length){const labelled=ensureAgeLabels(draft,agedNews,voice,language);if(!codeGate(labelled).length)draft=labelled;}
- const thinNote=thin.thin?{reasons:thinReasons(thin,context.news_pool,{fallback:!!fallback})}:null;let thinLine='not-needed';
+ const thinNote=thin.thin?{reasons:thinReasons(thin,context.news_pool,{fallback:!!fallback,sources:context.collection.sources})}:null;let thinLine='not-needed';
  if(thinNote&&(watch.length||context.action_artifacts.length)){
   const line='This brief is thin today: '+thinNote.reasons.join('; ')+'.',told=draft.trimEnd()+'\n\n'+line;
   if(!ruleRefusals(line,voice,{skipOpener:true}).length&&!codeGate(told).length){draft=told;thinLine='told';}else thinLine='refused';
@@ -611,7 +599,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+finalErrors.join('; '));
  if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
  const key='brief-'+hash([today,draft]);if(store.get('notifications',key))return {verified:true,silent:true};
- const note=store.prepare('notes',{title:'Your morning briefing',content:draft,source_app:'morning-brief',brief_day:today,verification_id:check.id,delivery_verification_id:deliveryCheck.id,...(cutReceipt?{cut_receipt_id:cutReceipt.id}:{}),...(fallback?{fallback:true}:{}),sources:context.source_receipts.map(s=>s.id),evidence:context});
+ const note=store.prepare('notes',{title:'Your morning briefing',content:draft,source_app:'morning-brief',brief_day:today,verification_id:check.id,delivery_verification_id:deliveryCheck.id,...(cutReceipt?{cut_receipt_id:cutReceipt.id}:{}),...(fallback?{fallback:true}:{}),sources:context.source_receipts.map(s=>s.id),evidence:{...context,collection:{sources:context.collection.sources}}});
  await store.waitForWriter();
  let suppressed=false;await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>draft.includes(f.what)&&draft.includes(f.link)).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(entry._hash!==contribution._hash||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw Error('The contribution changed during briefing checks; preserve it and retry later');store.commit([note,...(fallback?[store.prepare('work_items',{id:'repair-brief-fallback-'+hash([job.id,fallback.day]),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,note_id:note.id,refusals:fallback.refusals,cut:fallback.cut,draft_hash:fallback.draft_hash,error:fallback.refusals.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,record_id:note.id,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_note_id:note.id},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_note_id:note.id},entry)]:[])]);});
  if(suppressed)return {verified:true,silent:true};
