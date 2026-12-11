@@ -633,5 +633,5 @@ async function main(argv) {
   }
 }
 
-module.exports = { main, TOOLS, terminalAsk, headerSearch, briefSearch, briefRead, gmailState, godspeedStatus: () => GodspeedBox.status() };
+module.exports = { main, TOOLS, terminalAsk, headerSearch, briefSearch, briefRead, gmailState, startConnect, godspeedStatus: () => GodspeedBox.status() };
 if (require.main === module) main(process.argv.slice(2));
