@@ -87,6 +87,8 @@ export function pruneSentBriefs(of,today,{keep=KEEP_DAYS}={}){
 }
 
 // A source disconnected: every brief that cites one of its items goes, and that day's saved options.
+// The day file of a brief whose delivery was not committed, so the day can be written again.
+export function forgetSentBrief(of,day){if(isDay(day))fs.rmSync(fileOf(of,day),{force:true});}
 export function forgetSentBriefs(of,sourceId){
  if(!SOURCE_ID.test(String(sourceId||'')))throw Error('Choose a source by its id');
  const removed=[];

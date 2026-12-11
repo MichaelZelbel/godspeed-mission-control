@@ -177,23 +177,13 @@ test('the Morning brief routine\'s script prints the briefing for Hermes to deli
  const silent=scripts(t,'process.exit(0);');
  assert.equal(silent.status,0,silent.stderr);assert.equal(silent.stdout,'','nothing printed is Hermes\' silence');
  assert.equal(fs.existsSync(path.join(silent.root,'notebook','_system','conversation_messages')),false,'and nothing is recorded');
- const folder=path.join(run.root,'notebook','_system','conversation_messages'),[file,...others]=fs.readdirSync(folder);
- const saved=JSON.parse(fs.readFileSync(path.join(folder,file),'utf8'));
- assert.equal(others.length,0);assert.equal(saved.content,'Your morning briefing, made up.\n\nCharm Challenge: day 1 of 21.');assert.equal(saved.report.written,'routine','recorded as printed, not rewritten');
+ assert.equal(fs.existsSync(path.join(run.root,'notebook','_system','conversation_messages')),false,'the briefing is printed for delivery and never recorded as a synced message');
 });
 
-test('a briefing sent to Telegram is recorded in the Telegram chat, unchanged',{skip:!havePython&&'no Python here'},t=>{
+test('a briefing sent to Telegram is never recorded as a synced chat message: it stays on this computer',{skip:!havePython&&'no Python here'},t=>{
  const run=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');",{telegram:true});
  assert.equal(run.status,0,run.stderr);
- const folder=path.join(run.root,'notebook','_system','conversation_messages'),[file]=fs.readdirSync(folder);
- const saved=JSON.parse(fs.readFileSync(path.join(folder,file),'utf8'));
- assert.deepEqual([saved.content,saved.conversation_id,saved.delivered_to],['Your morning briefing, made up.','telegram-owner','telegram']);
-});
-
-test('a briefing that cannot be recorded is not sent',{skip:!havePython&&'no Python here'},t=>{
- const run=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');",{config:{reports:'/nonexistent/background-report.mjs'}});
- assert.notEqual(run.status,0);assert.equal(run.stdout,'');
- assert.match(run.stderr,/^What was sent to you could not be recorded in your notebook\./);
+ assert.equal(fs.existsSync(path.join(run.root,'notebook','_system','conversation_messages')),false,'no message holds the briefing');
 });
 
 test('a briefing that could not be written fails the routine in one sentence',{skip:!havePython&&'no Python here'},t=>{

@@ -27,8 +27,8 @@ export const briefTopics=query=>visibleRows(query,'watch_topics').filter(t=>!t.p
 // not every repeat of every source collected by other workflows. News is what came out since
 // search_start, two days back plus the mornings without a brief; an older item only when no
 // earlier brief could have told it, with its date (#387). extraTopics: topics the wider read added.
-export function watchNews({store,query,now=new Date(),zone=zoneOf(store),today=dayOf(now,zone),watch=briefTopics(query),extraTopics=[]}){
- const span=newsWindow({previousBriefs:[...query.rows('notes').map(n=>({day:briefDayOf(n,zone),created_at:n.created_at})).filter(b=>b.day),...sentDaysBefore(store.root,today)],today});
+export function watchNews({store,query,now=new Date(),zone=zoneOf(store),today=dayOf(now,zone),watch=briefTopics(query),extraTopics=[],sentRoot=store.root}){
+ const span=newsWindow({previousBriefs:[...query.rows('notes').map(n=>({day:briefDayOf(n,zone),created_at:n.created_at})).filter(b=>b.day),...sentDaysBefore(sentRoot,today)],today});
  const aged=(row,c)=>c.state==='older'?{...row,age_label:c.age_label,published:c.published}:row;
  const observations=visibleRows(query,'watch_observations'),byId=new Map(observations.map(o=>[o.id,o]));
  const findings=JSON.parse(watchCommand({store,query},['queue']).result).map(f=>({row:{...f,found_at:f.created_at},...classify({published:byId.get(f.source_observation_id)?.comparison?.published,found_at:f.created_at},span,today,zone)}));
