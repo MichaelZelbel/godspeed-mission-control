@@ -7,6 +7,8 @@
 // the line this module writes into the note itself, the way it puts the health summary lines, so a
 // model draft that tells the work in its own words still names it.
 
+import {words} from './brief-words.mjs';
+
 const day=value=>/^\d{4}-\d{2}-\d{2}/.test(String(value||''))?String(value).slice(0,10):null;
 
 // A work title as a person reads it: a work card's title often says where its file goes ("... at
@@ -69,10 +71,18 @@ const NEXT_FILLER=new Set(['a','an','and','at','for','in','it','more','next','no
 // Null when every "Next:" line in the note opens with an action verb and says what it acts on,
 // otherwise the request the writer gets for its one rewrite. A note without a "Next:" line, and a
 // "Today:" line (often the weather or the day's plan, not an action), are not asked about here.
-const nextHead=line=>line.replace(/[*_`]/g,'').trim().match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
-export const isNextLine=line=>!!nextHead(String(line));
-export const hasNextLine=text=>String(text||'').split(/\r?\n/).some(isNextLine);
-export function nextLineError(text){
+// A "Next:" line is recognised by the label of the brief's language and by the English one.
+const nextHead=(line,language='en')=>{
+ const plain=line.replace(/[*_`]/g,'').trim(),english=plain.match(/^next(?:\s+(?:today|step|action))?\s*:\s*(.*)$/i);
+ if(english||language==='en')return english;
+ const label=words(language,'next.label').replace(/\s*[:：]\s*$/,'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ return plain.match(new RegExp('^'+label+'\\s*[:：]\\s*(.*)$','iu'));
+};
+export const isNextLine=(line,language='en')=>!!nextHead(String(line),language);
+export const hasNextLine=(text,language='en')=>String(text||'').split(/\r?\n/).some(line=>isNextLine(line,language));
+// The verb check judges English only; it can judge no other language.
+export function nextLineError(text,language='en'){
+ if(language!=='en')return null;
  for(const line of String(text||'').split(/\r?\n/)){
   const head=nextHead(line);
   if(!head)continue;
@@ -83,8 +93,8 @@ export function nextLineError(text){
 }
 
 // The one line the brief carries for them, or null when nothing was finished.
-export function finishedLine(titles){
+export function finishedLine(titles,language='en'){
  if(!titles?.length)return null;
- const line='Finished and checked: '+titles.join('; ');
- return /[.?!]$/.test(line)?line:line+'.';
+ const line=words(language,'done.finished',{titles:titles.join('; ')});
+ return /[.?!。！？।]$/.test(line)?line:line+words(language,'punct.end');
 }
