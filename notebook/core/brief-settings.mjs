@@ -10,7 +10,8 @@
 //                                calendar shows its name only, a feed its site's name, a search its words
 //   briefSettingsOperation(...)  one operation per request: language, area-save, area-remove, propose,
 //                                preview, confirm, calendar-add, calendar-remove, calendar-check,
-//                                source-note, source-switch, source-remove, send-now, gmail-connect
+//                                source-note, source-switch, source-remove, observed-state, send-now,
+//                                gmail-connect
 //   briefLinkedin(...)           how many emails LinkedIn sent the connected Gmail in 21 days
 //
 // The work itself is the release's own modules': the language (brief-language.mjs), the sources and
@@ -29,7 +30,7 @@
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
-import {briefSources,saveBriefSource,removeBriefSource,readStatus,collectedOn,plainText} from './brief-items.mjs';
+import {briefSources,saveBriefSource,removeBriefSource,readStatus,collectedOn,plainText,observedStateOn,setObservedState} from './brief-items.mjs';
 import {briefLanguage,setBriefLanguage} from './brief-language.mjs';
 import {mailApi,linkedinReaches,prepareMailSources,LINKEDIN_REACH_DAYS} from './brief-mail.mjs';
 import {addCalendarLink,removeCalendarLink,checkCalendarLink} from './brief-calendar.mjs';
@@ -40,6 +41,8 @@ import {dayOf} from './trackers.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 
 const C=createRequire(import.meta.url)('../../tools/calendula.js');
+// The observed state of the world (ticket 16): its site, credited and linked wherever the switch is shown.
+const {LINK:OBSERVED_STATE_LINK}=createRequire(import.meta.url)('../../tools/observed-state.js');
 
 // How long each setup step takes, in minutes: {gmail_app_password_minutes, calendar_link_minutes,
 // telegram_qr_minutes}. The release step writes the measured ones; a step not in the file is not shown.
@@ -128,6 +131,8 @@ export function briefSettingsView({store,scheduler,api=mailApi(),platform=proces
   language:briefLanguage(store),
   areas:briefAreas(store),
   sources:briefSources(store).map(source=>sourceView(source,status[source.id],{today,zone})),
+  // Off unless the person switched it on; the line is printed as Observed State builds it (brief-closing.mjs).
+  observed_state:{on:observedStateOn(store),site:'Observed State',author:'Angel Cabrera',link:OBSERVED_STATE_LINK},
   gmail:{...gmail,window:platform==='win32'},
   setup_times:setupTimes(),
   search_seconds:Math.round(SEARCH_GAP_MS/1000),
@@ -218,6 +223,11 @@ export async function briefSettingsOperation(input,{store,scheduler,provider=nul
   case 'source-switch':{
    const source=findSource(store,input.id);if(!source)return refuse('There is no such source in your brief.');
    if(op==='source-switch'&&typeof input.enabled!=='boolean')return refuse('Switch a source on or off with true or false.');
+   // The observed state line is the setting brief.observed_state, not a saved source, and is printed as built.
+   if(source.kind==='observed-state'){
+    if(op==='source-note')return refuse('The observed state of the world is printed exactly as its site builds it, so it takes no sentence of yours.');
+    return say(200,{source:{id:source.id,note:null,enabled:setObservedState(store,input.enabled)}});
+   }
    if(op==='source-note'&&input.note!==null&&typeof input.note!=='string')return refuse('A source\'s sentence for the brief is one sentence.');
    const saved=saveBriefSource(store,{...source,...(op==='source-note'?{note:input.note}:{enabled:input.enabled})});
    return say(200,{source:{id:saved.id,note:saved.note,enabled:saved.enabled}});
@@ -225,8 +235,14 @@ export async function briefSettingsOperation(input,{store,scheduler,provider=nul
   case 'source-remove':{
    const source=findSource(store,input.id);if(!source)return refuse('There is no such source in your brief.');
    if(source.kind==='watch')return refuse('Your watch topics stay one source of the brief: switch them off here, or remove a topic under Sources to watch.');
-   if(source.kind==='calendar')removeCalendarLink(store,source.id);else removeBriefSource(store,source.id);
+   if(source.kind==='calendar')removeCalendarLink(store,source.id);
+   else if(source.kind==='observed-state')setObservedState(store,false);
+   else removeBriefSource(store,source.id);
    return say(200,{removed:source.id});
+  }
+  case 'observed-state':{
+   if(typeof input.on!=='boolean')return refuse('Switch the observed state of the world on or off with true or false.');
+   return say(200,{observed_state:setObservedState(store,input.on)});
   }
   case 'send-now':{
    if(!scheduler.owns())return refuse(elsewhere(scheduler,'Send it from Settings on that computer.'));

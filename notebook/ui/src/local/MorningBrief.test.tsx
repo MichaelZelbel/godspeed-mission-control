@@ -176,6 +176,23 @@ describe("The morning brief in Settings", () => {
     expect(calls.filter(c => c.body).map(c => c.body)).toEqual([{ op: "send-now" }]);
   });
 
+  it("switches the observed state of the world on, credited and linked, and keeps it out of the sources' sentences", async () => {
+    let on = false;
+    const view = () => ({ ...base, observed_state: { on, site: "Observed State", author: "Angel Cabrera", link: "https://observedstate.com/en/" },
+      sources: on ? [...base.sources, { id: "observed-state", kind: "observed-state", label: "The observed state of the world", note: null, enabled: true, area: null, last: null }] : base.sources });
+    const calls = serve({ "brief/settings": body => { if (body?.op === "observed-state") { on = body.on; return [200, { observed_state: on }]; } return [200, view()]; }, "brief/settings/linkedin": linkedin(1) });
+    show();
+    const box = await screen.findByRole("checkbox", { name: "Put the observed state of the world in my brief" }, WAIT);
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole("link", { name: "Observed State" })).toHaveAttribute("href", "https://observedstate.com/en/");
+    expect(screen.getByText(/by Angel Cabrera/)).toBeInTheDocument();
+    fireEvent.click(box);
+    expect(await screen.findByText("Switched on. Your next brief ends with the line.", undefined, WAIT)).toBeInTheDocument();
+    expect(calls.filter(c => c.body).map(c => c.body)).toEqual([{ op: "observed-state", on: true }]);
+    expect(await screen.findByRole("checkbox", { name: "Put the observed state of the world in my brief", checked: true }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Your sentence for The observed state of the world" })).toBeNull();
+  });
+
   it("on a computer that does not write the brief, says where its hour, Gmail and calendars are set", async () => {
     serve({ "brief/settings": () => [200, { ...base, here: false, owner: "fictional-server", when: { routine: null, zone: "Europe/Berlin" }, gmail: { connected: false, address: null, window: false } }] });
     show();

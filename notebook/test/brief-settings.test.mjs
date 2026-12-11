@@ -209,6 +209,28 @@ test('each operation for the owner: the language, an area, its proposed sources,
  assert.match((await brief({op:'nothing-like-this'})).json.error,/cannot change "nothing-like-this"/);
 });
 
+test('the observed state of the world is off until switched on, credited and linked, takes no sentence, and keeps the other sources',async t=>{
+ const {brief,settings,store}=await notebook(t);
+ const off=await settings();
+ assert.deepEqual(off.observed_state,{on:false,site:'Observed State',author:'Angel Cabrera',link:'https://observedstate.com/en/'});
+ assert.equal(off.sources.some(s=>s.kind==='observed-state'),false);
+ assert.equal((await brief({op:'source-note',id:'watch',note:'Only the fictional shop page.'})).status,200);
+ assert.equal((await brief({op:'observed-state',on:'yes'})).status,400);
+ assert.deepEqual((await brief({op:'observed-state',on:true})).json,{observed_state:true});
+ const on=await settings();
+ assert.equal(on.observed_state.on,true);
+ assert.deepEqual(on.sources.map(s=>s.id),['watch','observed-state'],'a source of the brief while it is on');
+ assert.equal(briefSources(store).find(s=>s.id==='watch').note,'Only the fictional shop page.','the other sources stay as they were');
+ assert.equal((await brief({op:'source-note',id:'observed-state',note:'Only earthquakes.'})).status,400,'it is printed as its site builds it');
+ assert.deepEqual((await brief({op:'source-switch',id:'observed-state',enabled:false})).json.source.enabled,false);
+ assert.equal((await settings()).observed_state.on,false);
+ assert.equal((await brief({op:'observed-state',on:true})).status,200);
+ assert.deepEqual((await brief({op:'source-remove',id:'observed-state'})).json,{removed:'observed-state'});
+ assert.equal((await settings()).observed_state.on,false);
+ // Switching it never took a source the person had saved.
+ assert.equal(briefSources(store).find(s=>s.id==='watch').note,'Only the fictional shop page.');
+});
+
 test('a calendar is added by its secret address, which no answer, setting or log ever holds; http:// is refused',async t=>{
  const said=captureConsole(t);
  const {brief,ask,store,settings}=await notebook(t);

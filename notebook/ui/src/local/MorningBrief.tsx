@@ -26,6 +26,7 @@ type Proposed={id:string;kind:'feed'|'search';label:string;url?:string;site?:str
 type Settings={available:boolean;here?:boolean;owner?:string|null;
   when?:{routine:{id:string;time:string|null;times:string[]|null;weekdays:number[]|null;paused:boolean;delivery:'telegram'|'notebook'}|null;zone:string|null};
   language?:string;areas?:Area[];sources?:Source[];gmail?:{connected:boolean;address:string|null;window:boolean};
+  observed_state?:{on:boolean;site:string;author:string;link:string};
   setup_times?:{gmail_app_password_minutes:number|null;calendar_link_minutes:number|null;telegram_qr_minutes:number|null};search_seconds?:number};
 
 async function call(route:string,body?:unknown){
@@ -234,7 +235,7 @@ export function MorningBrief(){
 
     <div className="space-y-2"><h3 className="text-lg">Every source</h3>
       <p>What the brief reads, each with one sentence of yours that the brief keeps in mind, like "Only work meetings matter here".</p>
-      {sources.map(s=>{const area=areaOf(s.area),name=s.kind==='search'?'the search "'+(s.query||s.label)+'"'+(s.lang?' in '+languageName(s.lang):''):s.label,noteId='brief-note-'+s.id,onId='brief-on-'+s.id;
+      {sources.filter(s=>s.kind!=='observed-state').map(s=>{const area=areaOf(s.area),name=s.kind==='search'?'the search "'+(s.query||s.label)+'"'+(s.lang?' in '+languageName(s.lang):''):s.label,noteId='brief-note-'+s.id,onId='brief-on-'+s.id;
         return <div key={s.id} className="border-t pt-2 space-y-1">
           <p className="font-medium">{s.kind==='search'?'Search for "'+(s.query||s.label)+'"'+(s.lang?' in '+languageName(s.lang):''):s.label}{s.kind==='feed'&&s.site?' ('+s.site+')':''}</p>
           <p className="text-sm text-muted-foreground">{KIND_NAMES[s.kind]||s.kind}{area?', for '+area.name:''}.{s.last?.today?(s.last.ok?' Read today'+(s.last.count!=null?': '+s.last.count+' found.':'.'):' Not read today: '+(s.last.words||'it failed.')):''}</p>
@@ -251,6 +252,13 @@ export function MorningBrief(){
           <Say said={said} part={'source:'+s.id}/>
         </div>;})}
     </div>
+
+    {data.observed_state&&<div className="space-y-2"><h3 className="text-lg">The observed state of the world</h3>
+      <p>One line a day from <a className="underline" href={data.observed_state.link} target="_blank" rel="noreferrer">{data.observed_state.site}</a>, by {data.observed_state.author}: whether air traffic, the internet or large earthquakes are out of their normal range today. The brief prints it exactly as the site builds it, with its link. Off unless you switch it on; it sends nothing about you.</p>
+      <div className="flex gap-2 items-center"><input id="brief-observed-state" type="checkbox" className="h-5 w-5" checked={data.observed_state.on} disabled={!!busy}
+        onChange={e=>{const on=e.target.checked;act('observed-state',async()=>{await brief({op:'observed-state',on});return on?'Switched on. Your next brief ends with the line.':'Switched off.';});}}/><label htmlFor="brief-observed-state">Put the observed state of the world in my brief</label></div>
+      <Say said={said} part="observed-state"/>
+    </div>}
 
     {steps.length>0&&<div className="space-y-2"><h3 className="text-lg">How long each step takes</h3>
       <table className="text-sm"><thead><tr><th className="text-left pr-6">Step</th><th className="text-left">About</th></tr></thead>
