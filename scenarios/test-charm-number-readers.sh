@@ -7,7 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # Each reader is a function that starts at "name() {" and ends at the next line that is just "}".
-for name in days_to_go_in days_to_go_at_start_in restarts_in; do
+for name in days_to_go_in days_to_go_at_start_in restarts_in longest_run_in; do
   sed -n "/^$name() {/,/^}/p" "$here/charm-challenge.sh" >>"$tmp/readers.sh"
 done
 # shellcheck disable=SC1091
@@ -63,5 +63,30 @@ check restarts_in "" "The challenge is going well."
 check restarts_in 2 "Restarts: 2. Nothing else changed."
 check restarts_in 10 "Restarts: 10."
 check restarts_in "" "A piano restarts the song."
+
+# Round two: the number before the word, spelled numbers, the card's JSON, the longest run.
+day1="Your Charm Challenge is at day 1 of 21: 21 days to go, done on Monday 4 January. Your longest run so far is 3 days, with 1 restart."
+check restarts_in 1 "$day1"
+check longest_run_in 3 "$day1"
+check days_to_go_in 21 "$day1"
+check restarts_in 2 "That is 2 restarts so far."
+check restarts_in 1 "1 restart so far"
+check restarts_in 1 "with 1 restart, day 1"
+check restarts_in 1 "You have one restart."
+check restarts_in 2 "You have two restarts."
+check restarts_in 3 "Three restarts so far."
+check restarts_in 1 '{"restarts":1,"longest":3}'
+check restarts_in 0 '{"restarts":0}'
+check restarts_in 2 "Restarts: 2"
+check restarts_in 0 "no restarts, day 1"
+check restarts_in "" "Day 1 of 21, longest run 3 days."
+check restarts_in "" "Someone restarts the song, day 2."
+check restarts_in "" "Restarts are counted by Mission Control."
+check longest_run_in 3 "Your longest run so far is 3 days."
+check longest_run_in 3 "A longest run of 3 days."
+check longest_run_in 3 "3 days is your longest run."
+check longest_run_in 9 "Longest run so far: 9 days"
+check longest_run_in "" "You are doing well, 3 days in."
+check longest_run_in "" "Your longest run is going well."
 
 if [ "$failed" = 0 ]; then echo "all number readers read as intended"; else echo "SOME CHECKS FAILED"; exit 1; fi
