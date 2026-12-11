@@ -76,7 +76,7 @@ export function calendar(today,language='en'){
 
 // A sentence ends at . ! or ?, but not after a day number ("7. Dezember") or a list number ("1. Spend").
 // Japanese and Chinese full stops end a sentence without a space after them.
-const SPLIT=/(?<!\b\d{1,2}\.)(?<=[.!?])\s+|(?<=[。！？])\s*/;
+const SPLIT=/(?<!\b\d{1,2}\.)(?<=[.!?।؟])\s+|(?<=[。！？])\s*/;
 const sentencesOf=line=>line.split(SPLIT).filter(s=>s.trim());
 const DAY_INDEX=new Map(Object.values(WEEKDAYS).flatMap(names=>names.map((name,i)=>[name.toLowerCase(),i])));
 const WEEKDAY=new RegExp('\\b('+[...DAY_INDEX.keys()].join('|')+')\\b','gi');

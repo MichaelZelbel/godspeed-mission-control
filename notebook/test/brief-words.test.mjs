@@ -137,3 +137,18 @@ test('the length limit counts characters for Japanese and words for every other 
  for(const code of CODES.filter(c=>c!=='ja'))assert.deepEqual(briefLimit(code),{words:1200},code);
  assert.deepEqual(briefLimit('fr'),{words:1200});
 });
+
+test('review fixes: Hindi and Arabic sentences end where they end, Korean date lines are grammatical, the fallback\'s due and health sentences are in the language', async t => {
+ const {cutSentences}=await import('../core/brief-language.mjs');
+ const hindi='आज आपने 9,500 कदम चले। The invoice is not paid and you have to check this today। कल आपने अच्छी नींद ली।';
+ const errors=languageErrors(hindi,'hi');assert.equal(errors.length,1);assert.ok(errors[0].sentence.startsWith('The invoice'),errors[0].sentence);
+ assert.equal(cutSentences(hindi,errors.map(e=>e.sentence)).text,'आज आपने 9,500 कदम चले। कल आपने अच्छी नींद ली।');
+ assert.equal(words('ko','date.overdue',{title:'T',day:dayInWords('2026-12-07','ko')}),'T: 기한은 12월 7일 월요일이었습니다.');
+ for(const [code,due,nothing] of [['de','Fiktive Frist ist fällig am Freitag, 11. Dezember.','Nichts in deinen Gesundheitsdaten braucht heute deine Aufmerksamkeit.'],['ja','Fiktive Fristの期限は12月11日(金)です。','今日、健康の記録で対応が必要なことはありません。']]){
+  const {store,query}=workspace(t,code);store.save('deadlines',{title:'Fiktive Frist',status:'open',due_at:'2026-12-11T12:00:00Z'});
+  const provider=async input=>input.kind==='brief-verification'?{passed:false,reason:'no',rejection_scope:'non-source',rejected_source_ids:[]}:'x';
+  const content=store.get('notes',(await briefing({id:'brief-words-fix-'+code},{store,query,provider,now})).record_id).content;
+  assert.ok(content.includes(due),code+': '+content);assert.ok(content.includes(words(code,'health.no-fresh')),code+': '+content);assert.doesNotMatch(content,/is due on|There are no fresh/);
+  assert.equal(words(code,'health.nothing-needs-you'),nothing);
+ }
+});
