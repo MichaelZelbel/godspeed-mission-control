@@ -82,7 +82,7 @@ test('a mechanical briefing failure gets one evidence-led rewrite and only the c
   assert.equal(input.phase,'one-rewrite');assert.ok(input.context.check_feedback.some(reason=>/writing style/.test(reason)));return corrected;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-rewrite'},{store,settings:{}});
- assert.equal(writes,2);assert.equal(store.get('notes',result.record_id).content,corrected);assert.equal(query.rows('notifications').length,1);
+ assert.equal(writes,2);assert.equal(store.get('notes',result.record_id).content,corrected+'\n\nRead: Your watch topics (0), your notebook.');assert.equal(query.rows('notifications').length,1);
  assert.equal(query.rows('job_receipts').filter(r=>r.kind==='brief-code-gate'&&r.state==='failed').length,1);
 });
 

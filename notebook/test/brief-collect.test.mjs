@@ -170,8 +170,9 @@ test('a watch page that could not be read is named in a thin brief, from the col
  await collectAll({root});
  assert.deepEqual(readStatus(root).watch.unread.map(u=>[u.title,u.problems[0].reason]),[['Fictional broken feed','could not be read']]);
  const {result,note}=await brief(store,query);
- assert.ok(result.thin.reasons.includes('Fictional broken feed could not be read'),JSON.stringify(result.thin.reasons));
- assert.match(note.content,/Fictional broken feed could not be read/);
+ // The page is named in the brief's closing line, not in the thin note (brief-closing.mjs).
+ assert.ok(!result.thin.reasons.some(r=>/Fictional broken feed/.test(r)),JSON.stringify(result.thin.reasons));
+ assert.match(note.content,/\nRead: .*Not read: Fictional broken feed \(it failed\)\.$/);
  // The reasons come from the status: a whole watch source that failed is named by its label.
  const check={has_action:false,fresh_news:0},pool={fresh:0,search_start:'2026-12-08',topics:[{status:'partial',title:'Pool only'}]};
  assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:false,label:'Your watch topics'}]}),['nothing waits for your decision','only 0 fresh news items came in since 8 December','Your watch topics could not be read']);

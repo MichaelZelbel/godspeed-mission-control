@@ -110,7 +110,7 @@ export async function briefCollection({store,query,provider=null,now=new Date()}
   return {source:source.id,label:source.label,kind:source.kind,collected_at:entry?.collected_at||null,collected_today:fresh,ok:fresh?entry.ok===true:null,error_kind:fresh?entry.error_kind||null:busy?'still-collecting':'not-collected',error:fresh?entry.error||null:null,count:fresh?entry.count||0:0,left_out:fresh?entry.left_out||0:0,...(fresh&&Array.isArray(entry.unread)?{unread:entry.unread}:{})};
  });
  const watch=status.watch&&collectedOn(status.watch,today,zone)?{widened:status.watch.widened||null}:null;
- return {sources,items:readItems(store.root,{day:today,sources:enabled.map(s=>s.id)}),watch};
+ return {sources,items:readItems(store.root,{day:today,sources:enabled.map(s=>s.id)}),watch,status,enabled};
 }
 
 // The routine's run. Not a top-level await: morning-brief.mjs reaches this module again through

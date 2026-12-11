@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {addonCommand} from '../core/native-personal.mjs';
 import {readEvents} from '../../third-party/addons/godspeed-charm/lib/record.mjs';
+const CLOSE=/\n\nRead: [^\n]*$/;
 
 // The Charm Challenge line in the notebook's own morning brief: written by the add-on, carried word
 // for word as one line, enforced by the gate like the cycle heads-up, and never ending a challenge
@@ -32,7 +33,7 @@ test('a running challenge puts its line in the brief, and the gate refuses a dra
   return OK+'\n\n'+RUNNING;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-charm'},{store,settings:{}});
- assert.equal(writes,2);assert.ok(store.get('notes',result.record_id).content.endsWith(RUNNING));
+ assert.equal(writes,2);assert.ok(store.get('notes',result.record_id).content.replace(CLOSE,'').endsWith(RUNNING));
 });
 
 // The walk-through of 26 October 2026, with a real model: the plain-words check failed the whole
@@ -52,7 +53,7 @@ test('the brief\'s checks are told the line is the person\'s own, so they never 
   return OK+'\n\n'+RUNNING;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-charm-checks'},{store,settings:{}});
- assert.ok(store.get('notes',result.record_id).content.endsWith(RUNNING));
+ assert.ok(store.get('notes',result.record_id).content.replace(CLOSE,'').endsWith(RUNNING));
  assert.equal(contracts.length,2,'one source check and one plain-words check, no rewrite');
  for(const contract of contracts)assert.match(contract,/the person's own Charm Challenge count/);
 });
