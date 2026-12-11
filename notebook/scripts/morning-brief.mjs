@@ -119,7 +119,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  if(note&&late){
   const web=notebookAddress({env:{...env,...savedSettings(startFile(store.root))}}).link;
   const news=newsLine(store,{link:web?web+'/settings#morning-brief':null,now});
-  if(news){text=news+'\n\n'+text;store.save('notes',{...(store.get('notes',note.id)||note),content:text,news_line:news});}
+  if(news){text=news+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
  return {result,existing:false,text,notices};
 }

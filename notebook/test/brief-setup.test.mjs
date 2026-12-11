@@ -27,6 +27,7 @@ import {briefAreas} from '../core/brief-world.mjs';
 import {readMoved} from '../core/brief-setup.mjs';
 import {main} from '../scripts/brief-setup.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
+import {sentBrief} from '../core/brief-sent.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
 
 const INSTALL_HERMES=fileURLToPath(new URL('../../server/install-hermes.sh',import.meta.url));
@@ -213,6 +214,7 @@ test('the first brief after the update carries the one calendar line, the second
  const first=day1.text.split('\n')[0];
  assert.match(first,/^Dein Morgenbriefing ist neu: .*geheime Adresse deines Kalenders\. Trag sie ein, indem du das einmal auf deinem Server ausführst: docker compose exec godspeed godspeed-setup$/);
  assert.match(day1.text,/Geh heute die erfundene Liste durch\./);
+ assert.equal(sentBrief(root,day1.result.brief_day).text,day1.text,'the brief kept as sent carries the line too');
  const day2=await briefOn(root,'2026-12-15T06:00:00Z',{late:{jobs:[]}});
  assert.doesNotMatch(day2.text,/Morgenbriefing ist neu/);
  assert.equal(readMoved(new Store(root,{device:'server'})).line,'shown');
