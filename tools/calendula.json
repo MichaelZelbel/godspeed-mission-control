@@ -1,0 +1,14 @@
+{
+  "about": "The one calendar program the morning brief uses: Calendula by the Pimalaya project, pinned to one release and one archive per kind of computer. It only reads the calendar files Godspeed downloads from a calendar's secret link (a local vdir folder); it never reaches a calendar itself. calendula.js downloads the archive for this computer, refuses it unless its SHA-256 matches the line below, checks the program starts, and keeps it in ~/.godspeed/calendar/bin. It never upgrades it by itself and never touches a Calendula the person installed. Each SHA-256 below was computed from the downloaded archive on 2026-12-11 and matched the digest GitHub lists for the release. Unlike Himalaya's manifest, `tested` gates nothing: it only records where an archive was run. Every pinned archive is offered, because the program only reads files here, and one that does not start on a computer is refused there (not-supported).",
+  "version": "1.0.0",
+  "release": "https://github.com/pimalaya/calendula/releases/tag/v1.0.0",
+  "download": "https://github.com/pimalaya/calendula/releases/download/v1.0.0/",
+  "license": "MIT OR Apache-2.0 (third-party/calendula/ in the kit holds both texts)",
+  "assets": {
+    "win32-x64": { "asset": "calendula.x86_64-windows.tgz", "sha256": "e11976c48fd61071e7d7b7f10d1b0e387e7bbd1b240ba67e7ced5781916066ea", "binary": "calendula.exe", "tested": "2026-12-11 Windows 11 x64: installed from the archive, and the brief's calendar tests against a local stand-in with invented calendars" },
+    "linux-x64": { "asset": "calendula.x86_64-linux.tgz", "sha256": "e54d1b909e5100d8ab074c84f30a9252c22e69ce06af85def9ef8f5c076e0472", "binary": "calendula", "tested": "" },
+    "linux-arm64": { "asset": "calendula.aarch64-linux.tgz", "sha256": "5066e58e6cfb557a1449bc68f651bed9e225995423b70c672d670cbdb8fc89ec", "binary": "calendula", "tested": "" },
+    "darwin-arm64": { "asset": "calendula.aarch64-darwin.tgz", "sha256": "0d7ea2ee5432f811d5d2a35d41e3f02df3607013ecc69c2aaebf4c0dfa2f0867", "binary": "calendula", "tested": "" },
+    "darwin-x64": { "asset": "calendula.x86_64-darwin.tgz", "sha256": "7a721ac35ef88de847248b2d4ebc046d425e53b0bdf2f01fde3bad0c9a22e9b3", "binary": "calendula", "tested": "" }
+  }
+}
