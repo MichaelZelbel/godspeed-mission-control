@@ -393,17 +393,46 @@ names_the_day() { # <file> <day>
   done
   return 0
 }
-# The number of days to go something says ("12 days to go"), or nothing.
+# The number of days to go something says ("12 days to go", or in other words: "12 days left",
+# "12 more days", "12 days remaining"), or nothing.
 days_to_go_in() { # <file>
-  grep -oiE '[0-9]+[[:space:]]*days to go' "$1" | head -n 1 | grep -oE '^[0-9]+' || true
+  grep -oiE '[0-9]+[[:space:]]*days?[[:space:]]+(to go|left|remaining)|[0-9]+[[:space:]]+more days?' "$1" |
+    head -n 1 | grep -oE '^[0-9]+' || true
 }
-# How many restarts it says ("Restarts: 2"), or nothing.
+# The same for the reply to the start of a challenge, which may also say the length it runs
+# ("it runs 21 days", "lasts 21 days", "a 21-day challenge"): a challenge that has just started
+# stands at its whole length. Only for that reply; later on the length says nothing about the count.
+days_to_go_at_start_in() { # <file>
+  local n
+  n=$(days_to_go_in "$1")
+  [ -n "$n" ] ||
+    n=$(grep -oiE '(runs|lasts)[[:space:]]+[0-9]+[[:space:]]*days?|[0-9]+-days?' "$1" |
+      head -n 1 | grep -oE '[0-9]+' | head -n 1 || true)
+  printf '%s' "$n"
+  [ -z "$n" ] || printf '\n'
+}
+# How many restarts it says, or nothing: the first count in the text, whichever way round it is
+# written ("Restarts: 2", "2 restarts", "with 1 restart", "one restart", `"restarts":1`). "No
+# restarts", "zero restarts", "not restarted" and "never restarted" say 0.
 restarts_in() { # <file>
-  grep -oiE 'restarts?[^0-9]{0,12}[0-9]+' "$1" | head -n 1 | grep -oE '[0-9]+$' || true
+  local hit
+  hit=$(grep -oiE '(^|[^[:alnum:]])(restarts?[^0-9]{0,12}[0-9]+|[0-9]+[[:space:]]+restarts?|(no|zero|one|two|three)[[:space:]]+restarts?|(not|never)[[:space:]]+restarted)' "$1" |
+    head -n 1 | tr 'A-Z' 'a-z' || true)
+  case $hit in
+    '') ;;
+    *restarted) echo 0 ;;
+    *no\ restart* | *zero\ restart*) echo 0 ;;
+    *one\ restart*) echo 1 ;;
+    *two\ restart*) echo 2 ;;
+    *three\ restart*) echo 3 ;;
+    *) printf '%s\n' "$hit" | grep -oE '[0-9]+' | head -n 1 ;;
+  esac
 }
-# The longest run it says ("Longest run so far: 9 days"), or nothing.
+# The longest run it says ("Longest run so far: 9 days", "a longest run of 9 days", "9 days is your
+# longest run"), or nothing.
 longest_run_in() { # <file>
-  grep -oiE 'longest run[^0-9]{0,16}[0-9]+' "$1" | head -n 1 | grep -oE '[0-9]+$' || true
+  grep -oiE 'longest[ _]run[^0-9]{0,16}[0-9]+|[0-9]+[[:space:]]*days?[[:space:]]+is[[:space:]]+(your|the)[[:space:]]+longest run' "$1" |
+    head -n 1 | grep -oE '[0-9]+' | head -n 1 || true
 }
 # One value of a file of <name>=<value> lines.
 valued() { # <file> <name>
@@ -562,8 +591,8 @@ check() { # <evidence folder>
   local missing
   missing=$(names_the_day "$folder/start-reply.txt" "$(day_plus "$start" "$DAYS")") ||
     fail "the start reply does not name the end date, $(all_day_words "$(day_plus "$start" "$DAYS")") ($missing is not in it), so the owner is left working it out: $(tr '\n' ' ' <"$folder/start-reply.txt" | cut -c1-160)"
-  [ "$(days_to_go_in "$folder/start-reply.txt")" = "$DAYS" ] ||
-    fail "the start reply says $(days_to_go_in "$folder/start-reply.txt") days to go, and a challenge that starts stands at $DAYS"
+  [ "$(days_to_go_at_start_in "$folder/start-reply.txt")" = "$DAYS" ] ||
+    fail "the start reply says $(days_to_go_at_start_in "$folder/start-reply.txt") days to go, and a challenge that starts stands at $DAYS"
   judge_the_moment "$folder" 'on the day it started,' card-after-start.txt status-after-start.txt \
     brief-after-start.txt "$start" "$start"
 
