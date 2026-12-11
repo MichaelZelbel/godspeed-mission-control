@@ -188,8 +188,8 @@ function mailboxesHere() {
   if (a.key && a.inbox) here.push('godspeed');
   return { here, known: here.length > 0 || G.readStore().lines !== null };
 }
-const ImapBox = { search: I.search, headerSearch: I.headerSearch, read: args => I.read(args, wrap), drafts: I.listDrafts, draft: I.draft };
-const OAuthBox = { search: G.search, headerSearch: G.headerSearch, read: args => G.read(args, wrap), drafts: G.listDrafts, draft: G.draft };
+const ImapBox = { search: I.search, headerSearch: I.headerSearch, briefRead: I.briefRead, read: args => I.read(args, wrap), drafts: I.listDrafts, draft: I.draft };
+const OAuthBox = { search: G.search, headerSearch: G.headerSearch, briefRead: G.briefRead, read: args => G.read(args, wrap), drafts: G.listDrafts, draft: G.draft };
 // NEVER THE OTHER MAILBOX. Until 2026-09-22 a call without an account went to the mission control's own
 // inbox whenever Gmail was not connected, so "my newest email" could be answered from a
 // different mailbox without a word. Now "gmail" is the default and means Gmail only; the mission control's
@@ -300,18 +300,51 @@ const TOOLS = [
 // day is read, so the answer is the whole window; a message found by two selectors is returned once.
 const addressOf = from => { const m = String(from || '').match(/[^\s<>"',;()]+@[^\s<>"',;()]+/); return m ? m[0].toLowerCase() : ''; };
 const fromSender = (address, sender) => sender.includes('@') ? address === sender : address.endsWith('@' + sender) || address.endsWith('.' + sender);
-async function headerSearch({ account, senders, after }) {
+async function headerSearch({ account, senders, after, refs }) {
   const wanted = [...new Set((Array.isArray(senders) ? senders : []).map(s => String(s).trim().toLowerCase()).filter(Boolean))];
   if (!wanted.length || wanted.length > 10) throw new Error('headerSearch: name one to ten senders');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(after))) throw new Error('headerSearch: after is a day like 2026-11-04');
   await prepare();
-  const found = await box(account).headerSearch({ senders: wanted, after });
+  const found = await box(account).headerSearch({ senders: wanted, after, refs: !!refs });
   const messages = [], seen = new Set();
   for (const m of found) {
     const sender = addressOf(m.from);
-    if (!seen.has(String(m.message_id)) && sender && wanted.some(w => fromSender(sender, w))) { seen.add(String(m.message_id)); messages.push({ message_id: String(m.message_id), sender, subject: String(m.subject || ''), date: String(m.date || '') }); }
+    if (!seen.has(String(m.message_id)) && sender && wanted.some(w => fromSender(sender, w))) { seen.add(String(m.message_id)); messages.push({ message_id: String(m.message_id), sender, subject: String(m.subject || ''), date: String(m.date || ''), ...(refs && m.ref ? { ref: String(m.ref) } : {}) }); }
   }
   return { account: account || 'gmail', messages };
+}
+
+// ------------------------------------------------------------------ what the morning brief reads (2.0.0-beta.44, ticket 10)
+// The brief's Gmail collectors (notebook/core/brief-collectors/mail.mjs and linkedin.mjs) read the person's own mailbox
+// through these four calls and no other. Nothing here marks a message read, opens an attachment, sends, moves or labels.
+// Only the person's own Gmail (never the mission control's own address).
+function ownGmail(account, what) {
+  const a = account || 'gmail';
+  if (a !== 'gmail' && a !== 'gmail-oauth') throw new Error(what + ': only the person\'s own Gmail is read for the brief');
+  return box(a);
+}
+// What this computer has connected, from its own files only (no call to Google): {connected, kind: 'imap'|'oauth'|'', address}.
+function gmailState() {
+  const kind = gmailKind();
+  const address = kind === 'imap' ? String((I.readState() || {}).address || '') : kind === 'oauth' ? String(G.credentials().GMAIL_ADDRESS || '') : '';
+  return { connected: !!kind, kind, address };
+}
+// The inbox's mail since a day, newest first, one page: {messages: [{message_id, date, from, subject}], next_page_token}.
+// The preview a Gmail API search returns is body text and is dropped here, never used.
+async function briefSearch({ account, after, limit, page_token }) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(after))) throw new Error('briefSearch: after is a day like 2026-11-04');
+  await prepare();
+  const b = ownGmail(account, 'briefSearch');
+  const args = { after, limit: Math.max(1, Math.min(25, Number(limit) || 25)), page_token };
+  const found = await (b === ImapBox ? b.search({ ...args, in: 'inbox' }) : b.search({ ...args, query: 'in:inbox' }));
+  return { messages: (found.messages || []).map(m => ({ message_id: String(m.message_id), date: String(m.date || ''), from: String(m.from || ''), subject: String(m.subject || '') })),
+    next_page_token: found.next_page_token || null };
+}
+// One message for the brief: {message_id, rfc822_id, from, to, date, subject, text, links}. message_id is a reference from
+// briefSearch or from headerSearch with refs. Untrusted text, like everything that comes from a message.
+async function briefRead({ account, message_id }) {
+  await prepare();
+  return ownGmail(account, 'briefRead').briefRead({ message_id });
 }
 
 function mcp() {
@@ -452,6 +485,17 @@ async function connectGmail({ here, noWait }) {
 }
 
 // ---------------------------------------------------------------------------------------- CLI
+// A disconnected Gmail takes what the morning brief collected from it along (2.0.0-beta.44, ticket 10): the items of the
+// two sources it fills, deleted now, not at the next collection. Only when this computer knows its mission control folder.
+function forgetBriefMail() {
+  const root = (() => { try { return godspeedDir(); } catch (e) { return ''; } })();
+  const script = path.join(__dirname, '..', 'notebook', 'scripts', 'brief-collect.mjs');
+  if (!root || !fs.existsSync(script)) return;
+  const r = require('child_process').spawnSync(process.execPath, [script, '--forget', 'gmail', '--forget', 'linkedin', '--godspeed', root], { encoding: 'utf8', timeout: 200000, windowsHide: true });
+  if (r.status !== 0) console.log('The mail the morning brief had collected could not be deleted just now: ' + String(r.stderr || r.error || '').split('\n')[0].slice(0, 200) + ' It is deleted at the next brief collection.');
+  else console.log('The mail the morning brief had collected from Gmail is deleted.');
+}
+
 function flag(args, name) { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; }
 
 async function main(argv) {
@@ -524,6 +568,7 @@ async function main(argv) {
         console.log(`Godspeed (the older connection): ${r.local}.\nGoogle: ${r.google}.${r.kept ? '\n' + r.kept + '.' : ''}${r.shared ? '\nThe change is ' + r.shared + '.' : ''}`);
       }
       if (!any) console.log('Gmail was not connected on this computer. Nothing was changed.');
+      else forgetBriefMail();
     } else if (cmd === 'disconnect' && args[0] === 'agentmail') {
       G.writeStore({ AGENTMAIL_READ_KEY: null });
       G.shareStore('mc-mail: disconnect the mission control address');
@@ -588,5 +633,5 @@ async function main(argv) {
   }
 }
 
-module.exports = { main, TOOLS, terminalAsk, headerSearch, godspeedStatus: () => GodspeedBox.status() };
+module.exports = { main, TOOLS, terminalAsk, headerSearch, briefSearch, briefRead, gmailState, godspeedStatus: () => GodspeedBox.status() };
 if (require.main === module) main(process.argv.slice(2));

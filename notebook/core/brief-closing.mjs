@@ -15,7 +15,7 @@
 // never writes them and the renderer never cuts them; the gate (briefing.mjs codeGate) requires them
 // word for word, as the last lines, and judges the rest of the note without them.
 import {createRequire} from 'node:module';
-import {words} from './brief-words.mjs';
+import {words,wordTable} from './brief-words.mjs';
 import {dayAndMonth} from './brief-language.mjs';
 import {dayOf} from './trackers.mjs';
 import {readStatus,briefSources,observedStateOn,collectedOn} from './brief-items.mjs';
@@ -26,28 +26,36 @@ export const ERROR_KINDS=Object.freeze(['not-connected','refused','unreachable',
 const ALIASES={'needs-sign-in':'not-connected','no-collector':'not-supported','not-kept':'failed'};
 const reasonKind=kind=>{const k=ALIASES[kind]||kind;return ERROR_KINDS.includes(k)?k:'failed';};
 const OBSERVED_ID='observed-state';
+const KINDS=['mail','linkedin','calendar','feed','search','watch'];
 
 // The one line, or '' when there is nothing to say. sources: the enabled sources (id, label, kind);
 // status: the collection's status.json; notebook: what the brief read of the notebook ({journal:true}
 // when it read the journal too), or null.
 export function closingLine({status={},sources=[],notebook=null,language='en',now=new Date(),zone='UTC'}={}){
  const w=(key,values)=>words(language,key,values),today=dayOf(now,zone);
- const read=[],notRead=[];
+ const read=[],notRead=[],topics=[];
+ const kindOf=source=>KINDS.includes(source.kind)?source.kind:'other';
  for(const source of sources.filter(s=>s&&s.kind!==OBSERVED_ID&&s.id!==OBSERVED_ID&&s.enabled!==false)){
-  const label=String(source.label||source.id),entry=status?.[source.id]||null;
+  const label=String(source.label||source.id),entry=status?.[source.id]||null,kind=kindOf(source);
   if(collectedOn(entry,today,zone)){
    if(entry.ok===true){
-    read.push(label+' ('+(Number.isFinite(Number(entry.count))?Number(entry.count):0)+')');
-    for(const topic of Array.isArray(entry.unread)?entry.unread:[])if(topic&&typeof topic.title==='string'&&topic.title.trim())notRead.push(topic.title.trim()+' ('+w('closing.reason.failed')+')');
-   }else notRead.push(label+' ('+w('closing.reason.'+reasonKind(entry?.error_kind))+')');
+    read.push({kind,label,count:Number.isFinite(Number(entry.count))?Number(entry.count):0});
+    for(const topic of Array.isArray(entry.unread)?entry.unread:[])if(topic&&typeof topic.title==='string'&&topic.title.trim())topics.push(topic.title.trim()+' ('+w('closing.reason.failed')+')');
+   }else notRead.push({kind,label,reason:w('closing.reason.'+reasonKind(entry?.error_kind))});
   }else{
    const last=entry?.ok===true&&entry?.collected_at&&Number.isFinite(Date.parse(entry.collected_at))?dayOf(new Date(entry.collected_at),zone):null;
-   notRead.push(label+' ('+(last?w('closing.reason.earlier',{day:dayAndMonth(last,language)}):w('closing.reason.not-collected'))+')');
+   notRead.push({kind,label,reason:last?w('closing.reason.earlier',{day:dayAndMonth(last,language)}):w('closing.reason.not-collected')});
   }
  }
- if(notebook)read.push(w(notebook.journal?'closing.notebook-journal':'closing.notebook'));
+ // One source is named as the person named it; several of one kind (an area brings up to 6 searches and
+ // several feeds) are told as a count per kind, and what was not read is grouped by kind and reason.
+ const group=(items,keyOf)=>{const map=new Map();for(const item of items){const key=keyOf(item);(map.get(key)||map.set(key,[]).get(key)).push(item);}return [...map.values()];};
+ const readParts=group(read,i=>i.kind).map(g=>g.length===1?g[0].label+' ('+g[0].count+')':w('closing.many.'+g[0].kind,{n:g.length})+' ('+g.reduce((n,i)=>n+i.count,0)+')');
+ const notReadParts=[...group(notRead,i=>i.kind+'|'+i.reason).map(g=>(g.length===1?g[0].label:w('closing.many.'+g[0].kind,{n:g.length}))+' ('+g[0].reason+')'),...topics];
+ const readAll=[...readParts];
+ if(notebook)readAll.push(w(notebook.journal?'closing.notebook-journal':'closing.notebook'));
  const separator=w('closing.separator');
- return [read.length?w('closing.read',{list:read.join(separator)}):'',notRead.length?w('closing.not-read',{list:notRead.join(separator)}):''].filter(Boolean).join(' ');
+ return [readAll.length?w('closing.read',{list:readAll.join(separator)}):'',notReadParts.length?w('closing.not-read',{list:notReadParts.join(separator)}):''].filter(Boolean).join(' ');
 }
 
 // The observed state line as the collection kept it today, else the "not available" line; '' when the
@@ -91,4 +99,11 @@ export function closingErrors(text,block){
  const at=block.closing?lines.length-2:lines.length-1;
  if(block.observed&&lines[at]!==block.observed)errors.push('Include the observed state line word for word, as one line of its own just before the closing line');
  return errors;
+}
+
+// The note without any program line of the end, in any language: the closing line, the observed state
+// line and the late line. Two notes of one day are compared like for like with this.
+const OPENINGS=(()=>{const out=new Set();for(const code of Object.keys(wordTable.late||{})){for(const [key,mark] of [['closing.read','{list}'],['closing.not-read','{list}'],['late','{due}']]){const t=wordTable[key]?.[code];if(t){const o=t.split(mark)[0].trim();if(o)out.add(o);}}}return [...out];})();
+export function withoutProgramLines(text){
+ return linesOf(text).filter(line=>{const t=line.trim();return !(t.startsWith(PREFIX)||OPENINGS.some(o=>t.startsWith(o)));}).join('\n').replace(/\n{3,}/g,'\n\n').trim();
 }

@@ -64,7 +64,7 @@ test('a phone that stopped early on some days of the week no longer costs the wr
  assert.deepEqual(seen.health_latest,{date:'2026-12-07',weekday:'Monday',values:{steps:9500}});
  // Calling such a day short is cut with its advice, and a number that equals one of those days'
  // values in a sentence that is not about health is kept.
- assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook and journal.');
+ assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook.');
  const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');
  assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['On 1 December you managed only 2,112 steps.','You were short on steps on 3 December, so walk more today.']);
 });
@@ -249,7 +249,7 @@ test('the note is in one language the program chose: a sentence in another is co
   const result=await briefing({id:'brief-promise-language'},{store,query,provider,now}),content=noteOf(store,result);
   assert.match(contract,/Write every sentence of the note in English/);
   assert.equal(calls,2);assert.ok(feedback.some(reason=>reason==='Write the sentence "'+GERMAN+'" in English, like the rest of the note'));
-  assert.equal(content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook and journal.');
+  assert.equal(content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook.');
  }
  {
   const {store,query}=workspace(t);store.save('settings',{id:'installation',timezone:'UTC',language:'de'});

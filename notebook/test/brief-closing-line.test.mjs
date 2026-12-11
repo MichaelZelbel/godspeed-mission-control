@@ -21,7 +21,7 @@ import {collectAll} from '../scripts/brief-collect.mjs';
 const CODES=['en','es','pt','fr','de','it','nl','hi','ja','ko','id','tr','ar'];
 const NOW=new Date('2026-12-11T06:00:00Z'),ZONE='UTC';
 const entry=(id,label,extra={})=>({source:id,label,kind:'mail',collected_at:NOW.toISOString(),ok:true,error_kind:null,error:null,count:0,left_out:0,...extra});
-const defs=[['gmail','Gmail'],['linkedin','LinkedIn'],['work','calendar Work'],['vrchat','VRChat searches in Japanese'],['family','calendar Family']].map(([id,label])=>({id,kind:'mail',label,enabled:true}));
+const defs=[['gmail','Gmail','mail'],['linkedin','LinkedIn','linkedin'],['work','calendar Work','calendar'],['vrchat','VRChat searches in Japanese','search'],['family','calendar Family','calendar']].map(([id,label,kind])=>({id,kind,label,enabled:true}));
 const status=()=>({
  gmail:entry('gmail','Gmail',{count:14}),linkedin:entry('linkedin','LinkedIn',{count:3}),work:entry('work','calendar Work',{count:5}),
  vrchat:entry('vrchat','VRChat searches in Japanese',{ok:false,error_kind:'refused',error:'HTTP 429 with key=abc123secret'}),
@@ -149,7 +149,7 @@ test('the brief ends with the program\'s lines: the observed state line, then wh
  const writes=[];
  const {note}=await brief(store,query,writes);
  const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
- assert.equal(lines.at(-1),'Read: Your watch topics (0), Fictional school portal (2), your notebook and journal. Not read: Fictional bank mail (it is not connected).');
+ assert.equal(lines.at(-1),'Read: Your watch topics (0), Fictional school portal (2), your notebook. Not read: Fictional bank mail (it is not connected).');
  assert.equal(lines.at(-2),LINE);
  assert.equal(lines.filter(l=>l.startsWith('Read:')).length,1,'the writer\'s own "Read:" line is not kept');
  assert.ok(!note.content.includes('abc123'),'never an error\'s own text');
@@ -162,7 +162,7 @@ test('a brief with the observed state off ends with the closing line alone, and 
  const {store,query}=workspace(t);
  const {note,result}=await brief(store,query);
  const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
- assert.equal(lines.at(-1),'Read: Your watch topics (0), your notebook and journal.');
+ assert.equal(lines.at(-1),'Read: Your watch topics (0), your notebook.');
  assert.ok(!note.content.includes('observedstate.com'));
  assert.ok(!(result.thin?.reasons||[]).some(r=>/could not be read/.test(r)));
 });
@@ -186,4 +186,31 @@ test('an em dash in a source label does not stop the brief, and the closing line
  const later=closingFor({store,language:'en',now:new Date(),zone:'UTC',status:{team:{...mine.team,ok:false,error_kind:'refused'}}});
  assert.match(later.closing,/Not read: .*Fictional Work/);
  assert.match(closingFor({store,language:'en',now:new Date(),zone:'UTC',status:mine}).closing,/Read: .*Fictional Work \u2014 Team \(1\)/);
+});
+
+test('an area with 6 searches and 4 feeds is told as counts per kind, and what was not read is grouped with its reason', () => {
+ const feeds=[1,2,3,4].map(n=>({id:'feed'+n,kind:'feed',label:'Fictional feed '+n,enabled:true})),searches=[1,2,3,4,5,6].map(n=>({id:'s'+n,kind:'search',label:'Fictional search '+n,enabled:true}));
+ const st={};for(const f of feeds)st[f.id]=entry(f.id,f.label,{kind:'feed',count:5});
+ searches.forEach((q,i)=>{st[q.id]=i<4?entry(q.id,q.label,{kind:'search',count:3}):entry(q.id,q.label,{kind:'search',ok:false,error_kind:'refused'});});
+ const base={status:st,sources:[...feeds,...searches],notebook:null,now:NOW,zone:ZONE};
+ assert.equal(closingLine({...base,language:'en'}),'Read: 4 feeds (20), 4 searches (12). Not read: 2 searches (the service refused).');
+ for(const code of CODES){const line=closingLine({...base,language:code});assert.ok(line.length<120,code+': '+line);assert.ok(!line.includes('{'),code);assert.ok(!line.includes('Fictional search 5'),'grouped, not one by one');}
+});
+
+test('the journal is told only when it was read, and a different language of the same note is still a repeat', () => {
+ const base={status:{},sources:[],language:'en',now:NOW,zone:ZONE};
+ assert.equal(closingLine({...base,notebook:{journal:false}}),'Read: your notebook.');
+ assert.equal(closingLine({...base,notebook:{journal:true}}),'Read: your notebook and journal.');
+});
+
+test('a second identical brief on the same day is still caught, closing line and late line aside', async t => {
+ const {store,query}=workspace(t);
+ const first=await brief(store,query);
+ const saved=first.note;
+ // The first brief is saved with its closing line and, as the routine adds it, a late line.
+ store.save('notes',{...saved,content:saved.content+'\n\nThis brief is late: it was due at 05:00 and was written at 07:00, because the computer was off or asleep.'});
+ await assert.rejects(brief(store,query),/same note was already saved today/);
+ const {withoutProgramLines}=await import('../core/brief-closing.mjs');
+ assert.equal(withoutProgramLines(saved.content+'\n\nThis brief is late: it was due at 05:00 and was written at 07:00, because the computer was off or asleep.'),withoutProgramLines(saved.content));
+ assert.ok(!withoutProgramLines(saved.content).includes('Read:'));
 });
