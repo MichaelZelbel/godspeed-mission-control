@@ -23,6 +23,4 @@ harness/.results/
 *.pem
 secrets.json
 credentials.json
-
-# Scratch installs the tests make
 .test-tmp/
