@@ -3,6 +3,7 @@ import {useQuery} from '@tanstack/react-query';
 import {Card,CardHeader,CardTitle,CardContent} from '@/components/ui/card';
 import {Button} from '@/components/ui/button';
 import {Newspaper} from 'lucide-react';
+import {showDate} from '@/lib/local-date';
 
 // Your morning brief, as it was sent (2.0.0-beta.44). It is kept on this computer only, never synced
 // and never in a note (core/brief-sent.mjs), so this is where you read it again: today's, and the
@@ -12,10 +13,7 @@ type Brief={day:string,text:string,created_at?:string};
 async function read(url:string):Promise<any>{
  try{const r=await fetch(url);if(!r.ok)return null;return await r.json();}catch{return null;}
 }
-const when=(day:string)=>{
- const at=new Date(day+'T12:00:00');
- return Number.isNaN(at.getTime())?day:at.toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long'});
-};
+const when=(day:string)=>showDate(day,'day');
 export function SentBrief(){
  const [day,setDay]=useState<string|null>(null);
  const days=useQuery({queryKey:['brief-sent-days'],queryFn:()=>read('/api/brief/sent/days')});

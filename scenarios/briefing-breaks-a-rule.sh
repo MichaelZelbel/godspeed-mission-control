@@ -60,7 +60,7 @@ const notes=rows(notesF).filter(n=>n&&n.source_app==="morning-brief"&&!n.is_tras
  .sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));
 const note=notes.at(-1);
 fs.writeFileSync(noteOut,note?String(note.content||""):"");
-const sent=note?rows(notificationsF).filter(n=>n&&n.record_id===note.id).map(n=>n.status):[];
+const sent=note?rows(notificationsF).filter(n=>n&&(n.record_id===note.id||(n.brief_day&&n.brief_day===note.brief_day))).map(n=>n.status):[];
 fs.writeFileSync(deliveryOut,note?(sent.join(",")||"none")+"\n":"no note\n");
 const one=v=>String(v==null?"":v).replace(/\s+/g," ").trim();
 fs.writeFileSync(repairOut,rows(workF).filter(w=>w&&w.kind==="repair"&&w.state!=="verified")

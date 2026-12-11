@@ -252,7 +252,7 @@ test('the server serves the brief to the signed-in owner and refuses anyone else
  assert.ok(!JSON.stringify(body).includes('NOT-SERVED'));
  const eighth=await (await fetch(local+'/api/brief/sent?day=2026-12-08')).json();
  assert.equal(eighth.text,'The fictional brief of the eighth.');
- assert.equal((await fetch(local+'/api/brief/sent?day=2026-12-01')).status,404);
+ const none=await fetch(local+'/api/brief/sent?day=2026-12-01');assert.equal(none.status,200);assert.deepEqual(await none.json(),{day:'2026-12-01',brief:null});
  assert.equal((await fetch(local+'/api/brief/sent?day=../../secrets')).status,400);
  const days=await (await fetch(local+'/api/brief/sent/days')).json();
  assert.deepEqual(days.days.map(d=>d.day),[DAY,'2026-12-08']);assert.equal(days.today,DAY);

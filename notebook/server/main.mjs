@@ -614,7 +614,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         const day=url.searchParams.get('day')||today;
         if(!isBriefDay(day))return send(res,400,{error:'A day is written like 2026-12-10'});
         const brief=sentBrief(store.root,day);
-        if(!brief)return send(res,404,{error:'No brief is kept for '+day,day,brief:null});
+        if(!brief)return send(res,200,{day,brief:null});
         return send(res,200,{day:brief.day,created_at:brief.created_at,text:brief.text,delivery:brief.delivery});
       }
       // The dashboard's "Tell Godspeed about you" card (core/context-setup.mjs): shown until the
