@@ -186,10 +186,16 @@ test('a briefing sent to Telegram is never recorded as a synced chat message: it
  assert.equal(fs.existsSync(path.join(run.root,'notebook','_system','conversation_messages')),false,'no message holds the briefing');
 });
 
-test('a briefing that could not be written fails the routine in one sentence',{skip:!havePython&&'no Python here'},t=>{
+// Since 2.0.0-beta.44 (ticket 17, #1465) a brief that could not be written tells the person in one sentence
+// with its fix, which Hermes delivers, and the run is kept as failed for Settings, Routines
+// (brief-failures.test.mjs and .py hold the rest). The error's own line stays on stderr, for the run's log.
+test('a briefing that could not be written tells the person in one sentence, and the run is kept as failed',{skip:!havePython&&'no Python here'},t=>{
  const run=scripts(t,"console.error('The morning brief has no AI to write with: connect one in Settings, Your AI.');process.exit(1);");
- assert.notEqual(run.status,0);
- assert.match(run.stderr,/^The morning brief could not be written\.\r?\nThe morning brief has no AI to write with/);
+ assert.equal(run.status,0,run.stderr);
+ assert.equal(run.stdout.trim(),"This morning's brief could not be written. Ask me for today's brief to try again; if it fails again, look at Settings, Routines.");
+ assert.match(run.stderr,/The morning brief has no AI to write with/);
+ const status=JSON.parse(fs.readFileSync(path.join(run.root,'.hermes','godspeed-routines-status.json'),'utf8'));
+ assert.equal(status.brief.failed,run.stdout.trim());
 });
 
 // "TODAY'S BRIEF" IN THE CHAT (#193). The chat runs `godspeed-brief` (morning-brief.mjs --today): the
