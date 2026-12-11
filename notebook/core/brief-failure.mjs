@@ -120,6 +120,8 @@ export function recordFailedBrief({store,error=null,kind=null,now=new Date(),env
  const text=failureSentence(found,language,{provider:providerLabel(store.root,env)});
  const existing=sentBrief(store.root,day);
  if(existing&&!existing.failed)return {kind:found,text:existing.text,day,kept:true};
+ // The same failure again (a second run, a catch-up) keeps the day as it is: the chat told it, the delivery check counted its tries.
+ if(existing?.failed&&existing.text===text)return {kind:found,text,day,kept:false};
  saveSentBrief(store.root,{day,text,created_at:now.toISOString(),delivery:'notebook',failed:true,failure:{kind:found}});
  return {kind:found,text,day,kept:false};
 }
