@@ -1,0 +1,65 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "name": "Household Knowledge",
+  "slug": "household-knowledge",
+  "description": "Paint colors, appliance models, measurements, and other household facts you forget",
+  "icon": "🏠",
+  "category": "home",
+  "field_schema": [
+    {
+      "key": "name",
+      "label": "Item",
+      "type": "text",
+      "primary": true
+    },
+    {
+      "key": "category",
+      "label": "Category",
+      "type": "select",
+      "options": [
+        "paint",
+        "appliance",
+        "measurement",
+        "document",
+        "other"
+      ],
+      "indexable": true
+    },
+    {
+      "key": "location",
+      "label": "Location",
+      "type": "text"
+    },
+    {
+      "key": "brand",
+      "label": "Brand / Model",
+      "type": "text"
+    },
+    {
+      "key": "purchase_date",
+      "label": "Purchased",
+      "type": "date",
+      "indexable": true
+    },
+    {
+      "key": "notes",
+      "label": "Notes",
+      "type": "longtext"
+    }
+  ],
+  "agent_instructions": "This collection stores household facts the user wants to remember — paint colors, appliance models, measurements, warranties. When the user mentions one of these in conversation (a paint brand, a model number, a measurement, an item they bought for the house), offer to add an entry. Always capture brand/model and purchase date if available. Confirm before the first capture in a session.",
+  "official": true,
+  "id": "template-household-knowledge",
+  "uid": "e05eb817-8ff5-5687-a0c4-406cafc9e700",
+  "usage_count": 0,
+  "created_at": "2026-10-02T00:00:00.000Z",
+  "format": 1,
+  "type": "collection_templates",
+  "device": "seed",
+  "revision": 1,
+  "updated_at": "2026-10-02T00:00:00.000Z"
+}

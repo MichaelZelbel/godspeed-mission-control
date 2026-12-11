@@ -1,0 +1,21 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "id": "conversation-messages-11c36f98",
+  "role": "user",
+  "content": "Let us have my health talk now.",
+  "conversation_id": "notebook:general",
+  "note_id": null,
+  "contact_id": null,
+  "source_app": "notebook-chat",
+  "format": 1,
+  "type": "conversation_messages",
+  "uid": "11c36f98-bf10-41a0-93e5-6adee9086f6e",
+  "device": "local",
+  "revision": 1,
+  "created_at": "2026-12-11T13:19:38.212Z",
+  "updated_at": "2026-12-11T13:19:38.212Z"
+}

@@ -1,0 +1,73 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "slug": "movies",
+  "name": "Movies",
+  "icon": "🎬",
+  "category": "personal",
+  "description": "Films you want to watch and have watched, with your rating and notes",
+  "field_schema": [
+    {
+      "key": "title",
+      "label": "Title",
+      "type": "text",
+      "primary": true
+    },
+    {
+      "key": "year",
+      "label": "Year",
+      "type": "number"
+    },
+    {
+      "key": "director",
+      "label": "Director",
+      "type": "text",
+      "indexable": true
+    },
+    {
+      "key": "status",
+      "label": "Status",
+      "type": "select",
+      "indexable": true,
+      "options": [
+        "want to watch",
+        "watched"
+      ]
+    },
+    {
+      "key": "rating",
+      "label": "Rating (1-5)",
+      "type": "number"
+    },
+    {
+      "key": "watched_on",
+      "label": "Watched",
+      "type": "date",
+      "indexable": true
+    },
+    {
+      "key": "where_to_watch",
+      "label": "Where to watch",
+      "type": "text"
+    },
+    {
+      "key": "notes",
+      "label": "Notes",
+      "type": "longtext"
+    }
+  ],
+  "agent_instructions": "Keep track of films the user mentions wanting to watch or having watched. Fill in the title, year, director, status, rating, the date they watched it, where to watch it, and their own notes when they give them. Update an existing film rather than adding it twice. Confirm with the user before the first capture in a session.",
+  "official": true,
+  "usage_count": 0,
+  "id": "template-movies",
+  "uid": "286c3697-9ec8-52e5-adaa-46d6b87e5a8c",
+  "created_at": "2026-10-02T00:00:00.000Z",
+  "format": 1,
+  "type": "collection_templates",
+  "device": "seed",
+  "revision": 1,
+  "updated_at": "2026-10-02T00:00:00.000Z"
+}

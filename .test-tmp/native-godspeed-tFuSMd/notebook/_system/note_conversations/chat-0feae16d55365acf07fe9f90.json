@@ -1,0 +1,31 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "id": "chat-0feae16d55365acf07fe9f90",
+  "context_key": "general",
+  "state": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Let us have my health talk now."
+      },
+      {
+        "role": "assistant",
+        "content": "The preparation for this talk is not ready: none was written. What would you like to try next in Health?"
+      }
+    ],
+    "summary": "",
+    "summarizedUpTo": 0
+  },
+  "completed_request_ids": [],
+  "format": 1,
+  "type": "note_conversations",
+  "uid": "538190bf-c786-48c4-a251-7a8f108be0d5",
+  "device": "local",
+  "revision": 1,
+  "created_at": "2026-12-11T13:19:37.863Z",
+  "updated_at": "2026-12-11T13:19:37.863Z"
+}

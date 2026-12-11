@@ -13,8 +13,8 @@ export {skippedSelfChecks};
 // reminder that starts today stayed hidden until midnight UTC (to 09:00 in Tokyo, the morning brief's
 // hours) and a last day ended early behind UTC (from 16:00 in Los Angeles). The start of a day is
 // 00:00 there and its end is the last second before the next day's 00:00 there, as snoozed_until is.
-const startOf=(day,zone)=>day?zonedToUtc(day,'00:00',zone).toISOString():null;
-const endOf=(day,zone)=>day?new Date(zonedToUtc(addDays(day,1),'00:00',zone).getTime()-1000).toISOString():null;
+const startOf=(day,zone)=>day?zonedToUtc(day,'00:00',zone).toISOString().replace('.000Z','Z'):null;
+const endOf=(day,zone)=>day?new Date(zonedToUtc(addDays(day,1),'00:00',zone).getTime()-1000).toISOString().replace('.000Z','Z'):null;
 export function dueRows(store,now=new Date(),{copy:alsoCopy=true}={}){
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
  // THE STORE THIS SCREEN ALREADY HAS, and the lock it may already hold: tools/due.js reads the

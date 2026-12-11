@@ -29,9 +29,9 @@ const row=(store,slug)=>dueRows(store).find(r=>r.native_slug===slug);
 
 // zone, the moment on the clock, the person's day then, the offsets of that zone's midnight and end of day
 const cases=[
- {zone:'Asia/Tokyo',clock:'2026-12-14T22:00:00Z',today:'2026-12-15',start:'2026-12-14T15:00:00.000Z',end:'2026-12-15T14:59:59.000Z',label:'07:00 in Tokyo'},
- {zone:'Europe/Berlin',clock:'2026-12-14T23:30:00Z',today:'2026-12-15',start:'2026-12-14T23:00:00.000Z',end:'2026-12-15T22:59:59.000Z',label:'00:30 in Berlin'},
- {zone:'America/Los_Angeles',clock:'2026-12-16T01:00:00Z',today:'2026-12-15',start:'2026-12-15T08:00:00.000Z',end:'2026-12-16T07:59:59.000Z',label:'17:00 in Los Angeles'},
+ {zone:'Asia/Tokyo',clock:'2026-12-14T22:00:00Z',today:'2026-12-15',start:'2026-12-14T15:00:00Z',end:'2026-12-15T14:59:59Z',label:'07:00 in Tokyo'},
+ {zone:'Europe/Berlin',clock:'2026-12-14T23:30:00Z',today:'2026-12-15',start:'2026-12-14T23:00:00Z',end:'2026-12-15T22:59:59Z',label:'00:30 in Berlin'},
+ {zone:'America/Los_Angeles',clock:'2026-12-16T01:00:00Z',today:'2026-12-15',start:'2026-12-15T08:00:00Z',end:'2026-12-16T07:59:59Z',label:'17:00 in Los Angeles'},
 ];
 
 for(const c of cases)test('a reminder that starts today is said, and one whose last day is today is not overdue, at '+c.label,async t=>{
@@ -43,7 +43,7 @@ for(const c of cases)test('a reminder that starts today is said, and one whose l
   // The times are the person's day in the installation's zone.
   assert.equal(starts.start_at,c.start);assert.equal(starts.created_at,c.start);
   assert.equal(last.due_at,c.end);
-  assert.equal(starts.target_at,new Date(Date.parse(c.end)+5*86400000).toISOString());
+  assert.equal(starts.target_at,new Date(Date.parse(c.end)+5*86400000).toISOString().replace('.000Z','Z'));
   const now=Date.now();
   assert.ok(Date.parse(starts.start_at)<=now&&deadlineLive(starts,now),'a reminder that starts today is live');
   assert.ok(Date.parse(last.due_at)>=now&&deadlineLive(last,now),'a reminder whose last day is today has not ended');
