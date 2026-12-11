@@ -41,8 +41,10 @@ export const KEEP_DAYS=7;
 // A lock older than this belongs to a collection that died or hangs; the next one takes it over.
 export const LOCK_STALE_MS=15*60000;
 // The kinds of source the brief knows. Each kind is read by its collector (brief-collectors.mjs).
-export const SOURCE_KINDS=['watch','mail','linkedin','calendar','feed','search'];
+export const SOURCE_KINDS=['watch','mail','linkedin','calendar','feed','search','observed-state'];
 export const WATCH_SOURCE=Object.freeze({id:'watch',kind:'watch',label:'Your watch topics',note:null,enabled:true});
+// The observed state of the world (tools/observed-state.js): a source only when the person switched it on, the setting `brief.observed_state` (ticket 16).
+export const OBSERVED_STATE_SOURCE=Object.freeze({id:'observed-state',kind:'observed-state',label:'The observed state of the world',note:null,enabled:true});
 
 const SOURCE_ID=/^[a-z0-9][a-z0-9-]{0,62}$/;
 const KIND=/^[a-z][a-z0-9-]{0,31}$/;
@@ -198,8 +200,15 @@ export const forgetSourceKind=kind=>extraKinds.delete(kind);
 // Every source of the brief: the ones the record defines, and the watch topics unless the record
 // says otherwise. A definition that cannot be read is skipped, never the brief.
 export function briefSources(store){
- const sources=[...new Map(savedSources(store).map(s=>cleanSource(s)).filter(Boolean).map(s=>[s.id,s])).values()];
- return sources.some(s=>s.id===WATCH_SOURCE.id)?sources:[{...WATCH_SOURCE},...sources];
+ const sources=[...new Map(savedSources(store).map(s=>cleanSource(s)).filter(Boolean).filter(s=>s.kind!=='observed-state').map(s=>[s.id,s])).values()];
+ const all=sources.some(s=>s.id===WATCH_SOURCE.id)?sources:[{...WATCH_SOURCE},...sources];
+ return observedStateOn(store)?[...all,{...OBSERVED_STATE_SOURCE}]:all;
+}
+// Whether the person switched the observed state line on (off unless they did).
+export const observedStateOn=store=>{const record=store.get('settings','brief');return !!record&&!record.removed_at&&record.observed_state===true;};
+export function setObservedState(store,on){
+ store.save('settings',{id:'brief',sources:savedSources(store),observed_state:on===true});
+ return on===true;
 }
 export function saveBriefSource(store,source){
  const clean=cleanSource(source,{strict:true});

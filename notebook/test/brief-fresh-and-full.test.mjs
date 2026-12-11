@@ -188,7 +188,7 @@ test('a brief still thin after its repair says so and why',async()=>{
  assert.equal(result.thin.reasons[0],'nothing waits for your decision');assert.match(result.thin.reasons[1],/^only 1 fresh news item came in since \d+ \w+$/);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.$/);
+ assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
 });
 
 test('a repair that passes its checks but leaves the brief thin is recorded still thin, not passed',async()=>{
@@ -199,7 +199,7 @@ test('a repair that passes its checks but leaves the brief thin is recorded stil
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'still-thin');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.$/);
+ assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
 });
 
 test('a thin repair whose model call fails leaves the checked brief to go out, told thin',async()=>{
@@ -214,7 +214,7 @@ test('a thin repair whose model call fails leaves the checked brief to go out, t
 test('a quiet installation with nothing to tell is flagged thin but not told so',async()=>{
  const {store,query}=workspace('thin-quiet');
  const {result,note,writes,receipt}=await run(store,query,{write:()=>HEALTH});
- assert.equal(note.content,HEALTH);
+ assert.equal(note.content,HEALTH+'\n\nRead: Your watch topics (0), your notebook and journal.');
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_line,'not-needed');
@@ -246,7 +246,7 @@ test('a sentence both checks flag is cut once and the rest of the brief goes out
  const flagged=input=>{const d=input.context.draft;return [...(d.includes(STEPS)?[{sentence:STEPS,problem:'wording',reason:'Internal data.'}]:[]),...(input.check!=='source-facts'&&d.includes(MOVE)?[{sentence:MOVE,problem:'wording',reason:'Vague.'}]:[])];};
  const {result,note,receipt}=await run(store,query,{write:()=>draft,check:input=>{const found=flagged(input);return found.length?fail(found):pass;}});
  assert.equal(result.fallback,undefined);
- assert.equal(note.content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.');
+ assert.equal(note.content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook and journal.');
  const repair=receipt('brief-repair');assert.equal(repair.state,'verified');
  assert.deepEqual(repair.changes.filter(c=>c.sentence===STEPS).map(c=>c.action),['drop-sentence'],'handled once');
  // A core-unsupported finding wins over a wording one for the same sentence.

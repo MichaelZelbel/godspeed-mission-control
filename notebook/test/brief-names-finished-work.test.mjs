@@ -109,7 +109,7 @@ test('a brief for a goal that is not an emergency kit keeps its ordinary next ac
  const env=goalSetup('walk','Walk 8,000 steps a day by December');
  const draft='Your walking goal is going well: the 8,000 steps a day by December are within reach.\n\nI have no fresh health readings this morning, so I can\'t say anything about your health today.\n\nNext: walk 20 minutes after lunch.';
  const {content,seen,receipts,repairs}=await brief(env,'brief-walk',[draft]);
- assert.equal(content,draft,'the brief is saved as written');
+ assert.equal(content,draft+'\n\nRead: Your watch topics (0), your notebook and journal.','the brief is saved as written');
  assert.equal(seen.length,1,'no rewrite was asked for');
  assert.ok(!receipts.some(r=>r.kind==='brief-factual-fallback'));assert.deepEqual(repairs,[]);
 });
@@ -121,7 +121,7 @@ test('a brief whose "Next:" line opens with no action gets one rewrite, and a re
  assert.equal(seen.length,2,'the one rewrite was asked for');
  assert.equal(seen[1].phase,'one-rewrite');
  assert.ok(JSON.stringify(seen[1].context.check_feedback).includes('Start the \\"Next:\\" line with an action'),'the rewrite is told why');
- assert.equal(content,draft,'whatever the rewrite says is kept');
+ assert.equal(content,draft+'\n\nRead: Your watch topics (0), your notebook and journal.','whatever the rewrite says is kept');
  assert.ok(!receipts.some(r=>r.kind==='brief-factual-fallback'||r.kind==='brief-cut'),'neither replaced nor cut');
  assert.deepEqual(repairs,[],'no repair card');
 });
