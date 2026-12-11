@@ -209,6 +209,23 @@ test('each operation for the owner: the language, an area, its proposed sources,
  assert.match((await brief({op:'nothing-like-this'})).json.error,/cannot change "nothing-like-this"/);
 });
 
+test('an area\'s name and stake change in place: its sources, what they collected and its languages stay, and a name already followed is not added twice',async t=>{
+ const {brief,store}=await notebook(t);
+ const area=(await brief({op:'area-save',area:{name:'Fictional robots',stake:'I sell a fictional robot.',languages:['de','en']}})).json.area;
+ assert.equal((await brief({op:'confirm',area:area.id,sources:[{kind:'feed',url:'https://robots.invented.test/feed.xml',site:'https://robots.invented.test/',label:'Fictional robot news',maker:false}]})).status,200);
+ const feed=briefSources(store).find(s=>s.area===area.id);
+ addItems(store.root,{source:feed,day:'2026-12-11',items:[{ref:'one',kind:'feed',at:NOW,from:'robots.invented.test',what:'A fictional robot',link:null}],now:new Date(NOW)});
+ const changed=await brief({op:'area-save',area:{id:area.id,name:'Fictional robotics',stake:'I want to be asked about fictional robots.'}});
+ assert.equal(changed.status,200);
+ assert.deepEqual(briefAreas(store),[{id:area.id,name:'Fictional robotics',stake:'I want to be asked about fictional robots.',languages:['de','en']}]);
+ assert.deepEqual(briefSources(store).filter(s=>s.area===area.id).map(s=>s.id),[feed.id],'its sources stay');
+ assert.equal(readItems(store.root,{day:'2026-12-11',sources:[feed.id]}).length,1,'what they collected stays');
+ const twice=await brief({op:'area-save',area:{name:'fictional ROBOTICS ',stake:'Again.'}});
+ assert.equal(twice.status,400);assert.match(twice.json.error,/You already follow Fictional robotics/);
+ assert.equal((await brief({op:'area-save',area:{id:'no-such-area',name:'Fictional drones'}})).status,400);
+ assert.equal(briefAreas(store).length,1);
+});
+
 test('the observed state of the world is off until switched on, credited and linked, takes no sentence, and keeps the other sources',async t=>{
  const {brief,settings,store}=await notebook(t);
  const off=await settings();

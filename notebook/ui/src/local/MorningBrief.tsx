@@ -71,6 +71,7 @@ export function MorningBrief(){
   const [busy,setBusy]=useState(''),[said,setSaid]=useState<Said>(null);
   const [time,setTime]=useState(''),[language,setLanguage]=useState('en'),[filled,setFilled]=useState(false);
   const [areaName,setAreaName]=useState(''),[areaStake,setAreaStake]=useState('');
+  const [changing,setChanging]=useState<Record<string,{name:string;stake:string}>>({});
   const [proposals,setProposals]=useState<Record<string,{sources:Proposed[];ticked:string[];dropped:any[]}>>({});
   const [previews,setPreviews]=useState<Record<string,any>>({});
   const [calendarName,setCalendarName]=useState(''),[calendarAddress,setCalendarAddress]=useState('');
@@ -96,7 +97,11 @@ export function MorningBrief(){
   const resume=()=>act('when',async()=>{await call('functions/personal-operation',{type:'routine-change',id:routine!.id,paused:false});return 'Your morning brief is on again.';});
   const saveLanguage=()=>act('language',async()=>{await brief({op:'language',language});return 'Saved. Your next brief is written in '+languageName(language)+'.';});
   const addArea=(e:React.FormEvent)=>{e.preventDefault();act('areas',async()=>{const r=await brief({op:'area-save',area:{name:areaName,stake:areaStake}});setAreaName('');setAreaStake('');return 'Added '+r.area.name+'. Press "Find where to look" to choose its sites and searches.';});};
-  const propose=(area:Area)=>act('area:'+area.id,async()=>{
+  // An area's name and stake changed in place: its sites, searches and what they collected stay.
+  const changeArea=(area:Area)=>act('area:'+area.id,async()=>{const next=changing[area.id];if(!next)return;
+    const r=await brief({op:'area-save',area:{id:area.id,name:next.name,stake:next.stake}});
+    setChanging(c=>{const left={...c};delete left[area.id];return left;});return 'Saved '+r.area.name+'.';});
+  const propose=(area:Area)=>act('propose:'+area.id,async()=>{
     const r=await brief({op:'propose',area:area.id});
     setProposals(p=>({...p,[area.id]:{sources:r.sources,ticked:r.sources.map((s:Proposed)=>s.id),dropped:r.dropped||[]}}));
     return r.sources.length?'Tick what the brief should read, then press "Use these". Nothing is saved before that.':'Nothing was found to propose for '+area.name+'.';
@@ -128,13 +133,17 @@ export function MorningBrief(){
   const times=data.setup_times||{gmail_app_password_minutes:null,calendar_link_minutes:null,telegram_qr_minutes:null};
   const steps=[['Making a Gmail app password',times.gmail_app_password_minutes],['Copying a calendar\'s secret address',times.calendar_link_minutes],['Connecting Telegram by QR code',times.telegram_qr_minutes]].filter(([,n])=>n!=null) as [string,number][];
   const elsewhere=data.owner?'the computer named "'+data.owner+'"':'another computer';
+  // Where a calendar's secret address goes when it is removed: at once where it is kept, else at that computer's next collection.
+  const addressGoes=(c:Source)=>c.link_here===false?'Its secret address is kept on '+(here?'another computer':elsewhere)+' and is deleted there at that computer\'s next collection.':'Its secret address on this computer is deleted with it.';
+  const calendarGoes=(c:Source)=>'Everything collected from it is deleted at once. '+addressGoes(c);
   return <section id="morning-brief" className="border rounded p-4 space-y-6" aria-labelledby="morning-brief-title">
     <h2 id="morning-brief-title" className="text-xl">Morning brief</h2>
     <p>Every morning Godspeed reads your sources and writes you one brief: what needs you today, what changed in the areas you follow, and your day.</p>
     {!here&&<p className="border rounded p-3">Your brief is written on {elsewhere}. Its hour, Gmail and calendars are set in Settings on that computer, because they are read there: a calendar's secret address stays locked on the computer that reads it.</p>}
 
     <div className="space-y-2"><h3 className="text-lg">When</h3>
-      {here&&routine?<p>Your brief comes {daysWords(routine.weekdays)} at <strong>{(routine.times||[routine.time]).join(', ')}</strong>, {data.when?.zone||'your'} time.{routine.paused?' It is paused now.':''}</p>
+      {here&&routine&&!(routine.times?.length||routine.time)?<p>Your brief runs on its own rhythm, not at an hour of the day.{routine.paused?' It is paused now.':''} Choose an hour to have it every morning.</p>
+        :here&&routine?<p>Your brief comes {daysWords(routine.weekdays)} at <strong>{(routine.times||[routine.time]).join(', ')}</strong>, {data.when?.zone||'your'} time.{routine.paused?' It is paused now.':''}</p>
         :here?<p>Your morning brief is not set up on this computer yet. Choose its hour to start it.</p>
         :<p>Its hour is set on {elsewhere}.</p>}
       {data.when?.zone&&<p className="text-sm text-muted-foreground">That is the time zone your mission control uses, {data.when.zone}. To change it, tell your assistant the city you live in now, for example "I live in Lisbon now".</p>}
@@ -157,17 +166,26 @@ export function MorningBrief(){
 
     <div className="space-y-3"><h3 className="text-lg">Your areas</h3>
       <p>The parts of the world you follow, and what is at stake for you in each, in your own words. Godspeed proposes where to look, and you choose.</p>
-      {areas.map(area=>{const proposal=proposals[area.id],shown=previews[area.id],working=busy==='area:'+area.id,searches=searchesOf(area),wait=Math.max(1,searches)*(data.search_seconds||20);
+      {areas.map(area=>{const proposal=proposals[area.id],shown=previews[area.id],working=busy==='area:'+area.id&&!changing[area.id],asking=busy==='propose:'+area.id,edit=changing[area.id],searches=searchesOf(area),wait=Math.max(1,searches)*(data.search_seconds||20);
         return <article key={area.id} className="border-t pt-3 space-y-2" aria-label={area.name}>
           <p className="font-medium">{area.name}</p>
           {area.stake?<p>At stake for you: {area.stake}</p>:<p className="text-sm text-muted-foreground">No stake written yet.</p>}
           <p className="text-sm text-muted-foreground">Searched in {area.languages.map(languageName).join(', ')}. {sources.filter(s=>s.area===area.id).length} sites and searches chosen.</p>
           <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} aria-label={'Change the area '+area.name} onClick={()=>setChanging(c=>({...c,[area.id]:{name:area.name,stake:area.stake||''}}))}>Change</Button>
             <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} onClick={()=>propose(area)}>Find where to look</Button>
             <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} onClick={()=>preview(area)}>What it would have found yesterday</Button>
             <Remove name={'the area '+area.name} busy={!!busy} what={'Remove the area '+area.name+'? Its sites and searches go with it, and everything collected from them is deleted at once.'}
               onRemove={()=>act('areas',async()=>{await brief({op:'area-remove',area:area.id});return 'Removed '+area.name+' and everything collected for it.';})}/>
           </div>
+          {edit&&<form className="space-y-2" aria-label={'Change the area '+area.name} onSubmit={e=>{e.preventDefault();changeArea(area);}}>
+            <div><label className="block" htmlFor={'brief-area-name-'+area.id}>{'New name for '+area.name}</label><Input id={'brief-area-name-'+area.id} required maxLength={80} value={edit.name} onChange={e=>setChanging(c=>({...c,[area.id]:{...c[area.id],name:e.target.value}}))}/></div>
+            <div><label className="block" htmlFor={'brief-area-stake-'+area.id}>{'What is at stake for you in '+area.name}</label><Input id={'brief-area-stake-'+area.id} maxLength={300} value={edit.stake} onChange={e=>setChanging(c=>({...c,[area.id]:{...c[area.id],stake:e.target.value}}))}/></div>
+            <p className="text-sm text-muted-foreground">Its sites, searches and what they collected stay.</p>
+            <div className="flex gap-2"><Button className="min-h-11" disabled={!!busy}>{'Save '+area.name}</Button>
+              <Button type="button" variant="outline" className="min-h-11" onClick={()=>setChanging(c=>{const left={...c};delete left[area.id];return left;})}>Keep it as it is</Button></div>
+          </form>}
+          {asking&&<p role="status" className="flex gap-2 items-center"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true"/>Asking your AI where to look for {area.name}. This can take a minute. Keep this page open.</p>}
           {working&&<p role="status" className="flex gap-2 items-center"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true"/>Working on {area.name}. Each search takes about {data.search_seconds||20} seconds, so this can take about {wait<90?wait+' seconds':Math.ceil(wait/60)+' minutes'}. Keep this page open.</p>}
           {proposal&&<div className="space-y-1">
             <p>Proposed for {area.name}:</p>
@@ -184,6 +202,7 @@ export function MorningBrief(){
             {shown.errors?.length>0&&<p className="text-sm text-muted-foreground">Could not be read: {shown.errors.map((e:any)=>e.label).join(', ')}.</p>}
           </div>}
           <Say said={said} part={'area:'+area.id}/>
+          <Say said={said} part={'propose:'+area.id}/>
         </article>;})}
       <form className="border-t pt-3 space-y-2" onSubmit={addArea} aria-label="Add an area">
         <div><label className="block" htmlFor="brief-area-name">Name of the area</label><Input id="brief-area-name" required maxLength={80} placeholder="Personal AI" value={areaName} onChange={e=>setAreaName(e.target.value)}/></div>
@@ -219,7 +238,7 @@ export function MorningBrief(){
           :<p className="text-sm text-muted-foreground">Not read yet today.</p>}
         <div className="flex gap-2 flex-wrap">
           {c.link_here!==false&&<Button type="button" variant="outline" className="min-h-11" disabled={!!busy} aria-label={'Check '+c.label+' now'} onClick={()=>check(c)}>Check now</Button>}
-          <Remove name={'the calendar '+c.label} busy={!!busy} what={'Remove the calendar '+c.label+'? Its secret address on this computer and everything collected from it are deleted at once.'}
+          <Remove name={'the calendar '+c.label} busy={!!busy} what={'Remove the calendar '+c.label+'? '+calendarGoes(c)}
             onRemove={()=>act('calendars',async()=>{await brief({op:'calendar-remove',id:c.id});return 'Removed '+c.label+' and everything collected from it.';})}/>
         </div>
         <Say said={said} part={'calendar:'+c.id}/>
@@ -246,7 +265,7 @@ export function MorningBrief(){
               <Input id={noteId} maxLength={300} value={notes[s.id]??s.note??''} onChange={e=>setNotes(n=>({...n,[s.id]:e.target.value}))}/></div>
             <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} aria-label={'Save the sentence for '+name}
               onClick={()=>act('source:'+s.id,async()=>{await brief({op:'source-note',id:s.id,note:notes[s.id]??s.note??''});setNotes(n=>{const next={...n};delete next[s.id];return next;});return 'Saved.';})}>Save</Button>
-            {s.kind!=='watch'&&<Remove name={name} busy={!!busy} what={'Remove '+name+' from your brief? Everything collected from it is deleted at once.'+(s.kind==='calendar'?' Its secret address on this computer is deleted too.':s.kind==='mail'||s.kind==='linkedin'?' Gmail stays connected for your assistant.':'')}
+            {s.kind!=='watch'&&<Remove name={name} busy={!!busy} what={'Remove '+name+' from your brief? Everything collected from it is deleted at once.'+(s.kind==='calendar'?' '+addressGoes(s):s.kind==='mail'||s.kind==='linkedin'?' Gmail stays connected for your assistant.':'')}
               onRemove={()=>act('source:'+s.id,async()=>{await brief({op:'source-remove',id:s.id});return 'Removed.';})}/>}
           </div>
           <Say said={said} part={'source:'+s.id}/>

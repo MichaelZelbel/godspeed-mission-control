@@ -94,8 +94,19 @@ describe("The morning brief in Settings", () => {
       if (body.op === "confirm") return [200, { area: "personal-ai", sources: [] }];
       return [400, { error: "unexpected" }];
     }, "brief/settings/linkedin": linkedin(1) });
+    // Asking the AI where to look makes no searches: the page says what it waits for.
+    const served = globalThis.fetch as any;
+    let answer: () => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (body?.op === "propose") await new Promise<void>(resolve => { answer = resolve; });
+      return served(url, init);
+    }));
     show();
     fireEvent.click(await screen.findByRole("button", { name: "Find where to look" }, WAIT));
+    expect(await screen.findByText(/Asking your AI where to look for Personal AI/, undefined, WAIT)).toHaveTextContent("Keep this page open.");
+    expect(screen.queryByText(/Each search takes about/)).toBeNull();
+    answer();
     const maker = await screen.findByLabelText("Read Fictional maker blog (maker.invented.test), the maker's own news", undefined, WAIT);
     expect(maker).toBeChecked();
     expect(screen.getByText(/Left out:/)).toHaveTextContent("news.google.com, a news aggregator");
@@ -154,7 +165,7 @@ describe("The morning brief in Settings", () => {
     show();
     fireEvent.click(await screen.findByRole("button", { name: "Remove the calendar Fictional work" }, WAIT));
     const asking = screen.getByRole("alertdialog", { name: "Remove the calendar Fictional work?" });
-    expect(asking).toHaveTextContent("Its secret address on this computer and everything collected from it are deleted at once.");
+    expect(asking).toHaveTextContent("Remove the calendar Fictional work? Everything collected from it is deleted at once. Its secret address on this computer is deleted with it.");
     expect(calls.some(c => c.body)).toBe(false);
     fireEvent.click(within(asking).getByRole("button", { name: "Keep it" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -166,6 +177,30 @@ describe("The morning brief in Settings", () => {
     expect(await screen.findByText("Removed.", undefined, WAIT)).toBeInTheDocument();
     expect(calls.filter(c => c.body).map(c => c.body)).toEqual([{ op: "source-remove", id: "gmail" }]);
     expect(screen.queryByRole("button", { name: "Remove Your watch topics" })).toBeNull();
+  });
+
+  it("says where a calendar's secret address is deleted when it is kept on another computer", async () => {
+    serve({ "brief/settings": () => [200, { ...base, sources: [...base.sources, { id: "calendar-5e6f7a8b", kind: "calendar", label: "Fictional club", note: null, enabled: true, area: null, link_here: false, last: null }] }], "brief/settings/linkedin": linkedin(1) });
+    show();
+    expect(await screen.findByText("Its secret address is kept on another computer, so this computer cannot read it.", undefined, WAIT)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Remove the calendar Fictional club" }));
+    const asking = screen.getByRole("alertdialog", { name: "Remove the calendar Fictional club?" });
+    expect(asking).toHaveTextContent("Everything collected from it is deleted at once. Its secret address is kept on another computer and is deleted there at that computer's next collection.");
+    expect(asking).not.toHaveTextContent("on this computer");
+  });
+
+  it("changes an area's name and what is at stake in place, keeping its sources", async () => {
+    const calls = serve({ "brief/settings": body => body?.op === "area-save" ? [200, { area: { ...body.area, languages: ["pt", "en"] } }] : [200, base], "brief/settings/linkedin": linkedin(1) });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Change the area Personal AI" }, WAIT));
+    const stake = screen.getByLabelText("What is at stake for you in Personal AI") as HTMLInputElement;
+    expect(stake.value).toBe("I build a fictional assistant and want to be heard on it.");
+    fireEvent.change(stake, { target: { value: "I want to be the one people ask about fictional assistants." } });
+    expect(screen.getByText("Its sites, searches and what they collected stay.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save Personal AI" }));
+    expect(await screen.findByText("Saved Personal AI.", undefined, WAIT)).toBeInTheDocument();
+    expect(calls.filter(c => c.body).map(c => c.body)).toEqual([{ op: "area-save", area: { id: "personal-ai", name: "Personal AI", stake: "I want to be the one people ask about fictional assistants." } }]);
+    expect(screen.queryByLabelText("What is at stake for you in Personal AI")).toBeNull();
   });
 
   it("sends a brief now through send-now and says where to look", async () => {

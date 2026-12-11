@@ -195,7 +195,14 @@ export async function briefSettingsOperation(input,{store,scheduler,provider=nul
   case 'language':return say(200,{language:setBriefLanguage(store,input.language)});
   case 'area-save':{
    const area=input.area&&typeof input.area==='object'?input.area:{};
-   return say(200,{area:saveArea(store,{id:area.id,name:area.name,stake:area.stake,...(area.languages!==undefined?{languages:area.languages}:{})})});
+   // With an id it changes that area, its sources and what they collected staying; its languages stay
+   // unless given. Without one it is a new area, never a second one of a name already followed.
+   const areas=briefAreas(store),changed=area.id!==undefined&&area.id!==null&&area.id!==''?areas.find(a=>a.id===area.id):null;
+   if(area.id!==undefined&&area.id!==null&&area.id!==''&&!changed)return refuse('There is no such area in your brief.');
+   const named=String(area.name??'').trim().toLowerCase(),twin=named?areas.find(a=>a.id!==changed?.id&&a.name.trim().toLowerCase()===named):null;
+   if(twin)return refuse('You already follow '+twin.name+'. Change its name or what is at stake with its Change button.');
+   const languages=area.languages!==undefined?area.languages:changed?changed.languages:undefined;
+   return say(200,{area:saveArea(store,{id:changed?.id,name:area.name,stake:area.stake,...(languages!==undefined?{languages}:{})})});
   }
   case 'area-remove':return say(200,removeArea(store,areaId(input.area)));
   case 'propose':{
