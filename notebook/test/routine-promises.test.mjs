@@ -4,6 +4,7 @@ import {createRequire} from 'node:module';
 import {installStarter} from '../core/starter-workspace.mjs';import {writeRoutinePromise,promiseDue} from '../core/routine-promises.mjs';
 import {STARTING_ROUTINES} from '../core/starting-routines.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+const CLOSE=/\n\nRead: [^\n]*$/;
 const {parsePromise}=createRequire(import.meta.url)('../../tools/promises.js');
 
 // Setup writes the promise of each routine it schedules into work/promises/, once, and never over a
@@ -174,5 +175,5 @@ test('a connection check that stopped running is told as missed by mc-due today 
  const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:OK;
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-missed-check'},{store,settings:{}});
  const content=sentNote(store,result).content;
- assert.match(content.split('\n')[0],/^A promise was not kept: .*Last kept 2026-11-05\.$/);assert.ok(content.endsWith(OK));
+ assert.match(content.split('\n')[0],/^A promise was not kept: .*Last kept 2026-11-05\.$/);assert.ok(content.replace(CLOSE,'').endsWith(OK));
 });

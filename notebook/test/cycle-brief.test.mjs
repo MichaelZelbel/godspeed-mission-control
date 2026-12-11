@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+const CLOSE=/\n\nRead: [^\n]*$/;
 
 // The cycle heads-up (D-321 step 4): one line in her own morning brief two days before the forecast
 // window, only when she switched it on; never a message of its own and never to anyone else.
@@ -30,7 +31,7 @@ test('the notebook\'s own morning brief carries the line word for word on the da
   return 'No fresh health observations are recorded. Your day is open.\n\n'+LINE;
  };
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-cycle'},{store,settings:{}});
- assert.equal(writes,2);assert.ok(sentNote(store,result).content.endsWith(LINE));
+ assert.equal(writes,2);assert.ok(sentNote(store,result).content.replace(CLOSE,'').endsWith(LINE));
 });
 
 test('no line on another day, and none when the heads-up is off',async()=>{

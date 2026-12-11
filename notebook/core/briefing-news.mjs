@@ -116,11 +116,12 @@ export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_rec
 // (brief-items.mjs status, as the brief has it in context.collection): a watch source that failed
 // is named by its label, and each watch topic it could not read by its title. Without it, the
 // topics the pool found partly read are named, as before the collection (2.0.0-beta.44).
-export function thinReasons(check,pool,{fallback=false,sources=null}={}){
+export function thinReasons(check,pool,{fallback=false,sources=null,sourcesInClosing=false}={}){
  const reasons=[];
  if(!check.has_action)reasons.push('nothing waits for your decision');
  if(check.fresh_news<2)reasons.push(pool.fresh<2?'only '+pool.fresh+' fresh news '+(pool.fresh===1?'item':'items')+' came in since '+dayLabel(pool.search_start):'it tells only '+check.fresh_news+' of the '+pool.fresh+' fresh news items');
- if(Array.isArray(sources))for(const source of sources.filter(s=>s.kind==='watch')){
+ // The sources that could not be read are the closing line's to say now (brief-closing.mjs, ticket 16).
+ if(!sourcesInClosing)if(Array.isArray(sources))for(const source of sources.filter(s=>s.kind==='watch')){
   // Not read today at all (a collection still running past the brief's wait) is said too, when the
   // brief follows watch topics (review of #1483).
   if(source.ok===false||(source.ok==null&&pool.topics?.length))reasons.push((source.label||'your watch topics')+' could not be read');
