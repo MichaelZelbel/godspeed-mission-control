@@ -67,6 +67,40 @@ test("'option 2' is the brief's language: German words for a German brief",t=>{
  assert.equal(JSON.parse(fs.readFileSync(file(root,'2026-12-10'),'utf8')).hint,'Tippe eine Option an oder schreibe ihre Nummer.');
 });
 
+test("the hint and the chat's message come in Japanese, Portuguese and German too",t=>{
+ const root=workspace(t);
+ const answer=text=>matchAnswer(text,{root,now:NOW,zone:'UTC'});
+ brief(root,{language:'ja'});
+ assert.equal(JSON.parse(fs.readFileSync(file(root,'2026-12-10'),'utf8')).hint,'選択肢をタップするか、番号を入力してください。');
+ assert.equal(answer('オプション2').words,'今朝のブリーフィングのオプション2を選びます：Call the landlord tomorrow.');
+ brief(root,{language:'pt'});
+ assert.equal(JSON.parse(fs.readFileSync(file(root,'2026-12-10'),'utf8')).hint,'Toque numa opção ou digite o número dela.');
+ assert.equal(answer('opção 3').words,'Escolho a opção 3 do resumo desta manhã: Water the fictional garden today.');
+ brief(root,{language:'de'});
+ assert.equal(JSON.parse(fs.readFileSync(file(root,'2026-12-10'),'utf8')).hint,'Tippe eine Option an oder schreibe ihre Nummer.');
+ assert.equal(answer('Option 2').words,'Ich wähle Option 2 aus dem Briefing von heute Morgen: Call the landlord tomorrow.');
+ assert.equal(matchAnswer('opção 3',{root:(brief(root,{language:'pt'}),root),now:new Date('2026-12-11T07:30:00Z'),zone:'UTC'}).words,'Escolho a opção 3 do resumo de ontem: Water the fictional garden today.');
+});
+
+test('a typed option is recognised in each of the 13 languages, and a number in other digits too',t=>{
+ const typed={en:'option 2',es:'Opción 2',pt:'opção 2',fr:'Option 2',de:'Option 2',it:'opzione 2',nl:'Optie 2',hi:'विकल्प 2',ja:'オプション2',ko:'옵션 2',id:'opsi 2',tr:'seçenek 2',ar:'الخيار 2'};
+ assert.equal(Object.keys(typed).length,13);
+ for(const [language,text] of Object.entries(typed)){
+  const root=workspace(t);brief(root,{language});
+  const found=matchAnswer(text,{root,now:NOW,zone:'UTC'});
+  assert.equal(found?.option,2,language+': '+text);assert.equal(found.via,'number');
+  assert.ok(found.words.includes('Call the landlord tomorrow.'),language);
+  assert.ok(!/[—–]/.test(found.words),language);
+ }
+ const extra={ja:['選択肢２','オプション#2'],ko:['선택지2'],hi:['२','विकल्प २'],ar:['٢','خيار ٢'],tr:['seçenek 2.'],es:['opcion 2']};
+ for(const [language,list] of Object.entries(extra)){
+  const root=workspace(t);brief(root,{language});
+  for(const text of list)assert.equal(matchAnswer(text,{root,now:NOW,zone:'UTC'})?.option,2,language+': '+text);
+ }
+ const root=workspace(t);brief(root,{language:'ja'});
+ for(const text of ['オプション','オプション 2 を見せて','option','2 options','opción 2'])assert.equal(matchAnswer(text,{root,now:NOW,zone:'UTC'}),null,text);
+});
+
 test("a keyboard button's exact text is an answer, and says it came by button",t=>{
  const root=workspace(t);brief(root);
  const button=newestOptions(root).options[0].button;

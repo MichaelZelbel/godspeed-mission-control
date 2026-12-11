@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {words as brief_words, wordTable} from './brief-words.mjs';
 
 export const FOLDER = 'brief-options';
 export const KEEP_DAYS = 30;
@@ -23,17 +24,19 @@ export const BUTTON_MAX = 40;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const FILE = /^(\d{4}-\d{2}-\d{2})\.json$/;
 
-// The words the person sees and types, per language of the brief. A language that is not here
-// falls back to English (the brief's other words tables do the same).
+// The words the person sees and types, per language of the brief: the 13 brief languages, all read from
+// the words table (brief-words.json, keys options.*), so no language is missing.
 //   hint     the one short message the buttons come with
-//   option   the word that names an option when it is typed ("option 2")
-//   choose   the message the chat AI gets; {day} is "this morning's brief" or "yesterday's brief"
-export const WORDS = Object.freeze({
-  en: {hint: 'Tap an option, or type its number.', option: ['option'], thisMorning: "this morning's brief", yesterday: "yesterday's brief",
-    choose: (n, which, text) => `I choose option ${n} of ${which}: ${text}`},
-  de: {hint: 'Tippe eine Option an oder schreibe ihre Nummer.', option: ['option'], thisMorning: 'dem Briefing von heute Morgen', yesterday: 'dem Briefing von gestern',
-    choose: (n, which, text) => `Ich wähle Option ${n} aus ${which}: ${text}`}
+//   option   the words that name an option when it is typed ("option 2"; "opción 2", "オプション2")
+//   choose   the message the chat AI gets; which is "this morning's brief" or "yesterday's brief"
+const wordsOf = language => ({
+  hint: brief_words(language, 'options.hint'),
+  // English is understood in every language too: a person may type "option 2" whatever the brief's language.
+  option: [...new Set([...brief_words(language, 'options.typed-word').split('|'), ...brief_words('en', 'options.typed-word').split('|')])],
+  thisMorning: brief_words(language, 'options.this-morning'), yesterday: brief_words(language, 'options.yesterday'),
+  choose: (n, which, text) => brief_words(language, 'options.choose', {n, which, text})
 });
+export const WORDS = Object.freeze(Object.fromEntries(Object.keys(wordTable['options.hint']).map(language => [language, Object.freeze(wordsOf(language))])));
 const wordsFor = language => WORDS[language] || WORDS.en;
 
 const folderOf = root => path.join(root, '.godspeed', FOLDER);
@@ -108,6 +111,8 @@ export function newestOptions(root) {
   return names.length ? readOptions(root, FILE.exec(names.at(-1))[1]) : null;
 }
 
+// Digits typed in Arabic-Indic, Persian or Devanagari script are the same numbers.
+const latinDigits = text => text.replace(/[\u0660-\u0669\u06F0-\u06F9\u0966-\u096F]/g, c => String([0x660, 0x6F0, 0x966].map(start => c.codePointAt(0) - start).find(d => d >= 0 && d < 10)));
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Whether a message is an answer to the newest brief's options: only a number of one of them (2, 2.,
@@ -127,7 +132,7 @@ export function matchAnswer(text, {root, now = new Date(), zone, anyDay = false}
   let found = brief.options.find(option => normal(option.button || buttonText(option.n, option.text)) === message), via = 'button';
   if (!found) {
     via = 'number';
-    const typed = new RegExp('^(?:#|\\()?(\\d{1,2})[.)]?$|^(?:' + words.option.map(escape).join('|') + ')\\s*#?\\s*(\\d{1,2})[.!]?$', 'i').exec(message);
+    const typed = new RegExp('^(?:#|\\()?(\\d{1,2})[.)]?$|^(?:' + words.option.map(escape).join('|') + ')\\s*#?\\s*(\\d{1,2})[.!]?$', 'i').exec(latinDigits(message));
     const n = typed ? Number(typed[1] ?? typed[2]) : null;
     found = n === null ? null : brief.options.find(option => option.n === n);
   }
