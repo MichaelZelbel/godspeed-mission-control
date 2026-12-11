@@ -309,10 +309,15 @@ test('a search carries only the source\'s phrasing',async t=>{
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
 const havePython=spawnSync(python,['--version']).status===0;
 const helper=fileURLToPath(new URL('../assistant-files/web-search.py',import.meta.url));
-function fakeHermesSource(root){
- const source=path.join(root,'fictional-hermes-source');
+// A Hermes folder of its own, with its own hermes_bootstrap.py as a real one has: Hermes's real bootstrap
+// puts its own folder first on Python's path (harden_import_path), so on a computer whose Python can
+// import the real Hermes (the server image) a folder without one would load the real Hermes's tools.
+function fakeHermesSource(root,{broken=false}={}){
+ const source=path.join(root,broken?'broken-hermes-source':'fictional-hermes-source');
  fs.mkdirSync(path.join(source,'tools'),{recursive:true});
+ fs.writeFileSync(path.join(source,'hermes_bootstrap.py'),'# stand-in for Hermes\'s bootstrap\n');
  fs.writeFileSync(path.join(source,'tools','__init__.py'),'');
+ if(broken){fs.writeFileSync(path.join(source,'tools','web_tools.py'),'raise ImportError("a fictional Hermes without its web search")\n');return source;}
  fs.writeFileSync(path.join(source,'tools','web_tools.py'),[
   'import json, os',
   'def _configured_backend(key="backend"):',
@@ -338,8 +343,8 @@ test('web-search.py runs Hermes\'s web_search_tool for one query and says whethe
  assert.deepEqual([keyed.backend,keyed.own_key],['tavily',true]);
  assert.equal(JSON.stringify(keyed).includes('fictional-key'),false,'the key itself is never said');
  assert.equal(ask('fictional robots',{FICTIONAL_SEARCH_BACKEND:'tavily'}).own_key,false,'named, but no key');
- const missing=spawnSync(python,['-I',helper,path.join(root,'nothing-here')],{input:'{"query":"x"}',encoding:'utf8',timeout:60000});
- assert.equal(JSON.parse(missing.stdout.trim()).ok,false);
+ const missing=spawnSync(python,['-I',helper,fakeHermesSource(root,{broken:true})],{input:'{"query":"x"}',encoding:'utf8',timeout:60000});
+ assert.deepEqual(JSON.parse(missing.stdout.trim()),{ok:false,error:'Hermes\'s web search could not be loaded (ImportError).'});
  // The search source through the real helper, the real child runner and the stand-in Hermes.
  const store=new Store(root);
  t.after(useWorldTools({hermes:()=>({executable:'hermes',home:path.join(root,'home'),python,source}),run:runChild,now:()=>Date.parse(NOW),sleep:async()=>{}}));
