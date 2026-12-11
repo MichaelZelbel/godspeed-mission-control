@@ -77,15 +77,18 @@ export function savedBriefToday(store,now=new Date()){
 }
 
 const briefRequests=JSON.parse(fs.readFileSync(new URL('../assistant-files/godspeed-reply/brief-requests.json',import.meta.url),'utf8'));
-const BRIEF_REQUESTS=Object.fromEntries(Object.entries(briefRequests.asks).map(([language,asks])=>[language,new Set(asks)]));
+// A message and the list of asks are compared in one plain form: composed characters (Devanagari
+// nukta, accents typed apart), no Arabic vowel marks or stretching, one letter for every alef.
+const fold=text=>text.normalize('NFC').replace(/[\u064B-\u065F\u0640]/g,'').replace(/[\u0622\u0623\u0625]/g,'\u0627');
+const BRIEF_REQUESTS=Object.fromEntries(Object.entries(briefRequests.asks).map(([language,asks])=>[language,new Set(asks.map(fold))]));
 const BRIEF_REQUEST_FRAMES=Object.fromEntries(Object.entries(briefRequests.frames).map(([language,frames])=>[language,frames.map(frame=>new RegExp(frame))]));
 
 export function asksForTodaysBrief(text){return Boolean(briefRequestLanguage(text));}
 
-// The language ('en', 'de') of a message that only asks for today's brief, else null.
+// The language (one of the 13 brief languages) of a message that only asks for today's brief, else null.
 export function briefRequestLanguage(text){
  if(typeof text!=='string'||[...text].length>80)return null;
- const plain=text.toLowerCase().replaceAll('’',"'").replace(/[^\p{L}\p{N}_\s']/gu,' ').replace(/\s+/g,' ').trim();
+ const plain=fold(text.toLowerCase().replaceAll('’',"'")).replace(/[^\p{L}\p{M}\p{N}_\s']/gu,' ').replace(/\s+/g,' ').trim();
  for(const language of Object.keys(BRIEF_REQUESTS)){
   const candidates=new Set([plain]);
   for(const frame of BRIEF_REQUEST_FRAMES[language])for(const candidate of [...candidates])candidates.add(candidate.replace(frame,'').trim());
