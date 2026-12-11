@@ -95,6 +95,7 @@ import {plainAIError,connectionTestError} from '../core/ai-outcome.mjs';
 import {MEDIA_CARRY_MAX_MB,MEDIA_PRESENCE_BATCH_SIZE,MEDIA_UPLOAD_MAX_BYTES,MEDIA_UPLOAD_MAX_MB,MEDIA_UPLOAD_REQUEST_EXTRA_BYTES} from '../shared/media-limits.mjs';
 import {spendGuardStatus,saveSpendGuardSettings} from '../core/spend-guard.mjs';
 import {sentBrief,sentBriefDays,isDay as isBriefDay,briefToday,KEEP_DAYS as SENT_BRIEF_DAYS} from '../core/brief-sent.mjs';
+import {briefSettingsView,briefSettingsOperation,briefLinkedin} from '../core/brief-settings.mjs';
 
 // A backup AI is another service than the main AI, in Settings and in /backupai alike: when one
 // service fails, its other models and keys usually fail with it, and Hermes counts the same service
@@ -135,7 +136,7 @@ export function userFacing(error, roots = []) {
   return message || null;
 }
 // The POST routes that act on Hermes' routines; with no verified assistant setup they answer why (#524).
-const ASSISTANT_ROUTES=['/api/owner','/api/routines/switch','/api/delivery','/api/setup','/api/jobs/run','/api/jobs/update','/api/jobs/add'];
+const ASSISTANT_ROUTES=['/api/owner','/api/routines/switch','/api/delivery','/api/setup','/api/jobs/run','/api/jobs/update','/api/jobs/add','/api/brief/settings'];
 // What is wrong with assistant.json, in plain words. An empty file still "cannot be read" with the
 // original runtime off, as before; with it on, unconnectedAssistant says it is empty (#524, 13 November 2026).
 const unreadableAssistant=file=>`The assistant setup in ${file} cannot be read. Run the Godspeed installer again to set up the assistant. Until then the assistant cannot answer.`;
@@ -1027,6 +1028,23 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(req.method==='GET')return send(res,200,{available:true,...scheduler.notifications()});
         if(req.method==='POST')return send(res,200,{available:true,...await scheduler.setNotifications(JSON.parse(await body(req,4096)))});
         return send(res,405,{error:'Use GET or POST'});
+      }
+      // SETTINGS > MORNING BRIEF (2.0.0-beta.44, ticket 18; core/brief-settings.mjs), for the owner only. The
+      // body is read here and never logged: a calendar's secret address travels in it, straight to
+      // addCalendarLink. A body that is not JSON is refused without its text (JSON.parse quotes a piece of it).
+      if(route==='/api/brief/settings'||route==='/api/brief/settings/linkedin'){
+        if(!auth.authorized(req))return send(res,403,{error:'Sign in as the owner to change the morning brief.'});
+        if(!originalRuntime||assistantMissing){if(req.method==='GET')return send(res,200,{available:false});return send(res,400,{error:assistantProblem||'The morning brief is set where Hermes runs your assistant; this notebook has none.'});}
+        if(route==='/api/brief/settings/linkedin'){if(req.method!=='GET')return send(res,405,{error:'Use GET'});return send(res,200,await briefLinkedin());}
+        if(req.method==='GET')return send(res,200,briefSettingsView({store,scheduler}));
+        if(req.method!=='POST')return send(res,405,{error:'Use GET or POST'});
+        let input;
+        try{input=JSON.parse(await body(req,65536));}
+        catch(error){const tooLarge=error?.message==='Request is too large';return send(res,tooLarge?413:400,{error:tooLarge?'The request is too large.':'The request was not valid JSON.'});}
+        // A preview searches for minutes: a page that is closed stops it.
+        const stop=new AbortController();res.once('close',()=>{if(!res.writableEnded)stop.abort();});
+        const answer=await briefSettingsOperation(input,{store,scheduler,provider:domains.provider,signal:stop.signal});
+        return send(res,answer.status,answer.body);
       }
       if(route==='/api/workouts'){
         if(!originalRuntime||!workouts)return send(res,200,{available:false,connected:false,rows:0,minute:null,last_run:null,problems:[],routine:null});

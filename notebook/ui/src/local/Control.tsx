@@ -17,6 +17,7 @@ import {AboutTab} from '@/components/settings/AboutTab';
 import {ConnectAI} from './ConnectAI';
 import {VoiceReplies} from './VoiceReplies';
 import {PhoneHealth} from './PhoneHealth';
+import {MorningBrief} from './MorningBrief';
 // A routine Settings offers: a kind's name, or {kind,label} with the original assistant.
 const kindOf=(k:any)=>typeof k==='string'?k:k?.kind||'';
 async function call(route:string,body?:any){const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw new Error(data.error);return data;}
@@ -86,6 +87,7 @@ export default function Control(){
   },[location.hash]);
   return <div className="max-w-4xl space-y-6"><h1 className="text-2xl font-bold">Settings</h1><p>Manage your notebook, assistant and connected devices.</p>
     <p role="alert" className="text-red-400">{error}</p>
+    <MorningBrief/>
     <ConnectAI/>
     <p className="text-sm text-muted-foreground">Bring in notes from elsewhere: <Link className="underline" to="/dashboard/settings/import">Import from Menerio</Link></p>
     <NewRulesSetting/>
