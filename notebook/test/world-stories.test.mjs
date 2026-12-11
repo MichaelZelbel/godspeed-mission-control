@@ -180,6 +180,22 @@ test('the same input twice gives the same output', () => {
  assert.deepEqual(a.areas.map(x=>x.stories.map(s=>s.key)),b.areas.map(x=>x.stories.map(s=>s.key)));
 });
 
+test('several remembered entries are folded before deciding, and a bad date does not wipe memory', () => {
+ const day1=worldStories({areas,sources,now:NOW,items:[item('s-maker','https://aurora.example/p','Aurora Muse and Hermes announced','2026-12-09T04:00:00Z','feed')]});
+ const told=markTold(day1.memory,[day1.areas[0].stories[0].key],'2026-12-09');
+ const other={...told.told[0],key:'st-other',told_primary:false,links:['elsewhere.com/z'],signature:{titles:[],names:[]}};
+ const mem={...told,told:[...told.told,other]};
+ const out=worldStories({areas,sources,memory:mem,now:NOW,items:[item('s-maker','https://aurora.example/p','Aurora Muse and Hermes announced','2026-12-09T04:00:00Z','feed'),item('s-en','https://elsewhere.com/z','Aurora Muse and Hermes announced','2026-12-09T05:00:00Z')]});
+ assert.equal(out.areas[0].stories.length,0);
+ assert.throws(()=>worldStories({areas,sources,memory:told,now:'not a date',items:[]}));
+ assert.throws(()=>markTold(told,[],'nonsense'));
+});
+
+test('only a leading or trailing amp segment is dropped from an address', () => {
+ assert.notEqual(addressKey('https://x.com/tags/amp/news'),addressKey('https://x.com/tags/news'));
+ assert.equal(addressKey('https://x.com/a/amp'),addressKey('https://x.com/a'));
+});
+
 test('memory is loaded and saved under .godspeed/brief-stories.json', () => {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-stories-'));
  assert.deepEqual(loadStoryMemory(root).told,[]);

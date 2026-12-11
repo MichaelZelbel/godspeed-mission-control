@@ -32,7 +32,7 @@ export function addressKey(link){
  try{url=new URL(String(link).trim());}catch{return null;}
  if(!/^https?:$/.test(url.protocol))return null;
  const host=url.host.toLowerCase().replace(/^www\./,'');
- let pathname=url.pathname.replace(/\/amp(?=\/|$)/gi,'').replace(/\.amp(?=\.\w+$|$)/i,'').replace(/\/+$/,'');
+ let pathname=url.pathname.replace(/^\/amp(?=\/)/i,'').replace(/\/amp\/*$/i,'').replace(/\.amp(?=\.\w+$|$)/i,'').replace(/\/+$/,'');
  const query=[...url.searchParams].filter(([k])=>!TRACKING.test(k)).map(([k,v])=>k+'='+v).sort().join('&');
  return host+pathname+(query?'?'+query:'');
 }
@@ -204,16 +204,15 @@ function matches(story,entry){
 
 // What changed since the story was told, or null (then it stays out of today's brief).
 function changeSince(story,entries){
- let changed=null;
- for(const entry of entries){
-  if(story.primary&&!entry.told_primary)return 'maker';
-  if(story.big&&story.independent>=2*(entry.told_independent||0)&&story.independent>(entry.told_independent||0))changed='wider';
- }
- return changed;
+ if(story.primary&&!entries.some(e=>e.told_primary))return 'maker';
+ const before=Math.max(0,...entries.map(e=>e.told_independent||0));
+ return story.big&&story.independent>before&&story.independent>=2*before?'wider':null;
 }
 
 const emptyMemory=()=>({version:1,told:[],pending:[]});
 function prune(memory,nowMs){
+ // An unreadable date must never wipe what was told: refuse loudly instead.
+ if(!Number.isFinite(nowMs))throw new Error('world stories need a valid date for now');
  const base={...emptyMemory(),...(memory||{})};
  base.told=(base.told||[]).filter(e=>e&&Number.isFinite(dayMs(e.told_on))&&(nowMs-dayMs(e.told_on))/DAY_MS<=MEMORY_DAYS);
  return base;
