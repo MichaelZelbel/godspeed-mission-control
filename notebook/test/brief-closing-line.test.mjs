@@ -17,6 +17,8 @@ import {checkDraft,renderBrief} from '../core/brief-shape.mjs';
 import {registerCollector} from '../core/brief-collectors.mjs';
 import {saveBriefSource,setObservedState,readStatus,briefSources} from '../core/brief-items.mjs';
 import {collectAll} from '../scripts/brief-collect.mjs';
+import {sentNote} from './sent-brief.mjs';
+import {sentFolder} from '../core/brief-sent.mjs';
 
 const CODES=['en','es','pt','fr','de','it','nl','hi','ja','ko','id','tr','ar'];
 const NOW=new Date('2026-12-11T06:00:00Z'),ZONE='UTC';
@@ -134,7 +136,7 @@ const HEALTH='No fresh fictional health observations are available.';
 const brief=async(store,query,order=[])=>{
  const provider=async input=>{if(input.kind==='brief-verification')return pass;if(input.kind==='morning-brief'){order.push(input);return HEALTH+'\n\nRead: a line the writer made up.';}return HEALTH;};
  const result=await briefing({kind:'morning-brief',id:'brief-1464'},{store,query,provider,now:NOW});
- return {result,note:result.record_id?store.get('notes',result.record_id):null};
+ return {result,note:result.brief_day?sentNote(store,result):null};
 };
 const collector=(t,kind,module)=>{const undo=registerCollector(kind,module);t.after(undo);};
 
@@ -208,7 +210,7 @@ test('a second identical brief on the same day is still caught, closing line and
  const first=await brief(store,query);
  const saved=first.note;
  // The first brief is saved with its closing line and, as the routine adds it, a late line.
- store.save('notes',{...saved,content:saved.content+'\n\nThis brief is late: it was due at 05:00 and was written at 07:00, because the computer was off or asleep.'});
+ {const file=path.join(sentFolder(store.root),saved.brief_day+'.json');const day=JSON.parse(fs.readFileSync(file,'utf8'));day.text+='\n\nThis brief is late: it was due at 05:00 and was written at 07:00, because the computer was off or asleep.';fs.writeFileSync(file,JSON.stringify(day));}
  await assert.rejects(brief(store,query),/same note was already saved today/);
  const {withoutProgramLines}=await import('../core/brief-closing.mjs');
  assert.equal(withoutProgramLines(saved.content+'\n\nThis brief is late: it was due at 05:00 and was written at 07:00, because the computer was off or asleep.'),withoutProgramLines(saved.content));

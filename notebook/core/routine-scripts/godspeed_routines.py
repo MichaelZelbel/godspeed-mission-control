@@ -1258,7 +1258,8 @@ def coach(c, command):
 
 # Every other routine's words are recorded as printed (record); the two 15-minute routines record a
 # notice themselves, when it is written (tick). These print nothing for the person or feed an agent job.
-NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect")
+# "brief" is here too: the brief as sent stays on this computer (brief-sent.mjs), never in a synced message.
+NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect", "brief")
 
 
 def connection_check(c):

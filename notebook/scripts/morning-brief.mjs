@@ -40,6 +40,7 @@ import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
 import {lateLine,jobsOf} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
+import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
@@ -102,13 +103,14 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  if(!ai)throw Error('The morning brief has no AI to write with: connect one in Settings, Your AI.');
  const notices=[];
  const result=await briefing({id:'morning-brief',kind:'morning-brief'},{store,query,provider:ai,now,notices});
- const note=result.record_id?store.get('notes',result.record_id):null;
- let text=note?String(note.content||'').trim():'';
+ // The brief as sent is kept on this computer (core/brief-sent.mjs), not as a note.
+ const note=result.brief_day?sentBrief(store.root,result.brief_day):null;
+ let text=note?String(note.text||'').trim():'';
  if(note&&late){
   const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json')),home=descriptor?.home||env.HERMES_HOME;
   let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
-  if(line){text=line+'\n\n'+text;store.save('notes',{...note,content:text,late_line:line});}
+  if(line){text=line+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
  return {result,existing:false,text,notices};
 }

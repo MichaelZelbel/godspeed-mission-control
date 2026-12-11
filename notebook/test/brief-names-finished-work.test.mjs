@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {briefing} from '../core/briefing.mjs';
 import {plainTitle,finishedWork,finishedLine,nextLineError,NEXT_VERBS} from '../core/briefing-done.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 
 // A morning brief names the work finished and checked since the last one by its title (#377; owner's
 // decision on PR #449). The first-day scenario's real brief (scenarios run 43070186384) said only that
@@ -12,7 +13,7 @@ const setup=name=>{const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'g
 const run=async({store,query},{now='2026-11-12T07:00:00Z',draft=REAL_DRAFT,id='brief-finished'}={})=>{
  const seen=[];const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the sources and the reader.'};seen.push(input);return draft;};
  const result=await briefing({id},{store,query,provider,now:new Date(now)});
- return {content:store.get('notes',result.record_id).content,seen};
+ return {content:sentNote(store,result).content,seen};
 };
 
 test('a work title reads without its file path, inline code or card ID',()=>{
@@ -102,7 +103,7 @@ const goalSetup=(name,title)=>{const store=new Store(fs.mkdtempSync(path.join(os
 const brief=async(env,id,drafts)=>{
  const seen=[];const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the sources and the reader.'};seen.push(input);return drafts[Math.min(seen.length-1,drafts.length-1)];};
  const result=await briefing({id},{store:env.store,query:env.query,provider,now:new Date('2026-11-12T07:00:00Z')});
- return {content:env.store.get('notes',result.record_id).content,seen,receipts:env.store.list('job_receipts').filter(r=>r.job_id===id),repairs:env.store.list('work_items').filter(r=>r.kind==='repair')};
+ return {content:sentNote(env.store,result).content,seen,receipts:env.store.list('job_receipts').filter(r=>r.job_id===id),repairs:env.store.list('work_items').filter(r=>r.kind==='repair')};
 };
 
 test('a brief for a goal that is not an emergency kit keeps its ordinary next action, with no rewrite',async()=>{

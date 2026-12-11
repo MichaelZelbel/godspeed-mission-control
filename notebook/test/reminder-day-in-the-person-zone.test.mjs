@@ -9,6 +9,7 @@ import {Store} from '../core/records/store.mjs';import {QueryService} from '../c
 import {personalOperation} from '../core/personal-operations.mjs';import {dueRows} from '../core/native-due.mjs';
 import {zonedToUtc} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {briefing} from '../core/briefing.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 
 function withClock(iso,body){
  const RealDate=Date,at=RealDate.parse(iso);
@@ -57,7 +58,7 @@ for(const c of cases)test('a reminder that starts today is said, and one whose l
   const made=await briefing({id:'brief-day-'+c.zone},{store,query,provider:capture,now:new Date()});
   assert.ok(seen.deadlines.some(d=>d.native_slug==='start-the-fictional-garden'),'the brief has the reminder that starts today');
   assert.ok(seen.deadlines.some(d=>d.native_slug==='file-the-fictional-form'),'and the one that ends today');
-  const content=store.get('notes',made.record_id).content;
+  const content=sentNote(store,made).content;
   assert.doesNotMatch(content,/overdue/i);
  });
 });
@@ -72,7 +73,7 @@ test('the brief says a last day far ahead as the person\'s own day, ahead of UTC
    store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
    const failing=async input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:true,reason:'Fictional sources checked.'}:{passed:false,reason:'No useful action',rejection_scope:'non-source',rejected_source_ids:[]}):'Unsupported draft.';
    const made=await briefing({id:'brief-words-'+zone},{store,query,provider:failing,now:new Date()});
-   const content=store.get('notes',made.record_id).content;
+   const content=sentNote(store,made).content;
    assert.match(content,new RegExp('^Send the fictional \\w+ is due on '+word+'\\.$','m'),zone+': '+content);
   });
  }
