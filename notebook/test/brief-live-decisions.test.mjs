@@ -6,6 +6,7 @@ import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
 
 const now=new Date('2026-11-17T08:00:00Z');
 const checked=input=>input.kind==='brief-verification'?{passed:true,reason:'Fixture checked the bounded sources.'}:null;
@@ -28,7 +29,7 @@ test('the briefing exposes only today\'s current decision and delivered pending 
   return 'No fresh health observations are available. Alpha and Beta are waiting for your decision.\n\nNext: choose Alpha or Beta.';
  };
  const result=await briefing({id:'brief-live'},{store,query,provider,now});
- const text=store.get('notes',result.record_id).content;assert.match(text,/Alpha and Beta/);assert.doesNotMatch(text,/seven|Answered|Expired/i);
+ const text=sentNote(store,result).content;assert.match(text,/Alpha and Beta/);assert.doesNotMatch(text,/seven|Answered|Expired/i);
 });
 
 test('a waiting step answered during verification invalidates the draft',async()=>{
