@@ -2,7 +2,7 @@
 
 WHY (9 November 2026, #336): asked "today's brief" in Telegram, the model wrote a briefing of its own
 instead of the one the notebook saved, although its recipe says to show `godspeed-brief`'s text word
-for word. A message that only asks for today's brief, in English or German, is now answered here,
+for word. A message that only asks for today's brief, in any of the 13 brief languages, is now answered here,
 before the gateway hands it to the model (Hermes' pre_gateway_dispatch hook): with the briefing saved
 today, word for word, or with one sentence that none is saved. Nothing is written: `godspeed-brief
 --saved` only reads. Anything else, a message from anyone but the one owner, or a read that fails,
@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 
 _spec = importlib.util.spec_from_file_location("godspeed_reply_language",
                                                os.path.join(os.path.dirname(os.path.abspath(__file__)), "language.py"))
@@ -25,18 +26,29 @@ READ_SECONDS = 20
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "brief-requests.json"), encoding="utf-8") as _source:
     _requests = json.load(_source)
-ASKS = _requests["asks"]
+
+
+def _fold(text):
+    """One plain form for a message and the asks: composed characters, no Arabic vowel marks or
+    stretching, one letter for every alef (the same as briefing.mjs)."""
+    text = unicodedata.normalize("NFC", text)
+    text = "".join(c for c in text if not ("\u064b" <= c <= "\u065f" or c == "\u0640"))
+    return re.sub("[\u0622\u0623\u0625]", "\u0627", text)
+
+
+ASKS = {language: {_fold(ask) for ask in asks} for language, asks in _requests["asks"].items()}
 FRAMES = _requests["frames"]
 NONE_TODAY = {"en": "No morning briefing is saved for today.",
               "de": "Für heute ist kein Morgenbriefing gespeichert."}
 
 
 def asks_for_brief(text):
-    """Whether the message asks only for today's brief, in English or German."""
+    """Whether the message asks only for today's brief, in any of the 13 brief languages."""
     if not isinstance(text, str) or len(text) > 80:
         return False
-    plain = text.lower().replace("’", "'")
-    plain = re.sub(r"[^\w\s']", " ", plain)
+    plain = _fold(text.lower().replace("’", "'"))
+    # Letters, digits and the marks that belong to letters (Hindi vowel signs); everything else is a space.
+    plain = "".join(c if (c.isalnum() or c in "_'" or c.isspace() or unicodedata.category(c).startswith("M")) else " " for c in plain)
     plain = re.sub(r"\s+", " ", plain).strip()
     for language, asks in ASKS.items():
         candidates = {plain}
