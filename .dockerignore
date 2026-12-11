@@ -10,3 +10,4 @@ notebook/dist
 **/*.log
 **/.env
 **/.env.*
+.test-tmp/

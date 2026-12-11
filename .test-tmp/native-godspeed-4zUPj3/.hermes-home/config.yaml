@@ -1,6 +1,0 @@
-terminal:
-  cwd: "C:/godspeed/dev/gmc-wt-b44-25/.test-tmp/native-godspeed-4zUPj3"
-mcp_servers:
-  notebook:
-    url: http://127.0.0.1:47831/mcp
-timezone: "Europe/Berlin"
