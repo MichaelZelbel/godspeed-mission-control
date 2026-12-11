@@ -21,8 +21,9 @@ import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {dayOf} from '../core/trackers.mjs';
 import {scrubCredentials} from '../core/runtime.mjs';
-import {briefSources,addItems,readItems,countItems,readStatus,writeStatus,pruneItems,takeCollectLock,collectedOn} from '../core/brief-items.mjs';
+import {briefSources,addItems,readItems,countItems,readStatus,writeStatus,pruneItems,takeCollectLock,collectedOn,forgetSource} from '../core/brief-items.mjs';
 import {collectorFor,DEFAULT_TIMEOUT_MS} from '../core/brief-collectors.mjs';
+import {prepareMailSources} from '../core/brief-mail.mjs';
 
 // How much longer than the longest source a caller waits for a running collection.
 export const LOCK_MARGIN_MS=5000;
@@ -49,7 +50,9 @@ async function collectOne({store,query,provider,source,collector,previous,now,to
   const found=await Promise.race([Promise.resolve().then(()=>collector.collect({store,query,provider,source,since,now,signal:controller.signal})),limit]);
   const items=Array.isArray(found)?found:Array.isArray(found?.items)?found.items:null;
   if(!items)return failed('failed','It returned no list of what it found.');
-  return {...base,ok:true,error_kind:null,error:null,items,own:ownStatus(Array.isArray(found)?null:found.status)};
+  // A collector may count what it left out itself (LinkedIn mail of a template it does not know): that is added to the list's own count.
+  const lefts=Number(Array.isArray(found)?0:found.status?.left_out);
+  return {...base,ok:true,error_kind:null,error:null,items,own:ownStatus(Array.isArray(found)?null:found.status),collector_left_out:Number.isInteger(lefts)&&lefts>0?lefts:0};
  }catch(error){return failed(errorKind(error),sentence(error));}
  finally{clearTimeout(timer);controller.abort();}
 }
@@ -60,6 +63,8 @@ async function collectOne({store,query,provider,source,collector,previous,now,to
 export async function collectAll({root,store=null,query=null,provider=null,now=new Date(),only=null,missing=false,waitMs=null}={}){
  store||=new Store(root,{device:machineDevice(root).id});query||=new QueryService(store);
  const zone=zoneOf(store),today=dayOf(now,zone);
+ // A connected Gmail brings its two sources, a disconnected one has what it brought deleted (brief-mail.mjs). Never stops a collection.
+ try{prepareMailSources(store);}catch(error){console.error('The Gmail sources of the brief could not be prepared: '+sentence(error));}
  const wanted=briefSources(store).filter(s=>s.enabled!==false&&(!only||only.includes(s.id)));
  const collectors=new Map(await Promise.all(wanted.map(async s=>[s.id,await collectorFor(s.kind).catch(()=>null)])));
  const longest=Math.max(DEFAULT_TIMEOUT_MS,...[...collectors.values()].filter(Boolean).map(c=>c.timeoutMs));
@@ -77,10 +82,10 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
   const latest=readStatus(store.root);
   for(const run of runs){
    if(!defined.has(run.source))continue;
-   const {items,own,...entry}=run;
+   const {items,own,collector_left_out=0,...entry}=run;
    if(entry.ok)try{
     const stored=addItems(store.root,{source:todo.find(s=>s.id===run.source),day:today,items,now});
-    Object.assign(entry,{count:stored.count,left_out:stored.left_out},own);
+    Object.assign(entry,{count:stored.count,left_out:stored.left_out+collector_left_out},own);
    }catch(error){Object.assign(entry,{ok:false,error_kind:'not-kept',error:sentence(error),count:countItems(store.root,run.source,today),left_out:0});}
    latest[run.source]=entry;results.push(entry);
   }
@@ -122,8 +127,20 @@ async function main(root){
   process.exit(1);
  }
 }
+// Disconnecting a source's mailbox (tools/mc-mail.js disconnect gmail): the items and the status of each source named are deleted
+// at once. It waits, up to the longest time limit, for a collection that is running, so one that read the mailbox just before
+// cannot write its items back afterwards.
+export async function forgetSources({root,ids}){
+ const lock=await takeCollectLock(root,{waitMs:DEFAULT_TIMEOUT_MS*3+LOCK_MARGIN_MS});
+ try{for(const id of ids)forgetSource(root,id);}finally{lock?.release();}
+ return ids;
+}
+
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
  const at=process.argv.lastIndexOf('--godspeed'),root=(at>0&&process.argv[at+1])||process.env.GODSPEED_WORKSPACE||process.env.GODSPEED_ROOT;
  if(!root){console.error('The brief collection does not know which mission control to read (GODSPEED_WORKSPACE).');process.exit(2);}
- main(root);
+ const forget=process.argv.flatMap((arg,i)=>arg==='--forget'&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(process.argv[i+1]||'')?[process.argv[i+1]]:[]);
+ if(forget.length){
+  forgetSources({root:path.resolve(root),ids:forget}).then(()=>process.exit(0),error=>{console.error('The collected items could not be deleted: '+sentence(error));process.exit(1);});
+ }else main(root);
 }
