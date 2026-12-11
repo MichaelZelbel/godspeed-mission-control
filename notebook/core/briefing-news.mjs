@@ -119,7 +119,9 @@ export function thinReasons(check,pool,{fallback=false,sources=null}={}){
  if(!check.has_action)reasons.push('nothing waits for your decision');
  if(check.fresh_news<2)reasons.push(pool.fresh<2?'only '+pool.fresh+' fresh news '+(pool.fresh===1?'item':'items')+' came in since '+dayLabel(pool.search_start):'it tells only '+check.fresh_news+' of the '+pool.fresh+' fresh news items');
  if(Array.isArray(sources))for(const source of sources.filter(s=>s.kind==='watch')){
-  if(source.ok===false)reasons.push((source.label||'your watch topics')+' could not be read');
+  // Not read today at all (a collection still running past the brief's wait) is said too, when the
+  // brief follows watch topics (review of #1483).
+  if(source.ok===false||(source.ok==null&&pool.topics?.length))reasons.push((source.label||'your watch topics')+' could not be read');
   else for(const topic of Array.isArray(source.unread)?source.unread:[])reasons.push((topic.title||'a news source')+' could not be read');
  }
  else for(const topic of pool.topics.filter(t=>t.status==='partial'))reasons.push((topic.title||'a news source')+' could not be read');

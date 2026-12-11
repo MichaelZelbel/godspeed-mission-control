@@ -1,12 +1,10 @@
 import {visibleRows} from './visibility.mjs';
 import {hash} from './records/store.mjs';
 import {briefCollection} from '../scripts/brief-collect.mjs';
-import {watchNews} from './brief-collectors/watch.mjs';
-import {briefDayOf} from './briefing-news.mjs';
+import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords} from './brief-language.mjs';
-import {watchCommand} from './watch-commands.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
@@ -16,7 +14,7 @@ import {carriedRoot} from './media-store.mjs';
 import {QueryService} from './query.mjs';
 import {checkVoice,describeVoiceHits} from './voice-check.mjs';
 import {ruleRefusals,describeRefusal,cutRefused,applyFindings,validFindings} from './briefing-cut.mjs';
-import {newsWindow,classify,newsPool,freshLinks,ensureAgeLabels,thinCheck,thinReasons,newsLink,THIN_POOL} from './briefing-news.mjs';
+import {briefDayOf,ensureAgeLabels,thinCheck,thinReasons,newsLink} from './briefing-news.mjs';
 import {recipeContext} from './recipe-context.mjs';
 import {fileContext} from './context.mjs';
 import {waitingSteps} from './waiting-steps.mjs';
@@ -161,7 +159,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const voiceFile=path.join(store.root,'profile','voice.md'),voice=fs.existsSync(voiceFile)?fs.readFileSync(voiceFile,'utf8'):null;
  // A line Godspeed requires word for word that breaks those same rules is left out and reported (issue #117).
  const leftOut=[];
- const watch=visibleRows(query,'watch_topics').filter(t=>!t.paused&&t.include_in_brief);
+ const watch=briefTopics(query);
  // The brief fetches nothing while it writes (2.0.0-beta.44, #1449). Every source is collected before
  // it (scripts/brief-collect.mjs), and one not collected today (a computer that was off, a routine
  // that did not run) is collected now, through the same runner and lock, before anything is written.
