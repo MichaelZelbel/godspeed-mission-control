@@ -93,6 +93,7 @@ export class TelegramConnection{
     const zone=browserZone(timezone)||(same?old.timezone:null),web=browserAddress(address)||(same?old.web_address:null);
     this.write({token,bot_id:me.id,username:me.username,name:me.first_name||me.username,start_code:same&&old.start_code?old.start_code:randomBytes(24).toString('base64url'),connected_at:same?old.connected_at:new Date().toISOString(),
       ...(zone?{timezone:zone}:{}),...(web?{web_address:web}:{})});
+    this.dropPairing();
     return this.status();
   }
   // Runs Hermes' onboarding code once and returns its one JSON line, or null when it cannot run.
@@ -111,11 +112,14 @@ export class TelegramConnection{
     if(!this.available)throw fail('Telegram is not connected from this page on this server.',409);
     fs.mkdirSync(this.dir,{recursive:true,mode:0o700});
     const made=await this.helper(['create']);
-    if(!made||made.error||typeof made.pairing_id!=='string'||typeof made.poll_token!=='string'||typeof made.deep_link!=='string'){this.dropPairing();return {quick:false};}
+    // The two addresses go to the owner's browser and phone, so only Telegram's own are passed on.
+    const telegramLink=(value,schemes)=>{try{const url=new URL(String(value));return schemes.includes(url.protocol)&&(url.protocol==='tg:'||['t.me','telegram.me'].includes(url.hostname))?url.href:null;}catch{return null;}};
+    const link=telegramLink(made?.deep_link,['https:']),code=made?.qr_payload?telegramLink(made.qr_payload,['https:','tg:']):link;
+    if(!made||made.error||typeof made.pairing_id!=='string'||typeof made.poll_token!=='string'||!link||!code){this.dropPairing();return {quick:false};}
     const zone=browserZone(timezone),web=browserAddress(address);
     this.writePairing({pairing_id:made.pairing_id,poll_token:made.poll_token,started_at:this.clock(),...(zone?{timezone:zone}:{}),...(web?{web_address:web}:{})});
     this.lastPoll=0;
-    return {quick:true,deep_link:made.deep_link,qr_payload:typeof made.qr_payload==='string'&&made.qr_payload?made.qr_payload:made.deep_link,expires_at:typeof made.expires_at==='string'?made.expires_at:null};
+    return {quick:true,deep_link:link,qr_payload:code,expires_at:typeof made.expires_at==='string'?made.expires_at:null};
   }
   // Asked again and again by the page: the service itself is asked at most every two seconds, for
   // at most three minutes. When the bot is made, its token goes into today's connect().
@@ -129,7 +133,7 @@ export class TelegramConnection{
     this.polling=this.helper(['poll',pairing.pairing_id,'-'],{stdin:pairing.poll_token+'\n'});
     let answer;try{answer=await this.polling;}finally{this.polling=null;}
     if(!answer?.ready||typeof answer.token!=='string')return {state:'waiting'};
-    this.dropPairing();
+    // The pairing stays until connect() has the bot: a Telegram blip must not orphan the bot just made.
     return {state:'connected',status:await this.connect(answer.token,{timezone:pairing.timezone,address:pairing.web_address})};
   }
   dropPairing(){fs.rmSync(this.file('pairing.json'),{force:true});}
@@ -139,7 +143,7 @@ export class TelegramConnection{
   }
   disconnect(){
     if(!this.available)throw fail('Telegram is not connected from this page on this server.',409);
-    fs.rmSync(this.file('connection.json'),{force:true});fs.rmSync(this.file('setup.json'),{force:true});
+    fs.rmSync(this.file('connection.json'),{force:true});fs.rmSync(this.file('setup.json'),{force:true});this.dropPairing();
     this.hermesTelegram(null);
     return this.status();
   }

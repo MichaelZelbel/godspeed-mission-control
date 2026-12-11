@@ -159,7 +159,7 @@ telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owne
   if [ -n "$named" ]; then
     telegram_write "$env_file" "$owner" "$token" "$named" "$named"
     ok "Telegram: @$bot answers the person who made it (id $named) and nobody else; a stranger gets a pairing code and waits for you"
-    ok "the morning brief and the watchdog's alerts land in that same chat"
+    log "One last thing: open @$bot in Telegram and press Start (or send it \"hi\") once. A bot can only write to someone who has opened it, and the morning brief and the watchdog's alerts arrive in that chat."
     return 0
   fi
   cat <<HOW

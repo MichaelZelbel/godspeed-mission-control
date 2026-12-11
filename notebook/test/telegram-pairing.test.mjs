@@ -74,7 +74,7 @@ async function onboarding({refuse=false}={}){
   const send=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(body));};
   req.resume();
   if(refuse)return send(503,{error:'down'});
-  if(req.method==='POST'&&req.url==='/v1/telegram/pairings'){state.created++;return send(201,{pairing_id:'pair-1',poll_token:POLL,suggested_username:'fictional_bot',deep_link:'https://t.me/fictional_bot?start=pair-1',qr_payload:'https://t.me/fictional_bot?start=pair-1',expires_at:'2026-12-10T12:30:00Z'});}
+  if(req.method==='POST'&&req.url==='/v1/telegram/pairings'){state.created++;return send(201,{pairing_id:'pair-1',poll_token:POLL,suggested_username:'fictional_bot',deep_link:state.deepLink||'https://t.me/fictional_bot?start=pair-1',qr_payload:'https://t.me/fictional_bot?start=pair-1',expires_at:'2026-12-10T12:30:00Z'});}
   if(req.method==='GET'&&req.url==='/v1/telegram/pairings/pair-1'){state.polls++;state.authorizations.push(req.headers.authorization);return send(200,state.ready?{status:'ready',token:KEY,bot_username:'fictional_godspeed_bot',owner_user_id:777}:{status:'pending'});}
   send(404,{});
  });
@@ -121,6 +121,22 @@ test('pairStatus() says waiting, then connects through connect() once the servic
  assert.equal(fs.existsSync(path.join(f.dir,'pairing.json')),false,'the poll token is gone once the bot is made');
  assert.ok(f.service.authorizations.every(h=>h==='Bearer '+POLL),'the helper polled with the poll token it was given');
  assert.deepEqual(await f.connection.pairStatus(),{state:'none'});
+});
+
+test('a service that sends an address that is not Telegram\'s gives the fallback answer',async t=>{
+ const f=await fixture(t);if(!f)return t.skip('no Python 3.10 or newer here');
+ f.service.deepLink='javascript:alert(1)';
+ assert.deepEqual(await f.connection.pair(),{quick:false});
+});
+
+test('a Telegram blip while connecting keeps the pairing, so the next ask connects',async t=>{
+ const f=await fixture(t);if(!f)return t.skip('no Python 3.10 or newer here');
+ await f.connection.pair();f.service.ready=true;f.time.now+=2500;
+ const real=f.connection.fetcher;f.connection.fetcher=async()=>{throw new TypeError('fetch failed');};
+ await assert.rejects(f.connection.pairStatus(),/could not reach Telegram/);
+ assert.equal(fs.existsSync(path.join(f.dir,'pairing.json')),true);
+ f.connection.fetcher=real;f.time.now+=2500;
+ assert.equal((await f.connection.pairStatus()).state,'connected');
 });
 
 test('the service is asked at most every two seconds',async t=>{
@@ -185,7 +201,7 @@ test('the installer takes the QR way first, and the owner the service names is t
  assert.match(r.run.stdout,/RESULT 0/);assert.match(r.all,/your bot is made: @fictional_godspeed_bot/);
  const env=fs.readFileSync(r.envFile,'utf8');
  assert.match(env,new RegExp('TELEGRAM_BOT_TOKEN='+KEY));assert.match(env,/TELEGRAM_ALLOWED_USERS=777\n/);assert.match(env,/TELEGRAM_HOME_CHANNEL=777\n/);
- assert.doesNotMatch(r.all,/BotFather/);assert.equal(r.all.includes(KEY),false,'the token is never printed');
+ assert.match(r.all,/open @fictional_godspeed_bot in Telegram and press Start/);assert.doesNotMatch(r.all,/BotFather/);assert.equal(r.all.includes(KEY),false,'the token is never printed');
 });
 
 test('when the QR way fails, today\'s BotFather text and prompt follow unchanged',{skip:!bash&&'bash and jq are needed'},t=>{
