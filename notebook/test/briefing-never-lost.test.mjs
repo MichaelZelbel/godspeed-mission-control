@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {addonCommand} from '../core/native-personal.mjs';
+const CLOSE=/\n\nRead: [^\n]*$/;
 
 // A morning briefing is never lost because of one sentence (issue #117). All data is made up.
 const OK='No fresh health observations are recorded. Review the fictional list today.';
@@ -96,7 +97,7 @@ test('an unsafe factual fallback gives way to the honest note, with its rejected
  const {store,query}=fixture(['BANNED-WORD: Godspeed','BANNED-WORD: goal','BANNED-WORD: Tell','BANNED-WORD: one','BANNED-WORD: work','BANNED-WORD: today','BANNED-WORD: first','BANNED-WORD: concrete','BANNED-WORD: step']);
  const provider=async input=>input.kind==='brief-verification'?reviewFailure(input):'Rejected private model prose.';
  const result=await run(provider,query,store,'brief-factual-unsafe'),saved=store.get('notes',result.record_id);
- assert.equal(result.fallback,true);assert.equal(saved.content,'The full note for '+saved.brief_day+' could not be written. A repair item is open.');
+ assert.equal(result.fallback,true);assert.equal(saved.content.replace(CLOSE,''),'The full note for '+saved.brief_day+' could not be written. A repair item is open.');
  const receipt=query.rows('job_receipts').find(row=>row.kind==='brief-factual-fallback');assert.equal(receipt.state,'verified');assert.equal(receipt.honest_note,true);assert.match(receipt.fallback_error,/checked factual fallback/);
  assert.equal(receipt.rejected_draft,'Rejected private model prose.');assert.equal(receipt.all_reasons.length,2);
  assert.equal(repairs(query).filter(row=>row.note_id===saved.id).length,1);
@@ -107,7 +108,7 @@ test('a required line with a banned word is left out and reported, and the brief
  const provider=async input=>{const v=verifies(input);if(v)return v;writes++;assert.equal(input.context.charm_line,null);return OK;};
  const result=await run(provider,query,store,'brief-banned-line');
  const saved=store.get('notes',result.record_id);
- assert.equal(writes,1);assert.equal(saved.content,OK);assert.ok(!/Challenge/.test(saved.content));
+ assert.equal(writes,1);assert.equal(saved.content.replace(CLOSE,''),OK);assert.ok(!/Challenge/.test(saved.content));
  assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
  const items=repairs(query);assert.equal(items.length,1);assert.equal(items[0].state,'needs_review');
  assert.equal(items[0].line_name,'the Charm Challenge line');assert.match(items[0].line,/^Charm Challenge: day/);
@@ -300,7 +301,7 @@ test('a required sentence over the length limit is left out and reported, and th
  const content='This fictional copy ready sentence is far too long for the limit set here.',note=store.save('notes',{title:'Fictional contribution',content}),entry=store.save('lead_entries',{title:note.title,content,note_id:note.id,status:'ready',delivery_day:'2026-01-01'});
  const provider=async input=>{const v=verifies(input);if(v)return v;assert.equal(input.context.contribution,null);return OK;};
  const result=await run(provider,query,store,'brief-long-line');
- assert.equal(store.get('notes',result.record_id).content,OK);
+ assert.equal(store.get('notes',result.record_id).content.replace(CLOSE,''),OK);
  assert.equal(store.get('lead_entries',entry.id).status,'ready');
  const items=repairs(query);assert.equal(items.length,1);assert.equal(items[0].line_name,'the checked contribution');
  assert.ok(items[0].refusals.some(r=>r.rule==='MAX-SENTENCE-WORDS'));
@@ -311,7 +312,7 @@ test('a rewrite that still breaks one rule loses that sentence, not the briefing
  const provider=async input=>{const v=verifies(input);if(v)return v;writes++;return 'No fresh health observations are recorded. Your realm is open today. Review the fictional list today.';};
  const result=await run(provider,query,store,'brief-one-sentence');
  const saved=store.get('notes',result.record_id);
- assert.equal(writes,2);assert.equal(saved.content,'No fresh health observations are recorded. Review the fictional list today.');
+ assert.equal(writes,2);assert.equal(saved.content.replace(CLOSE,''),'No fresh health observations are recorded. Review the fictional list today.');
  assert.equal(saved.fallback,undefined);assert.equal(repairs(query).length,0);
  const cut=query.rows('job_receipts').filter(r=>r.kind==='brief-cut');
  assert.equal(cut.length,1);assert.equal(cut[0].state,'verified');assert.equal(cut[0].cut.length,1);assert.match(cut[0].cut[0].sentence,/realm/);
@@ -386,7 +387,7 @@ test('a sentence that becomes the first one after a cut is judged as an opener t
  const provider=async input=>{const v=verifies(input);if(v)return v;writes++;return 'Your realm is open today. Please review the fictional list today. A useful closing remains.';};
  const result=await run(provider,query,store,'brief-new-opener');
  const saved=store.get('notes',result.record_id);
- assert.equal(writes,2);assert.equal(saved.content,'A useful closing remains.');assert.equal(saved.fallback,undefined);
+ assert.equal(writes,2);assert.equal(saved.content.replace(CLOSE,''),'A useful closing remains.');assert.equal(saved.fallback,undefined);
  assert.equal(repairs(query).length,0);
 });
 
@@ -395,7 +396,7 @@ test('a required line that opens with a banned opener is left out and reported, 
  const provider=async input=>{const v=verifies(input);if(v)return v;writes++;assert.equal(input.context.charm_line,null);return OK;};
  const result=await run(provider,query,store,'brief-banned-opener-line');
  const saved=store.get('notes',result.record_id);
- assert.equal(writes,1);assert.equal(saved.content,OK);assert.equal(saved.fallback,undefined);
+ assert.equal(writes,1);assert.equal(saved.content.replace(CLOSE,''),OK);assert.equal(saved.fallback,undefined);
  const items=repairs(query);assert.equal(items.length,1);assert.equal(items[0].line_name,'the Charm Challenge line');
  assert.ok(items[0].refusals.some(r=>r.rule==='BANNED-OPENER'));
 });
