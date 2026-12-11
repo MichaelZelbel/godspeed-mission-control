@@ -284,13 +284,18 @@ test('worldForBrief hands the collected items to the stories per area, and a ref
  assert.deepEqual(world.memory.pending.map(p=>p.key),robots.stories.map(s=>s.key),'the brief marks what it told after it is sent');
 });
 
-test('a Google News or Bing News feed saved by hand is never read',async t=>{
+test('a Google News or Bing News address is never read or kept, as a feed saved by hand or as a search result',async t=>{
  const {root,store}=workspace(t);
- const fake=fakeHermes(t,root);
+ const fake=fakeHermes(t,root,{answers:{'robot kit':{results:[
+  {title:'A fictional robot kit ships',url:'https://news.google.com/rss/articles/CBMiFictional?oc=5'},
+  {title:'A fictional robot kit ships, again',url:'https://www.bing.com/news/apiclick.aspx?url=fictional'},
+  {title:'A fictional robot kit ships at last',url:'https://outlet.invalid/kit'}]}}});
  saveArea(store,{name:'Fictional Robots',stake:'My kit.'});
  saveBriefSource(store,{id:'by-hand',kind:'feed',area:'fictional-robots',url:'https://news.google.com/rss/search?q=robots'});
  await assert.rejects(readFeed(briefSources(store).find(s=>s.id==='by-hand'),{store,now:new Date(NOW)}),e=>e.kind==='not-allowed');
  assert.deepEqual(fake.calls.feed,[]);
+ const {items}=await searchSource({id:'s',kind:'search',area:'fictional-robots',query:'robot kit',lang:'en'},{store,now:new Date(NOW)});
+ assert.deepEqual(items.map(i=>i.link),['https://outlet.invalid/kit']);
 });
 
 test('a search carries only the source\'s phrasing',async t=>{

@@ -380,6 +380,9 @@ export async function searchSource(source,{store,now=new Date(),signal=null,tool
   const nowMs=tools.now(),seen=readSeen(root);let changed=false;
   const items=[];
   for(const result of kept.results||[]){
+   // A search service can answer with Google News's own article addresses (seen on 11 December 2026 for a
+   // Japanese query); those are Google News's feed, never a source of the brief.
+   if(newsAggregator(result.url))continue;
    const key=addressKey(result.url);if(!key)continue;
    if(!seen[key]){seen[key]=new Date(nowMs).toISOString();changed=true;}
    items.push({ref:result.url,kind:'search',at:seen[key],from:hostOf(result.url),what:joinText(result.title,result.description),link:result.url});
