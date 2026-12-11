@@ -15,7 +15,6 @@ export const timeoutMs=180000;
 export const MAX_MAILS=20;
 const PAGES=6;          // 25 mails a page: the newest 150 of the window are looked through at most
 const TEXT_START=1000;  // characters of a mail's text handed to the list, which cuts the whole item at 600
-const FAILS=['refused','not-connected','unreachable'];
 
 export const mailLink=rfc822Id=>'https://mail.google.com/mail/u/0/#search/rfc822msgid:'+encodeURIComponent(rfc822Id).replace(/%40/g,'@');
 
@@ -47,7 +46,7 @@ export async function collect({now=new Date(),since,signal}){
   }catch(error){
    const problem=mailProblem(error);
    if(problem.kind==='refused'||problem.kind==='not-connected')throw problem;
-   if(FAILS.includes(problem.kind))failed=problem;
+   if(problem.kind==='unreachable')failed=problem;
    unreadable++;
    items.push({ref:'mail:'+message.message_id,kind:'mail',at:new Date(message.at).toISOString(),from:message.from,what:subject+': the text of this mail could not be read.',link:null});
   }

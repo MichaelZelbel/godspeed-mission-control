@@ -13,7 +13,7 @@ export const timeoutMs=180000;
 export const MAX_LINKEDIN=20;
 
 export async function collect({source,now=new Date(),since,signal}){
- const api=mailApi(),start=windowStart({since,now}),account=source?.account||'gmail';
+ const api=mailApi(),start=windowStart({since,now}),account='gmail';
  connectedGmail(api);
  let found;
  try{found=await api.headerSearch({account,senders:[...linkedinSenders],after:searchDay(start),refs:true});}
@@ -32,7 +32,7 @@ export async function collect({source,now=new Date(),since,signal}){
   const told=readLinkedinMail({from:read.from||mail.sender,subject:read.subject||mail.subject,text:read.text,links:read.links,date:read.date||mail.date});
   if(!told||!told.item){leftOut++;continue;}
   // A message from a person carries no text of LinkedIn's (its mail has none), so it says that one came.
-  items.push({...told.item,ref:'linkedin:'+mail.message_id,what:told.item.what||'Sent you a message on LinkedIn.'});
+  items.push({...told.item,ref:'linkedin:'+mail.message_id,what:told.kind==='message'?(told.item.what||'Sent you a message on LinkedIn.'):told.item.what});
  }
  return {items,status:{left_out:leftOut,unreadable:unread}};
 }

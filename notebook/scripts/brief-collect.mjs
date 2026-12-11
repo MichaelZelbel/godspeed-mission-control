@@ -140,6 +140,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
  const at=process.argv.lastIndexOf('--godspeed'),root=(at>0&&process.argv[at+1])||process.env.GODSPEED_WORKSPACE||process.env.GODSPEED_ROOT;
  if(!root){console.error('The brief collection does not know which mission control to read (GODSPEED_WORKSPACE).');process.exit(2);}
  const forget=process.argv.flatMap((arg,i)=>arg==='--forget'&&/^[a-z0-9][a-z0-9-]{0,62}$/.test(process.argv[i+1]||'')?[process.argv[i+1]]:[]);
+ if(process.argv.includes('--forget')&&!forget.length){console.error('--forget needs the id of a source.');process.exit(2);}
  if(forget.length){
   forgetSources({root:path.resolve(root),ids:forget}).then(()=>process.exit(0),error=>{console.error('The collected items could not be deleted: '+sentence(error));process.exit(1);});
  }else main(root);
