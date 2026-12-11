@@ -20,6 +20,11 @@ const addDays=(day,n)=>new Date((dayNumber(day)+n)*DAY).toISOString().slice(0,10
 const validDay=value=>typeof value==='string'&&ISO_DAY.test(value)&&addDays(value,0)===value;
 export const dayLabel=day=>Number(day.slice(8,10))+' '+MONTHS[Number(day.slice(5,7))-1];
 
+// The day a saved briefing note belongs to: the day it was asked for (brief_day), which a write that
+// commits after local midnight must not move; notes saved before that field have only created_at.
+// null for any other note.
+export const briefDayOf=(note,zone)=>note.source_app==='morning-brief'&&(note.brief_day||(note.created_at&&dayOf(new Date(note.created_at),zone)))||null;
+
 // previousBriefs: the saved briefs of earlier days, each {day, created_at}. A brief two mornings
 // ago means one missed morning, so the window reaches one day further back.
 export function newsWindow({previousBriefs,today}){
@@ -105,12 +110,19 @@ export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_rec
  return {thin:!has_action&&fresh_news<2,has_action,fresh_news,missing_news:fresh.filter(link=>!text.includes(link)),missing_actions:action_artifacts.filter(a=>a.link&&!text.includes(a.link))};
 }
 
-// The plain reasons a thin brief gives the owner.
-export function thinReasons(check,pool,{fallback=false}={}){
+// The plain reasons a thin brief gives the owner. sources is how each source's collection went
+// (brief-items.mjs status, as the brief has it in context.collection): a watch source that failed
+// is named by its label, and each watch topic it could not read by its title. Without it, the
+// topics the pool found partly read are named, as before the collection (2.0.0-beta.44).
+export function thinReasons(check,pool,{fallback=false,sources=null}={}){
  const reasons=[];
  if(!check.has_action)reasons.push('nothing waits for your decision');
  if(check.fresh_news<2)reasons.push(pool.fresh<2?'only '+pool.fresh+' fresh news '+(pool.fresh===1?'item':'items')+' came in since '+dayLabel(pool.search_start):'it tells only '+check.fresh_news+' of the '+pool.fresh+' fresh news items');
- for(const topic of pool.topics.filter(t=>t.status==='partial'))reasons.push((topic.title||'a news source')+' could not be read');
+ if(Array.isArray(sources))for(const source of sources.filter(s=>s.kind==='watch')){
+  if(source.ok===false)reasons.push((source.label||'your watch topics')+' could not be read');
+  else for(const topic of Array.isArray(source.unread)?source.unread:[])reasons.push((topic.title||'a news source')+' could not be read');
+ }
+ else for(const topic of pool.topics.filter(t=>t.status==='partial'))reasons.push((topic.title||'a news source')+' could not be read');
  if(fallback)reasons.push('the drafts did not pass their checks');
  return reasons;
 }
