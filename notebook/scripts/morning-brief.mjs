@@ -38,6 +38,9 @@ import {machineDevice} from '../core/device-id.mjs';
 import {briefing,savedBriefToday} from '../core/briefing.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
+import {lateLine,jobsOf} from '../core/brief-late.mjs';
+import {briefLanguage} from '../core/brief-language.mjs';
+import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
 
@@ -79,7 +82,17 @@ export function notebookQuery(store,env=process.env){
 // The briefing, and the words to deliver: the saved note's, or '' when the briefing stays silent.
 // `existing` says the note was already saved, so only the one who asks for it prints it again.
 // `notices` are the self checks the reminders skipped on the way.
-export async function runMorningBrief({root,provider=null,env=process.env,now=new Date()}){
+// The clock: the real time, or GODSPEED_NOW (a frozen clock, as the notebook's server reads it) so a
+// test can run a brief on any day and hour.
+export function briefNow(env=process.env){
+ const frozen=env.GODSPEED_NOW&&Date.parse(env.GODSPEED_NOW);
+ return Number.isFinite(frozen)?new Date(frozen):new Date();
+}
+
+// `late` is set by the routine's own run (not by the chat's "today's brief"): a brief written more
+// than 30 minutes after its hour begins with the program's line saying so (core/brief-late.mjs).
+// `late.jobs` stands in for Hermes's own record of its jobs.
+export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null}){
  const store=new Store(root,{device:machineDevice(root).id});
  const {note:saved,hidden}=savedBriefToday(store,now);
  if(saved)return {result:null,existing:true,text:String(saved.content||''),notices:[]};
@@ -90,7 +103,14 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=ne
  const notices=[];
  const result=await briefing({id:'morning-brief',kind:'morning-brief'},{store,query,provider:ai,now,notices});
  const note=result.record_id?store.get('notes',result.record_id):null;
- return {result,existing:false,text:note?String(note.content||'').trim():'',notices};
+ let text=note?String(note.content||'').trim():'';
+ if(note&&late){
+  const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json')),home=descriptor?.home||env.HERMES_HOME;
+  let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
+  const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
+  if(line){text=line+'\n\n'+text;store.save('notes',{...note,content:text,late_line:line});}
+ }
+ return {result,existing:false,text,notices};
 }
 
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
@@ -104,7 +124,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
    process.exit(0);
   }
   const today=process.argv.includes('--today');
-  const {text,existing,notices}=await runMorningBrief({root});
+  const {text,existing,notices}=await runMorningBrief({root,late:today?null:{}});
   if(text&&(today||!existing))process.stdout.write(text+'\n');
   for(const line of notices)console.error(line);
   process.exit(0);
