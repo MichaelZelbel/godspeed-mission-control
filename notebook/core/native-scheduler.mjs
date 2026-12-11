@@ -605,7 +605,7 @@ export class NativeScheduler{
     const there=hermesJobs(this.home).find(j=>j.id===existing),when=schedule.trim().replace(/^every\s+/,'');
     if(there){
      const theirs=there.schedule?.kind==='interval'&&Number.isFinite(there.schedule.minutes)?there.schedule.minutes+'m':(there.schedule?.expr||there.schedule_display);
-     if(String(theirs||'').trim().replace(/^every\s+/,'')!==when)await this.command(['edit',existing,'--schedule',when]);
+     if(String(theirs||'').trim().replace(/^every\s+/,'')!==when)await this.command(['edit',existing,'--schedule',when,...this.briefZoneFlags()]);
      if(job.deliver&&job.deliver!==there.deliver)await this.command(['edit',existing,'--deliver',job.deliver]);
      if((job.enabled===false)!==(there.enabled===false))await this.command([job.enabled===false?'pause':'resume',existing]);
     }
@@ -628,12 +628,16 @@ export class NativeScheduler{
  // `edit --timezone <zone> --catch-up on` on the next tick. A brief job of the person's own (another
  // script, name or folder) is not touched. The routines made beside the brief (its collection, its
  // miss count) are listed in ZONE_FOLLOWS the day they exist.
+ zoneSet=new Map();
+ briefZoneFlags(){const zone=this.store.get('settings','installation')?.timezone;return zone?['--timezone',zone,'--catch-up','on']:[];}
  async followBriefZone(){
   const installation=this.store.get('settings','installation'),zone=installation?.timezone;if(!zone)return [];
   const root=path.resolve(this.store.root),moved=[];
   for(const job of hermesJobs(this.home).filter(j=>ZONE_FOLLOWS.includes(j.script)&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)){
-   if(jobZone(job)===zone)continue;
-   await this.command(['edit',job.id,'--timezone',zone,'--catch-up','on']);moved.push(job.id);
+   // One edit per job and zone: the name Hermes keeps a job's zone under is read from jobs.json, and a
+   // job whose zone this cannot read must not be edited again on every tick.
+   if(jobZone(job)===zone||this.zoneSet.get(job.id)===zone)continue;
+   await this.command(['edit',job.id,'--timezone',zone,'--catch-up','on']);this.zoneSet.set(job.id,zone);moved.push(job.id);
   }
   return moved;
  }
@@ -716,8 +720,7 @@ export class NativeScheduler{
   }
   const before=cronCalendar(cronOf(job));if(!before)throw Error('This routine runs on a rhythm, not at a time of day. Ask in the chat to change it.');
   const expr=calendarCron(calendar),after=cronCalendar(expr);
-  const zone=job.script===BRIEF_SCRIPT?this.store.get('settings','installation')?.timezone:null;
-  await this.command(['edit',job.id,'--schedule',expr,...(zone?['--timezone',zone,'--catch-up','on']:[])]);
+  await this.command(['edit',job.id,'--schedule',expr,...(job.script===BRIEF_SCRIPT?this.briefZoneFlags():[])]);
   const here=readMachineRecord(this.store);
   if(here?.jobs?.some(j=>j.id===job.id))writeMachineRecord(this.store,{...here,jobs:here.jobs.map(j=>j.id===job.id?{...j,what:retimeWhat(j.what,before.times,after.times)}:j)});
   const switched=readNotebookRoutines(this.store).jobs.find(j=>j.id===job.id&&STARTING_ROUTINES.some(r=>r.key===j.key)&&typeof j.what==='string');
