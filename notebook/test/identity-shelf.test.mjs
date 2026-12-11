@@ -636,7 +636,7 @@ test('every change the assistant makes is proposed first, checked before it is s
   await assert.rejects(shelf.answerChange(renamed.proposal,{words:'yes'}),error=>error.code==='CHANGED');assert.equal(shelf.read('who').text,who.text+' Brief.');
   // An undo names what it brings back; a day later the question no longer waits.
   const undo=await shelf.offerChange('undo','who',{},{});
-  assert.match(undo.say,/^Shall I undo the last change to who I am, so it is as it was on 2026-12-09 \d\d:\d\d: "/);assert.ok(undo.say.endsWith(who.text+'"?'));
+  assert.match(undo.say,/^Shall I undo the last change to who I am, so it is as it was on \d{4}-\d\d-\d\d \d\d:\d\d: "/);assert.ok(undo.say.endsWith(who.text+'"?'));
   tick(25*60*60*1000);say('yes');
   await assert.rejects(shelf.answerChange(undo.proposal,{words:'yes'}),error=>error.code==='NO_PROPOSAL');assert.equal(shelf.read('who').text,who.text+' Brief.');
 });

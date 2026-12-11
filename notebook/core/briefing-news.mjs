@@ -5,6 +5,8 @@
 // brief (briefing.mjs) reads the records and acts on the answers.
 import {dayOf} from './trackers.mjs';
 import {ruleRefusals} from './briefing-cut.mjs';
+import {words} from './brief-words.mjs';
+import {dayAndMonth} from './brief-language.mjs';
 
 // Missed mornings widen the news window by one day each, up to this many.
 export const MAX_GAP_DAYS=5;
@@ -84,17 +86,17 @@ export function freshLinks({findings,receipts}){
 
 export const newsLink=item=>item.link||item.url;
 
-// The date of an older news item, said where its link is, when the writer left it out. The sentence
-// is English until the brief has a language setting; when the voice rules refuse it, the bare date.
-export function ensureAgeLabels(text,items,voice){
+// The date of an older news item, said where its link is, when the writer left it out, in the brief's
+// language; when the voice rules refuse it, the bare date.
+export function ensureAgeLabels(text,items,voice,language='en'){
  const blocks=text.split(/\n\s*\n/);
  for(const item of items){
   const link=newsLink(item),index=blocks.findIndex(b=>link&&b.includes(link));
   if(index<0||!item.published)continue;
   const block=blocks[index],[,month,day]=item.published.split('-').map(Number);
   const dayFirst=new RegExp('\\b'+day+'\\.?\\s+('+MONTHS[month-1]+'|'+GERMAN_MONTHS[month-1]+')\\b','i'),monthFirst=new RegExp('\\b'+MONTHS[month-1]+'\\s+'+day+'\\b','i');
-  if(block.includes(item.published)||dayFirst.test(block)||monthFirst.test(block))continue;
-  const sentence='It is from '+dayLabel(item.published)+'.',lines=block.split('\n'),at=lines.findIndex(l=>l.includes(link));
+  if(block.includes(item.published)||dayFirst.test(block)||monthFirst.test(block)||block.includes(dayAndMonth(item.published,language)))continue;
+  const sentence=words(language,'news.age',{day:dayAndMonth(item.published,language)}),lines=block.split('\n'),at=lines.findIndex(l=>l.includes(link));
   lines[at]=lines[at].trimEnd()+(ruleRefusals(sentence,voice,{skipOpener:true}).length?' ('+item.published+')':' '+sentence);
   blocks[index]=lines.join('\n');
  }
