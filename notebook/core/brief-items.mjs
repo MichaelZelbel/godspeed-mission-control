@@ -201,16 +201,19 @@ export function briefSources(store){
  const sources=[...new Map(savedSources(store).map(s=>cleanSource(s)).filter(Boolean).map(s=>[s.id,s])).values()];
  return sources.some(s=>s.id===WATCH_SOURCE.id)?sources:[{...WATCH_SOURCE},...sources];
 }
+// The ids of the sources the person removed (record `brief`, `removed`): a source the program adds by itself
+// (the Gmail ones, brief-mail.mjs) is not added again after the person removed it.
+export const removedSources=store=>{const record=store.get('settings','brief');return record&&!record.removed_at&&Array.isArray(record.removed)?record.removed.filter(id=>SOURCE_ID.test(String(id))):[];};
 export function saveBriefSource(store,source){
  const clean=cleanSource(source,{strict:true});
- store.save('settings',{id:'brief',sources:[...savedSources(store).filter(s=>s?.id!==clean.id),clean]});
+ store.save('settings',{id:'brief',sources:[...savedSources(store).filter(s=>s?.id!==clean.id),clean],removed:removedSources(store).filter(id=>id!==clean.id)});
  return clean;
 }
-// Disconnecting a source: its definition goes, and its items and status with it.
+// Disconnecting a source: its definition goes, and its items and status with it. The id is remembered as removed.
 export function removeBriefSource(store,id){
  if(!SOURCE_ID.test(String(id||'')))throw Error('Choose a source by its id');
  const saved=savedSources(store);
- if(saved.some(s=>s?.id===id))store.save('settings',{id:'brief',sources:saved.filter(s=>s?.id!==id)});
+ store.save('settings',{id:'brief',sources:saved.filter(s=>s?.id!==id),removed:[...new Set([...removedSources(store),id])].slice(-50)});
  forgetSource(store.root,id);
 }
 

@@ -163,6 +163,35 @@ async function main() {
   ok("24 a reference from before Gmail renumbered the folder is refused", /renumbered/.test(err), err);
   f.boxes.INBOX.uidvalidity = 1234;
 
+  // ---- a message read for the morning brief (briefRead, ticket 10 of 2.0.0-beta.44): a text and an HTML part, and an attachment
+  const briefRaw = [
+    "From: =?UTF-8?B?SsO8cmdlbg==?= <juergen@example.invalid>", `To: ${F.USER}`, "Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe_f=C3=BCr_die_Brief-Probe?=",
+    "Date: Wed, 23 Sep 2026 07:00:00 +0000", "Message-ID: <brief-probe@example.invalid>", "MIME-Version: 1.0",
+    'Content-Type: multipart/mixed; boundary="m1"', "", "--m1", 'Content-Type: multipart/alternative; boundary="a1"', "",
+    "--a1", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: quoted-printable", "",
+    "Sch=C3=B6ne Gr=C3=BC=C3=9Fe. Open https://links.example.invalid/plain?a=1&b=2 now.", "--a1", "Content-Type: text/html; charset=utf-8", "", '<p>Sch&ouml;ne</p><a href="https://links.example.invalid/html?x=1&amp;y=2">here</a>', "--a1--", "--m1",
+    'Content-Type: text/plain; name="notes.txt"', 'Content-Disposition: attachment; filename="notes.txt"', "", "ATTACHMENT-BODY https://attachment.example.invalid/never", "--m1--", ""].join("\r\n");
+  const longRaw = ["From: Nadia Park <nadia@example.invalid>", `To: ${F.USER}`, "Subject: A long one", "Date: Wed, 23 Sep 2026 08:00:00 +0000", "Message-ID: <long-probe@example.invalid>", "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=utf-8", "", "x".repeat(25000), ""].join("\r\n");
+  f.boxes.INBOX.messages.push({ uid: 90, flags: [], raw: briefRaw }, { uid: 91, flags: [], raw: longRaw });
+  const probe = await I.search({ query: "Brief-Probe" });
+  ok("24b the brief's mail is found", probe.count === 1 && /:90$/.test(probe.messages[0].message_id), JSON.stringify(probe));
+  const briefCmds = f.commands.length;
+  const br = await I.briefRead({ message_id: probe.messages[0].message_id });
+  const briefSent = f.commands.slice(briefCmds).join(" | ");
+  ok("24c briefRead gives the message as plain data: ids, decoded sender and subject, the text", br.rfc822_id === "brief-probe@example.invalid" && /Jürgen <juergen@example.invalid>/.test(br.from) && /Grüße für die Brief-Probe/.test(br.subject)
+    && br.to === F.USER && /Schöne Grüße\. Open/.test(br.text) && br.message_id === probe.messages[0].message_id && !/UNTRUSTED/.test(JSON.stringify(br)), JSON.stringify(br));
+  ok("24d its links come from the text and the HTML part, with the address undone from the markup, and never from the attachment", br.links.includes("https://links.example.invalid/plain?a=1&b=2") && br.links.includes("https://links.example.invalid/html?x=1&y=2")
+    && !JSON.stringify(br).includes("attachment.example") && !br.text.includes("ATTACHMENT-BODY"), JSON.stringify(br.links));
+  ok("24e briefRead leaves the message unread", /BODY\.PEEK/.test(briefSent) && !/STORE/.test(briefSent) && !f.boxes.INBOX.messages.find(m => m.uid === 90).flags.includes("\\Seen"), briefSent);
+  const longRead = await I.briefRead({ message_id: probe.messages[0].message_id.replace(/:90$/, ":91") });
+  ok("24f a long text is cut at 20,000 characters", longRead.text.length === 20000 && longRead.rfc822_id === "long-probe@example.invalid");
+  const hs = await I.headerSearch({ senders: ["juergen@example.invalid"], after: "2026-09-01", refs: true });
+  const viaRef = await I.briefRead({ message_id: hs.find(m => m.message_id === "brief-probe@example.invalid").ref });
+  ok("24g a header search with refs hands back a reference that briefRead opens; without refs the answer has none", viaRef.rfc822_id === "brief-probe@example.invalid"
+    && (await I.headerSearch({ senders: ["juergen@example.invalid"], after: "2026-09-01" })).every(m => !("ref" in m)));
+  f.boxes.INBOX.messages.splice(f.boxes.INBOX.messages.findIndex(m => m.uid === 90), 2);
+
   // ---- drafts
   const appendsBefore = f.appends.length;
   const d1 = await I.draft({ to: ["Nadia Park <nadia@example.invalid>"], subject: "Karten 8 bis 12 – Grüße", body: "Sie kommen morgen.\nViele Grüße" });
