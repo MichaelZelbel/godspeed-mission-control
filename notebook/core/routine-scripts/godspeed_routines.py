@@ -673,6 +673,20 @@ def brief(c):
     return r.stdout.strip()
 
 
+def brief_collect(c):
+    """The Brief collection (notebook/scripts/brief-collect.mjs): every source of the morning brief read
+    into the list kept on this computer, half an hour before the brief. It says nothing: a source that
+    fails is recorded for the brief, and only a failure of the notebook's own files fails the run, in
+    a sentence that carries nothing it collected."""
+    try:
+        r = run([c["node"], c["brief_collect"]], c, environment(c, today(c)), timeout=900)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The brief collection could not run.", r)
+    return ""
+
+
 NOTICES_SAID = "godspeed-notices-said.json"
 
 
@@ -1244,7 +1258,7 @@ def coach(c, command):
 
 # Every other routine's words are recorded as printed (record); the two 15-minute routines record a
 # notice themselves, when it is written (tick). These print nothing for the person or feed an agent job.
-NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count")
+NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect")
 
 
 def connection_check(c):
@@ -1343,7 +1357,8 @@ def memory_daily(c):
 ROUTINES = {"research": research, "decide": decide, "work": work, "due": due, "brief": brief, "coach-prep": coach_prep,
             "coach-gate": lambda c: coach(c, "gate"), "coach-tick": lambda c: coach(c, "tick"),
             "journal-tick": journal_tick, "notices": notices, "chat-tidy": chat_tidy, "connection-check": connection_check,
-             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily}
+             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily,
+             "brief-collect": brief_collect}
 
 
 def stamp(c, kind):

@@ -59,6 +59,15 @@ export function deliveryFor(installation,{telegram=false}={}){
 export const BRIEF_JOB='Morning brief';
 export const BRIEF_SCRIPT='godspeed-morning-brief.py';
 export const isBriefJob=j=>!!j&&(j.script===BRIEF_SCRIPT||[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes('morning-brief'));
+// THE BRIEF COLLECTION (2.0.0-beta.44, #1449; scripts/brief-collect.mjs, core/brief-items.mjs). A
+// script routine made beside the script brief, half an hour before it, that reads every source of
+// the brief into the list kept on this computer, so the brief is written from what was collected and
+// fetches nothing while it writes. It moves, pauses and resumes with the brief
+// (NativeScheduler.followCollection). It is kept on "local": it sends nothing (followDelivery
+// leaves it alone), and a source that fails is the brief's to say.
+export const BRIEF_COLLECT_JOB='Brief collection';
+export const BRIEF_COLLECT_SCRIPT='godspeed-brief-collect.py';
+export const BRIEF_COLLECT_WHAT='Half an hour before your morning brief, it reads the sources your brief tells you about, such as your watch topics, and keeps what it found on this computer for seven days, so the brief is written from it. It sends nothing.';
 export const JOURNAL_JOB='Journal check-ins';
 export const JOURNAL_SCRIPT='godspeed-journal-checkins.py';
 export const JOURNAL_WHAT='Sends your journal\'s check-ins, its evening list and its weekly summary, the ones you switched on. It looks every 15 minutes whether one is due.';
