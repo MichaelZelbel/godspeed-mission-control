@@ -1,0 +1,20 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "role": "assistant",
+  "content": "Good evening. Here is the prepared opening.",
+  "conversation_id": "notebook:general",
+  "contact_id": null,
+  "source_app": "hermes",
+  "format": 1,
+  "type": "conversation_messages",
+  "id": "conversation-messages-a11a232e",
+  "uid": "a11a232e-29b8-496d-84df-4fe8ce78d95e",
+  "device": "local",
+  "revision": 1,
+  "created_at": "2026-12-11T13:16:23.117Z",
+  "updated_at": "2026-12-11T13:16:23.117Z"
+}

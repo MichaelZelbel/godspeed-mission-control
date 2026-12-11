@@ -337,7 +337,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const plainLine=line=>line&&!ruleRefusals(line,voice).length?line:null;
   // An obligation a date line already names is not said twice, and one is said in plain words
   // ("Make room on your server is due on Friday 11 December."), never as a record.
-  addFirst(due.filter(row=>!context.due_lines.some(line=>line.includes(String(row.title)))),row=>{const on=inWords(row.native_file?String(row.due_at).slice(0,10):dayOf(new Date(row.due_at),row.timezone||zone));return text(row.title)&&on?plainLine(text(row.title)+' is due on '+on+'.'):null;});
+  addFirst(due.filter(row=>!context.due_lines.some(line=>line.includes(String(row.title)))),row=>{const on=inWords(dayOf(new Date(row.due_at),row.timezone||zone));return text(row.title)&&on?plainLine(text(row.title)+' is due on '+on+'.'):null;});
   // One sentence on health, never a readout of numbers, which the person's rules refuse unless a
   // number changes what they should do, and the fallback cannot tell that (8 December 2026: "A
   // recorded health observation is protein_g: 25.5."). With known values: that nothing in the record
@@ -370,7 +370,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const clean=value=>typeof value==='string'&&value.trim()&&value.length<=500&&!/[\r\n\u0000-\u001f]/.test(value)?value.trim():null;
   const goal=context.goals.find(row=>clean(row.title));
   const due=context.deadlines.filter(row=>deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()&&clean(row.title)).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at))[0];
-  const next=goal&&due?'Next: open '+clean(due.title)+' and choose the first step to finish before '+(due.native_file?String(due.due_at).slice(0,10):dayOf(new Date(due.due_at),due.timezone||zone))+'.':null;
+  const next=goal&&due?'Next: open '+clean(due.title)+' and choose the first step to finish before '+dayOf(new Date(due.due_at),due.timezone||zone)+'.':null;
   for(const opening of ['Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.','The full note for '+today+' could not be written. A repair item is open.']){
    const action=passes(opening,decisionNext())||passes(opening,next)||passes(opening,goalNext());
    const goalPart=passes(opening,goalLine());

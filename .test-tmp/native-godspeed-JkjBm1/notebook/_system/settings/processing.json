@@ -1,0 +1,22 @@
+{
+  "tags": [],
+  "aliases": [],
+  "references": [],
+  "metadata": {},
+  "user_id": "owner",
+  "id": "processing",
+  "enabled": true,
+  "daily_limit": 40,
+  "quiet_minutes": 2,
+  "min_chars": 30,
+  "retry_minutes": 30,
+  "max_attempts": 3,
+  "since": "2026-12-11T13:17:20.853Z",
+  "format": 1,
+  "type": "settings",
+  "uid": "56d456ca-01a0-41a2-a257-001c77d5433a",
+  "device": "local",
+  "revision": 1,
+  "created_at": "2026-12-11T13:17:20.855Z",
+  "updated_at": "2026-12-11T13:17:20.855Z"
+}

@@ -400,7 +400,7 @@ export function jobExecutor(configuredProvider,query) {
     if(procedureKinds.includes(job.kind)||['audit','profiling','watch','review','memory-review'].includes(job.kind))return procedure(job,{store,query,provider});
     if(job.kind==='deadline-reminder') {
       const due=query.rows('deadlines').filter(d=>d.status!=='closed' && d.due_at && Date.parse(d.due_at)-Date.now()<3*86400000);
-      const result=store.save('notes',{title:'Deadlines needing attention',content:due.length?due.map(d=>`${d.title}: ${d.due_at}`).join('\n'):'No open deadlines are due within three days.',source_app:'deadline-reminder'});
+      const result=store.save('notes',{title:'Deadlines needing attention',content:due.length?due.map(d=>`${d.title}: ${d.native_file?new Intl.DateTimeFormat('en-CA',{timeZone:store.get('settings','installation')?.timezone||'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(d.due_at)):d.due_at}`).join('\n'):'No open deadlines are due within three days.',source_app:'deadline-reminder'});
       return {verified:true,record_id:result.id,delivery:'notebook'};
     }
     if(!provider)throw new Error('Connect a supported assistant or model provider to run this routine');
