@@ -408,6 +408,13 @@ eval "$(mc-notebook-env)"
 share: where your mission control is, how the key is read, whether the mirror is on, and which files it
 covers.
 
+`calendula.js` is not a command either. It is the part the morning brief reads calendars with:
+it fetches Calendula 1.0.0 (pinned by its SHA-256 in `calendula.json`) into
+`~/.godspeed/calendar/bin` once, and keeps each calendar's secret link locked with age in
+`~/.godspeed/calendar`, readable by your account only. A link is added with
+`node notebook/scripts/brief-calendar.mjs add <label> -`, which reads it from standard input, so it
+never stands in a command line (`notebook/core/brief-calendar.mjs` says the rest).
+
 **`mc-uninstall`** removes Godspeed Mission Control's own programs from a Mac or Linux computer:
 the notebook's background service, its scheduled jobs, the programs in `~/.local/bin` and
 `~/.godspeed`. Your mission control folder, with your notebook, photos, files and backups, stays
