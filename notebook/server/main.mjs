@@ -15,7 +15,7 @@ import { QueryService } from '../core/query.mjs';
 import { Domains } from '../core/domains.mjs';
 import { Scheduler } from '../core/jobs/scheduler.mjs';
 import {controlRoutine} from '../core/jobs/routine-control.mjs';
-import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable,CONNECTION_TEST_BUDGET } from '../core/runtime.mjs';
+import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable,hermesPython,CONNECTION_TEST_BUDGET } from '../core/runtime.mjs';
 import {readSavedProvider,savedProviderOrNull} from '../core/saved-provider.mjs';
 import {assistantEnvironment} from '../core/assistant-files.mjs';
 import { FileSync } from '../core/sync/git.mjs';
@@ -347,7 +347,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // which copies old values under their old names beside the new ones.
   const factClosing=domains.factClosing=new FactClosing({store,query,device});
   const menerioImport=new MenerioImport(store,mediaRoot,()=>{index.rebuild();factClosing.request();},{beat});
-  const telegramConnection=new TelegramConnection();
+  const telegramConnection=new TelegramConnection({hermes:()=>hermesPython({executable:descriptor?.executable,home:descriptor?.home,sourceRoot:descriptor?.sourceRoot})});
   // A send the person stopped is not a failure: it ends as the plain outcome the chat already shows, never the engine's abort error.
   const stoppedReply=(controller,error)=>controller.signal.aborted?Object.assign(new Error('Reply stopped.'),{status:409}):error;
   const chatRequests=new Map(),recoveryRunner=new RecoveryRunner(store),backupRunner=new BackupRunner(store,mediaRoot);let dictationBusy=false;
@@ -598,6 +598,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(!auth.authorized(req))return send(res,403,{error:'Sign in as the server owner to connect Telegram.'});
         if(route==='/api/telegram'&&req.method==='GET')return send(res,200,telegramConnection.status());
         if(route==='/api/telegram/connect'&&req.method==='POST'){const input=JSON.parse(await body(req,4096));return send(res,200,await telegramConnection.connect(input.token,{timezone:input.timezone,address:input.address}));}
+        if(route==='/api/telegram/pair'&&req.method==='POST'){const input=JSON.parse(await body(req,4096)||'{}');return send(res,200,await telegramConnection.pair({timezone:input.timezone,address:input.address}));}
+        if(route==='/api/telegram/pair'&&req.method==='GET')return send(res,200,await telegramConnection.pairStatus());
         if(route==='/api/telegram/disconnect'&&req.method==='POST')return send(res,200,telegramConnection.disconnect());
         return send(res,404,{error:'Unknown operation'});
       }
