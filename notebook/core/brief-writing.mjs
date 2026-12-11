@@ -153,6 +153,8 @@ export function notebookRecords(context){
  for(const artifact of arr(context.action_artifacts))add(artifact?.record_id,artifact);
  if(context.contribution){add(context.contribution.id,context.contribution);add(context.contribution.note_id,context.contribution);}
  for(const fact of arr(context.people?.facts))add(fact?.id,fact);
+ // A file of the workspace the brief read (a calendar export, a note): cited as "file:" and its path.
+ for(const file of arr(context.workspace_sources?.files))if(file?.path)add('file:'+file.path,file);
  records.set('health',{health_latest:context.health_latest??null,health_partial_days:context.health_partial_days??null,health_freshness:context.health_freshness??null});
  return records;
 }

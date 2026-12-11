@@ -22,7 +22,7 @@ import {carriedRoot} from './media-store.mjs';
 import {QueryService} from './query.mjs';
 import {checkVoice,describeVoiceHits} from './voice-check.mjs';
 import {ruleRefusals,describeRefusal,cutRefused,applyFindings,validFindings} from './briefing-cut.mjs';
-import {briefDayOf,ensureAgeLabels,thinCheck,thinReasons} from './briefing-news.mjs';
+import {briefDayOf,ensureAgeLabels,thinCheck,thinReasons,newsLink} from './briefing-news.mjs';
 import {recipeContext} from './recipe-context.mjs';
 import {fileContext} from './context.mjs';
 import {waitingSteps} from './waiting-steps.mjs';
@@ -291,7 +291,10 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  let world=null;
  try{world=worldForBrief({store,items:collection.items,status:collection.sources,now});}catch(error){console.error('The world part of the brief could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  const worldPart=worldView(world,collection.items);
- const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)).map(writerItem),...worldPart.items];
+ // An older watch item (#387) carries its age in its note for the writer; the program labels it as well (ensureAgeLabels below).
+ const ageOf=new Map([...context.watch_findings,...context.source_receipts].filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
+ const aged=item=>{const label=item.kind==='watch'&&item.link?ageOf.get(item.link):null;return label?{...item,note:[item.note,label].filter(Boolean).join('; ')}:item;};
+ const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)).map(writerItem).map(aged),...worldPart.items];
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
@@ -488,7 +491,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const requiredLines=()=>[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines].filter(Boolean);
  const protectedLines=()=>{const c=context.contribution;return [...requiredLines(),...(c?[...c.content.split(/\r?\n/),c.link]:[])];};
  const restoreRequired=text=>{const c=context.contribution,missing=[...requiredLines().filter(line=>!text.split(/\r?\n/).some(l=>l.trim()===line)),...(c&&!text.includes(c.content)?[c.content]:[]),...(c&&!text.includes(c.link)?[c.link]:[])];return {text:missing.length?text.trimEnd()+'\n\n'+missing.join('\n\n'):text,missing};};
- const ownLinesOf=text=>text.split(/\r?\n/).filter(l=>l.trim()&&!protectedLines().some(p=>p.trim()===l.trim()));
+ // The writer's own lines: not a line the program must carry, nor the "Next:" line or the rendering (the Sources list,
+ // the hint under the options, "and N more") the program put in the rendered brief.
+ const ownLinesOf=text=>{const program=new Set([decisionNext(),goalNext(),context.next_line,...(rendered?.exempt||[])].filter(Boolean).map(l=>l.trim()));return text.split(/\r?\n/).filter(l=>l.trim()&&!program.has(l.trim())&&!protectedLines().some(p=>p.trim()===l.trim()));};
  // The sentences the program refuses itself (brief-language.mjs): a weekday its date does not have,
  // and a sentence in another language than the note's. The lines the program writes, and the round's
  // own words, are not the writer's and are never refused for this. The first draft is asked to
@@ -543,8 +548,12 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // notebook's records too, which is what its checks read. exempt: the lines the program rendered itself.
  const renderDraft=parsed=>{
   const triage=triageOf(parsed,bounded.view.items),replies=suggestedReplies(triage,bounded.view.items);
-  const writerNext=list(parsed.day).some(line=>String(line?.text??'').split(/\r?\n/).some(isNextLine));
-  const next=context.next_line||(writerNext?null:lineOk(decisionNext())||lineOk(goalNext()));
+  // The writer's own "Next:" line, when it is a day line of its own, stands where the program's would:
+  // after the cycle and Charm lines, before the dates.
+  const ownLine=context.next_line?null:list(parsed.day).find(line=>{const text=String(line?.text??'').trim();return text&&!text.includes('\n')&&isNextLine(text);});
+  if(ownLine)parsed={...parsed,day:list(parsed.day).filter(line=>line!==ownLine)};
+  const writerNext=!!ownLine||list(parsed.day).some(line=>String(line?.text??'').split(/\r?\n/).some(isNextLine));
+  const next=context.next_line||(ownLine?String(ownLine.text).trim():writerNext?null:lineOk(decisionNext())||lineOk(goalNext()));
   const replyLine=reply=>w('reply.suggested',{from:reply.from,reply:reply.reply});
   const full=assemble(parsed,{before:[context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
   const out=renderBrief(full,{items:renderItems,labels:shapeLabels,limit});
@@ -662,7 +671,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   }catch{}
  }
  const agedNews=[...context.watch_findings,...context.source_receipts].filter(item=>item.age_label);
- if(agedNews.length){const labelled=ensureAgeLabels(draft,agedNews,voice,language);if(!codeGate(labelled).length)draft=labelled;}
+ // The rendered brief names a link by its number on the line that cites it (renderBrief), so the age goes on that line.
+ if(agedNews.length){const tagged=rendered?agedNews.flatMap(item=>{const at=rendered.links?.find(l=>l.url===newsLink(item));return at?[{...item,link:'['+at.n+']',url:'['+at.n+']'}]:[];}):agedNews;const labelled=ensureAgeLabels(draft,tagged,voice,language);if(!codeGate(labelled).length)draft=labelled;}
  const thinNote=thin.thin?{reasons:thinReasons(thin,context.news_pool,{fallback:!!fallback,sources:context.collection.sources,sourcesInClosing:true})}:null;let thinLine='not-needed';
  if(thinNote&&(watch.length||context.action_artifacts.length)){
   const line='This brief is thin today: '+thinNote.reasons.join('; ')+'.',told=draft.trimEnd()+'\n\n'+line;
