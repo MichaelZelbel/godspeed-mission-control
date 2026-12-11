@@ -411,18 +411,28 @@ days_to_go_at_start_in() { # <file>
   printf '%s' "$n"
   [ -z "$n" ] || printf '\n'
 }
-# How many restarts it says ("Restarts: 2"), or nothing. "No restarts", "zero restarts", "not
-# restarted" and "never restarted" say 0.
+# How many restarts it says, or nothing: the first count in the text, whichever way round it is
+# written ("Restarts: 2", "2 restarts", "with 1 restart", "one restart", `"restarts":1`). "No
+# restarts", "zero restarts", "not restarted" and "never restarted" say 0.
 restarts_in() { # <file>
-  if grep -qiE '(^|[^[:alnum:]])((no|zero|0)[[:space:]]+restarts?|(not|never)[[:space:]]+restarted)' "$1"; then
-    echo 0
-    return 0
-  fi
-  grep -oiE 'restarts?[^0-9]{0,12}[0-9]+' "$1" | head -n 1 | grep -oE '[0-9]+$' || true
+  local hit
+  hit=$(grep -oiE '(^|[^[:alnum:]])(restarts?[^0-9]{0,12}[0-9]+|[0-9]+[[:space:]]+restarts?|(no|zero|one|two|three)[[:space:]]+restarts?|(not|never)[[:space:]]+restarted)' "$1" |
+    head -n 1 | tr 'A-Z' 'a-z' || true)
+  case $hit in
+    '') ;;
+    *restarted) echo 0 ;;
+    *no\ restart* | *zero\ restart*) echo 0 ;;
+    *one\ restart*) echo 1 ;;
+    *two\ restart*) echo 2 ;;
+    *three\ restart*) echo 3 ;;
+    *) printf '%s\n' "$hit" | grep -oE '[0-9]+' | head -n 1 ;;
+  esac
 }
-# The longest run it says ("Longest run so far: 9 days"), or nothing.
+# The longest run it says ("Longest run so far: 9 days", "a longest run of 9 days", "9 days is your
+# longest run"), or nothing.
 longest_run_in() { # <file>
-  grep -oiE 'longest run[^0-9]{0,16}[0-9]+' "$1" | head -n 1 | grep -oE '[0-9]+$' || true
+  grep -oiE 'longest[ _]run[^0-9]{0,16}[0-9]+|[0-9]+[[:space:]]*days?[[:space:]]+is[[:space:]]+(your|the)[[:space:]]+longest run' "$1" |
+    head -n 1 | grep -oE '[0-9]+' | head -n 1 || true
 }
 # One value of a file of <name>=<value> lines.
 valued() { # <file> <name>
