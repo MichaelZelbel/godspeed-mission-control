@@ -48,6 +48,9 @@ function fakeHermes(t,root,{feeds={},answers={},installed=true}={}){
  const webSearch=input=>{
   const {query,limit}=JSON.parse(input);calls.search.push({query,limit,at:clock.ms});
   const a=(typeof answers==='function'?answers(query):answers[query])||{};
+  // A helper that died half way (nothing to read), or one that could not load Hermes's web search at all.
+  if(a.fail)return {code:1,stdout:'',stderr:'Traceback (most recent call last): a fictional failure\n'};
+  if(a.unloaded)return {code:3,stdout:JSON.stringify({ok:false,error:'Hermes\'s web search could not be loaded (ImportError).'})+'\n',stderr:''};
   const answer=a.refuse?{success:false,error:a.refuse}:{success:true,data:{web:(a.results||[]).map((r,i)=>({title:r.title,url:r.url,description:r.description||'',position:i+1}))}};
   return {code:0,stdout:'a log line of the fictional Hermes\n'+JSON.stringify({ok:true,backend:a.backend??null,own_key:a.own_key===true,answer})+'\n',stderr:''};
  };
@@ -178,6 +181,40 @@ test('two searches are at least 20 seconds apart on the frozen clock, also from 
  const [three]=confirmSources(store,area.id,[{kind:'search',query:'robot three',lang:'en'}]);
  await collectAll({root,store,now:new Date(NOW),only:[three.id]});
  assert.ok(fake.calls.search[2].at-b>=SEARCH_GAP_MS,'a new collection waits for the last search too');
+});
+
+test('a pace stamp left in the future by a clock that ran ahead holds a search back by one gap at most',async t=>{
+ const {root,store}=workspace(t);
+ const fake=fakeHermes(t,root,{answers:{'robot kit':{results:[{title:'A fictional robot kit ships',url:'https://outlet.invalid/kit'}]}}});
+ fs.mkdirSync(path.join(root,'.godspeed','brief-world'),{recursive:true});
+ fs.writeFileSync(path.join(root,'.godspeed','brief-world','pace.json'),JSON.stringify({last_at:later(NOW,30*DAY_MS)}));
+ const area=saveArea(store,{name:'Fictional Robots',stake:'My kit.'});
+ const [search]=confirmSources(store,area.id,[{kind:'search',query:'robot kit',lang:'en'}]);
+ await collectAll({root,store,now:new Date(NOW),only:[search.id]});
+ assert.equal(readStatus(root)[search.id].ok,true);
+ assert.equal(fake.calls.search[0].at-Date.parse(NOW),SEARCH_GAP_MS);
+});
+
+test('a search that failed is tried again later the same day, and one that never left this computer is not counted',async t=>{
+ const {root,store}=workspace(t);
+ let mode='fail';
+ const fake=fakeHermes(t,root,{answers:()=>mode==='fail'?{fail:true}:mode==='unloaded'?{unloaded:true}:{results:[{title:'A fictional robot kit ships',url:'https://outlet.invalid/kit'}]}});
+ const area=saveArea(store,{name:'Fictional Robots',stake:'My kit.'});
+ const [search]=confirmSources(store,area.id,[{kind:'search',query:'robot kit',lang:'en'}]);
+ const used=()=>JSON.parse(fs.readFileSync(path.join(root,'.godspeed','brief-world',today(),'searches.json'),'utf8')).areas[area.id];
+ await collectAll({root,store,now:new Date(NOW),only:[search.id]});
+ assert.deepEqual([readStatus(root)[search.id].ok,readStatus(root)[search.id].error_kind],[false,'no-search']);
+ assert.equal(used(),1,'a failed search was made, so it counts');
+ mode='ok';
+ await collectAll({root,store,now:new Date(later(NOW,600000)),only:[search.id]});
+ assert.deepEqual([readStatus(root)[search.id].ok,readStatus(root)[search.id].count],[true,1],'tried again the same day');
+ assert.deepEqual([fake.calls.search.length,used()],[2,2]);
+ const [other]=confirmSources(store,area.id,[{kind:'search',query:'robot news',lang:'en'}]);
+ mode='unloaded';
+ await collectAll({root,store,now:new Date(later(NOW,1200000)),only:[other.id]});
+ assert.deepEqual([readStatus(root)[other.id].ok,readStatus(root)[other.id].error_kind],[false,'no-search']);
+ assert.match(readStatus(root)[other.id].error,/could not be loaded/);
+ assert.equal(used(),2,'nothing left this computer, so nothing is counted');
 });
 
 test('the same query twice in a day is searched once, for two areas and for a second collection',async t=>{

@@ -220,6 +220,8 @@ const DEFAULT_TOOLS=Object.freeze({
   const run=await tools.run(hermes.python,['-I',helper,hermes.source||''],{cwd:hermes.source&&fs.existsSync(hermes.source)?hermes.source:hermes.home,env:assistantEnvironment({home:hermes.home,workspace:store.root}),input:JSON.stringify({query,limit:SEARCH_RESULTS}),timeoutMs:90000,maxBytes:2*1024*1024,signal});
   let said=null;
   for(const line of String(run?.stdout||'').trim().split(/\r?\n/).reverse()){try{said=JSON.parse(line);break;}catch{}}
+  // The helper said it could not load Hermes's web search: it stopped before searching anything.
+  if(said?.ok===false)throw Object.assign(fail('no-search',said.error?shortReason(said.error):'Hermes\'s web search could not be loaded on this computer.'),{unsent:true});
   if(!said||said.ok!==true||!said.answer||typeof said.answer!=='object')throw fail('no-search',said?.error?shortReason(said.error):'Hermes\'s web search could not be run on this computer.');
   return {backend:typeof said.backend==='string'?said.backend:null,own_key:said.own_key===true,answer:said.answer};
  },
@@ -344,10 +346,12 @@ export async function searchSource(source,{store,now=new Date(),signal=null,tool
    const limit=budget.own_key===true?SEARCHES_PER_AREA_OWN_KEY:SEARCHES_PER_AREA,used=Number(budget.areas?.[area])||0;
    if(used>=limit)throw fail('daily-limit','This area was searched '+used+' times today, the most a day; this search waits for tomorrow.');
    const paceFile=path.join(worldFolder(root),'pace.json'),last=Date.parse(readJson(paceFile)?.last_at);
-   const wait=Number.isFinite(last)?last+SEARCH_GAP_MS-tools.now():0;
+   // At most one gap: a stamp from a clock that once ran ahead never holds the searches back for longer.
+   const wait=Number.isFinite(last)?Math.min(SEARCH_GAP_MS,last+SEARCH_GAP_MS-tools.now()):0;
    if(wait>0)await tools.sleep(wait,signal);
    if(signal?.aborted)throw fail('stopped','It was stopped.');
-   // Counted before it is made, and marked as asked, so a search cut off half way is never made again today.
+   // Counted before it is made, and marked as asked, so a search whose program dies half way is not made
+   // again today.
    budget.areas={...budget.areas,[area]:used+1};
    writeJson(budgetFile,budget);
    writeJson(paceFile,{last_at:new Date(tools.now()).toISOString()});
@@ -355,15 +359,14 @@ export async function searchSource(source,{store,now=new Date(),signal=null,tool
    let said;
    try{said=await tools.search(query,{store,signal,tools});}
    catch(error){
-    // Nothing left this computer (no Hermes, or its Python could not start): not a search, not counted.
-    if(error?.kind==='no-hermes'||error?.code==='SPAWN_FAILED'){
-     writeJson(budgetFile,{...budget,areas:{...budget.areas,[area]:used}});fs.rmSync(keptFile,{force:true});
-     throw error?.kind?error:fail('no-search','Hermes\'s web search could not start on this computer.');
-    }
-    writeJson(paceFile,{last_at:new Date(tools.now()).toISOString()});
-    const kind=error?.code==='ABORTED'?'stopped':error?.code==='TIMEOUT'?'timeout':error?.kind||'no-search';
+    // A search that failed (no answer, too slow, stopped) is not kept for the day: a later collection
+    // may try it again within the day's limit. One that never left this computer (no Hermes, its Python
+    // could not start, its web search could not be loaded) is not counted either.
+    fs.rmSync(keptFile,{force:true});
+    if(error?.unsent===true||error?.kind==='no-hermes'||error?.code==='SPAWN_FAILED')writeJson(budgetFile,{...budget,areas:{...budget.areas,[area]:used}});
+    else writeJson(paceFile,{last_at:new Date(tools.now()).toISOString()});
+    const kind=error?.code==='ABORTED'?'stopped':error?.code==='TIMEOUT'?'timeout':error?.code==='SPAWN_FAILED'?'no-search':error?.kind||'no-search';
     const message=error?.kind?error.message:kind==='timeout'?'Hermes\'s web search took too long.':kind==='stopped'?'It was stopped.':'Hermes\'s web search could not be run on this computer.';
-    writeJson(keptFile,{query,lang,state:'failed',kind,reason:message,at:new Date(tools.now()).toISOString()});
     throw fail(kind,message);
    }
    writeJson(paceFile,{last_at:new Date(tools.now()).toISOString()});
@@ -375,7 +378,6 @@ export async function searchSource(source,{store,now=new Date(),signal=null,tool
    writeJson(keptFile,kept);
   }
   if(kept.state==='refused')throw fail('refused',kept.reason);
-  if(kept.state==='failed')throw fail(kept.kind||'no-search',kept.reason||'Hermes\'s web search could not be run on this computer.');
   if(kept.state!=='answered')throw fail('failed','This search was made earlier today and its answer was lost; it is made again tomorrow.');
   const nowMs=tools.now(),seen=readSeen(root);let changed=false;
   const items=[];
