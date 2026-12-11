@@ -1,13 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';import {dayOf} from '../core/trackers.mjs';import {copyOldWorld} from '../core/world-copy.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 // Issue #386: the calendar made a booking mail into an event the owner organized, a collected
 // summary turned that into "with <owner>", and the brief said "you fly" about someone else's flight.
 const DAY=86400000,today=dayOf(new Date(),'UTC'),later=new Date(Date.now()+30*DAY).toISOString().slice(0,10);
 const write=(root,relative,text)=>{const file=path.join(root,relative);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text);};
 const worldClaim=(store,name,text)=>{write(store.root,'world/claims/'+name,text);copyOldWorld(store);};
 const HEALTH='No fresh fictional health observations are available.';
-// A stand-in fact check that can only catch the wrong "you" from the records the brief hands it.
+// A stand-in fact check that can only catch the wrong "you" from the records the brief hands it. Since
+// 2.0.0-beta.44 (ticket 14) a check is handed what the draft cites, so the stand-in writer cites what its
+// sentence rests on: the calendar file, and the day note and people fact about the trip when it has them.
+const cites=context=>[...(context.workspace_sources?.files||[]).filter(f=>/calendar-today/.test(f.path)).map(f=>'file:'+f.path),
+ ...(context.day_notes||[]).filter(n=>/Lisbon/.test(n.title)).map(n=>n.id),...(context.people?.facts||[]).filter(f=>f.value==='Lisbon').map(f=>f.id),'health'];
+const said=(input,text)=>JSON.stringify({main:[],world:[],day:[{text,cites:cites(input.context)}]});
 const run=async(store,duringCheck=()=>{})=>{
  const query=new QueryService(store),calls=[];
  const provider=async input=>{
@@ -15,15 +21,15 @@ const run=async(store,duringCheck=()=>{})=>{
   if(input.kind==='brief-verification'){
    duringCheck(input);
    if(input.check!=='source-facts')return {passed:true,reason:'Fictional reader checked.',rejection_scope:'non-source',rejected_source_ids:[]};
-   const {sources,draft}=input.context,note=sources.day_notes.find(n=>/Fictional Anna travel Lisbon/.test(n.title)),fact=sources.people.facts.find(f=>f.subject==='Fictional Anna'&&f.value==='Lisbon');
+   const {notebook,draft}=input.context,note=notebook.find(r=>/Fictional Anna travel Lisbon/.test(r.title||'')),fact=notebook.find(r=>r.subject==='Fictional Anna'&&r.value==='Lisbon');
    if(/you fly/i.test(draft)&&note&&fact)return {passed:false,reason:'Fictional Anna is the one flying to Lisbon.',rejection_scope:'source-claims',rejected_source_ids:[fact.id]};
    return {passed:true,reason:'Fictional sources checked.',rejection_scope:'non-source',rejected_source_ids:[]};
   }
-  if(input.phase==='write')return 'You fly to Lisbon at 10:25 today. '+HEALTH;
+  if(input.phase==='write')return said(input,'You fly to Lisbon at 10:25 today. '+HEALTH);
   assert.ok(input.context.check_feedback.some(reason=>/Fictional Anna/.test(reason)));
-  return 'Fictional Anna flies to Lisbon at 10:25. '+HEALTH;
+  return said(input,'Fictional Anna flies to Lisbon at 10:25. '+HEALTH);
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-whose-trip'},{store,settings:{}});
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-whose-trip'},{store,settings:{}});
  const note=sentNote(store,result);
  return {saved:note.content,evidence:JSON.stringify(note.evidence??null),calls,writes:calls.filter(c=>c.kind==='morning-brief')};
 };
@@ -86,12 +92,12 @@ test('a fact check that keeps rejecting a people fact by its id still ends in a 
  const provider=async input=>{
   if(input.kind==='brief-verification'){
    if(input.check!=='source-facts')return {passed:true,reason:'Fictional reader checked.',rejection_scope:'non-source',rejected_source_ids:[]};
-   factId=input.context.sources.people.facts.find(f=>f.subject==='Fictional Anna').id;
+   factId=input.context.notebook.find(r=>r.subject==='Fictional Anna').id;
    return {passed:false,reason:'Fictional Anna is the one flying.',rejection_scope:'source-claims',rejected_source_ids:[factId]};
   }
-  return 'You fly to Lisbon at 10:25 today. '+HEALTH;
+  return said(input,'You fly to Lisbon at 10:25 today. '+HEALTH);
  };
- await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-people-rejected'},{store,settings:{}});
+ await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-people-rejected'},{store,settings:{}});
  const receipt=store.list('job_receipts').find(r=>r.kind==='brief-factual-fallback');
  assert.equal(receipt.state,'verified');
  assert.deepEqual(receipt.rejected_source_ids,[factId]);

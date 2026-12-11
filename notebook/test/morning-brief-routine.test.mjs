@@ -22,7 +22,10 @@ import {QueryService} from '../core/query.mjs';
 import {addonCommand} from '../core/native-personal.mjs';
 import {routineFiles} from '../core/starting-routines.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
-import {runMorningBrief} from '../scripts/morning-brief.mjs';
+import {runMorningBrief as runMorningBriefScript} from '../scripts/morning-brief.mjs';
+import {asDraft,jsonWriter} from './brief-draft.mjs';
+// The stand-in writers below answer in free text; through jsonWriter they answer in the brief's JSON shape.
+const runMorningBrief=options=>runMorningBriefScript(options?.provider?{...options,provider:jsonWriter(options.provider)}:options);
 import {startScript,startFile} from '../scripts/native-start-script.mjs';
 
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
@@ -145,7 +148,7 @@ test('the Morning brief routine, as Hermes runs it, reads the goal cards on an i
  const root=installerMade(t),home=path.join(root,'.hermes'),seen=[];
  const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
   const input=JSON.parse(JSON.parse(body).messages[1].content),answer=verifies(input);if(!answer)seen.push(input.context.goals.map(g=>g.title));
-  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):OK}}]}));
+  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):asDraft(OK)}}]}));
  });});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:`http://127.0.0.1:${server.address().port}/v1/chat/completions`,key:'made-up',model:'made-up'}));
@@ -336,7 +339,7 @@ test('godspeed-brief says a skipped self check once on stderr and delivers only 
  const root=unknownConnectionReminder(t);
  const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
   const input=JSON.parse(JSON.parse(body).messages[1].content),answer=verifies(input);
-  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):OK}}]}));
+  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):asDraft(OK)}}]}));
  });});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:`http://127.0.0.1:${server.address().port}/v1/chat/completions`,key:'made-up',model:'made-up'}));

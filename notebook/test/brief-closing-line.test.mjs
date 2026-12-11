@@ -19,6 +19,7 @@ import {saveBriefSource,setObservedState,readStatus,briefSources} from '../core/
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {sentNote} from './sent-brief.mjs';
 import {sentFolder} from '../core/brief-sent.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 const CODES=['en','es','pt','fr','de','it','nl','hi','ja','ko','id','tr','ar'];
 const NOW=new Date('2026-12-11T06:00:00Z'),ZONE='UTC';
@@ -135,7 +136,7 @@ const pass={passed:true,reason:'Fictional check passed.',rejection_scope:'non-so
 const HEALTH='No fresh fictional health observations are available.';
 const brief=async(store,query,order=[])=>{
  const provider=async input=>{if(input.kind==='brief-verification')return pass;if(input.kind==='morning-brief'){order.push(input);return HEALTH+'\n\nRead: a line the writer made up.';}return HEALTH;};
- const result=await briefing({kind:'morning-brief',id:'brief-1464'},{store,query,provider,now:NOW});
+ const result=await briefing({kind:'morning-brief',id:'brief-1464'},{store,query,provider:jsonWriter(provider),now:NOW});
  return {result,note:result.brief_day?sentNote(store,result):null};
 };
 const collector=(t,kind,module)=>{const undo=registerCollector(kind,module);t.after(undo);};

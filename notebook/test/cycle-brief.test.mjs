@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 const CLOSE=/\n\nRead: [^\n]*$/;
 
 // The cycle heads-up (D-321 step 4): one line in her own morning brief two days before the forecast
@@ -19,26 +20,26 @@ async function fixture(headsUp){
 }
 test.after(()=>{delete process.env.GODSPEED_NOW;});
 
-test('the notebook\'s own morning brief carries the line word for word on the day, and its gate refuses one without it',async()=>{
+// Until 2.0.0-beta.44 the gate sent a draft without the line back for the one rewrite. Since ticket 14 the
+// program puts it in itself, word for word, after the writer's lines (the gate still refuses a note without it).
+test('the notebook\'s own morning brief carries the line word for word on the day, put in by the program',async()=>{
  const {store,query}=await fixture(true);
  process.env.GODSPEED_NOW='2026-11-06T05:00:00Z';
  let writes=0;
  const provider=async input=>{
   if(input.kind==='brief-verification')return {passed:true,reason:'Fictional sources checked.'};
   assert.equal(input.context.cycle_heads_up,LINE);
-  if(++writes===1)return 'No fresh health observations are recorded. Your day is open.';
-  assert.ok(input.context.check_feedback.some(f=>/heads-up/i.test(f)));
-  return 'No fresh health observations are recorded. Your day is open.\n\n'+LINE;
+  writes++;return 'No fresh health observations are recorded. Your day is open.';
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-cycle'},{store,settings:{}});
- assert.equal(writes,2);assert.ok(sentNote(store,result).content.replace(CLOSE,'').endsWith(LINE));
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-cycle'},{store,settings:{}});
+ assert.equal(writes,1,'no rewrite is asked for the line');assert.ok(sentNote(store,result).content.replace(CLOSE,'').endsWith(LINE));
 });
 
 test('no line on another day, and none when the heads-up is off',async()=>{
  for(const [headsUp,day] of [[true,'2026-11-05T05:00:00Z'],[false,'2026-11-06T05:00:00Z']]){
   const {store,query}=await fixture(headsUp);process.env.GODSPEED_NOW=day;
   const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fictional sources checked.'};assert.equal(input.context.cycle_heads_up,null);return 'No fresh health observations are recorded. Your day is open.';};
-  await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-quiet'},{store,settings:{}});
+  await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-quiet'},{store,settings:{}});
  }
 });
 

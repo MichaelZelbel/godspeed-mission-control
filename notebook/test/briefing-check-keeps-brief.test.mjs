@@ -10,6 +10,7 @@ import {createService} from '../server/main.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
 import {hash} from '../core/records/store.mjs';
 import {sentBrief} from '../core/brief-sent.mjs';
+import {asDraft,jsonWriter} from './brief-draft.mjs';
 
 const CALENDAR='Nothing from the calendar needs attention.';
 const REST='Next: review the fictional reading list and pick one chapter.';
@@ -34,7 +35,7 @@ test('a calendar claim with no calendar read is dropped, and the rest of the bri
   if(input.kind==='brief-sentence-repair')return {sentence:''};
   return CALENDAR+'\n\n'+REST;
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-calendar-claim'},{store,settings:{}});
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-calendar-claim'},{store,settings:{}});
  const saved=sentNote(store,result);
  assert.ok(refused>=2,'the source check refused the claim on the draft and on its rewrite');
  assert.doesNotMatch(saved.content,/calendar/i);assert.match(saved.content,/review the fictional reading list/);
@@ -55,7 +56,7 @@ test('a refused sentence inside a paragraph goes alone, and the paragraph keeps 
   if(input.kind==='brief-sentence-repair')return {sentence:''};
   return draft;
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-calendar-in-paragraph'},{store,settings:{}});
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-calendar-in-paragraph'},{store,settings:{}});
  const saved=sentNote(store,result);
  assert.ok(refused>=2,'the source check refused the claim on the draft and on its rewrite');
  assert.equal(result.fallback,undefined,'what passed is the brief, not the honest note');
@@ -73,7 +74,7 @@ test('when the source check refuses every sentence, the honest note is saved and
  // Every draft is refused, as last night: a source claim with no record named and no sentence named.
  const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
   const input=JSON.parse(JSON.parse(body).messages[1].content);
-  const answer=input.check==='source-facts'?{passed:false,reason:'No calendar read appears in the sources.',rejection_scope:'source-claims',rejected_source_ids:[]}:input.check?{passed:true,reason:'Clear.'}:CALENDAR+'\n\n'+REST;
+  const answer=input.check==='source-facts'?{passed:false,reason:'No calendar read appears in the sources.',rejection_scope:'source-claims',rejected_source_ids:[]}:input.check?{passed:true,reason:'Clear.'}:asDraft(CALENDAR+'\n\n'+REST);
   response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:typeof answer==='string'?answer:JSON.stringify(answer)}}]}));
  });});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
@@ -102,7 +103,7 @@ test('when the source check refuses every sentence, the honest note is saved and
 test('the public job API saves a factual fallback that says its checks failed',async t=>{
  const {root}=workspace(t),provider=async input=>input.kind==='brief-verification'
   ?{passed:false,reason:'The fictional draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}
-  :CALENDAR+'\n\n'+REST;
+  :asDraft(CALENDAR+'\n\n'+REST);
  const service=await createService({root,port:0,provider}),base='http://127.0.0.1:'+service.address.port;
  t.after(()=>service.close());
  service.store.save('settings',{id:'installation',owner:service.store.device,timezone:'Europe/Berlin'});

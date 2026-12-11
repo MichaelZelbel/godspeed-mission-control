@@ -20,6 +20,7 @@ import {FileSync} from '../core/sync/git.mjs';
 import {words} from '../core/brief-words.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {createService} from '../server/main.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 const pass={passed:true,reason:'Fictional check passed.',rejection_scope:'non-source',rejected_source_ids:[]};
 const HEALTH='No fresh fictional health observations are available.';
@@ -41,7 +42,7 @@ const writer=(text=WRITTEN,verifier=()=>pass)=>async input=>{
  if(input.kind==='morning-brief')return typeof text==='function'?text(input):text;
  return HEALTH;
 };
-const brief=(world,provider=writer(),now=NOW)=>briefing({kind:'morning-brief',id:'brief-1456-'+now.toISOString()},{store:world.store,query:world.query,provider,now});
+const brief=(world,provider=writer(),now=NOW)=>briefing({kind:'morning-brief',id:'brief-1456-'+now.toISOString()},{store:world.store,query:world.query,provider:jsonWriter(provider),now});
 const walk=(dir,base=dir)=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name),base):[path.relative(base,path.join(dir,e.name)).split(path.sep).join('/')]);
 // Every file that leaves this computer: what the sync, the search and an update copy may hold.
 const syncedFiles=root=>walk(root).filter(name=>shared(name));
@@ -149,7 +150,7 @@ test('a cut brief and the repair item of a fallback keep hashes and kinds, not t
 test('the rehearsal writes no day file',async t=>{
  const world=workspace(t);const {root,store,query}=world;
  mailbox(t,'test-mail',MAIL);saveBriefSource(store,{id:'school-mail',kind:'test-mail'});
- const result=await briefing({kind:'morning-brief',id:'rehearsal-1456',rehearsal:true},{store,query,provider:writer(),now:NOW});
+ const result=await briefing({kind:'morning-brief',id:'rehearsal-1456',rehearsal:true},{store,query,provider:jsonWriter(writer()),now:NOW});
  assert.equal(result.rehearsal,true);
  assert.equal(sentBrief(root,DAY),null);
  assert.equal(fs.existsSync(path.join(root,'assistant-state','briefs')),false);

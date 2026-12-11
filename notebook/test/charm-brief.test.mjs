@@ -3,6 +3,7 @@ import {Store} from '../core/records/store.mjs';import {QueryService} from '../c
 import {addonCommand} from '../core/native-personal.mjs';
 import {readEvents} from '../../third-party/addons/godspeed-charm/lib/record.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 const CLOSE=/\n\nRead: [^\n]*$/;
 
 // The Charm Challenge line in the notebook's own morning brief: written by the add-on, carried word
@@ -21,20 +22,21 @@ function fixture(start){
 const finishes=store=>readEvents(store.root).filter(e=>e.kind==='finish').length;
 test.after(()=>{delete process.env.GODSPEED_CHARM_NOW;delete process.env.GODSPEED_NOW;});
 
-test('a running challenge puts its line in the brief, and the gate refuses a draft without it',async()=>{
+// Until 2.0.0-beta.44 the writer was told to put the line in, and the gate sent a draft without it back
+// for the one rewrite. Since ticket 14 the program puts it in itself, word for word, after the writer's lines
+// (the gate still refuses a note without it).
+test('a running challenge puts its line in the brief, written by the program, never by the writer',async()=>{
  const {store,query}=fixture(true);
  process.env.GODSPEED_CHARM_NOW='2026-10-30T08:00:00Z';process.env.GODSPEED_NOW='2026-10-30T08:00:00Z';
  let writes=0;
  const provider=async input=>{
   if(input.kind==='brief-verification')return {passed:true,reason:'Fictional sources checked.'};
   assert.equal(input.context.charm_line,RUNNING);
-  assert.match(input.writerContract||JSON.stringify(input),/When charm_line is a line, put it in word for word as one line of its own, and say nothing else about the Charm Challenge\./);
-  if(++writes===1)return OK;
-  assert.ok(input.context.check_feedback.some(f=>f==='Include the Charm Challenge line word for word, as one line of its own'));
-  return OK+'\n\n'+RUNNING;
+  assert.match(input.contract,/The program writes [^.]*the Charm Challenge line \(charm_line\)/);assert.match(input.contract,/Never repeat or reword a line the program writes/);
+  writes++;return OK;
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-charm'},{store,settings:{}});
- assert.equal(writes,2);assert.ok(sentNote(store,result).content.replace(CLOSE,'').endsWith(RUNNING));
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-charm'},{store,settings:{}});
+ assert.equal(writes,1,'no rewrite is asked for the line');assert.ok(sentNote(store,result).content.replace(CLOSE,'').endsWith(RUNNING));
 });
 
 // The walk-through of 26 October 2026, with a real model: the plain-words check failed the whole
@@ -53,7 +55,7 @@ test('the brief\'s checks are told the line is the person\'s own, so they never 
   }
   return OK+'\n\n'+RUNNING;
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-charm-checks'},{store,settings:{}});
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-charm-checks'},{store,settings:{}});
  assert.ok(sentNote(store,result).content.replace(CLOSE,'').endsWith(RUNNING));
  assert.equal(contracts.length,2,'one source check and one plain-words check, no rewrite');
  for(const contract of contracts)assert.match(contract,/the person's own Charm Challenge count/);
@@ -62,7 +64,7 @@ test('the brief\'s checks are told the line is the person\'s own, so they never 
 test('no challenge: no line, and the gate ignores it',async()=>{
  const {store,query}=fixture(false);
  const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fictional sources checked.'};assert.equal(input.context.charm_line,null);return OK;};
- await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-no-charm'},{store,settings:{}});
+ await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-no-charm'},{store,settings:{}});
 });
 
 test('on the finish day the line is the finish line; a rehearsal writes no finish event, the real brief does',async()=>{
@@ -71,10 +73,10 @@ test('on the finish day the line is the finish line; a rehearsal writes no finis
  const seen=[];
  const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fictional sources checked.'};seen.push(input.context.charm_line);return OK+'\n'+input.context.charm_line;};
  assert.equal(finishes(store),0);
- await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-rehearse',rehearsal:true},{store,settings:{}});
+ await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-rehearse',rehearsal:true},{store,settings:{}});
  assert.match(seen[0],/^Charm Challenge done: 21 days\./);
  assert.equal(finishes(store),0);
- await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-finish'},{store,settings:{}});
+ await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-finish'},{store,settings:{}});
  assert.equal(seen[1],seen[0]);assert.equal(finishes(store),1);
 });
 

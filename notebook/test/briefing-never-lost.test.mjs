@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
 import {addonCommand} from '../core/native-personal.mjs';
 import {sentNote,sentNotes,sentDrafts} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 const CLOSE=/\n\nRead: [^\n]*$/;
 
 // A morning briefing is never lost because of one sentence (issue #117). All data is made up.
@@ -18,7 +19,7 @@ function fixture(rules,{charm=false}={}){
 const readerFails=(input,reason)=>input.check==='source-facts'?{passed:true,reason:'Fictional sources checked.'}:{passed:false,reason,rejection_scope:'non-source',rejected_source_ids:[]};
 const sourceRejects=(input,reason,ids)=>input.check==='source-facts'?{passed:false,reason,rejection_scope:'source-claims',rejected_source_ids:ids}:{passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]};
 const verifies=input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:null;
-const run=(provider,query,store,id)=>jobExecutor(provider,query)({kind:'morning-brief',id},{store,settings:{}});
+const run=(provider,query,store,id)=>jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id},{store,settings:{}});
 const repairs=query=>query.rows('work_items').filter(w=>w.kind==='repair');
 const reviewFailure=(input,scope='non-source',ids=[])=>input.check==='source-facts'?{passed:true,reason:'Fictional facts checked.'}:{passed:false,reason:'The draft is not useful enough.',rejection_scope:scope,rejected_source_ids:ids};
 test.after(()=>{delete process.env.GODSPEED_CHARM_NOW;delete process.env.GODSPEED_NOW;});
@@ -30,7 +31,7 @@ test('a delivery review rejection after the rewrite saves a checked factual brie
  assert.equal(result.fallback,true);assert.equal(sentNotes(store).length,1);
  assert.match(saved.content,/Prepare a fictional guide/);assert.doesNotMatch(saved.content,/Rejected private model prose/);
  const receipt=query.rows('job_receipts').find(row=>row.kind==='brief-factual-fallback');
- assert.equal(receipt.state,'verified');assert.equal(receipt.rejected_draft,undefined);assert.match(sentDrafts(store,result).rejected,/^Rejected private model prose\.\n\nNext: /);
+ assert.equal(receipt.state,'verified');assert.equal(receipt.rejected_draft,undefined);assert.match(sentDrafts(store,result).rejected,/^Rejected private model prose\.\nNext: /);
  assert.equal(repairs(query).filter(row=>row.brief_day===saved.brief_day).length,1);
 });
 
@@ -476,7 +477,7 @@ for(const [name,verdict] of [
  assert.match(saved.content,/One of your saved goals is Cancel the fictional contract\./);assert.doesNotMatch(saved.content,/Unsupported private draft/);assert.match(saved.content,/^Next: Ask Godspeed to work on Cancel the fictional contract and/m);
  const receipt=query.rows('job_receipts').find(r=>r.kind==='brief-factual-fallback');
  assert.equal(receipt.state,'verified');assert.equal(receipt.honest_note,true);assert.equal(receipt.fallback_error.error_kind,'fallback');
- assert.match(sentDrafts(store,result).rejected,/^Unsupported private draft\.\n\nNext: /);assert.ok(sentDrafts(store,result).reasons.includes(verdict.reason));
+ assert.match(sentDrafts(store,result).rejected,/^Unsupported private draft\.\nNext: /);assert.ok(sentDrafts(store,result).reasons.includes(verdict.reason));
  assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);assert.equal(repairs(query).filter(row=>row.brief_day===saved.brief_day).length,1);
 });
 
