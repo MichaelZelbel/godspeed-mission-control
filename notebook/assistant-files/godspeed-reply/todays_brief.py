@@ -33,15 +33,20 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "brief-reques
 
 
 def _fold(text):
-    """One plain form for a message and the asks: composed characters, no Arabic vowel marks or
-    stretching, one letter for every alef (the same as briefing.mjs)."""
+    """One plain form for a message and the asks: composed characters, no accents on Latin letters
+    (the combining marks U+0300 to U+036F, which no Devanagari, Japanese, Korean or Arabic letter
+    decomposes into), no Arabic vowel marks or stretching, one letter for every alef (the same as
+    briefing.mjs)."""
+    text = unicodedata.normalize("NFD", text)
+    text = re.sub("[\u0300-\u036f]", "", text)
     text = unicodedata.normalize("NFC", text)
     text = "".join(c for c in text if not ("\u064b" <= c <= "\u065f" or c == "\u0640"))
     return re.sub("[\u0622\u0623\u0625]", "\u0627", text)
 
 
 ASKS = {language: {_fold(ask) for ask in asks} for language, asks in _requests["asks"].items()}
-FRAMES = _requests["frames"]
+# Folded like the message, so a frame may be written with its accents or without.
+FRAMES = {language: [_fold(frame) for frame in frames] for language, frames in _requests["frames"].items()}
 NONE_TODAY = {"en": "No morning briefing is saved for today.",
               "de": "Für heute ist kein Morgenbriefing gespeichert."}
 
