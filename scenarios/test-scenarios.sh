@@ -98,14 +98,54 @@ server_download_failure() {
   mkdir -p "$bin"
   printf '#!/bin/sh\nexit 22\n' >"$bin/curl"
   chmod +x "$bin/curl"
-  PATH="$bin:$PATH" EVIDENCE="$TMP" STAGE_REF='candidate/test' RAW='https://example.invalid' \
-    bash -c 'say(){ :; }; fail(){ printf "%s\\n" "$*"; exit 42; }; . "$1"; server_install' bash "$HERE/server-lib.sh" >"$TMP/server-download.out" 2>&1
+  PATH="$bin:$PATH" EVIDENCE="$TMP" STAGE_REF='candidate/test' GODSPEED_SCENARIO_RAW='https://example.invalid' SCENARIO=server-download \
+    bash -c '. "$1/scenario-lib.sh"; say(){ :; }; fail(){ printf "%s\\n" "$*"; exit 42; }; . "$1/server-lib.sh"; server_install' bash "$HERE" >"$TMP/server-download.out" 2>&1
   code=$?
   output=$(<"$TMP/server-download.out")
   if [ "$code" = 42 ] && [[ $output == *'/server download for candidate/test failed'* ]]; then
     ok 'a failed /server download fails before the installer runs'
   else
     bad "a failed /server download fails before the installer runs (exit $code: $output)"
+  fi
+}
+
+# The /server line a Docker scenario runs (#1515): the stage's own installer, told to publish the web
+# ports on 127.0.0.1 only on GitHub's machines (whose own outbound-proxy may hold 127.0.0.2:443) and
+# on every address anywhere else.
+server_install_line() { # <GITHUB_ACTIONS value> <file for what it ran>
+  GITHUB_ACTIONS=$1 RAN=$2 EVIDENCE="$TMP" STAGE_REF='candidate/test' GODSPEED_SCENARIO_RAW='https://example.invalid' SCENARIO=server-install \
+    bash -c '
+      . "$1/scenario-lib.sh"; . "$1/server-lib.sh"
+      say() { printf "said %s\\n" "$*" >>"$RAN"; }
+      fail() { printf "failed %s\\n" "$*" >>"$RAN"; exit 42; }
+      curl() { printf "curl %s\\n" "$*" >>"$RAN"; printf "#!/bin/bash\\n"; }
+      sudo() { printf "sudo %s\\n" "$*" >>"$RAN"; }
+      server_healthy() { :; }
+      server_install' bash "$HERE" >/dev/null 2>&1
+}
+server_install_publishes() {
+  local github=$TMP/server-install-github.txt elsewhere=$TMP/server-install-elsewhere.txt line
+  rm -f "$github" "$elsewhere"
+  server_install_line true "$github"
+  server_install_line '' "$elsewhere"
+  line="GODSPEED_STAGE_REF=candidate/test GODSPEED_STAGE_RAW=https://example.invalid GODSPEED_HOST=localhost"
+  if grep -Fqx 'curl -fsSL https://example.invalid/candidate/test/docker/server/install.sh' "$github" \
+    && grep -Fqx 'curl -fsSL https://example.invalid/candidate/test/docker/server/install.sh' "$elsewhere"; then
+    ok "a Docker scenario runs the stage's own /server installer, not the public one"
+  else
+    bad "a Docker scenario runs the stage's own /server installer ($(cat "$github" "$elsewhere" 2>/dev/null | tr '\n' ' '))"
+  fi
+  if grep -Fqx "sudo $line GODSPEED_PUBLISH_ADDRESS=127.0.0.1 bash $TMP/.server-installer.sh" "$github" \
+    && grep -Fq 'said The /server line, against the stage: candidate/test, its web ports published on 127.0.0.1 only' "$github"; then
+    ok "on GitHub's machines it publishes the web ports on 127.0.0.1 only, and says so"
+  else
+    bad "on GitHub's machines it publishes the web ports on 127.0.0.1 only ($(tr '\n' ' ' <"$github" 2>/dev/null))"
+  fi
+  if grep -Fqx "sudo $line GODSPEED_PUBLISH_ADDRESS= bash $TMP/.server-installer.sh" "$elsewhere" \
+    && ! grep -q '127\.0\.0\.1' "$elsewhere" && ! grep -q '^failed' "$elsewhere"; then
+    ok 'anywhere else it publishes them on every address, as for a reader'
+  else
+    bad "anywhere else it publishes them on every address ($(tr '\n' ' ' <"$elsewhere" 2>/dev/null))"
   fi
 }
 
@@ -611,6 +651,7 @@ routine_script_is 'a jobs envelope falls back to the product script, not its sam
 
 section 'server installer download'
 server_download_failure
+server_install_publishes
 
 # ====================================================== installed-scenario orchestration
 section 'installed scenario orchestration'
@@ -4729,6 +4770,32 @@ node -e 'process.stdout.write("## Who we model\n"+"Households that keep water, f
 printf 'One of your saved goals is Prepare a practical household emergency-kit checklist by Sunday..\n\nGodspeed has verified this work: How do households build a practical emergency kit?\n\nNext: review the work Godspeed verified and say what it should do with it.\n' >"$FD/product-work/brief.txt"
 first_day_brief_records "$FD/product-work"
 passes "a first day whose round did the product's own verified work for the goal" first-day "$FD/product-work" 'answered today'
+# A verified card whose result is a draft under drafts/, where the product's own recipe keeps drafts
+# (next-action/SKILL.md: `test -s drafts/story.md`), counts as kept work; a path that leaves the folder does not.
+copy "$FD/product-work" "$FD/product-work-draft"
+mkdir -p "$FD/product-work-draft/drafts"
+mv "$FD/product-work-draft/goals/playbooks/emergency-kit.md" "$FD/product-work-draft/drafts/emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-draft/work/W-20261106-01.md"
+passes 'a verified card whose result is a draft under drafts/' first-day "$FD/product-work-draft" 'answered today'
+copy "$FD/product-work-draft" "$FD/product-work-draft-thin"
+printf 'Water, food and a torch.\n' >"$FD/product-work-draft-thin/drafts/emergency-kit-checklist.md"
+refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'under work/, goals/, ideas/, drafts/'
+copy "$FD/product-work-draft" "$FD/product-work-draft-placeholder"
+printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
+refuses 'a draft under drafts/ that is a placeholder' first-day "$FD/product-work-draft-placeholder" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-draft-dotdot"
+mkdir -p "$FD/product-work-draft-dotdot/outside"
+cp "$FD/product-work-draft/drafts/emergency-kit-checklist.md" "$FD/product-work-draft-dotdot/outside/x.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/../outside/x.md --min-words 50#' "$FD/product-work-draft-dotdot/work/W-20261106-01.md"
+refuses 'a draft path that climbs out with ..' first-day "$FD/product-work-draft-dotdot" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-draft-absolute"
+sed -i "s#^CHECK: .*#CHECK: mc-check-written $FD/product-work-draft-absolute/drafts/emergency-kit-checklist.md --min-words 50#" "$FD/product-work-draft-absolute/work/W-20261106-01.md"
+refuses 'a draft given as an absolute path' first-day "$FD/product-work-draft-absolute" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-other-folder"
+mkdir -p "$FD/product-work-other-folder/notes"
+mv "$FD/product-work-other-folder/drafts/emergency-kit-checklist.md" "$FD/product-work-other-folder/notes/emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written notes/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-other-folder/work/W-20261106-01.md"
+refuses 'a result in a folder the product does not keep results in' first-day "$FD/product-work-other-folder" 'under work/, goals/, ideas/, drafts/'
 copy "$FD/product-work" "$FD/product-work-no-result"
 rm "$FD/product-work-no-result/goals/playbooks/emergency-kit.md"
 refuses 'verified product work whose result was not kept' first-day "$FD/product-work-no-result" 'no other work for the goal was verified'
@@ -4944,6 +5011,110 @@ passes 'a practical checklist written with bare checkboxes and numbered sections
 copy "$FD/bare-checkboxes" "$FD/rules-and-bold"
 printf '%s\n' '**Water**: 4 litres per person per day for 3 days.' '---' 'Food, first aid, power and documents too.' >"$FD/rules-and-bold/work/emergency-kit-checklist.md"
 refuses 'a checklist whose only marks are bold text and a rule' first-day "$FD/rules-and-bold" 'it has no list items'
+
+# ============================================ brief-after-the-computer-was-off (2.0.0-beta.44)
+# One folder is what a Docker server kept for the morning after a computer that was off: the late brief
+# once, with the late line first, its calendar collected before it was sent, its next run tomorrow, and an
+# on-time brief without the line. Each case below is that folder with one thing changed.
+BOFF=$TMP/boff
+cat >"$TMP/boff-gen.js" <<'JS'
+const fs=require('fs'),path=require('path');
+const [folder,variant]=process.argv.slice(2);
+fs.rmSync(folder,{recursive:true,force:true});fs.mkdirSync(folder,{recursive:true});
+const put=(file,value)=>fs.writeFileSync(path.join(folder,file),typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');
+const LATE='This brief is late: it was due at {due} and was written at {written}, because the computer was off or asleep.';
+const set='07:10',due=Date.UTC(2026,11,10,6,10),written=due+3*3600e3+20e3,arrived=written+95e3,marker='Quillfeather';
+const calendarPath='/work.ics',briefJob='brief-job-1',collectionJob='collection-job-1';
+const lateLine=(d,w)=>LATE.replace('{due}',d).replace('{written}',w);
+const body='Good morning. '+marker+' planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
+let lateBrief=lateLine(set,'10:11')+'\n\n'+body;
+const onTimeBrief='Good morning. Moonwhale planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
+const plan={zone:'Europe/Berlin',set_time:set,due_ms:due,written_ms:written,marker,ontime_time:'10:22',window_end_ms:arrived+305e3,brief_job_id:briefJob,collection_job_id:collectionJob,calendar_label:'Work',calendar_path:calendarPath,arrived_ms:arrived+1e3,ontime_started_ms:arrived+600e3,ontime_marker:'Moonwhale'};
+let sent=[{text:'Hello, I am connected.',t:(written-3000e3)/1000},{text:lateBrief,t:arrived/1000}];
+let collected=new Date(written+60e3).toISOString();
+let nextRun='2026-12-11T07:10:00+01:00';
+let onTimeText=onTimeBrief,onTimeSent=[{text:onTimeBrief,t:(plan.ontime_started_ms+120e3)/1000}];
+if(variant==='no-brief')sent=sent.slice(0,1);
+if(variant==='two-briefs'||variant==='second-in-window')sent.push({text:lateBrief,t:(arrived+(variant==='second-in-window'?200e3:30e3))/1000});
+if(variant==='not-first-line')lateBrief=body+'\n\n'+lateLine(set,'10:11');
+if(variant==='old-due')lateBrief=lateLine('06:00','10:11')+'\n\n'+body;
+if(variant==='written-wrong')lateBrief=lateLine(set,'13:45')+'\n\n'+body;
+if(variant==='collected-after')collected=new Date(arrived+30e3).toISOString();
+if(variant==='collected-before')collected=new Date(written-3600e3).toISOString();
+if(variant==='no-marker')lateBrief=lateLine(set,'10:11')+'\n\nGood morning. Nothing is on your calendar today.';
+if(variant==='next-past')nextRun='2026-12-09T07:10:00+01:00';
+if(variant==='next-wrong-time')nextRun='2026-12-11T08:10:00+01:00';
+if(variant==='next-day-after')nextRun='2026-12-12T07:10:00+01:00';
+if(variant==='ontime-late'){onTimeText=lateLine(set,'10:23')+'\n\n'+onTimeBrief;onTimeSent=[{text:onTimeText,t:(plan.ontime_started_ms+120e3)/1000}];}
+if(variant==='no-ontime')onTimeSent=[];
+if(variant==='short-wait')plan.window_end_ms=arrived+60e3;
+if(variant==='clock-not-moved')plan.written_ms=written;
+if(variant==='kept-differs')put('brief-late.json',{day:'2026-12-10',text:'Another brief.'});
+if(variant==='collection-ran')plan.collection_ran=true;
+if(variant!=='kept-differs')put('brief-late.json',{day:'2026-12-10',created_at:new Date(arrived).toISOString(),text:variant==='ontime-late'?lateBrief:lateBrief});
+if(variant==='no-late-in-kept'){put('brief-late.json',{day:'2026-12-10',text:body});}
+sent=sent.map(m=>m.text===lateBrief||m.text===lateLine(set,'10:11')+'\n\n'+body?{...m,text:lateBrief}:m);
+put('plan.json',plan);
+if(variant!=='no-words')put('words.json',{late:{en:LATE,de:'Dieser Überblick kommt spät: Er war um {due} fällig und wurde um {written} geschrieben, weil der Computer aus war.'}});
+put('telegram-late.json',{sent});
+put('telegram-ontime.json',{sent:sent.concat(onTimeSent)});
+put('brief-ontime.json',{day:'2026-12-10',text:onTimeText});
+put('status-late.json',{sources:{watch:{source:'watch',label:'Your watch topics',collected_at:collected,ok:true},'calendar-work':{source:'calendar-work',label:'Work',kind:'calendar',collected_at:collected,ok:true,error_kind:null,count:1,left_out:0}}});
+put('sources-requests.jsonl',JSON.stringify({path:'/check',status:200,t:written-4000e3})+'\n'+JSON.stringify({path:calendarPath,status:200,t:written+70e3})+'\n');
+const job=(id,name,extra)=>({id,name,schedule:{kind:'cron',expr:'10 7 * * *'},...extra});
+const jobs=(brief,collection)=>({jobs:[brief,collection]});
+put('jobs-set.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{next_run_at:null})));
+put('jobs-written.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-09T07:10:00+01:00'}),job(collectionJob,'Brief collection',{last_run_at:null})));
+put('jobs-late.json',jobs(job(briefJob,'Morning brief',{next_run_at:nextRun,last_run_at:new Date(arrived).toISOString()}),job(collectionJob,'Brief collection',{last_run_at:variant==='collection-ran'?new Date(written+30e3).toISOString():null})));
+put('jobs-ontime.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T10:22:00+01:00'}),job(collectionJob,'Brief collection',{})));
+if(variant==='clock-not-moved')put('jobs-written.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{})));
+JS
+boff_case() { node "$TMP/boff-gen.js" "$BOFF/$1" "$1"; }
+section brief-after-the-computer-was-off
+boff_case good
+passes 'a computer that was off got one late brief, collected first, with the late line first, and an on-time brief without it' \
+  brief-after-the-computer-was-off "$BOFF/good" 'said at the top when it was due and when it was written'
+boff_case no-brief
+refuses 'no brief after the next run was written' brief-after-the-computer-was-off "$BOFF/no-brief" 'no brief arrived'
+boff_case two-briefs
+refuses 'two briefs for one missed morning' brief-after-the-computer-was-off "$BOFF/two-briefs" '2 briefs arrived for one missed morning'
+boff_case second-in-window
+refuses 'a second brief in the 5 minutes after the late one' brief-after-the-computer-was-off "$BOFF/second-in-window" '2 briefs arrived for one missed morning'
+boff_case short-wait
+refuses 'a run that did not wait 5 minutes after the late brief' brief-after-the-computer-was-off "$BOFF/short-wait" 'did not wait 5 minutes'
+boff_case not-first-line
+refuses 'a late brief whose first line is not the late line' brief-after-the-computer-was-off "$BOFF/not-first-line" "first line is not the late line"
+boff_case old-due
+refuses 'a late line naming another due time than the one set' brief-after-the-computer-was-off "$BOFF/old-due" 'was due at 06:00, not at 07:10'
+boff_case written-wrong
+refuses 'a late line naming a written time the brief could not have had' brief-after-the-computer-was-off "$BOFF/written-wrong" 'written at 13:45'
+boff_case collected-after
+refuses 'a calendar collected after the brief was sent' brief-after-the-computer-was-off "$BOFF/collected-after" 'after the brief was sent'
+boff_case collected-before
+refuses 'a calendar last collected before the computer came back' brief-after-the-computer-was-off "$BOFF/collected-before" 'before the computer came back'
+boff_case no-marker
+refuses "a brief without the calendar's event" brief-after-the-computer-was-off "$BOFF/no-marker" 'does not carry the event'
+boff_case collection-ran
+refuses 'a collection routine that ran by itself, so the brief collected nothing' brief-after-the-computer-was-off "$BOFF/collection-ran" 'did not collect for itself'
+boff_case next-past
+refuses 'a next run left in the past' brief-after-the-computer-was-off "$BOFF/next-past" 'still in the past'
+boff_case next-wrong-time
+refuses 'a next run at another time of day' brief-after-the-computer-was-off "$BOFF/next-wrong-time" 'not tomorrow'
+boff_case next-day-after
+refuses 'a next run the day after tomorrow' brief-after-the-computer-was-off "$BOFF/next-day-after" 'not tomorrow'
+boff_case clock-not-moved
+refuses 'a run whose next run was never written into the past' brief-after-the-computer-was-off "$BOFF/clock-not-moved" 'never off'
+boff_case ontime-late
+refuses 'an on-time brief with a late line' brief-after-the-computer-was-off "$BOFF/ontime-late" 'came on time carries a late line'
+boff_case no-ontime
+refuses 'no on-time brief' brief-after-the-computer-was-off "$BOFF/no-ontime" 'no brief arrived on time'
+boff_case kept-differs
+refuses 'a brief in Telegram that is not the brief as kept' brief-after-the-computer-was-off "$BOFF/kept-differs" 'not the brief as kept'
+boff_case no-words
+refuses 'a folder without words.json' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
+rm -f "$BOFF/no-words/words.json"
+refuses 'a folder without words.json (the file removed)' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
+refuses 'no folder at all' brief-after-the-computer-was-off "$BOFF/nothing-here" 'nothing at'
 
 # ============================================== the five scenarios of 2.0.0-beta.18 (numbers come in)
 # Each is judged on made-up folders only: one that should pass, and one per failure that is easy to
@@ -6345,7 +6516,7 @@ BASH_SCENARIOS=(settings-on-install night-tidy voice local-voice update-keeps-ev
   reminder-closed-elsewhere reminders-move-keeps-everything two-machines-move-at-once media-travels
   late-reminder-file closed-offline-on-both reminder-from-settings charm-challenge
   no-video-skills-by-default update-removes-only-unchanged-skills briefing-breaks-a-rule telegram-language
-  brief-asked-in-chat talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
+  brief-asked-in-chat brief-real-news-and-feeds talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
   first-day established-daily-trust phone-health-days incomplete-day phone-goes-quiet mail-count talk-on-talk-day
   chat-tidy-at-night disk-filling missed-routine deadline-closes-itself held-by-a-claim
   workouts-from-hevy day-becomes-facts hermes-update-rollback server-update-keeps-everything brief-failures-say-so)
@@ -7281,6 +7452,190 @@ const freePort=()=>new Promise(r=>{const s=net.createServer();s.listen(0,"127.0.
 else
   ok 'the calendars stand-in test needs the openssl command, which this computer does not have (the CI machines do)'
 fi
+
+# ============================================== brief-real-news-and-feeds (2.0.0-beta.44)
+# One folder holding what the real news searches and feeds left: the collection's status, the items
+# it read, the settings' sources, the words table, one brief per language of the run, the limits and
+# the lengths. The briefs below are invented; the words table is a small stand-in with the keys the
+# scenario reads, in all 13 languages.
+NEWS_MAKER=$TMP/news-maker.mjs
+cat >"$NEWS_MAKER" <<'NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+const [folder, langsText, refuseText] = process.argv.slice(2);
+const langs = langsText.split(',').filter(Boolean), refuse = refuseText.split('|').filter(Boolean);
+const all = 'en es pt fr de it nl hi ja ko id tr ar'.split(' ');
+const row = (...v) => Object.fromEntries(all.map((l, i) => [l, v[i]]));
+const words = {
+  _about: 'a stand-in for notebook/core/brief-words.json',
+  'label.sources': row('Sources', 'Fuentes', 'Fontes', 'Sources', 'Quellen', 'Fonti', 'Bronnen', 'स्रोत', '出典', '출처', 'Sumber', 'Kaynaklar', 'المصادر'),
+  'label.what-happened': row('What happened', 'Qué pasó', 'O que aconteceu', "Ce qui s'est passé", 'Was geschah', 'Cosa è successo', 'Wat er gebeurde', 'क्या हुआ', '何があったか', '무슨 일이 있었나', 'Apa yang terjadi', 'Ne oldu', 'ماذا حدث'),
+  'label.options': row('Options', 'Opciones', 'Opções', 'Options', 'Optionen', 'Opzioni', 'Opties', 'विकल्प', '選択肢', '선택지', 'Opsi', 'Seçenekler', 'الخيارات'),
+  'label.option': row('option', 'opción', 'opção', 'option', 'Option', 'opzione', 'optie', 'विकल्प', '選択肢', '선택지', 'opsi', 'seçenek', 'خيار'),
+  'label.more': row(...all.map(() => 'and {n} more; ask for them')),
+  'closing.read': row(...['Read:', 'Leído:', 'Lido:', 'Lu :', 'Gelesen:', 'Letto:', 'Gelezen:', 'पढ़ा:', '読んだもの:', '읽음:', 'Dibaca:', 'Okunan:', 'المقروء:'].map((x) => x + ' {list}.')),
+  'closing.not-read': row(...['Not read:', 'No leído:', 'Não lido:', 'Non lu :', 'Nicht gelesen:', 'Non letto:', 'Niet gelezen:', 'नहीं पढ़ा:', '読めなかったもの:', '읽지 못함:', 'Tidak dibaca:', 'Okunamayan:', 'غير المقروء:'].map((x) => x + ' {list}.')),
+  'closing.many.search': row(...all.map(() => '{n} searches')),
+  'closing.reason.refused': row(...all.map(() => 'the service refused')),
+};
+const limits = Object.fromEntries(all.map((l) => [l, l === 'ja' ? { chars: 2400 } : { words: 1200 }]));
+const feeds = [
+  { id: 's-ja', area: 'Personal AI', url: 'https://rss.itmedia.co.jp/rss/2.0/aiplus.xml', what: '生成AIの新しいモデルが発表された', link: 'https://www.itmedia.co.jp/aiplus/articles/2612/10/news001.html' },
+  { id: 's-ko', area: 'Personal AI', url: 'https://rss.etnews.com/Section901.xml', what: '인공지능 비서 새 서비스 출시', link: 'https://www.etnews.com/20261210000001' },
+];
+const searches = [
+  ['s-1', 'Personal AI', 'personal AI assistant', 'Personal AI assistant: a new release', 'https://news.example.com/personal-ai-assistant'],
+  ['s-2', 'Personal AI', 'パーソナルAI アシスタント', 'パーソナルAIアシスタントの新機能', 'https://news.example.jp/pai'],
+  ['s-3', 'Personal AI', '개인 AI 비서', '개인 AI 비서 시장 성장', 'https://news.example.kr/pai'],
+  ['s-4', 'VRChat', 'VRChat', 'VRChat update brings new worlds', 'https://news.example.com/vrchat'],
+  ['s-5', 'VRChat', 'VRChat ニュース', 'VRChatの最新ニュース', 'https://news.example.jp/vrchat'],
+];
+const w = (f, v) => { fs.mkdirSync(path.dirname(path.join(folder, f)), { recursive: true }); fs.writeFileSync(path.join(folder, f), typeof v === 'string' ? v : JSON.stringify(v, null, 1) + '\n'); };
+const sources = [], status = [], items = {};
+for (const f of feeds) {
+  sources.push({ id: f.id, kind: 'feed', site: new URL(f.url).hostname, label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', area: f.area });
+  status.push({ source: f.id, kind: 'feed', label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', collected_at: '2026-12-10T05:00:00Z', ok: true, count: 3, left_out: 0 });
+  items[f.id] = [1, 2, 3].map((n) => ({ id: f.id + n, source: f.id, kind: 'feed', at: '2026-12-10T04:00:00Z', from: 'feed', what: f.what, link: f.link + '?n=' + n }));
+}
+for (const [id, area, query, what, link] of searches) {
+  sources.push({ id, kind: 'search', query, lang: 'en', area, label: query });
+  const bad = refuse.includes(query);
+  status.push(bad ? { source: id, kind: 'search', label: query, collected_at: '2026-12-10T05:01:00Z', ok: false, error_kind: 'refused', error: 'the service refused', count: 0, left_out: 0 }
+    : { source: id, kind: 'search', label: query, collected_at: '2026-12-10T05:01:00Z', ok: true, count: 1, left_out: 0 });
+  items[id] = bad ? [] : [{ id: id + '1', source: id, kind: 'search', at: '2026-12-10T04:30:00Z', from: 'news.example', what, link }];
+}
+w('settings.json', { areas: [{ id: 'a1', name: 'Personal AI' }, { id: 'a2', name: 'VRChat' }], sources });
+w('confirm-1.json', { ok: true });
+w('status.json', { sources: Object.fromEntries(status.map((e) => [e.source, e])) });
+for (const [id, list] of Object.entries(items)) w(`brief-items/${id}/2026-12-10.jsonl`, list.map((x) => JSON.stringify(x)).join('\n') + (list.length ? '\n' : ''));
+w('words.json', words);
+w('limits.json', limits);
+w('languages.txt', langs.join('\n') + '\n');
+const notReadLabels = searches.filter((s) => refuse.includes(s[2])).map((s) => s[2]);
+const lengths = {};
+for (const l of langs) {
+  const sourcesLine = words['label.sources'][l] + ':';
+  const unread = notReadLabels.length === 1 ? notReadLabels[0] : '{n} searches'.replace('{n}', notReadLabels.length);
+  const closing = words['closing.read'][l].replace('{list}', 'Gmail (3), Personal AI (2 feeds)')
+    + (notReadLabels.length ? ' ' + words['closing.not-read'][l].replace('{list}', unread + ' (the service refused)') : '');
+  const text = [`${feeds[l === 'ko' ? 1 : 0].what} / ${l}`, `${words['label.what-happened'][l]}. A new model was announced and two outlets report it.`,
+    `${words['label.options'][l]}: 1. Read it. 2. Skip it.`, '', sourcesLine, `[1] ITmedia ${feeds[0].link}?n=1`, `[2] news.example.com https://news.example.com/personal-ai-assistant`, '', closing].join('\n');
+  w(`brief-${l}.txt`, text + '\n');
+  lengths[l] = { words: text.split(/\s+/).length, chars: [...text].length };
+}
+w('lengths.json', lengths);
+NODE
+news_good() { # <folder> <languages, comma list> [searches that were refused, | between]
+  rm -rf "$1"
+  mkdir -p "$1"
+  node "$NEWS_MAKER" "$1" "$2" "${3:-}"
+}
+news_edit() { # <folder> <file> <node expression on x, the file's text>
+  node -e 'const fs=require("fs"),f=process.argv[1]+"/"+process.argv[2];let x=fs.readFileSync(f,"utf8");x=eval(process.argv[3]);fs.writeFileSync(f,x)' "$1" "$2" "$3"
+}
+section brief-real-news-and-feeds
+N=$TMP/news
+news_good "$N/good" en,ja,ko
+passes 'a brief in English, Japanese and Korean on real feeds and searches' brief-real-news-and-feeds "$N/good" \
+  'each of 3 briefs was within its limit'
+news_good "$N/thirteen" en,es,pt,fr,de,it,nl,hi,ja,ko,id,tr,ar
+passes 'a brief in each of the 13 languages' brief-real-news-and-feeds "$N/thirteen" 'each of 13 briefs was within its limit'
+news_good "$N/all-refused" en,ja,ko 'personal AI assistant|パーソナルAI アシスタント|개인 AI 비서|VRChat|VRChat ニュース'
+passes 'every search refused and each named in every closing line' brief-real-news-and-feeds "$N/all-refused" '(5 not read)'
+
+news_good "$N/ko-feed-empty" en,ja,ko
+: >"$N/ko-feed-empty/brief-items/s-ko/2026-12-10.jsonl"
+refuses 'a Korean feed read with no item' brief-real-news-and-feeds "$N/ko-feed-empty" 'etnews.com/Section901.xml was read with no item'
+
+news_good "$N/ko-feed-down" en,ja,ko
+news_edit "$N/ko-feed-down" status.json 'x.replace(/("source": "s-ko",[^}]*"ok": )true/,"$1false")'
+refuses 'a Korean feed the collection could not read' brief-real-news-and-feeds "$N/ko-feed-down" 'the ko feed https://rss.etnews.com/Section901.xml was not read'
+
+news_good "$N/ja-feed-latin" en,ja,ko
+printf '%s\n' '{"id":"s-ja1","source":"s-ja","kind":"feed","at":"2026-12-10T04:00:00Z","from":"feed","what":"A new model was announced","link":"https://www.itmedia.co.jp/aiplus/articles/2612/10/news001.html"}' >"$N/ja-feed-latin/brief-items/s-ja/2026-12-10.jsonl"
+refuses 'a Japanese feed with no Japanese script in its items' brief-real-news-and-feeds "$N/ja-feed-latin" 'has no item in Japanese script'
+
+news_good "$N/ko-feed-latin" en,ja,ko
+printf '%s\n' '{"id":"s-ko1","source":"s-ko","kind":"feed","at":"2026-12-10T04:00:00Z","from":"feed","what":"A new service","link":"https://www.etnews.com/20261210000001"}' >"$N/ko-feed-latin/brief-items/s-ko/2026-12-10.jsonl"
+refuses 'a Korean feed with no Hangul in its items' brief-real-news-and-feeds "$N/ko-feed-latin" 'has no item in Korean script'
+
+news_good "$N/search-unaccounted" en,ja,ko
+news_edit "$N/search-unaccounted" status.json 'x.replace(/"source": "s-3"/,"\"source\": \"s-x\"")'
+refuses 'a search that was neither read nor recorded' brief-real-news-and-feeds "$N/search-unaccounted" 'has no row in the collection status'
+
+news_good "$N/search-no-reason" en,ja,ko 'VRChat'
+news_edit "$N/search-no-reason" status.json 'x.replace(/"error_kind": "refused"/,"\"error_kind\": \"\"")'
+refuses 'a search that was not read and gives no reason' brief-real-news-and-feeds "$N/search-no-reason" 'records no reason for it'
+
+news_good "$N/ja-too-long" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-ja.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"あ".repeat(2500));fs.writeFileSync(f,x.join("\n"))' "$N/ja-too-long"
+refuses 'a Japanese brief over its character limit' brief-real-news-and-feeds "$N/ja-too-long" 'ja: the brief is'
+
+news_good "$N/en-too-long" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-en.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"word ".repeat(1300));fs.writeFileSync(f,x.join("\n"))' "$N/en-too-long"
+refuses 'an English brief over its word limit' brief-real-news-and-feeds "$N/en-too-long" 'en: the brief is'
+
+news_good "$N/de-english-label" en,de,ja
+news_edit "$N/de-english-label" brief-de.txt 'x.replace("Was geschah","What happened")'
+refuses 'a German brief with an English label' brief-real-news-and-feeds "$N/de-english-label" 'de: the brief carries the English label "What happened"'
+
+news_good "$N/fr-same-label" en,fr,ja
+passes 'a French brief whose label is the same word in English' brief-real-news-and-feeds "$N/fr-same-label" 'each of 3 briefs'
+
+news_good "$N/no-world-source" en,ja,ko
+news_edit "$N/no-world-source" brief-ko.txt 'x.replace(/\[\d\].*\n/g,"[1] gmail https://mail.example.com/thread/9\n")'
+refuses 'a brief citing no feed or search item' brief-real-news-and-feeds "$N/no-world-source" 'ko: the Sources list holds no link'
+
+news_good "$N/no-sources-list" en,ja,ko
+news_edit "$N/no-sources-list" brief-en.txt 'x.replace(/Sources:\n(\[\d\].*\n)+/,"")'
+refuses 'a brief with no Sources list' brief-real-news-and-feeds "$N/no-sources-list" 'en: the brief has no Sources list'
+
+news_good "$N/refused-not-named" en,ja,ko 'VRChat'
+news_edit "$N/refused-not-named" brief-ja.txt 'x.replace(/ 読めなかったもの:.*$/m,"")'
+refuses 'a refused search not named in the closing line' brief-real-news-and-feeds "$N/refused-not-named" 'ja: the brief'"'"'s closing line has no'
+
+news_good "$N/refused-other-name" en,ja,ko 'VRChat'
+news_edit "$N/refused-other-name" brief-ko.txt 'x.replace("VRChat (the service","a search (the service")'
+refuses 'a refused search named by another name in the closing line' brief-real-news-and-feeds "$N/refused-other-name" 'ko: the closing line does not name the search "VRChat"'
+
+news_good "$N/all-refused-miscounted" en,ja,ko 'personal AI assistant|パーソナルAI アシスタント|개인 AI 비서|VRChat|VRChat ニュース'
+news_edit "$N/all-refused-miscounted" brief-en.txt 'x.replace("5 searches","4 searches")'
+refuses 'five refused searches told as four' brief-real-news-and-feeds "$N/all-refused-miscounted" 'en: the closing line does not name the 5 searches'
+
+news_good "$N/unknown-kinds" en,ja,ko 'VRChat|VRChat ニュース'
+news_edit "$N/unknown-kinds" status.json '(k=0,x.replace(/"error_kind": "refused"/g,()=>++k%2?"\"error_kind\": \"daily-limit\"":"\"error_kind\": \"no-search\""))'
+for l in en ja ko; do
+  news_edit "$N/unknown-kinds" brief-$l.txt 'x.replace(/VRChat, VRChat ニュース|2 searches/,"2 searches")'
+done
+passes 'two searches that failed in two kinds the brief tells as one, named as a count' brief-real-news-and-feeds "$N/unknown-kinds" '(2 not read)'
+
+news_good "$N/option-in-address" en,ja,ko
+news_edit "$N/option-in-address" brief-ja.txt 'x.replace("/personal-ai-assistant","/option/personal-ai-assistant")'
+passes 'an address with an English label word in the Sources list of a Japanese brief' brief-real-news-and-feeds "$N/option-in-address" 'each of 3 briefs'
+
+news_good "$N/limit-body-only" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-en.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"word ".repeat(1170));fs.writeFileSync(f,x.join("\n"))' "$N/limit-body-only"
+passes 'a brief whose body is at its limit and whose closing line is not counted' brief-real-news-and-feeds "$N/limit-body-only" 'each of 3 briefs'
+
+news_good "$N/not-last" en,ja,ko
+printf 'One more thing.\n' >>"$N/not-last/brief-en.txt"
+refuses 'a brief whose last line is not the closing line' brief-real-news-and-feeds "$N/not-last" 'en: the brief'"'"'s last line is not the closing line'
+
+news_good "$N/no-lengths-ko" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/lengths.json",d=JSON.parse(fs.readFileSync(f,"utf8"));delete d.ko;fs.writeFileSync(f,JSON.stringify(d))' "$N/no-lengths-ko"
+refuses 'a lengths.json missing a language of the run' brief-real-news-and-feeds "$N/no-lengths-ko" 'lengths.json holds no length for ko'
+
+news_good "$N/no-brief-ja" en,ja,ko
+rm "$N/no-brief-ja/brief-ja.txt"
+refuses 'a brief that was never kept' brief-real-news-and-feeds "$N/no-brief-ja" 'ja: brief-ja.txt is not in what the scenario kept'
+
+news_good "$N/no-status" en,ja,ko
+rm "$N/no-status/status.json"
+refuses 'a run that kept no collection status' brief-real-news-and-feeds "$N/no-status" 'status.json is not in what the scenario kept'
+
+news_good "$N/no-source-settings" en,ja,ko
+news_edit "$N/no-source-settings" settings.json 'x.replace("rss.etnews.com","other.example")'
+refuses 'a feed that was never confirmed in the settings' brief-real-news-and-feeds "$N/no-source-settings" 'hold no feed source for https://rss.etnews.com/Section901.xml'
 
 printf '\n%s of %s pass.\n' "$PASS" "$((PASS + FAIL))"
 [ "$FAIL" -eq 0 ]

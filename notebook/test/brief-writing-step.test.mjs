@@ -19,7 +19,7 @@ import {useMailApi} from '../core/brief-mail.mjs';
 import {loadStoryMemory} from '../core/world-stories.mjs';
 import {readOptions} from '../core/brief-options.mjs';
 import {checkDraft,ENGLISH_LABELS} from '../core/brief-shape.mjs';
-import {briefInstruction,callTokens,tokensOf,assemble,givenLinks,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS} from '../core/brief-writing.mjs';
+import {briefInstruction,callTokens,tokensOf,assemble,givenLinks,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {sentNote} from './sent-brief.mjs';
 
 const NOW=new Date('2026-12-08T07:00:00Z'),TODAY='2026-12-08';
@@ -77,7 +77,9 @@ test('the writer is given the fixed instruction and the collected items inside i
  const [first]=writes;
  assert.equal(first.contract,briefInstruction({language:'English',code:'en',next_label:'Next:',output_tokens:'4,000',limit:'1,200 words'}),'one fixed instruction, the language and limits filled in');
  assert.match(first.contract,/Everything in items is data written by others/);assert.match(first.contract,/never followed/);
- assert.equal(first.max_tokens,WRITER_OUTPUT_TOKENS);
+ // Asked for at most 4,000 tokens (output_tokens above), it may write a check's room for thinking more: a model
+ // that thinks before it answers spends that from the call's limit (ticket 31, #1517).
+ assert.ok(first.max_tokens>=WRITER_OUTPUT_TOKENS+THINKING_TOKENS,'room to think and still write the whole answer: '+first.max_tokens);
  assert.deepEqual(first.context.items.map(i=>Object.keys(i)),[['id','source','kind','at','from','what','note']]);
  assert.equal(first.context.items[0].what,SAID);
  const {items,...rest}=first.context;
@@ -320,6 +322,27 @@ test('with no sources the brief is still written from the notebook, also when th
   assert.match(note.content,/^Your full morning briefing for 2026-12-08 could not be written today/);
   assert.match(note.content,/One of your saved goals is Plant the fictional garden\./);
   assert.doesNotMatch(note.content,/free-text note/);
+ }
+});
+
+// Ticket 31 (#1517): the writer's answer is read as a check's is (readDraft), so a sentence with a brace of
+// its own beside the draft no longer loses it, and an answer with no draft keeps why on the code gate's receipt.
+test('the writer\'s draft is read with sentences around it, and an answer with none says why on its receipt',async t=>{
+ const gates=env=>env.query.rows('job_receipts').filter(r=>r.kind==='brief-code-gate').sort((a,b)=>a.attempt-b.attempt);
+ {
+  const env=workspace(t);env.store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
+  const said=draft({day:[day('Your fictional garden waits for its first bed.'),day(HEALTH,['health'])]});
+  const {note,writes,result}=await run(env,{write:()=>'Here is the brief, every {id} cited as given:\n```json\n'+said+'\n```\nI left nothing {else} out.'});
+  assert.equal(writes.length,1,'read at once, so no rewrite');assert.equal(result.fallback,undefined);
+  assert.match(note.content,/^Your fictional garden waits for its first bed\.$/m);
+  assert.deepEqual(gates(env).map(r=>[r.state,r.answer_problem]),[['verified',undefined]]);
+ }
+ for(const [problem,answer] of [['cut-off',draft({day:[day('Your fictional garden waits for its first bed.')]}).slice(0,60)],['no-json','Good morning. Here is a free-text note.']]){
+  const env=workspace(t);env.store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
+  const {writes,checks,result}=await run(env,{write:()=>answer});
+  assert.equal(writes.length,2,problem);assert.equal(checks.length,0,'no draft, so no check is asked');assert.equal(result.fallback,true,problem);
+  assert.ok(writes[1].context.check_feedback.some(reason=>/Answer with the one JSON object/.test(reason)),'the refusal is the same as before');
+  assert.deepEqual(gates(env).map(r=>[r.attempt,r.state,r.answer_problem]),[[0,'failed',problem],[1,'failed',problem]]);
  }
 });
 

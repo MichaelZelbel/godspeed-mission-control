@@ -646,6 +646,138 @@ test('a Morning brief added in Settings is the script that runs the notebook\'s 
  assert.deepEqual(scheduler.notifications().daily.enabled,true,'Settings > Notifications finds it');
 });
 
+// ANOTHER ROUTINE MADE WHILE THE BRIEF IS ADDED (2.0.0-beta.44, ticket 29, #1511). The notebook's
+// routine tick makes the Nightly cleanup by itself, and on a fresh install its first tick can land in
+// the second Hermes takes to create the brief. Until this the brief was "the first routine that was
+// not there before": the answer to Settings named the Nightly cleanup, a run started with it ran the
+// cleanup (silent, "ok") and no brief was written, and the notebook remembered the cleanup as its brief.
+function cleanupMadeMeanwhile(hermes,{briefKept=true}={}){
+ const cleanup=STARTING_ROUTINES.find(r=>r.key==='cleanup'),run=hermes.run;
+ return async(exe,args,options)=>{
+  if(exe==='hermes'&&args[1]==='create'&&args.includes(BRIEF_SCRIPT)){
+   // The tick's own create lands first, in the same folder.
+   const jobs=hermes.jobs();jobs.push({id:'job-made-meanwhile',name:cleanup.name,schedule:{kind:'cron',expr:cleanup.schedule},schedule_display:cleanup.schedule,prompt:null,script:cleanup.script,skill:null,no_agent:true,deliver:'local',workdir:args[args.indexOf('--workdir')+1],enabled:true,state:'scheduled'});hermes.write(jobs);
+   if(!briefKept)return {stdout:''};
+  }
+  return run(exe,args,options);
+ };
+}
+test('a Morning brief added while another routine is made answers and remembers the brief, never the other routine',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ scheduler.run=cleanupMadeMeanwhile(hermes);
+ const row=await scheduler.control({kind:'morning-brief',interval_ms:86400000},{enable:true});
+ const brief=hermes.jobs().find(j=>j.script===BRIEF_SCRIPT);
+ assert.ok(brief,'the brief was made');
+ assert.equal(row.id,brief.id,'the answer is the brief, so "Run now" with it runs the brief');assert.equal(row.title,'Morning brief');
+ const remembered=readNotebookRoutines(store).jobs;
+ assert.equal(remembered.find(e=>e.key==='morning-brief')?.id,brief.id,'the notebook remembers the brief as its brief');
+ assert.ok(!remembered.some(e=>e.id==='job-made-meanwhile'&&e.key==='morning-brief'),'and never the routine made meanwhile');
+});
+
+test('a Morning brief Hermes did not keep is said, never answered with another routine',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ scheduler.run=cleanupMadeMeanwhile(hermes,{briefKept:false});
+ await assert.rejects(scheduler.control({kind:'morning-brief',interval_ms:86400000},{enable:true}),/Hermes did not keep the routine "Morning brief"/);
+ assert.equal(hermes.jobs().some(j=>j.script===BRIEF_SCRIPT),false);
+ assert.ok(!readNotebookRoutines(store).jobs.some(e=>e.key==='morning-brief'),'nothing is remembered as the brief');
+});
+
+// EVERY MAKER TAKES THE ROUTINE IT ASKED FOR (ticket 33 of 2.0.0-beta.44, #1521). The routine tick
+// makes routines of its own at any moment; here one lands in the same second as the routine a maker
+// asks Hermes for, in the same folder, and first. Until this the recipe routines took "the first
+// routine that was not there before" (and answered the last routine in the list when there was none),
+// and the script makers matched the name only, which a routine of the person's own may also carry.
+// sameName: the routine made meanwhile carries the name asked for, so only the asked routine's own
+// script or recipe tells them apart. kept: false, Hermes makes the other routine and not the one asked.
+function routineMadeMeanwhile(hermes,{sameName=false,kept=true}={}){
+ const cleanup=STARTING_ROUTINES.find(r=>r.key==='cleanup'),run=hermes.run,asked=[];let serial=0;
+ const wrapped=async(exe,args,options)=>{
+  if(exe==='hermes'&&args[1]==='create'){
+   const flag=name=>{const i=args.indexOf(name);return i===-1?null:args[i+1];};
+   asked.push({name:flag('--name'),script:flag('--script'),skill:flag('--skill')});
+   const script=flag('--script')===cleanup.script?'godspeed-fictional-other.py':cleanup.script;
+   const jobs=hermes.jobs();jobs.push({id:'made-meanwhile-'+(++serial),name:sameName?flag('--name'):cleanup.name,schedule:{kind:'cron',expr:cleanup.schedule},schedule_display:cleanup.schedule,prompt:null,script,skill:null,no_agent:true,deliver:'local',workdir:flag('--workdir'),enabled:true,state:'scheduled'});hermes.write(jobs);
+   if(!kept)return {stdout:''};
+  }
+  return run(exe,args,options);
+ };
+ return Object.assign(wrapped,{asked});
+}
+const meanwhile=id=>String(id).startsWith('made-meanwhile-');
+
+test('a routine added from a recipe while another routine is made answers and remembers the routine asked for',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ assert.ok(!hermes.jobs().some(j=>j.skill==='weekly-review'),'no weekly review yet');
+ scheduler.run=routineMadeMeanwhile(hermes);
+ const row=await scheduler.control({kind:'review',at:'17:00'},{enable:true});
+ const review=hermes.jobs().find(j=>j.skill==='weekly-review');
+ assert.ok(review,'the weekly review was made');
+ assert.equal(row.id,review.id,'the answer is the weekly review, so "Run now" with it runs the review');assert.equal(row.title,'Weekly review');
+ const remembered=readNotebookRoutines(store).jobs;
+ assert.equal(remembered.find(e=>e.key==='review')?.id,review.id,'the notebook remembers the review');
+ assert.ok(!remembered.some(e=>meanwhile(e.id)),'and never the routine made meanwhile');
+ // Under the person's own name, beside a routine made meanwhile under that same name.
+ const named=await withGoal(t);named.scheduler.run=routineMadeMeanwhile(named.hermes,{sameName:true});
+ const mine=await named.scheduler.control({kind:'review',at:'17:00',title:'Sunday tidy'},{enable:true});
+ assert.equal(mine.id,named.hermes.jobs().find(j=>j.skill==='weekly-review').id);assert.equal(mine.title,'Sunday tidy');
+ // A title Hermes keeps tidied is still the routine made, never "not kept" while it runs.
+ const tidied=await withGoal(t),run=tidied.hermes.run;
+ tidied.scheduler.run=async(exe,args,options)=>{const answer=await run(exe,args,options);if(args[1]==='create'&&args.includes('weekly-review'))tidied.hermes.write(tidied.hermes.jobs().map(j=>j.skill==='weekly-review'?{...j,name:j.name.replace(/\s+/g,' ')}:j));return answer;};
+ const kept=await tidied.scheduler.control({kind:'review',at:'17:00',title:'Sunday   tidy'},{enable:true});
+ assert.equal(kept.id,tidied.hermes.jobs().find(j=>j.skill==='weekly-review').id);
+ assert.equal(readNotebookRoutines(tidied.store).jobs.find(e=>e.key==='review')?.id,kept.id);
+});
+
+test('a routine from a recipe Hermes did not keep is said, never answered with the last routine in the list',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ scheduler.run=routineMadeMeanwhile(hermes,{kept:false});
+ await assert.rejects(scheduler.control({kind:'review',at:'17:00'},{enable:true}),/Hermes did not keep the routine "Weekly review"/);
+ assert.ok(!hermes.jobs().some(j=>j.skill==='weekly-review'));
+ assert.ok(!readNotebookRoutines(store).jobs.some(e=>e.key==='review'),'nothing is remembered as the review');
+});
+
+test('the weekly review switched on under Notifications is the review, never a routine made in the same second',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ scheduler.run=routineMadeMeanwhile(hermes);
+ await scheduler.setNotifications({weekly:{enabled:true,time:'17:00',day:5}});
+ const review=hermes.jobs().find(j=>j.skill==='weekly-review');
+ assert.ok(review,'the weekly review was made');
+ assert.equal(readNotebookRoutines(store).jobs.find(e=>e.key==='review')?.id,review.id);
+ assert.ok(!readNotebookRoutines(store).jobs.some(e=>meanwhile(e.id)));
+ const lost=await withGoal(t);lost.scheduler.run=routineMadeMeanwhile(lost.hermes,{kept:false});
+ await assert.rejects(lost.scheduler.setNotifications({weekly:{enabled:true,time:'17:00',day:5}}),/Hermes did not keep the routine "Weekly review"/);
+ assert.ok(!readNotebookRoutines(lost.store).jobs.some(e=>e.key==='review'));
+});
+
+// The makers of the notebook's own script routines, each asked beside a routine made in the same
+// second under the same name: each takes the routine with its own script.
+const journalSwitch=(root,home)=>execFileSync(process.execPath,[fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url)),'config','set','nudge.enabled','on','--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
+async function notStarterBorn(t){
+ const root=temporary(t),home=path.join(root,'.hermes-home');fs.mkdirSync(home,{recursive:true});
+ const store=new Store(root,{device:'pc'});store.save('settings',{id:'installation',owner:'pc',timezone:'UTC',delivery:'notebook'});
+ const hermes=fakeHermes(home),scheduler=new NativeScheduler(store,{home,executable:'hermes',device:'pc',run:hermes.run});
+ return {root,home,store,hermes,scheduler};
+}
+for(const maker of [
+ {key:'research',what:'a starting routine',make:({scheduler})=>scheduler.createStartingRoutines('local',[STARTING_ROUTINES.find(r=>r.key==='research')]).then(made=>made[0].id)},
+ {key:'journal-tick',what:'the journal\'s check-ins',make:({root,home,scheduler})=>{journalSwitch(root,home);return scheduler.followJournal();}},
+ {key:'mail-count',what:'the mail counts',make:({store,scheduler})=>{store.save('collections',{name:'Orders',field_schema:[],tracker:{names:['Orders'],cadence:'any',talks:[],specialist:null,mail:{senders:['shop.example.invalid'],subjects:['order'],mailbox:'gmail'}}});return scheduler.followMailCount();}},
+ {key:'connection-check',what:'the daily connection check',make:({hermes,store,scheduler})=>{hermes.write(hermes.jobs().filter(j=>j.name!==CONNECTION_JOB));writeNotebookRoutines(store,{...readNotebookRoutines(store),jobs:readNotebookRoutines(store).jobs.filter(e=>e.key!=='connection-check')});return scheduler.followConnectionCheck();}},
+ {key:'chat-tidy',what:'the night chat tidy-up',make:({home,scheduler})=>{fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fictional-token\n');return scheduler.followChatTidy();}},
+ {key:'notices',what:'the notice sender',fixture:notStarterBorn,make:({scheduler})=>scheduler.followNoticeSenderNow()},
+])test('the maker of '+maker.what+' takes the routine it asked for, never one made in the same second under its name',async t=>{
+ const made=await (maker.fixture||withGoal)(t),before=new Set(made.hermes.jobs().map(j=>j.id)),run=routineMadeMeanwhile(made.hermes,{sameName:true});
+ made.scheduler.run=run;
+ const id=await maker.make(made),[asked]=run.asked;
+ assert.ok(asked?.script,'it asked Hermes for a script routine');
+ const mine=made.hermes.jobs().filter(j=>!before.has(j.id)&&!meanwhile(j.id)&&j.script===asked.script);
+ assert.equal(mine.length,1,'Hermes made the routine asked for');
+ assert.equal(id,mine[0].id,'the maker answers the routine it asked for');
+ const remembered=readNotebookRoutines(made.store).jobs;
+ if(maker.key!=='research')assert.equal(remembered.find(e=>e.key===maker.key)?.id,mine[0].id,'and the notebook remembers it');
+ assert.ok(!remembered.some(e=>meanwhile(e.id)),'never the routine made meanwhile');
+});
+
 test('a Morning brief the notebook made as the recipe becomes the script, at its time and paused as it was',async t=>{
  const {store,hermes,scheduler}=await withGoal(t);
  const jobs=hermes.jobs();

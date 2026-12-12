@@ -77,8 +77,17 @@ part in the chat, then, whenever you like, a short chat in which your assistant 
   Every commit on main that passes the "Integrated Godspeed v2" check is published under that
   tag (the full 40-character commit). The choice is kept, so running the line again stays on it;
   `GODSPEED_IMAGE=release` goes back to the released one.
+- **Publishing on one address only.** Ports 80 and 443 are published on every address of the
+  server. `GODSPEED_PUBLISH_ADDRESS=127.0.0.1` in front of `bash` publishes them on that one
+  address instead, for a machine where another program holds port 443 on a different address of its
+  own; GitHub's test machines are one (GitHub's own outbound-proxy listens on 127.0.0.2:443 on some
+  of them), and the proving scenarios set it there. The port check then only stops for a program on
+  that address or on all of them. The choice is kept in `.env`, so running the line again and
+  `godspeed-update` stay on it; `GODSPEED_PUBLISH_ADDRESS=all` goes back to every address. A web page
+  published on 127.0.0.1 is reached from that machine only, so no certificate comes for a public name.
 
-Tested by `docker/server/test.sh` (the address, the busy-port and certificate messages, waiting
+Tested by `docker/server/test.sh` (the address, the busy-port and certificate messages, the one
+address the ports are published on, waiting
 for a busy apt and the three tries at Docker's installer, the disk keeper's timer, anywhere; the apt
 part and the disk keeper's run on a made-up server need Linux)
 and `sudo bash docker/server/test.sh e2e` (the whole path, Docker included, on a machine you can

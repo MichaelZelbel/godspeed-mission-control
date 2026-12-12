@@ -42,6 +42,7 @@ import {dayOf} from './trackers.mjs';
 import {briefSources,saveBriefSource,forgetSource,makeItem,plainText,readStatus,collectedOn} from './brief-items.mjs';
 import {worldStories,addressKey,loadStoryMemory} from './world-stories.mjs';
 import {briefLanguage,LANGUAGES} from './brief-language.mjs';
+import {readAnswer,callLimit} from './brief-writing.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {runChild} from './child-process.mjs';
@@ -57,6 +58,8 @@ export const FEED_ENTRIES=20;
 export const SEEN_DAYS=14;
 export const PHRASINGS_PER_LANGUAGE=2;
 export const MAX_SITES=12;
+// What the proposal is asked for: twelve sites and two phrasings for each of six languages fit well under it.
+export const PROPOSAL_TOKENS=1000;
 export const MAX_LANGUAGES=6;
 export const RSS_FEEDS_SKILL='official/research/rss-feeds';
 // An item's text is its title, this mark, then the feed's summary or the search's description; the
@@ -437,19 +440,24 @@ const PROPOSAL_CONTRACT='The person follows this area and says what is at stake 
  +'Return only JSON {"sites":[{"url":string,"name":string,"maker":boolean}],"searches":[{"lang":string,"query":string}]}. '
  +'sites: the makers\' own sites, blogs, newsrooms and release notes (maker: true), and a few named news sites that cover the area closely (maker: false); at most '+MAX_SITES+'; each the address of the site or of its news page; never Google News, Bing News or another news aggregator. '
  +'searches: at most '+PHRASINGS_PER_LANGUAGE+' per language in area.languages, lang being its code; each written the way a speaker of that language would type it into a news search, a few words, no quotation marks and no search operators. '
- +'Use only the area\'s name and stake; there is nothing else about the person here.';
+ +'Use only the area\'s name and stake; there is nothing else about the person here. '
+ +'Answer in at most '+PROPOSAL_TOKENS.toLocaleString('en')+' tokens.';
 
+// The proposal, read as the brief's checks read theirs (brief-writing.mjs readAnswer, ticket 31, #1517): the
+// first complete JSON object with sites or searches, bare, in a fence or between sentences. Until then only
+// a whole answer with its fence taken off was read, so a sentence before the fence lost the proposal. With
+// none the proposal fails as before ('unusable'), and the error keeps why (answer_problem).
 function proposalAnswer(raw){
- let value=raw;
- if(typeof raw==='string'){try{value=JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/g,''));}catch{value=null;}}
- if(!value||typeof value!=='object'||Array.isArray(value))throw fail('unusable','The AI\'s proposal could not be read, so nothing was proposed or saved.');
- return value;
+ const read=readAnswer(raw,['sites','searches']);
+ if(!read.value)throw Object.assign(fail('unusable','The AI\'s proposal could not be read, so nothing was proposed or saved.'),{answer_problem:read.problem});
+ return read.value;
 }
 
 export const feedSource=(area,{feed,site,name,maker,note})=>({id:area.id+'-feed-'+short(feed),kind:'feed',label:plainText(name,80)||hostOf(site)||hostOf(feed),area:area.id,url:feed,site:site||null,maker:maker===true,...(typeof note==='string'&&note.trim()?{note}:{})});
 export const searchDefinition=(area,{query,lang,note})=>({id:area.id+'-search-'+short(lang+'\n'+query.toLowerCase()),kind:'search',label:query,area:area.id,query,lang,...(typeof note==='string'&&note.trim()?{note}:{})});
 
-// Godspeed proposes, the person confirms: one AI call (the notebook's own AI, as the brief uses) for the
+// Godspeed proposes, the person confirms: one AI call (the notebook's own AI, as the brief uses), asked for
+// at most PROPOSAL_TOKENS and given a check's room for thinking on top (callLimit), for the
 // makers' sites, a few named sites and the search phrasings; each site is kept only when Hermes's feed
 // reader finds its feed, at most two phrasings per language of the area are kept. Nothing is saved here.
 // Returns {area, sources, dropped}: sources ready for confirmSources, dropped [{url, reason}] or
@@ -458,7 +466,7 @@ export async function proposeSources(area,{provider,store,now=new Date(),signal=
  if(typeof provider!=='function')throw Error('Godspeed needs your AI to propose where to look: connect one in Settings, Your AI.');
  if(!store)throw Error('Godspeed needs this notebook to check the proposed sites');
  const a=areaOf(store,area);
- const raw=await provider({kind:'brief-world-proposal',context:{area:{name:a.name,stake:a.stake,languages:a.languages.map(code=>({code,name:LANGUAGES[code]}))},today:new Date(now).toISOString().slice(0,10)},contract:PROPOSAL_CONTRACT,...(signal?{signal}:{})});
+ const raw=await provider({kind:'brief-world-proposal',max_tokens:callLimit(PROPOSAL_TOKENS),context:{area:{name:a.name,stake:a.stake,languages:a.languages.map(code=>({code,name:LANGUAGES[code]}))},today:new Date(now).toISOString().slice(0,10)},contract:PROPOSAL_CONTRACT,...(signal?{signal}:{})});
  const answer=proposalAnswer(raw),dropped=[],sites=[],seen=new Set();
  for(const site of Array.isArray(answer.sites)?answer.sites:[]){
   const given=typeof site==='string'?site:site?.url,url=httpAddress(given);

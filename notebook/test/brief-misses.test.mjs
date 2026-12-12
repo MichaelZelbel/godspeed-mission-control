@@ -17,13 +17,14 @@ import {briefSources,removedSources,saveBriefSource,removeBriefSource,addItems} 
 import {saveArea,useWorldTools,feedReaderPath,SEARCH_GAP_MS} from '../core/brief-world.mjs';
 import {saveStoryMemory,addressKey} from '../core/world-stories.mjs';
 import {countMisses,missProvider,missesForBrief,missLine,markMissesTold,missesFile,weekOf,MISS_SEARCHES,MISS_READ_TOKENS,MISS_WRITE_TOKENS,PHRASING_TOKENS} from '../core/brief-misses.mjs';
-import {callTokens} from '../core/brief-writing.mjs';
+import {callTokens,CHECK_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {NativeScheduler,missCountSchedule} from '../core/native-scheduler.mjs';
 import {readNotebookRoutines,BRIEF_SCRIPT,BRIEF_MISSES_SCRIPT,BRIEF_MISSES_JOB} from '../core/notebook-routines.mjs';
 import {routineFiles,writeRoutineFiles} from '../core/starting-routines.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {runMisses,missArgs} from '../scripts/brief-misses.mjs';
 import {sentNote} from './sent-brief.mjs';
+import {thinkingAi,THINKING} from './thinking-ai.mjs';
 
 // Sunday 13 December 2026, an hour after a brief at 08:00 Berlin time; ISO week 2026-50.
 const NOW=new Date('2026-12-13T08:00:00Z'),WEEK='2026-50',DAY_MS=86400000;
@@ -257,11 +258,56 @@ test('what the count may read cuts the results before sending and says how many 
  assert.equal(count.tokens.read,sent);assert.ok(count.tokens.read<=MISS_READ_TOKENS);
  assert.ok(MISS_READ_TOKENS-count.tokens.read<2*JSON.stringify(judgment.context.results[0]).length,'the longest list that fits: '+count.tokens.read);
  const phrasing=provider.calls[0];
- // Writing: each call is given what is left, the phrasings at most 300, so the count never passes 3,000.
- assert.equal(phrasing.max_tokens,PHRASING_TOKENS);
- assert.equal(judgment.max_tokens,MISS_WRITE_TOKENS-provider.answers[0].length);
+ // Writing: each call is asked for what is left, the phrasings at most 300, so the count's answers never pass
+ // 3,000; each call may write a check's room for thinking more, and never less than a check (ticket 31).
+ const asked=MISS_WRITE_TOKENS-provider.answers[0].length;
+ assert.match(phrasing.contract,/ Answer in at most 300 tokens\.$/);assert.equal(phrasing.max_tokens,CHECK_OUTPUT_TOKENS);
+ assert.ok(phrasing.max_tokens>=PHRASING_TOKENS+THINKING_TOKENS);
+ assert.match(judgment.contract,new RegExp(' Answer in at most '+asked.toLocaleString('en')+' tokens\\.$'));
+ assert.equal(judgment.max_tokens,asked+THINKING_TOKENS);
  assert.equal(count.tokens.written,provider.answers.reduce((sum,answer)=>sum+answer.length,0));assert.ok(count.tokens.written<=MISS_WRITE_TOKENS);
  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(missesFile(root,WEEK,{dryRun:true}),'utf8')).tokens),['read','written','read_limit','written_limit'],'its file says what it cost');
+});
+
+// A MODEL THAT THINKS BEFORE IT ANSWERS (ticket 31, #1517). Until then the phrasings had 300 tokens a call, and
+// a model that spends part of the limit thinking left nothing to search; both answers were read only when the
+// whole answer was JSON. The AI here is the stand-in of thinking-ai.mjs behind the Settings connection.
+test('a model that thinks before it answers still gives the count its phrasings and its judgment, each read with sentences around its JSON',async t=>{
+ const env=workspace(t),{store,root}=env;robotWorld(t,env);
+ const fake=fakeHermes(t,root,{feeds:ROBO_NEWS,answers:answersOf});
+ const {calls,provider}=await thinkingAi(t,input=>input.kind==='brief-miss-phrasings'
+  ?'These are the searches I would make this week:\n```json\n'+JSON.stringify({searches:phrasingsOf()},null,2)+'\n```\nEach is a few words, as asked.'
+  :'I read every {result} against its stake. '+JSON.stringify({stories:byTag(input.context.results)})+' The rest touch no stake.');
+ const count=await countMisses({store,now:NOW,provider});
+ assert.deepEqual(count.areas.map(a=>[a.id,a.phrasings,a.error,a.answer_problem]),[['fictional-robots',2,undefined,undefined]]);
+ assert.equal(fake.calls.search.length,2,'both phrasings were searched');
+ assert.equal(count.judgment.error,undefined);assert.ok(count.judgment.stories>0);
+ assert.deepEqual(count.misses.map(m=>m.title),['Robo 4 firmware 2.1 is out','Zentrix Robo 4 gets a solar arm'],'the same misses as from a model that answers at once');
+ const [phrasing,judgment]=calls;
+ assert.deepEqual(calls.map(c=>c.kind),['brief-miss-phrasings','brief-miss-judgment']);
+ // Each call leaves room for the thinking and the answer it is asked for.
+ assert.match(phrasing.input.contract,/ Answer in at most 300 tokens\.$/);assert.ok(phrasing.max_tokens-THINKING>=PHRASING_TOKENS,'phrasings: '+phrasing.max_tokens);
+ const asked=Number(/ Answer in at most ([\d,]+) tokens\.$/.exec(judgment.input.contract)[1].replace(/,/g,''));
+ assert.ok(asked>0&&judgment.max_tokens-THINKING>=asked,'judgment: '+judgment.max_tokens+' for '+asked);
+ assert.ok(count.tokens.written<=MISS_WRITE_TOKENS,'the answers still keep to what the count may write');
+});
+
+test('an answer with no JSON in it leaves that step without, as before, and the count keeps why',async t=>{
+ const {store,root}=workspace(t);
+ for(const name of ['Fictional Robots','Fictional Gardens','Fictional Boats'])saveArea(store,{name,stake:'I write about '+name.toLowerCase()+'.',languages:['en']});
+ fakeHermes(t,root,{answers:query=>query===EN_QUERY?{results:EN}:{}});
+ const said={'fictional-robots':JSON.stringify({searches:[{lang:'en',query:EN_QUERY}]}),'fictional-gardens':'','fictional-boats':'```json\n{"searches":[{"lang":"en","query":"fictional bo'};
+ const provider=async input=>input.kind==='brief-miss-phrasings'?said[input.context.area.name.toLowerCase().replace(' ','-')]:'The fictional results touch no stake this week.';
+ const count=await countMisses({store,now:NOW,provider});
+ assert.deepEqual(count.areas.map(a=>[a.id,a.phrasings,a.error??null,a.answer_problem??null]),[
+  ['fictional-robots',1,null,null],
+  ['fictional-gardens',0,'The AI gave no search phrasings that could be used.','empty'],
+  ['fictional-boats',0,'The AI gave no search phrasings that could be used.','cut-off']]);
+ assert.deepEqual(count.judgment,{stories:0,error:'The AI\'s judgment could not be used: Its answer could not be read.',answer_problem:'no-json'});
+ assert.deepEqual(count.misses,[]);
+ // Phrasings in other languages only are no answer problem: the answer was read, and none could be used.
+ const other=await countMisses({store,areas:['fictional-gardens'],now:new Date(NOW.getTime()+7*DAY_MS),provider:async input=>input.kind==='brief-miss-phrasings'?JSON.stringify({searches:[{lang:'xx',query:'fictional'}]}):'{"stories":[]}'});
+ assert.deepEqual(other.areas.map(a=>[a.error,a.answer_problem]),[['The AI gave no search phrasings that could be used.',undefined]]);
 });
 
 // THE NEXT BRIEF. A count of the past week as the routine leaves it, with seven misses whose sources were

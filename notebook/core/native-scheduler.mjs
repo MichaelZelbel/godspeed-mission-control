@@ -39,6 +39,19 @@ export function hermesJobs(home){
  return jobs.filter(j=>j&&typeof j==='object');
 }
 // A job Hermes holds paused is written as enabled:false, state:'paused' or a paused_at time.
+// The routine a maker has just asked Hermes for (ticket 33 of 2.0.0-beta.44, #1521): new since the
+// ask (before: the ids there were), with what only it has, its own script or its own recipe, and the
+// name it was given. The routine tick makes routines of its own at any moment (the Nightly cleanup on
+// a fresh install), and a name alone can be anyone's, since a person names a routine as they like.
+// A person's own title is not compared (name left out): Hermes may keep it tidied, and no other maker
+// asks for a recipe routine, so the recipe alone tells it apart.
+// Until 12 December 2026 the brief (fixed by ticket 29) and the recipe routines took "the first
+// routine that was not there before" and the other makers matched the name only, so a routine made
+// in the same second could be remembered and answered, and "Run now" or a pause then acted on it.
+function madeRoutine(home,before,{name,script,skill}){
+ const recipes=j=>[j.skill,...(Array.isArray(j.skills)?j.skills:[])];
+ return hermesJobs(home).find(j=>!before.has(j.id)&&(name===undefined||String(j.name??'').trim()===String(name).trim())&&(script===undefined||j.script===script)&&(skill===undefined||recipes(j).includes(skill)))||null;
+}
 export const pausedJob=job=>job.enabled===false||job.state==='paused'||!!job.paused_at;
 // When a routine last ran and how it went is Hermes' own record (last_run_at, last_status,
 // last_error); until 8 October 2026 the Routines list showed neither. A daily round that told the
@@ -308,7 +321,7 @@ export class NativeScheduler{
    for(const routine of routines){
     const before=new Set(hermesJobs(this.home).map(j=>j.id));
     await this.command(['create',routine.schedule,...(routine.prompt?[routine.prompt]:['--no-agent']),'--name',routine.name,'--script',routine.script,'--deliver',delivery,'--failure-deliver','local','--workdir',this.store.root]);
-    const job=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===routine.name);
+    const job=madeRoutine(this.home,before,{name:routine.name,script:routine.script});
     if(!job)throw Error('Hermes did not keep the routine "'+routine.name+'"');
     made.push({id:job.id,key:routine.key,name:routine.name,what:routine.what});
    }
@@ -369,7 +382,7 @@ export class NativeScheduler{
   holdQueuedNotices(this.store);
   const before=new Set(jobs.map(j=>j.id));
   await this.command(['create','*/15 * * * *','--no-agent','--name',NOTICES_JOB,'--script',NOTICES_SCRIPT,'--deliver',deliveryFor(installation,{telegram:telegramInHermes(this.home)}),'--failure-deliver','local','--workdir',root]);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===NOTICES_JOB);
+  const made=madeRoutine(this.home,before,{name:NOTICES_JOB,script:NOTICES_SCRIPT});
   if(!made)throw Error('Hermes did not keep the routine "'+NOTICES_JOB+'"');
   rememberNotebookRoutine(this.store,{id:made.id,key:'notices',name:NOTICES_JOB,what:NOTICES_WHAT});
   this.writePromise({kind:'notices',name:NOTICES_JOB,what:NOTICES_WHAT,schedule:'*/15 * * * *'});
@@ -445,7 +458,7 @@ export class NativeScheduler{
   }
   const delivery=deliveryFor(installation,{telegram:telegramInHermes(this.home)}),before=new Set(jobs.map(j=>j.id));
   await this.command(['create','*/15 * * * *','--no-agent','--name',JOURNAL_JOB,'--script',JOURNAL_SCRIPT,'--deliver',delivery,'--failure-deliver','local','--workdir',root]);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===JOURNAL_JOB);
+  const made=madeRoutine(this.home,before,{name:JOURNAL_JOB,script:JOURNAL_SCRIPT});
   if(!made)throw Error('Hermes did not keep the routine "'+JOURNAL_JOB+'"');
   rememberNotebookRoutine(this.store,{id:made.id,key:'journal-tick',name:JOURNAL_JOB,what:JOURNAL_WHAT});
   this.writePromise({kind:'journal-tick',name:JOURNAL_JOB,what:JOURNAL_WHAT,schedule:'*/15 * * * *'});
@@ -485,7 +498,7 @@ export class NativeScheduler{
   const before=new Set(jobs.map(j=>j.id));
   const brief=this.notificationJob('morning-brief'),briefAt=brief&&brief.enabled!==false?cronCalendar(cronOf(brief))?.times?.[0]:null,check=dailyTime(connectionCheckTime(briefAt)),schedule=check.minute+' '+check.hour+' * * *';
   await this.command(['create',schedule,'--no-agent','--name',CONNECTION_JOB,'--script',CONNECTION_SCRIPT,'--deliver',deliveryFor(installation,{telegram:telegramInHermes(this.home)}),'--failure-deliver','local','--workdir',root]);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===CONNECTION_JOB);
+  const made=madeRoutine(this.home,before,{name:CONNECTION_JOB,script:CONNECTION_SCRIPT});
   if(!made)throw Error('Hermes did not keep the routine "'+CONNECTION_JOB+'"');
   if(!wanted)try{await this.command(['pause',made.id]);}catch(error){await this.command(['remove',made.id]).catch(()=>{});throw error;}
   rememberNotebookRoutine(this.store,{id:made.id,key:'connection-check',name:CONNECTION_JOB,what:CONNECTION_WHAT,paused_by_notebook:!wanted,running_by_notebook:wanted});
@@ -513,7 +526,7 @@ export class NativeScheduler{
   }
   const before=new Set(jobs.map(j=>j.id));
   await this.command(['create','30 4 * * *','--no-agent','--name',MAIL_COUNT_JOB,'--script',MAIL_COUNT_SCRIPT,'--deliver','local','--failure-deliver','local','--workdir',root]);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===MAIL_COUNT_JOB);
+  const made=madeRoutine(this.home,before,{name:MAIL_COUNT_JOB,script:MAIL_COUNT_SCRIPT});
   if(!made)throw Error('Hermes did not keep the routine "'+MAIL_COUNT_JOB+'"');
   rememberNotebookRoutine(this.store,{id:made.id,key:'mail-count',name:MAIL_COUNT_JOB,what:MAIL_COUNT_WHAT});
   this.writePromise({kind:'mail-count',name:MAIL_COUNT_JOB,what:MAIL_COUNT_WHAT,schedule:'30 4 * * *'});
@@ -575,7 +588,7 @@ export class NativeScheduler{
   const installation=this.store.get('settings','installation'),before=new Set(jobs.map(j=>j.id));
   writeRoutineFiles(this.home,this.workoutsFiles({root,timezone:installation?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone}));
   await this.command(['create',minute+' * * * *','--no-agent','--name',WORKOUTS_JOB,'--script',WORKOUTS_SCRIPT,'--deliver','local','--failure-deliver','local','--workdir',root]);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===WORKOUTS_JOB&&j.script===WORKOUTS_SCRIPT);
+  const made=madeRoutine(this.home,before,{name:WORKOUTS_JOB,script:WORKOUTS_SCRIPT});
   if(!made)throw Error('Hermes did not keep the routine "'+WORKOUTS_JOB+'"');
   const id=await this.completeWorkoutsHandover(made);
   this.writePromise({kind:'workouts',name:WORKOUTS_JOB,what:WORKOUTS_WHAT,schedule:minute+' * * * *'});
@@ -611,6 +624,12 @@ export class NativeScheduler{
  // says why). A script routine like the deadline reminders, whose script runs core/briefing.mjs
  // (scripts/morning-brief.mjs) and prints the briefing for Hermes to deliver where this machine's
  // routines deliver. Returns the routine's id, or null when Hermes shows no new routine.
+ // The routine made is the new one that runs the brief's script (ticket 29, #1511): the routine tick
+ // makes routines of its own (the Nightly cleanup on a fresh install) at any moment, and until 12
+ // December 2026 "the first routine that was not there before" was taken, so the brief's answer and
+ // the notebook's record of it could name the cleanup. Only this maker gives Hermes the brief's
+ // script. The folder is not compared: Hermes keeps it with its links resolved (cron/jobs.py,
+ // _normalize_workdir), so it can read differently from this notebook's folder.
  async makeBrief(schedule,title){
   const root=this.store.root,installation=this.store.get('settings','installation'),timezone=installation?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;
   writeRoutineFiles(this.home,this.workoutsFiles({root,timezone}));
@@ -618,7 +637,7 @@ export class NativeScheduler{
   // The person's own hour in the person's own zone, on any machine, and a brief missed while the
   // computer was off runs once when it is back (Hermes 1.0 --timezone and --catch-up; ticket 15).
   await this.command(['create',schedule,'--no-agent','--name',name,'--script',BRIEF_SCRIPT,'--deliver',delivery,'--failure-deliver','local','--workdir',root,'--timezone',timezone,'--catch-up','on']);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id));
+  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.script===BRIEF_SCRIPT);
   if(!made)return null;
   rememberNotebookRoutine(this.store,{id:made.id,key:'morning-brief',name:made.name||name,skill:'morning-brief',what:known.what});
   this.writePromise({kind:'brief',name:made.name||name,what:known.what,schedule});
@@ -716,7 +735,7 @@ export class NativeScheduler{
    const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,before=new Set(jobs.map(j=>j.id));
    writeRoutineFiles(this.home,this.workoutsFiles({root:this.store.root,timezone}));
    await this.command(['create',want,'--no-agent','--name',spec.name,'--script',spec.script,'--deliver',spec.deliver(),'--failure-deliver','local','--workdir',this.store.root,...this.briefZoneFlags()]);
-   const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===spec.name&&j.script===spec.script);
+   const made=madeRoutine(this.home,before,{name:spec.name,script:spec.script});
    if(!made)throw Error('Hermes did not keep the routine "'+spec.name+'"');
    if(follows.paused)try{await this.command(['pause',made.id]);}catch(error){await this.command(['remove',made.id]).catch(()=>{});throw error;}
    remember({id:made.id,key:spec.key,name:spec.name,what:spec.what,follows});
@@ -759,7 +778,7 @@ export class NativeScheduler{
   writeRoutineFiles(this.home,this.workoutsFiles({root,timezone}));
   const before=new Set(jobs.map(j=>j.id));
   await this.command(['create',CHAT_TIDY_SCHEDULE,'--no-agent','--name',CHAT_TIDY_JOB,'--script',CHAT_TIDY_SCRIPT,'--deliver','local','--failure-deliver','local','--workdir',root]);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===CHAT_TIDY_JOB);
+  const made=madeRoutine(this.home,before,{name:CHAT_TIDY_JOB,script:CHAT_TIDY_SCRIPT});
   if(!made)throw Error('Hermes did not keep the routine "'+CHAT_TIDY_JOB+'"');
   rememberNotebookRoutine(this.store,{id:made.id,key:'chat-tidy',name:CHAT_TIDY_JOB,what:CHAT_TIDY_WHAT});
   return made.id;
@@ -808,8 +827,9 @@ export class NativeScheduler{
    if(kind==='morning-brief'){await this.makeBrief(calendarCron(calendar));await this.keepCheckBeforeBrief(calendar.times[0]);continue;}
    const known=enableKind(kind),delivery=deliveryFor(this.store.get('settings','installation'),{telegram:telegramInHermes(this.home)}),before=new Set(hermesJobs(this.home).map(j=>j.id));
    await this.command(['create',calendarCron(calendar),'Follow the '+skill+' recipe for this mission control.','--name',known.label,'--skill',skill,'--workdir',this.store.root,'--deliver',delivery]);
-   const made=hermesJobs(this.home).find(j=>!before.has(j.id));
-   if(made)rememberNotebookRoutine(this.store,{id:made.id,key:kind,name:made.name||known.label,skill,what:known.what});
+   const made=madeRoutine(this.home,before,{name:known.label,skill});
+   if(!made)throw Error('Hermes did not keep the routine "'+known.label+'"');
+   rememberNotebookRoutine(this.store,{id:made.id,key:kind,name:made.name||known.label,skill,what:known.what});
   }
   if(input.daily)await this.followCollectionQuietly();
   return this.notifications();
@@ -1043,23 +1063,28 @@ export class NativeScheduler{
    if(running)throw Error('"'+(running.name||skill)+'" already runs this. Change its time under Routine times, or pause it under Routines.');
    const daily=dailyTime(input.at);
    if(!daily&&(!Number.isFinite(input.interval_ms)||input.interval_ms<60000))throw Error('Choose a daily time or a routine interval of at least a minute');
-   if(input.kind==='morning-brief'){const id=await this.makeBrief(daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m',input.title);const rows=nativeJobs(this.home,this.device);return rows.find(j=>j.id===id)||rows.at(-1);}
+   // The answer is the brief that was made, or an error: never the last routine in the list, which a
+   // routine made meanwhile can be (ticket 29), and which "Run now" would then run instead of the brief.
+   if(input.kind==='morning-brief'){const name=input.title||known.label,id=await this.makeBrief(daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m',input.title);const row=id&&nativeJobs(this.home,this.device).find(j=>j.id===id);if(!row)throw Error('Hermes did not keep the routine "'+name+'"');return row;}
    const delivery=deliveryFor(this.store.get('settings','installation'),{telegram:telegramInHermes(this.home)}),before=new Set(hermesJobs(this.home).map(j=>j.id));
    if(starting){
     const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;
     writeRoutineFiles(this.home,this.workoutsFiles({root:this.store.root,timezone}));
     const schedule=daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m';
     await this.command(['create',schedule,'--no-agent','--name',starting.name,'--script',starting.script,'--deliver',delivery,'--failure-deliver','local','--workdir',this.store.root]);
-    const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===starting.name&&j.script===starting.script);
+    const made=madeRoutine(this.home,before,{name:starting.name,script:starting.script});
     if(!made)throw Error('Hermes did not keep the routine "'+starting.name+'"');
     rememberNotebookRoutine(this.store,{id:made.id,key:starting.key,name:starting.name,what:starting.what});
     this.writePromise({kind:starting.key,name:starting.name,what:starting.what,schedule});
     return nativeJobs(this.home,this.device).find(j=>j.id===made.id);
    }
-   await this.command(['create',daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m','Follow the '+skill+' recipe for this mission control.','--name',input.title||known?.label||skill,'--skill',skill,'--workdir',this.store.root,'--deliver',delivery]);
-   const made=hermesJobs(this.home).find(j=>!before.has(j.id));
-   if(made)rememberNotebookRoutine(this.store,{id:made.id,key:input.kind,name:made.name||input.title||known?.label||skill,skill,what:known?.what||null});
-   return made?nativeJobs(this.home,this.device).find(j=>j.id===made.id):nativeJobs(this.home,this.device).at(-1);
+   // The answer is the routine made from this recipe, or an error: never the last routine in the list.
+   const name=input.title||known?.label||skill;
+   await this.command(['create',daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m','Follow the '+skill+' recipe for this mission control.','--name',name,'--skill',skill,'--workdir',this.store.root,'--deliver',delivery]);
+   const made=madeRoutine(this.home,before,{skill}),row=made&&nativeJobs(this.home,this.device).find(j=>j.id===made.id);
+   if(!row)throw Error('Hermes did not keep the routine "'+name+'"');
+   rememberNotebookRoutine(this.store,{id:made.id,key:input.kind,name:made.name||name,skill,what:known?.what||null});
+   return row;
   }
   // A Hermes routine given a calendar time moves (retime); with a pause or resume as well, that too.
   const timed=input?.calendar&&typeof input.id==='string'?hermesJobs(this.home).find(j=>j.id===input.id):null;
