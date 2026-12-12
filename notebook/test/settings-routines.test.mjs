@@ -646,6 +646,42 @@ test('a Morning brief added in Settings is the script that runs the notebook\'s 
  assert.deepEqual(scheduler.notifications().daily.enabled,true,'Settings > Notifications finds it');
 });
 
+// ANOTHER ROUTINE MADE WHILE THE BRIEF IS ADDED (2.0.0-beta.44, ticket 29, #1511). The notebook's
+// routine tick makes the Nightly cleanup by itself, and on a fresh install its first tick can land in
+// the second Hermes takes to create the brief. Until this the brief was "the first routine that was
+// not there before": the answer to Settings named the Nightly cleanup, a run started with it ran the
+// cleanup (silent, "ok") and no brief was written, and the notebook remembered the cleanup as its brief.
+function cleanupMadeMeanwhile(hermes,{briefKept=true}={}){
+ const cleanup=STARTING_ROUTINES.find(r=>r.key==='cleanup'),run=hermes.run;
+ return async(exe,args,options)=>{
+  if(exe==='hermes'&&args[1]==='create'&&args.includes(BRIEF_SCRIPT)){
+   // The tick's own create lands first, in the same folder.
+   const jobs=hermes.jobs();jobs.push({id:'job-made-meanwhile',name:cleanup.name,schedule:{kind:'cron',expr:cleanup.schedule},schedule_display:cleanup.schedule,prompt:null,script:cleanup.script,skill:null,no_agent:true,deliver:'local',workdir:args[args.indexOf('--workdir')+1],enabled:true,state:'scheduled'});hermes.write(jobs);
+   if(!briefKept)return {stdout:''};
+  }
+  return run(exe,args,options);
+ };
+}
+test('a Morning brief added while another routine is made answers and remembers the brief, never the other routine',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ scheduler.run=cleanupMadeMeanwhile(hermes);
+ const row=await scheduler.control({kind:'morning-brief',interval_ms:86400000},{enable:true});
+ const brief=hermes.jobs().find(j=>j.script===BRIEF_SCRIPT);
+ assert.ok(brief,'the brief was made');
+ assert.equal(row.id,brief.id,'the answer is the brief, so "Run now" with it runs the brief');assert.equal(row.title,'Morning brief');
+ const remembered=readNotebookRoutines(store).jobs;
+ assert.equal(remembered.find(e=>e.key==='morning-brief')?.id,brief.id,'the notebook remembers the brief as its brief');
+ assert.ok(!remembered.some(e=>e.id==='job-made-meanwhile'&&e.key==='morning-brief'),'and never the routine made meanwhile');
+});
+
+test('a Morning brief Hermes did not keep is said, never answered with another routine',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ scheduler.run=cleanupMadeMeanwhile(hermes,{briefKept:false});
+ await assert.rejects(scheduler.control({kind:'morning-brief',interval_ms:86400000},{enable:true}),/Hermes did not keep the routine "Morning brief"/);
+ assert.equal(hermes.jobs().some(j=>j.script===BRIEF_SCRIPT),false);
+ assert.ok(!readNotebookRoutines(store).jobs.some(e=>e.key==='morning-brief'),'nothing is remembered as the brief');
+});
+
 test('a Morning brief the notebook made as the recipe becomes the script, at its time and paused as it was',async t=>{
  const {store,hermes,scheduler}=await withGoal(t);
  const jobs=hermes.jobs();

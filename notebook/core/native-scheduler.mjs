@@ -611,6 +611,12 @@ export class NativeScheduler{
  // says why). A script routine like the deadline reminders, whose script runs core/briefing.mjs
  // (scripts/morning-brief.mjs) and prints the briefing for Hermes to deliver where this machine's
  // routines deliver. Returns the routine's id, or null when Hermes shows no new routine.
+ // The routine made is the new one that runs the brief's script (ticket 29, #1511): the routine tick
+ // makes routines of its own (the Nightly cleanup on a fresh install) at any moment, and until 12
+ // December 2026 "the first routine that was not there before" was taken, so the brief's answer and
+ // the notebook's record of it could name the cleanup. Only this maker gives Hermes the brief's
+ // script. The folder is not compared: Hermes keeps it with its links resolved (cron/jobs.py,
+ // _normalize_workdir), so it can read differently from this notebook's folder.
  async makeBrief(schedule,title){
   const root=this.store.root,installation=this.store.get('settings','installation'),timezone=installation?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;
   writeRoutineFiles(this.home,this.workoutsFiles({root,timezone}));
@@ -618,7 +624,7 @@ export class NativeScheduler{
   // The person's own hour in the person's own zone, on any machine, and a brief missed while the
   // computer was off runs once when it is back (Hermes 1.0 --timezone and --catch-up; ticket 15).
   await this.command(['create',schedule,'--no-agent','--name',name,'--script',BRIEF_SCRIPT,'--deliver',delivery,'--failure-deliver','local','--workdir',root,'--timezone',timezone,'--catch-up','on']);
-  const made=hermesJobs(this.home).find(j=>!before.has(j.id));
+  const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.script===BRIEF_SCRIPT);
   if(!made)return null;
   rememberNotebookRoutine(this.store,{id:made.id,key:'morning-brief',name:made.name||name,skill:'morning-brief',what:known.what});
   this.writePromise({kind:'brief',name:made.name||name,what:known.what,schedule});
@@ -1043,7 +1049,9 @@ export class NativeScheduler{
    if(running)throw Error('"'+(running.name||skill)+'" already runs this. Change its time under Routine times, or pause it under Routines.');
    const daily=dailyTime(input.at);
    if(!daily&&(!Number.isFinite(input.interval_ms)||input.interval_ms<60000))throw Error('Choose a daily time or a routine interval of at least a minute');
-   if(input.kind==='morning-brief'){const id=await this.makeBrief(daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m',input.title);const rows=nativeJobs(this.home,this.device);return rows.find(j=>j.id===id)||rows.at(-1);}
+   // The answer is the brief that was made, or an error: never the last routine in the list, which a
+   // routine made meanwhile can be (ticket 29), and which "Run now" would then run instead of the brief.
+   if(input.kind==='morning-brief'){const name=input.title||known.label,id=await this.makeBrief(daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m',input.title);const row=id&&nativeJobs(this.home,this.device).find(j=>j.id===id);if(!row)throw Error('Hermes did not keep the routine "'+name+'"');return row;}
    const delivery=deliveryFor(this.store.get('settings','installation'),{telegram:telegramInHermes(this.home)}),before=new Set(hermesJobs(this.home).map(j=>j.id));
    if(starting){
     const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;
