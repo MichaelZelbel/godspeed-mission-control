@@ -7202,6 +7202,7 @@ for(const d of plan){
  put(`collection-day-${d.n}.json`,[{source:'gmail',ok:true,count:1}]);
  put(`telegram-day-${d.n}.json`,{sent:[]});
  put(`ai-log-day-${d.n}.jsonl`,'');
+ fs.writeFileSync(path.join(folder,`mail-server-day-${d.n}.txt`),'imap.server = "imap://127.0.0.1:47862"\n');
 }
 put('brief-day-1-at-day-9.json',JSON.parse(fs.readFileSync(path.join(folder,'brief-day-1.json'),'utf8')));
 put('options-day-1.json',{day:'2026-12-14',language:'en',options:[1,2,3].map(n=>({n,main:1,headline:'A decision is waiting for you',text:['Take the first path now','Take the second path later','Leave it for now'][n-1]}))});
@@ -7293,6 +7294,14 @@ refuses 'no day file of day 9' brief-a-week-of-mornings "$W/no-new-file" 'hold n
 copy "$W/good" "$W/day1-lost"
 printf '{"day":"2026-12-14","text":"something else"}\n' >"$W/day1-lost/brief-day-1-at-day-9.json"
 refuses "day 1's brief no longer kept on day 9" brief-a-week-of-mornings "$W/day1-lost" "day 1's brief is no longer kept as it was written"
+
+copy "$W/good" "$W/real-gmail"
+printf 'imap.server = "imaps://imap.gmail.com:993"\n' >"$W/real-gmail/mail-server-day-3.txt"
+refuses 'the mail account pointing at real Gmail' brief-a-week-of-mornings "$W/real-gmail" "morning 3 (2026-12-16): the mail account's settings name Gmail itself"
+
+copy "$W/good" "$W/no-account"
+printf 'no account.toml\n' >"$W/no-account/mail-server-day-2.txt"
+refuses 'no mail account settings at all' brief-a-week-of-mornings "$W/no-account" "morning 2 (2026-12-15): the mail account's settings do not name 127.0.0.1"
 
 copy "$W/good" "$W/synced-hit"
 printf 'searched\n./notebook/notes/n1.md\n' >"$W/synced-hit/synced-hits.txt"

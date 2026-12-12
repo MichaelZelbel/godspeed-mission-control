@@ -43,6 +43,7 @@
 #   answers-final.json          the table brief_answers at the end
 #   ai-log-day-<n>.jsonl        each request the AI stand-in received, as it logged them ({t: epoch ms, message})
 #   sources-requests-day-<n>.jsonl  each request the sources' stand-in answered
+#   mail-server-day-<n>.txt     the server line of the mail account settings when morning <n>'s brief ran (127.0.0.1, never imap.gmail.com)
 #   synced-hits.txt             the files of the synced notebook folder that hold a marker (the word "searched", then one path a line; no path is the proof)
 SCENARIO=brief-a-week-of-mornings
 # shellcheck source=scenarios/scenario-lib.sh
@@ -288,6 +289,9 @@ week_morning() { # <n> <previous n, or none>
   week_brief_sent "$day" "$EVIDENCE/brief-day-$n.json"
   in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-items\" 2>/dev/null && find . -type f | sort" >"$EVIDENCE/items-day-$n.txt" 2>/dev/null || : >"$EVIDENCE/items-day-$n.txt"
   in_server sh -c "cat \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-items/status.json\"" >"$EVIDENCE/collection-day-$n.json" 2>/dev/null || : >"$EVIDENCE/collection-day-$n.json"
+  # Where the mail account's settings point when the brief ran: the server line and nothing else of that file.
+  in_server_as_hermes sh -c 'grep -h "imap.server" ~/.godspeed/mail/imap/account.toml 2>/dev/null || echo "no account.toml"' >"$EVIDENCE/mail-server-day-$n.txt" 2>/dev/null ||
+    echo "no account.toml" >"$EVIDENCE/mail-server-day-$n.txt"
   week_diagnose "$n"
 }
 # The options of day 1, answered in Telegram: the keyboard that came after the brief, its second button's
@@ -354,7 +358,7 @@ check() { # <evidence folder>
   kept_all "$folder" 'the week of mornings' plan.json markers.txt options-day-1.json option-message.txt option-said-at.txt \
     answers-final.json brief-day-1-at-day-9.json synced-hits.txt
   for n in 1 2 3 4 5 6 7 9; do
-    kept_all "$folder" "morning $n" "brief-day-$n.json" "items-day-$n.txt"
+    kept_all "$folder" "morning $n" "brief-day-$n.json" "items-day-$n.txt" "mail-server-day-$n.txt"
   done
   kept "$folder" telegram-day-1.json 'the Telegram stand-in as the first morning left it'
   kept "$folder" ai-log-day-1.jsonl 'what the AI stand-in was asked on the first morning'
@@ -431,6 +435,13 @@ if(tooOld)fail(`morning ${last.n} (${last.day}): the collected items hold a day 
 if(!dated.some(x=>x.date===last.day))fail(`morning ${last.n} (${last.day}): the collected items hold no day file of that day`);
 const kept=briefText('brief-day-1-at-day-9.json'),first=briefText('brief-day-1.json');
 if(!kept||kept!==first)fail(`morning ${last.n} (${last.day}): day 1's brief is no longer kept as it was written`);
+
+// 6. The mail account's settings named the mailbox stand-in on this computer on every morning, never Gmail itself.
+for(const d of plan){
+ const line=read(`mail-server-day-${d.n}.txt`);
+ if(/imap\.gmail\.com|gmail\.com/i.test(line))fail(`morning ${d.n} (${d.day}): the mail account's settings name Gmail itself (${line.trim().slice(0,120)}), not the mailbox stand-in`);
+ if(!/127\.0\.0\.1/.test(line))fail(`morning ${d.n} (${d.day}): the mail account's settings do not name 127.0.0.1 (${line.trim().slice(0,120)})`);
+}
 
 // 5. No collected item's words in a synced file.
 const hits=read('synced-hits.txt').split('\n').filter(l=>l&&l!=='searched');
