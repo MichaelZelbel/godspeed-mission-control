@@ -14,16 +14,23 @@ function structured(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+// The brief's writer answers in the JSON shape of notebook/core/brief-shape.mjs (2.0.0-beta.44, ticket 14),
+// and the program renders it: the lines the program owns (the Charm line) after the writer's, and the
+// writer's own "Next:" line last. The checks are given that rendered draft and what it cites, never the
+// writer's context, so the draft the writer's answer must become is kept here and the checks pass only it.
+const BRIEF_HEALTH = 'There are no recent health observations. Record how you slept last night so your next briefing can start with something you noticed yourself.';
+const BRIEF_NEXT = 'Next: Write down how you slept last night.';
+let expectedBrief = null;
+
 function briefDraft(context) {
   if (context?.health_freshness?.has_fresh_measurements !== false || context.contribution !== null) return null;
   const chatJourney = scenario === 'brief-asked-in-chat';
   if (chatJourney ? !context.charm_line?.includes('Charm Challenge') : context.charm_line !== null) return null;
-  return [
-    'There are no recent health observations. Record how you slept last night so your next briefing can start with something you noticed yourself.',
-    context.cycle_heads_up,
-    context.charm_line,
-    'Next: Write down how you slept last night.',
-  ].filter(Boolean).join('\n\n');
+  // These installs seed no cycle records. Accept only the scenario's own Charm line.
+  if (context.cycle_heads_up != null || context.done_line != null || context.next_line != null) return null;
+  if (context.charm_line !== null && !/^Charm Challenge: day [1-9]\d? of 21, [1-9]\d? days? to go\.$/.test(context.charm_line)) return null;
+  expectedBrief = [BRIEF_HEALTH, context.charm_line, BRIEF_NEXT].filter(Boolean).join('\n');
+  return JSON.stringify({ main: [], world: [], day: [{ text: BRIEF_HEALTH, cites: ['health'] }, { text: BRIEF_NEXT, cites: [] }], triage: [], more: 0 });
 }
 
 function briefReply(input) {
@@ -31,16 +38,9 @@ function briefReply(input) {
     const draft = briefDraft(input.context);
     if (draft) return ['brief-draft', draft];
   }
-  if (isBriefVerification(input)) {
-    const { sources, draft } = input.context ?? {};
-    const expected = briefDraft(sources);
-    // These installs seed no cycle records. Accept only the scenario's own Charm line.
-    if (expected && sources.cycle_heads_up == null &&
-        (sources.charm_line === null || /^Charm Challenge: day [1-9]\d? of 21, [1-9]\d? days? to go\.$/.test(sources.charm_line)) &&
-        draft === expected) {
-      return [input.check, JSON.stringify({ passed: true, reason: 'The draft matches the supplied briefing sources.',
-        rejection_scope: 'non-source', rejected_source_ids: [] })];
-    }
+  if (isBriefVerification(input) && expectedBrief !== null && input.context?.draft === expectedBrief) {
+    return [input.check, JSON.stringify({ passed: true, reason: 'The draft is the one the writer was answered with.',
+      rejection_scope: 'non-source', rejected_source_ids: [] })];
   }
 }
 

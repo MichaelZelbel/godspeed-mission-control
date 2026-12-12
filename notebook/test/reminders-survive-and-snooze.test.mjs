@@ -10,6 +10,7 @@ import {createRequire} from 'node:module';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {dueCommand,dueRows,localDay} from '../core/native-due.mjs';
 import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing} from '../core/briefing.mjs';
+import {asDraft} from './brief-draft.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
 const {createDueCommands}=createRequire(import.meta.url)('../../tools/due.js');
 
@@ -30,7 +31,7 @@ function twoReminders(domains,day){
  personalOperation(domains,{type:'obligation-add',title:'Renew the fictional passport',done_when:'Renewed.',due_at:plus(day,2)+'T12:00:00+01:00',cost:'No fictional trip.'});
  personalOperation(domains,{type:'obligation-add',title:'Water the fictional plants',done_when:'Watered.',target_at:day+'T12:00:00+01:00'});
 }
-const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:'One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.';
+const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:asDraft('One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.');
 const checkNotices=store=>readNotices(store).filter(n=>n.id.startsWith('due-check-'));
 
 test('a check that exits 1 still gives the other reminders, and one notice that names the page',t=>{

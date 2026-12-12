@@ -29,6 +29,7 @@ import {main} from '../scripts/brief-setup.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {sentBrief} from '../core/brief-sent.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 const INSTALL_HERMES=fileURLToPath(new URL('../../server/install-hermes.sh',import.meta.url));
 const OLD_PROMPT='Run the recipe in skills/morning-brief/SKILL.md. Then run mc-check-brief and mc-judge-brief on it. Last, after both checks and before you commit, run mc-observed-state --append on today\'s brief file.';
@@ -97,9 +98,9 @@ function everyFile(dir){
  return out;
 }
 // The AI, stood in the way morning-brief-routine.test.mjs stands it in.
-// It writes in the brief's language, which the program holds it to.
+// It writes in the brief's language, which the program holds it to, and in the brief's JSON shape (jsonWriter, 2.0.0-beta.44 ticket 14).
 const OK={en:'No fresh health observations are recorded. Review the fictional list today.',de:'Es gibt keine neuen Beobachtungen zur Gesundheit. Geh heute die erfundene Liste durch.'};
-const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:OK[input.context?.language?.code]||OK.en;
+const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:OK[input.context?.language?.code]||OK.en);
 // The brief of one morning, its clock frozen at that morning.
 const briefOn=(root,iso,extra={})=>runMorningBrief({root,provider,env:{...process.env,GODSPEED_NOW:iso},now:new Date(iso),...extra});
 

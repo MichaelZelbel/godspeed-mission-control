@@ -25,6 +25,7 @@ import {NativeScheduler,collectionSchedule} from '../core/native-scheduler.mjs';
 import {readNotebookRoutines,BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_COLLECT_JOB} from '../core/notebook-routines.mjs';
 import {routineFiles,writeRoutineFiles} from '../core/starting-routines.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 const workspace=t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-collect-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
@@ -100,7 +101,7 @@ const HEALTH='No fresh fictional health observations are available.';
 const brief=async(store,query,{now=new Date(),order=[]}={})=>{
  const writes=[];
  const provider=async input=>{if(input.kind==='brief-verification')return pass;if(input.kind==='morning-brief'){order.push('write');writes.push(input);}return HEALTH;};
- const result=await briefing({kind:'morning-brief',id:'brief-1449'},{store,query,provider,now});
+ const result=await briefing({kind:'morning-brief',id:'brief-1449'},{store,query,provider:jsonWriter(provider),now});
  return {result,writes,note:result.brief_day?sentNote(store,result):null};
 };
 const filesUnder=dir=>fs.existsSync(dir)?fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?filesUnder(path.join(dir,e.name)):[path.join(dir,e.name)]):[];
@@ -115,7 +116,9 @@ test('the brief collects a source not collected today before it writes, and keep
  fs.writeFileSync(path.join(itemsFolder(root),'status.json'),JSON.stringify({sources:{school:{source:'school',label:'Fictional school portal',kind:'test-school',collected_at:new Date(Date.now()-36*3600000).toISOString(),ok:true,error_kind:null,error:null,count:1,left_out:0}}}));
  const {writes,note}=await brief(store,query,{order});
  assert.deepEqual(order,['collect','write'],'collected before anything is written');
- const given=writes[0].context.collection;
+ // Since 2.0.0-beta.44 (ticket 14) the writer gets how each source went in collection.sources and what
+ // the sources brought in its one items list.
+ const given={...writes[0].context.collection,items:writes[0].context.items};
  const school=given.sources.find(s=>s.source==='school');
  assert.deepEqual([school.collected_today,school.ok,school.count,school.label],[true,true,1,'Fictional school portal']);
  assert.equal(given.sources.find(s=>s.source==='watch').collected_today,true);
@@ -136,7 +139,7 @@ test('a source collected today is not collected again by the brief, and one that
  assert.equal(calls,1,'collected once, by the routine');assert.equal(failures,1,'a failed source is not tried again while the brief waits');
  const down=writes[0].context.collection.sources.find(s=>s.source==='down');
  assert.deepEqual([down.collected_today,down.ok,down.error],[true,false,'The fictional feed did not answer.']);
- assert.deepEqual(writes[0].context.collection.items.map(i=>i.what),['A fictional item collected early.']);
+ assert.deepEqual(writes[0].context.items.map(i=>i.what),['A fictional item collected early.']);
 });
 
 const serve=async(t,{status=200}={})=>{
@@ -157,8 +160,9 @@ test('the brief makes no watch procedure call of its own: its watch pages are re
  assert.equal(requests(),1,'the collection read the page');
  const {writes}=await brief(store,query);
  assert.equal(requests(),1,'the brief read none');
- assert.ok(writes[0].context.source_receipts.some(r=>r.url===base+'/notes'),'it tells what the collection read');
- const watch=writes[0].context.collection.items.filter(i=>i.source==='watch');
+ // What the collection read reaches the writer as its items, never as a list of its own (ticket 14).
+ assert.ok(!('source_receipts' in writes[0].context));
+ const watch=writes[0].context.items.filter(i=>i.source==='watch');
  assert.equal(watch.length,1);assert.equal(watch[0].from,'Fictional release notes');assert.equal(watch[0].link,base+'/notes');
  assert.equal(watch[0].what,'Fictional release notes Version 3 & more.','the page\'s words, without its markup');
  assert.equal(readStatus(root).watch.ok,true);
