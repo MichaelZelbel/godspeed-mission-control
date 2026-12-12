@@ -8,7 +8,8 @@
 // It prints "ready" when the mailbox is connected and keeps running; every second it writes the
 // commands the stand-in has answered into <out>/commands.json, which is how the scenario can say
 // what was asked of the mailbox and what was not. Nothing here is a real address or a real mail:
-// every one is example.invalid, and every body carries the marker from <out>/marker.txt.
+// every one is example.invalid, and every body carries the marker from <out>/marker.txt. While
+// <out>/reject-auth exists the mailbox refuses every sign-in, and accepts it again once it is removed.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -40,7 +41,18 @@ const fill = (F, f, list) => {
   }
 };
 
-module.exports = { mails, fill };
+// While <out>/reject-auth exists the stand-in refuses every sign-in (the IMAP stand-in's own
+// rejectAuth: NO [AUTHENTICATIONFAILED], as Gmail answers for an app password that was revoked); when
+// the file is gone it accepts the right password again. Returns the timer, so a test can stop it.
+const watchRejectAuth = (f, out, every = 200) => {
+  const apply = () => { f.opts.rejectAuth = fs.existsSync(path.join(out, "reject-auth")); };
+  apply();
+  const timer = setInterval(apply, every);
+  if (timer.unref) timer.unref();
+  return timer;
+};
+
+module.exports = { mails, fill, watchRejectAuth };
 
 if (require.main === module) (async () => {
   const [tools, root, out] = process.argv.slice(2);
@@ -57,6 +69,7 @@ if (require.main === module) (async () => {
   const answers = [F.USER, F.PASSWORD.replace(/(.{4})/g, "$1 ").trim()];
   const r = await I.connectHere({ ask: async () => (answers.length ? answers.shift() : "stop"), say: s => process.stderr.write(String(s) + "\n"), open: () => {} });
   if (!r.connected) { console.error("the mail tool did not connect to its stand-in"); process.exit(1); }
+  watchRejectAuth(f, out);
   const snapshot = () => fs.writeFileSync(path.join(out, "commands.json"), JSON.stringify(f.commands));
   snapshot();
   setInterval(snapshot, 1000);
