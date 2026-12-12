@@ -504,6 +504,41 @@ const rows=Array.isArray(d)?d:(d.data||[]);const job=rows.find(j=>j&&j.id===proc
 const one=v=>String(v==null?"":v).replace(/\s+/g," ").trim();
 process.stdout.write(job.last_run_at?[one(job.last_run_at),one(job.last_status),one(job.last_error).slice(0,300)].join("\t"):"");
 '
+# WHAT A BRIEF RUN THAT SAVED NOTHING LEFT BEHIND (ticket 29 of 2.0.0-beta.44): until then the step
+# log said only "ran and saved no note", and the cause had to be guessed. Printed before that failure:
+# the assistant's own record of the routine (cron/jobs.json), the newest output it kept of the run
+# (cron/output/<id>/), the notebook's record of the run it asked for (routine-run-diagnostics.json),
+# the routine script's own status (godspeed-routines-status.json) and the briefs the computer keeps
+# (assistant-state/briefs). Arguments: routine id, assistant home, mission control folder, state folder.
+BRIEF_RUN_LEFT='
+const fs=require("fs"),path=require("path");const [id,home,root,state]=process.argv.slice(1);
+const key=process.env.GODSPEED_SCENARIO_AI_KEY;
+const clean=v=>{let s=String(v==null?"":v);if(key&&key.length>=6)s=s.split(key).join("***");return s.replace(/\b(?:sk|or|key|tok)[-_][A-Za-z0-9_-]{8,}/gi,"***");};
+const out=(label,v)=>process.stderr.write("  "+label+": "+clean(typeof v==="string"?v:JSON.stringify(v)).slice(0,1500)+"\n");
+const read=f=>{try{return JSON.parse(fs.readFileSync(f,"utf8"));}catch{return null;}};
+const data=home?read(path.join(home,"cron","jobs.json")):null,jobs=Array.isArray(data)?data:(data&&data.jobs)||[];
+const job=jobs.find(j=>j&&j.id===id);
+out("the assistant\x27s record of routine "+id,job?Object.fromEntries(Object.entries(job).filter(([k])=>/^(name|script|schedule|timezone|catch_up|deliver|enabled|state|next_run_at|last_run_at|last_status|last_run_silent|last_error|last_delivery_error|last_dispatch)$/.test(k))):"none ("+(jobs.length)+" routines in "+(home||"no home")+")");
+out("its other brief routines",jobs.filter(j=>j&&j.id!==id&&/brief/i.test(String(j.script||j.name||""))).map(j=>({id:j.id,name:j.name,script:j.script,enabled:j.enabled,last_run_at:j.last_run_at,last_status:j.last_status})));
+try{const dir=path.join(home,"cron","output",id),files=fs.readdirSync(dir).sort();out("its kept outputs",files.slice(-3));
+ if(files.length)out("the newest one",fs.readFileSync(path.join(dir,files.at(-1)),"utf8").split(/\r?\n/).slice(0,30).join(" | "));}catch(e){out("its kept outputs","none ("+e.code+")");}
+const runs=(read(path.join(state,"routine-run-diagnostics.json"))||{}).runs||[];
+out("the notebook\x27s record of the runs it asked for",runs.slice(-2).map(r=>({requested_job:r.requested_job,admitted:r.admitted,exit_status:r.exit_status,stderr:String(r.stderr||"").slice(0,400),output:String(r.run_log&&r.run_log.command_output||"").slice(0,400)})));
+out("the routine script\x27s own status",home?read(path.join(home,"godspeed-routines-status.json")):null);
+const settings=n=>read(path.join(root,"notebook","_system","settings",n+".json")),installation=settings("installation")||{},config=home?read(path.join(home,"scripts","godspeed-routines.json"))||{}:{};
+out("which computer runs the routines",{owner:installation.owner||null,timezone:installation.timezone||null,this_computer:(read(path.join(state,"device.json"))||{}).id||null,routine_config_device:config.device||null,owner_runs:installation.owner?((settings("routines-on-"+installation.owner)||{}).keys||null):null});
+try{out("the briefs kept on this computer",fs.readdirSync(path.join(root,"assistant-state","briefs")).map(f=>{const b=read(path.join(root,"assistant-state","briefs",f))||{};return {file:f,day:b.day,failed:b.failed===true,created_at:b.created_at,text:String(b.text||"").slice(0,160)};}));}catch(e){out("the briefs kept on this computer","none ("+e.code+")");}
+'
+brief_run_left() { # <routine id>
+  local home=''
+  home=$(json_value "$STATE/assistant.json" home 2>/dev/null) || home=''
+  say "WHAT THE MORNING BRIEF'S RUN LEFT BEHIND:"
+  "$NODE" -e "$BRIEF_RUN_LEFT" "$1" "$home" "$ROOT" "$STATE" || say '  (it could not be read)'
+  if [ -n "$home" ] && [ -d "$home/logs" ]; then
+    say "  the assistant's log lines about routine $1:"
+    grep -h -- "$1" "$home"/logs/*.log 2>/dev/null | tail -n 15 | cut -c1-400 | sed 's/^/    /' >&2 || true
+  fi
+}
 # Fails the scenario unless the routine's record (BRIEF_JOB_RUN) says its run ended "ok" (the only
 # success status in notebook/ui/src/local/routine-row.mjs): a run that did not succeed leaves the
 # state as it was, and a state that did not change must never read as success.
@@ -562,6 +597,7 @@ run_the_morning_brief() { # <run answer file> <seconds> [seconds to wait until t
     written=$(find "$ROOT/brief" -maxdepth 1 -name '*.md' -newer "$1" 2>/dev/null | head -n 1)
     [ -z "$written" ] ||
       fail "the morning brief ran as the assistant's morning-brief recipe and wrote brief/$(basename "$written"), not the notebook's own briefing (core/briefing.mjs), which saved no note; on an install where Hermes runs the routines that briefing never runs, so this scenario cannot judge what the owner gets"
+    brief_run_left "$id"
     fail "the morning brief ran and saved no note (its routine says: $(printf '%s' "$ran" | tr '\t' ' ' | cut -c1-300))"
   fi
   rm -f "$added" "$tables"
