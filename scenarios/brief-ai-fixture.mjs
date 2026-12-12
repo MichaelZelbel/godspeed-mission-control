@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 
 // The scenarios' AI stand-in for the morning brief. Since 2.0.0-beta.44 (ticket 14) the writer answers in
@@ -6,8 +7,15 @@ import http from 'node:http';
 // which becomes the one main item with three options; with no items, one day line from the request's
 // "Next:" line (and, when today's decision names live proposals, a line naming them before it, as the
 // stand-in did before). The mail and LinkedIn items are sorted as reference. The checks are passed as before.
+// node brief-ai-fixture.mjs <port> [--log <file>] [--mode <file>]
+//   --log   appends one JSON line per request: {"t": <epoch ms>, "message": <its last message, 4,000 characters at most>}
+//   --mode  a file read on every request: while it says "no-credit", every call is answered HTTP 402
+//           {"error":{"message":"Insufficient credits","code":402}}, as a provider whose account ran out does
 const port=Number(process.argv[2]);
-if(!Number.isInteger(port)||port<1)throw Error('usage: node brief-ai-fixture.mjs <port>');
+if(!Number.isInteger(port)||port<1)throw Error('usage: node brief-ai-fixture.mjs <port> [--log <file>] [--mode <file>]');
+const option=name=>{const at=process.argv.indexOf(name,3);return at>0?process.argv[at+1]:undefined;};
+const logFile=option('--log'),modeFile=option('--mode');
+const modeNow=()=>{try{return modeFile?fs.readFileSync(modeFile,'utf8').trim():'';}catch{return '';}};
 
 // A text the brief's checks accept from a writer: no web address and no long dash.
 const plain=(text,limit)=>{
@@ -48,12 +56,32 @@ const server=http.createServer((request,response)=>{
  request.on('end',()=>{
   let input={};
   try{input=JSON.parse(body);}catch{}
-  const prompt=String(input.messages?.at(-1)?.content||'');
+  const last=input.messages?.at(-1)?.content;
+  const prompt=String(last||'');
+  if(logFile){
+   // What the person's side of the request says: the last user message (its text parts, when it is in parts).
+   const said=input.messages?.findLast?.(m=>m?.role==='user')?.content??last,
+    text=typeof said==='string'?said:Array.isArray(said)?said.map(part=>part?.text??'').join('\n\n'):JSON.stringify(said??'');
+   const message=text.slice(0,4000);
+   try{fs.appendFileSync(logFile,JSON.stringify({t:Date.now(),message})+'\n');}catch{}
+  }
+  if(modeNow()==='no-credit'){
+   response.writeHead(402,{'content-type':'application/json'});
+   response.end(JSON.stringify({error:{message:'Insufficient credits',code:402}}));
+   return;
+  }
   let asked=null;try{asked=JSON.parse(prompt);}catch{}
   const kind=asked?.kind??(prompt.match(/"kind":"([^"]+)"/)||[])[1];
   let content='Connected.';
   if(kind==='brief-verification')content=JSON.stringify({passed:true,reason:'The fixture accepts the deterministic scenario briefing.',rejection_scope:'non-source',rejected_source_ids:[]});
   else if(kind==='morning-brief'||(!kind&&Array.isArray(asked?.context?.items)))content=JSON.stringify(writerDraft(asked));
+  if(input.stream){
+   // The gateway's chat asks for a stream: one chunk with the words, then the finish and [DONE].
+   const chunk=(delta,finish)=>'data: '+JSON.stringify({id:'chatcmpl-brief',object:'chat.completion.chunk',created:1,model:input.model,choices:[{index:0,delta,finish_reason:finish}]})+'\n\n';
+   response.writeHead(200,{'content-type':'text/event-stream'});
+   response.end(chunk({role:'assistant',content},null)+chunk({},'stop')+'data: [DONE]\n\n');
+   return;
+  }
   response.writeHead(200,{'content-type':'application/json'});
   response.end(JSON.stringify({choices:[{message:{role:'assistant',content}}]}));
  });
