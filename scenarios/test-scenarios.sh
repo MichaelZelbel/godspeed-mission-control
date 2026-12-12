@@ -4876,7 +4876,7 @@ if(variant!=='no-words')put('words.json',{late:{en:LATE,de:'Dieser Überblick ko
 put('telegram-late.json',{sent});
 put('telegram-ontime.json',{sent:sent.concat(onTimeSent)});
 put('brief-ontime.json',{day:'2026-12-10',text:onTimeText});
-put('status-late.json',[{source:'calendar-work',label:'Work',collected_at:collected,ok:true,error_kind:null,count:1,left_out:0}]);
+put('status-late.json',{sources:{watch:{source:'watch',label:'Your watch topics',collected_at:collected,ok:true},'calendar-work':{source:'calendar-work',label:'Work',kind:'calendar',collected_at:collected,ok:true,error_kind:null,count:1,left_out:0}}});
 put('sources-requests.jsonl',JSON.stringify({path:'/check',status:200,t:written-4000e3})+'\n'+JSON.stringify({path:calendarPath,status:200,t:written+70e3})+'\n');
 const job=(id,name,extra)=>({id,name,schedule:{kind:'cron',expr:'10 7 * * *'},...extra});
 const jobs=(brief,collection)=>({jobs:[brief,collection]});

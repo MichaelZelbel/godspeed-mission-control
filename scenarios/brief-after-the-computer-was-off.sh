@@ -372,7 +372,7 @@ const lowest=minutes(clock(plan.written_ms)),highest=minutes(clock(arrived)),sai
 if((said-lowest+1440)%1440>(highest-lowest+1440)%1440)fail(`the late line says the brief was written at ${at['{written}']}, outside ${clock(plan.written_ms)} to ${clock(arrived)}`);
 
 // 4. its sources were collected first, after the computer came back and before the brief was sent
-const status=json('status-late.json'),all=Array.isArray(status)?status:Array.isArray(status.sources)?status.sources:Object.entries(status).map(([source,value])=>({source,...value}));
+const status=json('status-late.json'),all=Array.isArray(status)?status:Array.isArray(status.sources)?status.sources:status.sources&&typeof status.sources==='object'?Object.values(status.sources):Object.entries(status).map(([source,value])=>({source,...value}));
 const calendar=all.find(row=>row&&row.label===plan.calendar_label);
 if(!calendar)fail(`the collection status holds no entry for the calendar "${plan.calendar_label}"`);
 const collected=Date.parse(calendar.collected_at);
