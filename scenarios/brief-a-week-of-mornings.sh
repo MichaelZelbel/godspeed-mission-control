@@ -3,7 +3,9 @@
 #
 # Every other brief test is one morning. This one lives eight mornings of one Docker server on the
 # notebook's frozen clock (GODSPEED_NOW, set by server_clock_at): days 1 to 7 one after another, and
-# day 9, each at 07:00 in Europe/Berlin, English, every routine paused and run by hand. What it proves
+# day 9, English, every routine paused and run by hand. Morning 1 is today at the moment the run began (the
+# Telegram add-on that sends the options keyboard measures against the machine's real time); the others are the
+# following days at 07:00 in Europe/Berlin. What it proves
 # only shows over days:
 #   - each morning's brief tells that day's mail, that day's calendar event and the feed's new story,
 #     and none of an earlier day's: what was told once is never told again;
@@ -52,7 +54,11 @@ SCENARIO=brief-a-week-of-mornings
 . "$HERE/server-lib.sh"
 scenario_arguments "$@"
 
-WEEK_BASE=2026-12-14
+# Morning 1 is NOW on a clock that is frozen at this moment, not a made-up future day: the Telegram add-on that sends the
+# keyboard of options compares the options record with Hermes' own timestamps, which are the machine's real time. Mornings
+# 2 and later are the following days at 07:00 Berlin.
+WEEK_BASE=$(TZ=Europe/Berlin date +%F)
+WEEK_NOW0=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 WEEK_DAYS='1 2 3 4 5 6 7 9'
 WEEK_BOX=/tmp/scenario-brief
 WEEK_SOURCES_PORT=47843
@@ -69,9 +75,9 @@ WEEK_TELEGRAM=no
 # The plan: for each morning its number, its date and the marker of its mail, its event and its story.
 # Day 9 is the ninth day after day 1 began, so the days between are the week the items are forgotten in.
 WEEK_PLAN='
-const base=Date.parse(process.argv[1]+"T00:00:00Z"),days=process.argv[2].split(" ").map(Number);
+const base=Date.parse(process.argv[1]+"T00:00:00Z"),days=process.argv[2].split(" ").map(Number),now0=Date.parse(process.argv[3]);
 const date=n=>new Date(base+(n-1)*86400000).toISOString().slice(0,10);
-process.stdout.write(JSON.stringify({base:process.argv[1],days:days.map(n=>({n,day:date(n),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
+process.stdout.write(JSON.stringify({base:process.argv[1],days:days.map(n=>({n,day:date(n),at:n===1?new Date(now0).toISOString():date(n)+"T06:00:00Z",arrived:new Date(n===1?Math.min(Date.parse(date(n)+"T04:00:00Z"),now0-1800000):Date.parse(date(n)+"T04:00:00Z")).toISOString(),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
 '
 # What the sources hold on morning <n> (argv: plan file, n, sources out, inbox out, calendar path, feed path):
 # the calendar with that day's one event, the feed with story 1 and the new story of each day since, and the
@@ -91,9 +97,9 @@ const stamp=(day,time)=>day.replaceAll("-","")+"T"+time+"Z";
 const vevent=(d,i)=>`BEGIN:VEVENT\r\nUID:wom-event-${d.n}@example.invalid\r\nDTSTAMP:${stamp(plan.days[0].day,"000000")}\r\nDTSTART:${stamp(d.day,"090000")}\r\nDTEND:${stamp(d.day,"093000")}\r\nSUMMARY:${d.event} ${events[i]}\r\nEND:VEVENT\r\n`;
 const event_=()=>`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//scenario//week of mornings//EN\r\n${plan.days.slice(0,at+1).map(vevent).join("")}END:VCALENDAR\r\n`;
 const item=(d,i)=>{
- const published=new Date(Date.parse(d.day+"T04:00:00Z")).toUTCString();
+ const published=new Date(Date.parse(d.arrived)).toUTCString();
  const first=i===0;
- return `<item><title>${d.story} ${stories[i]}</title><link>https://example.invalid/stories/${first?1:d.n}</link><guid>wom-story-${first?1:d.n}</guid><pubDate>${first?new Date(Date.parse(today.day+"T04:00:00Z")).toUTCString():published}</pubDate><description>${stories[i]}, told by the maker itself.</description></item>`;
+ return `<item><title>${d.story} ${stories[i]}</title><link>https://example.invalid/stories/${first?1:d.n}</link><guid>wom-story-${first?1:d.n}</guid><pubDate>${first?new Date(Date.parse(today.arrived)).toUTCString():published}</pubDate><description>${stories[i]}, told by the maker itself.</description></item>`;
 };
 const shown=plan.days.slice(0,at+1);
 const feed=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Makers of the week</title><link>https://example.invalid/</link><description>made up for a scenario</description>${shown.map(item).join("")}</channel></rss>`;
@@ -102,7 +108,7 @@ fs.writeFileSync(sourcesOut,JSON.stringify({"/work.ics":{status:200,type:"text/c
 // the headline the brief makes of it (the first clause) never carries the marker of the mail into brief_answers.
 const inbox=shown.map((d,i)=>({from:`${senders[i]} Example <${senders[i].toLowerCase()}@example.invalid>`,
  subject:i===0?"[decide] which plan should we back?":`${d.mail} ${phrases[i][0]}`,
- text:i===0?`${d.mail} Please pick a path for the quarter.`:`${d.mail} ${phrases[i][0]}. Please have a look when you can.`,date:d.day+"T04:00:00Z",id:"wom-mail-"+d.n}));
+ text:i===0?`${d.mail} Please pick a path for the quarter.`:`${d.mail} ${phrases[i][0]}. Please have a look when you can.`,date:d.arrived,id:"wom-mail-"+d.n}));
 fs.writeFileSync(inboxOut,JSON.stringify(inbox));
 '
 # The text of a brief as the notebook keeps it: the "text" of the day's record, wherever the answer holds it.
@@ -221,7 +227,7 @@ week_sources_are_set_up() {
 
 # ------------------------------------------------------------------------------ one morning
 week_moment() { # <n> -> that day's 07:00 in Berlin, as the clock's moment (the winter hour is one hour ahead of UTC)
-  "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).days.find(x=>x.n===Number(process.argv[2]));process.stdout.write(d.day+"T06:00:00Z")' "$EVIDENCE/plan.json" "$1"
+  "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).days.find(x=>x.n===Number(process.argv[2]));process.stdout.write(d.at)' "$EVIDENCE/plan.json" "$1"
 }
 week_day() { # <n> -> its date
   "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).days.find(x=>x.n===Number(process.argv[2]));process.stdout.write(d.day)' "$EVIDENCE/plan.json" "$1"
@@ -269,7 +275,7 @@ week_morning() { # <n> <previous n, or none>
   local n=$1 previous=$2 day moment
   day=$(week_day "$n")
   moment=$(week_moment "$n")
-  phase "morning $n, $day, 07:00 in Berlin"
+  phase "morning $n, $day, the clock at $moment"
   "$NODE" -e "$WEEK_SOURCES" "$EVIDENCE/plan.json" "$n" "$EVIDENCE/.sources.json" "$EVIDENCE/.inbox.json" ||
     fail "the sources of morning $n could not be written"
   if [ "$previous" != none ]; then week_keep "$previous"; fi
@@ -294,12 +300,19 @@ week_morning() { # <n> <previous n, or none>
     echo "no account.toml" >"$EVIDENCE/mail-server-day-$n.txt"
   week_diagnose "$n"
 }
+# When the keyboard did not come: what the brief's options record says, when Hermes last ran the brief job, what Telegram was sent.
+week_diagnose_keyboard() {
+  in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" 2>/dev/null; echo ---options; cat .godspeed/brief-options/*.json 2>&1 | head -c 1500; echo; echo ---jobs; for f in \$(find /opt/data -path '*cron/jobs.json' 2>/dev/null); do echo \$f; python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));j=d if isinstance(d,list) else d.get(\"jobs\",[]);[print(x.get(\"name\"),x.get(\"last_run_at\"),x.get(\"last_status\"),x.get(\"script\"),x.get(\"skills\")) for x in j]' \$f 2>&1; done; echo ---now; date -u; echo ---gateway; ls /opt/data/*/hermes/logs 2>/dev/null | head; tail -n 25 /opt/data/*/hermes/logs/*.log 2>/dev/null | grep -i 'option\|keyboard\|step_buttons\|brief' | tail -n 15" >"$EVIDENCE/diagnose-keyboard.txt" 2>&1 || :
+  in_server cat /tmp/godspeed-scenario-telegram-record.json >"$EVIDENCE/telegram-after-brief.json" 2>/dev/null || :
+}
 # The options of day 1, answered in Telegram: the keyboard that came after the brief, its second button's
 # exact text as the owner's own message.
 week_answer_an_option() {
   phase 'the second option, pressed in Telegram'
-  wait_for 180 'the keyboard of the brief to reach Telegram' week_telegram_has_keyboard ||
+  wait_for 180 'the keyboard of the brief to reach Telegram' week_telegram_has_keyboard || {
+    week_diagnose_keyboard
     fail 'the brief reached Telegram with no keyboard of options after it within 180 s'
+  }
   server_telegram_mark day-1-brief cron
   server_telegram_record "$EVIDENCE/.keyboard-record.json"
   "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const k=[...(d.sent||[])].reverse().find(m=>Array.isArray(m.keyboard)&&m.keyboard.length);const b=k?k.keyboard.flat():[];if(b.length<2)process.exit(1);process.stdout.write(String(b[1]))' "$EVIDENCE/.keyboard-record.json" >"$EVIDENCE/option-message.txt" ||
@@ -318,7 +331,7 @@ act() {
   need_node
   WEEK_TLS=$(mktemp -d) || fail 'a folder for the test authority could not be made'
   trap 'rm -rf "$WEEK_TLS"' EXIT
-  "$NODE" -e "$WEEK_PLAN" "$WEEK_BASE" "$WEEK_DAYS" >"$EVIDENCE/plan.json" || fail 'the days of the week could not be planned'
+  "$NODE" -e "$WEEK_PLAN" "$WEEK_BASE" "$WEEK_DAYS" "$WEEK_NOW0" >"$EVIDENCE/plan.json" || fail 'the days of the week could not be planned'
   ( for n in $WEEK_DAYS; do "$NODE" -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).days.find(d=>d.n===Number(process.argv[2]));console.log(p.mail+"\n"+p.event+"\n"+p.story)' "$EVIDENCE/plan.json" "$n"; done ) >"$EVIDENCE/markers.txt"
 
   phase 'a fresh Docker server, the test authority and the stand-in AI'
