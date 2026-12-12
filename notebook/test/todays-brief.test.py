@@ -83,6 +83,18 @@ class TodaysBrief(unittest.TestCase):
         for text in cases["no"]:
             self.assertFalse(brief.asks_for_brief(text), text)
 
+    def test_what_the_brief_tells_you_to_type_is_known(self):
+        # Ticket 39 (#1529): the words the brief's lines tell the person to type, read from the words table.
+        with open(os.path.join(HERE, "..", "core", "brief-words.json"), encoding="utf-8") as source:
+            table = json.load(source)
+        for language, phrase in table["chat.todays-brief"].items():
+            sentence = table["chat.ask-for-todays-brief"][language]
+            for text in (phrase, phrase + "?", sentence, sentence[0].upper() + sentence[1:] + "."):
+                self.assertTrue(brief.asks_for_brief(text), language + ": " + text)
+        for text, folded in (("mañana dov'è özet", "manana dov'e ozet"), ("أرني الإحاطة", "ارني الاحاطة"),
+                             ("आज की ब्रीफ़िंग", "आज की ब्रीफ़िंग"), ("今日のブリーフィング", "今日のブリーフィング")):
+            self.assertEqual(brief._fold(text), folded, text)
+
     def test_the_saved_briefing_word_for_word_and_nothing_written(self):
         self.assertEqual(brief.answer(event("today's brief"), home_with(SAVED + "\n")), SAVED)
 

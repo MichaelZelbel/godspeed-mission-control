@@ -35,7 +35,7 @@ test('three good sources and two failed ones give the line with counts and the t
  const base={status:status(),sources:defs,notebook:{journal:true},now:NOW,zone:ZONE};
  assert.equal(closingLine({...base,language:'en'}),'Read: Gmail (14), LinkedIn (3), calendar Work (5), your notebook and journal. Not read: VRChat searches in Japanese (the service refused), calendar Family (the link is not a calendar).');
  assert.equal(closingLine({...base,language:'de'}),'Gelesen: Gmail (14), LinkedIn (3), calendar Work (5), dein Notizbuch und Tagebuch. Nicht gelesen: VRChat searches in Japanese (der Dienst hat abgelehnt), calendar Family (der Link ist kein Kalender).');
- assert.equal(closingLine({...base,language:'ja'}),'読んだもの:Gmail (14)、LinkedIn (3)、calendar Work (5)、あなたのノートとジャーナル。 読めなかったもの:VRChat searches in Japanese (サービスに断られました)、calendar Family (このリンクはカレンダーではありません)。');
+ assert.equal(closingLine({...base,language:'ja'}),'読んだもの:Gmail (14)、LinkedIn (3)、calendar Work (5)、ノートブックとジャーナル。 読んでいないもの:VRChat searches in Japanese (サービスに断られました)、calendar Family (このリンクはカレンダーではありません)。');
  const line=closingLine({...base,language:'en'});
  assert.ok(!line.includes('abc123secret')&&!line.includes('429'),'never an error\'s own text');
 });
