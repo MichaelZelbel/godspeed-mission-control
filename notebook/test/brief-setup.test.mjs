@@ -281,3 +281,17 @@ test('the server installer\'s brief block makes the brief through brief-setup.mj
  assert.deepEqual(briefAreas(store).map(a=>[a.name,a.stake]),[['Fictional robotics','A fictional stake']]);
  assert.match(r.stdout,/morning brief: set up/);
 });
+
+test('a first brief refused while setup\'s restart holds the lock is started again once the assistant is free',async t=>{
+ const {startWhenFree}=await import('../core/brief-setup.mjs');
+ let calls=0;
+ const busy=()=>{calls++;if(calls<3)throw Error('The assistant is updating or another routine is already running');};
+ assert.equal(await startWhenFree(busy,{every:5,tries:5}),true);
+ assert.equal(calls,3,'two refusals, then it started');
+ let other=0;
+ assert.equal(await startWhenFree(()=>{other++;throw Error('Choose an existing Hermes task');},{every:5,tries:5}),false);
+ assert.equal(other,1,'another refusal is not tried again');
+ let always=0;
+ assert.equal(await startWhenFree(()=>{always++;throw Error('The assistant is updating or another routine is already running');},{every:5,tries:4}),false);
+ assert.equal(always,4,'it gives up after its tries');
+});

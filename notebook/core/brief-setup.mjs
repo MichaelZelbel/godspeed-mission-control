@@ -171,8 +171,21 @@ export function checked({hour,zone,language,observedState,area,stake,calendar,de
 // send: 'new' writes the first brief at once when this made the routine and it can be delivered;
 // 'no' never. start: how that run starts (the notebook's own startRun by default).
 // Returns {routine, made, sent, elsewhere, said}.
+// The routines' lock refuses a run while the assistant restarts or another routine runs
+// (native-scheduler.mjs, startRun).
+const busy=error=>/^The assistant is updating or another routine/.test(String(error?.message||error));
+// Starts the first brief again every `every` ms, at most `tries` times, until it starts or is refused for
+// another reason. The timers never keep a command alive.
+export function startWhenFree(begin,{every=10000,tries=30}={}){
+ return new Promise(resolve=>{
+  let left=tries;
+  const attempt=()=>{left--;Promise.resolve().then(begin).then(()=>resolve(true),error=>{if(left>0&&busy(error)){const t=setTimeout(attempt,every);t.unref?.();}else resolve(false);});};
+  const t=setTimeout(attempt,every);t.unref?.();
+ });
+}
+// retry: how the first brief is started again when the assistant is busy ({every, tries}; null never).
 export async function setUpBrief(options={}){
- const {store,scheduler,send='new',say=()=>{},again=null,readers=false,start=(id,how)=>scheduler.startRun(id,how),now=new Date()}=options;
+ const {store,scheduler,send='new',say=()=>{},again=null,readers=false,start=(id,how)=>scheduler.startRun(id,how),now=new Date(),retry={every:10000,tries:30}}=options;
  const want=checked(options),said=[],tell=line=>{said.push(line);say(line);};
  const old=store.get('settings','installation');
  // The installation: a new one is this computer's, in the zone given or the one Hermes keeps time in.
@@ -223,7 +236,15 @@ export async function setUpBrief(options={}){
  let sent=false;
  if(made&&send==='new'){
   if(job.deliver==='telegram'&&!telegramInHermes(scheduler.home))tell('Your first brief comes once Telegram is connected.');
-  else{try{await start(job.id,{by:'setup'});sent=true;tell('Your first brief is being written now and arrives in a few minutes.');}catch(error){tell('Your first brief could not be started now ('+String(error?.message||error).split('\n')[0]+'). It comes at its hour.');}}
+  else{try{await start(job.id,{by:'setup'});sent=true;tell('Your first brief is being written now and arrives in a few minutes.');}
+  catch(error){
+   // Setup has just restarted the assistant on the new time zone, and that restart can still hold the
+   // routines' lock: the first run is then refused as busy. The first brief is what a new owner waits
+   // for, so it is started again in the background until the assistant is free (beta.44, found by
+   // first-day on #1535). Any other refusal is said as before.
+   if(retry&&busy(error)){sent=true;tell('Your first brief is written as soon as the assistant is free, in a few minutes.');startWhenFree(()=>start(job.id,{by:'setup'}),retry);}
+   else tell('Your first brief could not be started now ('+String(error?.message||error).split('\n')[0]+'). It comes at its hour.');
+  }}
  }
  return {routine:job.id,made,sent,elsewhere:null,said,moved:moved.moved};
 }
