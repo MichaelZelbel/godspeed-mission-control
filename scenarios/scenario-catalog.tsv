@@ -20,6 +20,7 @@ briefing-breaks-a-rule	briefing-breaks-a-rule.sh	shared	native	no	a morning brie
 windows-old-names-move	windows-old-names-move.ps1	isolated	windows	yes	Windows moves the old Full Alpha names
 telegram-language	telegram-language.sh	shared	native	no	Telegram answers in the message language
 brief-asked-in-chat	brief-asked-in-chat.sh	shared	native	no	the chat gives the saved morning brief
+brief-mornings-in-six-cities	brief-mornings-in-six-cities.sh	isolated	docker	no	six mornings in six cities
 talk-prep-honest	talk-prep-honest.sh	shared	native	no	a talk preparation says honestly what it cannot cover
 no-question-he-cannot-judge	no-question-he-cannot-judge.sh	shared	docker	no	Telegram asks only questions the owner can judge
 plain-yes	plain-yes.sh	shared	docker	no	a plain yes approves the one waiting step
@@ -30,4 +31,3 @@ day-becomes-facts	day-becomes-facts.sh	shared	native	no	a day becomes dated reme
 hermes-update-rollback	hermes-update-rollback.sh	terminal	native	no	Hermes updates and rolls back safely
 first-day	first-day.sh	shared	docker	no	a first Docker day makes useful work and a matching brief
 server-update-keeps-everything	server-update-keeps-everything.sh	isolated	docker	no	a Docker server update keeps everything
-brief-mornings-in-six-cities	brief-mornings-in-six-cities.sh	isolated	docker	no	six mornings in six cities

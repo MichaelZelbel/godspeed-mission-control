@@ -17,10 +17,15 @@
 #
 # WHAT IS INVENTED. Only the cities, their zones and languages. The AI is the scenarios' own stand-in
 # (scenarios/brief-ai-fixture.mjs), started inside the server container on a loopback port and
-# connected through Settings (/api/provider); no key is needed. Each morning one collected item with
-# an invented address (example.invalid) that holds [decide] is put in the brief's own folder of
-# collected items, so the brief has a source list and options whatever the writer does, and the labels
-# the program writes for them can be judged.
+# connected through Settings (/api/provider); no key is needed. Each city has its own news: a small
+# feed served from inside the server (an invented story that holds [decide], with an address at
+# example.invalid), followed as an area's source through Settings (/api/brief/settings: area-save,
+# confirm), so the brief has options and a source list and the labels the program writes for them can
+# be judged. A source told once is never told again, so every city gets a feed of its own.
+#
+# ONE BRIEF A DAY. The brief as sent is one file per day and a brief already kept today is never
+# written again, so two cities that share a local day would meet it. The scenario keeps each city's
+# brief first, then removes the day's file before the next city; nothing else about the brief is touched.
 #
 #   bash scenarios/brief-mornings-in-six-cities.sh candidate/2.0.0-beta.44
 #   bash scenarios/brief-mornings-in-six-cities.sh --check <folder>
@@ -65,6 +70,49 @@ start_the_stand_in_ai() {
   printf 'stand-in AI inside the server\n' >"$EVIDENCE/ai.txt"
 }
 
+# The feed server: a few lines of node inside the server, answering /<name>.xml from a folder.
+FEED_PORT=47952
+FEED_DIR=/tmp/scenario-feed
+start_the_feed_server() {
+  local container
+  container=$(server_container)
+  [ -n "$container" ] || fail 'the server container is gone, so the feed could not be served inside it'
+  in_server mkdir -p "$FEED_DIR" || fail 'the feed folder could not be made inside the server'
+  # shellcheck disable=SC2016  # the program is node's, not the shell's
+  sudo docker exec -d "$container" /usr/local/bin/node -e '
+const http=require("http"),fs=require("fs"),path=require("path");
+http.createServer((q,r)=>{const f=path.join(process.argv[1],path.basename(q.url.split("?")[0]));
+ try{const b=fs.readFileSync(f);r.writeHead(200,{"content-type":"application/rss+xml"});r.end(b)}catch{r.writeHead(404);r.end()}
+}).listen(Number(process.argv[2]),"127.0.0.1");' "$FEED_DIR" "$FEED_PORT" ||
+    fail 'the feed server could not be started inside the server'
+  # shellcheck disable=SC2317,SC2329  # asked by wait_for
+  feed_answers() { in_server curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$FEED_PORT/none.xml" 2>/dev/null | grep -q 404; }
+  wait_for 30 'the feed server to answer inside the server' feed_answers || fail 'the feed server answers nothing inside the server'
+}
+
+# One brief a day: the previous city's brief is kept by now, so today's file goes (see the top).
+clear_the_day() {
+  in_server_as_hermes sh -c 'rm -f "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json' ||
+    fail "the day's brief file of the last city could not be removed"
+}
+
+# This city's news: its feed, with one story that holds [decide], and the area that follows it.
+give_the_city_its_news() { # <id> <name>
+  local id=$1 name=$2 area answer
+  in_server env CITY_ID="$id" CITY="$name" FEED_DIR="$FEED_DIR" PORT="$FEED_PORT" node -e '
+const fs=require("fs"),{CITY_ID:id,CITY:city,FEED_DIR:dir,PORT:port}=process.env;
+const xml=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Atlas Weekly</title><link>http://127.0.0.1:${port}/</link><description>Atlas Weekly</description><item><title>[decide] Atlas or River for the autumn plan (${city})</title><link>https://news.example.invalid/${id}</link><guid>${id}</guid><pubDate>${new Date().toUTCString()}</pubDate><description>Atlas ships sooner and River costs less.</description></item></channel></rss>`;
+fs.writeFileSync(dir+"/"+id+".xml",xml);' || fail "the feed of $name could not be written"
+  printf '{"op":"area-save","area":{"name":%s,"stake":"The autumn plan, Atlas or River"}}\n' "$(quoted_json "Plans of $name")" >"$EVIDENCE/.area.json"
+  [ "$(server_post /api/brief/settings "$EVIDENCE/.area.json" "$EVIDENCE/.area-answer.json")" = 200 ] ||
+    fail "Settings would not save the area of $name: $(tr -d '\n' <"$EVIDENCE/.area-answer.json" | cut -c1-200)"
+  area=$(json_value "$EVIDENCE/.area-answer.json" area.id) && [ -n "$area" ] || fail "Settings saved the area of $name and named no id"
+  printf '{"op":"confirm","area":%s,"sources":[{"kind":"feed","url":"http://127.0.0.1:%s/%s.xml","site":"http://127.0.0.1:%s/","label":"Atlas Weekly"}]}\n' \
+    "$(quoted_json "$area")" "$FEED_PORT" "$id" "$FEED_PORT" >"$EVIDENCE/.confirm.json"
+  answer=$(server_post /api/brief/settings "$EVIDENCE/.confirm.json" "$EVIDENCE/.confirm-answer.json")
+  [ "$answer" = 200 ] || fail "Settings would not follow the feed of $name: $(tr -d '\n' <"$EVIDENCE/.confirm-answer.json" | cut -c1-200)"
+}
+
 # The brief's job in the notebook: its id, found by its name, or made once the way Settings makes it.
 brief_job_id() { # prints the id
   local jobs=$EVIDENCE/.jobs.json id
@@ -78,19 +126,6 @@ brief_job_id() { # prints the id
       fail 'the server made its morning brief but named no routine'
   fi
   printf '%s' "$id"
-}
-
-# What the brief reads this morning: one collected item with a link, which holds [decide].
-seed_the_morning() { # <zone>
-  in_server_as_hermes env ZONE="$1" node -e '
-const fs=require("fs"),path=require("path");
-const zone=process.env.ZONE,day=new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-const dir=path.join(process.env.GODSPEED_WORKSPACE,".godspeed","brief-items","scenario-notes");
-fs.mkdirSync(dir,{recursive:true,mode:0o700});
-const item={id:"scenario-six-cities-"+day,source:"scenario-notes",kind:"feed",at:new Date().toISOString(),from:"Atlas Weekly",
- what:"[decide] Atlas or River for the autumn plan: Atlas ships sooner and River costs less.",link:"https://news.example.invalid/atlas-or-river",note:""};
-fs.writeFileSync(path.join(dir,day+".jsonl"),JSON.stringify(item)+"\n",{mode:0o600});
-' || fail 'the morning'"'"'s collected item could not be put in the server'
 }
 
 # The minute two to three minutes from now, in the zone: {"time":"HH:MM","at_epoch":seconds,"now":seconds}.
@@ -129,16 +164,17 @@ one_city() { # <id> <name> <zone> <language>
     fail "the installed notebook would not take the time zone of $name: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-200)"
   server_pause_all_jobs
   server_settle_gateway
-  printf '{"operation":"language","language":%s}\n' "$(quoted_json "$lang")" >"$EVIDENCE/.language.json"
+  printf '{"op":"language","language":%s}\n' "$(quoted_json "$lang")" >"$EVIDENCE/.language.json"
   [ "$(server_post /api/brief/settings "$EVIDENCE/.language.json" "$EVIDENCE/.language-answer.json")" = 200 ] ||
     fail "Settings would not set the brief's language to $lang for $name: $(tr -d '\n' <"$EVIDENCE/.language-answer.json" | cut -c1-200)"
-  seed_the_morning "$zone"
+  clear_the_day
+  give_the_city_its_news "$id" "$name"
   job=$(brief_job_id)
   minute=$(the_minute_ahead "$zone")
   time=$("$NODE" -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).time' <<<"$minute")
   at=$("$NODE" -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).at_epoch' <<<"$minute")
   start=$("$NODE" -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).now' <<<"$minute")
-  printf '{"id":%s,"paused":false,"calendar":{"time":%s}}\n' "$(quoted_json "$job")" "$(quoted_json "$time")" >"$EVIDENCE/.job-update.json"
+  printf '{"id":%s,"paused":false,"calendar":{"times":[%s],"weekdays":[0,1,2,3,4,5,6]}}\n' "$(quoted_json "$job")" "$(quoted_json "$time")" >"$EVIDENCE/.job-update.json"
   [ "$(server_post /api/jobs/update "$EVIDENCE/.job-update.json" "$EVIDENCE/.job-update-answer.json")" = 200 ] ||
     fail "Settings would not set the brief of $name to $time: $(tr -d '\n' <"$EVIDENCE/.job-update-answer.json" | cut -c1-200)"
   say "$name: the brief is set to $time ($zone); Hermes' own scheduler has to run it"
@@ -189,6 +225,7 @@ act() {
     [ -s "$EVIDENCE/words.json" ] ||
     fail "the stage has no notebook/core/brief-words.json, so the brief has no words table in its languages yet"
   start_the_stand_in_ai
+  start_the_feed_server
   while IFS='|' read -r id name zone lang; do
     [ -n "$id" ] || continue
     one_city "$id" "$name" "$zone" "$lang"
