@@ -24,6 +24,12 @@ test('every value in the table is a real zone of the zone database, every key is
   }
 });
 
+// The same clock all year (Calcutta is an old name for Kolkata): a word may name another zone only when it keeps the same time.
+const clock=zone=>[Date.UTC(2026,0,15),Date.UTC(2026,6,15)].map(t=>new Intl.DateTimeFormat('en',{timeZone:zone,timeZoneName:'longOffset'}).format(t)).join('|');
+test('no word of the table shadows a city the zone database names with another zone',()=>{
+  for(const z of Intl.supportedValuesOf('timeZone')){const parts=z.split('/');if(!REGIONS.includes(parts[0]))continue;const key=zoneKey(parts.at(-1));if(ZONE_WORDS[key]&&ZONE_WORDS[key]!==z)assert.equal(clock(ZONE_WORDS[key]),clock(z),`${key}: ${ZONE_WORDS[key]} is not ${z}`);}
+});
+
 test('countries with several zones are not a word on their own, their cities are',()=>{
   for(const word of ['usa','us','united_states','america','canada','australia','brazil','brasil','mexico','indonesia'])assert.equal(ZONE_WORDS[word],undefined,word);
   assert.equal(ZONE_WORDS.sydney??'Australia/Sydney','Australia/Sydney');

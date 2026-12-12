@@ -736,6 +736,8 @@ def load_zone_words():
                 return json.load(f)
         except (OSError, ValueError):
             continue
+    print("godspeed-telegram-setup: zone-words.json could not be read; only zone names and the zone database find a city",
+          file=sys.stderr)
     return {}
 
 

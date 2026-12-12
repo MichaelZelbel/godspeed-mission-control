@@ -823,7 +823,7 @@ brief_here() {
 # A word with its accents taken off, in the case it came in: Zürich is Zurich, Brasília is Brasilia.
 brief_unaccent() {
   local t="$1" p
-  for p in "À:A" "Á:A" "Â:A" "Ã:A" "Ä:A" "Å:A" "Ç:C" "È:E" "É:E" "Ê:E" "Ë:E" "Ì:I" "Í:I" "Î:I" "Ï:I" "Ñ:N" "Ò:O" "Ó:O" "Ô:O" "Õ:O" "Ö:O" "Ø:O" "Ù:U" "Ú:U" "Û:U" "Ü:U" "Ý:Y" "ß:s" "à:a" "á:a" "â:a" "ã:a" "ä:a" "å:a" "ç:c" "è:e" "é:e" "ê:e" "ë:e" "ì:i" "í:i" "î:i" "ï:i" "ñ:n" "ò:o" "ó:o" "ô:o" "õ:o" "ö:o" "ø:o" "ù:u" "ú:u" "û:u" "ü:u" "ý:y" "ÿ:y" "Ā:A" "ā:a" "Ă:A" "ă:a" "Ą:A" "ą:a" "Ć:C" "ć:c" "Ĉ:C" "ĉ:c" "Ċ:C" "ċ:c" "Č:C" "č:c" "Ď:D" "ď:d" "Đ:D" "đ:d" "Ē:E" "ē:e" "Ĕ:E" "ĕ:e" "Ė:E" "ė:e" "Ę:E" "ę:e" "Ě:E" "ě:e" "Ĝ:G" "ĝ:g" "Ğ:G" "ğ:g" "Ġ:G" "ġ:g" "Ģ:G" "ģ:g" "Ĥ:H" "ĥ:h" "Ĩ:I" "ĩ:i" "Ī:I" "ī:i" "Ĭ:I" "ĭ:i" "Į:I" "į:i" "İ:I" "ı:i" "Ĵ:J" "ĵ:j" "Ķ:K" "ķ:k" "Ĺ:L" "ĺ:l" "Ļ:L" "ļ:l" "Ľ:L" "ľ:l" "Ł:L" "ł:l" "Ń:N" "ń:n" "Ņ:N" "ņ:n" "Ň:N" "ň:n" "Ō:O" "ō:o" "Ŏ:O" "ŏ:o" "Ő:O" "ő:o" "Ŕ:R" "ŕ:r" "Ŗ:R" "ŗ:r" "Ř:R" "ř:r" "Ś:S" "ś:s" "Ŝ:S" "ŝ:s" "Ş:S" "ş:s" "Š:S" "š:s" "Ţ:T" "ţ:t" "Ť:T" "ť:t" "Ũ:U" "ũ:u" "Ū:U" "ū:u" "Ŭ:U" "ŭ:u" "Ů:U" "ů:u" "Ű:U" "ű:u" "Ų:U" "ų:u" "Ŵ:W" "ŵ:w" "Ŷ:Y" "ŷ:y" "Ÿ:Y" "Ź:Z" "ź:z" "Ż:Z" "ż:z" "Ž:Z" "ž:z" "ß:s"; do
+  for p in "À:A" "Á:A" "Â:A" "Ã:A" "Ä:A" "Å:A" "Ç:C" "È:E" "É:E" "Ê:E" "Ë:E" "Ì:I" "Í:I" "Î:I" "Ï:I" "Ñ:N" "Ò:O" "Ó:O" "Ô:O" "Õ:O" "Ö:O" "Ø:O" "Ù:U" "Ú:U" "Û:U" "Ü:U" "Ý:Y" "ß:s" "à:a" "á:a" "â:a" "ã:a" "ä:a" "å:a" "ç:c" "è:e" "é:e" "ê:e" "ë:e" "ì:i" "í:i" "î:i" "ï:i" "ñ:n" "ò:o" "ó:o" "ô:o" "õ:o" "ö:o" "ø:o" "ù:u" "ú:u" "û:u" "ü:u" "ý:y" "ÿ:y" "Ā:A" "ā:a" "Ă:A" "ă:a" "Ą:A" "ą:a" "Ć:C" "ć:c" "Ĉ:C" "ĉ:c" "Ċ:C" "ċ:c" "Č:C" "č:c" "Ď:D" "ď:d" "Đ:D" "đ:d" "Ē:E" "ē:e" "Ĕ:E" "ĕ:e" "Ė:E" "ė:e" "Ę:E" "ę:e" "Ě:E" "ě:e" "Ĝ:G" "ĝ:g" "Ğ:G" "ğ:g" "Ġ:G" "ġ:g" "Ģ:G" "ģ:g" "Ĥ:H" "ĥ:h" "Ĩ:I" "ĩ:i" "Ī:I" "ī:i" "Ĭ:I" "ĭ:i" "Į:I" "į:i" "İ:I" "ı:i" "Ĵ:J" "ĵ:j" "Ķ:K" "ķ:k" "Ĺ:L" "ĺ:l" "Ļ:L" "ļ:l" "Ľ:L" "ľ:l" "Ł:L" "ł:l" "Ń:N" "ń:n" "Ņ:N" "ņ:n" "Ň:N" "ň:n" "Ō:O" "ō:o" "Ŏ:O" "ŏ:o" "Ő:O" "ő:o" "Ŕ:R" "ŕ:r" "Ŗ:R" "ŗ:r" "Ř:R" "ř:r" "Ś:S" "ś:s" "Ŝ:S" "ŝ:s" "Ş:S" "ş:s" "Š:S" "š:s" "Ţ:T" "ţ:t" "Ť:T" "ť:t" "Ũ:U" "ũ:u" "Ū:U" "ū:u" "Ŭ:U" "ŭ:u" "Ů:U" "ů:u" "Ű:U" "ű:u" "Ų:U" "ų:u" "Ŵ:W" "ŵ:w" "Ŷ:Y" "ŷ:y" "Ÿ:Y" "Ź:Z" "ź:z" "Ż:Z" "ż:z" "Ž:Z" "ž:z"; do
     t="${t//"${p%%:*}"/${p#*:}}"
   done
   printf '%s' "$t"
@@ -851,12 +851,13 @@ brief_zone_word() {
     argentina|bariloche|la_plata|mar_del_plata|rosario) printf '%s' 'America/Argentina/Buenos_Aires'; return 0 ;;
     paraguay) printf '%s' 'America/Asuncion'; return 0 ;;
     barranquilla|bucaramanga|cali|cartagena|colombia|medellin) printf '%s' 'America/Bogota'; return 0 ;;
+    boise) printf '%s' 'America/Boise'; return 0 ;;
     cancun) printf '%s' 'America/Cancun'; return 0 ;;
     venezuela) printf '%s' 'America/Caracas'; return 0 ;;
     austin|dallas|fort_worth|houston|kansas_city|memphis|milwaukee|minneapolis|\
     nashville|new_orleans|oklahoma_city|omaha|saint_louis|san_antonio|st_louis) printf '%s' 'America/Chicago'; return 0 ;;
     costa_rica) printf '%s' 'America/Costa_Rica'; return 0 ;;
-    albuquerque|boise|salt_lake_city) printf '%s' 'America/Denver'; return 0 ;;
+    albuquerque|salt_lake_city) printf '%s' 'America/Denver'; return 0 ;;
     calgary) printf '%s' 'America/Edmonton'; return 0 ;;
     natal|sao_luis|teresina) printf '%s' 'America/Fortaleza'; return 0 ;;
     guatemala) printf '%s' 'America/Guatemala'; return 0 ;;
@@ -866,14 +867,14 @@ brief_zone_word() {
     fresno|las_vegas|oakland|portland|sacramento|san_diego|san_francisco|san_jose|\
     seattle) printf '%s' 'America/Los_Angeles'; return 0 ;;
     merida) printf '%s' 'America/Merida'; return 0 ;;
-    cdmx|ciudad_de_mexico|guadalajara|leon|mexico_city|monterrey|puebla|queretaro|\
-    toluca) printf '%s' 'America/Mexico_City'; return 0 ;;
+    cdmx|ciudad_de_mexico|guadalajara|leon|mexico_city|puebla|queretaro|toluca) printf '%s' 'America/Mexico_City'; return 0 ;;
+    monterrey) printf '%s' 'America/Monterrey'; return 0 ;;
     uruguay) printf '%s' 'America/Montevideo'; return 0 ;;
     atlanta|baltimore|boston|buffalo|charlotte|cincinnati|cleveland|columbus|\
     jacksonville|miami|new_york_city|nyc|orlando|philadelphia|pittsburgh|raleigh|\
     richmond|tampa|virginia_beach|washington|washington_dc) printf '%s' 'America/New_York'; return 0 ;;
     panama) printf '%s' 'America/Panama'; return 0 ;;
-    puerto_rico|san_juan) printf '%s' 'America/Puerto_Rico'; return 0 ;;
+    puerto_rico) printf '%s' 'America/Puerto_Rico'; return 0 ;;
     antofagasta|chile|concepcion|valparaiso|vina_del_mar) printf '%s' 'America/Santiago'; return 0 ;;
     dominican_republic|republica_dominicana|santo_domingo) printf '%s' 'America/Santo_Domingo'; return 0 ;;
     belo_horizonte|brasilia|campinas|curitiba|florianopolis|goiania|niteroi|porto_alegre|\
@@ -896,7 +897,8 @@ brief_zone_word() {
     mumbai|nagpur|new_delhi|noida|patna|pune|surat|thiruvananthapuram|\
     visakhapatnam) printf '%s' 'Asia/Kolkata'; return 0 ;;
     kuwait_city) printf '%s' 'Asia/Kuwait'; return 0 ;;
-    bali|balikpapan|banjarmasin|denpasar|kupang|manado|mataram|pontianak) printf '%s' 'Asia/Makassar'; return 0 ;;
+    bali|balikpapan|banjarmasin|denpasar|kupang|manado|mataram) printf '%s' 'Asia/Makassar'; return 0 ;;
+    pontianak) printf '%s' 'Asia/Pontianak'; return 0 ;;
     doha|qatar) printf '%s' 'Asia/Qatar'; return 0 ;;
     abha|arabia_saudita|arabie_saoudite|dammam|jedda|jeddah|jiddah|khobar|\
     ksa|madinah|makkah|mecca|medina|saudi|saudi_arabia|saudi_arabien|\
@@ -926,9 +928,9 @@ brief_zone_word() {
     adana|ankara|antalya|bursa|eskisehir|gaziantep|izmir|kayseri|\
     konya|mersin|trabzon|turkei|turkey|turkiye|turquia|turquie) printf '%s' 'Europe/Istanbul'; return 0 ;;
     aveiro|braga|coimbra|faro|lisboa|porto|portugal|setubal) printf '%s' 'Europe/Lisbon'; return 0 ;;
-    birmingham|bristol|britain|cambridge|cardiff|edinburgh|england|glasgow|\
-    great_britain|leeds|leicester|liverpool|manchester|newcastle_upon_tyne|northern_ireland|nottingham|\
-    oxford|scotland|sheffield|southampton|uk|united_kingdom|wales) printf '%s' 'Europe/London'; return 0 ;;
+    belfast|birmingham|bristol|britain|cambridge|cardiff|edinburgh|england|\
+    glasgow|great_britain|leeds|leicester|liverpool|manchester|newcastle_upon_tyne|northern_ireland|\
+    nottingham|oxford|scotland|sheffield|southampton|uk|united_kingdom|wales) printf '%s' 'Europe/London'; return 0 ;;
     alicante|barcelona|bilbao|espagne|espana|gijon|granada|ibiza|\
     malaga|mallorca|marbella|murcia|palma|palma_de_mallorca|san_sebastian|sevilla|\
     seville|spain|spanien|valencia|valladolid|vigo|zaragoza) printf '%s' 'Europe/Madrid'; return 0 ;;

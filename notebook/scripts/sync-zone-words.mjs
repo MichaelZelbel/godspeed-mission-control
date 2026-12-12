@@ -28,7 +28,6 @@ export function accentPairs() {
     if (!/^[a-z]+$/.test(base) || base === c.toLowerCase()) continue;
     pairs.push(`${c}:${c === c.toLowerCase() ? base : base.toUpperCase()}`);
   }
-  pairs.push('ß:s');
   return pairs;
 }
 
