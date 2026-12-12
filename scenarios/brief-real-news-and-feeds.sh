@@ -152,18 +152,25 @@ act() {
   step_passed 'fictional bot reached the installed Telegram gateway'
   brief_phase 'the installed notebook is set up and every routine paused'
   server_remember_gateway
-  printf '{"goal":%s,"timezone":"Etc/UTC","delivery":"telegram"}\n' "$(quoted_json "$GOAL")" >"$EVIDENCE/.setup.json"
+  # The setup a person does: the goal, the zone, and the brief's hour and language (brief_at, language),
+  # which makes the morning brief and, beside it, its collection routine, as the installers do.
+  printf '{"goal":%s,"timezone":"Etc/UTC","delivery":"telegram","brief_at":"07:00","language":"en"}\n' "$(quoted_json "$GOAL")" >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
     fail "the installed notebook would not take its setup: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
+  # Setting the brief up also writes the first brief at once; it must be over before the routines are
+  # paused and run by hand, or it would meet the first run.
+  if grep -Eq '"sent"[[:space:]]*:[[:space:]]*true' "$EVIDENCE/setup.json"; then
+    # shellcheck disable=SC2317,SC2329  # asked by wait_for
+    first_brief_over() { server_table jobs "$EVIDENCE/.jobs.json" 2>/dev/null && "$NODE" -e 'const fs=require("fs"),d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")),rows=Array.isArray(d)?d:d.data||[],j=rows.find(v=>v&&(v.name===process.argv[2]||v.title===process.argv[2]));process.exit(j&&j.last_run_at?0:1)' "$EVIDENCE/.jobs.json" "$BRIEF"; }
+    wait_for 900 'the first brief the setup wrote at once to be over' first_brief_over ||
+      fail 'the first brief the setup wrote at once did not finish within 900 s'
+  fi
   server_pause_all_jobs
   server_settle_gateway
-  # The morning brief and its collection routine: made by the setup, or made now the way Settings does.
-  if [ -z "$(brief_job_id "$BRIEF")" ]; then
-    printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-ask.json"
-    [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
-      fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
-    server_pause_all_jobs
-  fi
+  [ -n "$(brief_job_id "$BRIEF")" ] ||
+    fail "the setup with the brief's hour made no routine called \"$BRIEF\": $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-300)"
+  [ -n "$(brief_job_id "$COLLECT")" ] ||
+    fail "the setup with the brief's hour made no routine called \"$COLLECT\" (a product fault, the setup answered: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-300))"
   step_passed 'the installed notebook is set up and every routine paused'
 
   brief_phase 'the two areas and their feeds and searches are saved and confirmed'
@@ -188,15 +195,8 @@ process.stdout.write(JSON.stringify(rows.filter(r=>r[0]===area).map(([,kind,lang
   step_passed 'two areas, two feeds and five searches confirmed'
 
   brief_phase 'the collection runs once, on the real feeds and the real search'
-  # The routine "Brief collection" exists only beside a brief with an hour. Without one the first
-  # brief collects at its start (every source not collected today is), and the later briefs of this
-  # day find the day's items already there, so the collection still runs once.
-  if [ -n "$(brief_job_id "$COLLECT")" ]; then
-    server_run_job collect "$COLLECT" 1800
-    step_passed 'the collection routine ran once'
-  else
-    say 'There is no "Brief collection" routine (the brief has no hour); the first brief collects at its start.'
-  fi
+  server_run_job collect "$COLLECT" 1800
+  step_passed 'the collection routine ran once'
 
   cp "$ROOT/notebook/core/brief-words.json" "$EVIDENCE/words.json" ||
     fail 'the stage holds no notebook/core/brief-words.json'
