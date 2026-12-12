@@ -5,7 +5,7 @@ import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords} from './brief-language.mjs';
-import {words,briefLimit} from './brief-words.mjs';
+import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
@@ -89,11 +89,16 @@ export function savedBriefToday(store,now=new Date()){
 
 const briefRequests=JSON.parse(fs.readFileSync(new URL('../assistant-files/godspeed-reply/brief-requests.json',import.meta.url),'utf8'));
 // A message and the list of asks are compared in one plain form: composed characters (Devanagari
-// nukta, accents typed apart), no Arabic vowel marks or stretching, one letter for every alef.
-const fold=text=>text.normalize('NFC').replace(/[\u064B-\u065F\u0640]/g,'').replace(/[\u0622\u0623\u0625]/g,'\u0627');
+// nukta, accents typed apart), no accents on Latin letters (a Spanish, Italian or Turkish word typed
+// without its accents is the same word; ticket 39), no Arabic vowel marks or stretching, one letter
+// for every alef. The accents are the combining marks U+0300 to U+036F, which no Devanagari, Japanese,
+// Korean or Arabic letter decomposes into, so those scripts keep every mark of their own.
+// todays_brief.py folds the same way.
+const fold=text=>text.normalize('NFD').replace(/[\u0300-\u036F]/g,'').normalize('NFC').replace(/[\u064B-\u065F\u0640]/g,'').replace(/[\u0622\u0623\u0625]/g,'\u0627');
+export {fold as foldBriefRequest};
 const BRIEF_REQUESTS=Object.fromEntries(Object.entries(briefRequests.asks).map(([language,asks])=>[language,new Set(asks.map(fold))]));
-// The frames are applied to the folded message, so a frame is written in the folded spelling (no hamza on an alef).
-const BRIEF_REQUEST_FRAMES=Object.fromEntries(Object.entries(briefRequests.frames).map(([language,frames])=>[language,frames.map(frame=>new RegExp(frame))]));
+// The frames are applied to the folded message and folded themselves, so a frame may be written with its accents or without.
+const BRIEF_REQUEST_FRAMES=Object.fromEntries(Object.entries(briefRequests.frames).map(([language,frames])=>[language,frames.map(frame=>new RegExp(fold(frame)))]));
 
 export function asksForTodaysBrief(text){return Boolean(briefRequestLanguage(text));}
 
@@ -373,14 +378,14 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // unnamed, so the fallback said nothing of the work that was done).
   const workTitle=row=>plainTitle(text(row.title))||plainTitle(text(row.legacy_fields?.WHAT));
   const done=verified.find(workTitle);
-  if(context.done_line)add(context.done_line);else addFirst(verified,row=>{const title=workTitle(row);return title?w('work.verified',{title})+(/[.?!。！？।]$/.test(title)?'':w('punct.end')):null;});
+  if(context.done_line)add(context.done_line);else addFirst(verified,row=>{const title=workTitle(row),line=title?w('work.verified',{title}):null;return line?line+(/[.?!。！？।؟]$/.test(line)?'':w('punct.end')):null;});
   const due=context.deadlines.filter(row=>!excluded(row)&&deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at));
   // The day in words, with its year when that is not this year ("Friday 11 December").
   const inWords=day=>/^\d{4}-\d{2}-\d{2}$/.test(day||'')?dayInWords(day,language,{year:day.slice(0,4)!==today.slice(0,4)}):null;
   const plainLine=line=>line&&!ruleRefusals(line,voice).length?line:null;
   // An obligation a date line already names is not said twice, and one is said in plain words
   // ("Make room on your server is due on Friday 11 December."), never as a record.
-  addFirst(due.filter(row=>!context.due_lines.some(line=>line.includes(String(row.title)))),row=>{const on=inWords(dayOf(new Date(row.due_at),row.timezone||zone));return text(row.title)&&on?plainLine(w('due.fallback',{title:text(row.title),day:on})):null;});
+  addFirst(due.filter(row=>!context.due_lines.some(line=>line.includes(titleInSentence(row.title)))),row=>{const on=inWords(dayOf(new Date(row.due_at),row.timezone||zone));return text(row.title)&&on?plainLine(w('due.fallback',{title:text(row.title),day:on})):null;});
   // One sentence on health, never a readout of numbers, which the person's rules refuse unless a
   // number changes what they should do, and the fallback cannot tell that (8 December 2026: "A
   // recorded health observation is protein_g: 25.5."). With known values: that nothing in the record
