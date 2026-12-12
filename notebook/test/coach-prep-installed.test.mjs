@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {spawnSync,execFileSync} from 'node:child_process';
+import {isolatedEnv} from './isolated-env.mjs';
 import {NativeScheduler} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';import {runCommand} from '../core/child-process.mjs';import {enableKinds} from '../core/notebook-routines.mjs';
 import {readPrep,prepProblem} from '../../third-party/addons/godspeed-coach/lib/prep.mjs';import {readArea} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
@@ -58,7 +59,7 @@ async function installed(t){
   // `hermes cron run <id>`: what Hermes does with a script job, run its installed script.
   if(verb==='run'){
    const job=list.find(j=>j.id===rest[0]);ran.push(job.name);
-   const r=spawnSync(python,[path.join(home,'scripts',job.script)],{cwd:path.join(home,'scripts'),encoding:'utf8',timeout:600000,env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,PYTHONIOENCODING:'utf-8',GODSPEED_COACH_GIT_SYNC:'off'}});
+   const r=spawnSync(python,[path.join(home,'scripts',job.script)],{cwd:path.join(home,'scripts'),encoding:'utf8',timeout:600000,env:isolatedEnv(home,{PATH:bin+path.delimiter+process.env.PATH,GODSPEED_COACH_GIT_SYNC:'off'})});
    return {stdout:r.stdout,stderr:r.stderr,code:r.status};
   }
   return {stdout:''};
