@@ -41,7 +41,7 @@
 #   option-message.txt          the exact text of the second button, written as the owner's message
 #   option-said-at.txt          when it was written (the clock of the machine)
 #   answers-final.json          the table brief_answers at the end
-#   ai-log-day-<n>.jsonl        each request the AI stand-in received, as it logged them
+#   ai-log-day-<n>.jsonl        each request the AI stand-in received, as it logged them ({t: epoch ms, message})
 #   sources-requests-day-<n>.jsonl  each request the sources' stand-in answered
 #   synced-hits.txt             the files of the synced notebook folder that hold a marker (the word "searched", then one path a line; no path is the proof)
 SCENARIO=brief-a-week-of-mornings
@@ -401,8 +401,8 @@ const inAnswers=markers.find(m=>answersText.includes(m));
 if(inAnswers)fail(`brief_answers holds a mail's words (${inAnswers})`);
 
 // 3. What the chat AI was given.
-const after=read('option-said-at.txt').trim();
-const calls=file=>read(file).split('\n').filter(Boolean).map(line=>{try{return JSON.parse(line)}catch{return {t:'',text:line}}});
+const after=Date.parse(read('option-said-at.txt').trim());
+const calls=file=>read(file).split('\n').filter(Boolean).map(line=>{try{const r=JSON.parse(line);return {t:Number(r.t),text:String(r.message??r.text??'')}}catch{return {t:0,text:line}}});
 const exempt=text=>/"kind"\s*:\s*"(?:morning-brief|brief-verification)"|"items"\s*:/.test(text);
 const chat=calls('ai-log-day-1.jsonl').filter(c=>c.t>=after);
 const forOption=chat.find(c=>/option\s*2\b/i.test(c.text)&&mine.option_text&&c.text.includes(mine.option_text));

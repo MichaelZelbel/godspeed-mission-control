@@ -15,8 +15,7 @@
 // {"from": "Name <address>", "subject": "...", "text": "...", "date": "<ISO moment>", "id": "<optional Message-ID name>"},
 // each mail dated as listed, nothing else in it. A mail keeps its place in the list, so a mail added to
 // the end of the list is new to the mailbox and the earlier ones keep their numbers.
-// While <out>/reject-auth exists the stand-in refuses every sign-in, as Gmail does for a revoked app
-// password; when it is gone the sign-in is accepted again.
+// While <out>/reject-auth exists the mailbox refuses every sign-in, and accepts it again once it is removed.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -73,17 +72,25 @@ const follow = (F, f, out) => {
     return true;
   };
 };
-// the stand-in refuses sign-ins exactly while <out>/reject-auth exists
-const followAuth = (f, out) => () => { f.opts.rejectAuth = fs.existsSync(path.join(out, "reject-auth")); };
+// While <out>/reject-auth exists the stand-in refuses every sign-in (the IMAP stand-in's own
+// rejectAuth: NO [AUTHENTICATIONFAILED], as Gmail answers for an app password that was revoked); when
+// the file is gone it accepts the right password again. Returns the timer, so a test can stop it.
+const watchRejectAuth = (f, out, every = 200) => {
+  const apply = () => { f.opts.rejectAuth = fs.existsSync(path.join(out, "reject-auth")); };
+  apply();
+  const timer = setInterval(apply, every);
+  if (timer.unref) timer.unref();
+  return timer;
+};
 
-module.exports = { mails, fill, listed, fillList, follow, followAuth };
+module.exports = { mails, fill, listed, fillList, follow, watchRejectAuth };
 
 if (require.main === module) (async () => {
   const [tools, root, out] = process.argv.slice(2);
   if (!tools || !root || !out) { console.error("usage: mail-fixture.cjs <tools folder> <mission control folder> <out folder>"); process.exit(2); }
   const F = require(path.join(tools, "test-mc-mail-imap-fixture.js"));
   const f = await F.start();
-  const inbox = follow(F, f, out), auth = followAuth(f, out);
+  const inbox = follow(F, f, out);
   // the nine mails (with the marker of marker.txt) unless the scenario listed its own
   if (!inbox()) fill(F, f, mails(fs.readFileSync(path.join(out, "marker.txt"), "utf8").trim()));
   process.env.GODSPEED_MAIL_IMAP_TEST_SERVER = "imap://127.0.0.1:" + f.port;
@@ -94,8 +101,9 @@ if (require.main === module) (async () => {
   const answers = [F.USER, F.PASSWORD.replace(/(.{4})/g, "$1 ").trim()];
   const r = await I.connectHere({ ask: async () => (answers.length ? answers.shift() : "stop"), say: s => process.stderr.write(String(s) + "\n"), open: () => {} });
   if (!r.connected) { console.error("the mail tool did not connect to its stand-in"); process.exit(1); }
+  watchRejectAuth(f, out);
   const snapshot = () => fs.writeFileSync(path.join(out, "commands.json"), JSON.stringify(f.commands));
   snapshot();
-  setInterval(() => { inbox(); auth(); snapshot(); }, 1000);
+  setInterval(() => { inbox(); snapshot(); }, 1000);
   process.stdout.write("ready\n");
 })().catch(e => { console.error(String((e && e.stack) || e)); process.exit(1); });

@@ -13,8 +13,9 @@
 //                    whole call held under 50,000 tokens (boundView) and its answer under 4,000;
 //   the answer       is the JSON shape of brief-shape.mjs plus `triage`, Hermes's inbox dispositions for
 //                    every mail and LinkedIn item (draftRefusals, cutDraft); the program renders it;
-//   the checks       read only the rendered draft and what it cites, at most 15,000 tokens, and answer
-//                    in at most 1,000 (checkContext).
+//   the checks       read only the rendered draft and what it cites, at most 15,000 tokens (checkContext),
+//                    are asked for a verdict of at most 1,000 tokens and given 4,000 to write it in, since a
+//                    model that thinks first spends part of the limit before it answers (readAnswer).
 //
 // Pure: no AI, no files but the instruction, no clock. briefing.mjs calls these in its writer loop.
 import fs from 'node:fs';
@@ -24,7 +25,14 @@ import {plainText} from './brief-items.mjs';
 export const WRITER_INPUT_TOKENS=50000;
 export const WRITER_OUTPUT_TOKENS=4000;
 export const CHECK_INPUT_TOKENS=15000;
-export const CHECK_OUTPUT_TOKENS=1000;
+// A check (or a sentence repair) is asked for an answer of at most CHECK_ANSWER_TOKENS, and its call may write
+// CHECK_OUTPUT_TOKENS. The two differ because a model's own thinking counts against the call's limit: Claude
+// Haiku 5.5, Sonnet 5.5 and Opus 5.5 think before they answer unless told not to, and the AI connection does
+// not tell them. With the limit at 1,000 (ticket 14) all four checks of a real first-day brief came back with
+// no readable verdict and the person got the fallback note (#1510, 12 December 2026); with 4,096 before, and
+// the writer's 4,000, they gave verdicts.
+export const CHECK_ANSWER_TOKENS=1000;
+export const CHECK_OUTPUT_TOKENS=WRITER_OUTPUT_TOKENS;
 // What the one rewrite adds to the writer's call, each held to its room: the rejected answer (as long as an
 // answer may be) and the reasons (each cut, the list cut). The writer's view is measured as the rewrite call
 // with both rooms full (rewriteRoom), so both calls read the same items and the same "and N more" and
@@ -364,6 +372,58 @@ export function givenLinks(text,links,sourcesLabel,prefixes=[]){
 }
 
 // THE CHECKS ---------------------------------------------------------------------------------------
+
+// A CHECK'S ANSWER, READ (ticket 28, #1510). Until then a verdict was JSON.parse of the whole answer with a
+// leading and a trailing fence taken off, so a sentence before the fence, or an answer cut off by its limit,
+// was "no valid verdict", and the receipts could not say which. Now an answer that is an object is used as
+// it is; an answer in words gives the first complete JSON object that holds field, bare, in a fence or
+// between sentences. Otherwise problem says why there is none:
+//   empty        the answer was empty;
+//   cut-off      a JSON object began and the answer ended before it closed (the call's limit);
+//   no-json      the answer held no complete JSON object;
+//   no-field     it held JSON objects, none with field;
+//   two-answers  a later object holds field with another value, so the answer is not one verdict.
+// A later object that names field and is cut off is cut-off too: the answer's last word is not known.
+// {value, problem}: value is the object or null, problem null or one of ANSWER_PROBLEMS. Whatever the case,
+// no value means no verdict, and a check with no verdict has failed.
+export const ANSWER_PROBLEMS=Object.freeze(['empty','cut-off','no-json','no-field','two-answers']);
+// The index of the brace that closes the JSON object opening at text[start], or -1 when the text ends first.
+function objectEnd(text,start){
+ let depth=0,quoted=false,escaped=false;
+ for(let i=start;i<text.length;i++){
+  const c=text[i];
+  if(quoted){if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c==='"')quoted=false;continue;}
+  if(c==='"')quoted=true;else if(c==='{')depth++;else if(c==='}'&&--depth===0)return i;
+ }
+ return -1;
+}
+// The braces tried at most: an answer is a few thousand tokens, and a route that does not enforce its
+// limit (Hermes) may send more.
+const ANSWER_STARTS=200;
+export function readAnswer(raw,field){
+ const holds=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.hasOwn(value,field);
+ if(raw&&typeof raw==='object')return holds(raw)?{value:raw,problem:null}:{value:null,problem:'no-field'};
+ const text=typeof raw==='string'?raw:'';
+ if(!text.trim())return {value:null,problem:'empty'};
+ let found=null,after=-1,objects=0,open=false,tried=0;
+ for(let at=text.indexOf('{');at>=0&&tried<ANSWER_STARTS;at=text.indexOf('{',at+1)){
+  // A JSON object opens with {" or {}; a brace in a sentence ("the {id} field") is passed over.
+  if(at<=after||!/^\{\s*["}]/.test(text.slice(at,at+32)))continue;
+  tried++;
+  const end=objectEnd(text,at);
+  // An answer cut off inside a second one that names field: its last word is not known, so there is none.
+  if(end<0){if(found&&text.slice(at).includes('"'+field+'"'))return {value:null,problem:'cut-off'};open=true;continue;}
+  let value;try{value=JSON.parse(text.slice(at,end+1));}catch{continue;}
+  objects++;
+  if(!holds(value))continue;
+  if(!found){found=value;after=end;continue;}
+  // A second answer after the first: the same verdict said again is one answer, another one is none.
+  if(JSON.stringify(value[field])!==JSON.stringify(found[field]))return {value:null,problem:'two-answers'};
+  after=end;
+ }
+ if(found)return {value:found,problem:null};
+ return {value:null,problem:open?'cut-off':objects?'no-field':'no-json'};
+}
 
 // What a check (or a sentence repair) is given: the rendered draft, the collected items it cites and the
 // notebook records it cites, with the calendar and the language, held under 15,000 tokens by leaving

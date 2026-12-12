@@ -49,6 +49,8 @@ Look at `timezone.from` in the status.
   - `found` true: send "Got it: {city} time." and go to step 2.
   - `found` false: send "I do not know the time zone of {their words}. Type the nearest big city,
     like London or Vienna." and try again with their answer.
+    The tool also takes a zone name as `city` (like Asia/Kolkata), so if they stay stuck, pass the
+    zone of the nearest big city yourself.
 
 ## 2. A little about them
 
