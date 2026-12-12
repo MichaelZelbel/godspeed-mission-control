@@ -156,11 +156,33 @@ first_setup() { # <zone> <language> <name>
   fi
 }
 
-# A person who moves to another city tells the assistant, which runs the brief's own setup with the
-# zone (brief-setup.mjs): the notebook's /api/setup keeps the zone of the installation it already has.
+# The zone Hermes keeps for the brief's job ("" when it has none).
+brief_job_zone() {
+  in_server_as_hermes sh -c 'cat "$HERMES_HOME/cron/jobs.json"' 2>/dev/null | "$NODE" -e '
+let t="";process.stdin.on("data",d=>t+=d).on("end",()=>{let d={};try{d=JSON.parse(t)}catch{}
+const rows=Array.isArray(d)?d:(d.jobs||d.data||[]);
+const job=rows.find(j=>j&&/morning-brief/i.test(String(j.script||"")))||rows.find(j=>j&&/^morning brief$/i.test(String(j.name||j.title||"")))||{};
+process.stdout.write(String(job.timezone||job.tz||(job.schedule&&job.schedule.timezone)||""));});'
+}
+
+# A person who moves to another city tells the assistant ("I live in Lisbon now"), and the assistant
+# calls the notebook's tool context_setup with {action: timezone, city}: that saves the installation's
+# zone and Hermes' own. (/api/setup keeps the zone of an installation it already has.) The zone name
+# is given as the city, which the tool takes as it takes a city, since Mumbai has no zone of that name.
+# Then the scheduler's next tick moves the brief and the routines beside it (followBriefZone), which
+# is waited for: the brief is timed only once its job carries the new zone.
 move_to_the_zone() { # <zone>
-  in_server_as_hermes sh -c 'node /opt/godspeed/kit/notebook/scripts/brief-setup.mjs --godspeed "$GODSPEED_WORKSPACE" --hermes /opt/hermes/bin/hermes --zone "$1" --no-send' sh "$1" >&2 ||
-    fail "the brief's own setup would not move the installation to $1"
+  local zone=$1 answer=$EVIDENCE/.timezone-answer.json code
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"context_setup","arguments":{"action":"timezone","city":%s}}}\n' \
+    "$(quoted_json "$zone")" >"$EVIDENCE/.timezone.json"
+  code=$(server_post /mcp "$EVIDENCE/.timezone.json" "$answer")
+  [ "$code" = 200 ] || fail "the notebook's context_setup tool answered HTTP $code when told the zone $zone: $(tr -d '\n' <"$answer" | cut -c1-300)"
+  "$NODE" -e 'const t=require("fs").readFileSync(process.argv[1],"utf8");process.exit(/found\\?"\s*:\s*true/.test(t)&&t.includes(process.argv[2])?0:1)' "$answer" "$zone" ||
+    fail "context_setup did not take the zone $zone: $(tr -d '\n' <"$answer" | cut -c1-300)"
+  # shellcheck disable=SC2317,SC2329  # asked by wait_for
+  job_has_the_zone() { [ "$(brief_job_zone)" = "$zone" ]; }
+  wait_for 240 "the scheduler's next tick to move the brief's job to $zone" job_has_the_zone ||
+    fail "the brief's job is still in zone \"$(brief_job_zone)\" 240 s after the notebook was told $zone"
 }
 
 # The minute two to three minutes from now, in the zone: {"time":"HH:MM","at_epoch":seconds,"now":seconds}.
