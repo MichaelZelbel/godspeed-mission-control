@@ -319,3 +319,10 @@ nodeTest('credential-shaped parts of a provider line never reach the sentence',(
     assertStrict.match(said,/^The AI request failed \(/);
   }
 });
+
+test('the morning brief never enters the chat AI\'s conversation: cron.mirror_delivery is false after wiring, also where it was true',()=>{
+ for(const before of ['','cron:\n  provider: \'\'\n','cron:\n  mirror_delivery: true\n  provider: x\n','cron:\n  mirror_delivery: yes\n','cron:\n  mirror_delivery: "true"\n'])
+  assert.equal(readConfigValue(godspeedHermesSettings(before),['cron','mirror_delivery']),'false',JSON.stringify(before));
+ const out=godspeedHermesSettings('cron:\n  mirror_delivery: true\n');
+ assert.equal(godspeedHermesSettings(out),out,'a second wiring changes nothing');
+});

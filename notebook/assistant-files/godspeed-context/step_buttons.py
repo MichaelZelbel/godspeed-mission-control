@@ -11,6 +11,11 @@ notebook leaves {id, text, expires_at} in .godspeed/step-questions/<id>.json
 (notebook/core/waiting-steps.mjs). The gateway sends that question once, as one message with its
 buttons, and only while the step still waits; then it tells the notebook the question went out
 (`godspeed-step sent`), which is what makes the step answerable.
+
+The same watcher also looks at .godspeed/brief-options/ (core/brief-options.mjs): once the morning brief went
+out, it sends the options of that brief as one short message with a reply keyboard, one button per option,
+whose tap is the owner's own message "N: <first words>" that the reply add-on matches (godspeed-reply/
+brief_options.py). That is a keyboard of replies, not the Yes/No buttons below, and needs no token.
 """
 import asyncio
 import importlib.util
@@ -61,6 +66,61 @@ WORDS = {
 }
 
 
+OPTIONS = "brief-options"
+OPTIONS_WITHIN = 2 * 3600   # seconds after the options were saved that their keyboard may still go out
+OPTIONS_RETRY = 60          # seconds to wait before sending a keyboard that failed again
+DAY_FILE = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
+BUTTON_MAX = 40
+
+
+def moment(value):
+    """An ISO time as epoch seconds; None when it is none. A time without a zone is the computer's own."""
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return when.timestamp() if when.tzinfo else when.astimezone().timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def hermes_home():
+    return os.environ.get("HERMES_HOME") or os.path.dirname(os.path.dirname(HERE))
+
+
+def brief_went_out(since, home=None):
+    """Whether Hermes' own record of the brief job (cron/jobs.json) shows a run that ended well at or after `since`."""
+    try:
+        with open(os.path.join(home or hermes_home(), "cron", "jobs.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    jobs = data if isinstance(data, list) else data.get("jobs", []) if isinstance(data, dict) else []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        names = [job.get("skill") or ""] + list(job.get("skills") or [])
+        if job.get("script") != "godspeed-morning-brief.py" and "morning-brief" not in names:
+            continue
+        ran = moment(job.get("last_run_at"))
+        if job.get("last_status") == "ok" and ran is not None and ran >= since:
+            return True
+    return False
+
+
+def button_text(option):
+    """The text of an option's button: what the notebook saved, else "N: first words", at most 40 characters."""
+    saved = option.get("button")
+    if isinstance(saved, str) and saved.strip():
+        return saved[:BUTTON_MAX]
+    head = "%d: " % option["n"]
+    out = ""
+    for word in str(option.get("text") or "").split():
+        nxt = (out + " " + word) if out else word
+        if len(head + nxt) > BUTTON_MAX:
+            break
+        out = nxt
+    return head + out
+
+
 def expiry(item):
     """When the notebook says a hand-off stops being worth posting (epoch seconds); None if it names no time."""
     try:
@@ -77,6 +137,7 @@ class StepButtons(buttons.YesNoButtons):
         self.command = command
         self._local = threading.local()
         self._watching = False
+        self._optioned, self._optioned_retry = set(), {}
 
     @staticmethod
     def delay():
@@ -152,6 +213,58 @@ class StepButtons(buttons.YesNoButtons):
             except Exception:
                 continue
 
+    def post_options(self, now=None):
+        """Sends the newest brief's options as one message with a reply keyboard: once, only after Hermes' record of
+        the brief job shows it went out well since the options were saved, and at most two hours after that. The
+        next brief's keyboard replaces the last one on the phone. True when a keyboard went out."""
+        root, owner = self.root(), self.owner()
+        folder = os.path.join(root, ".godspeed", OPTIONS) if root else None
+        if not owner or not folder or not os.path.isdir(folder):
+            return False
+        names = sorted(n for n in os.listdir(folder) if DAY_FILE.match(n))
+        if not names:
+            return False
+        file = os.path.join(folder, names[-1])
+        try:
+            with open(file, encoding="utf-8") as f:
+                brief = json.load(f)
+            options = [o for o in brief["options"] if isinstance(o, dict) and isinstance(o.get("n"), int)]
+            created = moment(brief.get("created_at"))
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        key = (names[-1], brief.get("created_at"))
+        now = time.time() if now is None else now
+        if brief.get("sent_at") or created is None or not options or key in self._optioned:
+            return False
+        if now > created + OPTIONS_WITHIN or now < self._optioned_retry.get(key, 0) or not brief_went_out(created):
+            return False
+        client = self.client()
+        if not client:
+            return False
+        app, loop = client
+        try:
+            from telegram import KeyboardButton, ReplyKeyboardMarkup
+            markup = ReplyKeyboardMarkup([[KeyboardButton(button_text(o))] for o in options],
+                                         one_time_keyboard=True, resize_keyboard=True)
+            hint = brief.get("hint") if isinstance(brief.get("hint"), str) and brief.get("hint").strip() else "1-%d" % len(options)
+            sending = asyncio.run_coroutine_threadsafe(
+                app.bot.send_message(chat_id=int(owner), text=hint, reply_markup=markup), loop)
+            sending.result(SENT_WITHIN)
+        except Exception:
+            self._optioned_retry[key] = now + OPTIONS_RETRY
+            return False
+        # It went out: never twice, even if the note of it cannot be written.
+        self._optioned.add(key)
+        try:
+            with open(file, encoding="utf-8") as f:
+                latest = json.load(f)
+            if latest.get("created_at") == brief.get("created_at"):
+                latest["sent_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                self.save(file, latest)
+        except Exception:
+            pass
+        return True
+
     def run(self, *args):
         command = self.command()
         if not command:
@@ -191,6 +304,10 @@ class StepButtons(buttons.YesNoButtons):
             await asyncio.sleep(EVERY)
             try:
                 await asyncio.to_thread(self.post_waiting)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(self.post_options)
             except Exception:
                 pass
 

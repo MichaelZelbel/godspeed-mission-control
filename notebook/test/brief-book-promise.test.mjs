@@ -18,6 +18,8 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {PHONE_SUM_METRICS} from '../core/phone-health-columns.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 const now=new Date('2026-12-08T07:00:00Z'),today='2026-12-08';
 const PARTIAL_THREE='Your phone sent only part of the day\'s health data on 3 days this week, so those days are left out.';
@@ -28,7 +30,7 @@ function workspace(t){
  return {root,store,query:new QueryService(store)};
 }
 const phone=(store,day,metric,value,until)=>store.save('health_observations',{metric,value,source:'Health Auto Export',via:'phone-receiver',observed_on:day,date_precision:'day',observed_at:day+'T00:00:00Z',data_until:until});
-const noteOf=(store,result)=>store.get('notes',result.record_id).content;
+const noteOf=(store,result)=>sentNote(store,result).content;
 const page=(store,slug)=>store.list('deadlines').find(r=>r.native_slug===slug);
 const passes=input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:null;
 const readerFails=input=>input.kind==='brief-verification'?(input.check==='source-facts'?{passed:true,reason:'Fictional sources checked.'}:{passed:false,reason:'The fictional draft is not useful.',rejection_scope:'non-source',rejected_source_ids:[]}):null;
@@ -51,26 +53,29 @@ test('a phone that stopped early on some days of the week no longer costs the wr
   writes++;seen=input.context;
   return 'You walked 9,500 steps yesterday. On 1 December you managed only 2,112 steps. You were short on steps on 3 December, so walk more today. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.';
  };
- const result=await briefing({id:'brief-promise-health'},{store,query,provider,now}),content=noteOf(store,result);
+ const result=await briefing({id:'brief-promise-health'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
  assert.equal(result.fallback,undefined,'the written brief went out, not the fallback');assert.equal(writes,1);
- const given=JSON.stringify([seen.health,seen.health_freshness]);
- for(const value of values)assert.ok(!given.includes(String(value)),'the writer was not given '+value);
+ // Without the record's random parts (its uid, hash and save times), whose digits can hold a value
+ // by chance (11 December 2026: the check failed on "3112" inside one of them), and only as a whole
+ // number.
+ const given=JSON.stringify([seen.health,seen.health_freshness],(key,value)=>['uid','_hash','id','created_at','updated_at'].includes(key)?undefined:value);
+ for(const value of values)assert.doesNotMatch(given,new RegExp('\\b'+value+'\\b'),'the writer was not given '+value);
  assert.ok(given.includes('9500'),'a complete day is known and given');
  // A known day exists, so the one health sentence is about it, not about the days left out.
  assert.equal(seen.health_partial_days,null);
  assert.deepEqual(seen.health_latest,{date:'2026-12-07',weekday:'Monday',values:{steps:9500}});
  // Calling such a day short is cut with its advice, and a number that equals one of those days'
  // values in a sentence that is not about health is kept.
- assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.');
+ assert.equal(content,'You walked 9,500 steps yesterday. The fictional invoice for 2,149 euros is still unpaid. Your phone sent only part of three days this week, so those days are left out.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook.');
  const gate=query.rows('job_receipts').find(row=>row.kind==='brief-code-gate');
- assert.equal(gate.state,'verified');assert.deepEqual(gate.health_cut,['On 1 December you managed only 2,112 steps.','You were short on steps on 3 December, so walk more today.']);
+ assert.equal(gate.state,'verified');assert.equal(gate.health_cut.count,2);
 });
 
 test('the days the phone sent only part of are one sentence, and the short fallback stays short',async t=>{
  const {store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
  const values=incompleteWeek(store);
  const provider=async input=>readerFails(input)||'A fictional draft the reader refuses.';
- const result=await briefing({id:'brief-promise-fallback'},{store,query,provider,now}),content=noteOf(store,result);
+ const result=await briefing({id:'brief-promise-fallback'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
  assert.equal(result.fallback,true);
  const lines=content.split('\n').filter(line=>line.trim());
  assert.ok(lines.length<=5,'a short note: '+content);
@@ -94,16 +99,17 @@ function decide(root,day,forYou=FOR_YOU,{whole=null}={}){
 }
 
 test('the "Next:" line is built on what today\'s daily round chose for the person, and a draft that passed is kept',async t=>{
- const OWN='Next step: reply with the numbers you want: https://fictional.invalid/moves.html';
+ // Since 2.0.0-beta.44 (ticket 14) a writer writes no web address: every link is the program's.
+ const OWN='Next step: reply with the numbers you want.';
  for(const [name,draft,next] of [
   ['a goal step in its place','Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.',ROUND_NEXT],
   ['no "Next:" line','Two fictional steps are ready for you.',ROUND_NEXT],
-  ['the writer\'s own line with the round\'s link','Two fictional steps are ready for you.\n\n'+OWN,ROUND_NEXT],
+  ['the writer\'s own line','Two fictional steps are ready for you.\n\n'+OWN,ROUND_NEXT],
  ]){
   const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
   let writes=0,seen=null,contract='';
   const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;writes++;seen=input.context;contract=input.contract;return draft;};
-  const result=await briefing({id:'brief-promise-decision'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-decision'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.equal(seen.current_decision.source,'routines/next-action/'+today+'/decision.md');
   assert.equal(seen.current_decision.for_you,FOR_YOU);assert.equal(seen.current_decision.nothing,false);assert.equal(seen.current_decision.card,'ship-list-2026-12-05');
   assert.ok(seen.action_artifacts.some(a=>a.kind==='daily-round-choice'&&a.link==='https://fictional.invalid/moves.html'&&a.content===FOR_YOU));
@@ -118,16 +124,18 @@ test('the "Next:" line is built on what today\'s daily round chose for the perso
  }
 });
 
-test('a round whose line is one action keeps it as the round wrote it, and the writer\'s own line with its link',async t=>{
- const OWN='Next: write to the fictional landlord about the lease today: https://fictional.invalid/lease.html';
+test('a round whose line is one action keeps it as the round wrote it, in place of the writer\'s own line',async t=>{
+ // Until 2.0.0-beta.44 a writer's own line that carried the round's link was kept. A writer writes no web
+ // address since then (ticket 14), so the round's own line, with its link, takes the place of the writer's.
+ const OWN='Next: write to the fictional landlord about the lease today.';
  for(const [name,draft,next] of [
   ['a goal step in its place','Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.','Next: '+ONE_ACTION],
   ['no "Next:" line','Two fictional steps are ready for you.','Next: '+ONE_ACTION],
-  ['the writer\'s own line with the round\'s link','Two fictional steps are ready for you.\n\n'+OWN,OWN],
+  ['the writer\'s own line','Two fictional steps are ready for you.\n\n'+OWN,'Next: '+ONE_ACTION],
  ]){
   const {root,store,query}=workspace(t);decide(root,today,ONE_ACTION);
   let seen=null;const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;return draft;};
-  const content=noteOf(store,await briefing({id:'brief-promise-one-action'},{store,query,provider,now}));
+  const content=noteOf(store,await briefing({id:'brief-promise-one-action'},{store,query,provider:jsonWriter(provider),now}));
   assert.equal(seen.next_line,null,name);
   assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
  }
@@ -141,7 +149,7 @@ test('the round\'s card read as written: its id left out, a card in fields, and 
  ]){
   const {root,store,query}=workspace(t);decide(root,today,forYou);
   let seen=null;const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;return 'A fictional note.\n\nNext: answer the fictional question.';};
-  await briefing({id:'brief-promise-card'},{store,query,provider,now});
+  await briefing({id:'brief-promise-card'},{store,query,provider:jsonWriter(provider),now});
   assert.equal(seen.current_decision.nothing,false,name);assert.equal(seen.current_decision.line,line,name);
   assert.doesNotMatch(seen.current_decision.line,/ship-list|IF IGNORED|Nothing changes/,name);
   assert.equal(seen.action_artifacts.find(a=>a.kind==='daily-round-choice')?.link||null,link,name);
@@ -153,7 +161,7 @@ test('a card the person already answered is not asked again, and one still waiti
   const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
   for(const [i,state] of states.entries())store.save('work_items',{id:'W-20261208-0'+(i+1),title:'Fictional line '+(i+1),state,legacy_fields:{CARD:'ship-list-2026-12-05'}});
   let seen=null;const provider=async input=>{const verdict=readerFails(input);if(verdict)return verdict;seen=input.context;return 'A fictional draft the reader refuses.';};
-  const result=await briefing({id:'brief-promise-answered'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-answered'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.equal(seen.current_decision.answered===true,!asked,name);
   assert.equal(seen.action_artifacts.some(a=>a.kind==='daily-round-choice'),asked,name);
   assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),[asked?ROUND_NEXT:'Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.'],name);
@@ -165,7 +173,7 @@ test('a round line that breaks a writing rule is not the fallback\'s next step',
  // "waiting" is in the round's first choice, so the line built from it breaks the rule as well.
  fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-WORD: waiting\n```\n');
  const provider=async input=>readerFails(input)||'A fictional draft the reader refuses.';
- const result=await briefing({id:'brief-promise-round-rule'},{store,query,provider,now}),content=noteOf(store,result);
+ const result=await briefing({id:'brief-promise-round-rule'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
  assert.equal(result.fallback,true);assert.doesNotMatch(content,/waiting/);
  assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),['Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.']);
 });
@@ -173,7 +181,7 @@ test('a round line that breaks a writing rule is not the fallback\'s next step',
 test('the short fallback\'s "Next:" line is the daily round\'s own choice of today',async t=>{
  const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
  const provider=async input=>readerFails(input)||'A fictional draft the reader refuses.';
- const result=await briefing({id:'brief-promise-decision-fallback'},{store,query,provider,now}),content=noteOf(store,result);
+ const result=await briefing({id:'brief-promise-decision-fallback'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
  assert.equal(result.fallback,true);
  assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),[ROUND_NEXT]);
 });
@@ -186,7 +194,7 @@ test('no other day\'s decision is today\'s, nor a round that did not finish or c
  ]){
   const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});make(root);
   let seen=null;const provider=async input=>{const verdict=readerFails(input);if(verdict)return verdict;seen=input.context;return 'A fictional draft the reader refuses.';};
-  const result=await briefing({id:'brief-promise-no-decision'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-no-decision'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.ok(!seen.action_artifacts.some(a=>a.kind==='daily-round-choice'),name);
   if(name.startsWith('a round with nothing'))assert.equal(seen.current_decision.nothing,true);else assert.equal(seen.current_decision,null,name);
   assert.deepEqual(content.split('\n').filter(line=>/^Next:/.test(line)),['Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.'],name);
@@ -197,14 +205,14 @@ test('a decision record of today still comes before the daily round\'s file',asy
  const {root,store,query}=workspace(t);decide(root,today);
  const record=store.save('decisions',{title:'Choose the fictional Alpha',state:'selected',created_at:today+'T06:00:00Z'});
  let seen=null;const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;return 'The fictional Alpha waits for your choice.\n\nNext: choose Alpha or leave it.';};
- await briefing({id:'brief-promise-record'},{store,query,provider,now});
+ await briefing({id:'brief-promise-record'},{store,query,provider:jsonWriter(provider),now});
  assert.equal(seen.current_decision.id,record.id);assert.ok(!seen.action_artifacts.some(a=>a.kind==='daily-round-choice'));
 });
 
 test('a rehearsal reads today\'s decision of the daily round like the real brief',async t=>{
  const {root,store,query}=workspace(t);decide(root,today);decide(root,'2026-12-07','ship-list-2026-12-07: an older fictional card.');
  let seen=null;const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;return 'Two fictional steps are ready.\n\nNext: reply with the numbers you want: https://fictional.invalid/moves.html';};
- const result=await briefing({id:'brief-promise-rehearsal',rehearsal:true},{store,query,provider,now});
+ const result=await briefing({id:'brief-promise-rehearsal',rehearsal:true},{store,query,provider:jsonWriter(provider),now});
  assert.equal(seen.current_decision.for_you,FOR_YOU);
  assert.ok(fs.existsSync(path.join(result.rehearsal_workspace,'routines','next-action',today,'decision.md')));
  assert.ok(!fs.existsSync(path.join(result.rehearsal_workspace,'routines','next-action','2026-12-07')),'only today\'s decision is copied');
@@ -224,7 +232,7 @@ test('weekdays are the program\'s: every check gets them, a wrong one is correct
    if(input.kind==='brief-verification'){contracts.push(input.contract);return {passed:true,reason:'Fictional sources checked.'};}
    seen=input.context;feedback.push(...(input.context.check_feedback||[]));return drafts[calls++]+'\n\nNext: walk 20 minutes after lunch.';
   };
-  const result=await briefing({id:'brief-promise-weekday'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-weekday'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.ok(seen.calendar.some(day=>day.date==='2026-12-07'&&day.weekday==='Monday'&&day.relation==='yesterday'),name);
   assert.ok(contracts.every(contract=>/judge weekdays only by calendar/.test(contract)),name);
   assert.equal(calls,writes,name);
@@ -232,7 +240,7 @@ test('weekdays are the program\'s: every check gets them, a wrong one is correct
   else{
    assert.ok(feedback.some(reason=>reason.includes('it is a Monday (calendar)')),name);
    assert.doesNotMatch(content,/Sunday/);
-   assert.deepEqual(query.rows('job_receipts').find(row=>row.kind==='brief-code-gate'&&row.attempt===1).program_cut,[WRONG]);
+   assert.equal(query.rows('job_receipts').find(row=>row.kind==='brief-code-gate'&&row.attempt===1).program_cut.count,1);
   }
  }
 });
@@ -243,15 +251,15 @@ test('the note is in one language the program chose: a sentence in another is co
   const {store,query}=workspace(t);phone(store,'2026-12-07','steps',9500,'22:30:00');
   let calls=0,contract='';const feedback=[];
   const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;calls++;contract=input.contract;feedback.push(...(input.context.check_feedback||[]));return 'Two fictional steps are ready for you today. '+GERMAN+'\n\nNext: walk 20 minutes after lunch.';};
-  const result=await briefing({id:'brief-promise-language'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-language'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.match(contract,/Write every sentence of the note in English/);
   assert.equal(calls,2);assert.ok(feedback.some(reason=>reason==='Write the sentence "'+GERMAN+'" in English, like the rest of the note'));
-  assert.equal(content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.');
+  assert.equal(content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook.');
  }
  {
   const {store,query}=workspace(t);store.save('settings',{id:'installation',timezone:'UTC',language:'de'});
   let seen=null,contract='';const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;contract=input.contract;return 'Heute wartet ein fiktiver Schritt auf dich, und er ist bereit.\n\nNext: Lies den fiktiven Entwurf.';};
-  const result=await briefing({id:'brief-promise-german'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-german'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.deepEqual(seen.language,{code:'de',name:'German'});assert.match(contract,/in German/);
   assert.ok(seen.calendar.some(day=>day.date===today&&day.weekday==='Dienstag'));
   assert.match(content,/^Heute wartet ein fiktiver Schritt auf dich, und er ist bereit\.$/m);
@@ -263,7 +271,7 @@ test('a date that needs a mention today is in the brief word for word, and not l
  store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
  const LINE='Send the fictional tax form: due Tuesday 8 December.';
  let seen=null,contract='';const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;seen=input.context;contract=input.contract;return (seen.previous.length?'Still one fictional step is ready for you today.':'One fictional step is ready for you today.')+'\n\nNext: walk 20 minutes after lunch.';};
- const result=await briefing({id:'brief-promise-dates'},{store,query,provider,now}),content=noteOf(store,result);
+ const result=await briefing({id:'brief-promise-dates'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
  assert.deepEqual(seen.due_lines,[LINE]);assert.match(contract,/due_lines are the dates that need a mention today/);
  assert.equal(content.split('\n').filter(line=>line===LINE).length,1,'the writer left it out, so the program put it in: '+content);
  // The reminders the brief ran have said it today, so the 08:00 reminders stay quiet about it: before
@@ -271,13 +279,13 @@ test('a date that needs a mention today is in the brief word for word, and not l
  const {remind}=await import('../core/deadline-reminders.mjs');
  assert.equal(remind({},{store,query},now.getTime()+3600000).silent,true);
  // A second brief the same day carries the same line.
- const again=await briefing({id:'brief-promise-dates-again',rehearsal:true},{store,query,provider,now});
+ const again=await briefing({id:'brief-promise-dates-again',rehearsal:true},{store,query,provider:jsonWriter(provider),now});
  assert.deepEqual(seen.due_lines,[LINE]);assert.ok(again.rehearsal_workspace);
  // And the short fallback carries it too.
  {
   const {store,query}=workspace(t);store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
   const failing=async input=>readerFails(input)||'A fictional draft the reader refuses.';
-  const fallback=await briefing({id:'brief-promise-dates-fallback'},{store,query,provider:failing,now});
+  const fallback=await briefing({id:'brief-promise-dates-fallback'},{store,query,provider:jsonWriter(failing),now});
   assert.equal(fallback.fallback,true);assert.ok(noteOf(store,fallback).split('\n').includes(LINE));
  }
 });
@@ -290,7 +298,7 @@ test('a day with a date line still gets the round\'s "Next:" line, in the brief 
  ]){
   const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});decide(root,today);
   store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
-  const content=noteOf(store,await briefing({id:'brief-promise-dates-next'},{store,query,provider,now}));
+  const content=noteOf(store,await briefing({id:'brief-promise-dates-next'},{store,query,provider:jsonWriter(provider),now}));
   assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[ROUND_NEXT],name+': '+content);
   assert.equal(content.split('\n').filter(line=>line===LINE).length,1,name+': '+content);
  }
@@ -341,7 +349,7 @@ test('a reminder the brief sent is not said again by the 08:00 reminders, and on
  {
   const {store,query}=workspace(t);add(store);
   const provider=async input=>passes(input)||'One fictional step is ready for you today.\n\nNext: walk 20 minutes after lunch.';
-  const result=await briefing({id:'brief-promise-carried'},{store,query,provider,now:at}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-carried'},{store,query,provider:jsonWriter(provider),now:at}),content=noteOf(store,result);
   const [line]=remindersOn(query,day);assert.ok(line&&content.split('\n').includes(line),'the brief carries the reminder: '+content);
   assert.doesNotMatch(dueCommand(store,['today']).result,/fictional form/i,'said in the brief, so silent at 08:00');
   assert.match(page(store,'fictional-form').log,new RegExp('- '+day+' SAID morning-brief'));
@@ -370,7 +378,7 @@ test('in a crowded week the 08:00 reminders leave out what the brief sent, and a
   for(let i=0;i<count;i++){titles.push('Fictional task '+'ABCDEFG'[i]);dueCommand(store,['add','fictional-'+'abcdefg'[i],'--title',titles[i],'--from',day,'--to',plus(i%3),'--done-when','The fictional task is done','--cost','A fictional fee']);}
   // Without a brief the 08:00 reminders say the week is crowded and name all of them.
   if(crowded)assert.match(dueCommand(store,['today']).result,new RegExp('^'+count+' things run out of time this week','m'));
-  await briefing({id:'brief-promise-crowded-'+count},{store,query,provider,now:at});
+  await briefing({id:'brief-promise-crowded-'+count},{store,query,provider:jsonWriter(provider),now:at});
   const sent=store.list('deadlines').filter(r=>new RegExp('- '+day+' SAID morning-brief').test(r.log||'')).map(r=>r.title);
   assert.equal(sent.length,3,count+': the brief sent three');
   const said=dueCommand(store,['today']).result;
@@ -390,7 +398,7 @@ test('the short fallback says each line once, health and dates in plain words, n
  store.save('deadlines',{title:'Make room on the fictional server',status:'open',due_at:'2026-12-10T12:00:00Z'});
  store.save('deadlines',{title:'Renew the fictional pass',status:'open',due_at:'2026-12-20T12:00:00Z'});
  const failing=async input=>readerFails(input)||'A fictional draft the reader refuses.';
- const result=await briefing({id:'brief-promise-plain-fallback'},{store,query,provider:failing,now}),content=noteOf(store,result),lines=content.split('\n');
+ const result=await briefing({id:'brief-promise-plain-fallback'},{store,query,provider:jsonWriter(failing),now}),content=noteOf(store,result),lines=content.split('\n');
  assert.equal(result.fallback,true,content);
  const done=lines.filter(line=>line.startsWith('Finished and checked:'));assert.equal(done.length,1,'the finished work line once: '+content);
  // A routine number is what the person's rules refuse, and the fallback cannot tell one that matters.
@@ -402,41 +410,43 @@ test('the short fallback says each line once, health and dates in plain words, n
 });
 
 test('a too-long sentence is named with the limit, and a cut never leaves the note without its "Next:" line',async t=>{
- const LINK='https://fictional.invalid/lease.html';
- const LONG='Next: write to the fictional landlord about the lease today and tell him which of the three dates in his letter suit you best '+LINK;
- const {root,store,query}=workspace(t);decide(root,today,ONE_ACTION);
- fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nMAX-SENTENCE-WORDS: 14\n```\n');
+ // The writer's own "Next:" line, kept when today's round chose nothing (with a round, the round's line
+ // takes its place). It carries no link: a writer writes none since 2.0.0-beta.44 (ticket 14).
+ const LONG='Next: write to the fictional landlord about the lease today and tell him which of the three dates in his letter suit you best';
+ // The limit lets the program's own line (17 words) through.
+ const {root,store,query}=workspace(t);store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
+ fs.mkdirSync(path.join(root,'profile'),{recursive:true});fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\nMAX-SENTENCE-WORDS: 20\n```\n');
  const feedback=[];
  const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;feedback.push(...(input.context.check_feedback||[]));return 'Two fictional steps are ready for you.\n\n'+LONG;};
- const result=await briefing({id:'brief-promise-long-next'},{store,query,provider,now}),content=noteOf(store,result);
+ const result=await briefing({id:'brief-promise-long-next'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
  // The rewrite is told which sentence and what the limit is, not only "failed: 14".
- assert.ok(feedback.some(reason=>reason.includes('The sentence "'+LONG.replace(' '+LINK,'')+'" has 24 words; the writing rules allow at most 14. Split or shorten it.')),feedback.join('\n'));
- // It was still too long, so the cut took it; the round's own line is put back, its link said once.
+ assert.ok(feedback.some(reason=>reason.includes('The sentence "'+LONG+'" has 24 words; the writing rules allow at most 20. Split or shorten it.')),feedback.join('\n'));
+ // It was still too long, so the cut took it; the program's own line is put back.
  assert.equal(result.fallback,undefined,content);
- assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),['Next: '+ONE_ACTION],content);
- assert.equal(content.split(LINK).length-1,1,content);assert.ok(!content.split('\n').some(line=>line.trim()===LINK),content);
+ assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),['Next: Ask Godspeed to work on Plant the fictional garden and show you one concrete result today.'],content);
 });
 
 test('the health sentence says what the record means for the owner, never a readout',async t=>{
  const {store,query}=workspace(t);let contract='';
  const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;contract=input.contract;return 'Two fictional steps are ready for you.\n\nNext: walk 20 minutes after lunch.';};
- await briefing({id:'brief-promise-health-contract'},{store,query,provider,now});
+ await briefing({id:'brief-promise-health-contract'},{store,query,provider:jsonWriter(provider),now});
  assert.match(contract,/what health_latest, the newest day whose values are known, means for what the owner should do/);
  assert.match(contract,/never a bare readout of numbers/);
  assert.match(contract,/nothing in the health record needs them today, with no numbers/);
 });
 
 test('the round\'s link is said once, on the "Next:" line',async t=>{
- // A round whose line is one action, so the writer's own "Next:" line is kept.
+ // A round whose line is one action: its own line, with its link, takes the place of the writer's "Next:" line.
  const LINK='https://fictional.invalid/lease.html';
  for(const [name,draft,next] of [
-  ['the link on the line after the writer\'s "Next:"','Two fictional steps are ready.\n\nNext: write to the landlord about the lease:\n'+LINK,'Next: write to the landlord about the lease: '+LINK],
-  ['the link again after a "Next:" line that has it','Two fictional steps are ready.\n\nNext: write to the landlord about the lease: '+LINK+'\n\n'+LINK,'Next: write to the landlord about the lease: '+LINK],
-  ['a numbered round: the program\'s line, its link once','Two fictional steps are ready.\n\nNext: reply with the numbers you want: https://fictional.invalid/moves.html\n\nhttps://fictional.invalid/moves.html',ROUND_NEXT],
+  // A writer writes no web address since 2.0.0-beta.44 (ticket 14): the link is the program's, on the round's line.
+  ['the writer\'s "Next:" line, which has no link','Two fictional steps are ready.\n\nNext: write to the landlord about the lease.','Next: '+ONE_ACTION],
+  ['no "Next:" line from the writer','Two fictional steps are ready.','Next: '+ONE_ACTION],
+  ['a numbered round: the program\'s line, its link once','Two fictional steps are ready.\n\nNext: reply with the numbers you want.',ROUND_NEXT],
  ]){
   const {root,store,query}=workspace(t);decide(root,today,/numbered/.test(name)?FOR_YOU:ONE_ACTION);
   const provider=async input=>{const verdict=passes(input);if(verdict)return verdict;return draft;};
-  const result=await briefing({id:'brief-promise-link'},{store,query,provider,now}),content=noteOf(store,result);
+  const result=await briefing({id:'brief-promise-link'},{store,query,provider:jsonWriter(provider),now}),content=noteOf(store,result);
   assert.equal(content.split(/numbered/.test(name)?'https://fictional.invalid/moves.html':LINK).length-1,1,name+': '+content);
   assert.deepEqual(content.split('\n').filter(line=>/^Next/.test(line)),[next],name);
  }

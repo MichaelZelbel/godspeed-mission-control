@@ -1,5 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 // A model draft that puts its step under another heading still saves a brief with a "Next:" line. All data is made up.
 function fixture(goal=true){
@@ -12,8 +14,8 @@ function fixture(goal=true){
 const saved=async(draft,goal)=>{
  const {store,query}=fixture(goal);
  const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:draft;
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-next'},{store,settings:{}});
- return store.get('notes',result.record_id).content;
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-next'},{store,settings:{}});
+ return sentNote(store,result).content;
 };
 const body='No fresh health observations are recorded. ';
 test.after(()=>{delete process.env.GODSPEED_NOW;});
@@ -41,8 +43,8 @@ test('the one rewrite gains a Next line too when it puts its step under another 
   if(input.kind==='brief-verification')return input.check==='source-facts'&&!verified++?{passed:false,reason:'Fictional unsupported claim.',rejection_scope:'non-source',rejected_source_ids:[]}:{passed:true,reason:'Fictional sources checked.'};
   writes++;return body+'\n\nWhat I need from you:\n1. Look at the fictional list.';
  };
- const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-next-rewrite'},{store,settings:{}});
- const content=store.get('notes',result.record_id).content;
+ const result=await jobExecutor(jsonWriter(provider),query)({kind:'morning-brief',id:'brief-next-rewrite'},{store,settings:{}});
+ const content=sentNote(store,result).content;
  assert.equal(writes,2);
  assert.equal(content.split(/\r?\n/).filter(l=>/^Next: Ask Godspeed to work on/.test(l)).length,1,content);
 });

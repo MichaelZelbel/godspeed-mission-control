@@ -2,19 +2,24 @@
 
 WHY (9 November 2026, #336): asked "today's brief" in Telegram, the model wrote a briefing of its own
 instead of the one the notebook saved, although its recipe says to show `godspeed-brief`'s text word
-for word. A message that only asks for today's brief, in English or German, is now answered here,
+for word. A message that only asks for today's brief, in any of the 13 brief languages, is now answered here,
 before the gateway hands it to the model (Hermes' pre_gateway_dispatch hook): with the briefing saved
 today, word for word, or with one sentence that none is saved. Nothing is written: `godspeed-brief
 --saved` only reads. Anything else, a message from anyone but the one owner, or a read that fails,
-goes to the model as before. The language of the sentence is the language of the message, from
-the one decision every Telegram reply uses (language.py, #505): "Briefing" alone tells none, so the
-person's recent messages decide.
+goes to the model as before. The sentence that none is saved is the brief's own, in the brief's
+language (`godspeed-brief --none-today`, brief-words.json chat.none-today; ticket 17, #1465): until
+then language.py chose it, which knows only English and German, so a Japanese asker got English. When
+that cannot be read, the language of the message decides, from the one decision every Telegram reply
+uses (language.py, #505): "Briefing" alone tells none, so the person's recent messages decide. When
+today's brief could not be written, --none-today says nothing and the message goes to the model, which
+writes the brief again: the failure sentence asks the person to ask for it.
 """
 import importlib.util
 import json
 import os
 import re
 import subprocess
+import unicodedata
 
 _spec = importlib.util.spec_from_file_location("godspeed_reply_language",
                                                os.path.join(os.path.dirname(os.path.abspath(__file__)), "language.py"))
@@ -25,18 +30,29 @@ READ_SECONDS = 20
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "brief-requests.json"), encoding="utf-8") as _source:
     _requests = json.load(_source)
-ASKS = _requests["asks"]
+
+
+def _fold(text):
+    """One plain form for a message and the asks: composed characters, no Arabic vowel marks or
+    stretching, one letter for every alef (the same as briefing.mjs)."""
+    text = unicodedata.normalize("NFC", text)
+    text = "".join(c for c in text if not ("\u064b" <= c <= "\u065f" or c == "\u0640"))
+    return re.sub("[\u0622\u0623\u0625]", "\u0627", text)
+
+
+ASKS = {language: {_fold(ask) for ask in asks} for language, asks in _requests["asks"].items()}
 FRAMES = _requests["frames"]
 NONE_TODAY = {"en": "No morning briefing is saved for today.",
               "de": "Für heute ist kein Morgenbriefing gespeichert."}
 
 
 def asks_for_brief(text):
-    """Whether the message asks only for today's brief, in English or German."""
+    """Whether the message asks only for today's brief, in any of the 13 brief languages."""
     if not isinstance(text, str) or len(text) > 80:
         return False
-    plain = text.lower().replace("’", "'")
-    plain = re.sub(r"[^\w\s']", " ", plain)
+    plain = _fold(text.lower().replace("’", "'"))
+    # Letters, digits and the marks that belong to letters (Hindi vowel signs); everything else is a space.
+    plain = "".join(c if (c.isalnum() or c in "_'" or c.isspace() or unicodedata.category(c).startswith("M")) else " " for c in plain)
     plain = re.sub(r"\s+", " ", plain).strip()
     for language, asks in ASKS.items():
         candidates = {plain}
@@ -54,6 +70,21 @@ def saved_brief(home, run=subprocess.run):
         return None
     try:
         done = run([command, "--saved"], capture_output=True, text=True, timeout=READ_SECONDS)
+    except Exception:
+        return None
+    if done.returncode != 0:
+        return None
+    return (done.stdout or "").strip()
+
+
+def none_today(home, run=subprocess.run):
+    """The brief's own sentence that none is saved today, "" when today's brief could not be written (the
+    model writes it again), or None when it could not be read."""
+    command = os.path.join(home or "", "bin", "godspeed-brief")
+    if not home or not os.path.isfile(command):
+        return None
+    try:
+        done = run([command, "--none-today"], capture_output=True, text=True, encoding="utf-8", timeout=READ_SECONDS)
     except Exception:
         return None
     if done.returncode != 0:
@@ -83,6 +114,11 @@ def answer(event, home, run=subprocess.run):
         return None
     if text:
         return text
+    said = none_today(home, run)
+    if said == "":
+        return None
+    if said:
+        return said
     earlier = _language.person_messages(home, "telegram", who)
     return NONE_TODAY[_language.message_language(asked, earlier, _language.person_language())]
 

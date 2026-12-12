@@ -60,7 +60,7 @@ const notes=rows(notesF).filter(n=>n&&n.source_app==="morning-brief"&&!n.is_tras
  .sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at)));
 const note=notes.at(-1);
 fs.writeFileSync(noteOut,note?String(note.content||""):"");
-const sent=note?rows(notificationsF).filter(n=>n&&n.record_id===note.id).map(n=>n.status):[];
+const sent=note?rows(notificationsF).filter(n=>n&&(n.record_id===note.id||(n.brief_day&&n.brief_day===note.brief_day))).map(n=>n.status):[];
 fs.writeFileSync(deliveryOut,note?(sent.join(",")||"none")+"\n":"no note\n");
 const one=v=>String(v==null?"":v).replace(/\s+/g," ").trim();
 fs.writeFileSync(repairOut,rows(workF).filter(w=>w&&w.kind==="repair"&&w.state!=="verified")
@@ -136,7 +136,7 @@ act() {
   phase 'the morning brief, turned on and run the way Settings runs it'
   run_the_morning_brief "$EVIDENCE/brief-run.json" 1800 300
   one_table jobs "$EVIDENCE/.jobs.json"
-  one_table notes "$EVIDENCE/.notes.json"
+  notebook_briefs "$EVIDENCE/.notes.json"
   one_table notifications "$EVIDENCE/.notifications.json"
   one_table work_items "$EVIDENCE/.work.json"
   BRIEF_ID=$BRIEF_ID "$NODE" -e "$READER" "$EVIDENCE/.jobs.json" "$EVIDENCE/.notes.json" "$EVIDENCE/.notifications.json" \
