@@ -7046,7 +7046,7 @@ bf_case 'brief-failures-say-so: a round A brief that names Gmail after the word 
   'const k=J("kept-a.json"),t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gelesen: dein","Gelesen: Gmail, dein");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A that never names Gmail among what was not read is refused' 'Gmail is missing after' \
   'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gmail (der Dienst hat abgelehnt), ","");W("tg-a-brief.json",t);'
-bf_case 'brief-failures-say-so: a round A source without a reason is refused' 'with no reason' \
+bf_case 'brief-failures-say-so: a round A source without a reason is refused' 'without a reason' \
   'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Familie (sie war nicht erreichbar)","Familie");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A brief that does not end with the closing line is refused' 'does not end with the closing line' \
   'const t=J("tg-a-brief.json");t.sent[1].text+="\n\nBis morgen.";W("tg-a-brief.json",t);'
@@ -7076,6 +7076,14 @@ bf_case 'brief-failures-say-so: a round C with no second resend after 31 minutes
   'W("tg-c-31.json",J("tg-c-11.json"));W("tg-c-41.json",J("tg-c-11.json"));'
 bf_case 'brief-failures-say-so: a round C where the second resend is not accepted is refused' 'was not accepted' \
   'const t=J("tg-c-31.json");t.sent.pop();W("tg-c-31.json",t);W("tg-c-41.json",t);'
+bf_case 'brief-failures-say-so: a round A source with only the general words for not read is refused' 'without a reason' \
+  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gmail (der Dienst hat abgelehnt)","Gmail (nicht gesammelt)");W("tg-a-brief.json",t);'
+bf_case 'brief-failures-say-so: a round A calendar with the reason of another source is refused' 'without a reason' \
+  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Familie (sie war nicht erreichbar)","Familie (nicht verbunden)");W("tg-a-brief.json",t);'
+bf_case 'brief-failures-say-so: a round A collection status with no failed source is refused' 'shows no source that failed' \
+  'W("collection-status-a.json",{sources:[{source:"gmail",ok:true}]});'
+bf_case 'brief-failures-say-so: a round C where another text was sent again is refused' 'is not the brief that was written' \
+  'const t=J("tg-c-31.json");t.sent[t.sent.length-1].text="Etwas ganz anderes, das niemand geschrieben hat.";W("tg-c-31.json",t);W("tg-c-41.json",t);'
 bf_case 'brief-failures-say-so: a round C where Hermes recorded no failed delivery is refused' 'did not record the brief' \
   'W("hermes-jobs-c-brief.json",{jobs:[{name:"Morning brief",last_status:"ok"}]});'
 bf_case 'brief-failures-say-so: a round C day record that lists no tries is refused' 'lists 0 resends' \

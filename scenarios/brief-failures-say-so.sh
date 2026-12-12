@@ -92,13 +92,13 @@ in_scene() { in_server_as_hermes "$@"; }
 put_in_server() { # <host file> <path in the container>
   in_server_as_hermes sh -c 'cat >"$1"' sh "$2" <"$1" || fail "the server would not take $2"
 }
-server_get() { # <path> <answer file>: the code
+server_get_code() { # <path> <answer file>: the code
   in_server curl -sS -o /tmp/answer-get -w '%{http_code}' --max-time 120 "http://127.0.0.1:$INGEST_PORT$1" >"$2.code" 2>"$2.err" || true
   in_server cat /tmp/answer-get >"$2" 2>/dev/null || : >"$2"
   cat "$2.code"
 }
 keep_brief_as_kept() { # <name>
-  [ "$(server_get /api/brief/sent "$EVIDENCE/kept-$1.json")" = 200 ] ||
+  [ "$(server_get_code /api/brief/sent "$EVIDENCE/kept-$1.json")" = 200 ] ||
     fail "the server's notebook would not give the brief as kept ($1): $(tr -d '\n' <"$EVIDENCE/kept-$1.json" | cut -c1-200)"
 }
 # The day's file of the brief as sent (core/brief-sent.mjs): the delivery check's resends are written there,
@@ -123,6 +123,11 @@ set_ai_mode() { # <mode>
 now_ms() { "$NODE" -e 'process.stdout.write(String(Date.now()))'; }
 
 # The brief's job in Hermes' list moves back in time, as a clock that went on without it would find it.
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+brief_delivery_settled() {
+  in_server_as_hermes sh -c 'cat "$HERMES_HOME/cron/jobs.json"' 2>/dev/null |
+    "$NODE" -e 'let t="";process.stdin.on("data",c=>t+=c).on("end",()=>{try{const d=JSON.parse(t),j=(Array.isArray(d)?d:d.jobs||[]).find(x=>x&&x.name==="Morning brief");process.exit(j&&j.last_status==="delivery_failed"?0:1)}catch{process.exit(1)}})'
+}
 move_brief_last_run() { # <minutes into the past>
   in_scene env MINUTES="$1" BRIEF_NAME="$BRIEF" node -e '
 const fs=require("fs"),f=process.env.HERMES_HOME+"/cron/jobs.json",d=JSON.parse(fs.readFileSync(f,"utf8"));
@@ -183,7 +188,7 @@ start_stand_ins() {
   in_scene sh -c 'cd "$1" && nohup node brief-ai-fixture.mjs "$2" --log "$1/ai-log.jsonl" --mode "$1/ai-mode" >ai.out 2>&1 </dev/null &' sh "$SCENE" "$AI_PORT"
   wait_for 60 'the calendars stand-in to listen' stand_in_ready "$SCENE/sources-ready" || fail 'the calendars stand-in did not start'
   # The mailbox is connected the way a person connects Gmail; a refusal here would be the scenario's own fault.
-  in_scene sh -c 'cd "$1/mail" && nohup node /opt/godspeed/kit/scenarios/mail-fixture.cjs /opt/godspeed/kit/tools "$GODSPEED_WORKSPACE" "$1/mail" >out 2>err </dev/null &' sh "$SCENE"
+  in_scene sh -c 'cd "$1/mail" && nohup node "$1/mail-fixture.cjs" /opt/godspeed/kit/tools "$GODSPEED_WORKSPACE" "$1/mail" >out 2>err </dev/null &' sh "$SCENE"
   wait_for 300 'the mailbox to be connected' mailbox_ready ||
     fail "the mail tool could not be connected to the mailbox stand-in: $(in_scene tail -n 1 "$SCENE/mail/err" 2>/dev/null)"
 }
@@ -265,6 +270,8 @@ act() {
   server_run_job c-brief "$BRIEF" 1800 "$ANY_END"
   keep_telegram c-brief
   keep_brief_as_kept c-brief
+  # Hermes settles a queued delivery to delivery_failed a moment after the run; the check reads only the settled one.
+  wait_for 180 'Hermes to record the brief as not delivered' brief_delivery_settled || :
   keep_hermes_jobs c-brief
   for minutes in 11 31 41; do
     move_brief_last_run "$minutes"
@@ -322,15 +329,16 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const where=names.map(n=>[n,notPart.indexOf(n)]);
  for(const [n,i] of where)if(i<0)wrong(R,n+" is missing after \""+notRead+"\" in the closing line: "+last.slice(0,200));
  const sorted=[...where].sort((a,b)=>a[1]-b[1]);
- const reasons=[...KINDS,"not-collected","earlier"].map(k=>pattern(word("closing.reason."+k)));
+ // Each source has a reason its own failure can produce; the general words for not read today do not count.
+ const allowed={Gmail:["not-connected","refused"],Arbeit:["not-a-calendar","failed","refused"],Familie:["unreachable","timeout","failed"]};
  sorted.forEach(([n,i],k)=>{
   const part=notPart.slice(i,k+1<sorted.length?sorted[k+1][1]:undefined);
-  if(!reasons.some(re=>re.test(flat(part))))wrong(R,n+" stands after \""+notRead+"\" with no reason from the table: "+part.slice(0,160));
+  if(!allowed[n].map(kind=>pattern(word("closing.reason."+kind))).some(re=>re.test(flat(part))))wrong(R,n+" stands after \""+notRead+"\" without a reason its failure can have ("+allowed[n].join(", ")+"): "+part.slice(0,160));
  });
  const checks=fresh(json("tg-a-check.json"),json("tg-a-brief.json"));
  if(checks.length!==1)wrong(R,"the connection check sent "+checks.length+" messages, not one");
  for(const n of ["Gmail","Arbeit"])if(!checks[0].includes(n))wrong(R,"the connection check message does not name "+n+": "+checks[0].slice(0,200));
- read("collection-status-a.json");
+ {const st=json("collection-status-a.json"),text=JSON.stringify(st);if(!/"ok"\s*:\s*false/.test(text))wrong(R,"the collection\x27s status shows no source that failed: "+text.slice(0,200));}
  const keptA=kept("kept-a.json");
  if(!keptA||!String(keptA.text||"").trim())wrong(R,"the brief as kept holds no text");
 }
@@ -377,7 +385,12 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  if((r11.refused||[]).length!==2)wrong(R,"the first resend was not the second refused send ("+(r11.refused||[]).length+" refused in all)");
  if(ownerSends(r11).length!==ownerSends(brief).length)wrong(R,"a brief arrived after the 11-minute step though the bot was still blocked");
  const accepted=fresh(r31,r11);
+ const sentBrief=kept("kept-c-brief.json");
+ const startOf=flat(String(sentBrief&&sentBrief.text||"")).slice(0,40);
  if(accepted.length!==1)wrong(R,"the second resend was not accepted ("+accepted.length+" new messages after the 31-minute step)");
+ if(accepted.length===1&&(!startOf||!flat(accepted[0]).includes(startOf)))wrong(R,"the message that was sent again is not the brief that was written: "+accepted[0].slice(0,160));
+ const keptEnd=kept("kept-c-41.json");
+ if(keptEnd&&sentBrief&&String(keptEnd.text)!==String(sentBrief.text))wrong(R,"the day\x27s brief changed between the first send and the last check");
  if((r31.refused||[]).length!==2)wrong(R,"the second resend was refused too");
  const dayFile=json("day-file-c-41.json"),tries=Array.isArray(dayFile.resends)?dayFile.resends:[];
  if(tries.length!==2)wrong(R,"the day\x27s record lists "+tries.length+" resends, not two");
