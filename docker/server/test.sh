@@ -214,26 +214,29 @@ check "without GODSPEED_PUBLISH_ADDRESS, .env names no address: every address, a
   bash -c "! grep -q '^GODSPEED_PUBLISH_ADDRESS' '$WORK/run/.env'"
 GODSPEED_PUBLISH_ADDRESS=127.0.0.1 run_stage clean - - - >/dev/null 2>&1
 kept="$(cat "$WORK/run/.env" 2>/dev/null)"
-check "GODSPEED_PUBLISH_ADDRESS=127.0.0.1 is written to .env" env_line 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1'
+check "GODSPEED_PUBLISH_ADDRESS=127.0.0.1 is written to .env, and for compose.yaml the address with a colon" \
+  bash -c "grep -qx 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1' '$WORK/run/.env' && grep -qx 'GODSPEED_PUBLISH_PREFIX=127.0.0.1:' '$WORK/run/.env'"
 run_stage clean - - "$kept" >/dev/null 2>&1
 check "and a later run without it stays on that address" env_line 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1'
 run_stage clean - release "$kept" >/dev/null 2>&1
 check "and so does godspeed-update's run of the installer" env_line 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1'
 check "godspeed-update passes no address of its own, so the kept one stands" bash -c "! grep -q 'GODSPEED_PUBLISH_ADDRESS' docker/server/update.sh"
 GODSPEED_PUBLISH_ADDRESS=all run_stage clean - - "$kept" >/dev/null 2>&1
-check "GODSPEED_PUBLISH_ADDRESS=all goes back to every address" bash -c "[ -s '$WORK/run/.env' ] && ! grep -q '^GODSPEED_PUBLISH_ADDRESS' '$WORK/run/.env'"
+check "GODSPEED_PUBLISH_ADDRESS=all goes back to every address" bash -c "[ -s '$WORK/run/.env' ] && ! grep -q '^GODSPEED_PUBLISH_' '$WORK/run/.env'"
+GODSPEED_PUBLISH_ADDRESS=0.0.0.0 run_stage clean - - "$kept" >/dev/null 2>&1
+check "and so does 0.0.0.0, every address by another name" bash -c "[ -s '$WORK/run/.env' ] && ! grep -q '^GODSPEED_PUBLISH_' '$WORK/run/.env'"
 expect_out "an address that is not one stops the run in one sentence, nothing changed" \
   '^GODSPEED_PUBLISH_ADDRESS should be one IPv4 address of this server, like 127\.0\.0\.1, or all\. Nothing was changed\.$' \
   lib 'GODSPEED_PUBLISH_ADDRESS="127.0.0.1:443"; decide_publish'
 expect_out "compose reads the address from .env only, never from the environment the line was started in" '^none 127\.0\.0\.1$' \
-  lib 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1; export GODSPEED_PUBLISH_ADDRESS; decide_publish; printf "%s %s" "${GODSPEED_PUBLISH_ADDRESS:-none}" "$PUBLISH"'
+  lib 'export GODSPEED_PUBLISH_ADDRESS=127.0.0.1 GODSPEED_PUBLISH_PREFIX=10.0.0.5:; decide_publish; printf "%s %s" "${GODSPEED_PUBLISH_ADDRESS:-}${GODSPEED_PUBLISH_PREFIX:-none}" "$PUBLISH"'
 check "sudo is handed the setting with the others" grep -qE 'for v in .*GODSPEED_PUBLISH_ADDRESS' docker/server/install.sh
 expect_out "the HTTPS wait asks the one address the page is published on" '^localhost:443:127\.0\.0\.9$' \
   lib 'PUBLISH=127.0.0.9; curl() { while [ "$#" -gt 0 ]; do [ "$1" = --resolve ] && printf "%s\n" "$2"; shift; done; }; https_ready localhost'
 expect_out "and 127.0.0.1 when it is published on every address, as before" '^localhost:443:127\.0\.0\.1$' \
   lib 'curl() { while [ "$#" -gt 0 ]; do [ "$1" = --resolve ] && printf "%s\n" "$2"; shift; done; }; https_ready localhost'
-check "compose.yaml publishes 80 and 443 on the address .env names, empty being every address" \
-  test "$(grep -cxF '        host_ip: ${GODSPEED_PUBLISH_ADDRESS:-}' docker/hostinger/compose.yaml)" = 2
+check "compose.yaml publishes 80 and 443 behind the prefix .env names, none being \"80:80\" and \"443:443\"" \
+  bash -c "grep -qxF '      - \"\${GODSPEED_PUBLISH_PREFIX:-}80:80\"' docker/hostinger/compose.yaml && grep -qxF '      - \"\${GODSPEED_PUBLISH_PREFIX:-}443:443\"' docker/hostinger/compose.yaml"
 
 refused "a version on the stage's own withdrawn list is refused, nothing changed" \
   "^Godspeed Mission Control $STAGE_VER was taken back and cannot be installed\. .*nothing was changed\.$" own-withdrawn
@@ -269,25 +272,28 @@ if docker compose version >/dev/null 2>&1; then
   done
   # The web ports as Docker reads them (#1515): without an address exactly what "80:80" and
   # "443:443" gave before, every address; with GODSPEED_PUBLISH_ADDRESS in .env, both on that one.
-  https_ports() { # <compose file> <.env>: the https service's ports, one "address port:target/protocol" a line
-    docker compose -f "$1" --env-file "$2" config --format json 2>/dev/null | python3 -c '
+  https_ports() { # <compose file> <.env>: the https service's ports, one "address port:target/protocol" a line, or Docker's own error
+    local json
+    json="$(docker compose -f "$1" --env-file "$2" config --format json 2>&1)" || { printf 'docker compose config: %s\n' "$json"; return 1; }
+    printf '%s' "$json" | python3 -c '
 import json, sys
 for p in sorted(json.load(sys.stdin)["services"]["https"]["ports"], key=lambda p: p["target"]):
     print("%s %s:%s/%s" % (p.get("host_ip") or "every-address", p["published"], p["target"], p.get("protocol") or "tcp"))'
   }
-  sed 's#^      - target: 80$#      - "80:80"#; s#^      - target: 443$#      - "443:443"#; /^        published: /d; /^        protocol: tcp$/d; /^        host_ip: /d' \
-    docker/hostinger/compose.yaml > "$WORK/compose-before.yaml"
+  sed 's#\${GODSPEED_PUBLISH_PREFIX:-}##' docker/hostinger/compose.yaml > "$WORK/compose-before.yaml"
   check "the ports as they were before are the reference: 80:80 and 443:443" \
     bash -c "grep -qxF '      - \"80:80\"' '$WORK/compose-before.yaml' && grep -qxF '      - \"443:443\"' '$WORK/compose-before.yaml'"
   run_stage clean - - - >/dev/null 2>&1
   before="$(https_ports "$WORK/compose-before.yaml" "$WORK/run/.env")"
   every="$(https_ports docker/hostinger/compose.yaml "$WORK/run/.env")"
-  check "without an address Docker publishes both ports exactly as 80:80 and 443:443 did" \
-    test "$before" = "$every" -a "$every" = "$(printf 'every-address 80:80/tcp\nevery-address 443:443/tcp')"
+  ports_are() { # <what> <got> <wanted>: PASS, or FAIL with what Docker said
+    if [ "$2" = "$3" ]; then pass "$1"; else fail "$1"; printf '%s\n' "$2" | head -5 | sed 's/^/      got: /'; fi
+  }
+  ports_are "the ports as they were before render as every address" "$before" "$(printf 'every-address 80:80/tcp\nevery-address 443:443/tcp')"
+  ports_are "without an address Docker publishes both ports exactly as 80:80 and 443:443 did" "$every" "$before"
   GODSPEED_PUBLISH_ADDRESS=127.0.0.1 run_stage clean - - - >/dev/null 2>&1
-  one="$(https_ports docker/hostinger/compose.yaml "$WORK/run/.env")"
-  check "with GODSPEED_PUBLISH_ADDRESS=127.0.0.1 in .env, both on 127.0.0.1 only" \
-    test "$one" = "$(printf '127.0.0.1 80:80/tcp\n127.0.0.1 443:443/tcp')"
+  ports_are "with GODSPEED_PUBLISH_ADDRESS=127.0.0.1 in .env, both on 127.0.0.1 only" \
+    "$(https_ports docker/hostinger/compose.yaml "$WORK/run/.env")" "$(printf '127.0.0.1 80:80/tcp\n127.0.0.1 443:443/tcp')"
 else
   echo "SKIP  docker compose config of the two compose files (no Docker here)"
 fi

@@ -280,23 +280,24 @@ decide_image() {
 # other program from taking 443 on all addresses, but not on 127.0.0.1. GitHub's test machines are
 # such a machine (its outbound-proxy, actions/runner-images#15496), and the scenarios reach the
 # server from that same machine. The choice is kept in .env, so running the line again and
-# godspeed-update stay on it; GODSPEED_PUBLISH_ADDRESS=all goes back to every address. compose.yaml
-# reads it from .env.
+# godspeed-update stay on it; GODSPEED_PUBLISH_ADDRESS=all (or 0.0.0.0) goes back to every address.
+# compose.yaml reads it from .env as GODSPEED_PUBLISH_PREFIX, the address and a colon in front of
+# "80:80" and "443:443", because Docker takes no empty address in a port and empty means every one.
 PUBLISH=""   # the one address ports 80 and 443 are published on; empty is all of them
 decide_publish() {
   local kept=""
   [ ! -f "$DIR/.env" ] || kept="$(sed -n 's/^GODSPEED_PUBLISH_ADDRESS=//p' "$DIR/.env" | tail -1)"
   case "${GODSPEED_PUBLISH_ADDRESS:-}" in
     "") PUBLISH="$kept" ;;
-    all) PUBLISH="" ;;
+    all|0.0.0.0) PUBLISH="" ;;
     *) is_ipv4 "$GODSPEED_PUBLISH_ADDRESS" \
          || stop "GODSPEED_PUBLISH_ADDRESS should be one IPv4 address of this server, like 127.0.0.1, or all. Nothing was changed."
        PUBLISH="$GODSPEED_PUBLISH_ADDRESS" ;;
   esac
-  is_ipv4 "$PUBLISH" || PUBLISH=""
+  is_ipv4 "$PUBLISH" && [ "$PUBLISH" != 0.0.0.0 ] || PUBLISH=""
   # Compose takes a setting from the environment before the one in .env, so from here on only .env
   # says it: the settings put back after a stop then publish where they did before.
-  unset GODSPEED_PUBLISH_ADDRESS
+  unset GODSPEED_PUBLISH_ADDRESS GODSPEED_PUBLISH_PREFIX
 }
 
 # The install's settings: the address, the setup code, the image the compose file starts, the
@@ -306,7 +307,7 @@ write_env() { # <host> <setup code>
   ( umask 077
     { printf 'GODSPEED_HOST=%s\nGODSPEED_SETUP_CODE=%s\nGODSPEED_SERVER_IMAGE=%s\n' "$1" "$2" "$IMAGE"
       [ -z "$TRY" ] || printf 'GODSPEED_IMAGE=%s\n' "$TRY"
-      [ -z "$PUBLISH" ] || printf 'GODSPEED_PUBLISH_ADDRESS=%s\n' "$PUBLISH"
+      [ -z "$PUBLISH" ] || printf 'GODSPEED_PUBLISH_ADDRESS=%s\nGODSPEED_PUBLISH_PREFIX=%s:\n' "$PUBLISH" "$PUBLISH"
     } > "$DIR/.env.new" ) || return 1
   mv -f "$DIR/.env.new" "$DIR/.env" && chmod 600 "$DIR/.env"
 }
