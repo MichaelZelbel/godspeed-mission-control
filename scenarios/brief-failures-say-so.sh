@@ -226,6 +226,8 @@ act() {
   keep_telegram b-brief
   keep_brief_as_kept b
   set_ai_mode ok
+  # What the routines sent so far is theirs; the chat helper counts only what answers its own message.
+  server_telegram_mark routines-so-far
   server_telegram_say hallo 'Hallo'
   server_telegram_say danke 'Danke'
   keep_telegram b-chat
@@ -249,6 +251,7 @@ act() {
 
   in_scene cat "$SCENE/ai-log.jsonl" >"$EVIDENCE/ai-log.jsonl" 2>/dev/null || : >"$EVIDENCE/ai-log.jsonl"
   in_scene cat "$SCENE/sources-requests.jsonl" >"$EVIDENCE/sources-requests.jsonl" 2>/dev/null || : >"$EVIDENCE/sources-requests.jsonl"
+  server_telegram_mark routines-last
   server_telegram_snapshot
   rm -f "$EVIDENCE"/.[a-z]*
 }
