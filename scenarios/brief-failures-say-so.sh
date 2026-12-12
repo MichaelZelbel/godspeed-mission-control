@@ -254,6 +254,11 @@ act() {
 
   phase 'C: a bot the owner blocked'
   new_morning
+  # The same day's brief with the same words is never sent twice (briefing.mjs, the notification key), so this
+  # round's brief must read something else: the calendars and the mailbox answer again before it is written.
+  write_sources good
+  in_scene rm -f "$SCENE/mail/reject-auth"
+  server_run_job c-collect "$COLLECT" 900 "$ANY_END"
   printf '{"method":"sendMessage","chat":%s,"times":2,"code":403,"description":"Forbidden: bot was blocked by the user"}\n' "$SERVER_TELEGRAM_OWNER" |
     in_server sh -c "cat >$REFUSE_FILE" || fail 'the Telegram stand-in could not be told to refuse the owner'
   server_run_job c-brief "$BRIEF" 1800 "$ANY_END"
