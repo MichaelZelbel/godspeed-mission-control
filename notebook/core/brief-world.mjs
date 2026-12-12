@@ -233,6 +233,9 @@ export function useWorldTools(tools){
  return ()=>{override=before;};
 }
 const activeTools=()=>override||DEFAULT_TOOLS;
+// The tools in use, a test's stand-ins included: the weekly miss count (brief-misses.mjs) reads feeds and
+// searches with the same ones.
+export const worldTools=()=>activeTools();
 
 // THE FEEDS ----------------------------------------------------------------------------------------
 
@@ -324,6 +327,40 @@ let queue=Promise.resolve();
 function oneAtATime(work){const run=queue.then(work,work);queue=run.catch(()=>{});return run;}
 
 const queryKey=(query,lang)=>hash(String(lang||'')+'\n'+String(query).toLowerCase());
+// What a search answered, as {title, url, description}: at most SEARCH_RESULTS, each with an address.
+const searchResults=answer=>(Array.isArray(answer?.data?.web)?answer.data.web:[]).slice(0,SEARCH_RESULTS).map(r=>({title:plainText(r?.title,300),url:httpAddress(r?.url),description:plainText(r?.description,600)})).filter(r=>r.url&&(r.title||r.description));
+const searchFailure=error=>{
+ const kind=error?.code==='ABORTED'?'stopped':error?.code==='TIMEOUT'?'timeout':error?.code==='SPAWN_FAILED'?'no-search':error?.kind||'no-search';
+ const message=error?.kind?error.message:kind==='timeout'?'Hermes\'s web search took too long.':kind==='stopped'?'It was stopped.':'Hermes\'s web search could not be run on this computer.';
+ // One that never left this computer (no Hermes, its Python could not start, its web search could not be loaded).
+ return Object.assign(fail(kind,message),{unsent:error?.unsent===true||error?.kind==='no-hermes'||error?.code==='SPAWN_FAILED'});
+};
+
+// One search for the weekly count of missed stories (brief-misses.mjs): the same helper as the
+// collection's, one at a time and at least 20 seconds after the last search ended (pace.json, which the
+// collection's searches keep too), but never counted in an area's searches of the day and never kept for
+// the day: the count has its own weekly limit. Returns {service, results:[{title, url, description}]}
+// without Google News or Bing News addresses; a refusal throws error.kind 'refused' with the service's
+// own short reason, a search that never left this computer has error.unsent.
+export async function searchApart(query,{store,signal=null,tools=activeTools()}={}){
+ const words=plainText(query,200);
+ if(!words)throw fail('failed','This search has no words to search for.');
+ return oneAtATime(async()=>{
+  if(signal?.aborted)throw fail('stopped','It was stopped.');
+  const paceFile=path.join(worldFolder(store.root),'pace.json'),last=Date.parse(readJson(paceFile)?.last_at);
+  const wait=Number.isFinite(last)?Math.min(SEARCH_GAP_MS,last+SEARCH_GAP_MS-tools.now()):0;
+  if(wait>0)await tools.sleep(wait,signal);
+  if(signal?.aborted)throw fail('stopped','It was stopped.');
+  writeJson(paceFile,{last_at:new Date(tools.now()).toISOString()});
+  let said;
+  try{said=await tools.search(words,{store,signal,tools});}
+  catch(error){throw searchFailure(error);}
+  finally{writeJson(paceFile,{last_at:new Date(tools.now()).toISOString()});}
+  const answer=said?.answer||{};
+  if(answer.success!==true)throw fail('refused',shortReason(answer.error,'The search service refused without a reason.'));
+  return {service:said.backend||null,results:searchResults(answer).filter(r=>!newsAggregator(r.url))};
+ });
+}
 
 // A search source's results: each {kind:'search', at: when Godspeed first saw that address, from: the
 // outlet's domain, what: title and description, link}. Its area searches at most 6 times a day (20 with
@@ -373,7 +410,7 @@ export async function searchSource(source,{store,now=new Date(),signal=null,tool
    writeJson(budgetFile,{...budget,own_key:said.own_key===true,service:said.backend||null});
    const answer=said.answer||{};
    kept=answer.success===true
-    ?{query,lang,state:'answered',service:said.backend||null,at:new Date(tools.now()).toISOString(),results:(Array.isArray(answer.data?.web)?answer.data.web:[]).slice(0,SEARCH_RESULTS).map(r=>({title:plainText(r?.title,300),url:httpAddress(r?.url),description:plainText(r?.description,600)})).filter(r=>r.url&&(r.title||r.description))}
+    ?{query,lang,state:'answered',service:said.backend||null,at:new Date(tools.now()).toISOString(),results:searchResults(answer)}
     :{query,lang,state:'refused',service:said.backend||null,at:new Date(tools.now()).toISOString(),reason:shortReason(answer.error,'The search service refused without a reason.')};
    writeJson(keptFile,kept);
   }
@@ -409,8 +446,8 @@ function proposalAnswer(raw){
  return value;
 }
 
-const feedSource=(area,{feed,site,name,maker,note})=>({id:area.id+'-feed-'+short(feed),kind:'feed',label:plainText(name,80)||hostOf(site)||hostOf(feed),area:area.id,url:feed,site:site||null,maker:maker===true,...(typeof note==='string'&&note.trim()?{note}:{})});
-const searchDefinition=(area,{query,lang,note})=>({id:area.id+'-search-'+short(lang+'\n'+query.toLowerCase()),kind:'search',label:query,area:area.id,query,lang,...(typeof note==='string'&&note.trim()?{note}:{})});
+export const feedSource=(area,{feed,site,name,maker,note})=>({id:area.id+'-feed-'+short(feed),kind:'feed',label:plainText(name,80)||hostOf(site)||hostOf(feed),area:area.id,url:feed,site:site||null,maker:maker===true,...(typeof note==='string'&&note.trim()?{note}:{})});
+export const searchDefinition=(area,{query,lang,note})=>({id:area.id+'-search-'+short(lang+'\n'+query.toLowerCase()),kind:'search',label:query,area:area.id,query,lang,...(typeof note==='string'&&note.trim()?{note}:{})});
 
 // Godspeed proposes, the person confirms: one AI call (the notebook's own AI, as the brief uses) for the
 // makers' sites, a few named sites and the search phrasings; each site is kept only when Hermes's feed

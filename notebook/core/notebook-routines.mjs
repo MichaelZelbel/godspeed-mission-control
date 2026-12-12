@@ -85,6 +85,14 @@ export const EVENING_CHECK_JOB='Evening connection check';
 export const EVENING_CHECK_SCRIPT='godspeed-connection-evening.py';
 export const EVENING_CHECK_SCHEDULE='0 20 * * *';
 export const EVENING_CHECK_WHAT='Every evening at 20:00 it checks what tomorrow\'s morning brief reads: your Gmail sign-in, each calendar link and that Telegram can write to you. It tells you only when one would break tomorrow\'s brief, and how to fix it.';
+// THE WEEKLY COUNT OF MISSED STORIES (2.0.0-beta.44, ticket 13, #1461; core/brief-misses.mjs,
+// scripts/brief-misses.mjs). A script routine made beside the script brief, on Sundays one hour after it
+// (missCountSchedule), in its zone, that moves, pauses and resumes with it (NativeScheduler.followBeside).
+// It is kept on "local": it sends nothing itself (followDelivery leaves it alone); what it found is told in
+// the next brief.
+export const BRIEF_MISSES_JOB='Brief miss count';
+export const BRIEF_MISSES_SCRIPT='godspeed-brief-misses.py';
+export const BRIEF_MISSES_WHAT='On Sundays, an hour after your morning brief, your backup AI (your main AI when you have none) searches the week\'s news in your areas on its own. Each story that touched what is at stake for you and never reached your brief is told in your next brief, and the source that would have caught it is added. It sends nothing itself.';
 export const JOURNAL_JOB='Journal check-ins';
 export const JOURNAL_SCRIPT='godspeed-journal-checkins.py';
 export const JOURNAL_WHAT='Sends your journal\'s check-ins, its evening list and its weekly summary, the ones you switched on. It looks every 15 minutes whether one is due.';
