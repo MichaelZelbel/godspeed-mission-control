@@ -30,6 +30,18 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.44
+
+A new morning brief.
+
+- It reads your Gmail and your Google calendars (you give each calendar's secret address once), and LinkedIn from LinkedIn's own emails, and tells you each thing once.
+- It reads the news in the areas you name, checks each story at its source and says what it means for you, with at most three choices and one recommendation.
+- Answer a choice with its button in Telegram or with its number.
+- It comes at your hour, in your time zone and in your language: 13 languages. A brief that comes late after your computer was off says so at the top; one you start yourself never does.
+- Every brief ends with what it read and what it could not read. A brief that fails, or that Telegram does not confirm, tells you in one plain sentence what to fix.
+- The brief as sent stays on your computer for 30 days and is never synced.
+- Telegram is set up by scanning a QR code. Setup asks the brief's questions and sends you a first brief at once; if you already use Godspeed, it asks you once for your calendar's secret address.
+
 ## New in 2.0.0-beta.43
 
 Fixes from a second code review.
