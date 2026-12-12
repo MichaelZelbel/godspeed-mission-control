@@ -207,9 +207,9 @@ export async function briefSettingsOperation(input,{store,scheduler,provider=nul
   case 'area-remove':return say(200,removeArea(store,areaId(input.area)));
   case 'propose':{
    if(typeof provider!=='function')return refuse('Godspeed needs your AI to find where to look. Connect one under Your AI, then try again.');
-   return say(200,await proposeSources(areaId(input.area),{provider,store,signal}));
+   return say(200,await proposeSources(areaId(input.area),{provider,store,now:clockNow(),signal}));
   }
-  case 'preview':return say(200,{preview:await previewArea(areaId(input.area),worldChoice(input.sources),{store,signal})});
+  case 'preview':return say(200,{preview:await previewArea(areaId(input.area),worldChoice(input.sources),{store,now:clockNow(),signal})});
   case 'confirm':{
    const chosen=worldChoice(input.sources);if(!chosen)return refuse('Choose the sites and searches to use as a list.');
    confirmSources(store,areaId(input.area),chosen);
