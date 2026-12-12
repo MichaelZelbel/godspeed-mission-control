@@ -41,6 +41,38 @@ test('a note is processed on its own: tags, type, people linked, proposals, and 
   assert.equal(jobFor(query,note.id).state,'completed');
 });
 
+test('Add automatically puts a confident timeline suggestion on the timeline and leaves Roll Back available',async()=>{
+  const {store,query,domains,ana}=setup();
+  store.save('ai_suggestion_preferences',{id:'owner-preferences',suggestion_mode:'auto',suggestion_sensitivity:'conservative',auto_add_sensitive:true});
+  domains.provider=async input=>({metadata:{type:'meeting_note',people:['Fictional Ana']},tags:[],suggestions:[{
+    type:'add_moment',title:'Fictional first visit',payload:{title:'Fictional first visit',description:'A clear dated event',happened_at:'2026-10-12',status:'past_fact',impact_level:2,confidence_date:9,confidence_truth:9,participants:['Fictional Ana']},evidence_quote:input.note.text,
+  }]});
+  const note=store.save('notes',{title:'Fictional visit',content:'Fictional Ana visited on 12 October 2026.'});
+  const result=await domains.invoke('process-note',{note_id:note.id});
+  assert.equal(result.processed,1);
+  const item=query.rows('review_queue')[0],moment=query.rows('moments')[0];
+  assert.equal(item.status,'auto_applied_unreviewed');
+  assert.equal(item.target_entity_id,moment.id);
+  assert.equal(moment.title,'Fictional first visit');
+  assert.equal(moment.source_note_id,note.id);
+  assert.deepEqual(query.rows('moment_participants').map(p=>p.person_id),[ana.id]);
+  const rolledBack=await domains.invoke('review-queue-bulk',{action:'rollback',scope:{ids:[item.id]}});
+  assert.equal(rolledBack.succeeded,1);
+  assert.equal(query.rows('moments').length,0);
+});
+
+test('Ask before adding and low confidence leave a timeline suggestion out of the timeline',async()=>{
+  for(const [mode,confidence] of [['ask',9],['auto',5]]){
+    const {store,query,domains}=setup();
+    store.save('ai_suggestion_preferences',{id:'owner-preferences',suggestion_mode:mode,suggestion_sensitivity:'conservative',auto_add_sensitive:true});
+    domains.provider=async input=>({metadata:{type:'meeting_note'},tags:[],suggestions:[{type:'add_moment',title:'Fictional visit',payload:{title:'Fictional visit',happened_at:'2026-10-12',status:'past_fact',confidence_date:confidence,confidence_truth:confidence,participants:[]},evidence_quote:input.note.text}]});
+    const note=store.save('notes',{title:'Fictional visit',content:'A fictional visit happened on 12 October 2026.'});
+    await domains.invoke('process-note',{note_id:note.id});
+    assert.equal(query.rows('review_queue')[0].status,'pending_review');
+    assert.equal(query.rows('moments').length,0);
+  }
+});
+
 test('what processing writes does not trigger it again; a changed text does; notes from before the start never',async()=>{
   const {store,query,domains,calls}=setup(),processing=new NoteProcessing({store,query,domains,device:'vps'});
   const old=store.save('notes',{title:'Imported',content:'Processed long ago in Menerio, fictional.',updated_at:'2026-09-01T00:00:00Z'});
