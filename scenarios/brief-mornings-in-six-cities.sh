@@ -143,7 +143,7 @@ first_setup() { # <zone> <language> <name>
     "$(quoted_json "$1")" "$(quoted_json "$2")" >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/.setup-answer.json")" = 200 ] ||
     fail "the installed notebook would not take the setup of $3: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-300)"
-  say "the setup answered: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-300)"
+  say "the setup answered, its brief part: $("$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify(d.brief||null))' "$EVIDENCE/.setup-answer.json")"
   if [ "$(json_value "$EVIDENCE/.setup-answer.json" brief.sent 2>/dev/null)" = true ]; then
     # shellcheck disable=SC2317,SC2329  # asked by wait_for
     first_brief_came() {
@@ -245,6 +245,10 @@ one_city() { # <id> <name> <zone> <language>
     sleep "$LATE_COPY_WAIT"
   else
     say "$name: no brief reached Telegram within $ARRIVE_WITHIN s; the checking part says so"
+    say "$name: Telegram received: $("$NODE" -e 'for(const m of JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")))console.log(JSON.stringify(m.text.slice(0,200)))' "$EVIDENCE/messages-$id.json")"
+    say "$name: Hermes' record of its routines:"
+    in_server_as_hermes sh -c 'cat "$HERMES_HOME/cron/jobs.json"' 2>&1 | cut -c1-1500 >&2 || true
+    in_server_as_hermes hermes cron runs 2>&1 | tail -n 15 >&2 || true
   fi
   keep_the_messages "$start" "$EVIDENCE/messages-$id.json"
 
@@ -265,6 +269,7 @@ try{let d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(d&&d.data!==und
 fs.writeFileSync(process.argv[2],text.endsWith("\n")||!text?text:text+"\n");
 ' "$EVIDENCE/.sent.json" "$EVIDENCE/brief-$id.txt"
   say "$name: kept $(wc -c <"$EVIDENCE/brief-$id.txt") bytes of the brief and $("$NODE" -pe 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).length' "$EVIDENCE/messages-$id.json") messages"
+  say "$name: the brief as kept begins: $(head -c 300 "$EVIDENCE/brief-$id.txt" | tr '\n' '|')"
   server_pause_job "$job" "brief-$id"
 }
 
@@ -287,10 +292,11 @@ act() {
   # finds, so the first city's zone is told the way every later one is, in its own round.
   first_setup "$first_zone" "$first_lang" "$first_name"
   pause_all_but_the_brief "$(brief_job_id)"
-  while IFS='|' read -r id name zone lang; do
+  # fd 3: the commands run inside the server read standard input and would eat the list of cities.
+  while IFS='|' read -r id name zone lang <&3; do
     [ -n "$id" ] || continue
     one_city "$id" "$name" "$zone" "$lang"
-  done <<<"$CITIES"
+  done 3<<<"$CITIES"
   server_telegram_snapshot
   rm -f "$EVIDENCE"/.[a-z]*
 }
