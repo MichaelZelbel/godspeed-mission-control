@@ -283,8 +283,9 @@ act() {
   start_the_feed_server
   IFS='|' read -r _ first_name first_zone first_lang <<<"$(printf '%s\n' "$CITIES" | head -n 1)"
   phase "$first_name: the first setup, with the brief's hour and language"
+  # The Telegram setup wrote the installation (Etc/UTC) before this, and the setup keeps an installation it
+  # finds, so the first city's zone is told the way every later one is, in its own round.
   first_setup "$first_zone" "$first_lang" "$first_name"
-  CURRENT_ZONE=$first_zone
   pause_all_but_the_brief "$(brief_job_id)"
   while IFS='|' read -r id name zone lang; do
     [ -n "$id" ] || continue
