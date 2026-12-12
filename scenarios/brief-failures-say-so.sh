@@ -23,6 +23,7 @@
 # Telegram stand-in is the installed one (docker/test/fake-telegram.py with --refuse).
 # THE CLOCK IS MOVED BY WRITING, as scenarios/missed-routine.sh does it: the brief job's last run is
 # written 11, 31 and 41 minutes into the past in Hermes' own list of jobs.
+# The evening run of the connection check is the routine "Evening connection check" (ticket 17).
 # Every mailbox, address and calendar here is invented (example.invalid, loopback).
 #
 #   bash scenarios/brief-failures-say-so.sh candidate/2.0.0-beta.44
@@ -34,6 +35,7 @@
 #   tg-c-brief.json, tg-c-11.json, tg-c-31.json, tg-c-41.json
 #                                the Telegram stand-in's whole record after each step
 #   kept-a.json, kept-b.json, kept-c-brief.json, kept-c-41.json   GET /api/brief/sent after each step
+#   day-file-c-41.json           the day's file of the brief as sent, which holds the delivery check's resends
 #   collection-status-a.json     the collection's status for round A
 #   ai-log.jsonl, marks.json     every request the AI stand-in received, and when round B's brief ended
 #   hermes-jobs-c-brief.json, hermes-jobs-c-11.json, hermes-jobs-c-31.json, hermes-jobs-c-41.json
@@ -49,7 +51,7 @@ scenario_arguments "$@"
 BRIEF='Morning brief'
 COLLECT='Brief collection'
 DELIVERY_CHECK='Brief delivery check'
-CONNECTION_CHECK='Daily connection check'
+EVENING_CHECK='Evening connection check'
 ANY_END='ok|error|failed|delivery_failed'
 SOURCES_PORT=47900
 AI_PORT=47951
@@ -82,6 +84,12 @@ server_get() { # <path> <answer file>: the code
 keep_brief_as_kept() { # <name>
   [ "$(server_get /api/brief/sent "$EVIDENCE/kept-$1.json")" = 200 ] ||
     fail "the server's notebook would not give the brief as kept ($1): $(tr -d '\n' <"$EVIDENCE/kept-$1.json" | cut -c1-200)"
+}
+# The day's file of the brief as sent (core/brief-sent.mjs): the delivery check's resends are written there,
+# and the notebook's own answer to GET /api/brief/sent does not carry them.
+keep_day_file() { # <name>
+  in_scene sh -c 'cat "$(ls -t "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json | head -n 1)"' >"$EVIDENCE/day-file-$1.json" ||
+    fail "the brief's day file could not be read ($1)"
 }
 keep_telegram() { # <name>
   server_telegram_record "$EVIDENCE/tg-$1.json"
@@ -188,9 +196,9 @@ act() {
     fail "Settings on the server refused the AI stand-in: $(tr -d '\n' <"$EVIDENCE/.provider.answer" | cut -c1-200)"
   cp "$HERE/../notebook/core/brief-words.json" "$EVIDENCE/words.json" 2>/dev/null ||
     fail 'the stage has no notebook/core/brief-words.json to keep'
-  settings_say '{"operation":"language","language":"de","code":"de"}' 'the brief in German'
-  settings_say "{\"operation\":\"calendar-add\",\"label\":\"Arbeit\",\"url\":\"https://localhost:$SOURCES_PORT/arbeit.ics\"}" 'the calendar Arbeit'
-  settings_say "{\"operation\":\"calendar-add\",\"label\":\"Familie\",\"url\":\"https://localhost:$SOURCES_PORT/familie.ics\"}" 'the calendar Familie'
+  settings_say '{"op":"language","language":"de"}' 'the brief in German'
+  settings_say "{\"op\":\"calendar-add\",\"label\":\"Arbeit\",\"url\":\"https://localhost:$SOURCES_PORT/arbeit.ics\"}" 'the calendar Arbeit'
+  settings_say "{\"op\":\"calendar-add\",\"label\":\"Familie\",\"url\":\"https://localhost:$SOURCES_PORT/familie.ics\"}" 'the calendar Familie'
   server_table jobs "$EVIDENCE/jobs-before.json"
   server_has_job "$BRIEF" "$EVIDENCE/jobs-before.json" || {
     printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-ask.json"
@@ -198,7 +206,7 @@ act() {
       fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
     server_table jobs "$EVIDENCE/jobs-before.json"
   }
-  for name in "$BRIEF" "$COLLECT" "$DELIVERY_CHECK" "$CONNECTION_CHECK"; do
+  for name in "$BRIEF" "$COLLECT" "$DELIVERY_CHECK" "$EVENING_CHECK"; do
     server_has_job "$name" "$EVIDENCE/jobs-before.json" || fail "the installed server has no routine called \"$name\""
   done
   server_pause_all_jobs
@@ -213,7 +221,7 @@ act() {
   server_run_job a-brief "$BRIEF" 1800 "$ANY_END"
   keep_telegram a-brief
   keep_brief_as_kept a
-  server_run_job a-check "$CONNECTION_CHECK" 600 "$ANY_END"
+  server_run_job a-check "$EVENING_CHECK" 600 "$ANY_END"
   keep_telegram a-check
 
   phase 'B: the AI account out of credit'
@@ -241,6 +249,7 @@ act() {
     keep_hermes_jobs "c-$minutes"
   done
   keep_brief_as_kept c-41
+  keep_day_file c-41
   in_server rm -f "$REFUSE_FILE"
 
   in_scene cat "$SCENE/ai-log.jsonl" >"$EVIDENCE/ai-log.jsonl" 2>/dev/null || : >"$EVIDENCE/ai-log.jsonl"
@@ -277,17 +286,18 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const brief=got[got.length-1];
  const lines=brief.split("\n").map(l=>l.trim()).filter(Boolean);
  const last=lines[lines.length-1];
- const read_=word("closing.read").trim(),notRead=word("closing.not-read").trim();
- if(!last.startsWith(read_))wrong(R,"the brief does not end with the closing line (its last line is: "+last.slice(0,160)+")");
+ const prefix=key=>word(key).split("{list}")[0].trim();
+ const read_=prefix("closing.read"),notRead=prefix("closing.not-read");
+ if(!last.startsWith(read_)&&!last.startsWith(notRead))wrong(R,"the brief does not end with the closing line (its last line is: "+last.slice(0,160)+")");
  const at=last.indexOf(notRead);
  if(at<0)wrong(R,"the closing line has no \""+notRead+"\" part, though Gmail and two calendars were not read: "+last.slice(0,200));
- const readPart=last.slice(read_.length,at),notPart=last.slice(at+notRead.length);
+ const readPart=last.startsWith(read_)?last.slice(0,at):"",notPart=last.slice(at+notRead.length);
  const names=["Gmail","Arbeit","Familie"];
  for(const n of names)if(readPart.includes(n))wrong(R,n+" stands after \""+read_+"\" in the closing line though it could not be read: "+last.slice(0,200));
  const where=names.map(n=>[n,notPart.indexOf(n)]);
  for(const [n,i] of where)if(i<0)wrong(R,n+" is missing after \""+notRead+"\" in the closing line: "+last.slice(0,200));
  const sorted=[...where].sort((a,b)=>a[1]-b[1]);
- const reasons=KINDS.map(k=>pattern(word("closing.reason."+k)));
+ const reasons=[...KINDS,"not-collected","earlier"].map(k=>pattern(word("closing.reason."+k)));
  sorted.forEach(([n,i],k)=>{
   const part=notPart.slice(i,k+1<sorted.length?sorted[k+1][1]:undefined);
   if(!reasons.some(re=>re.test(flat(part))))wrong(R,n+" stands after \""+notRead+"\" with no reason from the table: "+part.slice(0,160));
@@ -304,7 +314,8 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const R="round B (the AI account out of credit)";
  const got=fresh(json("tg-b-brief.json"),json("tg-a-check.json"));
  if(!got.length)wrong(R,"Telegram received nothing, so a brief that could not be written looks like a quiet morning");
- const sentence=pattern(word("failure.ai-credit"));
+ const named=pattern(word("failure.ai-credit")),unnamed=pattern(word("failure.ai-credit-unnamed"));
+ const sentence={test:t=>named.test(t)||unnamed.test(t)};
  if(got.length!==1)wrong(R,"Telegram received "+got.length+" messages, not only the failure sentence");
  if(!sentence.test(flat(got[0])))wrong(R,"the message Telegram received is not the prewritten sentence \"failure.ai-credit\": "+got[0].slice(0,200));
  const day=kept("kept-b.json");
@@ -343,9 +354,9 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const accepted=fresh(r31,r11);
  if(accepted.length!==1)wrong(R,"the second resend was not accepted ("+accepted.length+" new messages after the 31-minute step)");
  if((r31.refused||[]).length!==2)wrong(R,"the second resend was refused too");
- const day=kept("kept-c-41.json");
- const tries=Array.isArray(day&&day.delivery)?day.delivery:Object.values((day&&day.delivery)||{}).find(Array.isArray);
- if(!tries||tries.length<2)wrong(R,"the day\x27s record does not list the tries of the delivery");
+ const dayFile=json("day-file-c-41.json"),tries=Array.isArray(dayFile.resends)?dayFile.resends:[];
+ if(tries.length!==2)wrong(R,"the day\x27s record lists "+tries.length+" resends, not two");
+ if(tries[1].ok!==true)wrong(R,"the day\x27s record does not say the second resend was accepted");
 }
 console.log("ok");
 '
@@ -356,7 +367,7 @@ check() { # <evidence folder>
   need_node
   kept_all "$folder" 'what the failed briefs left' words.json marks.json ai-log.jsonl collection-status-a.json \
     tg-start.json tg-a-brief.json tg-a-check.json tg-b-brief.json tg-b-chat.json tg-c-brief.json tg-c-11.json tg-c-31.json tg-c-41.json \
-    kept-a.json kept-b.json kept-c-41.json hermes-jobs-c-brief.json
+    kept-a.json kept-b.json kept-c-41.json day-file-c-41.json hermes-jobs-c-brief.json
   if ! reason=$("$NODE" -e "$CHECK_NODE" "$folder" "${SERVER_TELEGRAM_OWNER:-31415}" 2>&1 >/dev/null); then
     fail "$reason"
   fi

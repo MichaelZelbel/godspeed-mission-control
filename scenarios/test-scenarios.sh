@@ -6996,15 +6996,16 @@ bf_good() { # <folder>
   rm -rf "$1"; mkdir -p "$1"
   node -e "$BF_PRELUDE"'
 const word=(de)=>({de});
-const words={"closing.read":word("Gelesen:"),"closing.not-read":word("Nicht gelesen:"),
- "closing.reason.not-connected":word("nicht verbunden"),"closing.reason.refused":word("der Zugang wurde abgelehnt"),
- "closing.reason.unreachable":word("der Server antwortet nicht"),"closing.reason.not-a-calendar":word("das ist kein Kalender"),
+const words={"closing.read":word("Gelesen: {list}."),"closing.not-read":word("Nicht gelesen: {list}."),
+ "closing.reason.not-connected":word("nicht verbunden"),"closing.reason.refused":word("der Dienst hat abgelehnt"),"closing.reason.not-collected":word("nicht gesammelt"),"closing.reason.earlier":word("zuletzt am {day}"),
+ "closing.reason.unreachable":word("sie war nicht erreichbar"),"closing.reason.not-a-calendar":word("das ist kein Kalender"),
  "closing.reason.not-supported":word("hier nicht möglich"),"closing.reason.timeout":word("zu langsam"),"closing.reason.failed":word("fehlgeschlagen"),
- "failure.ai-credit":word("Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei {provider} hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.")};
+ "failure.ai-credit":word("Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei {provider} hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief."),
+ "failure.ai-credit-unnamed":word("Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto hat kein Guthaben mehr. Lade Guthaben auf und frage mich nach dem Brief.")};
 W("words.json",words);
-const briefA="Guten Morgen.\n\nHeute um 09:00: Besprechung.\n\nGelesen: dein Notizbuch und Tagebuch. Nicht gelesen: Gmail (der Zugang wurde abgelehnt), Kalender Arbeit (der Zugang wurde abgelehnt), Kalender Familie (der Server antwortet nicht).";
+const briefA="Guten Morgen.\n\nHeute um 09:00: Besprechung.\n\nGelesen: dein Notizbuch und Tagebuch. Nicht gelesen: Gmail (der Dienst hat abgelehnt), Arbeit (der Dienst hat abgelehnt), Familie (sie war nicht erreichbar).";
 const check="Gmail und der Kalender Arbeit sind nicht mehr verbunden. Morgen früh fehlen sie im Brief.";
-const sentence="Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei OpenRouter hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.";
+const sentence="Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei 127.0.0.1 hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.";
 const msg=(text,n)=>({chat_id:OWNER,text,message_id:100+n,buttons:[],t:1});
 const ask=(refused)=>refused?{method:"sendMessage",authorized:true,chat_id:OWNER,refused:true,code:403}:{method:"sendMessage",authorized:true,chat_id:OWNER};
 const rec=(sent,requests,refused)=>Object.assign({sent,requests,edits:[],calls:{},deleted:[],actions:[]},refused.length?{refused}:{});
@@ -7021,10 +7022,11 @@ W("tg-c-brief.json",rec(chat,[...sends,ask(true)],[refusal]));
 W("tg-c-11.json",rec(chat,[...sends,ask(true),ask(true)],[refusal,refusal]));
 W("tg-c-31.json",rec([...chat,msg(briefA,7)],[...sends,ask(true),ask(true),ask()],[refusal,refusal]));
 W("tg-c-41.json",rec([...chat,msg(briefA,7)],[...sends,ask(true),ask(true),ask()],[refusal,refusal]));
-W("kept-a.json",{data:{day:"2026-12-11",text:briefA}});
-W("kept-b.json",{data:{day:"2026-12-11",text:sentence,failed:true}});
-W("kept-c-brief.json",{data:{day:"2026-12-11",text:briefA}});
-W("kept-c-41.json",{data:{day:"2026-12-11",text:briefA,delivery:{tries:[{at:"2026-12-11T09:41:00Z",ok:false},{at:"2026-12-11T10:01:00Z",ok:true}]}}});
+W("kept-a.json",{day:"2026-12-11",text:briefA,delivery:"telegram"});
+W("kept-b.json",{day:"2026-12-11",text:sentence,failed:true,delivery:"notebook"});
+W("kept-c-brief.json",{day:"2026-12-11",text:briefA,delivery:"telegram"});
+W("kept-c-41.json",{day:"2026-12-11",text:briefA,delivery:"telegram"});
+W("day-file-c-41.json",{day:"2026-12-11",text:briefA,delivery:"telegram",resends:[{at:"2026-12-11T09:41:00Z",ok:false},{at:"2026-12-11T10:01:00Z",ok:true}]});
 W("collection-status-a.json",{sources:[{source:"gmail",ok:false,error_kind:"refused"}]});
 W("marks.json",{b_brief_end:1000});
 W("ai-log.jsonl",[{t:900,message:"the brief that was refused"},{t:2000,message:"[godspeed-brief] "+sentence+"\n\nHallo"},{t:3000,message:"Danke"}].map(x=>JSON.stringify(x)).join("\n")+"\n");
@@ -7043,9 +7045,9 @@ passes 'brief-failures-say-so: a folder where every round worked passes' brief-f
 bf_case 'brief-failures-say-so: a round A brief that names Gmail after the word for Read is refused' 'round A' \
   'const k=J("kept-a.json"),t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gelesen: dein","Gelesen: Gmail, dein");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A that never names Gmail among what was not read is refused' 'Gmail is missing after' \
-  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gmail (der Zugang wurde abgelehnt), ","");W("tg-a-brief.json",t);'
+  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gmail (der Dienst hat abgelehnt), ","");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A source without a reason is refused' 'with no reason' \
-  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Kalender Familie (der Server antwortet nicht)","Kalender Familie");W("tg-a-brief.json",t);'
+  'const t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Familie (sie war nicht erreichbar)","Familie");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A brief that does not end with the closing line is refused' 'does not end with the closing line' \
   'const t=J("tg-a-brief.json");t.sent[1].text+="\n\nBis morgen.";W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A without the connection check message is refused' 'connection check sent 0 messages' \
@@ -7059,7 +7061,7 @@ bf_case 'brief-failures-say-so: a round B message that is not the prewritten sen
 bf_case 'brief-failures-say-so: a round B that also sent a second message is refused' 'not only the failure sentence' \
   'const t=J("tg-b-brief.json");t.sent.push({chat_id:OWNER,text:"Noch ein Brief",message_id:300,buttons:[],t:1});W("tg-b-brief.json",t);'
 bf_case 'brief-failures-say-so: a round B day record that does not say failed is refused' 'failed: true' \
-  'const k=J("kept-b.json");k.data.failed=false;W("kept-b.json",k);'
+  'const k=J("kept-b.json");k.failed=false;W("kept-b.json",k);'
 bf_case 'brief-failures-say-so: a round B where the AI stand-in received a call before Hallo is refused' 'call(s) after the refused brief and before' \
   'W("ai-log.jsonl",fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").replace("{\"t\":2000","{\"t\":1500,\"message\":\"unasked\"}\n{\"t\":2000"));'
 bf_case 'brief-failures-say-so: a round B where Danke still carries the failure sentence is refused' 'request for "Danke" still carries' \
@@ -7076,8 +7078,8 @@ bf_case 'brief-failures-say-so: a round C where the second resend is not accepte
   'const t=J("tg-c-31.json");t.sent.pop();W("tg-c-31.json",t);W("tg-c-41.json",t);'
 bf_case 'brief-failures-say-so: a round C where Hermes recorded no failed delivery is refused' 'did not record the brief' \
   'W("hermes-jobs-c-brief.json",{jobs:[{name:"Morning brief",last_status:"ok"}]});'
-bf_case 'brief-failures-say-so: a round C day record that lists no tries is refused' 'does not list the tries' \
-  'const k=J("kept-c-41.json");delete k.data.delivery;W("kept-c-41.json",k);'
+bf_case 'brief-failures-say-so: a round C day record that lists no tries is refused' 'lists 0 resends' \
+  'const k=J("day-file-c-41.json");delete k.resends;W("day-file-c-41.json",k);'
 bf_nowords="$BF-nowords"; bf_good "$bf_nowords"; rm -f "$bf_nowords/words.json"
 refuses 'brief-failures-say-so: a folder without words.json is refused' brief-failures-say-so "$bf_nowords" 'words.json is not in what the scenario kept'
 bf_nolog="$BF-nolog"; bf_good "$bf_nolog"; rm -f "$bf_nolog/ai-log.jsonl"
