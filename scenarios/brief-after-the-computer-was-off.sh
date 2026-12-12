@@ -49,20 +49,28 @@ COLLECTION_JOB='Brief collection'
 CALENDAR_LABEL=Work
 MARKER=Quillfeather
 SOURCES_PORT=47443
-SOURCES_HOST=calendar.example.invalid
-CALENDAR_PATH=/calendar/private-scenario-0000/work.ics
-CALENDAR_URL="https://$SOURCES_HOST:$SOURCES_PORT$CALENDAR_PATH"
+CALENDAR_PATH=/work.ics
+CALENDAR_URL="https://localhost:$SOURCES_PORT$CALENDAR_PATH"
 AI_PORT=47441
-SOURCES_IN_SERVER=/tmp/scenario-sources
+# Inside the server container: the stand-ins' own folder (lost with the container), and the folder that
+# survives its restarts (the test authority and the CA bundle the server trusts).
+SCENE=/tmp/scenario-brief-late
+KEEP=/opt/data/scenario-brief-late
+COMPOSE_SOURCES=compose.scenario-brief-sources.yaml
 WORKSPACE_IN_SERVER=/opt/data/full-candidate/workspace
 
-# This scenario's compose file joins every start of the server, the Telegram setup's included, so the
-# server keeps trusting the sources' stand-in however often the container is made again.
+# The server's own Compose project plus this scenario's file once it is written, so that every later
+# recreation (the Telegram setup's) keeps the server trusting the calendars' test authority.
+SOURCES_COMPOSE=no
 server_compose() {
   local extra=()
-  [ ! -f "$SERVER_DIR/compose.scenario-sources.yaml" ] || extra=(-f "$SERVER_DIR/compose.scenario-sources.yaml")
+  [ "$SOURCES_COMPOSE" = yes ] && extra=(-f "$SERVER_DIR/$COMPOSE_SOURCES")
   sudo docker compose -p godspeed-mission-control --project-directory "$SERVER_DIR" -f "$SERVER_DIR/compose.yaml" \
     ${extra[@]+"${extra[@]}"} --env-file "$SERVER_DIR/.env" "$@"
+}
+in_scene() { in_server_as_hermes "$@"; }
+put_in_server() { # <host file> <path in the container>
+  in_server_as_hermes sh -c 'cat >"$1"' sh "$2" <"$1" || fail "the server would not take $2"
 }
 
 # The clock of the zone, worked out on the runner (the server shares its clock): the time three hours
@@ -119,12 +127,11 @@ keep_jobs() { # <file>: Hermes's record of its jobs
 job_field() { # <jobs json file> <job id> <field>
   "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),l=Array.isArray(d)?d:d.jobs||[],j=l.find(v=>v&&v.id===process.argv[2]);process.stdout.write(j&&j[process.argv[3]]!=null?String(j[process.argv[3]]):"")' "$1" "$2" "$3"
 }
-# The notebook's settings for the brief. The operation is named in the three ways the notebook's
-# routes name one (ticket 18 of this release names the route and its operations, not the key).
-brief_settings() { # <operation> <extra JSON fields, without braces> <answer file>
-  printf '{"operation":"%s","type":"%s","op":"%s"%s}\n' "$1" "$1" "$1" "${2:+,$2}" >"$EVIDENCE/.brief-settings.json"
-  [ "$(server_post /api/brief/settings "$EVIDENCE/.brief-settings.json" "$3")" = 200 ] ||
-    fail "Settings would not take the brief's operation $1: $(tr -d '\n' <"$3" | cut -c1-200)"
+# One operation of the brief's Settings (notebook/core/brief-settings.mjs): {"op": ..., ...}.
+brief_settings() { # <JSON> <answer file>
+  printf '%s\n' "$1" >"$EVIDENCE/.brief-settings.json"
+  [ "$(server_post /api/brief/settings "$EVIDENCE/.brief-settings.json" "$2")" = 200 ] ||
+    fail "Settings would not take the brief's operation: $(tr -d '\n' <"$2" | cut -c1-200)"
 }
 set_the_brief_time() { # <HH:MM> <label>: the brief's routine, on, at that time, through Settings
   printf '{"id":%s,"calendar":{"time":%s},"paused":false}\n' "$(quoted_json "$BRIEF_ID")" "$(quoted_json "$1")" >"$EVIDENCE/.brief-time.json"
@@ -132,59 +139,40 @@ set_the_brief_time() { # <HH:MM> <label>: the brief's routine, on, at that time,
     fail "Settings would not set the morning brief to $1: $(tr -d '\n' <"$EVIDENCE/brief-time-$2.json" | cut -c1-200)"
 }
 sources_set() { # <file>: the answers the sources' stand-in gives from now on
-  sudo docker cp "$1" "$(server_container):$SOURCES_IN_SERVER/sources.json" || fail "the sources' stand-in could not be given its answers"
+  put_in_server "$1" "$SCENE/sources.json"
 }
 
 # ---------------------------------------------------------------------------- the stand-ins
-prepare_the_sources() {
-  SOURCES_DIR=$(mktemp -d) || fail 'the folder for the test authority could not be made'
-  trap 'rm -rf "$SOURCES_DIR"' EXIT
-  local dir=$SOURCES_DIR bundle=/etc/ssl/certs/ca-certificates.crt
-  [ -s "$bundle" ] || fail "the system's certificates ($bundle) are not on this runner, so the server's bundle cannot be made"
-  {
-    openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=Godspeed scenario test authority' -days 1 \
-      -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$dir/ca-key.pem" -out "$dir/ca.pem" &&
-      openssl req -newkey rsa:2048 -nodes -subj "/CN=$SOURCES_HOST" -keyout "$dir/key.pem" -out "$dir/server.csr" &&
-      printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' "$SOURCES_HOST" >"$dir/server.ext" &&
-      openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca-key.pem" -CAcreateserial -days 1 -out "$dir/cert.pem" -extfile "$dir/server.ext"
-  } >"$dir/openssl.log" 2>&1 || fail 'the test authority and its certificate could not be made'
-  cat "$bundle" "$dir/ca.pem" >"$dir/bundle.pem"
-  sudo tee "$SERVER_DIR/compose.scenario-sources.yaml" >/dev/null <<EOF_COMPOSE || fail 'the server could not be told to trust the sources stand-in'
-services:
-  godspeed:
-    extra_hosts:
-      - "$SOURCES_HOST:127.0.0.1"
-    volumes:
-      - "$dir/ca.pem:/tmp/scenario-sources-ca.pem:ro"
-      - "$dir/bundle.pem:/tmp/scenario-sources-bundle.pem:ro"
-    environment:
-      NODE_EXTRA_CA_CERTS: /tmp/scenario-sources-ca.pem
-      SSL_CERT_FILE: /tmp/scenario-sources-bundle.pem
-      REQUESTS_CA_BUNDLE: /tmp/scenario-sources-bundle.pem
-EOF_COMPOSE
+tls_in_server() {
+  local tls=$EVIDENCE/.tls
+  rm -rf "$tls"
+  "$NODE" "$HERE/brief-sources-fixture.mjs" certs "$tls" || fail 'the calendars stand-in could not make its test authority (it needs the openssl command)'
+  in_server mkdir -p "$KEEP/tls" && in_server chown -R hermes "$KEEP" || fail 'the server has no place for the test authority'
+  put_in_server "$tls/ca.pem" "$KEEP/tls/ca.pem"
+  put_in_server "$tls/server.key" "$KEEP/tls/server.key"
+  put_in_server "$tls/server.pem" "$KEEP/tls/server.pem"
+  in_scene sh -c 'cat /etc/ssl/certs/ca-certificates.crt "$1/tls/ca.pem" >"$1/ca-bundle.pem"' sh "$KEEP" ||
+    fail "the server has no system certificates to put the test authority beside"
+  rm -rf "$tls"
+  printf 'services:\n  godspeed:\n    environment:\n      NODE_EXTRA_CA_CERTS: %s/tls/ca.pem\n      SSL_CERT_FILE: %s/ca-bundle.pem\n      REQUESTS_CA_BUNDLE: %s/ca-bundle.pem\n' \
+    "$KEEP" "$KEEP" "$KEEP" | sudo tee "$SERVER_DIR/$COMPOSE_SOURCES" >/dev/null ||
+    fail 'the server could not be told to trust the calendars stand-in'
+  SOURCES_COMPOSE=yes
 }
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+stand_in_ready() { in_scene test -f "$1"; }
 start_the_stand_ins() {
-  local container
-  container=$(server_container) && [ -n "$container" ] || fail 'the server has no container to start the stand-ins in'
+  in_scene mkdir -p "$SCENE" || fail 'the server has no place for the stand-ins'
+  for file in brief-sources-fixture.mjs brief-ai-fixture.mjs; do put_in_server "$HERE/$file" "$SCENE/$file"; done
   printf '{"/check":{"status":200,"type":"text/plain","body":"ok"}}\n' >"$EVIDENCE/.sources.json"
-  sudo docker exec "$container" mkdir -p -m 755 "$SOURCES_IN_SERVER" /tmp/scenario-brief-ai &&
-    sudo docker cp "$HERE/brief-sources-fixture.mjs" "$container:$SOURCES_IN_SERVER/brief-sources-fixture.mjs" &&
-    sudo docker cp "$SOURCES_DIR/cert.pem" "$container:$SOURCES_IN_SERVER/cert.pem" &&
-    sudo docker cp "$SOURCES_DIR/key.pem" "$container:$SOURCES_IN_SERVER/key.pem" &&
-    sudo docker cp "$EVIDENCE/.sources.json" "$container:$SOURCES_IN_SERVER/sources.json" &&
-    sudo docker cp "$HERE/brief-ai-fixture.mjs" "$container:/tmp/scenario-brief-ai/brief-ai-fixture.mjs" ||
-    fail 'the stand-ins could not be copied into the server'
-  sudo docker exec -i "$container" sh -c "
-    cd $SOURCES_IN_SERVER && nohup node brief-sources-fixture.mjs $SOURCES_PORT $SOURCES_IN_SERVER cert.pem key.pem </dev/null >server.log 2>&1 &
-    cd /tmp/scenario-brief-ai && nohup node brief-ai-fixture.mjs $AI_PORT </dev/null >server.log 2>&1 &
-    true" || fail 'the stand-ins could not be started in the server'
-  # shellcheck disable=SC2317,SC2329  # asked by wait_for
-  sources_standin_ready() { in_server test -s "$SOURCES_IN_SERVER/ready"; }
-  wait_for 30 "the sources' stand-in to listen" sources_standin_ready || fail "the sources' stand-in did not start in the server"
+  sources_set "$EVIDENCE/.sources.json"
+  in_scene sh -c 'cd "$1" && nohup node brief-sources-fixture.mjs serve "$2" "$1" "$3/tls" >sources.out 2>&1 </dev/null &' sh "$SCENE" "$SOURCES_PORT" "$KEEP"
+  in_scene sh -c 'cd "$1" && nohup node brief-ai-fixture.mjs "$2" >ai.out 2>&1 </dev/null &' sh "$SCENE" "$AI_PORT"
+  wait_for 60 'the calendars stand-in to listen' stand_in_ready "$SCENE/sources-ready" || fail 'the calendars stand-in did not start'
   # The server trusts it: one download the way the server's own program makes it.
-  in_server node -e 'require("https").get(process.argv[1],r=>process.exit(r.statusCode===200?0:1)).on("error",e=>{console.error(e.message);process.exit(1)})' \
-    "https://$SOURCES_HOST:$SOURCES_PORT/check" ||
-    fail "the server does not trust the sources' stand-in (the test authority is not in its certificates)"
+  in_scene node -e 'require("https").get(process.argv[1],r=>process.exit(r.statusCode===200?0:1)).on("error",e=>{console.error(e.message);process.exit(1)})' \
+    "https://localhost:$SOURCES_PORT/check" ||
+    fail "the server does not trust the calendars stand-in (the test authority is not in its certificates)"
 }
 connect_the_stand_in_ai() {
   printf '{"url":"http://127.0.0.1:%s/v1","key":"stand-in","model":"stand-in","routines":true}\n' "$AI_PORT" >"$EVIDENCE/.provider.json"
@@ -216,10 +204,10 @@ act() {
   need_node
   phase 'the server, installed from the stage'
   server_install
-  in_server cat /opt/godspeed/kit/notebook/core/brief-words.json >"$EVIDENCE/words.json" 2>/dev/null && [ -s "$EVIDENCE/words.json" ] ||
-    fail "the stage's brief words (notebook/core/brief-words.json) are not in the installed server"
+  cp "$HERE/../notebook/core/brief-words.json" "$EVIDENCE/words.json" 2>/dev/null ||
+    fail 'the stage has no notebook/core/brief-words.json to keep'
   phase 'the server trusts the sources stand-in, and the owner is on the Telegram stand-in'
-  prepare_the_sources
+  tls_in_server
   server_telegram_setup without-ai
   start_the_stand_ins
   phase "the zone $ZONE, the AI stand-in, and one calendar with an event today"
@@ -245,7 +233,7 @@ const ics=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Godspeed scenario//EN","BE
 require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/plain",body:"ok"},["'"$CALENDAR_PATH"'"]:{status:200,type:"text/calendar",body:ics}}));
 ' "$(plan_value "$today" day)" "$(plan_value "$today" next_day)" "$MARKER" "$EVIDENCE/.sources.json" || fail 'the calendar file could not be written'
   sources_set "$EVIDENCE/.sources.json"
-  brief_settings calendar-add "\"label\":\"$CALENDAR_LABEL\",\"name\":\"$CALENDAR_LABEL\",\"url\":\"$CALENDAR_URL\"" "$EVIDENCE/calendar-add.json"
+  brief_settings "{\"op\":\"calendar-add\",\"label\":\"$CALENDAR_LABEL\",\"url\":\"$CALENDAR_URL\"}" "$EVIDENCE/calendar-add.json"
   server_pause_all_jobs
   server_table jobs "$EVIDENCE/.jobs.json"
   BRIEF_ID=$(server_job_id "$BRIEF_JOB" "$EVIDENCE/.jobs.json")
@@ -274,7 +262,7 @@ require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/
   arrived_ms=$("$NODE" -p 'Date.now()')
   [ "$(server_get /api/brief/sent "$EVIDENCE/brief-late.json")" = 200 ] || fail "the notebook would not show the brief it kept (/api/brief/sent)"
   in_server cat "$WORKSPACE_IN_SERVER/.godspeed/brief-items/status.json" >"$EVIDENCE/status-late.json" 2>/dev/null || : >"$EVIDENCE/status-late.json"
-  in_server cat "$SOURCES_IN_SERVER/sources-requests.jsonl" >"$EVIDENCE/sources-requests.jsonl" 2>/dev/null || : >"$EVIDENCE/sources-requests.jsonl"
+  in_scene cat "$SCENE/sources-requests.jsonl" >"$EVIDENCE/sources-requests.jsonl" 2>/dev/null || : >"$EVIDENCE/sources-requests.jsonl"
   say 'The late brief is here; waiting 5 more minutes for anything else'
   sleep 300
   server_telegram_record "$EVIDENCE/telegram-late.json"
@@ -366,7 +354,7 @@ if(!Number.isFinite(collected)||calendar.ok===false)fail(`the calendar "${plan.c
 if(collected<plan.written_ms)fail(`the calendar was last collected at ${calendar.collected_at}, before the computer came back: the brief was written from old items`);
 if(collected>arrived)fail(`the calendar was collected at ${calendar.collected_at}, after the brief was sent`);
 const requests=read('sources-requests.jsonl').split('\n').filter(Boolean).map(line=>JSON.parse(line));
-if(!requests.some(r=>r.path===plan.calendar_path&&r.status===200&&r.t*1000>=plan.written_ms&&r.t*1000<=arrived))fail("the calendar's own server saw no download between the computer coming back and the brief being sent");
+if(!requests.some(r=>r.path===plan.calendar_path&&r.status===200&&r.t>=plan.written_ms&&r.t<=arrived))fail("the calendar's own server saw no download between the computer coming back and the brief being sent");
 if(plan.collection_job_id){
  const collection=jobIn('jobs-late.json',plan.collection_job_id);
  if(collection&&collection.last_run_at&&Date.parse(collection.last_run_at)>=plan.written_ms)fail('the collection routine ran, so the brief did not collect for itself');

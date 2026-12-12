@@ -4841,7 +4841,7 @@ fs.rmSync(folder,{recursive:true,force:true});fs.mkdirSync(folder,{recursive:tru
 const put=(file,value)=>fs.writeFileSync(path.join(folder,file),typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');
 const LATE='This brief is late: it was due at {due} and was written at {written}, because the computer was off or asleep.';
 const set='07:10',due=Date.UTC(2026,11,10,6,10),written=due+3*3600e3+20e3,arrived=written+95e3,marker='Quillfeather';
-const calendarPath='/calendar/private-scenario-0000/work.ics',briefJob='brief-job-1',collectionJob='collection-job-1';
+const calendarPath='/work.ics',briefJob='brief-job-1',collectionJob='collection-job-1';
 const lateLine=(d,w)=>LATE.replace('{due}',d).replace('{written}',w);
 const body='Good morning. '+marker+' planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
 let lateBrief=lateLine(set,'10:11')+'\n\n'+body;
@@ -4877,7 +4877,7 @@ put('telegram-late.json',{sent});
 put('telegram-ontime.json',{sent:sent.concat(onTimeSent)});
 put('brief-ontime.json',{day:'2026-12-10',text:onTimeText});
 put('status-late.json',[{source:'calendar-work',label:'Work',collected_at:collected,ok:true,error_kind:null,count:1,left_out:0}]);
-put('sources-requests.jsonl',JSON.stringify({path:'/check',status:200,time:'x',t:(written-4000e3)/1000})+'\n'+JSON.stringify({path:calendarPath,status:200,time:'x',t:(written+70e3)/1000})+'\n');
+put('sources-requests.jsonl',JSON.stringify({path:'/check',status:200,t:written-4000e3})+'\n'+JSON.stringify({path:calendarPath,status:200,t:written+70e3})+'\n');
 const job=(id,name,extra)=>({id,name,schedule:{kind:'cron',expr:'10 7 * * *'},...extra});
 const jobs=(brief,collection)=>({jobs:[brief,collection]});
 put('jobs-set.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{next_run_at:null})));
@@ -4938,14 +4938,13 @@ refuses 'no folder at all' brief-after-the-computer-was-off "$BOFF/nothing-here"
 if command -v openssl >/dev/null 2>&1; then
   SRC=$TMP/sources-fixture
   mkdir -p "$SRC"
-  (cd "$SRC" && MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
-    -keyout key.pem -out cert.pem >/dev/null 2>&1)
+  node "$HERE/brief-sources-fixture.mjs" certs "$SRC/tls" >/dev/null 2>&1
   printf '{"/a.ics":{"status":200,"type":"text/calendar","body":"HELLO"},"/down.ics":{"status":"drop"}}\n' >"$SRC/sources.json"
   SRC_PORT=$((20000 + RANDOM % 20000))
-  node "$HERE/brief-sources-fixture.mjs" "$SRC_PORT" "$SRC" "$SRC/cert.pem" "$SRC/key.pem" >"$SRC/server.log" 2>&1 &
+  node "$HERE/brief-sources-fixture.mjs" serve "$SRC_PORT" "$SRC" "$SRC/tls" >"$SRC/server.log" 2>&1 &
   SRC_PID=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SRC/ready" ] && break; sleep 0.5; done
-  S1=$(curl -sk "https://127.0.0.1:$SRC_PORT/a.ics")
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SRC/sources-ready" ] && break; sleep 0.5; done
+  S1=$(curl -sk "https://localhost:$SRC_PORT/a.ics")
   curl -sk "https://127.0.0.1:$SRC_PORT/down.ics" >/dev/null 2>&1
   S2=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$SRC_PORT/other.ics")
   printf '{"/a.ics":{"status":404,"type":"text/plain","body":"gone"}}\n' >"$SRC/sources.json"
