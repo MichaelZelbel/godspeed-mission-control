@@ -7192,7 +7192,7 @@ const put=(file,value)=>fs.writeFileSync(path.join(folder,file),typeof value==='
 const numbers=[1,2,3,4,5,6,7,9],base=Date.parse('2026-12-14T00:00:00Z');
 const day=n=>new Date(base+(n-1)*86400000).toISOString().slice(0,10);
 const plan=numbers.map(n=>({n,day:day(n),mail:'WOMMAIL'+n+'Z',event:'WOMEVENT'+n+'Z',story:'WOMSTORY'+n+'Z'}));
-put('plan.json',{base:'2026-12-14',days:plan});
+put('plan.json',{base:'2026-12-14',mail_port:47862,days:plan});
 put('markers.txt',plan.flatMap(d=>[d.mail,d.event,d.story]).join('\n')+'\n');
 for(const d of plan){
  const text=`Good morning.\n\nA decision is waiting for you\n${d.n===1?'Options: 1. Take the first path now. 2. Take the second path later. 3. Leave it for now.\n':''}\nMail ${d.mail} from a colleague.\nCalendar ${d.event} at 10:00.\nMakers ${d.story} was announced.\n\nRead: Gmail (1), calendar Work (1), Personal AI (1 feed).\n`;
@@ -7298,6 +7298,10 @@ refuses "day 1's brief no longer kept on day 9" brief-a-week-of-mornings "$W/day
 copy "$W/good" "$W/real-gmail"
 printf 'imap.server = "imaps://imap.gmail.com:993"\n' >"$W/real-gmail/mail-server-day-3.txt"
 refuses 'the mail account pointing at real Gmail' brief-a-week-of-mornings "$W/real-gmail" "morning 3 (2026-12-16): the mail account's settings name Gmail itself"
+
+copy "$W/good" "$W/wrong-port"
+printf 'imap.server = "imap://127.0.0.1:41999"\n' >"$W/wrong-port/mail-server-day-4.txt"
+refuses 'the mail account on another port than the stand-in' brief-a-week-of-mornings "$W/wrong-port" "morning 4 (2026-12-17): the mail account's settings do not name the mailbox stand-in's port 47862"
 
 copy "$W/good" "$W/no-account"
 printf 'no account.toml\n' >"$W/no-account/mail-server-day-2.txt"

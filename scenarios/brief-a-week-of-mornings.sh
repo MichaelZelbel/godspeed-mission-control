@@ -56,7 +56,7 @@ scenario_arguments "$@"
 
 # Morning 1 is NOW on a clock that is frozen at this moment, not a made-up future day: the Telegram add-on that sends the
 # keyboard of options compares the options record with Hermes' own timestamps, which are the machine's real time. Mornings
-# 2 and later are the following days at 07:00 Berlin.
+# 2 and later are the following days at 06:00 UTC (07:00 Berlin in winter, 08:00 in summer).
 WEEK_BASE=$(TZ=Europe/Berlin date +%F)
 WEEK_NOW0=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 WEEK_DAYS='1 2 3 4 5 6 7 9'
@@ -75,13 +75,13 @@ WEEK_TELEGRAM=no
 # The plan: for each morning its number, its date and the marker of its mail, its event and its story.
 # Day 9 is the ninth day after day 1 began, so the days between are the week the items are forgotten in.
 WEEK_PLAN='
-const base=Date.parse(process.argv[1]+"T00:00:00Z"),days=process.argv[2].split(" ").map(Number),now0=Date.parse(process.argv[3]);
+const base=Date.parse(process.argv[1]+"T00:00:00Z"),days=process.argv[2].split(" ").map(Number),now0=Date.parse(process.argv[3]),mailPort=Number(process.argv[4]||0);
 const date=n=>new Date(base+(n-1)*86400000).toISOString().slice(0,10);
-process.stdout.write(JSON.stringify({base:process.argv[1],days:days.map(n=>({n,day:date(n),at:n===1?new Date(now0).toISOString():date(n)+"T06:00:00Z",arrived:new Date(n===1?Math.min(Date.parse(date(n)+"T04:00:00Z"),now0-1800000):Date.parse(date(n)+"T04:00:00Z")).toISOString(),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
+process.stdout.write(JSON.stringify({base:process.argv[1],mail_port:mailPort,days:days.map(n=>({n,day:date(n),at:n===1?new Date(now0).toISOString():date(n)+"T06:00:00Z",arrived:new Date(n===1?Math.max(Date.parse(date(n)+"T00:00:00Z"),Math.min(Date.parse(date(n)+"T04:00:00Z"),now0-1800000)):Date.parse(date(n)+"T04:00:00Z")).toISOString(),event_at:new Date(n===1?now0+7200000:Date.parse(date(n)+"T09:00:00Z")).toISOString(),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
 '
 # What the sources hold on morning <n> (argv: plan file, n, sources out, inbox out, calendar path, feed path):
 # the calendar with that day's one event, the feed with story 1 and the new story of each day since, and the
-# inbox with every mail so far, each dated as it arrived (before 06:30 Berlin of its own day).
+# inbox with every mail so far, each dated as it arrived (day 1 at most 30 minutes before the clock of morning 1, the others at 04:00 UTC of their own day).
 WEEK_SOURCES='
 const fs=require("fs"),[planFile,nText,sourcesOut,inboxOut]=process.argv.slice(1);
 const plan=JSON.parse(fs.readFileSync(planFile,"utf8")),n=Number(nText),today=plan.days.find(d=>d.n===n);
@@ -93,8 +93,9 @@ const phrases=[
 const events=["team review","budget walk-through","design critique","planning session","vendor demo","retro","customer call","quarter review"];
 const stories=["orchard sensor firmware reaches version two","lantern theatre announces winter tour dates","granite bridge reopens after river repairs","harbour ferry adds a late crossing","violin maker opens a weekend workshop","meadow trail gets new signposts","clock tower restoration finishes early","glass studio shows a spring collection"];
 const senders=["Alex","Blake","Casey","Drew","Emery","Finley","Gray","Harper"];
+const stampAt=(iso,plus)=>new Date(Date.parse(iso)+plus).toISOString().replace(/[-:]/g,"").replace(/\.\d+Z$/,"Z");
 const stamp=(day,time)=>day.replaceAll("-","")+"T"+time+"Z";
-const vevent=(d,i)=>`BEGIN:VEVENT\r\nUID:wom-event-${d.n}@example.invalid\r\nDTSTAMP:${stamp(plan.days[0].day,"000000")}\r\nDTSTART:${stamp(d.day,"090000")}\r\nDTEND:${stamp(d.day,"093000")}\r\nSUMMARY:${d.event} ${events[i]}\r\nEND:VEVENT\r\n`;
+const vevent=(d,i)=>`BEGIN:VEVENT\r\nUID:wom-event-${d.n}@example.invalid\r\nDTSTAMP:${stamp(plan.days[0].day,"000000")}\r\nDTSTART:${stampAt(d.event_at,0)}\r\nDTEND:${stampAt(d.event_at,1800000)}\r\nSUMMARY:${d.event} ${events[i]}\r\nEND:VEVENT\r\n`;
 const event_=()=>`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//scenario//week of mornings//EN\r\n${plan.days.slice(0,at+1).map(vevent).join("")}END:VCALENDAR\r\n`;
 const item=(d,i)=>{
  const published=new Date(Date.parse(d.arrived)).toUTCString();
@@ -226,7 +227,7 @@ week_sources_are_set_up() {
 }
 
 # ------------------------------------------------------------------------------ one morning
-week_moment() { # <n> -> that day's 07:00 in Berlin, as the clock's moment (the winter hour is one hour ahead of UTC)
+week_moment() { # <n> -> the moment the clock is set to for that morning (morning 1: now; the others 06:00 UTC of their day)
   "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).days.find(x=>x.n===Number(process.argv[2]));process.stdout.write(d.at)' "$EVIDENCE/plan.json" "$1"
 }
 week_day() { # <n> -> its date
@@ -273,6 +274,11 @@ week_diagnose() { # <n>
 }
 week_morning() { # <n> <previous n, or none>
   local n=$1 previous=$2 day moment
+  if [ "$n" = 1 ]; then
+    # The clock of morning 1 is the real moment it starts, not the moment the run began (the install and the setup came between).
+    WEEK_NOW0=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+    "$NODE" -e "$WEEK_PLAN" "$WEEK_BASE" "$WEEK_DAYS" "$WEEK_NOW0" "$WEEK_MAIL_PORT" >"$EVIDENCE/plan.json" || fail 'the days of the week could not be planned again'
+  fi
   day=$(week_day "$n")
   moment=$(week_moment "$n")
   phase "morning $n, $day, the clock at $moment"
@@ -332,7 +338,7 @@ act() {
   need_node
   WEEK_TLS=$(mktemp -d) || fail 'a folder for the test authority could not be made'
   trap 'rm -rf "$WEEK_TLS"' EXIT
-  "$NODE" -e "$WEEK_PLAN" "$WEEK_BASE" "$WEEK_DAYS" "$WEEK_NOW0" >"$EVIDENCE/plan.json" || fail 'the days of the week could not be planned'
+  "$NODE" -e "$WEEK_PLAN" "$WEEK_BASE" "$WEEK_DAYS" "$WEEK_NOW0" "$WEEK_MAIL_PORT" >"$EVIDENCE/plan.json" || fail 'the days of the week could not be planned'
   ( for n in $WEEK_DAYS; do "$NODE" -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).days.find(d=>d.n===Number(process.argv[2]));console.log(p.mail+"\n"+p.event+"\n"+p.story)' "$EVIDENCE/plan.json" "$n"; done ) >"$EVIDENCE/markers.txt"
 
   phase 'a fresh Docker server, the test authority and the stand-in AI'
@@ -386,7 +392,7 @@ const briefText=file=>{
  const find=(v,depth)=>{if(typeof v==='string'&&depth===0)return v;if(!v||typeof v!=='object'||depth>3)return null;if(typeof v.text==='string')return v.text;for(const k of Object.keys(v)){const r=find(v[k],depth+1);if(r!==null)return r}return null};
  return find(d,0);
 };
-const plan=JSON.parse(read('plan.json')).days;
+const planFile=JSON.parse(read('plan.json')),plan=planFile.days;
 if(!plan.length||plan[0].n!==1)fail('the plan of the week does not begin with the first morning');
 
 // 1. Every morning's brief cites that day's markers and no marker of an earlier day.
@@ -455,6 +461,7 @@ for(const d of plan){
  const line=read(`mail-server-day-${d.n}.txt`);
  if(/imap\.gmail\.com|gmail\.com/i.test(line))fail(`morning ${d.n} (${d.day}): the mail account's settings name Gmail itself (${line.trim().slice(0,120)}), not the mailbox stand-in`);
  if(!/127\.0\.0\.1/.test(line))fail(`morning ${d.n} (${d.day}): the mail account's settings do not name 127.0.0.1 (${line.trim().slice(0,120)})`);
+ if(planFile.mail_port&&!line.includes('127.0.0.1:'+planFile.mail_port))fail(`morning ${d.n} (${d.day}): the mail account's settings do not name the mailbox stand-in's port ${planFile.mail_port} (${line.trim().slice(0,120)})`);
 }
 
 // 5. No collected item's words in a synced file.
