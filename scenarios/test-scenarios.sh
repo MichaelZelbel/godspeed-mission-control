@@ -4691,12 +4691,22 @@ EOF
   printf '{"id":"scheduled-brief","before_last_run_at":null,"data":[{"id":"scheduled-brief","last_run_at":"2026-11-06T10:01:00Z","last_status":"ok"}]}\n' >"$f/job-scheduled-brief.json"
   printf 'Morning brief: source=builtin\n' >"$f/brief-cron-runs.txt"
   first_day_brief_records "$f"
+  first_day_setup_brief "$f" 'Good morning. Your emergency-kit goal is saved, and today'"'"'s first step is the checklist.'
   printf '{"files":[{"file":"brief.txt","bytes":1,"sha256":"test"}]}\n' >"$f/manifest.json"
+}
+first_day_setup_brief() { # <folder> <first brief's text>: the first brief the setup wrote at 13:00 UTC, its hour 10:00 UTC (ticket 40)
+  cp "$ROOT/notebook/core/brief-words.json" "$1/words.json"
+  printf '{"brief_at":"10:00","set_up_ms":%s,"zone":"Etc/UTC","language":"en"}\n' "$(node -p 'Date.parse("2026-11-06T13:00:00Z")')" >"$1/setup-brief-plan.json"
+  node -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({day:"2026-11-06",text:process.argv[2]})+"\n")' "$1/setup-brief.json" "$2"
 }
 section first-day
 FD=$TMP/first-day
 first_day_good "$FD/good"
 passes 'fresh Docker first day makes useful verified work, a sparse-data brief, and matching Telegram delivery and reply' first-day "$FD/good" 'answered today'
+first_day_good "$FD/setup-brief-late"
+first_day_setup_brief "$FD/setup-brief-late" 'This brief is late: it was due at 10:00 and was written at 13:00, because the computer was off or asleep.
+Good morning. Your emergency-kit goal is saved.'
+refuses 'a first brief the setup wrote that says the computer was off (ticket 40)' first-day "$FD/setup-brief-late" 'says the computer was off'
 copy "$FD/good" "$FD/no-research"
 printf '[]\n' >"$FD/no-research/job-research.json"
 refuses 'a first day without research' first-day "$FD/no-research" 'research routine has no successful'
