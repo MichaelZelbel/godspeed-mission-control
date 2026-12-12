@@ -72,7 +72,7 @@ test("the hint and the chat's message come in Japanese, Portuguese and German to
  const answer=text=>matchAnswer(text,{root,now:NOW,zone:'UTC'});
  brief(root,{language:'ja'});
  assert.equal(JSON.parse(fs.readFileSync(file(root,'2026-12-10'),'utf8')).hint,'選択肢をタップするか、番号を入力してください。');
- assert.equal(answer('オプション2').words,'今朝のブリーフィングのオプション2を選びます：Call the landlord tomorrow.');
+ assert.equal(answer('オプション2').words,'今朝のブリーフィングの選択肢2を選びます: Call the landlord tomorrow.');
  brief(root,{language:'pt'});
  assert.equal(JSON.parse(fs.readFileSync(file(root,'2026-12-10'),'utf8')).hint,'Toque numa opção ou digite o número dela.');
  assert.equal(answer('opção 3').words,'Escolho a opção 3 do resumo desta manhã: Water the fictional garden today.');
