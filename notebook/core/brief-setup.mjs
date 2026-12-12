@@ -31,7 +31,7 @@ import {BRIEF_SCRIPT,BRIEF_JOB,isBriefJob,readNotebookRoutines} from './notebook
 import {cronOf,cronCalendar,calendarCron} from './routine-times.mjs';
 import {telegramInHermes,writeRoutineFiles} from './starting-routines.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
-import {jobsOf} from './brief-late.mjs';
+import {jobsOf,markAsked,dropAsked} from './brief-late.mjs';
 import {readConfigValue} from './hermes-config.mjs';
 import {words} from './brief-words.mjs';
 
@@ -123,11 +123,15 @@ export function briefStatus({store,home}){
 
 // The first brief, written now and delivered the way every one is. From the command line the run goes
 // on after the command has finished (Hermes' `cron run` waits for the whole run, minutes with an AI).
-export function startDetached(scheduler,id){
+// A person asked for it, so it leaves the mark that keeps the late line out (brief-late.mjs, ticket 40);
+// by: 'setup' or 'send-now'. A command that could not start takes its mark away.
+export function startDetached(scheduler,id,{by='setup'}={}){
  const zone=scheduler.store.get('settings','installation')?.timezone,env=assistantEnvironment({home:scheduler.home,workspace:scheduler.store.root});
  if(zone)env.HERMES_TIMEZONE=zone;
+ let asked=null;
+ try{if(jobsOf(scheduler.home).some(j=>j.id===id&&j.script===BRIEF_SCRIPT))asked=markAsked(scheduler.store.root,{by,job:id,now:scheduler.now?scheduler.now():Date.now()});}catch{}
  const child=spawn(scheduler.executable,['cron','run',id],{cwd:scheduler.store.root,env,detached:true,stdio:'ignore',windowsHide:true});
- child.on('error',()=>{});child.unref();
+ child.on('error',()=>{dropAsked(scheduler.store.root,asked);});child.unref();
  return {started:true,id};
 }
 
@@ -168,7 +172,7 @@ export function checked({hour,zone,language,observedState,area,stake,calendar,de
 // 'no' never. start: how that run starts (the notebook's own startRun by default).
 // Returns {routine, made, sent, elsewhere, said}.
 export async function setUpBrief(options={}){
- const {store,scheduler,send='new',say=()=>{},again=null,readers=false,start=id=>scheduler.startRun(id),now=new Date()}=options;
+ const {store,scheduler,send='new',say=()=>{},again=null,readers=false,start=(id,how)=>scheduler.startRun(id,how),now=new Date()}=options;
  const want=checked(options),said=[],tell=line=>{said.push(line);say(line);};
  const old=store.get('settings','installation');
  // The installation: a new one is this computer's, in the zone given or the one Hermes keeps time in.
@@ -219,7 +223,7 @@ export async function setUpBrief(options={}){
  let sent=false;
  if(made&&send==='new'){
   if(job.deliver==='telegram'&&!telegramInHermes(scheduler.home))tell('Your first brief comes once Telegram is connected.');
-  else{try{await start(job.id);sent=true;tell('Your first brief is being written now and arrives in a few minutes.');}catch(error){tell('Your first brief could not be started now ('+String(error?.message||error).split('\n')[0]+'). It comes at its hour.');}}
+  else{try{await start(job.id,{by:'setup'});sent=true;tell('Your first brief is being written now and arrives in a few minutes.');}catch(error){tell('Your first brief could not be started now ('+String(error?.message||error).split('\n')[0]+'). It comes at its hour.');}}
  }
  return {routine:job.id,made,sent,elsewhere:null,said,moved:moved.moved};
 }
