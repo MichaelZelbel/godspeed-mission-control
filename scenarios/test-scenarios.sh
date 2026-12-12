@@ -4613,6 +4613,32 @@ node -e 'process.stdout.write("## Who we model\n"+"Households that keep water, f
 printf 'One of your saved goals is Prepare a practical household emergency-kit checklist by Sunday..\n\nGodspeed has verified this work: How do households build a practical emergency kit?\n\nNext: review the work Godspeed verified and say what it should do with it.\n' >"$FD/product-work/brief.txt"
 first_day_brief_records "$FD/product-work"
 passes "a first day whose round did the product's own verified work for the goal" first-day "$FD/product-work" 'answered today'
+# A verified card whose result is a draft under drafts/, where the product's own recipe keeps drafts
+# (next-action/SKILL.md: `test -s drafts/story.md`), counts as kept work; a path that leaves the folder does not.
+copy "$FD/product-work" "$FD/product-work-draft"
+mkdir -p "$FD/product-work-draft/drafts"
+mv "$FD/product-work-draft/goals/playbooks/emergency-kit.md" "$FD/product-work-draft/drafts/emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-draft/work/W-20261106-01.md"
+passes 'a verified card whose result is a draft under drafts/' first-day "$FD/product-work-draft" 'answered today'
+copy "$FD/product-work-draft" "$FD/product-work-draft-thin"
+printf 'Water, food and a torch.\n' >"$FD/product-work-draft-thin/drafts/emergency-kit-checklist.md"
+refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'under work/, goals/, ideas/, drafts/'
+copy "$FD/product-work-draft" "$FD/product-work-draft-placeholder"
+printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
+refuses 'a draft under drafts/ that is a placeholder' first-day "$FD/product-work-draft-placeholder" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-draft-dotdot"
+mkdir -p "$FD/product-work-draft-dotdot/outside"
+cp "$FD/product-work-draft/drafts/emergency-kit-checklist.md" "$FD/product-work-draft-dotdot/outside/x.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/../outside/x.md --min-words 50#' "$FD/product-work-draft-dotdot/work/W-20261106-01.md"
+refuses 'a draft path that climbs out with ..' first-day "$FD/product-work-draft-dotdot" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-draft-absolute"
+sed -i "s#^CHECK: .*#CHECK: mc-check-written $FD/product-work-draft-absolute/drafts/emergency-kit-checklist.md --min-words 50#" "$FD/product-work-draft-absolute/work/W-20261106-01.md"
+refuses 'a draft given as an absolute path' first-day "$FD/product-work-draft-absolute" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-other-folder"
+mkdir -p "$FD/product-work-other-folder/notes"
+mv "$FD/product-work-other-folder/drafts/emergency-kit-checklist.md" "$FD/product-work-other-folder/notes/emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written notes/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-other-folder/work/W-20261106-01.md"
+refuses 'a result in a folder the product does not keep results in' first-day "$FD/product-work-other-folder" 'under work/, goals/, ideas/, drafts/'
 copy "$FD/product-work" "$FD/product-work-no-result"
 rm "$FD/product-work-no-result/goals/playbooks/emergency-kit.md"
 refuses 'verified product work whose result was not kept' first-day "$FD/product-work-no-result" 'no other work for the goal was verified'
