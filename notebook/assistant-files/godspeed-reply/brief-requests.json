@@ -25,7 +25,7 @@
     "hi": ["\\s+कृपया$", "^(?:कृपया\\s+)?(?:मुझे\\s+|मुझसे\\s+)?", "\\s+(?:दिखाओ|दिखाइए|दिखाइये|दिखा दो|दिखाना|भेजो|भेजिए|भेज दो|दीजिए|दो|माँगें|मांगें)$", "\\s+(?:फिर से|दोबारा|एक बार और)$"],
     "ja": ["(?:を|は)?(?:もう一度|もう一回|もう1回|また)?(?:見せて|送って|表示して|教えて|出して|頼んで|頼む|頼みます)?(?:ください|下さい|くれる|くれますか|もらえる|もらえますか|お願い(?:します)?)?$"],
     "ko": ["\\s*(?:을|를|은|는|이|가)?\\s*(?:좀\\s*)?(?:다시\\s*)?(?:한\\s*번\\s*더\\s*)?(?:좀\\s*)?(?:(?:보여|보내|알려|요청해)\\s*(?:줘요|줘|주세요|줄래요|줄래|주실래요)|줘요|줘|주세요|줄래|뭐야|뭐예요|어디\\s*있어요|어디\\s*있어|어딨어)?$"],
-    "id": ["\\s+(?:ya|dong|tolong|lagi|sekali lagi)$", "\\s+(?:kepadaku|padaku|ke aku)$", "^(?:tolong\\s+|bisa\\s+|boleh\\s+)?(?:minta|lihat|tunjukkan|tunjukin|kirim|kirimkan|berikan|kasih)\\s+(?:(?:saya|aku)\\s+)?", "^(?:apa|mana)\\s+"],
+    "id": ["\\s+(?:ya|dong|tolong|lagi|sekali lagi)$", "\\s+(?:kepadaku|padaku|ke aku)$", "^(?:tolong\\s+|bisa\\s+|boleh\\s+)?(?:minta|lihat|buka|tunjukkan|tunjukin|kirim|kirimkan|berikan|kasih)\\s+(?:(?:saya|aku)\\s+)?", "^(?:apa|mana)\\s+"],
     "tr": ["\\s+lütfen$", "^(?:lütfen\\s+)?(?:bana\\s+|benden\\s+)?", "\\s+(?:(?:göster|gönder|ver)(?:ir misin|ebilir misin|ir misiniz)?|(?:at|aç)(?:ar mısın|abilir misin)?|iste)$", "\\s+(?:nerede|nerde|görebilir miyim|alabilir miyim)$", "\\s+(?:tekrar|yine|bir daha)$"],
     "ar": ["\\s+(?:من فضلك|لو سمحت|رجاء)$", "^(?:من فضلك\\s+|لو سمحت\\s+)?(?:ارني|ارسل لي|اعطني|اعرض لي|اعرض|اريد|اطلب مني)\\s+", "^(?:ما هو|ما هي|اين)\\s+", "\\s+(?:مرة اخرى|مرة ثانية|من جديد|مجددا)$"]
   }

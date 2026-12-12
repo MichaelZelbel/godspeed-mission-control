@@ -10,7 +10,7 @@
   "hi": ["आज की ब्रीफ़िंग", "मुझे आज सुबह की ब्रीफिंग दिखाओ", "मेरी ब्रीफ़िंग फिर से", "मुझसे आज की ब्रीफ़िंग माँगें", "आज का ब्रीफ"],
   "ja": ["今日のブリーフィング", "今朝のブリーフィングを見せてください", "朝のブリーフィングをもう一度送って", "今日のブリーフィングを頼んでください", "今日のブリーフィングを頼む", "今日のブリーフィングを頼みます"],
   "ko": ["오늘의 브리핑", "오늘 아침 브리핑 보여줘", "내 브리핑을 다시 보여주세요", "오늘의 브리핑을 요청해 주세요", "오늘의 브리핑 좀 보여줘"],
-  "id": ["Ringkasan hari ini", "Tolong kirim briefing pagi ini", "briefing pagi saya lagi", "Minta rangkuman hari ini kepadaku", "minta rangkuman hari ini", "lihat rangkuman pagi ini dong"],
+  "id": ["Ringkasan hari ini", "Tolong kirim briefing pagi ini", "briefing pagi saya lagi", "Minta rangkuman hari ini kepadaku", "minta rangkuman hari ini", "lihat rangkuman pagi ini dong", "buka rangkuman hari ini"],
   "tr": ["Bugünün brifingi", "Bana sabah brifingimi göster", "bugünkü brifing lütfen", "Benden bugünün özetini iste", "bugunun ozeti", "sabah özetimi tekrar göster"],
   "ar": ["موجز اليوم", "أرني الموجز الصباحي من فضلك", "الإحاطة الصباحية مرة أخرى", "اطلب مني موجز اليوم", "أرسل لي إحاطة اليوم من فضلك"]
  },
