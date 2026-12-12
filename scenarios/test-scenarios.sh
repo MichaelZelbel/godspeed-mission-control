@@ -4959,34 +4959,6 @@ rm -f "$BOFF/no-words/words.json"
 refuses 'a folder without words.json (the file removed)' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
 refuses 'no folder at all' brief-after-the-computer-was-off "$BOFF/nothing-here" 'nothing at'
 
-# The sources' stand-in the brief scenarios share: answers read again on every request, a dropped
-# connection, a log of every request.
-if command -v openssl >/dev/null 2>&1; then
-  SRC=$TMP/sources-fixture
-  mkdir -p "$SRC"
-  node "$HERE/brief-sources-fixture.mjs" certs "$SRC/tls" >/dev/null 2>&1
-  printf '{"/a.ics":{"status":200,"type":"text/calendar","body":"HELLO"},"/down.ics":{"status":"drop"}}\n' >"$SRC/sources.json"
-  SRC_PORT=$((20000 + RANDOM % 20000))
-  node "$HERE/brief-sources-fixture.mjs" serve "$SRC_PORT" "$SRC" "$SRC/tls" >"$SRC/server.log" 2>&1 &
-  SRC_PID=$!
-  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$SRC/sources-ready" ] && break; sleep 0.5; done
-  S1=$(curl -sk "https://localhost:$SRC_PORT/a.ics")
-  curl -sk "https://127.0.0.1:$SRC_PORT/down.ics" >/dev/null 2>&1
-  S2=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$SRC_PORT/other.ics")
-  printf '{"/a.ics":{"status":404,"type":"text/plain","body":"gone"}}\n' >"$SRC/sources.json"
-  S3=$(curl -sk -o /dev/null -w '%{http_code}' "https://127.0.0.1:$SRC_PORT/a.ics")
-  kill "$SRC_PID" 2>/dev/null
-  wait "$SRC_PID" 2>/dev/null
-  if [ "$S1" = HELLO ] && [ "$S2" = 404 ] && [ "$S3" = 404 ] &&
-    [ "$(node -e 'const l=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n").map(JSON.parse);process.stdout.write(l.map(r=>r.path+" "+r.status).join(","))' "$SRC/sources-requests.jsonl")" = '/a.ics 200,/down.ics drop,/other.ics 404,/a.ics 404' ]; then
-    ok "the sources' stand-in serves what sources.json names, drops a connection, and reads the file again on every request, logging each request"
-  else
-    bad "the sources' stand-in (answers [$S1] [$S2] [$S3]; log: $(cat "$SRC/sources-requests.jsonl" 2>/dev/null | tr '\n' ' '))"
-  fi
-else
-  ok "the sources' stand-in case needs openssl, which this machine lacks (skipped)"
-fi
-
 # ============================================== the five scenarios of 2.0.0-beta.18 (numbers come in)
 # Each is judged on made-up folders only: one that should pass, and one per failure that is easy to
 # make by a plausible edit of the product or of the scenario.

@@ -5,7 +5,7 @@
 # What it proves (godspeed-dev, releases/godspeed-2.0.0-beta.44-morning-brief, ticket 23): on a Docker
 # server in Europe/Berlin whose computer "was off since yesterday morning", Hermes's own scheduler
 # runs the morning brief once (not once per missed day), the brief collects its calendar before it
-# writes (the collection routine is paused, so only the brief itself can collect), its first line is
+# writes (the collection routine's own time is also in the past and Hermes plans it for tomorrow, and the check fails if it ran, so only the brief itself collected), its first line is
 # the program's `late` line with the last due time and the time it was written, and the brief's next
 # run is tomorrow at the set time. The brief of the next minutes, on time, has no late line.
 #
@@ -249,6 +249,7 @@ act() {
   BRIEF_ID=$(server_job_id "$BRIEF_JOB" "$EVIDENCE/.jobs.json")
   [ -n "$BRIEF_ID" ] || fail "the installed server has no routine called \"$BRIEF_JOB\""
   COLLECTION_ID=$(server_job_id "$COLLECTION_JOB" "$EVIDENCE/.jobs.json")
+  [ -n "$COLLECTION_ID" ] || fail "the installed server has no routine called \"$COLLECTION_JOB\""
 
   phase 'the computer was off: the brief is due three hours ago, and two due times passed without a run'
   local plan
