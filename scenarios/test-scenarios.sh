@@ -4624,7 +4624,7 @@ copy "$FD/product-work-draft" "$FD/product-work-draft-thin"
 printf 'Water, food and a torch.\n' >"$FD/product-work-draft-thin/drafts/emergency-kit-checklist.md"
 refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'under work/, goals/, ideas/, drafts/'
 copy "$FD/product-work-draft" "$FD/product-work-draft-placeholder"
-printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
+printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
 refuses 'a draft under drafts/ that is a placeholder' first-day "$FD/product-work-draft-placeholder" 'no other work for the goal was verified'
 copy "$FD/product-work-draft" "$FD/product-work-draft-dotdot"
 mkdir -p "$FD/product-work-draft-dotdot/outside"

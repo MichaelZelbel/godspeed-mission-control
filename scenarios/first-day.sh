@@ -220,11 +220,10 @@ if(own&&verified(own)){
  const goalSlug=slug(goal);
  // The folders the product's own recipes name for a result: work/, goals/ and ideas/ (the playbooks and
  // ideas the choice files) and drafts/ (next-action/SKILL.md gives drafts/story.md as its example of a
- // check). The path must start a word (no absolute path before it), hold no ".." step, and stay inside
- // the evidence folder.
+ // check). The path must start a word (no absolute path before it) and hold no ".." step.
  const resultFolders=['work','goals','ideas','drafts'];
  const keptPattern=new RegExp('(?<![A-Za-z0-9._/\\\\-])((?:'+resultFolders.join('|')+')/[A-Za-z0-9._/-]+\\.md)(?![A-Za-z0-9._/-])');
- const kept=c=>{const found=(`${c.field('CHECK')} ${c.field('DONE WHEN')}`.match(keptPattern)||[])[1];if(!found||found.split('/').includes('..'))return undefined;const root=path.resolve(folder),full=path.resolve(root,found);return full.startsWith(root+path.sep)?found:undefined;};
+ const kept=c=>{const found=(`${c.field('CHECK')} ${c.field('DONE WHEN')}`.match(keptPattern)||[])[1];return found&&!found.split('/').includes('..')?found:undefined;};
  const chosen=cards.filter(name=>name!==`${workId}.md`).map(card).filter(c=>verified(c)&&c.field('GOAL').length>=10&&goalSlug.startsWith(c.field('GOAL'))&&c.field('WHAT')&&c.field('RESULT')).filter(c=>{
   const relative=kept(c),file=relative&&path.join(folder,relative);
   return file&&fs.existsSync(file)&&fs.statSync(file).isFile()&&fs.readFileSync(file,'utf8').trim().split(/\s+/).length>=50&&!/\b(?:TODO|TBD|placeholder|outline only)\b/i.test(fs.readFileSync(file,'utf8'));
