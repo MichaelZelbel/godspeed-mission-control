@@ -13,7 +13,7 @@ import {setHermesTimezone} from './hermes-config.mjs';
 import {FLAG,STARTING_ROUTINES,routineFiles,writeRoutineFiles,prepareCheckIn,saveRoutineResults,readMachineRecord,writeMachineRecord,telegramInHermes,chatAppInHermes,routineStatus,ownRoutines,metAt,noteHermesMet,cityFiledFirst,OWN_ROUTINES_RULE} from './starting-routines.mjs';
 import {cronOf,cronCalendar,calendarCron,retimeWhat,isTalkGate,isCoachTick,talkArea,moveTalk} from './routine-times.mjs';
 import {readNotebookRoutines,rememberNotebookRoutine,enableKind,deliveryFor,journalWanted,journalOnTheClock,JOURNAL_JOB,JOURNAL_SCRIPT,JOURNAL_WHAT,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,CHAT_TIDY_SCHEDULE,CHAT_TIDY_WHAT,writeNotebookRoutines,BRIEF_JOB,BRIEF_SCRIPT,isBriefJob,CONNECTION_JOB,CONNECTION_SCRIPT,CONNECTION_WHAT,MAIL_COUNT_JOB,MAIL_COUNT_SCRIPT,MAIL_COUNT_WHAT,WORKOUTS_JOB,WORKOUTS_SCRIPT,WORKOUTS_WHAT,NOTICES_JOB,NOTICES_SCRIPT,NOTICES_WHAT} from './notebook-routines.mjs';
-import {BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,BRIEF_COLLECT_WHAT,BRIEF_MISSES_JOB,BRIEF_MISSES_SCRIPT,BRIEF_MISSES_WHAT} from './notebook-routines.mjs';
+import {BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,BRIEF_COLLECT_WHAT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,BRIEF_DELIVERY_WHAT,BRIEF_DELIVERY_MINUTES,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT,EVENING_CHECK_WHAT,EVENING_CHECK_SCHEDULE,BRIEF_MISSES_JOB,BRIEF_MISSES_SCRIPT,BRIEF_MISSES_WHAT} from './notebook-routines.mjs';
 import {holdQueuedNotices} from './notices.mjs';
 import {certifyRoutineRuns} from './background-reports.mjs';
 import {remindWaitingSteps} from './waiting-steps.mjs';
@@ -28,6 +28,9 @@ import {scrubCredentials} from './runtime.mjs';
 import {jobZone} from './brief-late.mjs';
 import {HermesLifecycle} from './hermes-lifecycle.mjs';
 import {UPDATE_TRANSACTION_LIMIT} from './hermes-update.mjs';
+import {isServerBriefJob,moveOver,setUpBrief,briefHour} from './brief-setup.mjs';
+import {LANGUAGES,setBriefLanguage} from './brief-language.mjs';
+import {setObservedState,observedStateOn} from './brief-items.mjs';
 const skills={'morning-brief':'morning-brief',coaching:'coach','habit-check':'coach',journal:'interstitial-journal',headache:'headache-tracker'};
 // Hermes' own record of its jobs, as it wrote it.
 export function hermesJobs(home){
@@ -44,7 +47,7 @@ export function nativeJobs(home,device='local'){
  return hermesJobs(home).map(j=>({id:j.id,title:j.name||j.id,kind:j.skill||j.name||'Hermes task',owner:device,paused:pausedJob(j),state:j.state||j.last_status||'pending',next_run:j.next_run_at,last_run_at:j.last_run_at||null,last_status:j.last_status||null,last_error:typeof j.last_error==='string'?j.last_error.slice(0,500):null,...routineStatus(home,j),schedule:j.schedule_display||null,...(cronCalendar(cronOf(j))&&!isTalkGate(j)&&!isCoachTick(j)?{calendar:cronCalendar(cronOf(j))}:{}),deliver:j.deliver||null,created_at:j.created_at,interval_ms:j.schedule?.seconds?j.schedule.seconds*1000:null,native:true,_hash:hash(j)}));
 }
 const RETRY_STARTING=3600000;
-const ZONE_FOLLOWS=[BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_MISSES_SCRIPT];
+const ZONE_FOLLOWS=[BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_SCRIPT,BRIEF_MISSES_SCRIPT];
 const SETUP_FAILURES='routine-setup-failures.json',SETUP_NOTICE='routine-setup-failures',RETRY_MINUTES=[1,2,4,8,16,32,60];
 const RUN_DIAGNOSTICS='routine-run-diagnostics.json',MAX_RUN_DIAGNOSTICS=20;
 export const routineRunEvidencePaths=({workspace,home}={})=>({diagnostics:workspace?path.join(workspace,'.godspeed',RUN_DIAGNOSTICS):null,output:home?path.join(home,'cron','output'):null});
@@ -95,6 +98,19 @@ export function collectionSchedule(briefCron){
  if(calendar.month_day!==null)return wraps.some(Boolean)?null:calendarCron({times,weekdays:calendar.weekdays,month_day:calendar.month_day});
  const weekdays=calendar.weekdays.length===7||!wraps.some(Boolean)?calendar.weekdays:wraps.every(Boolean)?calendar.weekdays.map(d=>(d+6)%7):[0,1,2,3,4,5,6];
  return calendarCron({times,weekdays});
+}
+// The brief delivery check's times (ticket 17): every 10 minutes through the hours that hold the two
+// hours after each of the brief's times. A look outside those two hours does nothing
+// (brief-failure.mjs checkDelivery), so the whole hours are enough. null for a brief with no time of day.
+export function deliveryCheckSchedule(briefCron){
+ const calendar=cronCalendar(briefCron);if(!calendar)return null;
+ const hours=new Set();
+ for(const at of calendar.times){
+  const d=dailyTime(at);if(!d)return null;
+  const start=d.hour*60+d.minute;
+  for(let minute=start;minute<start+BRIEF_DELIVERY_MINUTES+60;minute+=60)hours.add(Math.floor((Math.min(minute,start+BRIEF_DELIVERY_MINUTES)%1440)/60));
+ }
+ return '*/10 '+[...hours].sort((a,b)=>a-b).join(',')+' * * *';
 }
 // THE WEEKLY MISS COUNT'S TIME (ticket 13): Sundays, one hour after the brief's first time of the day; a
 // brief after 23:00 has its count on Monday just after midnight. null for a brief without a time of day.
@@ -175,10 +191,14 @@ export class NativeScheduler{
   if(failure)return {state:'pending',...failure};
   return null;
  }
- async configure({goal,timezone,owner=this.device,delivery='notebook'}){
+ // The first setup form also asks the morning brief's hour and language (#1467): brief_at makes the
+ // brief at that hour (setUpBrief, the same setup the installers use) and writes the first one at once.
+ async configure({goal,timezone,owner=this.device,delivery='notebook',brief_at,language}){
   timezone||=Intl.DateTimeFormat().resolvedOptions().timeZone;new Intl.DateTimeFormat('en',{timeZone:timezone});
   const old=this.store.get('settings','installation');
   if(!old&&!goal?.trim())throw Error('Name one goal to start');
+  if(brief_at&&!briefHour(brief_at))throw Error('Give the brief\'s hour written like 07:00');
+  if(language&&!Object.hasOwn(LANGUAGES,String(language)))throw Error('Choose one of the brief\'s languages');
   await this.store.saveAsync('settings',{id:'installation',owner,timezone,delivery,...old});
   // A first setup sets Hermes' clock to the reader's zone, routines or not (hermes-config.mjs).
   if(!old&&starterBorn(this.store.root))try{setHermesTimezone(this.home,timezone);}catch{}
@@ -193,7 +213,10 @@ export class NativeScheduler{
   // given here after the chat's city started nothing.
   const routines=await this.startRoutines({goal:nativeCardRows(this.store,'goals').find(g=>g.title===goal?.trim())?.id,setup:!old});
   if(this.owns())await this.followCleanup();
-  return {configured:true,preserved:!!old,firstWorkPending:false,scheduler:'hermes',...(routines?{routines}:{})};
+  let brief=null;
+  if(brief_at)brief=await setUpBrief({store:this.store,scheduler:this,hour:brief_at,language:language||undefined});
+  else if(language)setBriefLanguage(this.store,language);
+  return {configured:true,preserved:!!old,firstWorkPending:false,scheduler:'hermes',...(routines?{routines}:{}),...(brief?{brief:{routine:brief.routine,made:brief.made,sent:brief.sent,said:brief.said}}:{})};
  }
  // The starting routines (starting-routines.mjs), made once per machine that runs them: at the
  // first setup; when the goal was told in the chat and filed there, the first time a tick finds an
@@ -323,7 +346,7 @@ export class NativeScheduler{
   // The night chat tidy-up is the one routine whose results are never delivered: its output is its
   // log, and it exists only where a chat app is connected, which is where this would send it to the
   // chat. It stays "local" (notebook-routines.mjs, CHAT_TIDY_JOB), and so do the mail counts, which send nothing.
-  const ids=new Set([...(created?here.jobs.map(j=>j.id):[]),...mine.jobs.filter(j=>!['chat-tidy','mail-count','brief-collect','brief-misses'].includes(j.key)).map(j=>j.id)]);if(!ids.size)return [];
+  const ids=new Set([...(created?here.jobs.map(j=>j.id):[]),...mine.jobs.filter(j=>!['chat-tidy','mail-count','brief-collect','brief-delivery','brief-misses'].includes(j.key)).map(j=>j.id)]);if(!ids.size)return [];
   const moved=[];
   for(const job of hermesJobs(this.home).filter(j=>ids.has(j.id)&&['local','telegram'].includes(String(j.deliver||''))&&j.deliver!==want)){await this.command(['edit',job.id,'--deliver',want]);moved.push(job.id);}
   if(created&&here.delivery!==want)writeMachineRecord(this.store,{...here,delivery:want});
@@ -607,7 +630,9 @@ export class NativeScheduler{
  // again as the script on the next tick: the same time or rhythm, the same delivery, paused if it
  // was paused, and this machine's record of it moves to the new one. Which jobs: one this machine
  // remembers making, and the one the starter recipe itself tells the assistant to make when asked
- // in the chat ("Morning brief", the morning-brief recipe, this mission control's folder); a brief
+ // in the chat ("Morning brief", the morning-brief recipe, this mission control's folder), and since
+ // 2.0.0-beta.44 (#1467) the AI job earlier server installers made ("morning-brief", a prompt, this
+ // folder), whose "mc-observed-state" in the prompt becomes Observed State's setting; a brief
  // of the owner's under another name or folder stays. Safe to stop anywhere: a script brief that is
  // already there is never made twice; it takes the recipe job's time, delivery and on or off, and
  // only then does the recipe job go. A new one whose delivery or pause could not be set is taken out
@@ -615,13 +640,15 @@ export class NativeScheduler{
  async followBrief(){
   const mine=readNotebookRoutines(this.store),root=path.resolve(this.store.root);
   const all=hermesJobs(this.home);
-  const old=all.filter(j=>isBriefJob(j)&&j.script!==BRIEF_SCRIPT&&(mine.jobs.some(e=>e.id===j.id)||(j.name===BRIEF_JOB&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)));
+  const old=all.filter(j=>(isBriefJob(j)&&j.script!==BRIEF_SCRIPT&&(mine.jobs.some(e=>e.id===j.id)||(j.name===BRIEF_JOB&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)))||isServerBriefJob(j,root));
   if(!old.length)return [];
   const moved=[],done=id=>{const after=readNotebookRoutines(this.store);writeNotebookRoutines(this.store,{...after,jobs:after.jobs.filter(e=>e.id!==id)});};
   let existing=all.find(j=>j.script===BRIEF_SCRIPT&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)?.id||null;
   for(const job of old){
    const schedule=job.schedule?.kind==='interval'&&Number.isFinite(job.schedule.minutes)?job.schedule.minutes+'m':(job.schedule?.expr||job.schedule_display);
    if(typeof schedule!=='string'||!schedule.trim())continue;
+   // The server installer's job added Observed State's line by its prompt; the script brief by its setting.
+   if(isServerBriefJob(job,root)&&String(job.prompt||'').includes('mc-observed-state')&&!observedStateOn(this.store))setObservedState(this.store,true);
    if(existing){
     // The script brief takes the recipe job's settings, then the recipe job goes.
     const there=hermesJobs(this.home).find(j=>j.id===existing),when=schedule.trim().replace(/^every\s+/,'');
@@ -651,21 +678,27 @@ export class NativeScheduler{
  // so is it; a time or a pause the person gave the collection itself stays until the brief changes.
  // A brief with no time of day (an interval), or no brief, has none: the brief collects at its start.
  // A collection the person removed is made again only with a new brief (make, from makeBrief).
- followCollection(options){return this.followBeside({key:'brief-collect',name:BRIEF_COLLECT_JOB,script:BRIEF_COLLECT_SCRIPT,what:BRIEF_COLLECT_WHAT,schedule:collectionSchedule,deliver:'local'},options);}
+ followCollection(options){return this.followBeside({key:'brief-collect',name:BRIEF_COLLECT_JOB,script:BRIEF_COLLECT_SCRIPT,what:BRIEF_COLLECT_WHAT,schedule:collectionSchedule,deliver:()=>'local'},options);}
  // Where a change to the brief must not fail for its collection: a collection that could not be
  // made or moved is tried again on the next tick, and meanwhile the brief collects at its start.
  followCollectionQuietly(options){
   return this.followCollection(options).catch(error=>{console.error('Godspeed Mission Control: the brief collection could not follow the morning brief: '+String(error?.message||error).split('\n')[0]);return null;})
    .then(async id=>{for(const spec of this.besideBrief())await this.followBeside(spec,options).catch(error=>console.error('Godspeed Mission Control: the routine "'+spec.name+'" could not follow the morning brief: '+String(error?.message||error).split('\n')[0]));return id;});
  }
- // THE ROUTINES BESIDE THE BRIEF (notebook-routines.mjs). The weekly count of missed stories (ticket 13), on
- // "local", Sundays one hour after the brief (missCountSchedule). Each is made with the brief, in its zone, and
- // paused, resumed and removed with it, and moves when the brief's time moves. A time or a pause the person
- // gave one of them stays until the brief changes, and one the person removed is made again only with a new
- // brief (make). The brief collection is made and followed the same way (followCollection).
+ // THE ROUTINES BESIDE THE BRIEF (ticket 17, #1465; notebook-routines.mjs). The brief delivery check, on
+ // "local", every 10 minutes for two hours after the brief (deliveryCheckSchedule), the evening
+ // connection check at 20:00, delivered where the routines deliver, and the weekly count of missed stories
+ // (ticket 13), on "local", Sundays one hour after the brief (missCountSchedule). Each is made with the brief,
+ // in its zone, and paused, resumed and removed with it; the delivery check and the miss count also move
+ // when the brief's time moves. A time or a pause the person gave one of them stays until the brief
+ // changes, and one the person removed is made again only with a new brief (make). The brief collection
+ // is made and followed the same way (followCollection).
  besideBrief(){
   return [
-   {key:'brief-misses',name:BRIEF_MISSES_JOB,script:BRIEF_MISSES_SCRIPT,what:BRIEF_MISSES_WHAT,schedule:missCountSchedule,deliver:'local'},
+   {key:'brief-delivery',name:BRIEF_DELIVERY_JOB,script:BRIEF_DELIVERY_SCRIPT,what:BRIEF_DELIVERY_WHAT,schedule:deliveryCheckSchedule,deliver:()=>'local'},
+   {key:'connection-evening',name:EVENING_CHECK_JOB,script:EVENING_CHECK_SCRIPT,what:EVENING_CHECK_WHAT,schedule:()=>EVENING_CHECK_SCHEDULE,
+    deliver:()=>deliveryFor(this.store.get('settings','installation'),{telegram:telegramInHermes(this.home)})},
+   {key:'brief-misses',name:BRIEF_MISSES_JOB,script:BRIEF_MISSES_SCRIPT,what:BRIEF_MISSES_WHAT,schedule:missCountSchedule,deliver:()=>'local'},
   ];
  }
  async followBeside(spec,{make=false}={}){
@@ -682,7 +715,7 @@ export class NativeScheduler{
    if(entry&&!make)return null;
    const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,before=new Set(jobs.map(j=>j.id));
    writeRoutineFiles(this.home,this.workoutsFiles({root:this.store.root,timezone}));
-   await this.command(['create',want,'--no-agent','--name',spec.name,'--script',spec.script,'--deliver',spec.deliver,'--failure-deliver','local','--workdir',this.store.root,...this.briefZoneFlags()]);
+   await this.command(['create',want,'--no-agent','--name',spec.name,'--script',spec.script,'--deliver',spec.deliver(),'--failure-deliver','local','--workdir',this.store.root,...this.briefZoneFlags()]);
    const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===spec.name&&j.script===spec.script);
    if(!made)throw Error('Hermes did not keep the routine "'+spec.name+'"');
    if(follows.paused)try{await this.command(['pause',made.id]);}catch(error){await this.command(['remove',made.id]).catch(()=>{});throw error;}
@@ -951,7 +984,7 @@ export class NativeScheduler{
    await this.followMailCountVisibly().catch(e=>{failure||=e;});
    await this.followWorkouts({retry:!raise}).catch(e=>{failure||=e;failures.push(e);});
    await this.followChatTidy().catch(e=>{failure=failure||e;failures.push(e);});
-   await this.followBrief().catch(()=>null);
+   await moveOver({store:this.store,scheduler:this}).catch(()=>null);
    await this.followCollectionQuietly();
    await this.followBriefZone().catch(()=>null);
    await this.followDelivery().catch(()=>null);

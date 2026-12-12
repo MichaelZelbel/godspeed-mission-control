@@ -113,21 +113,30 @@ for a human reading along, or for finding which step broke.
     a first commit, and a new private repository. The helper then checks that the
     branch arrived and asks GitHub to confirm the repository is private. A
     failure stops before any scheduled work is added.
-14. **The morning brief, only if asked for.** `Put the morning brief on this
-    server's clock (y/n) [n]`. Opt-in since 2026-09-05: Chapter
-    25's job is a good first job for a reader who has been through Part V and
-    noise for one whose server is the first machine. No terminal means no.
-    `KB_MORNING_BRIEF=yes` or `no` in the environment skips the question.
+14. **The morning brief, only if asked for.** `Send you a morning brief every
+    day (y/n) [n]`. Opt-in since 2026-09-05. After a yes it asks the hour
+    (07:00 unless changed), the time zone (the server's, or a city when the
+    server says UTC), the language (13, by their own names), one field and what
+    is at stake there (Enter skips), whether to connect Gmail now, and a
+    calendar's secret address, read with nothing shown (Enter skips). No
+    terminal means no. `KB_MORNING_BRIEF=yes` or `no` skips the first question,
+    and `KB_BRIEF_HOUR`, `KB_BRIEF_ZONE`, `KB_BRIEF_LANGUAGE`, `KB_BRIEF_AREA`
+    and `KB_BRIEF_STAKE` skip theirs. A server that has a brief already is asked
+    nothing but a calendar, when its brief has none.
 15. **The Hermes half**, `server/install-hermes.sh`: the `AGENTS.md` ceiling
     check (refuses at 20,000 characters, warns from 19,000), the folder proof
-    again, and, when step 14 said yes, the morning brief: `kb_cron_job` creates
-    `morning-brief` at `0 6 * * *` with `--workdir ~/godspeed` (the one thing that
-    injects `AGENTS.md` into a scheduled run) and `--deliver telegram`. It does
-    NOT fire the job to prove the schedule; `hermes cron run` works with no
-    gateway at all and would prove nothing. It checks the gateway instead and says
-    a slot the gateway was down for runs once, late. Because the root phase
-    installed a system service, this script does not add a user service beside it.
-    When step 14 said no, it prints one line saying so and schedules nothing.
+    again, and, when step 14 said yes, the morning brief: one run of
+    `notebook/scripts/brief-setup.mjs` (with Node 22.19, downloaded and checked
+    when the machine has none) saves the answers and makes the notebook's script
+    brief, a Hermes job running `godspeed-morning-brief.py` at the chosen hour
+    with `--timezone`, `--catch-up on`, `--workdir ~/godspeed` and
+    `--deliver telegram`, and its collection half an hour before. The calendar's
+    address reaches it on standard input, never on a command line. An earlier
+    installer's AI job `morning-brief` becomes that brief at its own hour. The
+    first brief is written at once when Telegram is connected. Because the root
+    phase installed a system service, this script does not add a user service
+    beside it. When step 14 said no, it prints one line saying so and schedules
+    nothing.
 15a. **The watchdog's self-check, once.** Root put the second Hermes on the
     clock before the sign-in existed, so now, as `ai`, `selftest.sh` asks it for
     one word with `NOTIFY` pointing nowhere and prints the truth: "the second
@@ -173,7 +182,7 @@ the 2026-09-05 check used the box's own address that way.
 
 ## What a working run looks like
 
-The brief arrives on your phone at 06:00, and `hermes cron runs` shows a
-completed run with `source=builtin`, which is the clock, not a hand. A morning
-that fails is a listed line in `hermes cron incidents`, and the job's own
-prompt tells it to say so out loud rather than staying quiet.
+The brief arrives on your phone at the hour chosen in step 14 (07:00 unless
+changed), and `hermes cron runs` shows a completed run with `source=builtin`,
+which is the clock, not a hand. A morning that fails is a listed line in
+`hermes cron incidents`, with the one sentence that says why.

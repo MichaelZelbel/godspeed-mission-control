@@ -19,7 +19,7 @@ import {useMailApi} from '../core/brief-mail.mjs';
 import {loadStoryMemory} from '../core/world-stories.mjs';
 import {readOptions} from '../core/brief-options.mjs';
 import {checkDraft,ENGLISH_LABELS} from '../core/brief-shape.mjs';
-import {briefInstruction,callTokens,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS} from '../core/brief-writing.mjs';
+import {briefInstruction,callTokens,tokensOf,assemble,givenLinks,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS} from '../core/brief-writing.mjs';
 import {sentNote} from './sent-brief.mjs';
 
 const NOW=new Date('2026-12-08T07:00:00Z'),TODAY='2026-12-08';
@@ -88,18 +88,49 @@ test('the writer is given the fixed instruction and the collected items inside i
  assert.match(note.content,/^Suggested reply to Fictional Anna, not sent: Yes, Thursday works for me\.$/m,'under the line about the mail');
 });
 
-test('200 collected items are cut under 50,000 tokens, and what was left out is counted in "and N more"',async t=>{
+// The first answer is refused: four long main items, longer than an answer may be (a route that does not
+// enforce max_tokens), and both checks fail with long reasons. The one rewrite still stays under the bound.
+test('200 collected items are cut under 50,000 tokens, the one rewrite too, and what was left out is counted in "and N more"',async t=>{
  const env=workspace(t),sources=[];
  for(let s=0;s<10;s++)sources.push({id:'cal-'+s,kind:'calendar',label:'Fictional calendar '+s,note:'Fictional: '.padEnd(300,'my calendar of fictional events. '),items:Array.from({length:20},(_,k)=>({ref:'e-'+s+'-'+k,at:new Date(NOW.getTime()-(s*20+k)*60000).toISOString(),from:'Fictional organiser '.padEnd(200,'of fictional events '),what:('Fictional event '+s+'-'+k+'. ').padEnd(600,'Fictional words about the event. ')}))});
  collected(env.store,env.root,sources,t);
- let given=0;
- const {writes,checks,note}=await run(env,{write:input=>{given=input.context.items.length;return draft({day:[day('Fictional events fill the week.',[input.context.items[0].id]),day(HEALTH,['health'])]});}});
+ let given=0,checked=0;
+ const long=headline=>({...mainItem(headline,[]),happened:{text:headline.padEnd(6000,' Fictional detail that runs on.'),cites:[]}});
+ const write=(input,n)=>{given=input.context.items.length;const id=input.context.items[0].id;
+  if(n===0)return draft({main:[1,2,3,4].map(k=>{const m=long('Fictional long decision '+k);m.happened.cites=[id];return m;}),day:[day(HEALTH,['health'])]});
+  return draft({day:[day('Fictional events fill the week.',[id]),day(HEALTH,['health'])]});};
+ const check=()=>++checked<=2?{passed:false,reason:'Fictional reason the draft fails. '.repeat(250),rejection_scope:'non-source',rejected_source_ids:[]}:pass;
+ const {writes,checks,note}=await run(env,{write,check});
+ assert.equal(writes.length,2,'the one rewrite');
  assert.ok(given>0&&given<200,'some items were left out: '+given);
  for(const call of writes)assert.ok(callTokens(call)<WRITER_INPUT_TOKENS,'the writer\'s call is under 50,000 tokens: '+callTokens(call));
+ assert.equal(writes[1].context.items.length,writes[0].context.items.length,'both calls read the same items');
+ assert.equal(typeof writes[1].context.rejected_draft,'string','the rejected answer, cut to the length of an answer');
+ assert.ok(tokensOf(JSON.stringify(writes[1].context.rejected_draft))<=WRITER_OUTPUT_TOKENS);
+ assert.ok(writes[1].context.check_feedback.some(reason=>/^Fictional reason the draft fails\./.test(reason)),'the checks\' reasons, cut');
+ assert.ok(writes[1].context.check_feedback.every(reason=>tokensOf(reason)<=300));
  assert.match(note.content,new RegExp('^and '+(200-given)+' more; ask for them$','m'));
  const newest=sources.flatMap(s=>s.items).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,given).map(i=>i.what);
  assert.deepEqual(new Set(writes[0].context.items.map(i=>i.what)),new Set(newest),'the oldest items went first');
  for(const call of checks)assert.ok(callTokens(call)<=CHECK_INPUT_TOKENS);
+});
+
+// Japanese, Korean, Chinese, Hindi and Arabic text runs two to four times more tokens than four characters a
+// token: each of their characters counts as one, so a Japanese context is cut where an English one of the same
+// length is not.
+test('a Japanese context is counted one token a character and cut under 50,000 tokens',async t=>{
+ assert.equal(tokensOf('日本語のテキスト'),8);assert.equal(tokensOf('abcdefgh'),2);assert.equal(tokensOf('한국어 हिन्दी عربي'),14);
+ const env=workspace(t),words='架空の予定についての短い説明です。'.repeat(18);
+ collected(env.store,env.root,Array.from({length:10},(_,s)=>({id:'cal-ja-'+s,kind:'calendar',label:'架空のカレンダー'+s,items:Array.from({length:20},(_,k)=>({ref:'j-'+s+'-'+k,at:new Date(NOW.getTime()-(s*20+k)*60000).toISOString(),from:'架空の主催者',what:'予定'+s+'-'+k+'。'+words}))})),t);
+ let given=0;
+ const {writes,note}=await run(env,{write:input=>{given=input.context.items.length;return draft({day:[day('Fictional events fill the week.',[input.context.items[0].id]),day(HEALTH,['health'])]});}});
+ assert.ok(given>0&&given<200,'some items were left out: '+given);
+ const wide=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+ for(const call of writes){
+  const text=JSON.stringify(call)+call.contract,count=(text.match(wide)||[]).length;
+  assert.ok(count+Math.ceil((text.length-count)/4)<WRITER_INPUT_TOKENS,'one token for every Japanese character: '+count);
+ }
+ assert.match(note.content,new RegExp('^and '+(200-given)+' more; ask for them$','m'));
 });
 
 test('each check is given only the draft and what it cites, under 15,000 tokens',async t=>{
@@ -210,6 +241,67 @@ test('after the brief is sent its options are saved and the world stories it cit
  const memory=loadStoryMemory(env.root);
  assert.deepEqual(memory.told.map(entry=>entry.told_on),[TODAY],'one story told, the one it cited');
  assert.ok(memory.told[0].links.some(link=>link.includes('robo-3')));
+});
+
+// A line a check had cut (ticket 14 review): its story is not told, its link leaves Sources; a line that stays
+// keeps its link, its story told and its watch finding shown.
+test('a world line the repair cut leaves no link and no told story behind, while the lines that stay are told and shown',async t=>{
+ const env=workspace(t);
+ const area=saveArea(env.store,{name:'Fictional Robots',stake:'My fictional robot kit.'});
+ collected(env.store,env.root,[{id:'robots-feed',kind:'feed',label:'Fictional Maker blog',fields:{area:area.id,url:'https://maker.invalid/feed.xml',site:'https://maker.invalid',maker:true},
+  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z'},
+   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z'}]}],t);
+ const topic=env.store.save('watch_topics',{title:'Fictional opening hours',paused:true});
+ const finding=env.store.save('watch_findings',{topic_id:topic.id,what:'The fictional library changed its opening hours',link:'https://library.invalid/hours',score:80,status:'pending',expires:new Date(Date.now()+86400000).toISOString()});
+ // The finding as this morning's collection left it among the watch items (brief-collectors/watch.mjs). The watch
+ // queue reads the real clock, so it expires a day after the real now.
+ addItems(env.root,{source:{id:'watch',kind:'watch',note:null},day:TODAY,now:NOW,items:[{ref:'finding:'+finding.id,kind:'watch',at:'2026-12-08T04:00:00Z',from:topic.title,what:finding.what,link:finding.link}]});
+ const CUT='The maker shipped Robo 3 to every fictional shop.';
+ const check=input=>input.check==='source-facts'&&input.context.draft.includes(CUT)?{passed:false,reason:'One sentence is not supported.',rejection_scope:'non-source',rejected_source_ids:[],findings:[{sentence:CUT,problem:'core-unsupported',reason:'No source says every shop.'}]}:pass;
+ const {note}=await run(env,{check,write:input=>{
+  const robo=input.context.items.find(i=>i.kind==='story'&&/Robo 3/.test(i.what)),lyon=input.context.items.find(i=>i.kind==='story'&&/Lyon/.test(i.what)),page=input.context.items.find(i=>i.link==='https://library.invalid/hours');
+  return draft({main:[mainItem('Fictional shop in Lyon',[lyon.id])],world:[{area:'Fictional Robots',text:CUT,cites:[robo.id]}],day:[day('The fictional library changed its opening hours.',[page.id]),day(HEALTH,['health'])]});}});
+ assert.doesNotMatch(note.content,/Robo 3|robo-3/,'the cut line and its link are gone');
+ assert.match(note.content,/^Sources:$/m);assert.match(note.content,/maker\.invalid\/lyon/);assert.match(note.content,/library\.invalid\/hours/);
+ const tags=[...note.content.split('Sources:')[0].matchAll(/\[(\d+)\]/g)].map(m=>m[1]).sort();
+ const entries=[...note.content.split('Sources:')[1].matchAll(/^\[(\d+)\] /gm)].map(m=>m[1]).sort();
+ assert.deepEqual(entries,[...new Set(tags)],'every source entry has its tag in the brief, and no other stays');
+ const told=loadStoryMemory(env.root).told;
+ assert.equal(told.length,1,'only the story whose line stayed is told');assert.ok(told[0].links.some(link=>link.includes('lyon')));
+ assert.equal(env.store.get('watch_findings',finding.id).status,'shown','the finding whose line stayed is shown');
+});
+
+test('the length cut leaves the writer\'s health sentence in, and a sender\'s long dash never reaches a reply line',async t=>{
+ {
+  const env=workspace(t);
+  collected(env.store,env.root,[{id:'cal',kind:'calendar',label:'Fictional calendar',items:[{ref:'c-1',what:'Fictional week of events.',from:'Fictional you',at:'2026-12-08T05:00:00Z'}]}],t);
+  const {note,writes}=await run(env,{write:input=>{const id=input.context.items[0].id;
+   return draft({day:[...Array.from({length:30},(_,k)=>day(('Fictional event '+(k+1)+' needs a few words about it.').padEnd(400,' More fictional words about it.').trim()+'.',[id])),day(HEALTH,['health'])]});}});
+  assert.equal(writes.length,1);
+  assert.match(note.content,new RegExp('^'+HEALTH.replace(/\./g,'\\.')+'$','m'),'the health sentence stays');
+  assert.match(note.content,/^and \d+ more; ask for them$/m,'the writer\'s other lines went from the end');
+ }
+ {
+  const env=workspace(t);
+  collected(env.store,env.root,[{id:'gmail',kind:'mail',label:'Gmail',items:[{ref:'a-1',what:'Fictional Anna asks whether Thursday works.',from:'Fictional Anna — Choir <anna@example.invalid>',at:'2026-12-08T06:00:00Z'}]}],t);
+  const {note,writes}=await run(env,{write:input=>{const mail=input.context.items.find(i=>i.kind==='mail');return draft({day:[day('Fictional Anna asks about Thursday.',[mail.id]),day(HEALTH,['health'])],triage:[{id:mail.id,disposition:'reply',reason:'A direct question.',reply:'Yes, Thursday works.'}]});}});
+  assert.equal(writes.length,1,'no rewrite spent on a dash the writer never wrote');
+  assert.match(note.content,/^Suggested reply to Fictional Anna - Choir, not sent: Yes, Thursday works\.$/m);
+ }
+});
+
+test('a writer\'s own stake or reply field is ignored, and a source whose tag is gone leaves the Sources list',()=>{
+ const built=assemble({main:[],world:[{area:'Fictional Area',text:'A fictional line.',cites:['s-1'],stake:true}],day:[{text:'A fictional day line.',cites:[],stake:true,reply:true},{text:HEALTH,cites:['health']}]},{after:['Next: a fictional step.']});
+ assert.deepEqual(built.world,[{area:'Fictional Area',text:'A fictional line.',cites:['s-1'],quiet:false}]);
+ assert.deepEqual(built.day,[{text:'A fictional day line.',cites:[]},{text:HEALTH,cites:['health'],stake:true},{text:'Next: a fictional step.',cites:[],stake:true}]);
+ const text='One fictional line. [2]\n\nSources:\n[1] Fictional A, https://a.invalid\n[2] Fictional B, https://b.invalid\n\nAnswer with the option\'s number.';
+ const kept=givenLinks(text,[{n:1,id:'a',url:'https://a.invalid'},{n:2,id:'b',url:'https://b.invalid'}],'Sources');
+ assert.equal(kept.text,'One fictional line. [2]\n\nSources:\n[2] Fictional B, https://b.invalid\n\nAnswer with the option\'s number.');
+ assert.deepEqual(kept.links.map(link=>link.url),['https://b.invalid']);
+ assert.equal(givenLinks('No tag left.\n\nSources:\n[1] Fictional A, https://a.invalid',[{n:1,id:'a',url:'https://a.invalid'}],'Sources').text,'No tag left.');
+ // A line a repair emptied down to its label and tags goes; a short line of the writer's own stays.
+ const emptied=givenLinks('Fictional Area: [1]\nWhat happened. [2]\nPay rent. [3]\n\nSources:\n[1] A, https://a.invalid\n[2] B, https://b.invalid\n[3] C, https://c.invalid',[{n:1,url:'https://a.invalid'},{n:2,url:'https://b.invalid'},{n:3,url:'https://c.invalid'}],'Sources',['What happened.','Fictional Area:']);
+ assert.equal(emptied.text,'Pay rent. [3]\n\nSources:\n[3] C, https://c.invalid');
 });
 
 test('with no sources the brief is still written from the notebook, also when the writer never answers in JSON',async t=>{

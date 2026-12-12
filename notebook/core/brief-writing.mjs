@@ -25,9 +25,13 @@ export const WRITER_INPUT_TOKENS=50000;
 export const WRITER_OUTPUT_TOKENS=4000;
 export const CHECK_INPUT_TOKENS=15000;
 export const CHECK_OUTPUT_TOKENS=1000;
-// The writer's first call keeps room for what the one rewrite adds (the rejected draft and the reasons),
-// so both calls read the same items and the same "and N more".
-export const REWRITE_ROOM=WRITER_OUTPUT_TOKENS+1000;
+// What the one rewrite adds to the writer's call, each held to its room: the rejected answer (as long as an
+// answer may be) and the reasons (each cut, the list cut). The writer's view is measured as the rewrite call
+// with both rooms full (rewriteRoom), so both calls read the same items and the same "and N more" and
+// neither goes over WRITER_INPUT_TOKENS, whatever the answer and the checks said.
+export const REJECTED_TOKENS=WRITER_OUTPUT_TOKENS;
+export const FEEDBACK_TOKENS=1500;
+export const REASON_TOKENS=300;
 // Suggested replies in one brief, urgent ones first.
 export const MAX_REPLIES=3;
 // Hermes v1.0.0, skills/email/email-inbox-triage/SKILL.md, step 3.
@@ -37,7 +41,7 @@ const WORLD_KINDS=['feed','search'];
 const REPLY_DISPOSITIONS=['urgent reply','reply'];
 const ADDRESS=/\bhttps?\b|www\./i;
 const EM_DASH='—';
-const REPLY_LIMIT=600,RECORD_TEXT=1500,REJECTED_LIMIT=16000;
+const REPLY_LIMIT=600,RECORD_TEXT=1500;
 
 const arr=value=>Array.isArray(value)?value:[];
 const str=value=>typeof value==='string'?value.trim():'';
@@ -53,14 +57,29 @@ export function briefInstruction(values={}){
 
 // TOKENS -------------------------------------------------------------------------------------------
 
-// Four characters a token, or the provider's own count where it offers one (provider.countTokens(text)).
+// The provider's own count where it offers one (provider.countTokens(text)), else an estimate that never
+// counts low: four characters a token, but one token for every character of the scripts a tokenizer splits
+// far finer (Chinese, Japanese, Korean, Hindi, Arabic), which four a token undercounts two to four times.
+const WIDE=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Devanagari}\p{Script=Arabic}]/gu;
 export function tokensOf(text,provider){
  const own=typeof provider?.countTokens==='function'?Number(provider.countTokens(String(text))):NaN;
- return Number.isFinite(own)&&own>=0?Math.ceil(own):Math.ceil(String(text).length/4);
+ if(Number.isFinite(own)&&own>=0)return Math.ceil(own);
+ let wide=0;const rest=String(text).replace(WIDE,()=>{wide++;return '';});
+ return wide+Math.ceil(rest.length/4);
+}
+// The longest start of a text whose JSON string stays within max tokens.
+export function cutToTokens(text,max,provider){
+ const whole=String(text??''),fits=part=>tokensOf(JSON.stringify(part),provider)<=max;
+ if(fits(whole))return whole;
+ const chars=Array.from(whole);let low=0,high=chars.length;
+ while(low<high){const mid=Math.ceil((low+high)/2);if(fits(chars.slice(0,mid).join('')))low=mid;else high=mid-1;}
+ return chars.slice(0,low).join('');
 }
 // What one call sends: the AI connection puts the instruction in the system message and the whole
 // request, instruction included, in the user message (runtime.mjs modelProvider), so it counts twice.
 export const callTokens=(input,provider)=>tokensOf(JSON.stringify(input),provider)+tokensOf(str(input?.contract),provider);
+// The writer's call as it is sent and as it is measured: one shape for both.
+export const writerCall=({context,contract,phase='write'})=>({kind:'morning-brief',phase,max_tokens:WRITER_OUTPUT_TOKENS,context,contract});
 
 // WHAT THE WRITER IS GIVEN -------------------------------------------------------------------------
 
@@ -105,10 +124,11 @@ const notebookOrder=[['day_notes'],['previous'],['workspace_sources','files'],['
 // One call held under its budget. Left out in this order: the world's lower-ranked stories (each area
 // keeps its best one), reference mail, then the oldest items, all counted in left_out; only when no
 // item is left are the notebook's longest lists shortened (never counted: they are the person's own).
-// extra is what this call adds to the view (a rewrite's rejected draft and reasons).
-export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS-REWRITE_ROOM,provider,kind='morning-brief',extra={}}={}){
+// It is measured as the call it must fit: contract and extra are the rewrite's (the instruction with the
+// rewrite's words, and rewriteRoom()), so the first call, which adds neither, fits too.
+export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS,provider,extra={}}={}){
  const current={...view,items:[...arr(view.items)],world:arr(view.world).map(area=>({...area,stories:[...arr(area.stories)]}))};
- const measure=()=>callTokens({kind,context:{...current,...extra},contract},provider);
+ const measure=()=>callTokens(writerCall({context:{...current,...extra},contract,phase:'one-rewrite'}),provider);
  let total=measure(),left_out=0;
  if(total<=budget)return {view:current,left_out,tokens:total};
  const order=[];
@@ -172,8 +192,38 @@ export function parseDraft(raw){
  if(start>=0&&end>start)try{return object(JSON.parse(text.slice(start,end+1)));}catch{}
  return null;
 }
-// The rejected answer as the rewrite is given it: the object, or the start of what was not one.
-export const rejectedDraft=raw=>parseDraft(raw)??String(raw??'').slice(0,REJECTED_LIMIT);
+// The rejected answer as the rewrite is given it, never longer than an answer may be (a route that does
+// not enforce max_tokens can send more): the object when it fits, else the start of its text.
+export function rejectedDraft(raw,provider){
+ const parsed=parseDraft(raw);
+ if(parsed&&tokensOf(JSON.stringify(parsed),provider)<=REJECTED_TOKENS)return parsed;
+ return cutToTokens(parsed?JSON.stringify(parsed):String(raw??''),REJECTED_TOKENS,provider);
+}
+// The reasons the rewrite is given: each cut to REASON_TOKENS, the same one once, in their order (the
+// program's own first), as many as FEEDBACK_TOKENS hold.
+export function rewriteFeedback(reasons,provider){
+ const out=[];let total=2;
+ for(const reason of arr(reasons)){
+  const text=cutToTokens(String(reason??'').trim(),REASON_TOKENS,provider);
+  if(!text||out.includes(text))continue;
+  const cost=tokensOf(JSON.stringify(text),provider)+1;
+  if(total+cost>FEEDBACK_TOKENS)break;
+  out.push(text);total+=cost;
+ }
+ return out;
+}
+// Both rooms full: what the writer's view is measured with (boundView's extra).
+export const rewriteRoom=()=>({rejected_draft:'x'.repeat(REJECTED_TOKENS*4),check_feedback:['x'.repeat(FEEDBACK_TOKENS*4)]});
+// What the rewrite adds, measured on the call itself: should a provider's own count make it longer than the
+// rooms' estimate, reasons go from the end, then the rejected answer is cut, until the call fits.
+export function rewriteAdditions({view,contract,rejected,reasons,provider,budget=WRITER_INPUT_TOKENS}){
+ let rejected_draft=rejected,check_feedback=rewriteFeedback(reasons,provider);
+ const size=()=>callTokens(writerCall({context:{...view,rejected_draft,check_feedback},contract,phase:'one-rewrite'}),provider);
+ while(size()>budget&&check_feedback.length)check_feedback=check_feedback.slice(0,-1);
+ for(let room=REJECTED_TOKENS;size()>budget&&room>0;room=Math.floor(room/2))
+  rejected_draft=cutToTokens(typeof rejected_draft==='string'?rejected_draft:JSON.stringify(rejected_draft),Math.floor(room/2),provider);
+ return {rejected_draft,check_feedback,tokens:size()};
+}
 
 const disposition=value=>{
  const said=String(value??'').toLowerCase().replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim();
@@ -259,26 +309,58 @@ export function citedIds(draft){
 
 // The draft the program renders: the program's own lines as day lines marked stake, which the length
 // limit never drops (before: the finished-work line; after: the cycle, Charm Challenge, "Next:" and
-// date lines, in today's order), a line of the writer's that only repeats one of them left out, the
-// suggested replies after the first line citing their mail, noise left out, and the items the program
-// left out counted into "and N more".
+// date lines and the checked contribution with its link, in today's order; a line is a text or {text,
+// cites}), a line of the writer's that only repeats one of them left out, the suggested replies after the
+// first line citing their mail, noise left out, and the items the program left out counted into "and N
+// more". The writer's lines are rebuilt from their own fields only, so no writer marks a line stake or a
+// reply; its health sentence (citing "health") is stake, since the check of facts asks for it.
 export function assemble(draft,{before=[],after=[],replies=[],replyLine=reply=>reply.reply,noise=new Set(),leftOut=0}={}){
- const program=new Set([...before,...after].filter(Boolean).map(line=>line.trim()));
+ const own=list=>list.filter(Boolean).map(line=>typeof line==='string'?{text:line,cites:[]}:{text:String(line.text??''),cites:arr(line.cites).map(String)}).filter(line=>line.text.trim());
+ const first=own(before),last=own(after);
+ const program=new Set([...first,...last].flatMap(line=>line.text.split(/\r?\n/)).map(line=>line.trim()).filter(Boolean));
  const strip=text=>String(text??'').split(/\r?\n/).filter(line=>!program.has(line.trim())).join('\n').trim();
  const quiet=cites=>arr(cites).some(id=>noise.has(String(id)));
  const day=[];
- for(const line of arr(draft?.day)){if(quiet(line?.cites))continue;const text=strip(line?.text);if(text)day.push({...line,text});}
+ for(const line of arr(draft?.day)){
+  if(!line||typeof line!=='object'||quiet(line.cites))continue;
+  const text=strip(line.text),cites=arr(line.cites).map(String);
+  if(text)day.push({text,cites,...(cites.includes('health')?{stake:true}:{})});
+ }
  // A suggested reply goes under the line about its mail, which already names the sender; with no such
  // line it comes last and cites the mail itself.
  for(const reply of replies){
-  const at=day.findIndex(d=>!d.reply&&arr(d.cites).map(String).includes(reply.id));
+  const at=day.findIndex(d=>!d.reply&&d.cites.includes(reply.id));
   const line={text:replyLine(reply),cites:at>=0?[]:[reply.id],reply:true};
   if(at>=0)day.splice(at+1,0,line);else day.push(line);
  }
- const stake=text=>({text,cites:[],stake:true});
+ const stake=line=>({...line,stake:true});
  const more=(Number.isFinite(Number(draft?.more))?Math.max(0,Math.floor(Number(draft.more))):0)+leftOut;
- return {main:arr(draft?.main).filter(m=>!quiet(m?.happened?.cites)),world:arr(draft?.world).filter(l=>!quiet(l?.cites)),
-  day:[...before.filter(Boolean).map(stake),...day,...after.filter(Boolean).map(stake)],more};
+ const world=arr(draft?.world).filter(l=>l&&typeof l==='object'&&!quiet(l.cites)).map(l=>({area:l.area,text:l.text,cites:arr(l.cites).map(String),quiet:!!l.quiet}));
+ return {main:arr(draft?.main).filter(m=>!quiet(m?.happened?.cites)),world,day:[...first.map(stake),...day,...last.map(stake)],more};
+}
+
+// The links the brief as it stands still gives: a link counts only while its "[n]" tag stands before the
+// Sources list, so a line that a cut or a repair took out leaves no link, no told story and no shown
+// finding behind. A line a repair emptied down to what the program put around its words (a label in
+// prefixes, such as an area's "Robots:", and its "[n]" tags or "(source)" marks) goes first. Entries
+// whose tag is gone leave the list, and its label goes when none is left.
+// links: renderBrief's [{n, id, url}]. Returns {text, links}.
+const MARKS=/(?:\s*(?:\[\d+\]|\([^()]*\)))+\s*$/;
+export function givenLinks(text,links,sourcesLabel,prefixes=[]){
+ let lines=String(text??'').split('\n'),at=lines.indexOf(sourcesLabel+':');
+ if(at<0)return {text,links:[]};
+ const labels=new Set(arr(prefixes).map(p=>String(p).trim()).filter(Boolean));
+ const emptied=line=>{const marks=MARKS.exec(line);if(!marks)return false;const rest=line.slice(0,marks.index).trim();return !rest||labels.has(rest);};
+ lines=[...lines.slice(0,at).filter(line=>!emptied(line)),...lines.slice(at)];at=lines.indexOf(sourcesLabel+':');
+ const tags=new Set();
+ for(const line of lines.slice(0,at))for(const found of line.matchAll(/\[(\d+)\]/g))tags.add(Number(found[1]));
+ const entry=/^\[(\d+)\] /;let end=at+1;
+ while(end<lines.length&&entry.test(lines[end]))end++;
+ const kept=lines.slice(at+1,end).filter(line=>tags.has(Number(entry.exec(line)[1])));
+ const out=[...lines.slice(0,at),...(kept.length?[lines[at],...kept]:[]),...lines.slice(end)];
+ const tidy=[];for(const line of out){if(!line.trim()&&(!tidy.length||!tidy.at(-1).trim()))continue;tidy.push(line);}
+ while(tidy.length&&!tidy.at(-1).trim())tidy.pop();
+ return {text:tidy.join('\n'),links:arr(links).filter(link=>tags.has(Number(link.n)))};
 }
 
 // THE CHECKS ---------------------------------------------------------------------------------------

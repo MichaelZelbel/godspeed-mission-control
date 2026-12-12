@@ -11,7 +11,7 @@ import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
-import {briefInstruction,writerItem,worldView,boundView,notebookRecords,parseDraft,rejectedDraft,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS} from './brief-writing.mjs';
+import {briefInstruction,writerItem,worldView,boundView,notebookRecords,parseDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS} from './brief-writing.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
@@ -24,7 +24,6 @@ import {QueryService} from './query.mjs';
 import {checkVoice,describeVoiceHits} from './voice-check.mjs';
 import {ruleRefusals,describeRefusal,cutRefused,applyFindings,validFindings} from './briefing-cut.mjs';
 import {briefDayOf,ensureAgeLabels,thinCheck,thinReasons,newsLink} from './briefing-news.mjs';
-import {recipeContext} from './recipe-context.mjs';
 import {fileContext} from './context.mjs';
 import {waitingSteps} from './waiting-steps.mjs';
 import {localPath} from './local-path.mjs';
@@ -78,8 +77,10 @@ function notesAboutDay(rows,today,nowMs){
 export function savedBriefToday(store,now=new Date()){
  const zone=installationZone(store),today=dayOf(now,zone),query=new QueryService(store);
  // The brief as sent is kept on this computer (brief-sent.mjs); a note saved before 2.0.0-beta.44 is still today's.
+ // A day whose brief could not be written holds the sentence that says so (failed: true): that is not
+ // today's brief, so asking for it writes the brief again (ticket 17).
  const sent=sentBrief(store.root,today);
- if(sent)return {note:{id:'brief-'+today,title:'Your morning briefing',content:sent.text,created_at:sent.created_at,source_app:'morning-brief',brief_day:today,sent:true},hidden:false};
+ if(sent&&!sent.failed)return {note:{id:'brief-'+today,title:'Your morning briefing',content:sent.text,created_at:sent.created_at,source_app:'morning-brief',brief_day:today,sent:true},hidden:false};
  const mine=rows=>rows.filter(n=>briefedOn(n,zone)===today).at(-1);
  if(!mine(query.rows('notes')))return {note:null,hidden:false};
  const note=mine(visibleRows(query,'notes'));
@@ -114,8 +115,11 @@ export function missingBriefAnswer(store,message){
  const language=briefRequestLanguage(message);
  if(!language)return null;
  const today=savedBriefToday(store);
- return today.hidden||today.note?null:words(language,'chat.no-brief-yet');
+ return today.hidden||today.note||failedToday(store)?null:words(language,'chat.no-brief-yet');
 }
+// Whether today's brief could not be written (brief-sent.mjs, failed: true; ticket 17). Asked for, it is
+// written again: the failure sentence says "ask me for today's brief", so no answer may stand in its way.
+export function failedToday(store,now=new Date()){return sentBrief(store.root,dayOf(now,installationZone(store)))?.failed===true;}
 
 // Today's saved briefing when the message only asks for it, else null. Every chat answers such a
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
@@ -269,7 +273,6 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // the top of this brief), at most three, put in by the program word for word (remindersOn).
  context.due_lines=remindersOn(query,today).filter(line=>{const refusals=ruleRefusals(line,voice);if(refusals.length)leftOut.push({name:'a date line',line,refusals});return !refusals.length;});
  for(const out of leftOut){const id='repair-brief-line-'+hash([out.name,out.line]),old=store.get('work_items',id);if(old&&old.state!=='verified')continue;store.save('work_items',{id,kind:'repair',title:'The morning briefing left out '+out.name+', because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:out.name,line:out.line,refusals:out.refusals,error:out.refusals.map(describeRefusal).join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
- context.workflow=recipeContext(store,'morning-note');
  context.workspace_sources=fileContext(store,20000,{exclude:['work'],journalDays:7,now,zone:installationZone(store)});
  context.day_notes=dayNotes.map(n=>({id:n.id,title:n.title,content:String(n.content||'').slice(0,2000),created_at:n.created_at,updated_at:n.updated_at}));
  // Who is around the owner, and what is dated to hold today about them, so that an event in the
@@ -286,7 +289,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const approvalContract='Approval requests may come only from current_decision and waiting_steps. Reproduce only the live proposals those records name; never use historical, answered, rejected, expired or cancelled approval material. ';
  const checkCurrentSources=()=>query.withSnapshot(()=>{
   for(const [type,selected] of Object.entries(sourceRefs)){const current=new Map(visibleRows(query,type).map(r=>[r.id,r]));if(selected.some(r=>current.get(r.id)?._hash!==r._hash))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');}
-  if(hash(ids(context.goals))!==hash(ids(visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status))))||hash(ids(context.deadlines))!==hash(ids(openDeadlines()))||hash(health)!==hash(currentHealth(query,{now:now.getTime()}))||hash(context.current_decision)!==hash(readDecision())||hash(context.workspace_sources)!==hash(fileContext(store,20000,{exclude:['work'],journalDays:7,now,zone:installationZone(store)}))||hash(context.workflow)!==hash(recipeContext(store,'morning-note'))||hash(context.people)!==hash(peopleAround()))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');
+  if(hash(ids(context.goals))!==hash(ids(visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status))))||hash(ids(context.deadlines))!==hash(ids(openDeadlines()))||hash(health)!==hash(currentHealth(query,{now:now.getTime()}))||hash(context.current_decision)!==hash(readDecision())||hash(context.workspace_sources)!==hash(fileContext(store,20000,{exclude:['work'],journalDays:7,now,zone:installationZone(store)}))||hash(context.people)!==hash(peopleAround()))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');
  });
  // THE WRITING STEP (2.0.0-beta.44, ticket 14, brief-writing.mjs). One fixed instruction, the writer given the
  // notebook's records, the program's own lines, the world's ranked stories and today's collected items inside
@@ -307,7 +310,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
- const sentToday=sentBrief(promiseRoot,today),savedToday=[...visibleRows(query,'notes').filter(n=>briefedOn(n,zone)===today),...(sentToday?[{content:sentToday.text}]:[])];
+ const sentToday=[sentBrief(promiseRoot,today)].find(b=>b&&!b.failed),savedToday=[...visibleRows(query,'notes').filter(n=>briefedOn(n,zone)===today),...(sentToday?[{content:sentToday.text}]:[])];
  // The program's last lines (ticket 16), set once the note is finished: the gate then asks for them and judges the rest without them.
  let closingOn=null;
  const codeGate=text=>{const errors=[];if(typeof text!=='string'||!text.trim())errors.push('Briefing produced no text');else{errors.push(...closingErrors(text,closingOn));const body=closingBody(text,closingOn);if(context.cycle_heads_up&&!text.split(/\r?\n/).some(line=>line.trim()===context.cycle_heads_up))errors.push('Include the cycle heads-up line word for word, as one line of its own');if(context.charm_line&&!text.split(/\r?\n/).some(line=>line.trim()===context.charm_line))errors.push('Include the Charm Challenge line word for word, as one line of its own');if(context.done_line&&!text.split(/\r?\n/).some(line=>line.trim()===context.done_line))errors.push('Include the finished work line word for word, as one line of its own');for(const due of context.due_lines)if(!text.split(/\r?\n/).some(line=>line.trim()===due))errors.push('Include the date line "'+due+'" word for word, as one line of its own');if(body.includes('\u2014'))errors.push('Use the configured plain writing style');if(context.contribution&&(!text.includes(context.contribution.content)||!text.includes(context.contribution.link)))errors.push('Include the complete checked contribution and its usable link');if(voice){const checked=checkVoice(body,voice);if(checked.configured&&!checked.passed)errors.push(['Configured voice check failed: '+checked.hits.filter(h=>!h.advisory).map(h=>h.value).join(', ')+'.',...describeVoiceHits(body,checked.hits)].join(' '));}if(savedToday.some(n=>withoutProgramLines(n.content)===withoutProgramLines(text)))errors.push('The same note was already saved today; do not repeat it');}return errors;};
@@ -340,9 +343,12 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // program in the brief's language, after the date lines. A line that breaks a writing rule stays out, untold.
  let misses=[];try{misses=missesForBrief(promiseRoot,now,{store}).map(miss=>({key:miss.key,week:miss.week,line:lineOk(missLine(miss,language))})).filter(miss=>miss.line);}catch(error){console.error('The missed stories could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  // The writer's view, once the program's own lines are set. Collected text reaches the writer only as items: the collection's own record, the watch findings and
- // the pages they came from stay with the program. The morning-note recipe is not a second instruction.
- const NOT_FOR_WRITER=new Set(['collection','watch_findings','source_receipts','workflow']);
- const bounded=boundView({...Object.fromEntries(Object.entries(context).filter(([key])=>!NOT_FOR_WRITER.has(key))),likelihoods,limit,collection:{sources:context.collection.sources},world:worldPart.areas,items:writerItems},{contract:instruction,provider});
+ // the pages they came from stay with the program. The one fixed instruction is the writer's only method: the
+ // morning-note recipe is neither read nor watched for the brief (ticket 14).
+ const NOT_FOR_WRITER=new Set(['collection','watch_findings','source_receipts']);
+ // The one rewrite's own words; the view is measured as that call, with the rejected answer and the reasons at their largest.
+ const REWRITE=' Correct the rejected brief in rejected_draft using these exact failure reasons (check_feedback). This is the single permitted rewrite. Answer with the same JSON shape. Keep every main item and the decision or fact it carries. Change only what the reasons name. Leave an item out only when a reason says its core fact is unsupported.';
+ const bounded=boundView({...Object.fromEntries(Object.entries(context).filter(([key])=>!NOT_FOR_WRITER.has(key))),likelihoods,limit,collection:{sources:context.collection.sources},world:worldPart.areas,items:writerItems},{contract:instruction+REWRITE,provider,extra:rewriteRoom()});
  context.writer={items:bounded.view.items.length,left_out:bounded.left_out,tokens:bounded.tokens};
  const shapeOptions={items:bounded.view.items,notebookIds,labels:shapeLabels,limit,likelihoods,world:worldPart.areas};
  // The items as the program prints their sources: a sender by name without the address, and a long
@@ -353,7 +359,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // A line already in the note is not added again (the finished work line came twice).
   const add=line=>{if(!line)return false;if(parts.includes(line))return true;const candidate=[...parts,line].join('\n\n');if(codeGate(candidate).some(error=>!error.startsWith('Include ')))return false;parts.push(line);return true;};
   const addFirst=(rows,line)=>rows.some(row=>add(line(row)));
-  add('Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.');
+  add(w('failure.checks-refused',{day:today}));
   const contribution=context.contribution;
   if(contribution&&([contribution.id,contribution.note_id,...contribution.source_ids].some(id=>id!=null&&rejectedIds.has(String(id)))))context.contribution=null;
   const required=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines].filter(Boolean);
@@ -408,7 +414,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const goal=context.goals.find(row=>clean(row.title));
   const due=context.deadlines.filter(row=>deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()&&clean(row.title)).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at))[0];
   const next=goal&&due?nextLabel+' '+w('next.open-due',{title:clean(due.title),day:dayOf(new Date(due.due_at),due.timezone||zone)}):null;
-  for(const opening of ['Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.','The full note for '+today+' could not be written. A repair item is open.']){
+  for(const opening of [w('failure.checks-refused',{day:today}),w('failure.checks-refused-short',{day:today})]){
    const action=passes(opening,decisionNext())||passes(opening,next)||passes(opening,goalNext());
    const goalPart=passes(opening,goalLine());
    const text=[opening,...(goalPart?[goalPart]:[]),...own,...(action?[action]:[])].join('\n\n');
@@ -555,7 +561,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // then the renderer (brief-shape.mjs) with the brief's labels and limit. ids: everything it cites, the
  // notebook's records too, which is what its checks read. exempt: the lines the program rendered itself.
  const renderDraft=parsed=>{
-  const triage=triageOf(parsed,bounded.view.items),replies=suggestedReplies(triage,bounded.view.items);
+  const triage=triageOf(parsed,bounded.view.items),replies=suggestedReplies(triage,renderItems);
   // The writer's own "Next:" line, when it is a day line of its own, stands where the program's would:
   // after the cycle and Charm lines, before the dates.
   const ownLine=context.next_line?null:list(parsed.day).find(line=>{const text=String(line?.text??'').trim();return text&&!text.includes('\n')&&isNextLine(text);});
@@ -563,21 +569,26 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const writerNext=!!ownLine||list(parsed.day).some(line=>String(line?.text??'').split(/\r?\n/).some(isNextLine));
   const next=context.next_line||(ownLine?String(ownLine.text).trim():writerNext?null:lineOk(decisionNext())||lineOk(goalNext()));
   const replyLine=reply=>w('reply.suggested',{from:reply.from,reply:reply.reply});
-  const full=assemble(parsed,{before:[context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line)],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
+  // The checked contribution and its link are the program's lines too: a post draft may hold a web address,
+  // which no writer line may, and it is put in word for word, citing its record for the checks.
+  const c=context.contribution,contributionLines=c?[{text:c.content,cites:[String(c.id)]},c.link]:[];
+  const full=assemble(parsed,{before:[context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line),...contributionLines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
   const out=renderBrief(full,{items:renderItems,labels:shapeLabels,limit});
   const lines=out.text.split('\n'),at=lines.indexOf(shapeLabels.sources+':'),said=replies.map(replyLine),more=shapeLabels.more.replace('{n}',String(full.more+out.dropped));
   const exempt=lines.filter((line,i)=>(at>=0&&i>=at)||line===shapeLabels.reply||line===more||said.some(start=>line.startsWith(start)));
-  return {...out,ids:[...new Set([...out.cited,...citedIds(full).filter(id=>records.has(id))])],exempt};
+  // prefixes: the labels the program writes before a line's own words, which a repair can leave alone with its tags.
+  return {...out,ids:[...new Set([...out.cited,...citedIds(full).filter(id=>records.has(id))])],exempt,prefixes:[shapeLabels.happened+'.',...full.world.map(line=>String(line.area??'').trim()+':')]};
  };
- const REWRITE=' Correct the rejected brief in rejected_draft using these exact failure reasons (check_feedback). This is the single permitted rewrite. Answer with the same JSON shape. Keep every main item and the decision or fact it carries. Change only what the reasons name. Leave an item out only when a reason says its core fact is unsupported.';
  let rejectedAnswer=null;
  for(let attempt=0;attempt<2;attempt++){
-  const raw=await provider({kind:'morning-brief',phase:attempt?'one-rewrite':'write',max_tokens:WRITER_OUTPUT_TOKENS,context:{...bounded.view,...(attempt?{rejected_draft:rejectedAnswer,check_feedback:feedback}:{})},contract:instruction+(attempt?REWRITE:'')});
+  // The rewrite adds the rejected answer and the reasons, each held to its room and measured on the call itself.
+  const added=attempt?rewriteAdditions({view:bounded.view,contract:instruction+REWRITE,rejected:rejectedAnswer,reasons:feedback,provider}):null;
+  const raw=await provider(writerCall({context:{...bounded.view,...(added?{rejected_draft:added.rejected_draft,check_feedback:added.check_feedback}:{})},contract:instruction+(attempt?REWRITE:''),phase:attempt?'one-rewrite':'write'}));
   // The writer's JSON goes through checkDraft and the triage (draftRefusals); their refusals join the reasons
   // for the one rewrite. A draft that still breaks one is cut (cutDraft) and rendered. With nothing that
   // can be rendered there is no draft, and no check is asked about one.
   const parsed=parseDraft(raw),shape=draftRefusals(parsed,shapeOptions),usable=parsed&&(shape.length?cutDraft(parsed,shapeOptions):parsed);
-  rejectedAnswer=rejectedDraft(raw);
+  rejectedAnswer=rejectedDraft(raw,provider);
   rendered=usable?renderDraft(usable):null;
   // The draft is kept whatever the week's phone days were; only a sentence that states a number of
   // a day the phone sent only part of is cut (#255; until 8 December 2026 the whole draft went).
@@ -639,7 +650,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    // Nothing useful is left: the short note that says so, with the lines Godspeed owes word for word.
    const day=new Date().toISOString().slice(0,10),own_lines=[...required,...(c?[c.content,c.link]:[])];
    const refusals=[...code,...remaining.filter(e=>!code.includes(e))];
-   const fallbackHead='Your full morning briefing for '+day+' could not be written today, because what was drafted broke your writing rules. A repair item has been opened for it.';
+   const fallbackHead=w('failure.rules-broke',{day});
    const fallbackGoal=passes(fallbackHead,goalLine()),fallbackNext=passes(fallbackHead,decisionNext())||passes(fallbackHead,goalNext());
    const fallbackText=[fallbackHead,...(fallbackGoal?[fallbackGoal]:[]),...own_lines,...(fallbackNext?[fallbackNext]:[])].join('\n\n');
    const fallbackErrors=codeGate(fallbackText);
@@ -695,21 +706,24 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   else{const id='repair-brief-line-'+hash(['the promise lines',lines]),old=store.get('work_items',id);if(!old||old.state==='verified')await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing left out a promise that was not kept, because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:'the promise lines',line:lines.join('\n'),error:errors.join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  }
  await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,thin_repair:thinRepair,...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
+ // The links the note as it stands still gives (ticket 14): a source whose line a cut or a repair took out
+ // leaves the Sources list, and only the links still given count as told or shown below.
+ let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes));}
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
  closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
  if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
  const key='brief-'+hash([today,draft]);if(store.get('notifications',key))return {verified:true,silent:true};
  // The brief as sent stays on this computer (brief-sent.mjs). The synced records below keep no text of it.
- // What the brief as sent cites (ticket 14): its options still in the text, the links it gives, and the
- // world stories among its sources. Nothing of a fallback note, which renders no draft.
- const sentLines=draft.split(/\r?\n/),citedLinks=new Set((rendered?.links||[]).map(link=>link.url).filter(url=>draft.includes(url)));
+ // What the brief as sent cites (ticket 14): its options still in the text, the links it still gives, and the
+ // world stories among them (a story counts as told only by its link). Nothing of a fallback note, which renders no draft.
+ const sentLines=draft.split(/\r?\n/),citedLinks=new Set(given.map(link=>link.url));
  const sentOptions=(rendered?.options||[]).filter(option=>sentLines.some(line=>line.startsWith(option.n+'. ')));
  const storyLinks=new Map(worldPart.items.map(item=>[item.id,item.link||null]));
- const toldStories=(rendered?.cited||[]).filter(id=>storyLinks.has(id)&&(!storyLinks.get(id)||citedLinks.has(storyLinks.get(id))));
+ const toldStories=(rendered?.cited||[]).filter(id=>storyLinks.get(id)&&citedLinks.has(storyLinks.get(id)));
  const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',cited:context.collection.items.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
  await store.waitForWriter();
- let suppressed=false;await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>f.link&&draft.includes(f.link)&&(draft.includes(f.what)||citedLinks.has(f.link))).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(entry._hash!==contribution._hash||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw Error('The contribution changed during briefing checks; preserve it and retry later');saveSentBrief(store.root,sentRecord);try{store.commit([...(fallback?[store.prepare('work_items',{id:'repair-brief-fallback-'+hash([job.id,fallback.day]),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,brief_day:today,refusals:digest(fallback.refusals),cut:sentenceDigest(fallback.cut),draft_hash:fallback.draft_hash,error:digest(fallback.refusals).kinds.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,brief_day:today,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_brief_day:today},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_brief_day:today},entry)]:[])]);}catch(error){forgetSentBrief(store.root,today);throw error;}});
+ let suppressed=false;await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>f.link&&citedLinks.has(f.link)).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(entry._hash!==contribution._hash||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw Error('The contribution changed during briefing checks; preserve it and retry later');saveSentBrief(store.root,sentRecord);try{store.commit([...(fallback?[store.prepare('work_items',{id:'repair-brief-fallback-'+hash([job.id,fallback.day]),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,brief_day:today,refusals:digest(fallback.refusals),cut:sentenceDigest(fallback.cut),draft_hash:fallback.draft_hash,error:digest(fallback.refusals).kinds.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,brief_day:today,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_brief_day:today},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_brief_day:today},entry)]:[])]);}catch(error){forgetSentBrief(store.root,today);throw error;}});
  if(suppressed)return {verified:true,silent:true};
  // After it is sent: its options are kept for the person's answer (brief-options.mjs), and the world stories
  // it cited are told, so they come again only when they change (world-stories.mjs). A file that cannot be
