@@ -228,6 +228,7 @@ act() {
   printf '{"goal":"Sleep eight hours a night","timezone":"%s","delivery":"telegram","brief_at":"07:00","language":"en"}\n' "$ZONE" >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
     fail "the installed notebook would not name the zone $ZONE: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
+  server_wait_setup_brief "$EVIDENCE/setup.json"
   server_settle_gateway
   connect_the_stand_in_ai
   # Not in the last minutes before midnight: the event is today's, and the clock below counts days.

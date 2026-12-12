@@ -291,6 +291,35 @@ server_routine_evidence_paths() {
 server_routine_evidence_path() { # <descriptor JSON> <diagnostics|output>
   "$NODE" -e 'const value=JSON.parse(process.argv[1])[process.argv[2]];if(typeof value!=="string"||!value.startsWith("/"))process.exit(1);process.stdout.write(value)' "$1" "$2"
 }
+# The brief routine's run, which the setup started, is over once the notebook recorded how the run it
+# admitted for the brief ended (core/native-scheduler.mjs, startRun): exit status, signal, or the error.
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+server_setup_brief_ended() { # <brief routine id> <diagnostics path in the server>
+  in_server cat "$2" >"$EVIDENCE/.setup-brief-diagnostics.json" 2>/dev/null || return 1
+  "$NODE" -e 'const runs=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runs||[],run=runs.filter(r=>r?.requested_job===process.argv[2]&&r.admitted!==false).at(-1);process.exit(run&&(run.exit_status!=null||run.signal!=null||String(run.stderr||"").trim())?0:1)' \
+    "$EVIDENCE/.setup-brief-diagnostics.json" "$1"
+}
+# A /api/setup with brief_at really starts the owner's first brief (notebook/core/brief-setup.mjs,
+# startWhenFree): it is started again every 10 s until the assistant is free, so it is written some
+# seconds to a minute after the setup answered. Call this right after such a setup, with the setup's
+# answer file: it waits until that brief ended, keeps its diagnostics under "setup-brief", marks Telegram
+# so its message is in no later round's count, and puts away the brief day files so the scenario's own
+# first round starts as a fresh morning. A setup answer without brief.sent true: nothing to do.
+server_wait_setup_brief() { # <setup answer file>
+  local id paths diagnostics
+  [ "$(json_value "$1" brief.sent 2>/dev/null)" = true ] || return 0
+  id=$(json_value "$1" brief.routine) && [ -n "$id" ] && [ "$id" != null ] ||
+    fail "the setup said it sent a first brief and named no brief routine: $(tr -d '\n' <"$1" | cut -c1-200)"
+  paths=$(server_routine_evidence_paths) || fail 'the installed server did not name its routine evidence paths'
+  diagnostics=$(server_routine_evidence_path "$paths" diagnostics) || fail 'the installed server named no routine diagnostics path'
+  wait_for 1800 'the first brief, which the setup started, to be written and sent' server_setup_brief_ended "$id" "$diagnostics" ||
+    fail 'the first brief the setup started did not end within 1800 s'
+  server_keep_routine_diagnostics setup-brief
+  server_telegram_mark setup-brief cron
+  in_server sh -c 'rm -f /opt/data/full-candidate/workspace/assistant-state/briefs/*.json' ||
+    fail "the first brief's day file could not be put away"
+  rm -f "$EVIDENCE/.setup-brief-diagnostics.json"
+}
 server_keep_routine_diagnostics() { # <label>
   # The notebook writes the admission record before it starts Hermes, so this is
   # also available when Settings refuses a second routine run.
