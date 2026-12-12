@@ -21,7 +21,8 @@ import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {dayOf} from '../core/trackers.mjs';
 import {scrubCredentials} from '../core/runtime.mjs';
-import {briefSources,addItems,readItems,countItems,readStatus,writeStatus,pruneItems,takeCollectLock,collectedOn,forgetSource} from '../core/brief-items.mjs';
+import {briefSources,addItems,readItems,countItems,readStatus,writeStatus,pruneItems,takeCollectLock,collectedOn,forgetSource,KEEP_DAYS} from '../core/brief-items.mjs';
+import {toldOn} from '../core/brief-sent.mjs';
 import {collectorFor,DEFAULT_TIMEOUT_MS} from '../core/brief-collectors.mjs';
 import {prepareMailSources} from '../core/brief-mail.mjs';
 import {sweepCalendars} from '../core/brief-calendar.mjs';
@@ -100,7 +101,19 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
 // What the brief is given about its sources (core/briefing.mjs): it collects first every enabled
 // source not collected today, then reads each source's status and today's items. Nothing here
 // stops the brief: a collection that cannot run leaves the sources as they were, said in their status.
-export async function briefCollection({store,query,provider=null,now=new Date()}){
+//
+// AN ITEM IS TOLD ONCE (ticket 38, #1527). The mail window reaches back to the last good collection and
+// at least 24 hours (core/brief-mail.mjs windowStart), so two collections less than a day apart, a late
+// brief or a collection run again bring a mail a second time, into today's items. So the items given
+// leave out what a brief of the last seven days told (core/brief-sent.mjs toldOn: what it cites and
+// every mail it sorted), matched by the item's id, which is its source and its own id there (a mail's
+// Message-ID). A calendar event is left out only when a brief of today told it: an event on today's
+// calendar is told today, whatever an earlier brief said about it as tomorrow's. What is collected and
+// kept does not change. sentRoot: where the briefs as sent are kept (a rehearsal's copy has none).
+export function untold(items,told,today){
+ return items.filter(item=>!told.has(item.id)||item.kind==='calendar'&&!told.get(item.id).has(today));
+}
+export async function briefCollection({store,query,provider=null,now=new Date(),sentRoot=store.root}){
  let busy=false;
  try{busy=(await collectAll({root:store.root,store,query,provider,now,missing:true})).busy;}
  catch(error){console.error('The brief\'s sources could not be collected: '+sentence(error));}
@@ -110,7 +123,9 @@ export async function briefCollection({store,query,provider=null,now=new Date()}
   return {source:source.id,label:source.label,kind:source.kind,collected_at:entry?.collected_at||null,collected_today:fresh,ok:fresh?entry.ok===true:null,error_kind:fresh?entry.error_kind||null:busy?'still-collecting':'not-collected',error:fresh?entry.error||null:null,count:fresh?entry.count||0:0,left_out:fresh?entry.left_out||0:0,...(fresh&&Array.isArray(entry.unread)?{unread:entry.unread}:{})};
  });
  const watch=status.watch&&collectedOn(status.watch,today,zone)?{widened:status.watch.widened||null}:null;
- return {sources,items:readItems(store.root,{day:today,sources:enabled.map(s=>s.id)}),watch,status,enabled};
+ let told=new Map();
+ try{told=toldOn(sentRoot,today,{days:KEEP_DAYS});}catch(error){console.error('What earlier briefs told could not be read: '+sentence(error));}
+ return {sources,items:untold(readItems(store.root,{day:today,sources:enabled.map(s=>s.id)}),told,today),watch,status,enabled};
 }
 
 // The routine's run. Not a top-level await: morning-brief.mjs reaches this module again through
@@ -120,9 +135,11 @@ async function main(root){
   const store=new Store(path.resolve(root),{device:machineDevice(path.resolve(root)).id});
   // The AI the brief writes with judges whether a watched page changed; without one, a page that
   // changed fails its topic alone (core/procedures.mjs).
-  const {notebookProvider}=await import('./morning-brief.mjs');
+  const {notebookProvider,briefNow}=await import('./morning-brief.mjs');
   let provider=null;try{provider=notebookProvider(store);}catch{}
-  const {busy}=await collectAll({root:store.root,store,provider});
+  // The brief's own clock (GODSPEED_NOW when a test freezes it, else the real time), so the routine and
+  // the brief agree on the day and on when the last collection was (ticket 38, #1527).
+  const {busy}=await collectAll({root:store.root,store,provider,now:briefNow()});
   if(busy)console.error('Another brief collection was still running, so this one collected nothing.');
   process.exit(0);
  }catch(error){

@@ -9,7 +9,12 @@
 // So the brief as sent lives here, one file per day, on the computer that wrote it:
 //
 //   <mission control>/assistant-state/briefs/<YYYY-MM-DD>.json
-//     {day, created_at, text, delivery, cited:[{id, source}], evidence, drafts:{rejected, cut, reasons}}
+//     {day, created_at, text, delivery, cited:[{id, source}], told:[{id, source}], evidence, drafts:{rejected, cut, reasons}}
+//
+// cited is every collected item the brief was given (its evidence holds their text, so a disconnected
+// source takes the brief with it); told is the part of them the brief as sent dealt with: the items it
+// still cites, and every mail it sorted. The next briefs of the week are not given those again (toldOn
+// below, scripts/brief-collect.mjs briefCollection; ticket 38, #1527).
 //
 // A brief that could not be written is kept the same way (ticket 17, #1465), so the dashboard shows it
 // at the top: its text is the one sentence that says why and what fixes it, with failed: true and
@@ -53,13 +58,14 @@ function folder(dir){
 function read(file){try{const data=JSON.parse(fs.readFileSync(file,'utf8'));return data&&typeof data==='object'&&typeof data.text==='string'?data:null;}catch{return null;}}
 
 // Saves the day's brief, replacing the day's file. record: {day, text, created_at?, delivery?,
-// cited?, evidence?, drafts?}. Day files older than 30 days go with every save.
+// cited?, told?, evidence?, drafts?}. Day files older than 30 days go with every save.
+const itemRefs=list=>(Array.isArray(list)?list:[]).filter(c=>c&&typeof c.id==='string'&&typeof c.source==='string').map(c=>({id:c.id,source:c.source}));
 export function saveSentBrief(of,record){
  if(!record||!isDay(record.day))throw Error('A brief is saved under its day, like 2026-12-10');
  if(typeof record.text!=='string'||!record.text.trim())throw Error('A brief to keep has text');
- const cited=(Array.isArray(record.cited)?record.cited:[]).filter(c=>c&&typeof c.id==='string'&&typeof c.source==='string').map(c=>({id:c.id,source:c.source}));
+ const cited=itemRefs(record.cited),told=itemRefs(record.told);
  const drafts=record.drafts&&typeof record.drafts==='object'?record.drafts:{};
- const saved={day:record.day,created_at:record.created_at||new Date().toISOString(),text:record.text,delivery:record.delivery||'notebook',cited,
+ const saved={day:record.day,created_at:record.created_at||new Date().toISOString(),text:record.text,delivery:record.delivery||'notebook',cited,told,
   evidence:record.evidence??null,drafts:{rejected:drafts.rejected??null,cut:Array.isArray(drafts.cut)?drafts.cut:[],reasons:Array.isArray(drafts.reasons)?drafts.reasons:[]},
   ...(record.failed===true?{failed:true,failure:{kind:typeof record.failure?.kind==='string'?record.failure.kind:'failed'}}:{}),...deliveryFields(record)};
  folder(sentFolder(of));
@@ -189,6 +195,18 @@ export function verdictDigest(verdict){
   reason_hash:v.reason==null?null:hash(String(v.reason)),
   findings:(Array.isArray(v.findings)?v.findings:[]).slice(0,MAX_HASHES).map(f=>({problem:typeof f?.problem==='string'?f.problem:null,sentence_hash:f?.sentence==null?null:hash(String(f.sentence)),reason_hash:f?.reason==null?null:hash(String(f.reason))}))};
 }
+// What the briefs kept from today back over the days given told (ticket 38, #1527): each collected item's
+// id with the days whose brief told it. A brief that could not be written told nothing.
+export function toldOn(of,today,{days}){
+ const told=new Map();
+ if(!isDay(today))return told;
+ for(const brief of sentBriefs(of,{days,today}))if(!brief.failed)for(const item of itemRefs(brief.told)){
+  if(!told.has(item.id))told.set(item.id,new Set());
+  told.get(item.id).add(brief.day);
+ }
+ return told;
+}
+
 // The earlier days that hold a brief, for the window of news the next brief tells.
 export const sentDaysBefore=(of,today)=>sentBriefs(of,{days:KEEP_DAYS,today}).filter(b=>b.day<today&&!b.failed).map(b=>({day:b.day,created_at:b.created_at}));
 // The kept briefs as the brief's earlier notes: {id, title, content, created_at}, oldest first.
