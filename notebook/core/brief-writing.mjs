@@ -10,12 +10,18 @@
 //   the writer       is given the notebook's own records, the program's own lines, the world's ranked
 //                    stories (as items) and today's collected items, each {id, source, kind, at, from,
 //                    what, link?, note} inside one `items` list, never anywhere else (writerView), the
-//                    whole call held under 50,000 tokens (boundView) and its answer under 4,000;
+//                    whole call held under 50,000 tokens (boundView), asked for an answer under 4,000 and
+//                    given a check's room for thinking on top (callLimit);
 //   the answer       is the JSON shape of brief-shape.mjs plus `triage`, Hermes's inbox dispositions for
-//                    every mail and LinkedIn item (draftRefusals, cutDraft); the program renders it;
+//                    every mail and LinkedIn item (draftRefusals, cutDraft); the program renders it, once
+//                    it is read as a check's answer is (readDraft);
 //   the checks       read only the rendered draft and what it cites, at most 15,000 tokens (checkContext),
 //                    are asked for a verdict of at most 1,000 tokens and given 4,000 to write it in, since a
 //                    model that thinks first spends part of the limit before it answers (readAnswer).
+//
+// Every other AI call of the brief (the thin repair, the weekly count of missed stories in brief-misses.mjs,
+// the world's proposal in brief-world.mjs) has its limit from callLimit and reads its answer with readAnswer
+// too (ticket 31, #1517).
 //
 // Pure: no AI, no files but the instruction, no clock. briefing.mjs calls these in its writer loop.
 import fs from 'node:fs';
@@ -33,6 +39,14 @@ export const CHECK_INPUT_TOKENS=15000;
 // the writer's 4,000, they gave verdicts.
 export const CHECK_ANSWER_TOKENS=1000;
 export const CHECK_OUTPUT_TOKENS=WRITER_OUTPUT_TOKENS;
+// EVERY CALL'S LIMIT (ticket 31, #1517). The room a check's call has for thinking, beyond the answer it is
+// asked for, is given to every AI call of the brief: a call asked for an answer of at most `asked` tokens
+// may write that answer and THINKING_TOKENS more, and never less than a check may write. Its instruction
+// still asks for the short answer, so what it says stays as short as before; only a model's thinking, which
+// the AI connection does not return, has room. Until then the weekly count's search phrasings had 300 tokens
+// a call, the world's proposal the connection's default, and the writer exactly the 4,000 it was asked for.
+export const THINKING_TOKENS=CHECK_OUTPUT_TOKENS-CHECK_ANSWER_TOKENS;
+export const callLimit=asked=>Math.max(CHECK_OUTPUT_TOKENS,Math.ceil(Math.max(0,Number(asked)||0))+THINKING_TOKENS);
 // What the one rewrite adds to the writer's call, each held to its room: the rejected answer (as long as an
 // answer may be) and the reasons (each cut, the list cut). The writer's view is measured as the rewrite call
 // with both rooms full (rewriteRoom), so both calls read the same items and the same "and N more" and
@@ -86,8 +100,9 @@ export function cutToTokens(text,max,provider){
 // What one call sends: the AI connection puts the instruction in the system message and the whole
 // request, instruction included, in the user message (runtime.mjs modelProvider), so it counts twice.
 export const callTokens=(input,provider)=>tokensOf(JSON.stringify(input),provider)+tokensOf(str(input?.contract),provider);
-// The writer's call as it is sent and as it is measured: one shape for both.
-export const writerCall=({context,contract,phase='write'})=>({kind:'morning-brief',phase,max_tokens:WRITER_OUTPUT_TOKENS,context,contract});
+// The writer's call as it is sent and as it is measured: one shape for both. It is asked for at most
+// WRITER_OUTPUT_TOKENS (the instruction's {output_tokens}) and may write a check's room for thinking more.
+export const writerCall=({context,contract,phase='write'})=>({kind:'morning-brief',phase,max_tokens:callLimit(WRITER_OUTPUT_TOKENS),context,contract});
 
 // WHAT THE WRITER IS GIVEN -------------------------------------------------------------------------
 
@@ -189,17 +204,14 @@ export function notebookRecords(context){
 
 // THE ANSWER ---------------------------------------------------------------------------------------
 
-// The writer's answer as an object, or null. A code fence or words around the one object are tolerated.
-export function parseDraft(raw){
- const object=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:null;
- if(raw&&typeof raw==='object')return object(raw);
- if(typeof raw!=='string')return null;
- const text=raw.trim().replace(/^```(?:json)?\s*|\s*```$/g,'');
- try{return object(JSON.parse(text));}catch{}
- const start=text.indexOf('{'),end=text.lastIndexOf('}');
- if(start>=0&&end>start)try{return object(JSON.parse(text.slice(start,end+1)));}catch{}
- return null;
-}
+// The writer's answer, read as a check's is (readAnswer): the first complete JSON object that holds main,
+// world or day, bare, in a fence or between sentences, as {value, problem}. Until ticket 31 it was the whole
+// answer, else the text from its first brace to its last, so a sentence with a brace of its own beside the
+// draft lost it, and a draft cut off by its limit could not be told from one in words.
+export const DRAFT_FIELDS=Object.freeze(['main','world','day']);
+export const readDraft=raw=>readAnswer(raw,DRAFT_FIELDS);
+// The writer's answer as an object, or null.
+export const parseDraft=raw=>readDraft(raw).value;
 // The rejected answer as the rewrite is given it, never longer than an answer may be (a route that does
 // not enforce max_tokens can send more): the object when it fits, else the start of its text.
 export function rejectedDraft(raw,provider){
@@ -386,6 +398,8 @@ export function givenLinks(text,links,sourcesLabel,prefixes=[]){
 // A later object that names field and is cut off is cut-off too: the answer's last word is not known.
 // {value, problem}: value is the object or null, problem null or one of ANSWER_PROBLEMS. Whatever the case,
 // no value means no verdict, and a check with no verdict has failed.
+// field may be a list (the writer's main, world and day): an object holds the answer when it has any of
+// them, and two answers are the same when all of them are (ticket 31).
 export const ANSWER_PROBLEMS=Object.freeze(['empty','cut-off','no-json','no-field','two-answers']);
 // The index of the brace that closes the JSON object opening at text[start], or -1 when the text ends first.
 function objectEnd(text,start){
@@ -401,7 +415,9 @@ function objectEnd(text,start){
 // limit (Hermes) may send more.
 const ANSWER_STARTS=200;
 export function readAnswer(raw,field){
- const holds=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.hasOwn(value,field);
+ const fields=Array.isArray(field)?field:[field];
+ const holds=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&fields.some(name=>Object.hasOwn(value,name));
+ const said=value=>JSON.stringify(fields.map(name=>value[name]));
  if(raw&&typeof raw==='object')return holds(raw)?{value:raw,problem:null}:{value:null,problem:'no-field'};
  const text=typeof raw==='string'?raw:'';
  if(!text.trim())return {value:null,problem:'empty'};
@@ -412,13 +428,13 @@ export function readAnswer(raw,field){
   tried++;
   const end=objectEnd(text,at);
   // An answer cut off inside a second one that names field: its last word is not known, so there is none.
-  if(end<0){if(found&&text.slice(at).includes('"'+field+'"'))return {value:null,problem:'cut-off'};open=true;continue;}
+  if(end<0){if(found&&fields.some(name=>text.slice(at).includes('"'+name+'"')))return {value:null,problem:'cut-off'};open=true;continue;}
   let value;try{value=JSON.parse(text.slice(at,end+1));}catch{continue;}
   objects++;
   if(!holds(value))continue;
   if(!found){found=value;after=end;continue;}
   // A second answer after the first: the same verdict said again is one answer, another one is none.
-  if(JSON.stringify(value[field])!==JSON.stringify(found[field]))return {value:null,problem:'two-answers'};
+  if(said(value)!==said(found))return {value:null,problem:'two-answers'};
   after=end;
  }
  if(found)return {value:found,problem:null};

@@ -18,7 +18,9 @@ import {runChild} from '../core/child-process.mjs';
 import {briefSources,readItems,readStatus,saveBriefSource} from '../core/brief-items.mjs';
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {saveArea,removeArea,briefAreas,proposeSources,confirmSources,previewArea,worldForBrief,useWorldTools,feedReaderPath,searchSource,readFeed,
- RSS_FEEDS_SKILL,SEARCH_GAP_MS,TITLE_END} from '../core/brief-world.mjs';
+ RSS_FEEDS_SKILL,SEARCH_GAP_MS,TITLE_END,PROPOSAL_TOKENS} from '../core/brief-world.mjs';
+import {CHECK_OUTPUT_TOKENS} from '../core/brief-writing.mjs';
+import {thinkingAi,THINKING} from './thinking-ai.mjs';
 
 const NOW='2026-12-10T05:00:00Z',DAY_MS=86400000;
 const later=(at,ms)=>new Date(Date.parse(at)+ms).toISOString();
@@ -97,6 +99,39 @@ test('a proposal keeps the site with a feed, drops a feedless site and a Google 
  assert.throws(()=>confirmSources(store,area.id,[{kind:'feed',url:'https://news.google.com/rss/search?q=robots'}]),/Google News and Bing News/);
  assert.throws(()=>confirmSources(store,area.id,[{kind:'feed',url:'https://www.bing.com/news/search?q=robots&format=rss'}]),/Google News and Bing News/);
  assert.throws(()=>confirmSources(store,'no-such-area',[]),/Save the area first/);
+});
+
+// Ticket 31 (#1517): the proposal is asked for a short answer and may think on top of it, and its answer is read
+// as the brief's checks read theirs. Until then it had no limit of its own and only a whole answer with its fence
+// taken off was read. The AI here is the stand-in of thinking-ai.mjs behind the Settings connection.
+test('a proposal from a model that thinks before it answers, with sentences around its JSON, is read, and saves nothing',async t=>{
+ const {root,store}=workspace(t);
+ fakeHermes(t,root,{feeds:{'https://maker.invalid/blog':{url:'https://maker.invalid/blog/feed.xml',title:'Maker blog'}}});
+ const area=saveArea(store,{name:'Fictional Robots',stake:'I build a fictional robot kit and want to be heard on it.'});
+ const said={sites:[{url:'https://maker.invalid/blog',name:'Maker blog',maker:true}],searches:[{lang:'en',query:'fictional robot kit'}]};
+ const {calls,provider}=await thinkingAi(t,()=>'Here is where I would look for {area} news:\n\n```json\n'+JSON.stringify(said,null,2)+'\n```\n\nI kept to the {stake} and nothing else.');
+ const proposal=await proposeSources(area.id,{provider,store,now:new Date(NOW)});
+ assert.deepEqual(proposal.sources.map(s=>[s.kind,s.url||s.query,s.maker??null]),[['feed','https://maker.invalid/blog/feed.xml',true],['search','fictional robot kit',null]]);
+ assert.deepEqual(proposal.dropped,[]);
+ assert.equal(calls.length,1,'one AI call');
+ assert.match(calls[0].input.contract,/ Answer in at most 1,000 tokens\.$/);
+ assert.ok(calls[0].max_tokens>=CHECK_OUTPUT_TOKENS&&calls[0].max_tokens-THINKING>=PROPOSAL_TOKENS,'room to think and still answer in full: '+calls[0].max_tokens);
+ assert.deepEqual(briefSources(store).filter(s=>s.area===area.id),[],'nothing is saved before the person confirms');
+});
+
+test('a proposal with no JSON in it fails as before, and the error says why',async t=>{
+ const {root,store}=workspace(t);fakeHermes(t,root);
+ const area=saveArea(store,{name:'Fictional Robots',stake:'I build a fictional robot kit.'});
+ for(const [problem,answer] of [
+  ['cut-off','```json\n{"sites":[{"url":"https://maker.invalid/blog","name":"Ma'],
+  ['no-json','I would look at the fictional maker\'s blog first.'],
+  ['empty',''],
+  ['no-field','{"note":"Nothing to propose."}'],
+ ]){
+  await assert.rejects(proposeSources(area.id,{provider:async()=>answer,store,now:new Date(NOW)}),
+   error=>error.kind==='unusable'&&error.answer_problem===problem&&error.message==='The AI\'s proposal could not be read, so nothing was proposed or saved.',problem);
+ }
+ assert.deepEqual(briefSources(store).filter(s=>s.area===area.id),[]);
 });
 
 test('an area is kept in the person\'s words, searched in the brief\'s language and English unless they say otherwise',t=>{
