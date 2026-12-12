@@ -186,9 +186,9 @@ act() {
   tls_in_server
   server_telegram_setup without-ai
   server_remember_gateway
-  printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
+  printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram","brief_at":"07:00","language":"de"}\n' >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
-    fail 'the installed notebook would not make routines for the scenario'
+    fail "the installed notebook would not set up for the scenario: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-300)"
   server_settle_gateway
   start_stand_ins
   printf '{"url":"http://127.0.0.1:%s/v1","key":"stand-in","model":"stand-in","routines":true}\n' "$AI_PORT" >"$EVIDENCE/.provider.json"
@@ -196,26 +196,13 @@ act() {
     fail "Settings on the server refused the AI stand-in: $(tr -d '\n' <"$EVIDENCE/.provider.answer" | cut -c1-200)"
   cp "$HERE/../notebook/core/brief-words.json" "$EVIDENCE/words.json" 2>/dev/null ||
     fail 'the stage has no notebook/core/brief-words.json to keep'
-  settings_say '{"op":"language","language":"de"}' 'the brief in German'
   settings_say "{\"op\":\"calendar-add\",\"label\":\"Arbeit\",\"url\":\"https://localhost:$SOURCES_PORT/arbeit.ics\"}" 'the calendar Arbeit'
   settings_say "{\"op\":\"calendar-add\",\"label\":\"Familie\",\"url\":\"https://localhost:$SOURCES_PORT/familie.ics\"}" 'the calendar Familie'
   server_table jobs "$EVIDENCE/jobs-before.json"
-  # The routines beside the brief (its collection, its delivery check, the evening check) exist only for a
-  # brief with a time of day, so the brief is made with one (07:00), or given one when it has none.
-  server_has_job "$BRIEF" "$EVIDENCE/jobs-before.json" || {
-    printf '{"kind":"morning-brief","at":"07:00"}' >"$EVIDENCE/.brief-ask.json"
-    [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
-      fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
-    server_table jobs "$EVIDENCE/jobs-before.json"
-  }
-  server_has_job "$COLLECT" "$EVIDENCE/jobs-before.json" || {
-    printf '{"id":%s,"calendar":{"time":"07:00"}}' "$(quoted_json "$(server_job_id "$BRIEF" "$EVIDENCE/jobs-before.json")")" >"$EVIDENCE/.brief-time.json"
-    [ "$(server_post /api/jobs/update "$EVIDENCE/.brief-time.json" "$EVIDENCE/.brief-timed.json")" = 200 ] ||
-      fail "the server would not give its morning brief a time of day: $(tr -d '\n' <"$EVIDENCE/.brief-timed.json" | cut -c1-200)"
-    server_table jobs "$EVIDENCE/jobs-before.json"
-  }
+  # The first setup made the brief at 07:00 in German (setUpBrief), as a person's setup does; its collection,
+  # delivery check and the evening check come with it. Nothing here makes up for a setup that did not.
   for name in "$BRIEF" "$COLLECT" "$DELIVERY_CHECK" "$EVENING_CHECK"; do
-    server_has_job "$name" "$EVIDENCE/jobs-before.json" || fail "the installed server has no routine called \"$name\" (it has: $(grep -o '"title": *"[^"]*"' "$EVIDENCE/jobs-before.json" | cut -d'"' -f4 | tr '\n' ',' | cut -c1-300))"
+    server_has_job "$name" "$EVIDENCE/jobs-before.json" || fail "the installed server has no routine called \"$name\" (setup answered: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-300); it has: $(grep -o '"title": *"[^"]*"' "$EVIDENCE/jobs-before.json" | cut -d'"' -f4 | tr '\n' ',' | cut -c1-300))"
   done
   server_pause_all_jobs
   keep_telegram start
