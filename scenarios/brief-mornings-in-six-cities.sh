@@ -101,11 +101,19 @@ clear_the_day() {
 }
 
 # This city's news: its feed, with one story that holds [decide], and the area that follows it.
-give_the_city_its_news() { # <id> <name>
-  local id=$1 name=$2 area answer
-  in_server env CITY_ID="$id" CITY="$name" FEED_DIR="$FEED_DIR" PORT="$FEED_PORT" node -e '
-const fs=require("fs"),{CITY_ID:id,CITY:city,FEED_DIR:dir,PORT:port}=process.env;
-const xml=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Atlas Weekly</title><link>http://127.0.0.1:${port}/</link><description>Atlas Weekly</description><item><title>[decide] Atlas or River for the autumn plan (${city})</title><link>https://news.example.invalid/${id}</link><guid>${id}</guid><pubDate>${new Date().toUTCString()}</pubDate><description>Atlas ships sooner and River costs less.</description></item></channel></rss>`;
+give_the_city_its_news() { # <id> <name> <language>
+  local id=$1 name=$2 lang=$3 area answer title text
+  # The story is written in the city's own language: a brief in another language leaves out a story it cannot read.
+  case "$lang" in
+    pt) title="Atlas ou River para o plano de outono ($name)"; text="O Atlas entrega mais cedo e o River custa menos." ;;
+    de) title="Atlas oder River für den Herbstplan ($name)"; text="Atlas liefert früher und River kostet weniger." ;;
+    hi) title="शरद योजना के लिए एटलस या रिवर ($name)"; text="एटलस जल्दी पूरा होता है और रिवर कम खर्च में।" ;;
+    ja) title="秋の計画はアトラスかリバーか ($name)"; text="アトラスは早く、リバーは費用が少ない。" ;;
+    *) title="Atlas or River for the autumn plan ($name)"; text="Atlas ships sooner and River costs less." ;;
+  esac
+  in_server env CITY_ID="$id" TITLE="$title" TEXT="$text" FEED_DIR="$FEED_DIR" PORT="$FEED_PORT" node -e '
+const fs=require("fs"),{CITY_ID:id,TITLE:title,TEXT:text,FEED_DIR:dir,PORT:port}=process.env;
+const xml=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Atlas Weekly</title><link>http://127.0.0.1:${port}/</link><description>Atlas Weekly</description><item><title>[decide] ${title}</title><link>https://news.example.invalid/${id}</link><guid>${id}</guid><pubDate>${new Date().toUTCString()}</pubDate><description>${text}</description></item></channel></rss>`;
 fs.writeFileSync(dir+"/"+id+".xml",xml);' || fail "the feed of $name could not be written"
   printf '{"op":"area-save","area":{"name":%s,"stake":"The autumn plan, Atlas or River"}}\n' "$(quoted_json "Plans of $name")" >"$EVIDENCE/.area.json"
   [ "$(server_post /api/brief/settings "$EVIDENCE/.area.json" "$EVIDENCE/.area-answer.json")" = 200 ] ||
@@ -156,6 +164,7 @@ first_setup() { # <zone> <language> <name>
     wait_for 600 'the first brief the setup writes at once' first_brief_came ||
       fail "the setup said it sent a first brief, and none reached Telegram within 600 s"
     sleep 30
+    server_telegram_mark first-brief cron
   fi
 }
 
@@ -210,7 +219,7 @@ fs.writeFileSync(process.argv[2],JSON.stringify((r.sent||[]).filter(m=>Number(m.
 BRIEF_ARRIVED='
 const fs=require("fs"),[words,messages,lang]=process.argv.slice(1);
 const w=JSON.parse(fs.readFileSync(words,"utf8")),table=w.words||w.keys||w;
-const open=(table["closing.read"]||{})[lang];if(!open)process.exit(2);
+const open=String((table["closing.read"]||{})[lang]||"").split("{")[0].trim();if(!open)process.exit(2);
 const last=t=>String(t).split("\n").map(l=>l.trim()).filter(Boolean).pop()||"";
 process.exit(JSON.parse(fs.readFileSync(messages,"utf8")).some(m=>last(m.text).startsWith(open))?0:1);
 '
@@ -226,7 +235,7 @@ one_city() { # <id> <name> <zone> <language>
   [ "$(server_post /api/brief/settings "$EVIDENCE/.language.json" "$EVIDENCE/.language-answer.json")" = 200 ] ||
     fail "Settings would not set the brief's language to $lang for $name: $(tr -d '\n' <"$EVIDENCE/.language-answer.json" | cut -c1-200)"
   clear_the_day
-  give_the_city_its_news "$id" "$name"
+  give_the_city_its_news "$id" "$name" "$lang"
   job=$(brief_job_id)
   minute=$(the_minute_ahead "$zone")
   time=$("$NODE" -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).time' <<<"$minute")
@@ -274,6 +283,7 @@ fs.writeFileSync(process.argv[2],text.endsWith("\n")||!text?text:text+"\n");
   say "$name: kept $(wc -c <"$EVIDENCE/brief-$id.txt") bytes of the brief and $("$NODE" -pe 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).length' "$EVIDENCE/messages-$id.json") messages"
   say "$name: the brief as kept begins: $(head -c 300 "$EVIDENCE/brief-$id.txt" | tr '\n' '|')"
   server_pause_job "$job" "brief-$id"
+  server_telegram_mark "brief-$id" cron
 }
 
 act() {
@@ -349,7 +359,7 @@ for(const c of cities){
   const [hh,mm]=set.time.split(':'),cron=new RegExp(`(^|\\D)${Number(mm)}\\s+${Number(hh)}\\s`);
   if(!JSON.stringify(job).includes(set.time)&&!cron.test(JSON.stringify(job)))say(`the brief's job does not say it runs at ${set.time}`);
   // 2. exactly one brief, at most 3 minutes after the set minute
-  const open=word('closing.read',c.lang);
+  const open=word('closing.read',c.lang).split('{')[0].trim();
   if(!open)say(`the words table has no "closing.read" in ${c.lang}`);
   // A brief is the message that is the kept brief, or one that ends with the closing line.
   const briefs=messages.filter(m=>(kept&&shown(m.text)===shown(kept))||lines(m.text).pop()?.startsWith(open));
