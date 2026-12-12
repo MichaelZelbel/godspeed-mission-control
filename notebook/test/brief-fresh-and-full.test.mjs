@@ -4,6 +4,7 @@ import {hash} from '../core/records/store.mjs';
 import {newsWindow,classify,thinCheck,MAX_GAP_DAYS} from '../core/briefing-news.mjs';import {draftItems,applyFindings} from '../core/briefing-cut.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
+import {WRITER_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 // Issue #387: on 10 November 2026 the brief went out at 153 words. Repair cut both numbered items
 // over a wording nit each, week-old news counted as new without its date, a partly read pool was
 // never widened, and the thin result passed every check.
@@ -219,6 +220,25 @@ test('a thin repair whose model call fails leaves the checked brief to go out, t
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
  assert.match(note.content,/This brief is thin today: nothing waits for your decision/);
+});
+
+// Ticket 31 (#1517): the thin repair is asked for the writer's answer and may think on top of it; its answer is
+// read as the writer's is, and one with no draft in it leaves the brief as it was and keeps why.
+test('a thin repair has room to think, is read with a sentence after its JSON, and keeps why when it had no draft',async()=>{
+ {
+  const {store,query,artifact,lines}=thinFixture('thin-repair-said');
+  const {result,note,writes,receipt}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?lines(input,'Read the fictional supplier reply before you allow it: '+artifact)+'\nI added the {decision} that was waiting.':lines(input)});
+  const repair=writes.find(w=>w.phase==='thin-repair');
+  assert.ok(repair.max_tokens>=WRITER_OUTPUT_TOKENS+THINKING_TOKENS,'room to think and still write the whole answer: '+repair.max_tokens);
+  assert.equal(result.thin,undefined);assert.ok(note.content.includes(artifact));
+  assert.equal(receipt('brief-final-check').thin_repair,'passed');assert.equal(receipt('brief-final-check').thin_repair_problem,undefined);
+ }
+ {
+  const {store,query,thinText,lines}=thinFixture('thin-repair-cut');
+  const {result,note,receipt}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?lines(input,'A fictional decision waits.').slice(0,80):lines(input)});
+  assert.ok(note.content.startsWith(thinText));assert.ok(result.thin);
+  assert.equal(receipt('brief-final-check').thin_repair,'failed');assert.equal(receipt('brief-final-check').thin_repair_problem,'cut-off');
+ }
 });
 
 test('a quiet installation with nothing to tell is flagged thin but not told so',async()=>{

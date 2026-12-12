@@ -17,16 +17,23 @@ server_container() {
 in_server() { local container; container=$(server_container) && [ -n "$container" ] && sudo docker exec -i "$container" "$@"; }
 in_server_as_hermes() { local container; container=$(server_container) && [ -n "$container" ] && sudo docker exec -i --user hermes "$container" "$@"; }
 
+# The stage's own /server line: the docker/server/install.sh of the stage being proved, the file the
+# website's /server hands out once that stage is public, told which stage to install. Until #1515
+# (12 December 2026) this was the website's, which is always the public stage's, so a candidate was
+# installed by the installer of the version before it, and a fix to the installer could not be
+# proved before it was public. On GitHub's machines it publishes the web ports on 127.0.0.1 only
+# (server_publish_address, scenario-lib.sh).
 server_install() {
   if [ "${GODSPEED_SCENARIO_REUSE_SERVER:-}" = 1 ]; then
     server_healthy 300 || fail "the pooled Docker server is not healthy"
     return
   fi
-  local installer=$EVIDENCE/.server-installer.sh
-  say "The /server line, against the stage: $STAGE_REF"
-  curl -fsSL https://godspeedmissioncontrol.com/server >"$installer" ||
+  local installer=$EVIDENCE/.server-installer.sh publish
+  publish=$(server_publish_address)
+  say "The /server line, against the stage: $STAGE_REF${publish:+, its web ports published on $publish only}"
+  curl -fsSL "$RAW/$STAGE_REF/docker/server/install.sh" >"$installer" ||
     fail "the /server download for $STAGE_REF failed before this scenario could do anything (its output is in the step log)"
-  sudo GODSPEED_STAGE_REF="$STAGE_REF" GODSPEED_STAGE_RAW="$RAW" GODSPEED_HOST=localhost bash "$installer" >&2 ||
+  sudo GODSPEED_STAGE_REF="$STAGE_REF" GODSPEED_STAGE_RAW="$RAW" GODSPEED_HOST=localhost GODSPEED_PUBLISH_ADDRESS="$publish" bash "$installer" >&2 ||
     fail "the /server line for $STAGE_REF failed before this scenario could do anything (its output is in the step log)"
   server_healthy 300 || fail "the Docker server is not healthy after the /server line"
 }

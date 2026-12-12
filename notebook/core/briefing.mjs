@@ -11,7 +11,7 @@ import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
-import {briefInstruction,writerItem,worldView,boundView,notebookRecords,parseDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
+import {briefInstruction,writerItem,worldView,boundView,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
@@ -592,7 +592,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // The writer's JSON goes through checkDraft and the triage (draftRefusals); their refusals join the reasons
   // for the one rewrite. A draft that still breaks one is cut (cutDraft) and rendered. With nothing that
   // can be rendered there is no draft, and no check is asked about one.
-  const parsed=parseDraft(raw),shape=draftRefusals(parsed,shapeOptions),usable=parsed&&(shape.length?cutDraft(parsed,shapeOptions):parsed);
+  // The answer is read as a check's is (readDraft); with no draft in it, its problem kind goes on the code
+  // gate's receipt beside the refusal (ticket 31).
+  const draftRead=readDraft(raw),parsed=draftRead.value,shape=draftRefusals(parsed,shapeOptions),usable=parsed&&(shape.length?cutDraft(parsed,shapeOptions):parsed);
   rejectedAnswer=rejectedDraft(raw,provider);
   rendered=usable?renderDraft(usable):null;
   // The draft is kept whatever the week's phone days were; only a sentence that states a number of
@@ -613,7 +615,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   allReasons.push(...feedback);
   reviews.forEach(collectRejections);
   drafts.cut.push(...healthCut,...programCut);
-  await store.saveAsync('job_receipts',{kind:'brief-code-gate',job_id:job.id,attempt,state:code.length?'failed':'verified',source_hash:hash(context),draft_hash:hash(draft),errors:digest(code),...(healthCut.length?{health_cut:sentenceDigest(healthCut)}:{}),...(programCut.length?{program_cut:sentenceDigest(programCut)}:{}),finished_at:new Date().toISOString()});
+  await store.saveAsync('job_receipts',{kind:'brief-code-gate',job_id:job.id,attempt,state:code.length?'failed':'verified',source_hash:hash(context),draft_hash:hash(draft),errors:digest(code),...(draftRead.problem?{answer_problem:draftRead.problem}:{}),...(healthCut.length?{health_cut:sentenceDigest(healthCut)}:{}),...(programCut.length?{program_cut:sentenceDigest(programCut)}:{}),finished_at:new Date().toISOString()});
   if(!feedback.length){check=facts.receipt;deliveryCheck=reader.receipt;break;}
   if(attempt===1){
    if(code.some(e=>/already saved today/.test(e)))throw Error('The same note was already saved today');
@@ -673,7 +675,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // adds the missing decision or news must pass every check; a brief still thin says so and why,
  // where the installation had sources or decisions to fill it. A repair that passes its checks
  // but leaves the brief thin is recorded as 'still-thin', never 'passed' (#412).
- let thin=thinCheck(draft,context),thinRepair='not-applicable';
+ let thin=thinCheck(draft,context),thinRepair='not-applicable',thinProblem=null;
  if(thin.thin&&!fallback&&(thin.missing_actions.length||thin.missing_news.length)){
   thinRepair='failed';
   // The news it lacks, as the ids of the items the writer was given; never the pages' text a second time.
@@ -681,8 +683,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // The checked brief is already deliverable: a failure in this optional step leaves it as it was. The same
   // bounded call as the writer's, and its answer the same JSON, refused here rather than rewritten.
   try{
-   const raw=await provider({kind:'morning-brief',phase:'thin-repair',max_tokens:WRITER_OUTPUT_TOKENS,context:{...bounded.view,thin_draft:draft,missing:{action_artifacts:thin.missing_actions,news:missingNews}},contract:instruction+' The checked brief in thin_draft gives the owner nothing to decide and too little fresh news. Write it again as the same JSON, keeping what it says, and add the decisions (action_artifacts) and the news (items, by id) named in missing.'});
-   const parsed=parseDraft(raw);
+   const raw=await provider({kind:'morning-brief',phase:'thin-repair',max_tokens:callLimit(WRITER_OUTPUT_TOKENS),context:{...bounded.view,thin_draft:draft,missing:{action_artifacts:thin.missing_actions,news:missingNews}},contract:instruction+' The checked brief in thin_draft gives the owner nothing to decide and too little fresh news. Write it again as the same JSON, keeping what it says, and add the decisions (action_artifacts) and the news (items, by id) named in missing.'});
+   const thinRead=readDraft(raw),parsed=thinRead.value;thinProblem=thinRead.problem;
    if(parsed&&!draftRefusals(parsed,shapeOptions).length){
     const before=rendered;rendered=renderDraft(parsed);let kept=false;
     const repaired=cutProgramRefusals(doneFirst(withDates(withNext(cutUnknownHealth(rendered.text,'text',health).text)))).text;
@@ -710,7 +712,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(!errors.length)draft=told;
   else{const id='repair-brief-line-'+hash(['the promise lines',lines]),old=store.get('work_items',id);if(!old||old.state==='verified')await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing left out a promise that was not kept, because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:'the promise lines',line:lines.join('\n'),error:errors.join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  }
- await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,thin_repair:thinRepair,...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
+ await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,thin_repair:thinRepair,...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
  // The links the note as it stands still gives (ticket 14): a source whose line a cut or a repair took out
  // leaves the Sources list, and only the links still given count as told or shown below.
  let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes));}

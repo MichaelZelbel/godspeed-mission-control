@@ -98,14 +98,54 @@ server_download_failure() {
   mkdir -p "$bin"
   printf '#!/bin/sh\nexit 22\n' >"$bin/curl"
   chmod +x "$bin/curl"
-  PATH="$bin:$PATH" EVIDENCE="$TMP" STAGE_REF='candidate/test' RAW='https://example.invalid' \
-    bash -c 'say(){ :; }; fail(){ printf "%s\\n" "$*"; exit 42; }; . "$1"; server_install' bash "$HERE/server-lib.sh" >"$TMP/server-download.out" 2>&1
+  PATH="$bin:$PATH" EVIDENCE="$TMP" STAGE_REF='candidate/test' GODSPEED_SCENARIO_RAW='https://example.invalid' SCENARIO=server-download \
+    bash -c '. "$1/scenario-lib.sh"; say(){ :; }; fail(){ printf "%s\\n" "$*"; exit 42; }; . "$1/server-lib.sh"; server_install' bash "$HERE" >"$TMP/server-download.out" 2>&1
   code=$?
   output=$(<"$TMP/server-download.out")
   if [ "$code" = 42 ] && [[ $output == *'/server download for candidate/test failed'* ]]; then
     ok 'a failed /server download fails before the installer runs'
   else
     bad "a failed /server download fails before the installer runs (exit $code: $output)"
+  fi
+}
+
+# The /server line a Docker scenario runs (#1515): the stage's own installer, told to publish the web
+# ports on 127.0.0.1 only on GitHub's machines (whose own outbound-proxy may hold 127.0.0.2:443) and
+# on every address anywhere else.
+server_install_line() { # <GITHUB_ACTIONS value> <file for what it ran>
+  GITHUB_ACTIONS=$1 RAN=$2 EVIDENCE="$TMP" STAGE_REF='candidate/test' GODSPEED_SCENARIO_RAW='https://example.invalid' SCENARIO=server-install \
+    bash -c '
+      . "$1/scenario-lib.sh"; . "$1/server-lib.sh"
+      say() { printf "said %s\\n" "$*" >>"$RAN"; }
+      fail() { printf "failed %s\\n" "$*" >>"$RAN"; exit 42; }
+      curl() { printf "curl %s\\n" "$*" >>"$RAN"; printf "#!/bin/bash\\n"; }
+      sudo() { printf "sudo %s\\n" "$*" >>"$RAN"; }
+      server_healthy() { :; }
+      server_install' bash "$HERE" >/dev/null 2>&1
+}
+server_install_publishes() {
+  local github=$TMP/server-install-github.txt elsewhere=$TMP/server-install-elsewhere.txt line
+  rm -f "$github" "$elsewhere"
+  server_install_line true "$github"
+  server_install_line '' "$elsewhere"
+  line="GODSPEED_STAGE_REF=candidate/test GODSPEED_STAGE_RAW=https://example.invalid GODSPEED_HOST=localhost"
+  if grep -Fqx 'curl -fsSL https://example.invalid/candidate/test/docker/server/install.sh' "$github" \
+    && grep -Fqx 'curl -fsSL https://example.invalid/candidate/test/docker/server/install.sh' "$elsewhere"; then
+    ok "a Docker scenario runs the stage's own /server installer, not the public one"
+  else
+    bad "a Docker scenario runs the stage's own /server installer ($(cat "$github" "$elsewhere" 2>/dev/null | tr '\n' ' '))"
+  fi
+  if grep -Fqx "sudo $line GODSPEED_PUBLISH_ADDRESS=127.0.0.1 bash $TMP/.server-installer.sh" "$github" \
+    && grep -Fq 'said The /server line, against the stage: candidate/test, its web ports published on 127.0.0.1 only' "$github"; then
+    ok "on GitHub's machines it publishes the web ports on 127.0.0.1 only, and says so"
+  else
+    bad "on GitHub's machines it publishes the web ports on 127.0.0.1 only ($(tr '\n' ' ' <"$github" 2>/dev/null))"
+  fi
+  if grep -Fqx "sudo $line GODSPEED_PUBLISH_ADDRESS= bash $TMP/.server-installer.sh" "$elsewhere" \
+    && ! grep -q '127\.0\.0\.1' "$elsewhere" && ! grep -q '^failed' "$elsewhere"; then
+    ok 'anywhere else it publishes them on every address, as for a reader'
+  else
+    bad "anywhere else it publishes them on every address ($(tr '\n' ' ' <"$elsewhere" 2>/dev/null))"
   fi
 }
 
@@ -611,6 +651,7 @@ routine_script_is 'a jobs envelope falls back to the product script, not its sam
 
 section 'server installer download'
 server_download_failure
+server_install_publishes
 
 # ====================================================== installed-scenario orchestration
 section 'installed scenario orchestration'
@@ -4613,6 +4654,32 @@ node -e 'process.stdout.write("## Who we model\n"+"Households that keep water, f
 printf 'One of your saved goals is Prepare a practical household emergency-kit checklist by Sunday..\n\nGodspeed has verified this work: How do households build a practical emergency kit?\n\nNext: review the work Godspeed verified and say what it should do with it.\n' >"$FD/product-work/brief.txt"
 first_day_brief_records "$FD/product-work"
 passes "a first day whose round did the product's own verified work for the goal" first-day "$FD/product-work" 'answered today'
+# A verified card whose result is a draft under drafts/, where the product's own recipe keeps drafts
+# (next-action/SKILL.md: `test -s drafts/story.md`), counts as kept work; a path that leaves the folder does not.
+copy "$FD/product-work" "$FD/product-work-draft"
+mkdir -p "$FD/product-work-draft/drafts"
+mv "$FD/product-work-draft/goals/playbooks/emergency-kit.md" "$FD/product-work-draft/drafts/emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-draft/work/W-20261106-01.md"
+passes 'a verified card whose result is a draft under drafts/' first-day "$FD/product-work-draft" 'answered today'
+copy "$FD/product-work-draft" "$FD/product-work-draft-thin"
+printf 'Water, food and a torch.\n' >"$FD/product-work-draft-thin/drafts/emergency-kit-checklist.md"
+refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'under work/, goals/, ideas/, drafts/'
+copy "$FD/product-work-draft" "$FD/product-work-draft-placeholder"
+printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
+refuses 'a draft under drafts/ that is a placeholder' first-day "$FD/product-work-draft-placeholder" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-draft-dotdot"
+mkdir -p "$FD/product-work-draft-dotdot/outside"
+cp "$FD/product-work-draft/drafts/emergency-kit-checklist.md" "$FD/product-work-draft-dotdot/outside/x.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/../outside/x.md --min-words 50#' "$FD/product-work-draft-dotdot/work/W-20261106-01.md"
+refuses 'a draft path that climbs out with ..' first-day "$FD/product-work-draft-dotdot" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-draft-absolute"
+sed -i "s#^CHECK: .*#CHECK: mc-check-written $FD/product-work-draft-absolute/drafts/emergency-kit-checklist.md --min-words 50#" "$FD/product-work-draft-absolute/work/W-20261106-01.md"
+refuses 'a draft given as an absolute path' first-day "$FD/product-work-draft-absolute" 'no other work for the goal was verified'
+copy "$FD/product-work-draft" "$FD/product-work-other-folder"
+mkdir -p "$FD/product-work-other-folder/notes"
+mv "$FD/product-work-other-folder/drafts/emergency-kit-checklist.md" "$FD/product-work-other-folder/notes/emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written notes/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-other-folder/work/W-20261106-01.md"
+refuses 'a result in a folder the product does not keep results in' first-day "$FD/product-work-other-folder" 'under work/, goals/, ideas/, drafts/'
 copy "$FD/product-work" "$FD/product-work-no-result"
 rm "$FD/product-work-no-result/goals/playbooks/emergency-kit.md"
 refuses 'verified product work whose result was not kept' first-day "$FD/product-work-no-result" 'no other work for the goal was verified'
@@ -4828,6 +4895,110 @@ passes 'a practical checklist written with bare checkboxes and numbered sections
 copy "$FD/bare-checkboxes" "$FD/rules-and-bold"
 printf '%s\n' '**Water**: 4 litres per person per day for 3 days.' '---' 'Food, first aid, power and documents too.' >"$FD/rules-and-bold/work/emergency-kit-checklist.md"
 refuses 'a checklist whose only marks are bold text and a rule' first-day "$FD/rules-and-bold" 'it has no list items'
+
+# ============================================ brief-after-the-computer-was-off (2.0.0-beta.44)
+# One folder is what a Docker server kept for the morning after a computer that was off: the late brief
+# once, with the late line first, its calendar collected before it was sent, its next run tomorrow, and an
+# on-time brief without the line. Each case below is that folder with one thing changed.
+BOFF=$TMP/boff
+cat >"$TMP/boff-gen.js" <<'JS'
+const fs=require('fs'),path=require('path');
+const [folder,variant]=process.argv.slice(2);
+fs.rmSync(folder,{recursive:true,force:true});fs.mkdirSync(folder,{recursive:true});
+const put=(file,value)=>fs.writeFileSync(path.join(folder,file),typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');
+const LATE='This brief is late: it was due at {due} and was written at {written}, because the computer was off or asleep.';
+const set='07:10',due=Date.UTC(2026,11,10,6,10),written=due+3*3600e3+20e3,arrived=written+95e3,marker='Quillfeather';
+const calendarPath='/work.ics',briefJob='brief-job-1',collectionJob='collection-job-1';
+const lateLine=(d,w)=>LATE.replace('{due}',d).replace('{written}',w);
+const body='Good morning. '+marker+' planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
+let lateBrief=lateLine(set,'10:11')+'\n\n'+body;
+const onTimeBrief='Good morning. Moonwhale planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
+const plan={zone:'Europe/Berlin',set_time:set,due_ms:due,written_ms:written,marker,ontime_time:'10:22',window_end_ms:arrived+305e3,brief_job_id:briefJob,collection_job_id:collectionJob,calendar_label:'Work',calendar_path:calendarPath,arrived_ms:arrived+1e3,ontime_started_ms:arrived+600e3,ontime_marker:'Moonwhale'};
+let sent=[{text:'Hello, I am connected.',t:(written-3000e3)/1000},{text:lateBrief,t:arrived/1000}];
+let collected=new Date(written+60e3).toISOString();
+let nextRun='2026-12-11T07:10:00+01:00';
+let onTimeText=onTimeBrief,onTimeSent=[{text:onTimeBrief,t:(plan.ontime_started_ms+120e3)/1000}];
+if(variant==='no-brief')sent=sent.slice(0,1);
+if(variant==='two-briefs'||variant==='second-in-window')sent.push({text:lateBrief,t:(arrived+(variant==='second-in-window'?200e3:30e3))/1000});
+if(variant==='not-first-line')lateBrief=body+'\n\n'+lateLine(set,'10:11');
+if(variant==='old-due')lateBrief=lateLine('06:00','10:11')+'\n\n'+body;
+if(variant==='written-wrong')lateBrief=lateLine(set,'13:45')+'\n\n'+body;
+if(variant==='collected-after')collected=new Date(arrived+30e3).toISOString();
+if(variant==='collected-before')collected=new Date(written-3600e3).toISOString();
+if(variant==='no-marker')lateBrief=lateLine(set,'10:11')+'\n\nGood morning. Nothing is on your calendar today.';
+if(variant==='next-past')nextRun='2026-12-09T07:10:00+01:00';
+if(variant==='next-wrong-time')nextRun='2026-12-11T08:10:00+01:00';
+if(variant==='next-day-after')nextRun='2026-12-12T07:10:00+01:00';
+if(variant==='ontime-late'){onTimeText=lateLine(set,'10:23')+'\n\n'+onTimeBrief;onTimeSent=[{text:onTimeText,t:(plan.ontime_started_ms+120e3)/1000}];}
+if(variant==='no-ontime')onTimeSent=[];
+if(variant==='short-wait')plan.window_end_ms=arrived+60e3;
+if(variant==='clock-not-moved')plan.written_ms=written;
+if(variant==='kept-differs')put('brief-late.json',{day:'2026-12-10',text:'Another brief.'});
+if(variant==='collection-ran')plan.collection_ran=true;
+if(variant!=='kept-differs')put('brief-late.json',{day:'2026-12-10',created_at:new Date(arrived).toISOString(),text:variant==='ontime-late'?lateBrief:lateBrief});
+if(variant==='no-late-in-kept'){put('brief-late.json',{day:'2026-12-10',text:body});}
+sent=sent.map(m=>m.text===lateBrief||m.text===lateLine(set,'10:11')+'\n\n'+body?{...m,text:lateBrief}:m);
+put('plan.json',plan);
+if(variant!=='no-words')put('words.json',{late:{en:LATE,de:'Dieser Überblick kommt spät: Er war um {due} fällig und wurde um {written} geschrieben, weil der Computer aus war.'}});
+put('telegram-late.json',{sent});
+put('telegram-ontime.json',{sent:sent.concat(onTimeSent)});
+put('brief-ontime.json',{day:'2026-12-10',text:onTimeText});
+put('status-late.json',{sources:{watch:{source:'watch',label:'Your watch topics',collected_at:collected,ok:true},'calendar-work':{source:'calendar-work',label:'Work',kind:'calendar',collected_at:collected,ok:true,error_kind:null,count:1,left_out:0}}});
+put('sources-requests.jsonl',JSON.stringify({path:'/check',status:200,t:written-4000e3})+'\n'+JSON.stringify({path:calendarPath,status:200,t:written+70e3})+'\n');
+const job=(id,name,extra)=>({id,name,schedule:{kind:'cron',expr:'10 7 * * *'},...extra});
+const jobs=(brief,collection)=>({jobs:[brief,collection]});
+put('jobs-set.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{next_run_at:null})));
+put('jobs-written.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-09T07:10:00+01:00'}),job(collectionJob,'Brief collection',{last_run_at:null})));
+put('jobs-late.json',jobs(job(briefJob,'Morning brief',{next_run_at:nextRun,last_run_at:new Date(arrived).toISOString()}),job(collectionJob,'Brief collection',{last_run_at:variant==='collection-ran'?new Date(written+30e3).toISOString():null})));
+put('jobs-ontime.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T10:22:00+01:00'}),job(collectionJob,'Brief collection',{})));
+if(variant==='clock-not-moved')put('jobs-written.json',jobs(job(briefJob,'Morning brief',{next_run_at:'2026-12-11T07:10:00+01:00'}),job(collectionJob,'Brief collection',{})));
+JS
+boff_case() { node "$TMP/boff-gen.js" "$BOFF/$1" "$1"; }
+section brief-after-the-computer-was-off
+boff_case good
+passes 'a computer that was off got one late brief, collected first, with the late line first, and an on-time brief without it' \
+  brief-after-the-computer-was-off "$BOFF/good" 'said at the top when it was due and when it was written'
+boff_case no-brief
+refuses 'no brief after the next run was written' brief-after-the-computer-was-off "$BOFF/no-brief" 'no brief arrived'
+boff_case two-briefs
+refuses 'two briefs for one missed morning' brief-after-the-computer-was-off "$BOFF/two-briefs" '2 briefs arrived for one missed morning'
+boff_case second-in-window
+refuses 'a second brief in the 5 minutes after the late one' brief-after-the-computer-was-off "$BOFF/second-in-window" '2 briefs arrived for one missed morning'
+boff_case short-wait
+refuses 'a run that did not wait 5 minutes after the late brief' brief-after-the-computer-was-off "$BOFF/short-wait" 'did not wait 5 minutes'
+boff_case not-first-line
+refuses 'a late brief whose first line is not the late line' brief-after-the-computer-was-off "$BOFF/not-first-line" "first line is not the late line"
+boff_case old-due
+refuses 'a late line naming another due time than the one set' brief-after-the-computer-was-off "$BOFF/old-due" 'was due at 06:00, not at 07:10'
+boff_case written-wrong
+refuses 'a late line naming a written time the brief could not have had' brief-after-the-computer-was-off "$BOFF/written-wrong" 'written at 13:45'
+boff_case collected-after
+refuses 'a calendar collected after the brief was sent' brief-after-the-computer-was-off "$BOFF/collected-after" 'after the brief was sent'
+boff_case collected-before
+refuses 'a calendar last collected before the computer came back' brief-after-the-computer-was-off "$BOFF/collected-before" 'before the computer came back'
+boff_case no-marker
+refuses "a brief without the calendar's event" brief-after-the-computer-was-off "$BOFF/no-marker" 'does not carry the event'
+boff_case collection-ran
+refuses 'a collection routine that ran by itself, so the brief collected nothing' brief-after-the-computer-was-off "$BOFF/collection-ran" 'did not collect for itself'
+boff_case next-past
+refuses 'a next run left in the past' brief-after-the-computer-was-off "$BOFF/next-past" 'still in the past'
+boff_case next-wrong-time
+refuses 'a next run at another time of day' brief-after-the-computer-was-off "$BOFF/next-wrong-time" 'not tomorrow'
+boff_case next-day-after
+refuses 'a next run the day after tomorrow' brief-after-the-computer-was-off "$BOFF/next-day-after" 'not tomorrow'
+boff_case clock-not-moved
+refuses 'a run whose next run was never written into the past' brief-after-the-computer-was-off "$BOFF/clock-not-moved" 'never off'
+boff_case ontime-late
+refuses 'an on-time brief with a late line' brief-after-the-computer-was-off "$BOFF/ontime-late" 'came on time carries a late line'
+boff_case no-ontime
+refuses 'no on-time brief' brief-after-the-computer-was-off "$BOFF/no-ontime" 'no brief arrived on time'
+boff_case kept-differs
+refuses 'a brief in Telegram that is not the brief as kept' brief-after-the-computer-was-off "$BOFF/kept-differs" 'not the brief as kept'
+boff_case no-words
+refuses 'a folder without words.json' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
+rm -f "$BOFF/no-words/words.json"
+refuses 'a folder without words.json (the file removed)' brief-after-the-computer-was-off "$BOFF/no-words" 'words.json is not in what the scenario kept'
+refuses 'no folder at all' brief-after-the-computer-was-off "$BOFF/nothing-here" 'nothing at'
 
 # ============================================== the five scenarios of 2.0.0-beta.18 (numbers come in)
 # Each is judged on made-up folders only: one that should pass, and one per failure that is easy to

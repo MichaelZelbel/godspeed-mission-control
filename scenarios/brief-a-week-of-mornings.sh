@@ -169,7 +169,7 @@ week_start_mailbox() {
   week_put "$HERE/mail-fixture.cjs" mail-fixture.cjs
   week_put "$EVIDENCE/.inbox.json" inbox.json
   in_server sh -c "pkill -f '[m]ail-fixture.cjs' 2>/dev/null; rm -f $WEEK_BOX/mail.out $WEEK_BOX/reject-auth" || true
-  in_server_as_hermes sh -c "cd $WEEK_BOX && nohup /usr/local/bin/node mail-fixture.cjs /opt/godspeed/kit/tools \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" $WEEK_BOX >mail.out 2>mail.err </dev/null &" ||
+  in_server_as_hermes env HOME=/opt/data sh -c "cd $WEEK_BOX && nohup /usr/local/bin/node mail-fixture.cjs /opt/godspeed/kit/tools \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" $WEEK_BOX >mail.out 2>mail.err </dev/null &" ||
     fail 'the mailbox stand-in could not be started in the server'
   # shellcheck disable=SC2317,SC2329  # asked by wait_for
   week_mail_ready() { in_server grep -qx ready "$WEEK_BOX/mail.out" 2>/dev/null; }
