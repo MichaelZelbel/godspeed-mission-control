@@ -21,6 +21,10 @@
 #   settings.json      what the brief's settings route answered after the sources were confirmed
 #   confirm-*.json     what each confirm answered
 #   brief-<lang>.txt   the brief as kept right after that language's run
+#   brief-record-<lang>.json  that day's record in the brief's own folder (assistant-state/briefs), without
+#                      its copy of what the writer was given: the brief, whether it failed, and its drafts
+#                      (the refused draft, the sentences cut and the checks' reasons in words), so a brief
+#                      that fell back to its short form can be read for why (#1533); fictional data only
 #   words.json         the stage's notebook/core/brief-words.json
 #   limits.json        briefLimit of every language, from the stage's notebook/core/brief-words.mjs
 #   lengths.json       per language: the brief's words and characters without its Sources list
@@ -125,6 +129,26 @@ const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
 const t=d.text??d.data?.text??d.brief?.text??d.data?.brief?.text??"";
 process.stdout.write(String(t));
 '
+# The day's record in the brief's own folder (notebook/core/brief-sent.mjs), less its evidence (the whole
+# view the writer was given, which is not needed to read a refusal). The receipts and the repair item keep
+# only hashes and kinds of the checks' reasons; this record keeps them in words. A record that cannot be
+# read is said, never a failure of the scenario: it is there to explain a run, not to judge it.
+# shellcheck disable=SC2016  # JavaScript
+RECORD_KEPT='
+const fs=require("fs"),[from,to]=process.argv.slice(1),r=JSON.parse(fs.readFileSync(from,"utf8")),d=r.drafts||{};
+if(typeof r.text!=="string")throw Error("the record holds no brief");
+fs.writeFileSync(to,JSON.stringify({day:r.day,created_at:r.created_at,failed:r.failed===true,failure:r.failure||null,text:r.text,
+ drafts:{rejected:d.rejected??null,cut:Array.isArray(d.cut)?d.cut:[],reasons:Array.isArray(d.reasons)?d.reasons:[]}},null,1)+"\n");
+'
+keep_brief_record() { # <lang>
+  local day
+  day=$("$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),v=String(d.day??d.data?.day??"");process.stdout.write(/^\d{4}-\d{2}-\d{2}$/.test(v)?v:"")' "$EVIDENCE/sent-$1.json") || day=
+  if [ -n "$day" ] && in_server_as_hermes cat "$WORKSPACE/assistant-state/briefs/$day.json" >"$EVIDENCE/.record-$1.json" 2>/dev/null &&
+    "$NODE" -e "$RECORD_KEPT" "$EVIDENCE/.record-$1.json" "$EVIDENCE/brief-record-$1.json"; then
+    return 0
+  fi
+  say "$1: the brief's own record of the day could not be kept, so its drafts and the checks' reasons are not in this run's evidence"
+}
 brief_job_id() { # <job name>
   server_table jobs "$EVIDENCE/.jobs.json"
   server_job_id "$1" "$EVIDENCE/.jobs.json"
@@ -233,6 +257,7 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
     "$NODE" -e "$SENT_TEXT" "$EVIDENCE/sent-$lang.json" >"$EVIDENCE/brief-$lang.txt" ||
       fail "$lang: the brief as kept could not be read"
     [ -s "$EVIDENCE/brief-$lang.txt" ] || fail "$lang: the brief run left no brief as kept"
+    keep_brief_record "$lang"
     step_passed "the brief in $lang was kept"
   done
 
