@@ -200,14 +200,22 @@ act() {
   settings_say "{\"op\":\"calendar-add\",\"label\":\"Arbeit\",\"url\":\"https://localhost:$SOURCES_PORT/arbeit.ics\"}" 'the calendar Arbeit'
   settings_say "{\"op\":\"calendar-add\",\"label\":\"Familie\",\"url\":\"https://localhost:$SOURCES_PORT/familie.ics\"}" 'the calendar Familie'
   server_table jobs "$EVIDENCE/jobs-before.json"
+  # The routines beside the brief (its collection, its delivery check, the evening check) exist only for a
+  # brief with a time of day, so the brief is made with one (07:00), or given one when it has none.
   server_has_job "$BRIEF" "$EVIDENCE/jobs-before.json" || {
-    printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-ask.json"
+    printf '{"kind":"morning-brief","at":"07:00"}' >"$EVIDENCE/.brief-ask.json"
     [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
       fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
     server_table jobs "$EVIDENCE/jobs-before.json"
   }
+  server_has_job "$COLLECT" "$EVIDENCE/jobs-before.json" || {
+    printf '{"id":%s,"calendar":{"time":"07:00"}}' "$(quoted_json "$(server_job_id "$BRIEF" "$EVIDENCE/jobs-before.json")")" >"$EVIDENCE/.brief-time.json"
+    [ "$(server_post /api/jobs/update "$EVIDENCE/.brief-time.json" "$EVIDENCE/.brief-timed.json")" = 200 ] ||
+      fail "the server would not give its morning brief a time of day: $(tr -d '\n' <"$EVIDENCE/.brief-timed.json" | cut -c1-200)"
+    server_table jobs "$EVIDENCE/jobs-before.json"
+  }
   for name in "$BRIEF" "$COLLECT" "$DELIVERY_CHECK" "$EVENING_CHECK"; do
-    server_has_job "$name" "$EVIDENCE/jobs-before.json" || fail "the installed server has no routine called \"$name\""
+    server_has_job "$name" "$EVIDENCE/jobs-before.json" || fail "the installed server has no routine called \"$name\" (it has: $(grep -o '"title": *"[^"]*"' "$EVIDENCE/jobs-before.json" | cut -d'"' -f4 | tr '\n' ',' | cut -c1-300))"
   done
   server_pause_all_jobs
   keep_telegram start

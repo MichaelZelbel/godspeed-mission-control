@@ -1290,11 +1290,6 @@ jobs:
     if: ${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-failures-say-so,') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
-      GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
-      GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1307,7 +1302,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/brief-failures-say-so.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/brief-failures-say-so.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (every message Telegram received, the briefs as kept, every request the AI saw)
         if: always()
         uses: actions/upload-artifact@v4

@@ -1195,10 +1195,6 @@ jobs:
     if: ${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-failures-say-so,') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
-      GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
-      GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
       - uses: actions/checkout@v4
         with:
