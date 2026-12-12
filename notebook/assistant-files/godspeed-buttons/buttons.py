@@ -15,6 +15,8 @@ A caller builds `YesNoButtons(root, callbacks, texts, prefix=..., folder=...)`, 
 known to go out. Every caller names its own `prefix` (ending in ":", unique among callers, as
 Hermes gives a press to the first handler that matches) and its own `folder`; there is no default. `texts()` gives {language: {question, buttonYes, buttonNo, noOpenQuestion,
 buttonFailed}}; `callbacks` maps an id to `fn(token) -> reply text`, token["answer"] being yes or no.
+Questions go out through the one Telegram app the gateway runs now, also after it had to retry its
+connection; with two bots running at once nothing is sent, and the log says why.
 """
 import asyncio
 import json
@@ -39,6 +41,7 @@ class YesNoButtons:
         self.prefix, self.folder_name, self.default_id = prefix, folder, default_id
         self.data = re.compile("^" + re.escape(prefix) + "([a-f0-9]{32})$")
         self.clients = {}
+        self.silent = None  # (why no button can be sent, when that was last logged)
         self.active = True
 
     # ---- who may tap, and where the question goes -------------------------------------------
@@ -71,17 +74,42 @@ class YesNoButtons:
     def factory(self, native, adapter):
         from telegram.ext import CallbackQueryHandler
         loop = asyncio.get_running_loop()
-        self.clients[id(native)] = (native, loop)
+        # Hermes builds a new app for every connection attempt and hands each one here with the same
+        # adapter (one adapter per bot), so a retry replaces the attempt it retries.
+        self.clients[id(adapter) if adapter is not None else id(native)] = (native, loop)
         # Scoped to this caller's own buttons, so Hermes' and the other plugins' buttons keep working.
         native.add_handler(CallbackQueryHandler(self.callback, pattern="^" + re.escape(self.prefix)))
         log.info("godspeed-buttons (%s): press handler registered in handler group 0 (the default)", self.prefix)
 
     def client(self):
-        live = [(app, loop) for app, loop in list(self.clients.values()) if not loop.is_closed()]
-        if len(live) != 1:
-            return None  # Several bots need an explicit choice, never a guess.
-        app, loop = live[0]
-        return (app, loop) if loop.is_running() else None
+        """The one Telegram app the gateway uses now, and its loop; None, with one line in the log
+        saying why, when there is no such app. Only a running app counts: Hermes starts an app once
+        its connection worked and stops it when it disconnects, so a failed attempt and an app a
+        reconnect replaced (the gateway then builds a new adapter) never count."""
+        handed = list(self.clients.values())
+        # python-telegram-bot's Application always says whether it runs; a stand-in that does not say counts.
+        live = [(app, loop) for app, loop in handed if not loop.is_closed() and getattr(app, "running", True)]
+        if not handed:
+            reason = "no Telegram app was handed over yet"
+        elif not live:
+            reason = "no Telegram app is running (%d handed over)" % len(handed)
+        elif len(live) > 1:
+            reason = "%d Telegram apps are running at once, and the buttons never guess which bot" % len(live)
+        elif not live[0][1].is_running():
+            reason = "the Telegram loop is not running"
+        else:
+            self.silent = None
+            return live[0]
+        self.unsendable(reason)
+        return None
+
+    def unsendable(self, reason):
+        """One line per change of reason, and while the reason stays, at most one a minute."""
+        now = time.monotonic()
+        if self.silent and self.silent[0] == reason and now - self.silent[1] < 60:
+            return
+        self.silent = (reason, now)
+        log.warning("godspeed-buttons (%s): no button can be sent: %s", self.prefix, reason)
 
     # ---- the tokens --------------------------------------------------------------------------
     def folder(self):
