@@ -26,6 +26,20 @@
 // --saved only reads: today's saved briefing, word for word, or nothing when none is saved (or the
 // person hid it). Telegram's "today's brief" answers with it before the model sees the message
 // (assistant-files/godspeed-reply/todays_brief.py, 9 November 2026), so it never writes one.
+// --none-today only reads too: the sentence that none is saved, in the brief's language (brief-words.json,
+// chat.none-today), for Telegram to send when --saved printed nothing; or nothing when today's brief
+// could not be written, so the message goes to the assistant, which writes the brief again (ticket 17).
+//
+// A BRIEF THAT CANNOT BE WRITTEN SAYS SO (ticket 17, #1465). Until 2.0.0-beta.44 it failed the run with
+// one English sentence on stderr, which Hermes sent only to this computer. Now the cause is read from the
+// error (core/brief-failure.mjs) and one sentence in the brief's language, with its fix, is printed on
+// stdout and kept as the day's brief (failed: true), so Hermes delivers it, the dashboard shows it and the
+// chat tells it once. The error's own first line still goes to stderr, and the exit status is 3
+// (BRIEF_FAILED), so the routine's script records the run as failed while it delivers the sentence. No AI
+// is asked for any of it. --today (the chat's call) prints the sentence the same way and keeps nothing:
+// the chat already shows it. --failed <kind> keeps and prints the sentence of a kind without writing a
+// brief: the routine's script calls it when this script itself crashed or ran out of time. When the
+// day already holds a brief written before that, --failed prints that brief and exits 0 instead.
 //
 // The AI is the notebook's own: the one connected in Settings (.godspeed/provider.json), else the
 // assistant the notebook was wired to (assistant.json), as the notebook's server chooses it.
@@ -35,13 +49,20 @@ import {pathToFileURL} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
-import {briefing,savedBriefToday} from '../core/briefing.mjs';
+import {briefing,savedBriefToday,failedToday} from '../core/briefing.mjs';
+import {words} from '../core/brief-words.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
 import {lateLine,jobsOf} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
+import {failureKind,failureSentence,providerLabel,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
+import {newsLine} from '../core/brief-setup.mjs';
+import {notebookAddress} from '../core/notebook-address.mjs';
+
+// The exit status of a brief that could not be written and printed the sentence that says so.
+export const BRIEF_FAILED=3;
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
 
@@ -112,6 +133,13 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
   if(line){text=line+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
+ // The first brief after the update opens with one program line: what is new, and the calendar's
+ // secret address it still needs (core/brief-setup.mjs, newsLine). Once, and only for the routine's run.
+ if(note&&late){
+  const web=notebookAddress({env:{...env,...savedSettings(startFile(store.root))}}).link;
+  const news=newsLine(store,{link:web?web+'/settings#morning-brief':null,now});
+  if(news){text=news+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
+ }
  return {result,existing:false,text,notices};
 }
 
@@ -125,11 +153,36 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
    if(text)process.stdout.write(text+'\n');
    process.exit(0);
   }
+  if(process.argv.includes('--none-today')){
+   const store=new Store(root,{device:machineDevice(root).id});
+   if(!failedToday(store,briefNow()))process.stdout.write(words(briefLanguage(store),'chat.none-today')+'\n');
+   process.exit(0);
+  }
+  const failedAt=process.argv.indexOf('--failed');
+  if(failedAt>0){
+   const kind=process.argv[failedAt+1];
+   // A day that already holds a written brief keeps it: the run wrote it before it was stopped, so
+   // its text is printed and the run delivered it (exit 0), as the brief's own catch below does.
+   const {text,kept}=recordFailedBrief({store:new Store(root,{device:machineDevice(root).id}),kind:FAILURE_KINDS.includes(kind)?kind:'failed',now:briefNow()});
+   process.stdout.write(text+'\n');
+   process.exit(kept?0:BRIEF_FAILED);
+  }
   const today=process.argv.includes('--today');
-  const {text,existing,notices}=await runMorningBrief({root,late:today?null:{}});
-  if(text&&(today||!existing))process.stdout.write(text+'\n');
-  for(const line of notices)console.error(line);
-  process.exit(0);
+  try{
+   const {text,existing,notices}=await runMorningBrief({root,late:today?null:{}});
+   if(text&&(today||!existing))process.stdout.write(text+'\n');
+   for(const line of notices)console.error(line);
+   process.exit(0);
+  }catch(error){
+   // The error's first line for the routine's log; the person gets the sentence on stdout.
+   console.error(String(error?.message||error).split('\n')[0].slice(0,400));
+   const store=new Store(root,{device:machineDevice(root).id});
+   if(today){process.stdout.write(failureSentence(failureKind(error),briefLanguage(store),{provider:providerLabel(root)})+'\n');process.exit(BRIEF_FAILED);}
+   // A brief written before the error stays the day's brief, and the run delivered it.
+   const kept=recordFailedBrief({store,error,now:briefNow()});
+   process.stdout.write(kept.text+'\n');
+   process.exit(kept.kept?0:BRIEF_FAILED);
+  }
  }catch(error){
   // One plain sentence: the routine's script shows it as the run's last line in Settings > Routines.
   console.error(String(error?.message||error).split('\n')[0].slice(0,400));

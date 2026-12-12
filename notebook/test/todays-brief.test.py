@@ -33,6 +33,18 @@ def home_with(output, code=0):
     return home
 
 
+def home_answering(saved, none_today):
+    """A stand-in godspeed-brief that knows --saved and --none-today (ticket 17, #1465)."""
+    home = tempfile.mkdtemp(prefix="godspeed-todays-brief-")
+    os.makedirs(os.path.join(home, "bin"))
+    command = os.path.join(home, "bin", "godspeed-brief")
+    with open(command, "w", encoding="utf-8") as f:
+        f.write("#!%s\nimport sys\nsys.stdout.reconfigure(encoding='utf-8')\nanswers = {'--saved': %r, '--none-today': %r}\n"
+                "sys.stdout.write(answers[sys.argv[1]])\n" % (sys.executable, saved, none_today))
+    os.chmod(command, os.stat(command).st_mode | stat.S_IEXEC)
+    return home
+
+
 def event(text, user=OWNER, chat=OWNER, platform="telegram", chat_type="dm"):
     source = types.SimpleNamespace(platform=types.SimpleNamespace(value=platform), chat_id=chat, user_id=user, chat_type=chat_type)
     return types.SimpleNamespace(text=text, source=source)
@@ -77,6 +89,15 @@ class TodaysBrief(unittest.TestCase):
     def test_no_briefing_saved_today_is_one_sentence_in_the_language_asked(self):
         self.assertEqual(brief.answer(event("today's brief"), home_with("")), "No morning briefing is saved for today.")
         self.assertEqual(brief.answer(event("heutiges Briefing"), home_with("")), "Für heute ist kein Morgenbriefing gespeichert.")
+
+    def test_no_briefing_saved_is_said_in_the_briefs_language_and_a_failed_day_goes_to_the_model(self):
+        japanese = "今日の朝のブリーフィングは保存されていません。"
+        self.assertEqual(brief.answer(event("今日のブリーフィング"), home_answering("", japanese + "\n")), japanese)
+        self.assertEqual(brief.answer(event("today's brief"), home_answering("", japanese + "\n")), japanese,
+                         "the brief's language, whatever the message's")
+        self.assertIsNone(brief.answer(event("今日のブリーフィング"), home_answering("", "")),
+                          "today's brief could not be written: the model writes it again")
+        self.assertEqual(brief.answer(event("今日のブリーフィング"), home_answering(SAVED, "")), SAVED)
 
     def test_a_bare_briefing_follows_the_persons_earlier_messages(self):
         home = home_with("")

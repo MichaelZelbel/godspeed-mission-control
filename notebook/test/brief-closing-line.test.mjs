@@ -186,9 +186,9 @@ test('an em dash in a source label does not stop the brief, and the closing line
  // A collection that runs after the brief's own read does not change what the brief says it read.
  const {closingFor}=await import('../core/brief-closing.mjs');
  const mine={team:{...readStatus(root).team,count:1}};
- const later=closingFor({store,language:'en',now:new Date(),zone:'UTC',status:{team:{...mine.team,ok:false,error_kind:'refused'}}});
+ const later=closingFor({store,language:'en',now:NOW,zone:ZONE,status:{team:{...mine.team,ok:false,error_kind:'refused'}}});
  assert.match(later.closing,/Not read: .*Fictional Work/);
- assert.match(closingFor({store,language:'en',now:new Date(),zone:'UTC',status:mine}).closing,/Read: .*Fictional Work \u2014 Team \(1\)/);
+ assert.match(closingFor({store,language:'en',now:NOW,zone:ZONE,status:mine}).closing,/Read: .*Fictional Work \u2014 Team \(1\)/);
 });
 
 test('an area with 6 searches and 4 feeds is told as counts per kind, and what was not read is grouped with its reason', () => {

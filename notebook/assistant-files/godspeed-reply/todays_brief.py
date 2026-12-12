@@ -6,9 +6,13 @@ for word. A message that only asks for today's brief, in any of the 13 brief lan
 before the gateway hands it to the model (Hermes' pre_gateway_dispatch hook): with the briefing saved
 today, word for word, or with one sentence that none is saved. Nothing is written: `godspeed-brief
 --saved` only reads. Anything else, a message from anyone but the one owner, or a read that fails,
-goes to the model as before. The language of the sentence is the language of the message, from
-the one decision every Telegram reply uses (language.py, #505): "Briefing" alone tells none, so the
-person's recent messages decide.
+goes to the model as before. The sentence that none is saved is the brief's own, in the brief's
+language (`godspeed-brief --none-today`, brief-words.json chat.none-today; ticket 17, #1465): until
+then language.py chose it, which knows only English and German, so a Japanese asker got English. When
+that cannot be read, the language of the message decides, from the one decision every Telegram reply
+uses (language.py, #505): "Briefing" alone tells none, so the person's recent messages decide. When
+today's brief could not be written, --none-today says nothing and the message goes to the model, which
+writes the brief again: the failure sentence asks the person to ask for it.
 """
 import importlib.util
 import json
@@ -73,6 +77,21 @@ def saved_brief(home, run=subprocess.run):
     return (done.stdout or "").strip()
 
 
+def none_today(home, run=subprocess.run):
+    """The brief's own sentence that none is saved today, "" when today's brief could not be written (the
+    model writes it again), or None when it could not be read."""
+    command = os.path.join(home or "", "bin", "godspeed-brief")
+    if not home or not os.path.isfile(command):
+        return None
+    try:
+        done = run([command, "--none-today"], capture_output=True, text=True, encoding="utf-8", timeout=READ_SECONDS)
+    except Exception:
+        return None
+    if done.returncode != 0:
+        return None
+    return (done.stdout or "").strip()
+
+
 def owner():
     raw = os.environ.get("TELEGRAM_ALLOWED_USERS", "").strip()
     return raw if re.fullmatch(r"[1-9][0-9]*", raw) else None
@@ -95,6 +114,11 @@ def answer(event, home, run=subprocess.run):
         return None
     if text:
         return text
+    said = none_today(home, run)
+    if said == "":
+        return None
+    if said:
+        return said
     earlier = _language.person_messages(home, "telegram", who)
     return NONE_TODAY[_language.message_language(asked, earlier, _language.person_language())]
 

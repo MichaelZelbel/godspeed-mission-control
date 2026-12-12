@@ -15,6 +15,11 @@ import {lastAcceptedUpload} from './phone-health.mjs';
 import {telegramAPI} from './telegram-api.mjs';
 import {addDays,daysBetween,now as clockNow,whenSaid} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {addonDeadlines} from './addon-deadlines.mjs';
+import {briefSources} from './brief-items.mjs';
+import {briefLanguage} from './brief-language.mjs';
+import {words} from './brief-words.mjs';
+import {jobsOf} from './brief-late.mjs';
+import {briefJob,deliveryTarget} from './brief-failure.mjs';
 import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperRecord,rememberRun,freedSince,diskNotice,spacePlaces,biggestPlaces,readDeclarations,usedBytes,readHostDisk} from './disk-keeper.mjs';
 
 // THE DAILY CONNECTION CHECK (4 November 2026, #200). Godspeed only noticed a broken connection (the
@@ -249,6 +254,92 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
  atomic(path.join(store.state,RECORD_FILE),JSON.stringify(record,null,2)+'\n');
  if(failures.length)throw new Error('A deadline or notice could not be changed for: '+failures.join(', '));
  return record;
+}
+
+// THE EVENING CHECK OF THE BRIEF'S OWN SOURCES (2.0.0-beta.44, ticket 17, #1465). The check above runs
+// early in the morning, so a Gmail sign-in or a calendar link that broke during the day was found only
+// when the brief had already gone out without it. At 20:00 in the person's zone (the routine "Evening
+// connection check", notebook-routines.mjs) this checks only what tomorrow's brief reads: Gmail's
+// sign-in when the brief reads mail, each calendar link the brief reads (does the address still
+// answer), and that Telegram may write to the owner. One that would break tomorrow's brief, a refused
+// sign-in or a link that answers "not found", is told that evening, once while it lasts, in the brief's
+// language with its fix (brief-words.json, evening.*): a notice and a bell on the dashboard. A network
+// failure is not told: it may be gone by morning, and the morning check says it on its second day. One
+// the morning check already told and that still waits for the owner is not told again. Its record is
+// .godspeed/brief-evening-check.json: {day, failing: {<key>: {since}}}. The morning run is unchanged.
+export const EVENING_RECORD_FILE='brief-evening-check.json';
+const MAIL_KINDS=new Set(['mail','linkedin']);
+const OWNER_CHAT=/^-?\d{1,20}$/;
+const envValue=(text,name)=>new RegExp('^\\s*'+name+'\\s*=\\s*(\\S+)','m').exec(text)?.[1]?.replace(/^["']|["']$/g,'')||'';
+
+// Telegram may write to the owner: one "typing" signal to the owner's chat (sendChatAction), which
+// Telegram refuses when the owner blocked the bot or never pressed Start, and when the key is refused.
+// It shows the bot "typing" for a few seconds and sends no message.
+export const telegramSendProbe=({home,env=process.env,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
+ let file='';try{file=fs.readFileSync(path.join(home||'','.env'),'utf8');}catch{}
+ const token=envValue(file,'TELEGRAM_BOT_TOKEN');
+ const chat=[envValue(file,'TELEGRAM_HOME_CHANNEL'),String(env.TELEGRAM_HOME_CHANNEL||'').trim(),...envValue(file,'TELEGRAM_ALLOWED_USERS').split(',')].map(s=>s.trim()).find(s=>OWNER_CHAT.test(s));
+ if(!token||!chat)return NOT_SET_UP;
+ try{
+  const response=await fetcher(`${telegramAPI(api)}/bot${token}/sendChatAction`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:chat,action:'typing'}),signal:AbortSignal.timeout(15000)});
+  const body=await response.json().catch(()=>({}));
+  if(response.ok&&body.ok)return outcome(true);
+  return outcome(false,[400,401,403,404].includes(response.status)?'sign-in':'other');
+ }catch{return outcome(false,'other');}
+};
+// A calendar's secret link still answers: the file is downloaded, not read (brief-calendar.mjs). A link
+// kept on another computer is not set up here.
+export const calendarProbe=({id,linkOf,download})=>async()=>{
+ const unlock=linkOf||(await import('./brief-calendar.mjs')).calendarLinkOf;
+ const link=unlock(id);if(!link)return NOT_SET_UP;
+ try{await (download||(await import('./brief-calendar.mjs')).downloadCalendar)(link);return outcome(true);}
+ catch(error){return outcome(false,error?.kind==='refused'?'sign-in':'other');}
+};
+// The probes of what tomorrow's brief reads, by key: gmail, telegram, calendar:<source id>. Telegram only
+// when the brief goes there (its job's delivery), or when no brief job is found to say where it goes.
+const briefGoesToTelegram=(home,root)=>{const job=briefJob(jobsOf(home),root);return !job||/^telegram(?::|$)/i.test(deliveryTarget(job)||'');};
+export function briefSourceProbes({store,home,env=process.env,api,fetcher,imap,legacy,linkOf,download}){
+ const sources=briefSources(store).filter(s=>s.enabled!==false),probes={};
+ if(sources.some(s=>MAIL_KINDS.has(s.kind)))probes.gmail=mailProbe({store,...(imap?{imap}:{}),...(legacy?{legacy}:{})});
+ for(const s of sources.filter(s=>s.kind==='calendar'))probes['calendar:'+s.id]=calendarProbe({id:s.id,linkOf,download});
+ if(briefGoesToTelegram(home,store.root))probes.telegram=telegramSendProbe({home,env,...(fetcher?{fetcher}:{}),...(api?{api}:{})});
+ return probes;
+}
+const MORNING_NAME={gmail:'mail',telegram:'telegram'};
+function readEveningRecord(store){
+ try{const data=JSON.parse(fs.readFileSync(path.join(store.state,EVENING_RECORD_FILE),'utf8'));return data&&typeof data.failing==='object'&&data.failing&&!Array.isArray(data.failing)?data:{failing:{}};}
+ catch{return {failing:{}};}
+}
+const eveningWords=(key,store,language)=>{
+ if(key==='gmail')return words(language,'evening.gmail');
+ if(key==='telegram')return words(language,'evening.telegram');
+ const id=key.slice('calendar:'.length),label=briefSources(store).find(s=>s.id===id)?.label||'';
+ return words(language,'evening.calendar',{label});
+};
+// Runs every probe once and tells what would break tomorrow's brief. Returns {day, failing, told:[keys]}.
+export async function checkBriefSources({store,day,probes,now=()=>new Date()}){
+ const before=readEveningRecord(store),language=briefLanguage(store),failing={},told=[];
+ let morning={};try{morning=readCheckRecord(store).connections;}catch{}
+ for(const [key,probe] of Object.entries(probes)){
+  let result;try{result=await probe();}catch{result=outcome(false,'other');}
+  const id='brief-evening-'+key.replace(/[^a-z0-9-]/gi,'-');
+  if(!result.set_up||result.ok){
+   if(before.failing[key])await bell(store,{id,status:'resolved',resolved_at:now().toISOString()});
+   continue;
+  }
+  if(result.kind!=='sign-in'){if(before.failing[key])failing[key]=before.failing[key];continue;}
+  if(before.failing[key]){failing[key]=before.failing[key];continue;}
+  failing[key]={since:day};
+  const waiting=morning[MORNING_NAME[key]];
+  if(waiting&&needsOwner(waiting.kind)&&waiting.told)continue;
+  const say=eveningWords(key,store,language);
+  try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}evening-${key.replace(/[^a-z0-9-]/gi,'-')}-${day}`,text:say});told.push(key);}
+  catch{delete failing[key];continue;}
+  await bell(store,{id,status:'pending',title:'Tomorrow\'s morning brief needs your attention',body:say,link:'/dashboard/settings'});
+ }
+ const record={at:now().toISOString(),day,failing};
+ atomic(path.join(store.state,EVENING_RECORD_FILE),JSON.stringify(record,null,2)+'\n');
+ return {...record,told};
 }
 
 // THE DISK, ON A SERVER (#238; since 8 December 2026 the disk keeper, core/disk-keeper.mjs). Until then

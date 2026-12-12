@@ -558,6 +558,10 @@ WHY
     printf 'KB_SYNC_SOURCES=%q\n' "${KB_SYNC_SOURCES:-hermes}"
     printf 'KB_MORNING_BRIEF=%q\n' "${KB_MORNING_BRIEF:-}"
     printf 'KB_OBSERVED_STATE=%q\n' "${KB_OBSERVED_STATE:-}"
+    # The brief's answers given to the root run, only those given: one left out is asked next.
+    for v in KB_BRIEF_HOUR KB_BRIEF_ZONE KB_BRIEF_LANGUAGE KB_BRIEF_AREA KB_BRIEF_STAKE; do
+      [ -n "${!v+x}" ] && printf '%s=%q\n' "$v" "${!v}"
+    done
   } > "$CARRY"
   chown "$AI_USER":"$AI_USER" "$CARRY"
   chmod 0600 "$CARRY"
@@ -764,11 +768,20 @@ GODSPEED_REPO="$(git -C "$GODSPEED" remote get-url origin 2>/dev/null || true)"
 # opt-in, and the default is no (2026-09-05). KB_MORNING_BRIEF=yes|no
 # set in the environment skips the question; with no terminal the answer is no.
 #
-# SAY WHAT IT IS BEFORE ASKING (2026-10-02). The question used to be "Put the morning
-# brief on this server's clock", which assumed the reader already knew what a morning brief
-# is and which clock was meant. Someone seeing it for the first time thinks they missed a
-# step. So it says what the message is, when it comes and in which time zone (the server's:
-# nothing here sets another), what it is made from, and then asks the plain question.
+# SAY WHAT IT IS BEFORE ASKING (2026-10-02): what the message is, what it is made from, then
+# the plain question.
+#
+# THE NEW BRIEF'S QUESTIONS, ASKED ONCE (2.0.0-beta.44, #1467). After the yes: the hour (07:00
+# unless another is given), the city (Enter keeps this server's zone; a server on UTC is asked,
+# since UTC is nobody's morning), the language (the 13, by their own names), one field to follow and
+# what is at stake there (Enter skips), Gmail now (in this terminal, as the chat's recipe does), a
+# calendar's secret address (it stays hidden, Enter skips) and Observed State's line.
+# KB_BRIEF_HOUR, KB_BRIEF_ZONE, KB_BRIEF_LANGUAGE, KB_BRIEF_AREA and KB_BRIEF_STAKE skip their
+# questions; with no terminal the defaults hold. Until this release the brief came at 06:00 on the
+# server's zone, nobody was asked anything else, and the "yes" made no brief at all
+# (install-hermes.sh says why). Someone who has a brief already (an earlier installer's, or the
+# notebook's) is asked nothing again but, if it has none, a calendar's address: the brief keeps its
+# hour, zone, language and line about the world, and moves over to the new brief by itself.
 brief_zone() {
   local z="${HERMES_TIMEZONE:-}"
   [ -n "$z" ] || z="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
@@ -778,39 +791,159 @@ brief_zone() {
   case "$z" in ""|Etc/UTC|Etc/Universal|Universal|UCT|Zulu) z="UTC" ;; esac
   printf '%s' "$z"
 }
-if [ "${KB_MORNING_BRIEF:-}" != "yes" ] && [ "${KB_MORNING_BRIEF:-}" != "no" ]; then
-  BRIEF_ZONE="$(brief_zone)"
-  cat <<ASK
+# This machine's Node.js 22 (22.19 or newer), or the one an earlier run downloaded for the brief.
+brief_node_here() {
+  local n v f
+  n="$(command -v node 2>/dev/null || true)"
+  if [ -n "$n" ]; then
+    v="$("$n" --version 2>/dev/null || true)"
+    if [[ "$v" =~ ^v22\.([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -ge 19 ]; then printf '%s' "$n"; return 0; fi
+  fi
+  for f in "$GODSPEED"/.godspeed/integrated-runtime/runtime/node-v22.*/bin/node; do
+    [ -x "$f" ] && { printf '%s' "$f"; return 0; }
+  done
+  return 1
+}
+# Is a brief here already, and a calendar in it: one line, "brief=yes calendar=no". Before this
+# version neither a calendar nor Node.js was needed, so without Node.js an earlier installer's job
+# is the brief.
+brief_here() {
+  local node
+  if node="$(brief_node_here)" && [ -f "$KIT_DIR/notebook/scripts/brief-setup.mjs" ] \
+     && NODE_NO_WARNINGS=1 HERMES_HOME="$HERMES_DIR" "$node" "$KIT_DIR/notebook/scripts/brief-setup.mjs" --status --godspeed "$GODSPEED" 2>/dev/null; then
+    return 0
+  fi
+  if grep -qE '"name"[[:space:]]*:[[:space:]]*"(morning-brief|Morning brief)"' "$HERMES_DIR/cron/jobs.json" 2>/dev/null; then
+    echo "brief=yes calendar=no"
+  else
+    echo "brief=no calendar=no"
+  fi
+}
+# A city or a zone's name, as the zone, or nothing. Only letters, spaces, dots, dashes and
+# apostrophes are looked up, so nothing typed is read as a pattern.
+brief_find_zone() {
+  local t="$1" f
+  [[ "$t" =~ ^[A-Za-z][A-Za-z\ ._\'/-]*$ ]] || return 1
+  t="${t// /_}"
+  if [[ "$t" == */* ]] && [ -f "/usr/share/zoneinfo/$t" ]; then printf '%s' "$t"; return 0; fi
+  [[ "$t" == */* ]] && return 1
+  f="$(find /usr/share/zoneinfo/Africa /usr/share/zoneinfo/America /usr/share/zoneinfo/Asia \
+        /usr/share/zoneinfo/Atlantic /usr/share/zoneinfo/Australia /usr/share/zoneinfo/Europe \
+        /usr/share/zoneinfo/Indian /usr/share/zoneinfo/Pacific -type f -iname "$t" 2>/dev/null | sort | head -1)"
+  [ -n "$f" ] || return 1
+  printf '%s' "${f#/usr/share/zoneinfo/}"
+}
+# The zone the brief's hour is read in, or nothing for this server's own.
+ask_brief_zone() {
+  local z city zone
+  z="$(brief_zone)"
+  have_tty || return 0
+  if [ "$z" != "UTC" ]; then
+    city="$(ask "Which city do you live in? Enter keeps this server's time zone, $z" "")"
+  else
+    city="$(ask "Which city do you live in, like London or Vienna" "")"
+  fi
+  while [ -n "$city" ]; do
+    if zone="$(brief_find_zone "$city")"; then printf '%s' "$zone"; return 0; fi
+    city="$(ask "I do not know the time zone of $city. Type the nearest big city, like London or Vienna, or press Enter for $z" "")"
+  done
+}
+BRIEF_CODES=(en es pt fr de it nl hi ja ko id tr ar)
+BRIEF_NAMES=(English "Español" "Português" "Français" Deutsch Italiano Nederlands "हिन्दी" "日本語" "한국어" "Bahasa Indonesia" "Türkçe" "العربية")
+ask_brief_language() {
+  local i answer
+  have_tty || { printf 'en'; return 0; }
+  kb_tell ""
+  kb_tell "   The language your brief is written in:"
+  for i in "${!BRIEF_NAMES[@]}"; do kb_tell "     $((i + 1)). ${BRIEF_NAMES[$i]}"; done
+  while :; do
+    answer="$(ask "Type its number" "1")"
+    if [[ "$answer" =~ ^[0-9]+$ ]] && [ "$answer" -ge 1 ] && [ "$answer" -le "${#BRIEF_CODES[@]}" ]; then
+      printf '%s' "${BRIEF_CODES[$((answer - 1))]}"; return 0
+    fi
+    for i in "${!BRIEF_CODES[@]}"; do [ "$answer" = "${BRIEF_CODES[$i]}" ] && { printf '%s' "$answer"; return 0; }; done
+    kb_tell "   Type a number from 1 to ${#BRIEF_CODES[@]}."
+  done
+}
+BRIEF_HERE="$(brief_here)"
+BRIEF_NEW=no
+if [ "${KB_MORNING_BRIEF:-}" != "no" ] && [ "${BRIEF_HERE#brief=yes}" != "$BRIEF_HERE" ]; then
+  KB_MORNING_BRIEF=yes
+  ok "morning brief: you have one already; it keeps its hour, time zone and language"
+elif [ "${KB_MORNING_BRIEF:-}" != "yes" ] && [ "${KB_MORNING_BRIEF:-}" != "no" ]; then
+  cat <<'ASK'
 
    YOUR MORNING BRIEF
-   Every morning your assistant can send you a short message on Telegram
-   about your day: what is due, what is coming up, and anything it noticed
-   in what you have told it. This message is called your morning brief.
-
-   It arrives at 06:00 $BRIEF_ZONE time, the time zone this server is set to.
-   At first it is short, because your assistant knows little about you yet;
-   it grows with what you tell it. You can change what goes into it at any
-   time just by telling your assistant. How: https://godspeedmissioncontrol.com/guide/morning-brief
+   One short message on Telegram every morning: what is on your calendar
+   today, the mail that waits for your answer, what is due, and what is new
+   in the field you follow. You choose its hour and its language now, and
+   can change them later. How it works: https://godspeedmissioncontrol.com/guide/morning-brief
 
    Say no if you do not want it yet. Nothing is sent, and you can switch it
    on later by running this same install line again.
 
 ASK
-  if ask_yes "Send you a morning brief every day at 06:00 $BRIEF_ZONE time" "n"; then
+  if ask_yes "Send you a morning brief every day" "n"; then
     KB_MORNING_BRIEF=yes
+    BRIEF_NEW=yes
   else
     KB_MORNING_BRIEF=no
   fi
+elif [ "${KB_MORNING_BRIEF:-}" = "yes" ]; then
+  BRIEF_NEW=yes
 fi
 export KB_MORNING_BRIEF
+
+if [ "$BRIEF_NEW" = "yes" ]; then
+  if [ -z "${KB_BRIEF_HOUR+x}" ]; then
+    KB_BRIEF_HOUR="$(ask "What time should it come, like 07:00" "07:00")"
+    while ! [[ "$KB_BRIEF_HOUR" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; do
+      KB_BRIEF_HOUR="$(ask "Write the hour like 07:00 or 18:30" "07:00")"
+    done
+  fi
+  [ -n "${KB_BRIEF_ZONE+x}" ] || KB_BRIEF_ZONE="$(ask_brief_zone)"
+  [ -n "${KB_BRIEF_LANGUAGE+x}" ] || KB_BRIEF_LANGUAGE="$(ask_brief_language)"
+  if [ -z "${KB_BRIEF_AREA+x}" ]; then
+    KB_BRIEF_AREA="$(ask "One field you want the news of, in your own words, like personal AI (Enter skips)" "")"
+    if [ -n "$KB_BRIEF_AREA" ] && [ -z "${KB_BRIEF_STAKE+x}" ]; then
+      KB_BRIEF_STAKE="$(ask "What is at stake for you there, in a few words (Enter skips)" "")"
+    fi
+  fi
+  if have_tty && ask_yes "Connect your Gmail now, so the brief can read the mail that waits for you (it never sends)" "n"; then
+    KB_BRIEF_GMAIL=yes
+  fi
+fi
+export KB_BRIEF_HOUR="${KB_BRIEF_HOUR:-}" KB_BRIEF_ZONE="${KB_BRIEF_ZONE:-}" KB_BRIEF_LANGUAGE="${KB_BRIEF_LANGUAGE:-}" \
+       KB_BRIEF_AREA="${KB_BRIEF_AREA:-}" KB_BRIEF_STAKE="${KB_BRIEF_STAKE:-}" KB_BRIEF_GMAIL="${KB_BRIEF_GMAIL:-}"
+
+# A calendar by its secret address, for a new brief and for one that has none yet. It is read
+# with the terminal's echo off, kept only in this shell, and handed to install-hermes.sh on file
+# descriptor 3: never in the environment, a command line or a log.
+BRIEF_CALENDAR=""
+if [ "$KB_MORNING_BRIEF" = "yes" ] && [ "${BRIEF_HERE#*calendar=yes}" = "$BRIEF_HERE" ] && have_tty; then
+  cat <<'ASK'
+
+   YOUR CALENDAR (OPTIONAL)
+   The brief can read one calendar by its secret address in iCal format:
+   copy it from your calendar's settings. It is locked away on this server
+   and never shown. More calendars can be added later.
+
+ASK
+  while :; do
+    BRIEF_CALENDAR="$(ask_secret "Paste your calendar's secret address, or press Enter to skip")"
+    case "$BRIEF_CALENDAR" in ""|https://*|webcal://*|webcals://*) break ;; esac
+    kb_tell "   That is not a calendar's secret address: it starts with https:// or webcal://. Try again, or press Enter to skip."
+  done
+fi
 
 # --- One line about the world, optional, only with a morning brief -------------
 # Observed State (observedstate.com, by Angel Cabrera) agreed on 2026-10-01 that Godspeed Mission
 # Control may offer its daily line, off unless the reader switches it on, credited and linked
 # every time, and never weighed into a score (mc-observed-state has the whole story).
 # KB_OBSERVED_STATE=yes|no skips the question. Unset with no terminal (a re-run from the image's
-# upgrade, a script) it stays unset, and install-hermes.sh keeps whatever the brief has now.
-if [ "$KB_MORNING_BRIEF" = "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "no" ] && have_tty; then
+# upgrade, a script) it stays unset, and the brief keeps whatever it has now. Someone who has a
+# brief already is not asked again.
+if [ "$BRIEF_NEW" = "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "no" ] && have_tty; then
   cat <<'ASK'
 
    ONE LINE ABOUT THE WORLD (OPTIONAL)
@@ -832,20 +965,25 @@ ASK
 fi
 export KB_OBSERVED_STATE="${KB_OBSERVED_STATE:-}"
 
-# --- The Hermes half: the ceiling, the folder proof, the clock ---------------
+# --- The Hermes half: the ceiling, the folder proof, the brief ----------------
 # One script, shared with readers who built the server by hand, so there is
 # exactly one copy of these steps to fix. It checks the AGENTS.md ceiling, points
 # Hermes at the folder and proves it with a file read, leaves the gateway to the
-# system service from the root phase, and, when asked for, schedules the morning
-# brief with --workdir (the one thing that hands a scheduled run its AGENTS.md)
-# and Telegram delivery.
+# system service from the root phase, and, when asked for, sets up the morning
+# brief (notebook/scripts/brief-setup.mjs).
 if [ "$KB_MORNING_BRIEF" = "yes" ]; then
   say "The morning brief, on Hermes' clock"
 else
   say "Checking Hermes against your folder"
 fi
-KB_CALLED_FROM_INSTALLER=1 GODSPEED="$GODSPEED" bash "$KIT_DIR/server/install-hermes.sh" \
-  || warn "the Hermes half reported a problem above. Read it before trusting the clock."
+if [ -n "$BRIEF_CALENDAR" ]; then
+  KB_BRIEF_CALENDAR=fd3 KB_CALLED_FROM_INSTALLER=1 GODSPEED="$GODSPEED" bash "$KIT_DIR/server/install-hermes.sh" 3< <(printf '%s\n' "$BRIEF_CALENDAR") \
+    || warn "the Hermes half reported a problem above. Read it before trusting the clock."
+else
+  KB_CALLED_FROM_INSTALLER=1 GODSPEED="$GODSPEED" bash "$KIT_DIR/server/install-hermes.sh" \
+    || warn "the Hermes half reported a problem above. Read it before trusting the clock."
+fi
+BRIEF_CALENDAR=""
 
 # --- The watchdog's self-check, once, now -------------------------------------------
 # Root put the second Hermes on the clock before the sign-in existed. Now the
@@ -878,9 +1016,9 @@ if [ "$KB_MORNING_BRIEF" = "yes" ] && [ -f "$GODSPEED/procedures.md" ] && ! grep
 
 ## Morning brief
 
-Does: reads my profile files and writes today's brief before I start work.
-Rhythm: daily, 06:00.             Lands: brief/YYYY-MM-DD.md in this folder, and my phone.
-Lives: Hermes cron, the server.   Off-switch: hermes cron pause morning-brief, on the server.
+Does: reads my calendar, my mail, my fields' news and my goals and writes today's brief.
+Rhythm: daily, at the hour I chose. Lands: my phone, and the notebook in this folder.
+Lives: Hermes cron, the server.   Off-switch: hermes cron list, then hermes cron pause <its id>, on the server.
 Last checked: $(date +%F).
 REG
   ok "register: the morning brief has its block in procedures.md"
@@ -1075,9 +1213,9 @@ esac)
    repaired, or when it cannot answer at all.
 $(if [ "$KB_MORNING_BRIEF" = "yes" ]; then cat <<BRIEF
 
-   Your morning brief arrives on your bot every day at 06:00 $(brief_zone) time,
-   from the next 06:00 on. If the server was off at that time, it comes
-   once, late, when the server is back.
+   Your morning brief arrives on your bot every day at the hour you chose.
+   If the server was off at that time, it comes once, late, when the
+   server is back. How to change it: https://godspeedmissioncontrol.com/guide/morning-brief
 BRIEF
 else cat <<'BRIEF'
 

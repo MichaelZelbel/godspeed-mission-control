@@ -76,8 +76,10 @@ function notesAboutDay(rows,today,nowMs){
 export function savedBriefToday(store,now=new Date()){
  const zone=installationZone(store),today=dayOf(now,zone),query=new QueryService(store);
  // The brief as sent is kept on this computer (brief-sent.mjs); a note saved before 2.0.0-beta.44 is still today's.
+ // A day whose brief could not be written holds the sentence that says so (failed: true): that is not
+ // today's brief, so asking for it writes the brief again (ticket 17).
  const sent=sentBrief(store.root,today);
- if(sent)return {note:{id:'brief-'+today,title:'Your morning briefing',content:sent.text,created_at:sent.created_at,source_app:'morning-brief',brief_day:today,sent:true},hidden:false};
+ if(sent&&!sent.failed)return {note:{id:'brief-'+today,title:'Your morning briefing',content:sent.text,created_at:sent.created_at,source_app:'morning-brief',brief_day:today,sent:true},hidden:false};
  const mine=rows=>rows.filter(n=>briefedOn(n,zone)===today).at(-1);
  if(!mine(query.rows('notes')))return {note:null,hidden:false};
  const note=mine(visibleRows(query,'notes'));
@@ -112,8 +114,11 @@ export function missingBriefAnswer(store,message){
  const language=briefRequestLanguage(message);
  if(!language)return null;
  const today=savedBriefToday(store);
- return today.hidden||today.note?null:words(language,'chat.no-brief-yet');
+ return today.hidden||today.note||failedToday(store)?null:words(language,'chat.no-brief-yet');
 }
+// Whether today's brief could not be written (brief-sent.mjs, failed: true; ticket 17). Asked for, it is
+// written again: the failure sentence says "ask me for today's brief", so no answer may stand in its way.
+export function failedToday(store,now=new Date()){return sentBrief(store.root,dayOf(now,installationZone(store)))?.failed===true;}
 
 // Today's saved briefing when the message only asks for it, else null. Every chat answers such a
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
@@ -304,7 +309,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
- const sentToday=sentBrief(promiseRoot,today),savedToday=[...visibleRows(query,'notes').filter(n=>briefedOn(n,zone)===today),...(sentToday?[{content:sentToday.text}]:[])];
+ const sentToday=[sentBrief(promiseRoot,today)].find(b=>b&&!b.failed),savedToday=[...visibleRows(query,'notes').filter(n=>briefedOn(n,zone)===today),...(sentToday?[{content:sentToday.text}]:[])];
  // The program's last lines (ticket 16), set once the note is finished: the gate then asks for them and judges the rest without them.
  let closingOn=null;
  const codeGate=text=>{const errors=[];if(typeof text!=='string'||!text.trim())errors.push('Briefing produced no text');else{errors.push(...closingErrors(text,closingOn));const body=closingBody(text,closingOn);if(context.cycle_heads_up&&!text.split(/\r?\n/).some(line=>line.trim()===context.cycle_heads_up))errors.push('Include the cycle heads-up line word for word, as one line of its own');if(context.charm_line&&!text.split(/\r?\n/).some(line=>line.trim()===context.charm_line))errors.push('Include the Charm Challenge line word for word, as one line of its own');if(context.done_line&&!text.split(/\r?\n/).some(line=>line.trim()===context.done_line))errors.push('Include the finished work line word for word, as one line of its own');for(const due of context.due_lines)if(!text.split(/\r?\n/).some(line=>line.trim()===due))errors.push('Include the date line "'+due+'" word for word, as one line of its own');if(body.includes('\u2014'))errors.push('Use the configured plain writing style');if(context.contribution&&(!text.includes(context.contribution.content)||!text.includes(context.contribution.link)))errors.push('Include the complete checked contribution and its usable link');if(voice){const checked=checkVoice(body,voice);if(checked.configured&&!checked.passed)errors.push(['Configured voice check failed: '+checked.hits.filter(h=>!h.advisory).map(h=>h.value).join(', ')+'.',...describeVoiceHits(body,checked.hits)].join(' '));}if(savedToday.some(n=>withoutProgramLines(n.content)===withoutProgramLines(text)))errors.push('The same note was already saved today; do not repeat it');}return errors;};
@@ -350,7 +355,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // A line already in the note is not added again (the finished work line came twice).
   const add=line=>{if(!line)return false;if(parts.includes(line))return true;const candidate=[...parts,line].join('\n\n');if(codeGate(candidate).some(error=>!error.startsWith('Include ')))return false;parts.push(line);return true;};
   const addFirst=(rows,line)=>rows.some(row=>add(line(row)));
-  add('Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.');
+  add(w('failure.checks-refused',{day:today}));
   const contribution=context.contribution;
   if(contribution&&([contribution.id,contribution.note_id,...contribution.source_ids].some(id=>id!=null&&rejectedIds.has(String(id)))))context.contribution=null;
   const required=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines].filter(Boolean);
@@ -405,7 +410,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const goal=context.goals.find(row=>clean(row.title));
   const due=context.deadlines.filter(row=>deadlineLive(row,now.getTime())&&row.due_at&&Number.isFinite(Date.parse(row.due_at))&&Date.parse(row.due_at)>=now.getTime()&&clean(row.title)).sort((a,b)=>Date.parse(a.due_at)-Date.parse(b.due_at))[0];
   const next=goal&&due?nextLabel+' '+w('next.open-due',{title:clean(due.title),day:dayOf(new Date(due.due_at),due.timezone||zone)}):null;
-  for(const opening of ['Your full morning briefing for '+today+' could not be written today, because the checks refused what was drafted. A repair item has been opened for it.','The full note for '+today+' could not be written. A repair item is open.']){
+  for(const opening of [w('failure.checks-refused',{day:today}),w('failure.checks-refused-short',{day:today})]){
    const action=passes(opening,decisionNext())||passes(opening,next)||passes(opening,goalNext());
    const goalPart=passes(opening,goalLine());
    const text=[opening,...(goalPart?[goalPart]:[]),...own,...(action?[action]:[])].join('\n\n');
@@ -641,7 +646,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    // Nothing useful is left: the short note that says so, with the lines Godspeed owes word for word.
    const day=new Date().toISOString().slice(0,10),own_lines=[...required,...(c?[c.content,c.link]:[])];
    const refusals=[...code,...remaining.filter(e=>!code.includes(e))];
-   const fallbackHead='Your full morning briefing for '+day+' could not be written today, because what was drafted broke your writing rules. A repair item has been opened for it.';
+   const fallbackHead=w('failure.rules-broke',{day});
    const fallbackGoal=passes(fallbackHead,goalLine()),fallbackNext=passes(fallbackHead,decisionNext())||passes(fallbackHead,goalNext());
    const fallbackText=[fallbackHead,...(fallbackGoal?[fallbackGoal]:[]),...own_lines,...(fallbackNext?[fallbackNext]:[])].join('\n\n');
    const fallbackErrors=codeGate(fallbackText);

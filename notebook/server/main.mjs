@@ -95,6 +95,7 @@ import {plainAIError,connectionTestError} from '../core/ai-outcome.mjs';
 import {MEDIA_CARRY_MAX_MB,MEDIA_PRESENCE_BATCH_SIZE,MEDIA_UPLOAD_MAX_BYTES,MEDIA_UPLOAD_MAX_MB,MEDIA_UPLOAD_REQUEST_EXTRA_BYTES} from '../shared/media-limits.mjs';
 import {spendGuardStatus,saveSpendGuardSettings} from '../core/spend-guard.mjs';
 import {sentBrief,sentBriefDays,isDay as isBriefDay,briefToday,KEEP_DAYS as SENT_BRIEF_DAYS} from '../core/brief-sent.mjs';
+import {briefNotice} from '../core/brief-failure.mjs';
 import {briefSettingsView,briefSettingsOperation,briefLinkedin} from '../core/brief-settings.mjs';
 
 // A backup AI is another service than the main AI, in Settings and in /backupai alike: when one
@@ -616,7 +617,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(!isBriefDay(day))return send(res,400,{error:'A day is written like 2026-12-10'});
         const brief=sentBrief(store.root,day);
         if(!brief)return send(res,200,{day,brief:null});
-        return send(res,200,{day:brief.day,created_at:brief.created_at,text:brief.text,delivery:brief.delivery});
+        // A brief that could not be written is its one sentence (failed); one Telegram did not take carries the line that says so (ticket 17).
+        const notice=brief.failed?null:briefNotice(brief);
+        return send(res,200,{day:brief.day,created_at:brief.created_at,text:brief.text,delivery:brief.delivery,...(brief.failed?{failed:true}:{}),...(notice?{notice}:{})});
       }
       // The dashboard's "Tell Godspeed about you" card (core/context-setup.mjs): shown until the
       // getting-to-know-you chat ended; "Hide" ends it as skipped.
