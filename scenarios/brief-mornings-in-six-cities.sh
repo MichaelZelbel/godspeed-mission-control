@@ -97,7 +97,7 @@ clear_the_day() {
     fail "the day's brief file of the last city could not be removed"
   # The product also keeps a "sent" key of the day and the draft, and the collection's status: a morning whose
   # draft equals an earlier one stays silent. The status goes too, so the next brief collects its own news.
-  in_server sh -c 'find / -xdev -path "*/.godspeed/brief-items/status.json" -delete 2>/dev/null; true'
+  in_server sh -c 'find / -xdev -path "*/.godspeed/brief-items/status.json" -not -path "/opt/godspeed/*" -delete 2>/dev/null; true'
 }
 
 # This city's news: its feed, with one story that holds [decide], and the area that follows it.
@@ -357,12 +357,12 @@ for(const c of cities){
   if(set.zone!==c.zone||set.language!==c.lang)say(`the scenario set ${set.zone} and ${set.language}, not ${c.zone} and ${c.lang}`);
   if(hm(set.at_epoch,c.zone)!==set.time)say(`the minute set (${set.time}) is not the local time of its moment in ${c.zone}`);
   const [hh,mm]=set.time.split(':'),cron=new RegExp(`(^|\\D)${Number(mm)}\\s+${Number(hh)}\\s`);
-  if(!JSON.stringify(job).includes(set.time)&&!cron.test(JSON.stringify(job)))say(`the brief's job does not say it runs at ${set.time}`);
+  if(!cron.test(JSON.stringify(job.schedule??job)))say(`the brief's job does not say it runs at ${set.time}`);
   // 2. exactly one brief, at most 3 minutes after the set minute
   const open=word('closing.read',c.lang).split('{')[0].trim();
   if(!open)say(`the words table has no "closing.read" in ${c.lang}`);
   // A brief is the message that is the kept brief, or one that ends with the closing line.
-  const briefs=messages.filter(m=>(kept&&shown(m.text)===shown(kept))||lines(m.text).pop()?.startsWith(open));
+  const briefs=messages.filter(m=>(kept&&shown(m.text)===shown(kept))||lines(shown(m.text)).pop()?.startsWith(open));
   if(!briefs.length)say(`no brief reached Telegram (${messages.length} other messages came after the minute was set)`);
   if(briefs.length>1)say(`${briefs.length} briefs reached Telegram, not one`);
   const late=briefs[0].t-set.at_epoch;
@@ -391,7 +391,7 @@ for(const c of cities){
     }
   }
   // 4. the closing line is last
-  const last=lines(kept).pop()||'';
+  const last=lines(shown(kept)).pop()||'';
   if(!last.startsWith(open))say(`the brief's last line is not the closing line (it should start with "${open}"): ${last.slice(0,80)}`);
   // 5. what Telegram received is the brief as kept
   if(shown(briefs[0].text)!==shown(kept))say('the text Telegram received is not the brief as the notebook kept it');
