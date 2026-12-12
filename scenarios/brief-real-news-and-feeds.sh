@@ -188,11 +188,15 @@ process.stdout.write(JSON.stringify(rows.filter(r=>r[0]===area).map(([,kind,lang
   step_passed 'two areas, two feeds and five searches confirmed'
 
   brief_phase 'the collection runs once, on the real feeds and the real search'
-  server_run_job collect "$COLLECT" 1800
-  server_copy_evidence "$WORKSPACE/.godspeed/brief-items" "$EVIDENCE/brief-items"
-  [ -f "$EVIDENCE/brief-items/status.json" ] || fail 'the collection left no status.json in .godspeed/brief-items'
-  cp "$EVIDENCE/brief-items/status.json" "$EVIDENCE/status.json"
-  step_passed 'the collection ran once'
+  # The routine "Brief collection" exists only beside a brief with an hour. Without one the first
+  # brief collects at its start (every source not collected today is), and the later briefs of this
+  # day find the day's items already there, so the collection still runs once.
+  if [ -n "$(brief_job_id "$COLLECT")" ]; then
+    server_run_job collect "$COLLECT" 1800
+    step_passed 'the collection routine ran once'
+  else
+    say 'There is no "Brief collection" routine (the brief has no hour); the first brief collects at its start.'
+  fi
 
   cp "$ROOT/notebook/core/brief-words.json" "$EVIDENCE/words.json" ||
     fail 'the stage holds no notebook/core/brief-words.json'
@@ -222,6 +226,9 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
     step_passed "the brief in $lang was kept"
   done
 
+  server_copy_evidence "$WORKSPACE/.godspeed/brief-items" "$EVIDENCE/brief-items"
+  [ -f "$EVIDENCE/brief-items/status.json" ] || fail 'the collection left no status.json in .godspeed/brief-items'
+  cp "$EVIDENCE/brief-items/status.json" "$EVIDENCE/status.json"
   "$NODE" -e "$MEASURE"'
 const fs=require("fs"),[dir,out]=process.argv.slice(1);
 const words=JSON.parse(fs.readFileSync(dir+"/words.json","utf8")),langs=fs.readFileSync(dir+"/languages.txt","utf8").split("\n").filter(Boolean);
