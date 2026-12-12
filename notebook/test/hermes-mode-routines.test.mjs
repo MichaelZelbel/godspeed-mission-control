@@ -4,12 +4,15 @@ import {Store} from '../core/records/store.mjs';import {NativeScheduler} from '.
 process.env.GODSPEED_OUTBOUND_ALLOW_LOCAL='1';
 
 const temporary=t=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-mode-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;};
-const owned=(root,device,owner='vps')=>{
+// keep: Hermes keeps a routine it is asked to make, with the name, script and folder it was given, as
+// the real one does (the add of a Morning brief answers the routine made, ticket 29 of 2.0.0-beta.44).
+const owned=(root,device,owner='vps',{keep=false}={})=>{
  const store=new Store(root,{device});store.save('settings',{id:'installation',owner,timezone:'Europe/Berlin',delivery:'notebook'});
  fs.mkdirSync(path.join(root,'skills','morning-brief'),{recursive:true});fs.writeFileSync(path.join(root,'skills','morning-brief','SKILL.md'),'# Morning brief');
- const calls=[],ran=[];
+ const calls=[],ran=[],file=path.join(root,'.hermes','cron','jobs.json');
+ const kept=args=>{const flag=name=>{const i=args.indexOf(name);return i===-1?null:args[i+1];},jobs=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).jobs:[];fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify({jobs:[...jobs,{id:'job'+(jobs.length+1),name:flag('--name'),script:flag('--script'),no_agent:args.includes('--no-agent'),workdir:flag('--workdir'),enabled:true,state:'scheduled'}]}));};
  const records=new Scheduler(store,{device,only:NativeScheduler.recordKinds,delivery:'notebook',executor:async job=>{ran.push(job.kind);return {verified:true,silent:true};}});
- const scheduler=new NativeScheduler(store,{executable:'hermes',home:path.join(root,'.hermes'),device,records,run:async(exe,args)=>{calls.push(args);return {stdout:''};}});
+ const scheduler=new NativeScheduler(store,{executable:'hermes',home:path.join(root,'.hermes'),device,records,run:async(exe,args)=>{calls.push(args);if(keep&&args[1]==='create')kept(args);return {stdout:''};}});
  return {store,scheduler,calls,ran};
 };
 
@@ -18,7 +21,7 @@ test('a routine cannot be added or run on a machine that does not run the routin
  await assert.rejects(laptop.scheduler.control({kind:'morning-brief',at:'05:16'},{enable:true}),/machine named vps/);
  await assert.rejects(laptop.scheduler.runNow(),/machine named vps/);
  assert.equal(laptop.calls.length,0,'nothing went into this machine\'s Hermes');
- const server=owned(temporary(t),'vps');await server.scheduler.control({kind:'morning-brief',at:'05:16'},{enable:true});assert.equal(server.calls[0][1],'create');
+ const server=owned(temporary(t),'vps','vps',{keep:true}),row=await server.scheduler.control({kind:'morning-brief',at:'05:16'},{enable:true});assert.equal(server.calls[0][1],'create');assert.equal(row.title,'Morning brief');
 });
 
 test('with the original assistant, the notebook\'s own record routines run on the machine that runs the routines',async t=>{

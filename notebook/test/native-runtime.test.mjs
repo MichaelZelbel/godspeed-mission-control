@@ -539,7 +539,9 @@ test('notebook schedule controls call Hermes cron and reflect its job file',asyn
  const root=fixture(t),store=new Store(root),home=path.join(root,'.hermes'),calls=[];
  fs.mkdirSync(path.join(home,'cron'),{recursive:true});fs.mkdirSync(path.join(root,'skills/morning-brief'),{recursive:true});fs.writeFileSync(path.join(root,'skills/morning-brief/SKILL.md'),'Fictional skill');
  fs.writeFileSync(path.join(home,'cron/jobs.json'),JSON.stringify([{id:'fixture',name:'Morning brief',enabled:true,state:'scheduled'}]));
- const scheduler=new NativeScheduler(store,{home,executable:'hermes',run:async(exe,args)=>{calls.push({exe,args});return {stdout:''};}});
+ // Hermes keeps a routine it is asked to make, as the real one does: the add answers the brief made.
+ const keep=args=>{const file=path.join(home,'cron/jobs.json'),flag=name=>args[args.indexOf(name)+1],jobs=JSON.parse(fs.readFileSync(file,'utf8'));fs.writeFileSync(file,JSON.stringify([...jobs,{id:'made'+jobs.length,name:flag('--name'),script:flag('--script'),workdir:flag('--workdir'),enabled:true,state:'scheduled'}]));};
+ const scheduler=new NativeScheduler(store,{home,executable:'hermes',run:async(exe,args)=>{calls.push({exe,args});if(args[1]==='create')keep(args);return {stdout:''};}});
  await scheduler.control({id:'fixture',paused:true});assert.deepEqual(calls[0],{exe:'hermes',args:['cron','pause','fixture']});
  await scheduler.control({kind:'morning-brief',interval_ms:86400000},{enable:true});assert.ok(calls[1].args.includes('--no-agent'));assert.equal(calls[1].args[calls[1].args.indexOf('--script')+1],BRIEF_SCRIPT);assert.ok(!calls[1].args.includes('--skill'),'the notebook\'s own briefing, not the recipe (#160)');assert.equal(store.list('jobs').length,0);
 });
