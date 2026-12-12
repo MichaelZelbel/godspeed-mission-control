@@ -184,14 +184,9 @@ act() {
   printf '{"goal":%s,"timezone":"Etc/UTC","delivery":"telegram","brief_at":"07:00","language":"en"}\n' "$(quoted_json "$GOAL")" >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
     fail "the installed notebook would not take its setup: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
-  # Setting the brief up also writes the first brief at once; it must be over before the routines are
-  # paused and run by hand, or it would meet the first run.
-  if grep -Eq '"sent"[[:space:]]*:[[:space:]]*true' "$EVIDENCE/setup.json"; then
-    # shellcheck disable=SC2317,SC2329  # asked by wait_for
-    first_brief_over() { server_table jobs "$EVIDENCE/.jobs.json" 2>/dev/null && "$NODE" -e 'const fs=require("fs"),d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")),rows=Array.isArray(d)?d:d.data||[],j=rows.find(v=>v&&(v.name===process.argv[2]||v.title===process.argv[2]));process.exit(j&&j.last_run_at?0:1)' "$EVIDENCE/.jobs.json" "$BRIEF"; }
-    wait_for 900 'the first brief the setup wrote at once to be over' first_brief_over ||
-      fail 'the first brief the setup wrote at once did not finish within 900 s'
-  fi
+  # Setting the brief up also starts the first brief; it must be over before the routines are paused and run
+  # by hand, or it would meet the first run.
+  server_wait_setup_brief "$EVIDENCE/setup.json"
   server_pause_all_jobs
   server_settle_gateway
   [ -n "$(brief_job_id "$BRIEF")" ] ||
