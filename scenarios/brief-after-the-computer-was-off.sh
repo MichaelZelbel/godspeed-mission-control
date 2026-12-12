@@ -273,6 +273,13 @@ require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/
   window_end_ms=$("$NODE" -p 'Date.now()')
 
   phase 'then on time: the brief at a minute two to three minutes ahead'
+  # The product writes one brief a day (a brief already kept for the day is never written again), so the
+  # late brief's day file is taken away, as the next morning would find it, before the brief of this day's
+  # new hour is due. Nothing else of the late brief is touched; it was kept above.
+  local kept_day
+  kept_day=$(json_value "$EVIDENCE/brief-late.json" day) && [ -n "$kept_day" ] || fail "the late brief as kept names no day"
+  in_server sh -c 'test -f "$1" && rm -f "$1"' sh "$WORKSPACE_IN_SERVER/assistant-state/briefs/$kept_day.json" ||
+    fail "the late brief left no day file at assistant-state/briefs/$kept_day.json to take away"
   local ontime
   ontime=$(zone_says ontime)
   set_the_brief_time "$(plan_value "$ontime" time)" ontime
