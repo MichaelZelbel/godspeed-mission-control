@@ -187,7 +187,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The brief fetches nothing while it writes (2.0.0-beta.44, #1449). Every source is collected before
  // it (scripts/brief-collect.mjs), and one not collected today (a computer that was off, a routine
  // that did not run) is collected now, through the same runner and lock, before anything is written.
- const collection=await briefCollection({store,query,provider,now});
+ const collection=await briefCollection({store,query,provider,now,sentRoot:promiseRoot});
  const rehearsals=briefRehearsals(visibleRows(query,'job_receipts'));
  const zone=installationZone(store),today=dayOf(now,zone);
  if(!job.rehearsal)pruneSentBriefs(promiseRoot,today);
@@ -587,7 +587,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const lines=out.text.split('\n'),at=lines.indexOf(shapeLabels.sources+':'),said=replies.map(replyLine),more=shapeLabels.more.replace('{n}',String(full.more+out.dropped));
   const exempt=lines.filter((line,i)=>(at>=0&&i>=at)||line===shapeLabels.reply||line===more||said.some(start=>line.startsWith(start)));
   // prefixes: the labels the program writes before a line's own words, which a repair can leave alone with its tags.
-  return {...out,ids:[...new Set([...out.cited,...citedIds(full).filter(id=>records.has(id))])],exempt,prefixes:[shapeLabels.happened+'.',...full.world.map(line=>String(line.area??'').trim()+':')]};
+  // sorted: the mail and LinkedIn items the writer gave a disposition, which the brief has dealt with even when it names none (noise).
+  return {...out,ids:[...new Set([...out.cited,...citedIds(full).filter(id=>records.has(id))])],sorted:[...triage.entries.keys()],exempt,prefixes:[shapeLabels.happened+'.',...full.world.map(line=>String(line.area??'').trim()+':')]};
  };
  let rejectedAnswer=null;
  for(let attempt=0;attempt<2;attempt++){
@@ -733,7 +734,11 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const sentOptions=(rendered?.options||[]).filter(option=>sentLines.some(line=>line.startsWith(option.n+'. ')));
  const storyLinks=new Map(worldPart.items.map(item=>[item.id,item.link||null]));
  const toldStories=(rendered?.cited||[]).filter(id=>storyLinks.get(id)&&citedLinks.has(storyLinks.get(id)));
- const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',cited:context.collection.items.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
+ // What it told of the collected items (ticket 38): those it still cites (one with a link only while its link is still
+ // given) and every mail it sorted. The briefs of the next seven days, while its items are kept, are not given them again (brief-collect.mjs briefCollection).
+ const citedItems=new Set(rendered?.cited||[]),sortedItems=new Set(rendered?.sorted||[]);
+ const toldItems=context.collection.items.filter(item=>sortedItems.has(item.id)||citedItems.has(item.id)&&(!item.link||citedLinks.has(item.link)));
+ const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
  await store.waitForWriter();
  let suppressed=false;await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>f.link&&citedLinks.has(f.link)).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(entry._hash!==contribution._hash||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw Error('The contribution changed during briefing checks; preserve it and retry later');saveSentBrief(store.root,sentRecord);try{store.commit([...(fallback?[store.prepare('work_items',{id:'repair-brief-fallback-'+hash([job.id,fallback.day]),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,brief_day:today,refusals:digest(fallback.refusals),cut:sentenceDigest(fallback.cut),draft_hash:fallback.draft_hash,error:digest(fallback.refusals).kinds.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,brief_day:today,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_brief_day:today},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_brief_day:today},entry)]:[])]);}catch(error){forgetSentBrief(store.root,today);throw error;}});
  if(suppressed)return {verified:true,silent:true};

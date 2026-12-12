@@ -71,7 +71,7 @@ test('a brief run keeps the brief in the day file and puts none of its text, or 
  const saved=sentBrief(root,DAY);
  assert.ok(saved,'the day file exists');
  assert.equal(saved.day,DAY);assert.ok(saved.text.includes('zebra-quartz parent evening for Pia'));
- assert.deepEqual(Object.keys(saved).sort(),['cited','created_at','day','delivery','drafts','evidence','text']);
+ assert.deepEqual(Object.keys(saved).sort(),['cited','created_at','day','delivery','drafts','evidence','text','told']);
  assert.deepEqual(Object.keys(saved.drafts).sort(),['cut','reasons','rejected']);
  assert.ok(saved.cited.some(c=>c.source==='school-mail'&&/^item-/.test(c.id)),'it names the items of the source it read');
  const file=path.join(root,'assistant-state','briefs',DAY+'.json');
