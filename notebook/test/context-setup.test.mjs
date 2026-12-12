@@ -79,8 +79,9 @@ test('a city sets the notebook\'s clock and Hermes\' own, even over a zone set b
   assert.equal(store.get('settings','installation').timezone,'Europe/Vienna');
   assert.match(fs.readFileSync(path.join(home,'config.yaml'),'utf8'),/^timezone: "Europe\/Vienna"$/m);
   assert.equal(readContext(store).timezone_from,'answer');
-  assert.deepEqual(await setTimezone(store,{city:'Krefeld',home}),{found:false,city:'Krefeld'});
+  {const none=await setTimezone(store,{city:'Krefeld',home});assert.deepEqual([none.found,none.city],[false,'Krefeld']);assert.match(none.hint,/nearest big city/);assert.match(none.hint,/Asia\/Kolkata/);}
   assert.equal(store.get('settings','installation').timezone,'Europe/Vienna','a place it does not know changes nothing');
+  assert.equal((await setTimezone(store,{city:'Mumbai',home})).zone,'Asia/Kolkata');assert.equal(store.get('settings','installation').timezone,'Asia/Kolkata');
 });
 
 test('the dashboard card shows until the chat ended or was hidden, and only on a mission control made from the starter',async t=>{
