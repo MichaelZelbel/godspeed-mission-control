@@ -316,11 +316,12 @@ server_wait_setup_brief() { # <setup answer file>
     fail 'the first brief the setup started did not end within 1800 s'
   server_keep_routine_diagnostics setup-brief
   # A run Hermes hands to its gateway's next tick ends at once and well, before any brief is written
-  # (native-scheduler.mjs, startRun): after a good end, wait until the brief is really stored.
+  # (native-scheduler.mjs, startRun): after a good end, wait until the brief is really stored. /api/brief/sent
+  # always names a day, also with brief null, so a stored brief is one that says when it was made.
   # shellcheck disable=SC2317,SC2329  # asked by wait_for
   server_setup_brief_stored() {
     server_get /api/brief/sent "$EVIDENCE/setup-brief.json" 2>/dev/null &&
-      [ -n "$(json_value "$EVIDENCE/setup-brief.json" day 2>/dev/null)" ]
+      case "$(json_value "$EVIDENCE/setup-brief.json" created_at 2>/dev/null)" in ""|null) return 1 ;; esac
   }
   if "$NODE" -e 'const runs=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runs||[],run=runs.filter(r=>r?.requested_job===process.argv[2]&&r.admitted!==false).at(-1);process.exit(run&&run.exit_status===0&&run.signal==null?0:1)' "$EVIDENCE/.setup-brief-diagnostics.json" "$id"; then
     if wait_for 600 'the first brief to be stored' server_setup_brief_stored; then
