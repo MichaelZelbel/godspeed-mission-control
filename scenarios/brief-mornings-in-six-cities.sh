@@ -145,27 +145,15 @@ pause_all_but_the_brief() { # <brief id>
 }
 
 # The first city, the way a person sets Godspeed up: the setup form's own answers, the brief's hour and
-# language included. setUpBrief writes a first brief at once when its answer says it was sent: that one
-# is waited for here, so it cannot be taken for a city's own brief.
+# language included. a setup with brief_at starts the first brief: that one
+# is waited for here (server_wait_setup_brief), so it cannot be taken for a city's own brief.
 first_setup() { # <zone> <language> <name>
-  local start lang=$2
-  start=$(in_server node -e 'process.stdout.write(String(Date.now()/1000))')
   printf '{"goal":"Sleep eight hours a night","timezone":%s,"delivery":"telegram","brief_at":"07:00","language":%s}\n' \
     "$(quoted_json "$1")" "$(quoted_json "$2")" >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/.setup-answer.json")" = 200 ] ||
     fail "the installed notebook would not take the setup of $3: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-300)"
   say "the setup answered, its brief part: $("$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify(d.brief||null))' "$EVIDENCE/.setup-answer.json")"
-  if [ "$(json_value "$EVIDENCE/.setup-answer.json" brief.sent 2>/dev/null)" = true ]; then
-    # shellcheck disable=SC2317,SC2329  # asked by wait_for
-    first_brief_came() {
-      keep_the_messages "$start" "$EVIDENCE/.first.json"
-      "$NODE" -e "$BRIEF_ARRIVED" "$EVIDENCE/words.json" "$EVIDENCE/.first.json" "$lang"
-    }
-    wait_for 600 'the first brief the setup writes at once' first_brief_came ||
-      fail "the setup said it sent a first brief, and none reached Telegram within 600 s"
-    sleep 30
-    server_telegram_mark first-brief cron
-  fi
+  server_wait_setup_brief "$EVIDENCE/.setup-answer.json"
 }
 
 # The zone Hermes keeps for the brief's job ("" when it has none).

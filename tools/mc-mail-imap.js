@@ -188,11 +188,19 @@ function unlockPassword(source) {
 
 // ============================================================ Himalaya's settings
 const tq = s => JSON.stringify(String(s));      // a TOML basic string is a JSON string
-function writeConfig(dir, st, passwordFile) {
+const STAND_IN = /^imap\.server = "(imap:\/\/127\.0\.0\.1:\d+)"$/m;
+function writeConfig(dir, st, passwordFile, { keepStandIn = false } = {}) {
   const secret = [process.execPath, path.join(__dirname, "mc-mail-imap.js"), "secret", passwordFile];
   let server = GMAIL_IMAP, extra = "";
+  const f = path.join(dir, "account.toml");
+  let before = null; try { before = fs.readFileSync(f, "utf8"); } catch (e) { /* */ }
   // Only the tests point this elsewhere, and only at this computer.
-  const t = process.env.GODSPEED_MAIL_IMAP_TEST_SERVER;
+  let t = process.env.GODSPEED_MAIL_IMAP_TEST_SERVER;
+  // A caller that was not told about the stand-in (the assistant's own tool process: Hermes hands its tools a
+  // short list of settings) must not turn a test's settings back into Gmail's while a call that was told is
+  // reading them. Never when connecting, so a real connect always writes Gmail. A real person's file names
+  // Gmail, so nothing changes for one.
+  if (!t && keepStandIn && before) { const m = before.match(STAND_IN); if (m) t = m[1]; }
   if (t) {
     if (!/^imap:\/\/127\.0\.0\.1:\d+$/.test(t)) throw new Error("GODSPEED_MAIL_IMAP_TEST_SERVER may only name a stand-in on 127.0.0.1");
     server = t; extra = "imap.starttls = false\n";
@@ -204,8 +212,6 @@ function writeConfig(dir, st, passwordFile) {
     `mailbox.alias.inbox = "INBOX"\n` +
     (st.drafts ? `mailbox.alias.drafts = ${tq(st.drafts)}\n` : "") +
     (st.all ? `mailbox.alias.all = ${tq(st.all)}\n` : "");
-  const f = path.join(dir, "account.toml");
-  let before = null; try { before = fs.readFileSync(f, "utf8"); } catch (e) { /* */ }
   if (before !== text) { fs.writeFileSync(f + ".tmp", text, { mode: 0o600 }); fs.renameSync(f + ".tmp", f); }
 }
 
@@ -283,7 +289,7 @@ async function himalaya(args, opts = {}) {
   if (!st || !st.address) throw notConnected();
   const exe = await install();
   if (!fs.existsSync(exe)) throw new Error("the mail program is missing on this computer; connect Gmail again");
-  writeConfig(base(), st, file("password.age"));
+  writeConfig(base(), st, file("password.age"), { keepStandIn: true });
   const r = await withLock(slots(), () => runRaw(base(), args, opts));
   if (r.code !== 0 || !r.json || r.json.error) {
     const e = trouble(r, opts.doing || "working");
@@ -827,7 +833,7 @@ function secretMain(argv) {
   process.stdout.write(pw + "\n");
 }
 
-module.exports = { status, check, search, headerSearch, read, briefRead, listDrafts, draft, install, connectHere, openWindow, terminalCommand, haveDesktop, disconnect,
+module.exports = { writeConfig, status, check, search, headerSearch, read, briefRead, listDrafts, draft, install, connectHere, openWindow, terminalCommand, haveDesktop, disconnect,
   supported, readState, locked: () => fs.existsSync(file("password.age")), base, parsePart, textOfPart, attachmentsOfPart, decodeWords, buildDraft, untarOne, MANIFEST };
 if (require.main === module) {
   const argv = process.argv.slice(2);

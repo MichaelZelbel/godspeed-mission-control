@@ -213,6 +213,7 @@ act() {
   printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram","brief_at":"07:00","language":"de"}\n' >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
     fail "the installed notebook would not set up for the scenario: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-300)"
+  server_wait_setup_brief "$EVIDENCE/setup.json"
   server_settle_gateway
   start_stand_ins
   printf '{"url":"http://127.0.0.1:%s/v1","key":"stand-in","model":"stand-in","routines":true}\n' "$AI_PORT" >"$EVIDENCE/.provider.json"
