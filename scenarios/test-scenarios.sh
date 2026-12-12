@@ -98,14 +98,54 @@ server_download_failure() {
   mkdir -p "$bin"
   printf '#!/bin/sh\nexit 22\n' >"$bin/curl"
   chmod +x "$bin/curl"
-  PATH="$bin:$PATH" EVIDENCE="$TMP" STAGE_REF='candidate/test' RAW='https://example.invalid' \
-    bash -c 'say(){ :; }; fail(){ printf "%s\\n" "$*"; exit 42; }; . "$1"; server_install' bash "$HERE/server-lib.sh" >"$TMP/server-download.out" 2>&1
+  PATH="$bin:$PATH" EVIDENCE="$TMP" STAGE_REF='candidate/test' GODSPEED_SCENARIO_RAW='https://example.invalid' SCENARIO=server-download \
+    bash -c '. "$1/scenario-lib.sh"; say(){ :; }; fail(){ printf "%s\\n" "$*"; exit 42; }; . "$1/server-lib.sh"; server_install' bash "$HERE" >"$TMP/server-download.out" 2>&1
   code=$?
   output=$(<"$TMP/server-download.out")
   if [ "$code" = 42 ] && [[ $output == *'/server download for candidate/test failed'* ]]; then
     ok 'a failed /server download fails before the installer runs'
   else
     bad "a failed /server download fails before the installer runs (exit $code: $output)"
+  fi
+}
+
+# The /server line a Docker scenario runs (#1515): the stage's own installer, told to publish the web
+# ports on 127.0.0.1 only on GitHub's machines (whose own outbound-proxy may hold 127.0.0.2:443) and
+# on every address anywhere else.
+server_install_line() { # <GITHUB_ACTIONS value> <file for what it ran>
+  GITHUB_ACTIONS=$1 RAN=$2 EVIDENCE="$TMP" STAGE_REF='candidate/test' GODSPEED_SCENARIO_RAW='https://example.invalid' SCENARIO=server-install \
+    bash -c '
+      . "$1/scenario-lib.sh"; . "$1/server-lib.sh"
+      say() { printf "said %s\\n" "$*" >>"$RAN"; }
+      fail() { printf "failed %s\\n" "$*" >>"$RAN"; exit 42; }
+      curl() { printf "curl %s\\n" "$*" >>"$RAN"; printf "#!/bin/bash\\n"; }
+      sudo() { printf "sudo %s\\n" "$*" >>"$RAN"; }
+      server_healthy() { :; }
+      server_install' bash "$HERE" >/dev/null 2>&1
+}
+server_install_publishes() {
+  local github=$TMP/server-install-github.txt elsewhere=$TMP/server-install-elsewhere.txt line
+  rm -f "$github" "$elsewhere"
+  server_install_line true "$github"
+  server_install_line '' "$elsewhere"
+  line="GODSPEED_STAGE_REF=candidate/test GODSPEED_STAGE_RAW=https://example.invalid GODSPEED_HOST=localhost"
+  if grep -Fqx 'curl -fsSL https://example.invalid/candidate/test/docker/server/install.sh' "$github" \
+    && grep -Fqx 'curl -fsSL https://example.invalid/candidate/test/docker/server/install.sh' "$elsewhere"; then
+    ok "a Docker scenario runs the stage's own /server installer, not the public one"
+  else
+    bad "a Docker scenario runs the stage's own /server installer ($(cat "$github" "$elsewhere" 2>/dev/null | tr '\n' ' '))"
+  fi
+  if grep -Fqx "sudo $line GODSPEED_PUBLISH_ADDRESS=127.0.0.1 bash $TMP/.server-installer.sh" "$github" \
+    && grep -Fq 'said The /server line, against the stage: candidate/test, its web ports published on 127.0.0.1 only' "$github"; then
+    ok "on GitHub's machines it publishes the web ports on 127.0.0.1 only, and says so"
+  else
+    bad "on GitHub's machines it publishes the web ports on 127.0.0.1 only ($(tr '\n' ' ' <"$github" 2>/dev/null))"
+  fi
+  if grep -Fqx "sudo $line GODSPEED_PUBLISH_ADDRESS= bash $TMP/.server-installer.sh" "$elsewhere" \
+    && ! grep -q '127\.0\.0\.1' "$elsewhere" && ! grep -q '^failed' "$elsewhere"; then
+    ok 'anywhere else it publishes them on every address, as for a reader'
+  else
+    bad "anywhere else it publishes them on every address ($(tr '\n' ' ' <"$elsewhere" 2>/dev/null))"
   fi
 }
 
@@ -611,6 +651,7 @@ routine_script_is 'a jobs envelope falls back to the product script, not its sam
 
 section 'server installer download'
 server_download_failure
+server_install_publishes
 
 # ====================================================== installed-scenario orchestration
 section 'installed scenario orchestration'

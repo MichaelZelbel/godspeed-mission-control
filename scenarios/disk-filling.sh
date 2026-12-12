@@ -256,7 +256,7 @@ act() {
   command -v sudo >/dev/null 2>&1 || fail "this machine has no sudo, which the server line, the small disk and Docker need"
   say "The server line, from the stage's own address: $STAGE_REF"
   curl -fsSL "$RAW/$STAGE_REF/docker/server/install.sh" |
-    sudo env GODSPEED_STAGE_REF="$STAGE_REF" GODSPEED_STAGE_RAW="$RAW" GODSPEED_HOST=localhost bash >&2 ||
+    sudo env GODSPEED_STAGE_REF="$STAGE_REF" GODSPEED_STAGE_RAW="$RAW" GODSPEED_HOST=localhost GODSPEED_PUBLISH_ADDRESS="$(server_publish_address)" bash >&2 ||
     fail "the server line for $STAGE_REF failed before this scenario could do anything (its words are in the step log)"
   wait_for 300 "the server to be healthy" container_is_healthy || fail "the server is not healthy after its install"
   dx test -f "$KIT_IN/notebook/bin/personal-command.mjs" || fail "the server image carries no notebook ($KIT_IN/notebook/bin/personal-command.mjs), so it has no connection check"

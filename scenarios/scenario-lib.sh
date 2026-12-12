@@ -136,6 +136,16 @@ install_the_stage_line() { # <trace file>
   curl -fsSL "$RAW/$STAGE_REF/install-godspeed.sh" | GODSPEED_STAGE_REF="$STAGE_REF" GODSPEED_STAGE_RAW="$RAW" bash -x 2> >(tee "$1" >&2) ||
     fail "the install line for $STAGE_REF failed before this scenario could do anything (its trace is in the step log)"
 }
+# Where the Docker server publishes its web ports: on GitHub's machines 127.0.0.1 only, everywhere
+# else (empty) on every address, as for a reader. Since about 9 December 2026 some of GitHub's
+# machines start GitHub's own outbound-proxy at boot on 127.0.0.2:443 (actions/runner-images#15496),
+# and on Linux that keeps any program from taking port 443 on all addresses, so the /server line
+# stopped at its port check on those machines and passed on the others (#1515). It is set on every
+# GitHub machine, proxy or not, so a run proves the same install whichever machine GitHub hands out;
+# every scenario reaches the server from this same machine, so nothing it reads changes. The
+# installer is never asked to stop or change GitHub's program.
+server_publish_address() { [ "${GITHUB_ACTIONS:-}" != true ] || printf '127.0.0.1\n'; }
+
 # Today's public line, the one a reader copies, which installs the current public version.
 install_the_public_line() {
   say "Today's public line, which installs the current public version"
