@@ -105,11 +105,12 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
 // AN ITEM IS TOLD ONCE (ticket 38, #1527). The mail window reaches back to the last good collection and
 // at least 24 hours (core/brief-mail.mjs windowStart), so two collections less than a day apart, a late
 // brief or a collection run again bring a mail a second time, into today's items. So the items given
-// leave out what a brief of the last seven days told (core/brief-sent.mjs toldOn: what it cites and
-// every mail it sorted), matched by the item's id, which is its source and its own id there (a mail's
-// Message-ID). A calendar event is left out only when a brief of today told it: an event on today's
-// calendar is told today, whatever an earlier brief said about it as tomorrow's. What is collected and
-// kept does not change. sentRoot: where the briefs as sent are kept (a rehearsal's copy has none).
+// leave out what a brief of today or of the seven days before told, the days whose items are kept
+// (pruneItems): what it cites and every mail it sorted (core/brief-sent.mjs toldOn), matched by the
+// item's id, which is its source and its own id there (a mail's Message-ID). A calendar event is left
+// out only when a brief of today told it: an event on today's calendar is told today, whatever an
+// earlier brief said about it as tomorrow's. What is collected and kept does not change. sentRoot:
+// where the briefs as sent are kept (a rehearsal's copy has none).
 export function untold(items,told,today){
  return items.filter(item=>!told.has(item.id)||item.kind==='calendar'&&!told.get(item.id).has(today));
 }

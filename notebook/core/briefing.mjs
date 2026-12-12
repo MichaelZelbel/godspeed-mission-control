@@ -730,7 +730,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const storyLinks=new Map(worldPart.items.map(item=>[item.id,item.link||null]));
  const toldStories=(rendered?.cited||[]).filter(id=>storyLinks.get(id)&&citedLinks.has(storyLinks.get(id)));
  // What it told of the collected items (ticket 38): those it still cites (one with a link only while its link is still
- // given) and every mail it sorted. The briefs of the next seven days are not given them again (brief-collect.mjs briefCollection).
+ // given) and every mail it sorted. The briefs of the next seven days, while its items are kept, are not given them again (brief-collect.mjs briefCollection).
  const citedItems=new Set(rendered?.cited||[]),sortedItems=new Set(rendered?.sorted||[]);
  const toldItems=context.collection.items.filter(item=>sortedItems.has(item.id)||citedItems.has(item.id)&&(!item.link||citedLinks.has(item.link)));
  const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
