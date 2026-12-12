@@ -63,12 +63,12 @@ export async function main(argv=process.argv.slice(2),{env=process.env,stdin=pro
  try{await claimLegacyOwner(store,device);}catch{}
  const executable=options.hermes||env.GODSPEED_HERMES||'hermes';
  const scheduler=new NativeScheduler(store,{executable,home,device:store.device,...(run?{run}:{}),lifecycle:{acquire:()=>()=>{}}});
- const begin=start||(id=>startDetached(scheduler,id));
+ const begin=start||((id,how)=>startDetached(scheduler,id,how));
  if(options['send-now']){
   const job=briefRoutineOf({store,home});
   if(!job){print('There is no morning brief here yet.');return 0;}
   if(!scheduler.owns()){print('Your morning brief is written on the computer named '+scheduler.owner()+'.');return 0;}
-  await begin(job.id);print('Your first brief is being written now and arrives in a few minutes.');return 0;
+  await begin(job.id,{by:'send-now'});print('Your first brief is being written now and arrives in a few minutes.');return 0;
  }
  const calendar=options.calendar==='-'?{name:options['calendar-name'],url:await readLine(stdin)}:null;
  const answers={hour:options.hour,zone:options.zone,language:options.language,

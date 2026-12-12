@@ -12,10 +12,10 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {words,wordTable} from '../core/brief-words.mjs';
-import {closingLine,closingBlock,applyClosing,closingBody,closingErrors,ERROR_KINDS,observedLine} from '../core/brief-closing.mjs';
+import {closingLine,closingBlock,closingFor,applyClosing,closingBody,closingErrors,ERROR_KINDS,observedLine} from '../core/brief-closing.mjs';
 import {checkDraft,renderBrief} from '../core/brief-shape.mjs';
 import {registerCollector} from '../core/brief-collectors.mjs';
-import {saveBriefSource,setObservedState,readStatus,briefSources} from '../core/brief-items.mjs';
+import {saveBriefSource,setObservedState,readStatus,briefSources,WATCH_SOURCE} from '../core/brief-items.mjs';
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {sentNote} from './sent-brief.mjs';
 import {sentFolder} from '../core/brief-sent.mjs';
@@ -216,4 +216,35 @@ test('a second identical brief on the same day is still caught, closing line and
  const {withoutProgramLines}=await import('../core/brief-closing.mjs');
  assert.equal(withoutProgramLines(saved.content+'\n\nThis brief is late: it was due at 05:00 and was written at 07:00, because the computer was off or asleep.'),withoutProgramLines(saved.content));
  assert.ok(!withoutProgramLines(saved.content).includes('Read:'));
+});
+
+// #1533: scenario 24's Japanese brief ended "読んだもの:Your watch topics (0)、フィード2件 (34)、検索5件 (100)、..."
+// and its Korean one "읽음: Your watch topics (0), ...": every other name in the line came from the words
+// table, the watch topics' from their saved English label.
+test('the watch topics are named in the brief\'s language: a Japanese closing line holds no English name, and Settings keeps its label',t=>{
+ const {store}=workspace(t);
+ const feeds=[1,2].map(n=>({id:'feed'+n,kind:'feed',label:'Fictional feed '+n,enabled:true})),searches=[1,2,3,4,5].map(n=>({id:'s'+n,kind:'search',label:'Fictional search '+n,enabled:true}));
+ const st={watch:entry('watch',WATCH_SOURCE.label,{kind:'watch',count:0})};
+ feeds.forEach((f,i)=>{st[f.id]=entry(f.id,f.label,{kind:'feed',count:i?14:20});});
+ searches.forEach(s=>{st[s.id]=entry(s.id,s.label,{kind:'search',count:20});});
+ // The sources as the brief reads them from the store: the watch topics with their saved label first.
+ const sources=[...briefSources(store),...feeds,...searches];
+ assert.equal(sources[0].label,'Your watch topics','the saved label, which Settings shows, stays as it is');
+ const base={status:st,sources,notebook:{journal:false},now:NOW,zone:ZONE};
+ const ja=closingLine({...base,language:'ja'});
+ assert.equal(ja,'読んだもの:ウォッチ項目 (0)、フィード2件 (34)、検索5件 (100)、ノートブック。');
+ assert.doesNotMatch(ja,/[A-Za-z]/,'no English name: '+ja);
+ assert.equal(closingLine({...base,language:'ko'}),'읽음: 내 관찰 주제 (0), 피드 2개 (34), 검색 5개 (100), 내 노트.');
+ assert.equal(closingLine({...base,language:'en'}),'Read: Your watch topics (0), 2 feeds (34), 5 searches (100), your notebook.','English reads as before');
+ for(const code of CODES.filter(c=>c!=='en')){
+  const line=closingLine({...base,language:code});
+  assert.ok(!line.includes('Your watch topics')&&!/watch/i.test(line),code+': '+line);
+  assert.ok(line.includes(words(code,'closing.watch')+' (0)'),code+': '+line);
+ }
+ // Not read today: named the same way, with its reason.
+ assert.equal(closingLine({status:{},sources:[sources[0]],language:'ja',now:NOW,zone:ZONE}),'読んでいないもの:ウォッチ項目 (今日は読んでいません)。');
+ // A label of the person's own stays theirs.
+ assert.equal(closingLine({status:{watch:st.watch},sources:[{...sources[0],label:'Meine Themen'}],language:'de',now:NOW,zone:ZONE}),'Gelesen: Meine Themen (0).');
+ // From the notebook's own records, as briefing.mjs asks for it.
+ assert.equal(closingFor({store,language:'ja',now:NOW,zone:ZONE,notebook:{journal:false},status:{watch:st.watch}}).closing,'読んだもの:ウォッチ項目 (0)、ノートブック。');
 });

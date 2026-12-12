@@ -53,7 +53,7 @@ import {briefing,savedBriefToday,failedToday} from '../core/briefing.mjs';
 import {words} from '../core/brief-words.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
-import {lateLine,jobsOf} from '../core/brief-late.mjs';
+import {lateLine,jobsOf,takeAsked} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
@@ -113,9 +113,13 @@ export function briefNow(env=process.env){
 
 // `late` is set by the routine's own run (not by the chat's "today's brief"): a brief written more
 // than 30 minutes after its hour begins with the program's line saying so (core/brief-late.mjs).
-// `late.jobs` stands in for Hermes's own record of its jobs.
-export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null}){
+// `late.jobs` stands in for Hermes's own record of its jobs. A run a person started (the first brief at
+// setup, Send now, Run now) found the mark they left and has no such line (ticket 40): the run takes
+// the mark away as it starts, also on a day whose brief is written already. startedAt: the real clock,
+// which the mark is held against; GODSPEED_NOW moves the brief's day, never that.
+export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null,startedAt=Date.now()}){
  const store=new Store(root,{device:machineDevice(root).id});
+ const asked=late?takeAsked(store.root,{now:startedAt}):null;
  const {note:saved,hidden}=savedBriefToday(store,now);
  if(saved)return {result:null,existing:true,text:String(saved.content||''),notices:[]};
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
@@ -127,7 +131,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  // The brief as sent is kept on this computer (core/brief-sent.mjs), not as a note.
  const note=result.brief_day?sentBrief(store.root,result.brief_day):null;
  let text=note?String(note.text||'').trim():'';
- if(note&&late){
+ if(note&&late&&!asked){
   const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json')),home=descriptor?.home||env.HERMES_HOME;
   let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});

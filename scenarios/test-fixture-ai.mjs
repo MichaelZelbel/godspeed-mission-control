@@ -278,6 +278,18 @@ Working directory: ${root}. Godspeed: ${root}. Assistant: hermes.`);
     assert.equal((await post({ kind: 'brief-verification', check,
       context: { draft: done + '\n' + withBadCycle.join('\n'), items: [], notebook: [] } })).status, 422);
   }
+  // The first brief, which the setup writes at once before any work (2.0.0-beta.44, tickets 19 and 40):
+  // no finished-work line, so the writer's own lines with its "Next:" line last, and the checks pass only
+  // that draft. A context with a line the program writes (the day's choice) is not that brief.
+  const setupDraft = writerLines(await reply(await post({ kind: 'morning-brief', phase: 'write',
+    context: { ...sources, done_line: null } }))).join('\n');
+  assert.match(setupDraft, /\nNext: [^\n]+$/);
+  assert.ok(!setupDraft.includes(done));
+  assert.equal(JSON.parse(await reply(await verify(setupDraft))).passed, true);
+  assert.equal((await verify(setupDraft + '\nYour package has shipped.')).status, 422);
+  assert.equal(JSON.parse(await reply(await verify(done + '\n' + draft))).passed, true, 'the day\'s brief still passes as before');
   assert.equal((await post({ kind: 'morning-brief', phase: 'write',
-      context: { ...sources, done_line: null } })).status, 422);
+      context: { ...sources, done_line: null, next_line: 'Next: Check the fictional water supply.' } })).status, 422);
+  assert.equal((await post({ kind: 'morning-brief', phase: 'write',
+      context: { ...sources, done_line: null, goals: [] } })).status, 422);
 });

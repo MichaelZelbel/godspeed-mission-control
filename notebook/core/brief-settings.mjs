@@ -255,7 +255,8 @@ export async function briefSettingsOperation(input,{store,scheduler,provider=nul
    if(!scheduler.owns())return refuse(elsewhere(scheduler,'Send it from Settings on that computer.'));
    const routine=briefRoutine(scheduler);
    if(!routine)return refuse('There is no morning brief on this computer yet. Choose its hour above first.');
-   scheduler.startRun(routine.id);
+   // A brief asked for now has no line saying the computer was off (brief-late.mjs, ticket 40).
+   scheduler.startRun(routine.id,{by:'send-now'});
    return say(200,{started:true,id:routine.id,delivery:routine.delivery});
   }
   case 'gmail-connect':{

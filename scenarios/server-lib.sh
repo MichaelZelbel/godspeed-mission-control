@@ -56,13 +56,18 @@ server_table() { # <table> <file>
   [ "$(server_post /api/query "$EVIDENCE/.q.json" "$2")" = 200 ] ||
     fail "the server's notebook would not answer a query of $1: $(tr -d '\n' <"$2" | cut -c1-200)"
 }
-server_clock_at() { # <moment, ISO with Z>
-  say "The server notebook's own clock is set to $1"
-  printf 'services:\n  godspeed:\n    environment:\n      GODSPEED_NOW: "%s"\n' "$1" |
+# A scenario that keeps compose files of its own (a trusted test authority, a Telegram endpoint) names
+# them after the moment, and they follow the clock's override, so a move of the clock does not drop them.
+server_clock_at() { # <moment, ISO with Z> [compose file ...]
+  local moment=$1 extra=() file
+  shift
+  for file in "$@"; do extra+=(-f "$file"); done
+  say "The server notebook's own clock is set to $moment"
+  printf 'services:\n  godspeed:\n    environment:\n      GODSPEED_NOW: "%s"\n' "$moment" |
     sudo tee "$SERVER_DIR/compose.override.yaml" >/dev/null || fail "the server's clock could not be moved"
-  server_compose -f "$SERVER_DIR/compose.override.yaml" up -d --force-recreate >&2 ||
-    fail "the server could not be started again with its clock moved to $1"
-  server_healthy 300 || fail "the server is not healthy after its clock was moved to $1"
+  server_compose -f "$SERVER_DIR/compose.override.yaml" ${extra[@]+"${extra[@]}"} up -d --force-recreate >&2 ||
+    fail "the server could not be started again with its clock moved to $moment"
+  server_healthy 300 || fail "the server is not healthy after its clock was moved to $moment"
 }
 
 server_connects_the_model() {
@@ -286,6 +291,52 @@ server_routine_evidence_paths() {
 server_routine_evidence_path() { # <descriptor JSON> <diagnostics|output>
   "$NODE" -e 'const value=JSON.parse(process.argv[1])[process.argv[2]];if(typeof value!=="string"||!value.startsWith("/"))process.exit(1);process.stdout.write(value)' "$1" "$2"
 }
+# The brief routine's run, which the setup started, is over once the notebook recorded how the run it
+# admitted for the brief ended (core/native-scheduler.mjs, startRun): exit status, signal, or the error.
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+server_setup_brief_ended() { # <brief routine id> <diagnostics path in the server>
+  in_server cat "$2" >"$EVIDENCE/.setup-brief-diagnostics.json" 2>/dev/null || return 1
+  "$NODE" -e 'const runs=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runs||[],run=runs.filter(r=>r?.requested_job===process.argv[2]&&r.admitted!==false).at(-1);process.exit(run&&(run.exit_status!=null||run.signal!=null||String(run.stderr||"").trim())?0:1)' \
+    "$EVIDENCE/.setup-brief-diagnostics.json" "$1"
+}
+# A /api/setup with brief_at really starts the owner's first brief (notebook/core/brief-setup.mjs,
+# startWhenFree): it is started again every 10 s until the assistant is free, so it is written some
+# seconds to a minute after the setup answered. Call this right after such a setup, with the setup's
+# answer file: it waits until that brief ended, keeps its diagnostics under "setup-brief", marks Telegram
+# so its message is in no later round's count, and puts away the brief day files so the scenario's own
+# first round starts as a fresh morning. A setup answer without brief.sent true: nothing to do.
+server_wait_setup_brief() { # <setup answer file>
+  local id paths diagnostics
+  [ "$(json_value "$1" brief.sent 2>/dev/null)" = true ] || return 0
+  id=$(json_value "$1" brief.routine) && [ -n "$id" ] && [ "$id" != null ] ||
+    fail "the setup said it sent a first brief and named no brief routine: $(tr -d '\n' <"$1" | cut -c1-200)"
+  paths=$(server_routine_evidence_paths) || fail 'the installed server did not name its routine evidence paths'
+  diagnostics=$(server_routine_evidence_path "$paths" diagnostics) || fail 'the installed server named no routine diagnostics path'
+  wait_for 1800 'the first brief, which the setup started, to be written and sent' server_setup_brief_ended "$id" "$diagnostics" ||
+    fail 'the first brief the setup started did not end within 1800 s'
+  server_keep_routine_diagnostics setup-brief
+  # A run Hermes hands to its gateway's next tick ends at once and well, before any brief is written
+  # (native-scheduler.mjs, startRun): after a good end, wait until the brief is really stored. /api/brief/sent
+  # always names a day, also with brief null, so a stored brief is one that says when it was made.
+  # shellcheck disable=SC2317,SC2329  # asked by wait_for
+  server_setup_brief_stored() {
+    server_get /api/brief/sent "$EVIDENCE/setup-brief.json" 2>/dev/null &&
+      case "$(json_value "$EVIDENCE/setup-brief.json" created_at 2>/dev/null)" in ""|null) return 1 ;; esac
+  }
+  if "$NODE" -e 'const runs=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runs||[],run=runs.filter(r=>r?.requested_job===process.argv[2]&&r.admitted!==false).at(-1);process.exit(run&&run.exit_status===0&&run.signal==null?0:1)' "$EVIDENCE/.setup-brief-diagnostics.json" "$id"; then
+    if wait_for 600 'the first brief to be stored' server_setup_brief_stored; then
+      echo 'the setup brief run ended well and its brief is stored' >"$EVIDENCE/setup-brief-note.txt"
+    else
+      echo 'the setup brief run ended well but no brief was stored within 600 s' >"$EVIDENCE/setup-brief-note.txt"
+    fi
+  else
+    echo 'the setup brief run ended badly (not exit status 0, or a signal)' >"$EVIDENCE/setup-brief-note.txt"
+  fi
+  server_telegram_mark setup-brief cron
+  in_server sh -c 'rm -f "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json' ||
+    fail "the first brief's day file could not be put away"
+  rm -f "$EVIDENCE/.setup-brief-diagnostics.json"
+}
 server_keep_routine_diagnostics() { # <label>
   # The notebook writes the admission record before it starts Hermes, so this is
   # also available when Settings refuses a second routine run.
@@ -327,8 +378,11 @@ server_run_job() { # <label> <job name> <seconds> [accepted statuses, "|" betwee
       200|202) break ;;
     esac
     server_keep_routine_diagnostics_or_pause "$1" "$id" "$2"
-    if [ "$retry" = 0 ] && "$NODE" -e 'const fs=require("fs"),runs=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).runs||[],last=runs.at(-1);process.exit(last?.admitted===false&&last.lifecycle_owner==="routine tick"?0:1)' "$EVIDENCE/routine-diagnostics-$1.json"; then
-      retry=1; sleep 5
+    # The scheduler's own tick holds the lock for a few seconds every couple of minutes, sometimes longer
+    # than one wait (run 49018005959: refused at 20:00:06 and again at 20:00:12), so a tick's refusal is
+    # tried again every 5 s for up to a minute; any other refusal stops at once.
+    if [ "$retry" -lt 12 ] && "$NODE" -e 'const fs=require("fs"),runs=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).runs||[],last=runs.at(-1);process.exit(last?.admitted===false&&last.lifecycle_owner==="routine tick"?0:1)' "$EVIDENCE/routine-diagnostics-$1.json"; then
+      retry=$((retry + 1)); sleep 5
     else
       server_pause_job "$id" "$1"
       fail "Settings would not run \"$2\": $(tr -d '\n' <"$EVIDENCE/job-$1-start.json" | cut -c1-200)"

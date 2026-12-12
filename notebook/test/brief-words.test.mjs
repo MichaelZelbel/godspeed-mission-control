@@ -10,7 +10,7 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {LANGUAGES,briefLanguage,setBriefLanguage,dayInWords,dayAndMonth,calendar,weekdayOf,weekdayErrors,languageErrors} from '../core/brief-language.mjs';
-import {words,briefLimit,wordTable,WORD_KEYS} from '../core/brief-words.mjs';
+import {words,briefLimit,wordTable,WORD_KEYS,titleInSentence} from '../core/brief-words.mjs';
 import {finishedLine,isNextLine,hasNextLine,nextLineError} from '../core/briefing-done.mjs';
 import {ensureAgeLabels} from '../core/briefing-news.mjs';
 import {remind} from '../core/deadline-reminders.mjs';
@@ -151,5 +151,51 @@ test('review fixes: Hindi and Arabic sentences end where they end, Korean date l
   const content=sentNote(store,await briefing({id:'brief-words-fix-'+code},{store,query,provider,now})).content;
   assert.ok(content.includes(due),code+': '+content);assert.ok(content.includes(words(code,'health.no-fresh')),code+': '+content);assert.doesNotMatch(content,/is due on|There are no fresh/);
   assert.equal(words(code,'health.nothing-needs-you'),nothing);
+ }
+});
+
+// #1533: scenario 24's English brief read "One of your saved goals is Follow the news about personal AI
+// and VRChat.." and "Next: Ask Godspeed to work on Follow the news about personal AI and VRChat. and show
+// you one concrete result today." People type a goal as a sentence; the program's line around it is a
+// statement, so the title's own closing mark goes, whichever it is, and the title as saved stays.
+test('a title that ends in a sentence mark is put in the program\'s sentence without it, and the saved title is not changed', async t => {
+ const goal='Follow the news about personal AI and VRChat.';
+ const saved=words('en','goal.saved',{title:goal}),next=words('en','next.work-on-goal',{title:goal});
+ assert.equal(saved,'One of your saved goals is Follow the news about personal AI and VRChat.');
+ assert.equal(next,'Ask Godspeed to work on Follow the news about personal AI and VRChat and show you one concrete result today.');
+ for(const line of [saved,next]){assert.equal(line.split('.').length-1,1,'one full stop: '+line);assert.ok(line.endsWith('.'),line);}
+ // Every closing mark the ticket names, alone and in a run, and nothing else.
+ for(const mark of ['.','!','?','\u3002','\uff01','\uff1f','\u0964','\u061f','?!','...'])assert.equal(titleInSentence('Fictional goal'+mark),'Fictional goal',JSON.stringify(mark));
+ assert.equal(titleInSentence('  Fictional goal.  '),'Fictional goal');
+ assert.equal(titleInSentence('Read "Fiction"'),'Read "Fiction"','a quote mark is not a sentence mark');
+ assert.equal(titleInSentence('Mr. Fiction plans a trip'),'Mr. Fiction plans a trip','a mark inside the title stays');
+ assert.equal(titleInSentence('?'),'?','a title of marks alone stays as it is');
+ // Every key with {title}, in all 13 languages: where the phrase goes on after the title, the line reads as it does for
+ // the title without its mark; where the title ends the phrase, its own mark ends the line, as before.
+ const keys=WORD_KEYS.filter(key=>wordTable[key].en.includes('{title}'));
+ for(const key of ['goal.saved','next.work-on-goal','next.open-due','due.fallback','work.verified','date.due','date.overdue','date.target'])assert.ok(keys.includes(key),key);
+ for(const key of keys)for(const code of CODES)for(const mark of ['.','?','\u3002','\u0964','\u061f']){
+  const line=words(code,key,{title:'Fictional goal'+mark,day:'Friday'});
+  const inside=!wordTable[key][code].endsWith('{title}');
+  assert.equal(line,words(code,key,{title:inside?'Fictional goal':'Fictional goal'+mark,day:'Friday'}),key+' '+code+' '+mark);
+  if(!inside)assert.ok(line.endsWith('Fictional goal'+mark),key+' '+code+': '+line);
+ }
+ assert.equal(words('en','work.verified',{title:'How do fictional gardeners plant their first bed?'}),'Godspeed has verified this work: How do fictional gardeners plant their first bed?','a title that ends the line keeps its own mark');
+ // Japanese puts the title in quotes: no full stop inside them.
+ assert.equal(words('ja','goal.saved',{title:'架空の庭を作る。'}),'保存されている目標の1つは「架空の庭を作る」です。');
+ // The brief itself: its fallback, the lines scenario 24 showed, and the goal as saved.
+ for(const [code,saidGoal,saidNext] of [['en','One of your saved goals is '+goal.slice(0,-1)+'.','Next: Ask Godspeed to work on '+goal.slice(0,-1)+' and show you one concrete result today.'],['ja','保存されている目標の1つは「架空の庭を作る」です。','次にやること: Godspeedに「架空の庭を作る」に取り組んでもらい、今日具体的な成果を1つ見せてもらってください。']]){
+  const {store,query}=workspace(t,code),title=code==='en'?goal:'架空の庭を作る。';
+  store.save('goals',{title,status:'adopted'});
+  // A dated obligation typed as a sentence too: its date line names it, and the fallback does not say it again.
+  if(code==='en')store.save('deadlines',{title:'Make room on the fictional server.',status:'open',due_at:'2026-12-09T12:00:00Z'});
+  const provider=async input=>input.kind==='brief-verification'?{passed:false,reason:'The fictional draft is not useful.',rejection_scope:'non-source',rejected_source_ids:[]}:'A fictional draft the reader refuses.';
+  const result=await briefing({id:'brief-title-mark-'+code},{store,query,provider,now}),content=sentNote(store,result).content;
+  assert.equal(result.fallback,true,code);
+  const lines=content.split('\n').map(l=>l.trim());
+  assert.ok(lines.includes(saidGoal),code+': '+content);assert.ok(lines.includes(saidNext),code+': '+content);
+  assert.doesNotMatch(content,/\.\.|\. and |。」/,code+': '+content);
+  assert.equal(query.rows('goals')[0].title,title,'the goal as saved keeps its full stop');
+  if(code==='en'){assert.ok(lines.includes('Make room on the fictional server: due Wednesday 9 December.'),content);assert.equal(content.split('Make room on the fictional server').length-1,1,'said once, by its date line: '+content);}
  }
 });

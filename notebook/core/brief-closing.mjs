@@ -18,7 +18,7 @@ import {createRequire} from 'node:module';
 import {words,wordTable} from './brief-words.mjs';
 import {dayAndMonth} from './brief-language.mjs';
 import {dayOf} from './trackers.mjs';
-import {readStatus,briefSources,observedStateOn,collectedOn} from './brief-items.mjs';
+import {readStatus,briefSources,observedStateOn,collectedOn,WATCH_SOURCE} from './brief-items.mjs';
 const {PREFIX,UNAVAILABLE}=createRequire(import.meta.url)('../../tools/observed-state.js');
 
 export const ERROR_KINDS=Object.freeze(['not-connected','refused','unreachable','not-a-calendar','not-supported','timeout','failed']);
@@ -35,8 +35,11 @@ export function closingLine({status={},sources=[],notebook=null,language='en',no
  const w=(key,values)=>words(language,key,values),today=dayOf(now,zone);
  const read=[],notRead=[],topics=[];
  const kindOf=source=>KINDS.includes(source.kind)?source.kind:'other';
+ // The watch topics are named in the brief's language (closing.watch), like the other names the
+ // program gives: their saved label is Settings' English one (#1533). A label of the person's own stays theirs.
+ const labelOf=source=>source.kind==='watch'&&(!source.label||source.label===WATCH_SOURCE.label)?w('closing.watch'):String(source.label||source.id);
  for(const source of sources.filter(s=>s&&s.kind!==OBSERVED_ID&&s.id!==OBSERVED_ID&&s.enabled!==false)){
-  const label=String(source.label||source.id),entry=status?.[source.id]||null,kind=kindOf(source);
+  const label=labelOf(source),entry=status?.[source.id]||null,kind=kindOf(source);
   if(collectedOn(entry,today,zone)){
    if(entry.ok===true){
     read.push({kind,label,count:Number.isFinite(Number(entry.count))?Number(entry.count):0});
