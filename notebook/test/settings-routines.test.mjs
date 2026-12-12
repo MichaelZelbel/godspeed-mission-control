@@ -720,6 +720,12 @@ test('a routine added from a recipe while another routine is made answers and re
  const named=await withGoal(t);named.scheduler.run=routineMadeMeanwhile(named.hermes,{sameName:true});
  const mine=await named.scheduler.control({kind:'review',at:'17:00',title:'Sunday tidy'},{enable:true});
  assert.equal(mine.id,named.hermes.jobs().find(j=>j.skill==='weekly-review').id);assert.equal(mine.title,'Sunday tidy');
+ // A title Hermes keeps tidied is still the routine made, never "not kept" while it runs.
+ const tidied=await withGoal(t),run=tidied.hermes.run;
+ tidied.scheduler.run=async(exe,args,options)=>{const answer=await run(exe,args,options);if(args[1]==='create'&&args.includes('weekly-review'))tidied.hermes.write(tidied.hermes.jobs().map(j=>j.skill==='weekly-review'?{...j,name:j.name.replace(/\s+/g,' ')}:j));return answer;};
+ const kept=await tidied.scheduler.control({kind:'review',at:'17:00',title:'Sunday   tidy'},{enable:true});
+ assert.equal(kept.id,tidied.hermes.jobs().find(j=>j.skill==='weekly-review').id);
+ assert.equal(readNotebookRoutines(tidied.store).jobs.find(e=>e.key==='review')?.id,kept.id);
 });
 
 test('a routine from a recipe Hermes did not keep is said, never answered with the last routine in the list',async t=>{

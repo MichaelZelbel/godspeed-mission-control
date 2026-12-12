@@ -40,15 +40,17 @@ export function hermesJobs(home){
 }
 // A job Hermes holds paused is written as enabled:false, state:'paused' or a paused_at time.
 // The routine a maker has just asked Hermes for (ticket 33 of 2.0.0-beta.44, #1521): new since the
-// ask (before: the ids there were), with the name it was given and what only it has, its own script
-// or its own recipe. The routine tick makes routines of its own at any moment (the Nightly cleanup on
+// ask (before: the ids there were), with what only it has, its own script or its own recipe, and the
+// name it was given. The routine tick makes routines of its own at any moment (the Nightly cleanup on
 // a fresh install), and a name alone can be anyone's, since a person names a routine as they like.
+// A person's own title is not compared (name left out): Hermes may keep it tidied, and no other maker
+// asks for a recipe routine, so the recipe alone tells it apart.
 // Until 12 December 2026 the brief (fixed by ticket 29) and the recipe routines took "the first
 // routine that was not there before" and the other makers matched the name only, so a routine made
 // in the same second could be remembered and answered, and "Run now" or a pause then acted on it.
-export function madeRoutine(home,before,{name,script,skill}){
- const skills=j=>[j.skill,...(Array.isArray(j.skills)?j.skills:[])];
- return hermesJobs(home).find(j=>!before.has(j.id)&&String(j.name??'').trim()===String(name).trim()&&(script===undefined||j.script===script)&&(skill===undefined||skills(j).includes(skill)))||null;
+function madeRoutine(home,before,{name,script,skill}){
+ const recipes=j=>[j.skill,...(Array.isArray(j.skills)?j.skills:[])];
+ return hermesJobs(home).find(j=>!before.has(j.id)&&(name===undefined||String(j.name??'').trim()===String(name).trim())&&(script===undefined||j.script===script)&&(skill===undefined||recipes(j).includes(skill)))||null;
 }
 export const pausedJob=job=>job.enabled===false||job.state==='paused'||!!job.paused_at;
 // When a routine last ran and how it went is Hermes' own record (last_run_at, last_status,
@@ -1079,7 +1081,7 @@ export class NativeScheduler{
    // The answer is the routine made from this recipe, or an error: never the last routine in the list.
    const name=input.title||known?.label||skill;
    await this.command(['create',daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m','Follow the '+skill+' recipe for this mission control.','--name',name,'--skill',skill,'--workdir',this.store.root,'--deliver',delivery]);
-   const made=madeRoutine(this.home,before,{name,skill}),row=made&&nativeJobs(this.home,this.device).find(j=>j.id===made.id);
+   const made=madeRoutine(this.home,before,{skill}),row=made&&nativeJobs(this.home,this.device).find(j=>j.id===made.id);
    if(!row)throw Error('Hermes did not keep the routine "'+name+'"');
    rememberNotebookRoutine(this.store,{id:made.id,key:input.kind,name:made.name||name,skill,what:known?.what||null});
    return row;
