@@ -378,8 +378,11 @@ server_run_job() { # <label> <job name> <seconds> [accepted statuses, "|" betwee
       200|202) break ;;
     esac
     server_keep_routine_diagnostics_or_pause "$1" "$id" "$2"
-    if [ "$retry" = 0 ] && "$NODE" -e 'const fs=require("fs"),runs=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).runs||[],last=runs.at(-1);process.exit(last?.admitted===false&&last.lifecycle_owner==="routine tick"?0:1)' "$EVIDENCE/routine-diagnostics-$1.json"; then
-      retry=1; sleep 5
+    # The scheduler's own tick holds the lock for a few seconds every couple of minutes, sometimes longer
+    # than one wait (run 49018005959: refused at 20:00:06 and again at 20:00:12), so a tick's refusal is
+    # tried again every 5 s for up to a minute; any other refusal stops at once.
+    if [ "$retry" -lt 12 ] && "$NODE" -e 'const fs=require("fs"),runs=JSON.parse(fs.readFileSync(process.argv[1],"utf8")).runs||[],last=runs.at(-1);process.exit(last?.admitted===false&&last.lifecycle_owner==="routine tick"?0:1)' "$EVIDENCE/routine-diagnostics-$1.json"; then
+      retry=$((retry + 1)); sleep 5
     else
       server_pause_job "$id" "$1"
       fail "Settings would not run \"$2\": $(tr -d '\n' <"$EVIDENCE/job-$1-start.json" | cut -c1-200)"
