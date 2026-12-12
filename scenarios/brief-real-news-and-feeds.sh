@@ -198,7 +198,7 @@ process.stdout.write(JSON.stringify(rows.filter(r=>r[0]===area).map(([,kind,lang
   server_run_job collect "$COLLECT" 1800
   step_passed 'the collection routine ran once'
 
-  cp "$ROOT/notebook/core/brief-words.json" "$EVIDENCE/words.json" ||
+  cp "$HERE/../notebook/core/brief-words.json" "$EVIDENCE/words.json" ||
     fail 'the stage holds no notebook/core/brief-words.json'
   "$NODE" -e '
 const words=JSON.parse(require("fs").readFileSync(process.argv[2],"utf8"));
@@ -206,7 +206,7 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
  const out={};for(const lang of Object.keys(words["closing.read"]||{}))out[lang]=m.briefLimit(lang);
  require("fs").writeFileSync(process.argv[3],JSON.stringify(out,null,1)+"\n");
 }).catch(e=>{console.error(e.message);process.exit(1)});
-' "$ROOT/notebook/core/brief-words.mjs" "$EVIDENCE/words.json" "$EVIDENCE/limits.json" ||
+' "$HERE/../notebook/core/brief-words.mjs" "$EVIDENCE/words.json" "$EVIDENCE/limits.json" ||
     fail "the stage's briefLimit could not be read for the limits of each language"
   run_languages >"$EVIDENCE/languages.txt"
 
