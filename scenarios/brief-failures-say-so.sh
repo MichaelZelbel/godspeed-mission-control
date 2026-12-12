@@ -91,6 +91,9 @@ keep_day_file() { # <name>
   in_scene sh -c 'cat "$(ls -t "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json | head -n 1)"' >"$EVIDENCE/day-file-$1.json" ||
     fail "the brief's day file could not be read ($1)"
 }
+new_morning() { # a day with a written brief keeps it (recordFailedBrief), so each round starts on a day with none
+  in_scene sh -c 'rm -f "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json' || fail 'the last round'"'"'s brief could not be put away'
+}
 keep_telegram() { # <name>
   server_telegram_record "$EVIDENCE/tg-$1.json"
 }
@@ -220,6 +223,7 @@ act() {
   keep_telegram a-check
 
   phase 'B: the AI account out of credit'
+  new_morning
   set_ai_mode no-credit
   server_run_job b-brief "$BRIEF" 1800 "$ANY_END"
   "$NODE" -e 'process.stdout.write(JSON.stringify({b_brief_end:Number(process.argv[1])})+"\n")' "$(now_ms)" >"$EVIDENCE/marks.json"
@@ -233,6 +237,7 @@ act() {
   keep_telegram b-chat
 
   phase 'C: a bot the owner blocked'
+  new_morning
   printf '{"method":"sendMessage","chat":%s,"times":2,"code":403,"description":"Forbidden: bot was blocked by the user"}\n' "$SERVER_TELEGRAM_OWNER" |
     in_server sh -c "cat >$REFUSE_FILE" || fail 'the Telegram stand-in could not be told to refuse the owner'
   server_run_job c-brief "$BRIEF" 1800 "$ANY_END"
