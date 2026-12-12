@@ -136,8 +136,7 @@ FAKE_SETUP = r'''
 import json, os, subprocess, sys, time
 d = os.environ["FAKE_DIR"]
 keys = ["KB_TELEGRAM_SKIP", "KB_SIGNIN_SKIP", "KB_MORNING_BRIEF", "KB_OBSERVED_STATE", "GODSPEED_INSTALL_COUNT", "GODSPEED_REPO", "KB_REPO_NAME",
-        "GODSPEED_TELEGRAM_TOKEN", "GODSPEED_TELEGRAM_OWNER",
-        "KB_BRIEF_HOUR", "KB_BRIEF_ZONE", "KB_BRIEF_LANGUAGE", "KB_BRIEF_AREA", "KB_BRIEF_STAKE"]
+        "GODSPEED_TELEGRAM_TOKEN", "GODSPEED_TELEGRAM_OWNER"]
 runs = os.path.join(d, "setup-runs.json")
 seen = json.load(open(runs)) if os.path.exists(runs) else []
 seen.append({k: os.environ.get(k) for k in keys}); json.dump(seen, open(runs, "w"))
@@ -153,16 +152,6 @@ origin = os.environ.get("GODSPEED_REPO") or "https://github.com/anna/%s.git" % o
 subprocess.run(["git", "init", "-q", g], check=True)
 subprocess.run(["git", "-C", g, "remote", "add", "origin", origin], check=True)
 print("   ok: done")
-'''
-
-# notebook/scripts/brief-setup.mjs --send-now, as the hand-over starts it: what it was given.
-FAKE_BRIEF_SEND = r'''
-import json, os, sys
-d = os.environ["FAKE_DIR"]
-runs = os.path.join(d, "brief-sends.json")
-seen = json.load(open(runs)) if os.path.exists(runs) else []
-seen.append({"argv": sys.argv[1:], "hermes_home": os.environ.get("HERMES_HOME")}); json.dump(seen, open(runs, "w"))
-print("Your first brief is being written now and arrives in a few minutes.")
 '''
 
 FAKE_FINISH = r'''
@@ -250,8 +239,7 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
     home, fakes = os.path.join(tmp, "home"), os.path.join(tmp, "fake")
     os.makedirs(home)
     os.makedirs(fakes)
-    for fname, body in (("hermes.py", FAKE_HERMES), ("gh.py", FAKE_GH), ("setup.py", FAKE_SETUP), ("finish.py", FAKE_FINISH),
-                        ("brief-send.py", FAKE_BRIEF_SEND)):
+    for fname, body in (("hermes.py", FAKE_HERMES), ("gh.py", FAKE_GH), ("setup.py", FAKE_SETUP), ("finish.py", FAKE_FINISH)):
         with open(os.path.join(fakes, fname), "w") as f:
             f.write(body)
     if env_file is not None or hermes_config is not None:
@@ -279,7 +267,6 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
                GODSPEED_TG_GH="%s %s" % (py, shlex.quote(fwd(os.path.join(fakes, "gh.py")))),
                GODSPEED_TG_SETUP="%s %s" % (py, shlex.quote(fwd(os.path.join(fakes, "setup.py")))),
                GODSPEED_TG_FINISH="%s %s" % (py, shlex.quote(fwd(os.path.join(fakes, "finish.py")))),
-               GODSPEED_TG_BRIEF_SEND="%s %s --send-now" % (py, shlex.quote(fwd(os.path.join(fakes, "brief-send.py")))),
                GODSPEED_WORKSPACE=os.path.join(tmp, "workspace"),
                HERMES_HOME=os.path.join(home, ".hermes"), GODSPEED=os.path.join(home, "godspeed"),
                FAKE_DIR=fakes, TZ="Europe/Berlin")
@@ -341,7 +328,6 @@ def scenario_run(name, scenario, extra_env=None, env_file=None, timeout=120, pre
          "hstate": json.loads(read(fakes, "hermes-state.json") or "{}"),
          "finish": json.loads(read(fakes, "finish-runs.json") or "[]"),
          "connect": json.loads(read(fakes, "connect-runs.json") or "[]"),
-         "brief_sends": json.loads(read(fakes, "brief-sends.json") or "[]"),
          "workspace": os.path.join(tmp, "workspace")}
     if rc != 0:
         print_preview(out[-3000:])
@@ -652,11 +638,7 @@ def test_happy():
             {"when": "Step 1 of 3: connect an AI", "do": [{"from": 111, "press": "openai-codex"}]},
             {"when": "already have a Mission Control", "do": [{"from": 111, "press": "repo:fresh"}]},
             {"when": "morning brief", "do": [{"from": 111, "press": "brief:yes"}]},
-            {"when": "At what time should your brief come", "do": [{"from": 111, "press": "hour:08:00"}]},
-            {"when": "Which city do you live in", "do": [{"from": 111, "text": "Tokyo" if have_zones() else "UK"}]},
-            {"when": "Which language should your brief be written in", "do": [{"from": 111, "press": "lang:ja"}]},
-            {"when": "Which field should your brief bring you the news of", "do": [{"from": 111, "text": "electric   cars"}]},
-            {"when": "What is at stake for you in", "do": [{"from": 111, "text": "I build charging parks"}]},
+            {"when": "Your morning brief comes at 06:00", "do": [{"from": 111, "text": "Tokyo" if have_zones() else "UK"}]},
             {"when": "one line about the world", "do": [{"from": 111, "press": "world:yes"}]},
             {"when": "Setting everything up now", "do": [{"from": 111, "text": "are you there?"}]},
         ]})
@@ -671,28 +653,8 @@ def test_happy():
     check("the AI question offers ChatGPT, OpenRouter, Claude, OpenAI, Gemini and the rest",
           any([button["callback"] for button in m["buttons"]] == ["openai-codex", "openrouter", "anthropic", "openai-api", "gemini", "more"]
               and "I need an AI service to do my thinking" in m["text"] for m in r["fake"].sent))
-    check("the city question has no button for the server's own clock, and names the hour they chose",
-          any("Which city do you live in" in m["text"] and "comes at 08:00" in m["text"] and m["buttons"] == []
-              for m in r["fake"].sent))
-    # THE NEW BRIEF'S QUESTIONS (#1467): after "Yes please", the hour, the city, the language, the
-    # field and its stake, then the world line, in that order, and nothing secret.
-    def first_at(text):
-        return next((i for i, m in enumerate(r["fake"].sent) if text in m["text"]), -1)
-    order = [first_at(t) for t in ("Would you like a morning brief", "At what time should your brief come",
-                                   "Which city do you live in", "Which language should your brief be written in",
-                                   "Which field should your brief bring you the news of", "What is at stake for you in",
-                                   "one line about the world")]
-    check("after Yes please: the hour, the city, the language, the field and its stake, then the world line",
-          -1 not in order and order == sorted(order))
-    hours = next((m["buttons"] for m in r["fake"].sent if "At what time should your brief come" in m["text"]), [])
-    check("the hour is four buttons and another time",
-          [b["label"] for b in hours] == ["06:00", "07:00", "08:00", "09:00", "Another time"])
-    langs = next((m["buttons"] for m in r["fake"].sent if "Which language should your brief" in m["text"]), [])
-    check("the 13 languages are buttons, each by its own name",
-          len(langs) == 13 and langs[0]["label"] == "English" and "日本語" in [b["label"] for b in langs]
-          and "العربية" in [b["label"] for b in langs])
-    check("no message in Telegram asks for a password or a calendar's secret address",
-          not any(w in m["text"].lower() for m in r["fake"].sent for w in ("password", "secret address", "ical")))
+    check("the city question has no button for the server's own clock",
+          any("Your morning brief comes at 06:00" in m["text"] and m["buttons"] == [] for m in r["fake"].sent))
     check("while the AI answers its test question, Telegram shows it typing",
           len([a for a in r["fake"].actions if a["chat_id"] == 111 and a["action"] == "typing"]) >= 1)
     check("ChatGPT: a model the plan refuses is passed over, the one that answers is kept",
@@ -704,16 +666,6 @@ def test_happy():
     check("GitHub is confirmed with the account", any_has(to_anna, "GitHub is connected as anna"))
     check("git is set up to push after the sign-in", "auth setup-git" in r["gh"])
     run = r["runs"][0] if r["runs"] else {}
-    check("the brief's answers go to the installer: hour, zone, language, field and stake",
-          run.get("KB_BRIEF_HOUR") == "08:00" and run.get("KB_BRIEF_LANGUAGE") == "ja"
-          and run.get("KB_BRIEF_ZONE") == ("Asia/Tokyo" if have_zones() else "Europe/London")
-          and run.get("KB_BRIEF_AREA") == "electric cars" and run.get("KB_BRIEF_STAKE") == "I build charging parks")
-    check("the first brief is started once, after Telegram is the assistant's",
-          len(r["brief_sends"]) == 1 and "--send-now" in r["brief_sends"][0]["argv"]
-          and r["brief_sends"][0]["hermes_home"] and "TELEGRAM_BOT_TOKEN=%s" % TOKEN in r["env"])
-    check("the last message says when the brief comes, and where Gmail and a calendar are added, outside the chat",
-          "every day at 08:00" in r["hermes_sent"] and "connect my Gmail" in r["hermes_sent"]
-          and "docker compose exec godspeed godspeed-setup" in r["hermes_sent"])
     check("the installer ran once, with the answers and no token",
           len(r["runs"]) == 1 and run.get("KB_MORNING_BRIEF") == "yes" and run.get("GODSPEED_INSTALL_COUNT") is None
           and run.get("KB_OBSERVED_STATE") == "yes"
@@ -822,13 +774,7 @@ def test_snags():
           and runs[1].get("KB_MORNING_BRIEF") == "no" and runs[1].get("GODSPEED_INSTALL_COUNT") is None
           and not runs[1].get("KB_REPO_NAME"))
     check("the last message carries the address they gave", any_has(to_anna, "https://github.com/anna/mission.git"))
-    check("no brief, no question about the clock", not any_has(to_anna, "Which city do you live in") and "timezone" not in r["hermes"])
-    check("after Not now: no hour, language, field or stake question, none of their answers, and no first brief",
-          not any_has(to_anna, "At what time should your brief come", "Which language should your brief",
-                      "Which field should your brief", "What is at stake for you")
-          and all(run.get(k) is None for run in runs for k in ("KB_BRIEF_HOUR", "KB_BRIEF_ZONE", "KB_BRIEF_LANGUAGE",
-                                                               "KB_BRIEF_AREA", "KB_BRIEF_STAKE"))
-          and not r["brief_sends"])
+    check("no brief, no question about the clock", not any_has(to_anna, "comes at 06:00") and "timezone" not in r["hermes"])
     check("no brief, no question about the world line, and it is off",
           not any_has(to_anna, "one line about the world") and runs[1].get("KB_OBSERVED_STATE") == "no")
     check("setup is marked done", r["state"].get("done") is True)
@@ -844,13 +790,8 @@ def test_found_repo():
             {"when": "Send me your DeepSeek API key", "do": [{"from": 111, "text": "sk-deepseek-good-0123456789"}]},
             {"when": "Is that your", "do": [{"from": 111, "press": "found:no"}]},
             {"when": "morning brief", "do": [{"from": 111, "press": "brief:yes"}]},
-            {"when": "At what time should your brief come", "do": [{"from": 111, "press": "hour:other"}]},
-            {"when": "Type the time", "do": [{"from": 111, "text": "half past six"}]},
-            {"when": "Write the time like", "do": [{"from": 111, "text": "6.45"}]},
-            {"when": "Which city do you live in", "do": [{"from": 111, "text": "Krefeld"}]},
+            {"when": "Your morning brief comes at 06:00", "do": [{"from": 111, "text": "Krefeld"}]},
             {"when": "do not know the time zone of Krefeld", "do": [{"from": 111, "text": "Düsseldorf"}]},
-            {"when": "Which language should your brief be written in", "do": [{"from": 111, "press": "lang:de"}]},
-            {"when": "Which field should your brief bring you the news of", "do": [{"from": 111, "press": "area:skip"}]},
             {"when": "one line about the world", "do": [{"from": 111, "press": "world:no"}]},
         ]}, extra_env={"FAKE_GH_REPOS": "anna/godspeed,anna/godspeed-mission-control"})
     check("it asks whether that one is theirs", any_has(r["to"](111), "anna/godspeed</b> on your GitHub"))
@@ -859,11 +800,6 @@ def test_found_repo():
     check("another provider from the longer list, by key, and the key message deleted",
           r["hstate"].get("provider") == "deepseek" and len(r["fake"].deleted) == 1
           and any_has(r["to"](111), "DeepSeek is connected"))
-    run = r["runs"][-1] if r["runs"] else {}
-    check("another time is typed, a time it cannot read is asked again, and the field is skipped",
-          run.get("KB_BRIEF_HOUR") == "06:45" and run.get("KB_BRIEF_LANGUAGE") == "de"
-          and run.get("KB_BRIEF_AREA") == "" and run.get("KB_BRIEF_STAKE") == ""
-          and not any_has(r["to"](111), "What is at stake for you"))
     check("a town the zone database does not know is said, and the nearest big city is taken",
           any_has(r["to"](111), "I do not know the time zone of Krefeld")
           and any(m["buttons"] == [] for m in r["fake"].sent if "time zone of Krefeld" in m["text"])

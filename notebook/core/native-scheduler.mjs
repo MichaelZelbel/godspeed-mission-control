@@ -28,9 +28,6 @@ import {scrubCredentials} from './runtime.mjs';
 import {jobZone} from './brief-late.mjs';
 import {HermesLifecycle} from './hermes-lifecycle.mjs';
 import {UPDATE_TRANSACTION_LIMIT} from './hermes-update.mjs';
-import {isServerBriefJob,moveOver,setUpBrief,briefHour} from './brief-setup.mjs';
-import {LANGUAGES,setBriefLanguage} from './brief-language.mjs';
-import {setObservedState,observedStateOn} from './brief-items.mjs';
 const skills={'morning-brief':'morning-brief',coaching:'coach','habit-check':'coach',journal:'interstitial-journal',headache:'headache-tracker'};
 // Hermes' own record of its jobs, as it wrote it.
 export function hermesJobs(home){
@@ -170,14 +167,10 @@ export class NativeScheduler{
   if(failure)return {state:'pending',...failure};
   return null;
  }
- // The first setup form also asks the morning brief's hour and language (#1467): brief_at makes the
- // brief at that hour (setUpBrief, the same setup the installers use) and writes the first one at once.
- async configure({goal,timezone,owner=this.device,delivery='notebook',brief_at,language}){
+ async configure({goal,timezone,owner=this.device,delivery='notebook'}){
   timezone||=Intl.DateTimeFormat().resolvedOptions().timeZone;new Intl.DateTimeFormat('en',{timeZone:timezone});
   const old=this.store.get('settings','installation');
   if(!old&&!goal?.trim())throw Error('Name one goal to start');
-  if(brief_at&&!briefHour(brief_at))throw Error('Give the brief\'s hour written like 07:00');
-  if(language&&!Object.hasOwn(LANGUAGES,String(language)))throw Error('Choose one of the brief\'s languages');
   await this.store.saveAsync('settings',{id:'installation',owner,timezone,delivery,...old});
   // A first setup sets Hermes' clock to the reader's zone, routines or not (hermes-config.mjs).
   if(!old&&starterBorn(this.store.root))try{setHermesTimezone(this.home,timezone);}catch{}
@@ -192,10 +185,7 @@ export class NativeScheduler{
   // given here after the chat's city started nothing.
   const routines=await this.startRoutines({goal:nativeCardRows(this.store,'goals').find(g=>g.title===goal?.trim())?.id,setup:!old});
   if(this.owns())await this.followCleanup();
-  let brief=null;
-  if(brief_at)brief=await setUpBrief({store:this.store,scheduler:this,hour:brief_at,language:language||undefined});
-  else if(language)setBriefLanguage(this.store,language);
-  return {configured:true,preserved:!!old,firstWorkPending:false,scheduler:'hermes',...(routines?{routines}:{}),...(brief?{brief:{routine:brief.routine,made:brief.made,sent:brief.sent,said:brief.said}}:{})};
+  return {configured:true,preserved:!!old,firstWorkPending:false,scheduler:'hermes',...(routines?{routines}:{})};
  }
  // The starting routines (starting-routines.mjs), made once per machine that runs them: at the
  // first setup; when the goal was told in the chat and filed there, the first time a tick finds an
@@ -609,9 +599,7 @@ export class NativeScheduler{
  // again as the script on the next tick: the same time or rhythm, the same delivery, paused if it
  // was paused, and this machine's record of it moves to the new one. Which jobs: one this machine
  // remembers making, and the one the starter recipe itself tells the assistant to make when asked
- // in the chat ("Morning brief", the morning-brief recipe, this mission control's folder), and since
- // 2.0.0-beta.44 (#1467) the AI job earlier server installers made ("morning-brief", a prompt, this
- // folder), whose "mc-observed-state" in the prompt becomes Observed State's setting; a brief
+ // in the chat ("Morning brief", the morning-brief recipe, this mission control's folder); a brief
  // of the owner's under another name or folder stays. Safe to stop anywhere: a script brief that is
  // already there is never made twice; it takes the recipe job's time, delivery and on or off, and
  // only then does the recipe job go. A new one whose delivery or pause could not be set is taken out
@@ -619,15 +607,13 @@ export class NativeScheduler{
  async followBrief(){
   const mine=readNotebookRoutines(this.store),root=path.resolve(this.store.root);
   const all=hermesJobs(this.home);
-  const old=all.filter(j=>(isBriefJob(j)&&j.script!==BRIEF_SCRIPT&&(mine.jobs.some(e=>e.id===j.id)||(j.name===BRIEF_JOB&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)))||isServerBriefJob(j,root));
+  const old=all.filter(j=>isBriefJob(j)&&j.script!==BRIEF_SCRIPT&&(mine.jobs.some(e=>e.id===j.id)||(j.name===BRIEF_JOB&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)));
   if(!old.length)return [];
   const moved=[],done=id=>{const after=readNotebookRoutines(this.store);writeNotebookRoutines(this.store,{...after,jobs:after.jobs.filter(e=>e.id!==id)});};
   let existing=all.find(j=>j.script===BRIEF_SCRIPT&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)?.id||null;
   for(const job of old){
    const schedule=job.schedule?.kind==='interval'&&Number.isFinite(job.schedule.minutes)?job.schedule.minutes+'m':(job.schedule?.expr||job.schedule_display);
    if(typeof schedule!=='string'||!schedule.trim())continue;
-   // The server installer's job added Observed State's line by its prompt; the script brief by its setting.
-   if(isServerBriefJob(job,root)&&String(job.prompt||'').includes('mc-observed-state')&&!observedStateOn(this.store))setObservedState(this.store,true);
    if(existing){
     // The script brief takes the recipe job's settings, then the recipe job goes.
     const there=hermesJobs(this.home).find(j=>j.id===existing),when=schedule.trim().replace(/^every\s+/,'');
@@ -943,7 +929,7 @@ export class NativeScheduler{
    await this.followMailCountVisibly().catch(e=>{failure||=e;});
    await this.followWorkouts({retry:!raise}).catch(e=>{failure||=e;failures.push(e);});
    await this.followChatTidy().catch(e=>{failure=failure||e;failures.push(e);});
-   await moveOver({store:this.store,scheduler:this}).catch(()=>null);
+   await this.followBrief().catch(()=>null);
    await this.followCollectionQuietly();
    await this.followBriefZone().catch(()=>null);
    await this.followDelivery().catch(()=>null);

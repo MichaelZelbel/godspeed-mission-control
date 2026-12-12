@@ -55,7 +55,6 @@
 # ~/.godspeed/telegram-setup.json, and finished sign-ins are never asked again.
 # The token is never printed and never logged.
 # =============================================================================
-import glob
 import hmac
 import html
 import json
@@ -63,7 +62,6 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import subprocess
 import sys
 import threading
@@ -146,10 +144,6 @@ LOG_FILE = os.environ.get("GODSPEED_TG_LOG", os.path.join(HOME, "logs", "godspee
 HERMES = shlex.split(os.environ.get("GODSPEED_TG_HERMES", "hermes"))
 GH = shlex.split(os.environ.get("GODSPEED_TG_GH", "gh"))
 SETUP = shlex.split(os.environ.get("GODSPEED_TG_SETUP", "/usr/local/bin/godspeed-setup"))
-# The first morning brief, written once Telegram is the assistant's (notebook/scripts/brief-setup.mjs
-# --send-now). Empty: the image's own, run with its Node.js 22.
-BRIEF_SEND = shlex.split(os.environ.get("GODSPEED_TG_BRIEF_SEND", ""))
-BRIEF_SETUP = "/opt/godspeed/kit/notebook/scripts/brief-setup.mjs"
 HERMES_DIR = os.environ.get("HERMES_HOME") or os.path.join(HOME, ".hermes")
 GODSPEED = os.environ.get("GODSPEED") or os.path.join(HOME, "godspeed")
 SIGNIN_MINUTES = 16          # the device codes last fifteen
@@ -1204,32 +1198,6 @@ def step_github(chat):
     save_state(chat.st)
 
 
-BRIEF_HOURS = [("hour:06:00", "06:00"), ("hour:07:00", "07:00"), ("hour:08:00", "08:00"), ("hour:09:00", "09:00"),
-               ("hour:other", "Another time")]
-# The brief's 13 languages, each by its own name (notebook/core/brief-language.mjs).
-BRIEF_LANGUAGES = [("en", "English"), ("es", "Español"), ("pt", "Português"), ("fr", "Français"), ("de", "Deutsch"),
-                   ("it", "Italiano"), ("nl", "Nederlands"), ("hi", "हिन्दी"), ("ja", "日本語"), ("ko", "한국어"),
-                   ("id", "Bahasa Indonesia"), ("tr", "Türkçe"), ("ar", "العربية")]
-
-
-def brief_hour(text):
-    """"7", "7:30", "07.30" and "19h" as 07:00, 07:30, 07:30 and 19:00; anything else None."""
-    m = re.fullmatch(r"\s*([01]?\d|2[0-3])(?:[:.h]([0-5]\d)?)?\s*", text or "")
-    return "%02d:%s" % (int(m.group(1)), m.group(2) or "00") if m else None
-
-
-def ask_brief_hour(chat):
-    a = chat.ask("At what time should your brief come each morning?", BRIEF_HOURS)
-    if a != "hour:other":
-        return a.split(":", 1)[1]
-    prompt = "Type the time, like 06:30 or 10:00."
-    while True:
-        hour = brief_hour(chat.ask(prompt, [], free_text=True))
-        if hour:
-            return hour
-        prompt = "Write the time like 06:30 or 10:00, please."
-
-
 def step_questions(chat):
     st = chat.st
     login = st.get("login") or github_login()
@@ -1238,36 +1206,15 @@ def step_questions(chat):
         save_state(st)
     if "brief" not in st:
         st["brief"] = chat.ask(
-            "Would you like a morning brief? One short message here every morning about your day: what "
-            "is on your calendar, the mail that waits for your answer, what is due, and what is new in "
-            "the field you follow. You choose its hour and its language next, and can change them later.",
+            "Would you like a morning brief? Every morning at 06:00 I send you a short message "
+            "here about your day: what is due, what is coming up, and anything I noticed in what "
+            "you have told me. It starts short, because I know little about you yet, and grows "
+            "with what you tell me. You can change what goes into it any time, just by telling me.",
             [("brief:yes", "Yes please"), ("brief:no", "Not now")]) == "brief:yes"
         save_state(st)
-    # THE NEW BRIEF'S QUESTIONS (2.0.0-beta.44, #1467): its hour, the city, its language, one field
-    # to follow and what is at stake there, then Observed State's line. They go to the installer as
-    # KB_BRIEF_* (server/install.sh). Nothing secret is asked here: a calendar's secret address and
-    # Gmail's app password are never typed into a chat, and the last message says where they go.
-    if st.get("brief") and "brief_hour" not in st:
-        st["brief_hour"] = ask_brief_hour(chat)
-        save_state(st)
     if st.get("brief") and "tz" not in st:
-        st["tz"] = ask_zone(chat, "Your brief comes at %s in your own time, so I need your time zone. Which city "
-                                  "do you live in? Type its name, like London or Vienna." % st.get("brief_hour", "07:00"))
-        save_state(st)
-    if st.get("brief") and "brief_language" not in st:
-        a = chat.ask("Which language should your brief be written in?",
-                     [("lang:" + code, name) for code, name in BRIEF_LANGUAGES])
-        st["brief_language"] = a.split(":", 1)[1]
-        save_state(st)
-    if st.get("brief") and "brief_area" not in st:
-        a = chat.ask("Which field should your brief bring you the news of? Type it in your own words, like "
-                     "personal AI or electric cars.", [("area:skip", "Skip")], free_text=True)
-        st["brief_area"] = "" if a == "area:skip" else " ".join(a.split())[:80]
-        save_state(st)
-    if st.get("brief") and st.get("brief_area") and "brief_stake" not in st:
-        a = chat.ask("What is at stake for you in %s? A few words are enough, like \"I want to be known for it\"."
-                     % esc(st["brief_area"]), [("stake:skip", "Skip")], free_text=True)
-        st["brief_stake"] = "" if a == "stake:skip" else " ".join(a.split())[:300]
+        st["tz"] = ask_zone(chat, "Your morning brief comes at 06:00, so I need your time zone. Which city "
+                                  "do you live in? Type its name, like London or Vienna.")
         save_state(st)
     # Observed State's line (2026-10-02): offered only with a brief, off unless chosen, credited
     # and linked every time; its author's one condition is that it is never weighed into a score.
@@ -1451,12 +1398,6 @@ def step_install(chat):
     env.update(KB_TELEGRAM_SKIP="1", KB_SIGNIN_SKIP="1",
                KB_MORNING_BRIEF="yes" if st.get("brief") else "no",
                KB_OBSERVED_STATE="yes" if st.get("brief") and st.get("world") else "no")
-    for k in ("KB_BRIEF_HOUR", "KB_BRIEF_ZONE", "KB_BRIEF_LANGUAGE", "KB_BRIEF_AREA", "KB_BRIEF_STAKE"):
-        env.pop(k, None)
-    if st.get("brief"):
-        env.update(KB_BRIEF_HOUR=st.get("brief_hour") or "07:00", KB_BRIEF_ZONE=st.get("tz") or "",
-                   KB_BRIEF_LANGUAGE=st.get("brief_language") or "en", KB_BRIEF_AREA=st.get("brief_area") or "",
-                   KB_BRIEF_STAKE=st.get("brief_stake") or "")
     if st.get("repo"):
         env["GODSPEED_REPO"] = "https://github.com/%s.git" % st["repo"]
     elif not os.path.isdir(os.path.join(GODSPEED, ".git")):
@@ -1553,41 +1494,6 @@ def ready_words(joined=False):
             "send me the word context.")
 
 
-def brief_node():
-    """Node.js 22.19 or newer within 22: the image's, else the one the installer downloaded for the
-    brief (server/install-hermes.sh), or None."""
-    found = [shutil.which("node") or ""] + sorted(glob.glob(os.path.join(
-        GODSPEED, ".godspeed", "integrated-runtime", "runtime", "node-v22.*", "bin", "node")))
-    for node in found:
-        if not node:
-            continue
-        rc, out = run([node, "--version"], timeout=30)
-        m = re.match(r"v22\.(\d+)\.", out.strip())
-        if rc == 0 and m and int(m.group(1)) >= 19:
-            return node
-    return None
-
-
-def brief_words(st, sending=True):
-    """What the last message adds for a new morning brief: when it comes, and where Gmail and a
-    calendar are added. Neither is ever typed into this chat: Gmail's app password goes into the
-    server's own terminal (the connect-email recipe hands the command), and so does a calendar's
-    secret address, which the installer reads hidden. The one-click server's notebook has a Morning
-    brief section in Settings; this plain image has no notebook, so its terminal is the place."""
-    if not st.get("brief"):
-        return ""
-    hour = st.get("brief_hour") or "07:00"
-    where = ("In your notebook, Settings, Morning brief, you add your Gmail and a calendar: %s/dashboard/settings#morning-brief"
-             % NOTEBOOK_URL.rstrip("/")) if NOTEBOOK_URL else (
-             "Two things make it better, and neither is ever typed into this chat. Your Gmail: write to me "
-             "\"connect my Gmail\" and I tell you the one command for your server's terminal. A calendar: run "
-             "this once in your server's terminal, where its secret address stays hidden:\n"
-             "docker compose exec godspeed godspeed-setup")
-    when = ("Your first morning brief is being written now and comes here in a few minutes; after that it "
-            "comes every day at %s." % hour) if sending else ("Your morning brief comes here every day at %s." % hour)
-    return "\n\n%s %s" % (when, where)
-
-
 def hand_over_work(st):
     """The slow part of the hand-over, timed in the log: Hermes' clock, the gateway (plain image
     only) and the first message. Runs inside chat.working, so it must not read the chat."""
@@ -1612,24 +1518,12 @@ def hand_over_work(st):
         if rc != 0:
             rc, _ = run(HERMES + ["gateway", "start"], timeout=180)
         log("hand-over: Telegram written to Hermes' settings; gateway restart exit %s (%.0f seconds)" % (rc, time.time() - t))
-    # The first brief, once Telegram is the assistant's: the installer made the routine while it had
-    # no Telegram yet, so it did not write one then. It runs on after this program has finished.
-    brief = None
-    if FLOW != "notebook" and st.get("brief"):
-        node = None if BRIEF_SEND else brief_node()
-        brief = BRIEF_SEND or ([node, BRIEF_SETUP, "--send-now"] if node and os.path.exists(BRIEF_SETUP) else None)
-    first = ready_words(bool(st.get("joined"))) + (brief_words(st, sending=bool(brief)) if FLOW != "notebook" else "")
+    first = ready_words(bool(st.get("joined")))
     # Sent the way the morning brief and the alerts will be sent, which proves that road.
     t = time.time()
     rc, _ = run(HERMES + ["send", "-t", "telegram", "-s", "Godspeed Mission Control", "-q"],
                 timeout=120, stdin_text=first + "\n")
     log("hand-over: hermes send exit %s (%.0f seconds)" % (rc, time.time() - t))
-    if brief:
-        t = time.time()
-        brc, _ = run(brief + ["--godspeed", GODSPEED], timeout=120, env=dict(os.environ, HERMES_HOME=HERMES_DIR, NODE_NO_WARNINGS="1"))
-        log("hand-over: the first morning brief started (exit %s, %.0f seconds)" % (brc, time.time() - t))
-    elif FLOW != "notebook" and st.get("brief"):
-        log("hand-over: no Node.js 22 for the first morning brief; it comes at its hour")
     return rc, first
 
 

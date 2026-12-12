@@ -239,37 +239,31 @@ home, never in the folder. See `three-traps.md` for what happens if you skip thi
 
 ## 9. The morning brief, on Hermes' clock (optional)
 
-The one-line installer asks before it does this (`Send you a morning brief
-every day (y/n) [n]`), and after a yes asks its hour, time zone, language, one
-field, Gmail and a calendar. By hand, run the script with your answers in front
-of it, or with `KB_MORNING_BRIEF=no` for everything but the brief:
+The one-line installer asks before it does this (`Put the morning brief on this
+server's clock (y/n) [n]`), because a reader whose server is the first machine
+has no Chapter 25 brief to run yet. By hand, run the script when you want the
+job, or with `KB_MORNING_BRIEF=no` in front of it for everything but the job:
 
 ```
-KB_BRIEF_HOUR=07:00 KB_BRIEF_ZONE=Europe/Vienna KB_BRIEF_LANGUAGE=en \
-  GODSPEED=~/godspeed bash ~/teach-it-once-kit/server/install-hermes.sh
+GODSPEED=~/godspeed bash ~/teach-it-once-kit/server/install-hermes.sh
 ```
 
 That script checks the `AGENTS.md` ceiling (it refuses at 20,000 characters and
 warns from 19,000), points Hermes at the folder and proves it again, leaves the
-gateway to the system service from section 5, and sets the brief up with one
-command, which you can also run on its own:
+gateway to the system service from section 5, and creates the job:
 
 ```
-HERMES_HOME=~/.hermes node ~/teach-it-once-kit/notebook/scripts/brief-setup.mjs \
-  --godspeed ~/godspeed --hermes "$(command -v hermes)" --deliver telegram \
-  --hour 07:00 --zone Europe/Vienna --language en
+hermes cron create "0 6 * * *" \
+  "Run the recipe in skills/morning-brief/SKILL.md. It writes today's brief into brief/. When it is written, commit and push this folder, then reply with the brief's full text. If the recipe is missing or the brief cannot be written, say exactly that instead of staying quiet." \
+  --name morning-brief --workdir "$HOME/godspeed" --deliver telegram
 ```
 
-It makes the notebook's script brief, a Hermes job that runs
-`godspeed-morning-brief.py` at that hour in that zone, with `--catch-up on` and
-`--workdir ~/godspeed`, and writes the first one at once when Telegram is
-connected. Run again with the same answers, it changes nothing. A calendar is
-added by its secret address on standard input, never on the command line:
-`read -rs LINK` takes it with nothing shown, then `printf '%s\n' "$LINK" |` in
-front of the command and `--calendar-name Work --calendar -` at its end.
-The clock lives inside the gateway: a scheduled job fires only while
-`hermes cron status` says the gateway is running, and a slot it was down for
-runs once, late, when it is back.
+Two things about that command earn their place. `--workdir` is the one thing
+that injects your `AGENTS.md` into a scheduled run; without it the job runs
+with no project context at all. And the clock lives inside the gateway: a
+scheduled job fires only while `hermes cron status` says the gateway is
+running, and a slot it was down for runs once, late, when it is back. `hermes cron run morning-brief`
+by hand proves the job works; it proves nothing about the schedule.
 
 ## 9a. The watchdog, on the machine's clock
 
@@ -351,6 +345,6 @@ hermes cron incidents     # anything that broke, with the stored output
 
 ## What a working run looks like
 
-The brief arrives on your phone at the hour you chose (07:00 unless you changed
-it), and `hermes cron runs` shows the run with `source=builtin`. Just the brief.
-No keys.
+The brief arrives on your phone at 06:00, `hermes cron runs` shows the run with
+`source=builtin`, and the folder gained one file: `brief/` holds the day's page,
+committed and pushed. Just the brief. No keys.
