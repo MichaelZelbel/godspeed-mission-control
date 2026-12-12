@@ -48,6 +48,8 @@ BRIEF_JOB='Morning brief'
 COLLECTION_JOB='Brief collection'
 CALENDAR_LABEL=Work
 MARKER=Quillfeather
+# The event of the next morning, which the on-time brief tells (an identical brief for the same day is never sent twice).
+MARKER2=Moonwhale
 SOURCES_PORT=47443
 CALENDAR_PATH=/work.ics
 CALENDAR_URL="https://localhost:$SOURCES_PORT$CALENDAR_PATH"
@@ -142,6 +144,14 @@ sources_set() { # <file>: the answers the sources' stand-in gives from now on
   put_in_server "$1" "$SCENE/sources.json"
 }
 
+# The calendar file the stand-in serves: one event today whose title carries the marker.
+write_calendar() { # <marker> <sources file>
+  "$NODE" -e '
+const [day,next,marker,out]=process.argv.slice(1);
+const ics=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Godspeed scenario//EN","BEGIN:VEVENT","UID:scenario-"+marker+"@example.invalid","DTSTAMP:"+day+"T000000Z","DTSTART;VALUE=DATE:"+day,"DTEND;VALUE=DATE:"+next,"SUMMARY:"+marker+" planning with the harbour team","END:VEVENT","END:VCALENDAR",""].join("\r\n");
+require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/plain",body:"ok"},["'"$CALENDAR_PATH"'"]:{status:200,type:"text/calendar",body:ics}}));
+' "$CAL_DAY" "$CAL_NEXT" "$1" "$2" || fail 'the calendar file could not be written'
+}
 # ---------------------------------------------------------------------------- the stand-ins
 tls_in_server() {
   local tls=$EVIDENCE/.tls
@@ -194,7 +204,7 @@ process.exit(briefs.length?0:1);
 # shellcheck disable=SC2317,SC2329  # asked by wait_for
 a_brief_arrived() { # uses SINCE_MS
   server_telegram_record "$EVIDENCE/.record.json" 2>/dev/null || return 1
-  "$NODE" -e "$BRIEF_MESSAGE_JS" "$EVIDENCE/.record.json" "$EVIDENCE/words.json" "$MARKER" "$SINCE_MS"
+  "$NODE" -e "$BRIEF_MESSAGE_JS" "$EVIDENCE/.record.json" "$EVIDENCE/words.json" "${WAIT_MARKER:-$MARKER}" "$SINCE_MS"
 }
 
 # ------------------------------------------------------------------------------ the acting part
@@ -229,11 +239,9 @@ act() {
     sleep $((seconds + 120))
     today=$(zone_says today)
   fi
-  "$NODE" -e '
-const [day,next,marker,out]=process.argv.slice(1);
-const ics=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Godspeed scenario//EN","BEGIN:VEVENT","UID:scenario-event-1@example.invalid","DTSTAMP:"+day+"T000000Z","DTSTART;VALUE=DATE:"+day,"DTEND;VALUE=DATE:"+next,"SUMMARY:"+marker+" planning with the harbour team","END:VEVENT","END:VCALENDAR",""].join("\r\n");
-require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/plain",body:"ok"},["'"$CALENDAR_PATH"'"]:{status:200,type:"text/calendar",body:ics}}));
-' "$(plan_value "$today" day)" "$(plan_value "$today" next_day)" "$MARKER" "$EVIDENCE/.sources.json" || fail 'the calendar file could not be written'
+  CAL_DAY=$(plan_value "$today" day)
+  CAL_NEXT=$(plan_value "$today" next_day)
+  write_calendar "$MARKER" "$EVIDENCE/.sources.json"
   sources_set "$EVIDENCE/.sources.json"
   brief_settings "{\"op\":\"calendar-add\",\"label\":\"$CALENDAR_LABEL\",\"url\":\"$CALENDAR_URL\"}" "$EVIDENCE/calendar-add.json"
   server_pause_all_jobs
@@ -280,6 +288,11 @@ require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/
   kept_day=$(json_value "$EVIDENCE/brief-late.json" day) && [ -n "$kept_day" ] || fail "the late brief as kept names no day"
   in_server sh -c 'test -f "$1" && rm -f "$1"' sh "$WORKSPACE_IN_SERVER/assistant-state/briefs/$kept_day.json" ||
     fail "the late brief left no day file at assistant-state/briefs/$kept_day.json to take away"
+  # The next morning also finds its sources not collected yet, and a calendar with a new event on it.
+  in_server rm -f "$WORKSPACE_IN_SERVER/.godspeed/brief-items/status.json" || fail 'the collection status of the late brief could not be taken away'
+  write_calendar "$MARKER2" "$EVIDENCE/.sources.json"
+  sources_set "$EVIDENCE/.sources.json"
+  WAIT_MARKER=$MARKER2
   local ontime
   ontime=$(zone_says ontime)
   set_the_brief_time "$(plan_value "$ontime" time)" ontime
@@ -298,10 +311,10 @@ require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/
   server_pause_job "$BRIEF_ID" after
 
   "$NODE" -e '
-const [out,zone,time,due,written,marker,ontime,window,briefId,collectionId,label,calendarPath,arrived,ontimeStarted]=process.argv.slice(1);
-require("fs").writeFileSync(out,JSON.stringify({zone,set_time:time,due_ms:Number(due),written_ms:Number(written),marker,ontime_time:ontime,window_end_ms:Number(window),brief_job_id:briefId,collection_job_id:collectionId||null,calendar_label:label,calendar_path:calendarPath,arrived_ms:Number(arrived),ontime_started_ms:Number(ontimeStarted)},null,2)+"\n");
+const [out,zone,time,due,written,marker,ontime,window,briefId,collectionId,label,calendarPath,arrived,ontimeStarted,ontimeMarker]=process.argv.slice(1);
+require("fs").writeFileSync(out,JSON.stringify({zone,set_time:time,due_ms:Number(due),written_ms:Number(written),marker,ontime_time:ontime,window_end_ms:Number(window),brief_job_id:briefId,collection_job_id:collectionId||null,calendar_label:label,calendar_path:calendarPath,arrived_ms:Number(arrived),ontime_started_ms:Number(ontimeStarted),ontime_marker:ontimeMarker},null,2)+"\n");
 ' "$EVIDENCE/plan.json" "$ZONE" "$SET_TIME" "$(plan_value "$plan" due_ms)" "$WRITTEN_MS" "$MARKER" "$(plan_value "$ontime" time)" \
-    "$window_end_ms" "$BRIEF_ID" "${COLLECTION_ID:-}" "$CALENDAR_LABEL" "$CALENDAR_PATH" "$arrived_ms" "$ontime_started_ms" ||
+    "$window_end_ms" "$BRIEF_ID" "${COLLECTION_ID:-}" "$CALENDAR_LABEL" "$CALENDAR_PATH" "$arrived_ms" "$ontime_started_ms" "$MARKER2" ||
     fail 'the plan of the run could not be kept'
   rm -f "$EVIDENCE"/.[a-z]*
 }
@@ -328,7 +341,7 @@ const entry=words.late??(words.words||{}).late??(words.keys||{}).late,lateText=s
 if(!lateText.includes('{due}')||!lateText.includes('{written}'))fail('words.json holds no late line with its {due} and {written}');
 const prefix=lateText.split('{')[0].trim();
 const lateAnyTimes=new RegExp('^'+lateText.split(/(\{due\}|\{written\})/).map(t=>t==='{due}'||t==='{written}'?'(\\d{1,2}:\\d\\d)':escape(t)).join('')+'(?:\\s|$)');
-const isBrief=message=>{const text=strip(message.text);return text.includes(plan.marker)||(prefix&&text.includes(prefix));};
+const isBrief=(message,marker=plan.marker)=>{const text=strip(message.text);return text.includes(marker)||(prefix&&text.includes(prefix));};
 const jobsOf=file=>{const d=json(file);return Array.isArray(d)?d:d.jobs||[];};
 const jobIn=(file,id)=>jobsOf(file).find(j=>j&&j.id===id);
 const textOf=file=>{const d=json(file),value=d.text??(d.data||{}).text??(d.brief||{}).text;return typeof value==='string'?value:'';};
@@ -382,13 +395,14 @@ if(!Number.isFinite(next)||next<=arrived)fail(`the brief job's next run is ${job
 if(day(next)!==after||clock(next)!==plan.set_time)fail(`the brief job's next run is ${job.next_run_at}, not tomorrow (${after}) at ${plan.set_time}`);
 
 // 6. the brief on time has no late line
-const ontime=(json('telegram-ontime.json').sent||[]).filter(m=>m.t*1000>=plan.ontime_started_ms&&isBrief(m));
+const ontime=(json('telegram-ontime.json').sent||[]).filter(m=>m.t*1000>=plan.ontime_started_ms&&isBrief(m,plan.ontime_marker));
 if(!ontime.length)fail('no brief arrived on time after the brief was set two minutes ahead');
 if(ontime.length>1)fail(`${ontime.length} briefs arrived on time, where one was due`);
 if(prefix&&strip(ontime[0].text).includes(prefix))fail('the brief that came on time carries a late line');
 const onKept=textOf('brief-ontime.json');
 if(!onKept.trim())fail('the on-time brief as kept (brief-ontime.json) holds no text');
 if(prefix&&strip(onKept).includes(prefix))fail('the on-time brief as kept carries a late line');
+if(!onKept.includes(plan.ontime_marker))fail(`the on-time brief does not carry the new event of the calendar (${plan.ontime_marker})`);
 NODE
   ); then
     fail "$reason"

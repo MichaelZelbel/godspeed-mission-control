@@ -4845,8 +4845,8 @@ const calendarPath='/work.ics',briefJob='brief-job-1',collectionJob='collection-
 const lateLine=(d,w)=>LATE.replace('{due}',d).replace('{written}',w);
 const body='Good morning. '+marker+' planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
 let lateBrief=lateLine(set,'10:11')+'\n\n'+body;
-const onTimeBrief=body;
-const plan={zone:'Europe/Berlin',set_time:set,due_ms:due,written_ms:written,marker,ontime_time:'10:22',window_end_ms:arrived+305e3,brief_job_id:briefJob,collection_job_id:collectionJob,calendar_label:'Work',calendar_path:calendarPath,arrived_ms:arrived+1e3,ontime_started_ms:arrived+600e3};
+const onTimeBrief='Good morning. Moonwhale planning with the harbour team is on your calendar today.\n\nNext: read the harbour plan.';
+const plan={zone:'Europe/Berlin',set_time:set,due_ms:due,written_ms:written,marker,ontime_time:'10:22',window_end_ms:arrived+305e3,brief_job_id:briefJob,collection_job_id:collectionJob,calendar_label:'Work',calendar_path:calendarPath,arrived_ms:arrived+1e3,ontime_started_ms:arrived+600e3,ontime_marker:'Moonwhale'};
 let sent=[{text:'Hello, I am connected.',t:(written-3000e3)/1000},{text:lateBrief,t:arrived/1000}];
 let collected=new Date(written+60e3).toISOString();
 let nextRun='2026-12-11T07:10:00+01:00';
