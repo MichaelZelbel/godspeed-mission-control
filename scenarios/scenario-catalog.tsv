@@ -32,3 +32,4 @@ first-day	first-day.sh	shared	docker	no	a first Docker day makes useful work and
 server-update-keeps-everything	server-update-keeps-everything.sh	isolated	docker	no	a Docker server update keeps everything
 brief-failures-say-so	brief-failures-say-so.sh	isolated	docker	no	every way a brief can fail says so
 brief-after-the-computer-was-off	brief-after-the-computer-was-off.sh	isolated	docker	no	a brief after the computer was off
+brief-real-news-and-feeds	brief-real-news-and-feeds.sh	isolated	docker	no	the real news searches and feeds

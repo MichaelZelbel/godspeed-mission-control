@@ -6400,7 +6400,7 @@ BASH_SCENARIOS=(settings-on-install night-tidy voice local-voice update-keeps-ev
   reminder-closed-elsewhere reminders-move-keeps-everything two-machines-move-at-once media-travels
   late-reminder-file closed-offline-on-both reminder-from-settings charm-challenge
   no-video-skills-by-default update-removes-only-unchanged-skills briefing-breaks-a-rule telegram-language
-  brief-asked-in-chat talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
+  brief-asked-in-chat brief-real-news-and-feeds talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
   first-day established-daily-trust phone-health-days incomplete-day phone-goes-quiet mail-count talk-on-talk-day
   chat-tidy-at-night disk-filling missed-routine deadline-closes-itself held-by-a-claim
   workouts-from-hevy day-becomes-facts hermes-update-rollback server-update-keeps-everything brief-failures-say-so)
@@ -7336,6 +7336,190 @@ const freePort=()=>new Promise(r=>{const s=net.createServer();s.listen(0,"127.0.
 else
   ok 'the calendars stand-in test needs the openssl command, which this computer does not have (the CI machines do)'
 fi
+
+# ============================================== brief-real-news-and-feeds (2.0.0-beta.44)
+# One folder holding what the real news searches and feeds left: the collection's status, the items
+# it read, the settings' sources, the words table, one brief per language of the run, the limits and
+# the lengths. The briefs below are invented; the words table is a small stand-in with the keys the
+# scenario reads, in all 13 languages.
+NEWS_MAKER=$TMP/news-maker.mjs
+cat >"$NEWS_MAKER" <<'NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+const [folder, langsText, refuseText] = process.argv.slice(2);
+const langs = langsText.split(',').filter(Boolean), refuse = refuseText.split('|').filter(Boolean);
+const all = 'en es pt fr de it nl hi ja ko id tr ar'.split(' ');
+const row = (...v) => Object.fromEntries(all.map((l, i) => [l, v[i]]));
+const words = {
+  _about: 'a stand-in for notebook/core/brief-words.json',
+  'label.sources': row('Sources', 'Fuentes', 'Fontes', 'Sources', 'Quellen', 'Fonti', 'Bronnen', 'स्रोत', '出典', '출처', 'Sumber', 'Kaynaklar', 'المصادر'),
+  'label.what-happened': row('What happened', 'Qué pasó', 'O que aconteceu', "Ce qui s'est passé", 'Was geschah', 'Cosa è successo', 'Wat er gebeurde', 'क्या हुआ', '何があったか', '무슨 일이 있었나', 'Apa yang terjadi', 'Ne oldu', 'ماذا حدث'),
+  'label.options': row('Options', 'Opciones', 'Opções', 'Options', 'Optionen', 'Opzioni', 'Opties', 'विकल्प', '選択肢', '선택지', 'Opsi', 'Seçenekler', 'الخيارات'),
+  'label.option': row('option', 'opción', 'opção', 'option', 'Option', 'opzione', 'optie', 'विकल्प', '選択肢', '선택지', 'opsi', 'seçenek', 'خيار'),
+  'label.more': row(...all.map(() => 'and {n} more; ask for them')),
+  'closing.read': row(...['Read:', 'Leído:', 'Lido:', 'Lu :', 'Gelesen:', 'Letto:', 'Gelezen:', 'पढ़ा:', '読んだもの:', '읽음:', 'Dibaca:', 'Okunan:', 'المقروء:'].map((x) => x + ' {list}.')),
+  'closing.not-read': row(...['Not read:', 'No leído:', 'Não lido:', 'Non lu :', 'Nicht gelesen:', 'Non letto:', 'Niet gelezen:', 'नहीं पढ़ा:', '読めなかったもの:', '읽지 못함:', 'Tidak dibaca:', 'Okunamayan:', 'غير المقروء:'].map((x) => x + ' {list}.')),
+  'closing.many.search': row(...all.map(() => '{n} searches')),
+  'closing.reason.refused': row(...all.map(() => 'the service refused')),
+};
+const limits = Object.fromEntries(all.map((l) => [l, l === 'ja' ? { chars: 2400 } : { words: 1200 }]));
+const feeds = [
+  { id: 's-ja', area: 'Personal AI', url: 'https://rss.itmedia.co.jp/rss/2.0/aiplus.xml', what: '生成AIの新しいモデルが発表された', link: 'https://www.itmedia.co.jp/aiplus/articles/2612/10/news001.html' },
+  { id: 's-ko', area: 'Personal AI', url: 'https://rss.etnews.com/Section901.xml', what: '인공지능 비서 새 서비스 출시', link: 'https://www.etnews.com/20261210000001' },
+];
+const searches = [
+  ['s-1', 'Personal AI', 'personal AI assistant', 'Personal AI assistant: a new release', 'https://news.example.com/personal-ai-assistant'],
+  ['s-2', 'Personal AI', 'パーソナルAI アシスタント', 'パーソナルAIアシスタントの新機能', 'https://news.example.jp/pai'],
+  ['s-3', 'Personal AI', '개인 AI 비서', '개인 AI 비서 시장 성장', 'https://news.example.kr/pai'],
+  ['s-4', 'VRChat', 'VRChat', 'VRChat update brings new worlds', 'https://news.example.com/vrchat'],
+  ['s-5', 'VRChat', 'VRChat ニュース', 'VRChatの最新ニュース', 'https://news.example.jp/vrchat'],
+];
+const w = (f, v) => { fs.mkdirSync(path.dirname(path.join(folder, f)), { recursive: true }); fs.writeFileSync(path.join(folder, f), typeof v === 'string' ? v : JSON.stringify(v, null, 1) + '\n'); };
+const sources = [], status = [], items = {};
+for (const f of feeds) {
+  sources.push({ id: f.id, kind: 'feed', site: new URL(f.url).hostname, label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', area: f.area });
+  status.push({ source: f.id, kind: 'feed', label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', collected_at: '2026-12-10T05:00:00Z', ok: true, count: 3, left_out: 0 });
+  items[f.id] = [1, 2, 3].map((n) => ({ id: f.id + n, source: f.id, kind: 'feed', at: '2026-12-10T04:00:00Z', from: 'feed', what: f.what, link: f.link + '?n=' + n }));
+}
+for (const [id, area, query, what, link] of searches) {
+  sources.push({ id, kind: 'search', query, lang: 'en', area, label: query });
+  const bad = refuse.includes(query);
+  status.push(bad ? { source: id, kind: 'search', label: query, collected_at: '2026-12-10T05:01:00Z', ok: false, error_kind: 'refused', error: 'the service refused', count: 0, left_out: 0 }
+    : { source: id, kind: 'search', label: query, collected_at: '2026-12-10T05:01:00Z', ok: true, count: 1, left_out: 0 });
+  items[id] = bad ? [] : [{ id: id + '1', source: id, kind: 'search', at: '2026-12-10T04:30:00Z', from: 'news.example', what, link }];
+}
+w('settings.json', { areas: [{ id: 'a1', name: 'Personal AI' }, { id: 'a2', name: 'VRChat' }], sources });
+w('confirm-1.json', { ok: true });
+w('status.json', { sources: Object.fromEntries(status.map((e) => [e.source, e])) });
+for (const [id, list] of Object.entries(items)) w(`brief-items/${id}/2026-12-10.jsonl`, list.map((x) => JSON.stringify(x)).join('\n') + (list.length ? '\n' : ''));
+w('words.json', words);
+w('limits.json', limits);
+w('languages.txt', langs.join('\n') + '\n');
+const notReadLabels = searches.filter((s) => refuse.includes(s[2])).map((s) => s[2]);
+const lengths = {};
+for (const l of langs) {
+  const sourcesLine = words['label.sources'][l] + ':';
+  const unread = notReadLabels.length === 1 ? notReadLabels[0] : '{n} searches'.replace('{n}', notReadLabels.length);
+  const closing = words['closing.read'][l].replace('{list}', 'Gmail (3), Personal AI (2 feeds)')
+    + (notReadLabels.length ? ' ' + words['closing.not-read'][l].replace('{list}', unread + ' (the service refused)') : '');
+  const text = [`${feeds[l === 'ko' ? 1 : 0].what} / ${l}`, `${words['label.what-happened'][l]}. A new model was announced and two outlets report it.`,
+    `${words['label.options'][l]}: 1. Read it. 2. Skip it.`, '', sourcesLine, `[1] ITmedia ${feeds[0].link}?n=1`, `[2] news.example.com https://news.example.com/personal-ai-assistant`, '', closing].join('\n');
+  w(`brief-${l}.txt`, text + '\n');
+  lengths[l] = { words: text.split(/\s+/).length, chars: [...text].length };
+}
+w('lengths.json', lengths);
+NODE
+news_good() { # <folder> <languages, comma list> [searches that were refused, | between]
+  rm -rf "$1"
+  mkdir -p "$1"
+  node "$NEWS_MAKER" "$1" "$2" "${3:-}"
+}
+news_edit() { # <folder> <file> <node expression on x, the file's text>
+  node -e 'const fs=require("fs"),f=process.argv[1]+"/"+process.argv[2];let x=fs.readFileSync(f,"utf8");x=eval(process.argv[3]);fs.writeFileSync(f,x)' "$1" "$2" "$3"
+}
+section brief-real-news-and-feeds
+N=$TMP/news
+news_good "$N/good" en,ja,ko
+passes 'a brief in English, Japanese and Korean on real feeds and searches' brief-real-news-and-feeds "$N/good" \
+  'each of 3 briefs was within its limit'
+news_good "$N/thirteen" en,es,pt,fr,de,it,nl,hi,ja,ko,id,tr,ar
+passes 'a brief in each of the 13 languages' brief-real-news-and-feeds "$N/thirteen" 'each of 13 briefs was within its limit'
+news_good "$N/all-refused" en,ja,ko 'personal AI assistant|パーソナルAI アシスタント|개인 AI 비서|VRChat|VRChat ニュース'
+passes 'every search refused and each named in every closing line' brief-real-news-and-feeds "$N/all-refused" '(5 not read)'
+
+news_good "$N/ko-feed-empty" en,ja,ko
+: >"$N/ko-feed-empty/brief-items/s-ko/2026-12-10.jsonl"
+refuses 'a Korean feed read with no item' brief-real-news-and-feeds "$N/ko-feed-empty" 'etnews.com/Section901.xml was read with no item'
+
+news_good "$N/ko-feed-down" en,ja,ko
+news_edit "$N/ko-feed-down" status.json 'x.replace(/("source": "s-ko",[^}]*"ok": )true/,"$1false")'
+refuses 'a Korean feed the collection could not read' brief-real-news-and-feeds "$N/ko-feed-down" 'the ko feed https://rss.etnews.com/Section901.xml was not read'
+
+news_good "$N/ja-feed-latin" en,ja,ko
+printf '%s\n' '{"id":"s-ja1","source":"s-ja","kind":"feed","at":"2026-12-10T04:00:00Z","from":"feed","what":"A new model was announced","link":"https://www.itmedia.co.jp/aiplus/articles/2612/10/news001.html"}' >"$N/ja-feed-latin/brief-items/s-ja/2026-12-10.jsonl"
+refuses 'a Japanese feed with no Japanese script in its items' brief-real-news-and-feeds "$N/ja-feed-latin" 'has no item in Japanese script'
+
+news_good "$N/ko-feed-latin" en,ja,ko
+printf '%s\n' '{"id":"s-ko1","source":"s-ko","kind":"feed","at":"2026-12-10T04:00:00Z","from":"feed","what":"A new service","link":"https://www.etnews.com/20261210000001"}' >"$N/ko-feed-latin/brief-items/s-ko/2026-12-10.jsonl"
+refuses 'a Korean feed with no Hangul in its items' brief-real-news-and-feeds "$N/ko-feed-latin" 'has no item in Korean script'
+
+news_good "$N/search-unaccounted" en,ja,ko
+news_edit "$N/search-unaccounted" status.json 'x.replace(/"source": "s-3"/,"\"source\": \"s-x\"")'
+refuses 'a search that was neither read nor recorded' brief-real-news-and-feeds "$N/search-unaccounted" 'has no row in the collection status'
+
+news_good "$N/search-no-reason" en,ja,ko 'VRChat'
+news_edit "$N/search-no-reason" status.json 'x.replace(/"error_kind": "refused"/,"\"error_kind\": \"\"")'
+refuses 'a search that was not read and gives no reason' brief-real-news-and-feeds "$N/search-no-reason" 'records no reason for it'
+
+news_good "$N/ja-too-long" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-ja.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"あ".repeat(2500));fs.writeFileSync(f,x.join("\n"))' "$N/ja-too-long"
+refuses 'a Japanese brief over its character limit' brief-real-news-and-feeds "$N/ja-too-long" 'ja: the brief is'
+
+news_good "$N/en-too-long" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-en.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"word ".repeat(1300));fs.writeFileSync(f,x.join("\n"))' "$N/en-too-long"
+refuses 'an English brief over its word limit' brief-real-news-and-feeds "$N/en-too-long" 'en: the brief is'
+
+news_good "$N/de-english-label" en,de,ja
+news_edit "$N/de-english-label" brief-de.txt 'x.replace("Was geschah","What happened")'
+refuses 'a German brief with an English label' brief-real-news-and-feeds "$N/de-english-label" 'de: the brief carries the English label "What happened"'
+
+news_good "$N/fr-same-label" en,fr,ja
+passes 'a French brief whose label is the same word in English' brief-real-news-and-feeds "$N/fr-same-label" 'each of 3 briefs'
+
+news_good "$N/no-world-source" en,ja,ko
+news_edit "$N/no-world-source" brief-ko.txt 'x.replace(/\[\d\].*\n/g,"[1] gmail https://mail.example.com/thread/9\n")'
+refuses 'a brief citing no feed or search item' brief-real-news-and-feeds "$N/no-world-source" 'ko: the Sources list holds no link'
+
+news_good "$N/no-sources-list" en,ja,ko
+news_edit "$N/no-sources-list" brief-en.txt 'x.replace(/Sources:\n(\[\d\].*\n)+/,"")'
+refuses 'a brief with no Sources list' brief-real-news-and-feeds "$N/no-sources-list" 'en: the brief has no Sources list'
+
+news_good "$N/refused-not-named" en,ja,ko 'VRChat'
+news_edit "$N/refused-not-named" brief-ja.txt 'x.replace(/ 読めなかったもの:.*$/m,"")'
+refuses 'a refused search not named in the closing line' brief-real-news-and-feeds "$N/refused-not-named" 'ja: the brief'"'"'s closing line has no'
+
+news_good "$N/refused-other-name" en,ja,ko 'VRChat'
+news_edit "$N/refused-other-name" brief-ko.txt 'x.replace("VRChat (the service","a search (the service")'
+refuses 'a refused search named by another name in the closing line' brief-real-news-and-feeds "$N/refused-other-name" 'ko: the closing line does not name the search "VRChat"'
+
+news_good "$N/all-refused-miscounted" en,ja,ko 'personal AI assistant|パーソナルAI アシスタント|개인 AI 비서|VRChat|VRChat ニュース'
+news_edit "$N/all-refused-miscounted" brief-en.txt 'x.replace("5 searches","4 searches")'
+refuses 'five refused searches told as four' brief-real-news-and-feeds "$N/all-refused-miscounted" 'en: the closing line does not name the 5 searches'
+
+news_good "$N/unknown-kinds" en,ja,ko 'VRChat|VRChat ニュース'
+news_edit "$N/unknown-kinds" status.json '(k=0,x.replace(/"error_kind": "refused"/g,()=>++k%2?"\"error_kind\": \"daily-limit\"":"\"error_kind\": \"no-search\""))'
+for l in en ja ko; do
+  news_edit "$N/unknown-kinds" brief-$l.txt 'x.replace(/VRChat, VRChat ニュース|2 searches/,"2 searches")'
+done
+passes 'two searches that failed in two kinds the brief tells as one, named as a count' brief-real-news-and-feeds "$N/unknown-kinds" '(2 not read)'
+
+news_good "$N/option-in-address" en,ja,ko
+news_edit "$N/option-in-address" brief-ja.txt 'x.replace("/personal-ai-assistant","/option/personal-ai-assistant")'
+passes 'an address with an English label word in the Sources list of a Japanese brief' brief-real-news-and-feeds "$N/option-in-address" 'each of 3 briefs'
+
+news_good "$N/limit-body-only" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-en.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"word ".repeat(1170));fs.writeFileSync(f,x.join("\n"))' "$N/limit-body-only"
+passes 'a brief whose body is at its limit and whose closing line is not counted' brief-real-news-and-feeds "$N/limit-body-only" 'each of 3 briefs'
+
+news_good "$N/not-last" en,ja,ko
+printf 'One more thing.\n' >>"$N/not-last/brief-en.txt"
+refuses 'a brief whose last line is not the closing line' brief-real-news-and-feeds "$N/not-last" 'en: the brief'"'"'s last line is not the closing line'
+
+news_good "$N/no-lengths-ko" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/lengths.json",d=JSON.parse(fs.readFileSync(f,"utf8"));delete d.ko;fs.writeFileSync(f,JSON.stringify(d))' "$N/no-lengths-ko"
+refuses 'a lengths.json missing a language of the run' brief-real-news-and-feeds "$N/no-lengths-ko" 'lengths.json holds no length for ko'
+
+news_good "$N/no-brief-ja" en,ja,ko
+rm "$N/no-brief-ja/brief-ja.txt"
+refuses 'a brief that was never kept' brief-real-news-and-feeds "$N/no-brief-ja" 'ja: brief-ja.txt is not in what the scenario kept'
+
+news_good "$N/no-status" en,ja,ko
+rm "$N/no-status/status.json"
+refuses 'a run that kept no collection status' brief-real-news-and-feeds "$N/no-status" 'status.json is not in what the scenario kept'
+
+news_good "$N/no-source-settings" en,ja,ko
+news_edit "$N/no-source-settings" settings.json 'x.replace("rss.etnews.com","other.example")'
+refuses 'a feed that was never confirmed in the settings' brief-real-news-and-feeds "$N/no-source-settings" 'hold no feed source for https://rss.etnews.com/Section901.xml'
 
 printf '\n%s of %s pass.\n' "$PASS" "$((PASS + FAIL))"
 [ "$FAIL" -eq 0 ]
