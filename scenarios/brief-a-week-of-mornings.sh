@@ -86,7 +86,8 @@ const events=["team review","budget walk-through","design critique","planning se
 const stories=["orchard sensor firmware reaches version two","lantern theatre announces winter tour dates","granite bridge reopens after river repairs","harbour ferry adds a late crossing","violin maker opens a weekend workshop","meadow trail gets new signposts","clock tower restoration finishes early","glass studio shows a spring collection"];
 const senders=["Alex","Blake","Casey","Drew","Emery","Finley","Gray","Harper"];
 const stamp=(day,time)=>day.replaceAll("-","")+"T"+time+"Z";
-const event=`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//scenario//week of mornings//EN\r\nBEGIN:VEVENT\r\nUID:wom-event-${n}@example.invalid\r\nDTSTAMP:${stamp(plan.days[0].day,"000000")}\r\nDTSTART:${stamp(today.day,"090000")}\r\nDTEND:${stamp(today.day,"093000")}\r\nSUMMARY:${today.event} ${events[at]}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+const vevent=(d,i)=>`BEGIN:VEVENT\r\nUID:wom-event-${d.n}@example.invalid\r\nDTSTAMP:${stamp(plan.days[0].day,"000000")}\r\nDTSTART:${stamp(d.day,"090000")}\r\nDTEND:${stamp(d.day,"093000")}\r\nSUMMARY:${d.event} ${events[i]}\r\nEND:VEVENT\r\n`;
+const event_=()=>`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//scenario//week of mornings//EN\r\n${plan.days.slice(0,at+1).map(vevent).join("")}END:VCALENDAR\r\n`;
 const item=(d,i)=>{
  const published=new Date(Date.parse(d.day+"T04:00:00Z")).toUTCString();
  const first=i===0;
@@ -94,7 +95,7 @@ const item=(d,i)=>{
 };
 const shown=plan.days.slice(0,at+1);
 const feed=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Makers of the week</title><link>https://example.invalid/</link><description>made up for a scenario</description>${shown.map(item).join("")}</channel></rss>`;
-fs.writeFileSync(sourcesOut,JSON.stringify({"/work.ics":{status:200,type:"text/calendar",body:event},"/maker-feed.xml":{status:200,type:"application/rss+xml",body:feed}}));
+fs.writeFileSync(sourcesOut,JSON.stringify({"/work.ics":{status:200,type:"text/calendar",body:event_()},"/maker-feed.xml":{status:200,type:"application/rss+xml",body:feed}}));
 // The first day mail asks for a decision: its subject ends at a question mark and its marker stands in the body, so
 // the headline the brief makes of it (the first clause) never carries the marker of the mail into brief_answers.
 const inbox=shown.map((d,i)=>({from:`${senders[i]} Example <${senders[i].toLowerCase()}@example.invalid>`,
@@ -152,8 +153,9 @@ week_start_ai() {
 }
 week_start_sources() {
   week_put "$HERE/brief-sources-fixture.mjs" brief-sources-fixture.mjs
-  week_put "$WEEK_TLS/server.pem" server.pem
-  week_put "$WEEK_TLS/server.key" server.key
+  in_server sh -c "mkdir -p $WEEK_BOX/tls && chmod 777 $WEEK_BOX/tls" || fail 'the server has no place for the sources stand-in certificate'
+  week_put "$WEEK_TLS/server.pem" tls/server.pem
+  week_put "$WEEK_TLS/server.key" tls/server.key
   week_put "$EVIDENCE/.sources.json" sources.json
   in_server sh -c "pkill -f '[b]rief-sources-fixture.mjs' 2>/dev/null; true"
   in_server sh -c "cd $WEEK_BOX && rm -f sources-ready && nohup /usr/local/bin/node brief-sources-fixture.mjs serve $WEEK_SOURCES_PORT $WEEK_BOX $WEEK_BOX/tls >sources.out 2>&1 </dev/null &" ||
@@ -190,7 +192,6 @@ week_start_telegram() {
 }
 # What the stand-ins saw so far, copied out under the morning's number before the container is made again.
 week_keep() { # <n>
-  server_container >/dev/null || return 0
   week_get ai-log.jsonl "$EVIDENCE/ai-log-day-$1.jsonl"
   week_get sources-requests.jsonl "$EVIDENCE/sources-requests-day-$1.jsonl"
   week_get commands.json "$EVIDENCE/mail-commands-day-$1.json"
@@ -227,7 +228,7 @@ week_brief_sent() { # <day> <file>
   in_server curl -sS --max-time 60 "http://127.0.0.1:$INGEST_PORT/api/brief/sent?day=$1" >"$2" 2>/dev/null || : >"$2"
 }
 week_telegram_has_keyboard() {
-  server_telegram_record "$EVIDENCE/.keyboard-record.json" 2>/dev/null &&
+  in_server cat /tmp/godspeed-scenario-telegram-record.json >"$EVIDENCE/.keyboard-record.json" 2>/dev/null &&
     "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit((d.sent||[]).some(m=>Array.isArray(m.keyboard)&&m.keyboard.length)?0:1)' "$EVIDENCE/.keyboard-record.json"
 }
 # shellcheck disable=SC2317,SC2329  # asked by wait_for
@@ -295,7 +296,7 @@ week_answer_an_option() {
   date -u +%Y-%m-%dT%H:%M:%S.000Z >"$EVIDENCE/option-said-at.txt"
   server_telegram_say option-2 "$(cat "$EVIDENCE/option-message.txt")"
   server_table brief_answers "$EVIDENCE/answers-after-option.json"
-  sudo docker cp "$(server_container):$WEEK_WORKSPACE/.godspeed/brief-options/$(week_day 1).json" "$EVIDENCE/options-day-1.json" >/dev/null 2>&1 ||
+  sudo docker cp "$(server_container):${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-options/$(week_day 1).json" "$EVIDENCE/options-day-1.json" >/dev/null 2>&1 ||
     fail "the options day 1's brief saved were not kept on the server (.godspeed/brief-options/$(week_day 1).json)"
 }
 
@@ -331,7 +332,7 @@ act() {
   server_table brief_answers "$EVIDENCE/answers-final.json"
   week_put "$EVIDENCE/markers.txt" markers.txt
   printf 'searched\n' >"$EVIDENCE/synced-hits.txt"
-  in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" && find . \\( -path ./.godspeed -o -path ./assistant-state/briefs -o -path ./.git \\) -prune -o -type f -print0 | xargs -r0 grep -laF -f $WEEK_BOX/markers.txt; true" >>"$EVIDENCE/synced-hits.txt" ||
+  in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" || exit 2; grep -rlaF -f $WEEK_BOX/markers.txt --exclude-dir=.godspeed --exclude-dir=.git --exclude-dir=briefs .; r=\$?; test \$r -le 1" >>"$EVIDENCE/synced-hits.txt" ||
     fail 'the synced notebook folder could not be searched in the server'
   week_keep 9
   server_manifest
