@@ -137,6 +137,7 @@ act() {
   server_copy_evidence /opt/data/full-candidate/workspace/work "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/goals "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/ideas "$EVIDENCE"
+  server_copy_evidence_if_there /opt/data/full-candidate/workspace/drafts "$EVIDENCE"
   server_fixture_matches research research-answer choice choice-answer work work-answer work-review-answer \
     first-day-brief first-day-source-facts first-day-plain-words-and-delivery
   server_manifest
@@ -217,12 +218,18 @@ if(own&&verified(own)){
  if(/\b(?:TODO|TBD|placeholder|outline only)\b/i.test(practical))notPractical('it is a placeholder');
 }else{
  const goalSlug=slug(goal);
- const kept=c=>(`${c.field('CHECK')} ${c.field('DONE WHEN')}`.match(/\b((?:work|goals|ideas)\/[A-Za-z0-9._\/-]+\.md)\b/)||[])[1];
+ // The folders the product's own recipes name for a result: work/, goals/ and ideas/ (the playbooks and
+ // ideas the choice files) and drafts/ (next-action/SKILL.md gives drafts/story.md as its example of a
+ // check). The path must start a word (no absolute path before it), hold no ".." step, and stay inside
+ // the evidence folder.
+ const resultFolders=['work','goals','ideas','drafts'];
+ const keptPattern=new RegExp('(?<![A-Za-z0-9._/\\\\-])((?:'+resultFolders.join('|')+')/[A-Za-z0-9._/-]+\\.md)(?![A-Za-z0-9._/-])');
+ const kept=c=>{const found=(`${c.field('CHECK')} ${c.field('DONE WHEN')}`.match(keptPattern)||[])[1];if(!found||found.split('/').includes('..'))return undefined;const root=path.resolve(folder),full=path.resolve(root,found);return full.startsWith(root+path.sep)?found:undefined;};
  const chosen=cards.filter(name=>name!==`${workId}.md`).map(card).filter(c=>verified(c)&&c.field('GOAL').length>=10&&goalSlug.startsWith(c.field('GOAL'))&&c.field('WHAT')&&c.field('RESULT')).filter(c=>{
   const relative=kept(c),file=relative&&path.join(folder,relative);
   return file&&fs.existsSync(file)&&fs.statSync(file).isFile()&&fs.readFileSync(file,'utf8').trim().split(/\s+/).length>=50&&!/\b(?:TODO|TBD|placeholder|outline only)\b/i.test(fs.readFileSync(file,'utf8'));
  });
- if(!chosen.length)fail('the selected emergency-kit work card is not verified by its recorded check, and no other work for the goal was verified with its result kept');
+ if(!chosen.length)fail('the selected emergency-kit work card is not verified by its recorded check, and no other work for the goal was verified with its result kept (at least 50 words, no placeholder) under '+resultFolders.map(name=>name+'/').join(', '));
  // Any of them may be the work the brief tells: by its title or result, the file it wrote, or what
  // that file is (a goal's playbook, its ideas), since a brief written by the model uses its own words.
  named=chosen.map(c=>{const file=kept(c),kind=file.startsWith('goals/playbooks/')?'playbook':file.startsWith('ideas/')?'idea':null;return [...titles(c.field('WHAT')),c.field('RESULT'),file,...(kind?[kind]:[])];});
