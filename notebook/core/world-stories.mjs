@@ -271,8 +271,9 @@ function prune(memory,nowMs){
 }
 
 // items: collected items; sources: {id,name,area,lang,country,maker}; areas: {id,name,stake};
-// memory: what this returned last time; failed: ids of sources whose collection failed today.
-export function worldStories({items=[],sources=[],areas=[],memory=null,now=new Date(),failed=[]}={}){
+// memory: what this returned last time; failed: ids of sources whose collection failed today;
+// top: how many stories of an area are returned (the weekly miss count, brief-misses.mjs, wants all).
+export function worldStories({items=[],sources=[],areas=[],memory=null,now=new Date(),failed=[],top:keep=TOP_STORIES}={}){
  const nowMs=toMs(now),mem=prune(memory,nowMs);
  const sourceById=new Map(sources.map(s=>[s.id,s])),areaById=new Map(areas.map(a=>[a.id,a]));
  const articles=prepare(items,sourceById,areaById),failedSet=new Set(failed);
@@ -298,9 +299,9 @@ export function worldStories({items=[],sources=[],areas=[],memory=null,now=new D
     told_independent:story.independent,told_primary:story.primary,replaces});
    return out;
   };
-  const top=eligible.slice(0,TOP_STORIES).map(shape);
+  const top=eligible.slice(0,keep).map(shape);
   const failedNames=sources.filter(s=>s.area===area.id&&failedSet.has(s.id)).map(s=>s.name||s.id);
-  result.push({area:area.id,name:area.name,stake:area.stake??null,stories:top,quiet_line:top[0]||null,more:Math.max(0,eligible.length-TOP_STORIES),
+  result.push({area:area.id,name:area.name,stake:area.stake??null,stories:top,quiet_line:top[0]||null,more:Math.max(0,eligible.length-top.length),
    coverage:failedNames.length?'partial':'ok',failed_sources:failedNames,quiet:!failedNames.length&&!top.length});
  }
  return {areas:result,memory:{...mem,pending}};
