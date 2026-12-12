@@ -6,8 +6,10 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import types
 import unittest
+from unittest import mock
 
 try:  # Hermes' own Python has the real SDK: then a press is read the way the gateway reads it.
     from telegram import Update as SdkUpdate
@@ -362,6 +364,141 @@ class PressShapes(unittest.TestCase):
         with self.assertLogs("godspeed-buttons", "INFO") as logged:
             asyncio.run(register())
         self.assertIn("(gss1:): press handler registered in handler group 0", logged.output[0])
+
+
+class App:
+    """python-telegram-bot's Application as far as the buttons use it. PTB sets `running` in start()
+    and clears it in stop(); Hermes starts an app only once its connection worked."""
+
+    def __init__(self):
+        self.bot, self.handlers, self.running = Bot(), [], False
+
+    def add_handler(self, handler):
+        self.handlers.append(handler)
+
+
+class Handler:
+    def __init__(self, callback, pattern):
+        self.callback, self.pattern = callback, pattern
+
+
+class Adapter:
+    """Hermes' Telegram adapter: one object per bot, handed to the factory with each app it builds."""
+
+
+class Reconnect(unittest.TestCase):
+    """A gateway that starts before Telegram can be reached: Hermes builds a new app for every
+    connection attempt, hands each one to the plugins, and starts only the one that connected."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        os.environ["TELEGRAM_ALLOWED_USERS"] = str(OWNER)
+        os.environ["GODSPEED_CHARM_BUTTON_DELAY"] = "0"
+        self.heard = []
+        self.buttons = buttons.YesNoButtons(lambda: self.dir.name,
+                                            {"one": lambda t: self.heard.append(t["answer"]) or "one done"},
+                                            texts=lambda: WORDS, prefix="gsr1:", folder="reconnect-buttons")
+        ext = types.ModuleType("telegram.ext")
+        ext.CallbackQueryHandler = Handler
+        sys.modules["telegram.ext"] = ext
+        self.addCleanup(sys.modules.pop, "telegram.ext", None)
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.addCleanup(self.loop.call_soon_threadsafe, self.loop.stop)
+
+    def hand(self, adapter, connected=True):
+        """The gateway hands a new app to the plugins on its own loop, then starts it if it connected."""
+        app = App()
+
+        async def wire():
+            self.buttons.factory(app, adapter)
+        asyncio.run_coroutine_threadsafe(wire(), self.loop).result(5)
+        app.running = connected
+        return app
+
+    def offer(self):
+        """Offers a question; gives the app that sent it, the Yes button's data and its message id."""
+        sending = []
+        deliver = self.buttons.deliver
+        with mock.patch.object(self.buttons, "deliver", lambda *a: sending.append(deliver(*a)) or sending[-1]):
+            self.assertTrue(self.buttons.offer("one", {}, {"ownerId": str(OWNER), "chatId": str(OWNER)}, "en"))
+        self.assertTrue(sending[0].result(5))
+        app = self.buttons.client()[0]
+        yes = app.bot.sent[-1]["reply_markup"].inline_keyboard[0][0].callback_data
+        return app, yes, 100 + len(app.bot.sent)
+
+    def press(self, app, data, message_id):
+        """A press as the gateway runs it: through the handler the factory added to `app`."""
+        handler = next(h for h in app.handlers if re.match(h.pattern, data))
+        tap(self.buttons, app.bot, data, message_id, handler=handler.callback)
+
+    def test_after_two_failed_attempts_the_working_app_sends_and_answers(self):
+        adapter = Adapter()
+        failed = [self.hand(adapter, connected=False), self.hand(adapter, connected=False)]
+        working = self.hand(adapter)
+        client = self.buttons.client()
+        self.assertIsNotNone(client, "no app answered after two failed attempts and a working one")
+        self.assertIs(client[0], working)
+        app, yes, message_id = self.offer()
+        self.assertIs(app, working)
+        self.press(working, yes, message_id)
+        self.assertEqual(self.heard, ["yes"])
+        self.assertEqual(working.bot.edits[-1]["text"], "one done")
+        self.assertEqual([a.bot.sent for a in failed], [[], []])
+
+    def test_a_button_sent_before_a_reconnect_is_answered_after_it(self):
+        # Hermes' reconnect watcher builds a new adapter once a connection is lost or never came up.
+        lost = Adapter()
+        first = self.hand(lost)
+        _, yes, message_id = self.offer()
+        first.running = False  # disconnect() stops the app
+        retry = Adapter()
+        self.hand(retry, connected=False)
+        second = self.hand(retry)
+        self.assertIs(self.buttons.client()[0], second)
+        self.press(second, yes, message_id)
+        self.assertEqual(self.heard, ["yes"])
+        app, _, _ = self.offer()
+        self.assertIs(app, second)
+
+    def test_two_bots_running_at_once_get_no_guess(self):
+        adapters = [Adapter(), Adapter()]
+        for adapter in adapters:
+            self.hand(adapter)
+        with self.assertLogs("godspeed-buttons", "WARNING") as logged:
+            self.assertIsNone(self.buttons.client())
+            self.assertFalse(self.buttons.offer("one", {}, {"ownerId": str(OWNER), "chatId": str(OWNER)}, "en"))
+        self.assertEqual(len(logged.output), 1, logged.output)
+        self.assertIn("2 Telegram apps are running", logged.output[0])
+
+    def test_why_no_button_can_go_is_logged_once_per_change_or_minute(self):
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], time=buttons.time.time)
+
+        def reasons(*steps):
+            with mock.patch.object(buttons, "time", clock), self.assertLogs("godspeed-buttons", "DEBUG") as logged:
+                buttons.log.debug("asked")
+                for step in steps:
+                    step()
+                    self.buttons.client()
+            return [line.split("no button can be sent: ", 1)[1] for line in logged.output if "no button can be sent: " in line]
+
+        def wait(seconds):
+            return lambda: now.__setitem__(0, now[0] + seconds)
+        nothing = lambda: None
+        self.assertEqual(reasons(nothing, nothing, wait(30), wait(31)),
+                         ["no Telegram app was handed over yet", "no Telegram app was handed over yet"])
+        adapter = Adapter()
+        self.assertEqual(reasons(lambda: self.hand(adapter, connected=False), nothing),
+                         ["no Telegram app is running (1 handed over)"])
+        self.assertEqual(reasons(lambda: self.hand(adapter)), [])
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        for _ in range(100):
+            if not self.loop.is_running():
+                break
+            threading.Event().wait(0.02)
+        self.assertEqual(reasons(nothing, nothing), ["the Telegram loop is not running"])
 
 
 if __name__ == "__main__":
