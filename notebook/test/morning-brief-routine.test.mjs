@@ -1,4 +1,6 @@
 // THE MORNING BRIEF ROUTINE RUNS THE NOTEBOOK'S OWN BRIEFING (3 November 2026, #160).
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {sentFolder} from '../core/brief-sent.mjs';
 //
 // On every install the assistant runs the routines, and its Morning brief was the starter recipe, so
 // the notebook's briefing (core/briefing.mjs: the Charm Challenge line word for word, a sentence that
@@ -19,9 +21,16 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {addonCommand} from '../core/native-personal.mjs';
 import {routineFiles} from '../core/starting-routines.mjs';
-import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
-import {runMorningBrief} from '../scripts/morning-brief.mjs';
+import {BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,readNotebookRoutines} from '../core/notebook-routines.mjs';
+import {NativeScheduler} from '../core/native-scheduler.mjs';
+import {moveOver,readMoved} from '../core/brief-setup.mjs';
+import {observedStateOn} from '../core/brief-items.mjs';
+import {briefLanguage} from '../core/brief-language.mjs';
+import {runMorningBrief as runMorningBriefScript} from '../scripts/morning-brief.mjs';
+import {asDraft,jsonWriter} from './brief-draft.mjs';
 import {startScript,startFile} from '../scripts/native-start-script.mjs';
+// The stand-in writers below answer in free text; through jsonWriter they answer in the brief's JSON shape.
+const runMorningBrief=options=>runMorningBriefScript(options?.provider?{...options,provider:jsonWriter(options.provider)}:options);
 
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
 const havePython=spawnSync(python,['--version']).status===0;
@@ -47,8 +56,8 @@ test('the routine\'s entry saves the notebook\'s own briefing, with the Charm li
  const {text,result}=await runMorningBrief({root,provider});
  assert.ok(line&&/^Charm Challenge: day 1 of 21/.test(line),'the briefing was given the Charm line: '+line);
  assert.ok(text.split(/\r?\n/).includes(line),'the words to deliver carry it as a line of its own');
- const notes=new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief');
- assert.equal(notes.length,1);assert.equal(notes[0].id,result.record_id);assert.equal(notes[0].content.trim(),text);
+ const notes=sentNotes(new Store(root));
+ assert.equal(notes.length,1);assert.equal(notes[0].brief_day,result.brief_day);assert.equal(notes[0].content.trim(),text);
  // Asked again the same day, the saved briefing is given back and the AI is not asked.
  const again=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');}});
  assert.equal(again.text,text);
@@ -143,7 +152,7 @@ test('the Morning brief routine, as Hermes runs it, reads the goal cards on an i
  const root=installerMade(t),home=path.join(root,'.hermes'),seen=[];
  const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
   const input=JSON.parse(JSON.parse(body).messages[1].content),answer=verifies(input);if(!answer)seen.push(input.context.goals.map(g=>g.title));
-  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):OK}}]}));
+  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):asDraft(OK)}}]}));
  });});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:`http://127.0.0.1:${server.address().port}/v1/chat/completions`,key:'made-up',model:'made-up'}));
@@ -175,34 +184,30 @@ test('the Morning brief routine\'s script prints the briefing for Hermes to deli
  const silent=scripts(t,'process.exit(0);');
  assert.equal(silent.status,0,silent.stderr);assert.equal(silent.stdout,'','nothing printed is Hermes\' silence');
  assert.equal(fs.existsSync(path.join(silent.root,'notebook','_system','conversation_messages')),false,'and nothing is recorded');
- const folder=path.join(run.root,'notebook','_system','conversation_messages'),[file,...others]=fs.readdirSync(folder);
- const saved=JSON.parse(fs.readFileSync(path.join(folder,file),'utf8'));
- assert.equal(others.length,0);assert.equal(saved.content,'Your morning briefing, made up.\n\nCharm Challenge: day 1 of 21.');assert.equal(saved.report.written,'routine','recorded as printed, not rewritten');
+ assert.equal(fs.existsSync(path.join(run.root,'notebook','_system','conversation_messages')),false,'the briefing is printed for delivery and never recorded as a synced message');
 });
 
-test('a briefing sent to Telegram is recorded in the Telegram chat, unchanged',{skip:!havePython&&'no Python here'},t=>{
+test('a briefing sent to Telegram is never recorded as a synced chat message: it stays on this computer',{skip:!havePython&&'no Python here'},t=>{
  const run=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');",{telegram:true});
  assert.equal(run.status,0,run.stderr);
- const folder=path.join(run.root,'notebook','_system','conversation_messages'),[file]=fs.readdirSync(folder);
- const saved=JSON.parse(fs.readFileSync(path.join(folder,file),'utf8'));
- assert.deepEqual([saved.content,saved.conversation_id,saved.delivered_to],['Your morning briefing, made up.','telegram-owner','telegram']);
+ assert.equal(fs.existsSync(path.join(run.root,'notebook','_system','conversation_messages')),false,'no message holds the briefing');
 });
 
-test('a briefing that cannot be recorded is not sent',{skip:!havePython&&'no Python here'},t=>{
- const run=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');",{config:{reports:'/nonexistent/background-report.mjs'}});
- assert.notEqual(run.status,0);assert.equal(run.stdout,'');
- assert.match(run.stderr,/^What was sent to you could not be recorded in your notebook\./);
-});
-
-test('a briefing that could not be written fails the routine in one sentence',{skip:!havePython&&'no Python here'},t=>{
+// Since 2.0.0-beta.44 (ticket 17, #1465) a brief that could not be written tells the person in one sentence
+// with its fix, which Hermes delivers, and the run is kept as failed for Settings, Routines
+// (brief-failures.test.mjs and .py hold the rest). The error's own line stays on stderr, for the run's log.
+test('a briefing that could not be written tells the person in one sentence, and the run is kept as failed',{skip:!havePython&&'no Python here'},t=>{
  const run=scripts(t,"console.error('The morning brief has no AI to write with: connect one in Settings, Your AI.');process.exit(1);");
- assert.notEqual(run.status,0);
- assert.match(run.stderr,/^The morning brief could not be written\.\r?\nThe morning brief has no AI to write with/);
+ assert.equal(run.status,0,run.stderr);
+ assert.equal(run.stdout.trim(),"This morning's brief could not be written. Ask me for today's brief to try again; if it fails again, look at Settings, Routines.");
+ assert.match(run.stderr,/The morning brief has no AI to write with/);
+ const status=JSON.parse(fs.readFileSync(path.join(run.root,'.hermes','godspeed-routines-status.json'),'utf8'));
+ assert.equal(status.brief.failed,run.stdout.trim());
 });
 
 // "TODAY'S BRIEF" IN THE CHAT (#193). The chat runs `godspeed-brief` (morning-brief.mjs --today): the
 // morning's own note when it is saved, else the briefing once; never a second note.
-const briefNotes=root=>new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief');
+const briefNotes=root=>sentNotes(new Store(root));
 
 test('asked for in the chat, a saved briefing of today is printed unchanged and nothing is written',async t=>{
  const {root}=workspace(t);
@@ -227,7 +232,7 @@ test('a saved briefing keeps its boundary whitespace when asked for in the chat'
  const provider=async input=>verifies(input)||OK;
  await runMorningBrief({root,provider});
  const store=new Store(root),note=briefNotes(root)[0],content='\n  '+note.content+'  \n\n';
- store.save('notes',{...store.get('notes',note.id),content});
+ {const file=path.join(sentFolder(root),note.brief_day+'.json');const day=JSON.parse(fs.readFileSync(file,'utf8'));day.text=content;fs.writeFileSync(file,JSON.stringify(day));}
  const asked=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');}});
  assert.equal(asked.text,content);
 });
@@ -301,7 +306,7 @@ test('a briefing asked for before local midnight and committed after it stays th
  const [note]=briefNotes(root);
  assert.equal(note.brief_day,'2026-11-04');
  // Its commit time lands after midnight in Berlin; the next day's request must still run its own.
- new Store(root).save('notes',{...note,created_at:'2026-11-04T23:30:00Z'});
+ {const file=path.join(sentFolder(root),'2026-11-04.json');const day=JSON.parse(fs.readFileSync(file,'utf8'));day.created_at='2026-11-04T23:30:00Z';fs.writeFileSync(file,JSON.stringify(day));}
  assert.equal(await seen(root,'2026-11-04T23:50:00Z'),'asked','5 November does not take 4 November\'s note');
  assert.equal((await runMorningBrief({root,provider:async()=>{throw Error('asked');},now:new Date('2026-11-04T22:55:00Z')})).text,note.content.trim());
 });
@@ -311,7 +316,7 @@ for(const [name,fields] of [['hidden',{ai_visibility:'hidden'}],['sensitive',{is
   const {root,store}=workspace(t);
   save(store,{content:'PRIVATE',brief_day:'2026-11-04',created_at:'2026-11-04T08:00:00Z',...fields});
   const r=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');},now:new Date('2026-11-04T09:00:00Z')});
-  assert.equal(r.text,'');assert.equal(briefNotes(root).length,1);
+  assert.equal(r.text,'');assert.equal(new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief').length,1);assert.equal(sentNotes(new Store(root)).length,0,'the legacy note stands; no day file was written');
  });
 
 // #418: one reminder whose self check names a connection the daily check does not list stopped the
@@ -326,7 +331,7 @@ function unknownConnectionReminder(t){
  fs.writeFileSync(path.join(root,'.godspeed','connection-check.json'),JSON.stringify({day,connections:{telegram:{set_up:true,ok:true}}}));
  return root;
 }
-const briefCount=root=>new QueryService(new Store(root)).rows('notes').filter(n=>n.source_app==='morning-brief').length;
+const briefCount=root=>sentNotes(new Store(root)).length;
 const telegramReminder=root=>new QueryService(new Store(root)).rows('deadlines').find(d=>d.native_slug==='reconnect-telegram')?.status;
 
 test('one reminder whose self check names an unknown connection does not stop the briefing, and is said once',async t=>{
@@ -344,7 +349,7 @@ test('godspeed-brief says a skipped self check once on stderr and delivers only 
  const root=unknownConnectionReminder(t);
  const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
   const input=JSON.parse(JSON.parse(body).messages[1].content),answer=verifies(input);
-  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):OK}}]}));
+  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:answer?JSON.stringify(answer):asDraft(OK)}}]}));
  });});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:`http://127.0.0.1:${server.address().port}/v1/chat/completions`,key:'made-up',model:'made-up'}));
@@ -359,4 +364,52 @@ test('godspeed-brief says a skipped self check once on stderr and delivers only 
  const lines=stderr.split(/\r?\n/).filter(Boolean);
  assert.equal(lines.length,1,stderr);assert.match(lines[0],/^due\/reconnect-slack\.md: self check skipped: .*"Slack"/);
  assert.equal(briefCount(root),1);assert.equal(telegramReminder(root),'closed');
+});
+
+// THE SERVER INSTALLER'S AI BRIEF, ON THE NOTEBOOK'S NEXT TICK (2.0.0-beta.44, ticket 19, #1467).
+// Earlier server installers made the brief as an AI job, "morning-brief", with a prompt; the one that
+// asked for Observed State put "mc-observed-state" in it. The tick (moveOver, then followBrief) makes
+// it the notebook's script brief at its own rhythm and delivery, in the installation's zone and with
+// catch-up, turns Observed State's setting on, and leaves a brief of the person's own alone: one in
+// another folder, and one that is a script of its own. Hermes is a stand-in keeping jobs.json.
+function hermesStandIn(home){
+ const file=path.join(home,'cron','jobs.json'),calls=[];
+ const read=()=>{try{return JSON.parse(fs.readFileSync(file,'utf8')).jobs;}catch{return [];}};
+ const write=jobs=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify({jobs},null,2));};
+ const run=async(exe,args)=>{
+  calls.push(args);if(args[0]!=='cron')return {code:0,stdout:''};
+  const [,verb,...rest]=args,flag=name=>{const i=rest.indexOf(name);return i===-1?null:rest[i+1];},jobs=read();
+  if(verb==='create')jobs.push({id:'made'+(jobs.length+1),name:flag('--name'),schedule:{kind:'cron',expr:rest[0]},schedule_display:rest[0],script:flag('--script'),no_agent:true,deliver:flag('--deliver'),workdir:flag('--workdir'),timezone:flag('--timezone'),catch_up:flag('--catch-up')==='on',enabled:true});
+  else if(verb==='edit'){const job=jobs.find(j=>j.id===rest[0]);if(flag('--schedule'))job.schedule={kind:'cron',expr:flag('--schedule')};if(flag('--deliver'))job.deliver=flag('--deliver');if(flag('--timezone'))job.timezone=flag('--timezone');}
+  else if(verb==='pause'||verb==='resume')jobs.find(j=>j.id===rest[0]).enabled=verb==='resume';
+  else if(verb==='remove'){write(jobs.filter(j=>j.id!==rest[0]));return {code:0,stdout:''};}
+  write(jobs);return {code:0,stdout:''};
+ };
+ return {run,calls,read,write};
+}
+test('the notebook\'s tick makes an earlier server installer\'s AI brief the script brief at its own rhythm and delivery, with Observed State on, and leaves the person\'s own briefs alone',async t=>{
+ const {root,store}=workspace(t),home=path.join(root,'.hermes-home'),other=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-routine-other-'));
+ t.after(()=>fs.rmSync(other,{recursive:true,force:true}));
+ const device=new Store(root).device;store.save('settings',{id:'installation',owner:device,timezone:'Europe/Berlin',delivery:'notebook'});
+ const hermes=hermesStandIn(home);
+ hermes.write([
+  {id:'server1',name:'morning-brief',prompt:'Run the recipe in skills/morning-brief/SKILL.md, then run mc-observed-state --append on today\'s brief file.',schedule:{kind:'cron',expr:'15 7 * * 1-5'},schedule_display:'15 7 * * 1-5',deliver:'telegram',workdir:root,enabled:true},
+  {id:'own1',name:'morning-brief',prompt:'A fictional brief of my own.',schedule:{kind:'cron',expr:'0 5 * * *'},deliver:'telegram',workdir:other,enabled:true},
+  {id:'own2',name:'morning-brief',script:'my-fictional-brief.py',schedule:{kind:'cron',expr:'0 4 * * *'},deliver:'local',workdir:root,enabled:true},
+ ]);
+ const scheduler=new NativeScheduler(store,{home,executable:'hermes',device,run:hermes.run});
+ await moveOver({store,scheduler});
+ const jobs=hermes.read(),brief=jobs.find(j=>j.script===BRIEF_SCRIPT);
+ assert.ok(!jobs.some(j=>j.id==='server1'),'the AI job is gone');
+ assert.deepEqual([brief.name,brief.schedule.expr,brief.timezone,brief.catch_up,brief.deliver,brief.enabled],['morning-brief','15 7 * * 1-5','Europe/Berlin',true,'telegram',true]);
+ assert.deepEqual(jobs.filter(j=>j.id.startsWith('own')).map(j=>j.id),['own1','own2'],'the person\'s own briefs stay');
+ assert.equal(jobs.filter(j=>j.script===BRIEF_COLLECT_SCRIPT).length,1,'its collection, half an hour before');
+ assert.ok(readNotebookRoutines(store).jobs.some(e=>e.id===brief.id),'the notebook knows the new brief as its own');
+ assert.equal(observedStateOn(store),true);
+ assert.equal(briefLanguage(store),'en');
+ assert.equal(readMoved(store).line,'due','its first brief says what is new and asks for the calendar');
+ // The next tick changes nothing.
+ const before=hermes.calls.length;
+ await moveOver({store,scheduler});
+ assert.deepEqual(hermes.calls.slice(before).filter(c=>c[0]==='cron'&&['create','edit','pause','resume','remove'].includes(c[1])),[]);
 });

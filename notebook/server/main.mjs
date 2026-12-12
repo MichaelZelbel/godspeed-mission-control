@@ -15,7 +15,7 @@ import { QueryService } from '../core/query.mjs';
 import { Domains } from '../core/domains.mjs';
 import { Scheduler } from '../core/jobs/scheduler.mjs';
 import {controlRoutine} from '../core/jobs/routine-control.mjs';
-import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable,CONNECTION_TEST_BUDGET } from '../core/runtime.mjs';
+import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable,hermesPython,CONNECTION_TEST_BUDGET } from '../core/runtime.mjs';
 import {readSavedProvider,savedProviderOrNull} from '../core/saved-provider.mjs';
 import {assistantEnvironment} from '../core/assistant-files.mjs';
 import { FileSync } from '../core/sync/git.mjs';
@@ -94,6 +94,9 @@ import {SETTINGS_ONLY_AI_HELP,SETTINGS_ONLY_AI_STATUS,NO_AI_STATUS,AI_CONNECTION
 import {plainAIError,connectionTestError} from '../core/ai-outcome.mjs';
 import {MEDIA_CARRY_MAX_MB,MEDIA_PRESENCE_BATCH_SIZE,MEDIA_UPLOAD_MAX_BYTES,MEDIA_UPLOAD_MAX_MB,MEDIA_UPLOAD_REQUEST_EXTRA_BYTES} from '../shared/media-limits.mjs';
 import {spendGuardStatus,saveSpendGuardSettings} from '../core/spend-guard.mjs';
+import {sentBrief,sentBriefDays,isDay as isBriefDay,briefToday,KEEP_DAYS as SENT_BRIEF_DAYS} from '../core/brief-sent.mjs';
+import {briefNotice} from '../core/brief-failure.mjs';
+import {briefSettingsView,briefSettingsOperation,briefLinkedin} from '../core/brief-settings.mjs';
 
 // A backup AI is another service than the main AI, in Settings and in /backupai alike: when one
 // service fails, its other models and keys usually fail with it, and Hermes counts the same service
@@ -134,7 +137,7 @@ export function userFacing(error, roots = []) {
   return message || null;
 }
 // The POST routes that act on Hermes' routines; with no verified assistant setup they answer why (#524).
-const ASSISTANT_ROUTES=['/api/owner','/api/routines/switch','/api/delivery','/api/setup','/api/jobs/run','/api/jobs/update','/api/jobs/add'];
+const ASSISTANT_ROUTES=['/api/owner','/api/routines/switch','/api/delivery','/api/setup','/api/jobs/run','/api/jobs/update','/api/jobs/add','/api/brief/settings'];
 // What is wrong with assistant.json, in plain words. An empty file still "cannot be read" with the
 // original runtime off, as before; with it on, unconnectedAssistant says it is empty (#524, 13 November 2026).
 const unreadableAssistant=file=>`The assistant setup in ${file} cannot be read. Run the Godspeed installer again to set up the assistant. Until then the assistant cannot answer.`;
@@ -347,7 +350,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // which copies old values under their old names beside the new ones.
   const factClosing=domains.factClosing=new FactClosing({store,query,device});
   const menerioImport=new MenerioImport(store,mediaRoot,()=>{index.rebuild();factClosing.request();},{beat});
-  const telegramConnection=new TelegramConnection();
+  const telegramConnection=new TelegramConnection({hermes:()=>hermesPython({executable:descriptor?.executable,home:descriptor?.home,sourceRoot:descriptor?.sourceRoot})});
   // A send the person stopped is not a failure: it ends as the plain outcome the chat already shows, never the engine's abort error.
   const stoppedReply=(controller,error)=>controller.signal.aborted?Object.assign(new Error('Reply stopped.'),{status:409}):error;
   const chatRequests=new Map(),recoveryRunner=new RecoveryRunner(store),backupRunner=new BackupRunner(store,mediaRoot);let dictationBusy=false;
@@ -598,8 +601,25 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(!auth.authorized(req))return send(res,403,{error:'Sign in as the server owner to connect Telegram.'});
         if(route==='/api/telegram'&&req.method==='GET')return send(res,200,telegramConnection.status());
         if(route==='/api/telegram/connect'&&req.method==='POST'){const input=JSON.parse(await body(req,4096));return send(res,200,await telegramConnection.connect(input.token,{timezone:input.timezone,address:input.address}));}
+        if(route==='/api/telegram/pair'&&req.method==='POST'){const input=JSON.parse(await body(req,4096)||'{}');return send(res,200,await telegramConnection.pair({timezone:input.timezone,address:input.address}));}
+        if(route==='/api/telegram/pair'&&req.method==='GET')return send(res,200,await telegramConnection.pairStatus());
         if(route==='/api/telegram/disconnect'&&req.method==='POST')return send(res,200,telegramConnection.disconnect());
         return send(res,404,{error:'Unknown operation'});
+      }
+      // The morning brief as sent, kept on this computer only (core/brief-sent.mjs): today's, or the day asked for, and the days kept.
+      // Its text goes to the signed-in owner and nowhere else; the evidence and the drafts behind it never leave the file.
+      if(route==='/api/brief/sent'||route==='/api/brief/sent/days'){
+        if(!auth.authorized(req))return send(res,403,{error:'Sign in as the server owner to read your brief.'});
+        if(req.method!=='GET')return send(res,405,{error:'Use GET'});
+        const today=briefToday(store);
+        if(route==='/api/brief/sent/days')return send(res,200,{today,days:sentBriefDays(store.root,{days:SENT_BRIEF_DAYS,today})});
+        const day=url.searchParams.get('day')||today;
+        if(!isBriefDay(day))return send(res,400,{error:'A day is written like 2026-12-10'});
+        const brief=sentBrief(store.root,day);
+        if(!brief)return send(res,200,{day,brief:null});
+        // A brief that could not be written is its one sentence (failed); one Telegram did not take carries the line that says so (ticket 17).
+        const notice=brief.failed?null:briefNotice(brief);
+        return send(res,200,{day:brief.day,created_at:brief.created_at,text:brief.text,delivery:brief.delivery,...(brief.failed?{failed:true}:{}),...(notice?{notice}:{})});
       }
       // The dashboard's "Tell Godspeed about you" card (core/context-setup.mjs): shown until the
       // getting-to-know-you chat ended; "Hide" ends it as skipped.
@@ -1011,6 +1031,23 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(req.method==='GET')return send(res,200,{available:true,...scheduler.notifications()});
         if(req.method==='POST')return send(res,200,{available:true,...await scheduler.setNotifications(JSON.parse(await body(req,4096)))});
         return send(res,405,{error:'Use GET or POST'});
+      }
+      // SETTINGS > MORNING BRIEF (2.0.0-beta.44, ticket 18; core/brief-settings.mjs), for the owner only. The
+      // body is read here and never logged: a calendar's secret address travels in it, straight to
+      // addCalendarLink. A body that is not JSON is refused without its text (JSON.parse quotes a piece of it).
+      if(route==='/api/brief/settings'||route==='/api/brief/settings/linkedin'){
+        if(!auth.authorized(req))return send(res,403,{error:'Sign in as the owner to change the morning brief.'});
+        if(!originalRuntime||assistantMissing){if(req.method==='GET')return send(res,200,{available:false});return send(res,400,{error:assistantProblem||'The morning brief is set where Hermes runs your assistant; this notebook has none.'});}
+        if(route==='/api/brief/settings/linkedin'){if(req.method!=='GET')return send(res,405,{error:'Use GET'});return send(res,200,await briefLinkedin());}
+        if(req.method==='GET')return send(res,200,briefSettingsView({store,scheduler}));
+        if(req.method!=='POST')return send(res,405,{error:'Use GET or POST'});
+        let input;
+        try{input=JSON.parse(await body(req,65536));}
+        catch(error){const tooLarge=error?.message==='Request is too large';return send(res,tooLarge?413:400,{error:tooLarge?'The request is too large.':'The request was not valid JSON.'});}
+        // A preview searches for minutes: a page that is closed stops it.
+        const stop=new AbortController();res.once('close',()=>{if(!res.writableEnded)stop.abort();});
+        const answer=await briefSettingsOperation(input,{store,scheduler,provider:domains.provider,signal:stop.signal});
+        return send(res,answer.status,answer.body);
       }
       if(route==='/api/workouts'){
         if(!originalRuntime||!workouts)return send(res,200,{available:false,connected:false,rows:0,minute:null,last_run:null,problems:[],routine:null});

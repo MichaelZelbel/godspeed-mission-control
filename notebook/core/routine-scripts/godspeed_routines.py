@@ -660,17 +660,119 @@ def due(c):
     return ("From your deadline reminders:\n" + "\n".join(said)) if said else ""
 
 
+# The exit status of a brief that could not be written and printed the sentence that says so
+# (scripts/morning-brief.mjs, BRIEF_FAILED).
+BRIEF_FAILED = 3
+# The sentences of a brief whose own program could not say why (brief-words.json, failure.timeout and
+# failure.failed), in English for a words table that cannot be read.
+BRIEF_FALLBACK = {
+    "timeout": "This morning's brief could not be written: it took too long and was stopped. Ask me for today's brief to try again.",
+    "failed": "This morning's brief could not be written. Ask me for today's brief to try again; if it fails again, look at Settings, Routines.",
+}
+
+
+def brief_words(c, key):
+    """One phrase of the brief's words table (notebook/core/brief-words.json) in the brief's language
+    (the installation's), else in English; None when the table cannot be read."""
+    table = c.get("brief_words") or os.path.join(os.path.dirname(os.path.dirname(c.get("brief") or "")), "core", "brief-words.json")
+    try:
+        with open(table, encoding="utf-8") as f:
+            row = json.load(f).get(key) or {}
+    except Exception:
+        return None
+    language = str((settings_record(c, "installation") or {}).get("language") or "").strip().lower()[:2]
+    phrase = row.get(language) or row.get("en")
+    return phrase if isinstance(phrase, str) and phrase.strip() else None
+
+
 def brief(c):
-    """The Morning brief routine: the notebook's own briefing, its words printed for Hermes to deliver."""
+    """The Morning brief routine: the notebook's own briefing, its words printed for Hermes to deliver.
+
+    A brief that cannot be written says so to the person (ticket 17, #1465). Until 2.0.0-beta.44 this
+    failed the run with an English sentence, which Hermes sent only to the computer. Now the brief's
+    program prints one sentence in the brief's language with its fix and exits BRIEF_FAILED; this
+    prints that sentence for Hermes to deliver like the brief, and keeps the run as failed, so
+    Settings, Routines shows it failed (starting-routines.mjs, routineStatus). When the program itself
+    crashed or ran out of time, it is asked for the sentence of that kind alone (--failed), which
+    writes no brief; when even that fails, the sentence comes from the words table here. Said once a
+    day: a second run that fails the same way stays quiet."""
     day = today(c)
     env = environment(c, day)
     try:
         r = run([c["node"], c["brief"]], c, env, timeout=LIMIT)
     except subprocess.TimeoutExpired:
-        fail("The morning brief took too long and was stopped.")
-    if r.returncode != 0:
-        fail("The morning brief could not be written.", r)
-    return r.stdout.strip()
+        return brief_failed(c, env, day, "timeout", None)
+    if r.returncode == 0:
+        return r.stdout.strip()
+    if r.returncode == BRIEF_FAILED and r.stdout.strip():
+        return brief_failed(c, env, day, None, r)
+    return brief_failed(c, env, day, "failed", r)
+
+
+def brief_failed(c, env, day, kind, result):
+    # Why, for the run's own log: the program's last line on stderr, never on stdout, which is the person's.
+    lines = [l for l in ((result.stderr if result is not None else "") or "").splitlines() if l.strip()]
+    if lines:
+        sys.stderr.write(lines[-1].strip()[:300] + "\n")
+    if kind is None:
+        return went_wrong(c, "brief", day, result.stdout.strip())
+    sentence = ""
+    try:
+        k = run([c["node"], c["brief"], "--failed", kind], c, env, timeout=120)
+        if k.returncode == 0 and k.stdout.strip():
+            # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
+            return k.stdout.strip()
+        if k.returncode == BRIEF_FAILED:
+            sentence = k.stdout.strip()
+    except Exception:
+        pass
+    if not sentence:
+        sentence = brief_words(c, "failure." + kind) or BRIEF_FALLBACK[kind]
+    return went_wrong(c, "brief", day, sentence)
+
+
+def brief_delivery(c):
+    """The Brief delivery check (notebook/scripts/brief-delivery-check.mjs, ticket 17): every 10 minutes
+    for two hours after the brief, it sends the day's brief again when Hermes recorded that Telegram
+    did not take it, at most twice. It sends with `hermes send` itself and prints nothing."""
+    args = [c["node"], c["brief_delivery"]]
+    if c.get("hermes"):
+        args += ["--hermes", c["hermes"]]
+    try:
+        r = run(args, c, environment(c, today(c)), timeout=300)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The brief delivery check could not run.", r)
+    return ""
+
+
+def brief_collect(c):
+    """The Brief collection (notebook/scripts/brief-collect.mjs): every source of the morning brief read
+    into the list kept on this computer, half an hour before the brief. It says nothing: a source that
+    fails is recorded for the brief, and only a failure of the notebook's own files fails the run, in
+    a sentence that carries nothing it collected."""
+    try:
+        r = run([c["node"], c["brief_collect"]], c, environment(c, today(c)), timeout=900)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The brief collection could not run.", r)
+    return ""
+
+
+def brief_misses(c):
+    """The weekly count of missed stories (notebook/scripts/brief-misses.mjs): on Sundays an AI searches
+    the week's news in the person's areas on its own, and each story that touched what is at stake and
+    never reached a brief has the source that would have caught it added; the next brief tells it. It
+    says nothing itself. 36 searches at least 20 seconds apart, and two AI calls of up to ten minutes."""
+    try:
+        r = run([c["node"], c["brief_misses"], "--add"], c, environment(c, today(c)), timeout=5400)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The weekly count of missed stories could not run.", r)
+    return ""
 
 
 NOTICES_SAID = "godspeed-notices-said.json"
@@ -1244,20 +1346,22 @@ def coach(c, command):
 
 # Every other routine's words are recorded as printed (record); the two 15-minute routines record a
 # notice themselves, when it is written (tick). These print nothing for the person or feed an agent job.
-NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count")
+# "brief" is here too: the brief as sent stays on this computer (brief-sent.mjs), never in a synced message.
+NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect", "brief-misses", "brief", "brief-delivery")
 
 
-def connection_check(c):
+def connection_check(c, evening=False):
     """The Daily connection check (core/connection-check.mjs): it makes its calls and queues what the
     person must be told as notices. They are said in this same run only when the check succeeded; after a failure they wait
-    for the next successful run."""
+    for the next successful run. evening: the Evening connection check (ticket 17), which checks only
+    what tomorrow's morning brief reads."""
     day = today(c)
     env = environment(c, day)
     try:
         held_ids(c)  # the hold must precede the check's own notices, which are not older than the sender
     except Exception:
         fail("The daily connection check could not run.")
-    args = [c["node"], c["connection_check"]]
+    args = [c["node"], c["connection_check"]] + (["--evening"] if evening else [])
     if c.get("hermes"):
         args += ["--hermes", c["hermes"]]
     if c.get("hermes_source"):
@@ -1343,7 +1447,9 @@ def memory_daily(c):
 ROUTINES = {"research": research, "decide": decide, "work": work, "due": due, "brief": brief, "coach-prep": coach_prep,
             "coach-gate": lambda c: coach(c, "gate"), "coach-tick": lambda c: coach(c, "tick"),
             "journal-tick": journal_tick, "notices": notices, "chat-tidy": chat_tidy, "connection-check": connection_check,
-             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily}
+             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily,
+             "brief-collect": brief_collect, "brief-misses": brief_misses, "brief-delivery": brief_delivery,
+             "connection-evening": lambda c: connection_check(c, evening=True)}
 
 
 def stamp(c, kind):

@@ -1,82 +1,52 @@
 import http from 'node:http';
 import fs from 'node:fs';
 
-// The scenarios' stand-in for the brief's AI, loopback only. It writes nothing of its own; it answers
-// what the product asks in the plainest way that a check can follow.
+// The scenarios' AI stand-in for the morning brief. Since 2.0.0-beta.44 (ticket 14) the writer answers in
+// the brief's JSON shape (notebook/core/brief-shape.mjs) and is recognised by the items list in its last
+// message: every item becomes a day line citing it, except the first item whose text holds [decide],
+// which becomes the one main item with three options; with no items, one day line from the request's
+// "Next:" line (and, when today's decision names live proposals, a line naming them before it, as the
+// stand-in did before). The mail and LinkedIn items are sorted as reference. The checks are passed as before.
 //
 //   node brief-ai-fixture.mjs <port> [--log <file>]
 //
-// --log <file>  appends one JSON line for each request: {"t": <ISO time>, "text": <its last message, cut to 4,000 characters>}
+// --log <file> appends one JSON line for each request: {"t": <ISO time>, "text": <its last message, cut to 4,000 characters>}.
+// A request with "stream": true is answered as a stream of one chunk, as a chat gateway asks.
 const port=Number(process.argv[2]);
 if(!Number.isInteger(port)||port<1)throw Error('usage: node brief-ai-fixture.mjs <port> [--log <file>]');
-const option=name=>{const at=process.argv.indexOf(name);return at>0?process.argv[at+1]:'';};
-const logFile=option('--log');
+const logAt=process.argv.indexOf('--log'),logFile=logAt>0?process.argv[logAt+1]:'';
 
-const textOf=content=>typeof content==='string'?content:Array.isArray(content)?content.map(part=>typeof part==='string'?part:part?.text||'').join(''):String(content||'');
+// A text the brief's checks accept from a writer: no web address and no long dash.
+const plain=(text,limit)=>{
+ const words=String(text??'').replace(/https?:\/\/\S+|www\.\S+/gi,' ').replace(/\bhttps?\b|www\./gi,' ').replace(/\u2014/g,',').replace(/\s+/g,' ').trim();
+ const chars=[...words];return (chars.length>limit?chars.slice(0,limit).join('').trimEnd():words)||'An item came in.';
+};
+// A headline: the item's first clause, or its words up to the last whole word that fits.
+const headline=text=>{
+ const words=plain(text,500),clause=words.split(/[;:.!?]\s/)[0];
+ if([...clause].length<=80)return clause.replace(/[;:,.!?]+$/,'');
+ const cut=plain(words,80),space=cut.lastIndexOf(' ');return (space>20?cut.slice(0,space):cut).replace(/[;:,.!?]+$/,'');
+};
 
-// The writer's call is recognised by the `items` list of its last message (the writing step hands the
-// collected items over inside it). The list is read from the message's own JSON where the message is
-// JSON, and else from the array that follows the word "items".
-const itemsOf=prompt=>{
- const found=[];
- try{const whole=JSON.parse(prompt);if(Array.isArray(whole?.items))return {items:whole.items,context:whole};}catch{}
- const at=prompt.search(/"items"\s*:\s*\[/);
- if(at<0)return null;
- let from=prompt.indexOf('[',at),depth=0,inString=false,escaped=false;
- for(let i=from;i<prompt.length;i++){
-  const c=prompt[i];
-  if(inString){if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c==='"')inString=false;continue;}
-  if(c==='"')inString=true;
-  else if(c==='[')depth++;
-  else if(c===']'&&--depth===0){
-   try{found.push(...JSON.parse(prompt.slice(from,i+1)));return {items:found,context:null};}catch{return null;}
-  }
+function writerDraft(input){
+ const context=input?.context||{},items=Array.isArray(context.items)?context.items:[];
+ const likelihood=(Array.isArray(context.likelihoods)&&context.likelihoods[0])||'likely';
+ const decide=items.find(item=>String(item?.what??'').includes('[decide]'));
+ const main=decide?[{headline:headline(String(decide.what).replace('[decide]','')),happened:{text:plain(String(decide.what).replace('[decide]',''),200),cites:[decide.id]},
+  means:{text:'It needs your decision today.',likelihood},
+  options:[{text:'Say yes today.',cost:'Ten minutes.',risk:'Little.'},{text:'Ask for more time.',cost:'One message.',risk:'It may wait a week.'},{text:'Say no.',cost:'Nothing.',risk:'The chance is gone.'}],
+  recommend:{option:1,why:'It is the quickest way forward.',when:'Today.'}}]:[];
+ const day=items.filter(item=>item!==decide).map(item=>({text:plain(item.what,200),cites:[item.id]}));
+ if(!items.length){
+  // Today's decision with live proposals (established-daily-trust): named, and the choice between them is the "Next:" line.
+  const proposals=Array.isArray(context.current_decision?.proposals)?context.current_decision.proposals.filter(p=>typeof p==='string'&&p.trim()).map(p=>plain(p,80)):[];
+  if(proposals.length>1)day.push({text:proposals.join(' and ')+' are waiting for your decision.',cites:[]});
+  const next=proposals.length>1?'Next: choose '+proposals.join(' or ')+'.':typeof context.next_line==='string'&&context.next_line.trim()?context.next_line.trim():'Next: Ask Godspeed to show one concrete result.';
+  day.push({text:plain(next,200),cites:[]});
  }
- return null;
-};
-const cut=(text,n)=>String(text||'').replace(/\s+/g,' ').trim().slice(0,n);
-const likelihoodOf=(prompt,context)=>{
- const listed=context?.likelihoods||context?.likelihood_words;
- if(Array.isArray(listed)&&listed.length)return String(listed[0]);
- const m=prompt.match(/"likelihoods?(?:_words)?"\s*:\s*\[\s*"([^"]+)"/);
- return m?m[1]:'likely';
-};
-const nextLineOf=prompt=>(prompt.match(/Next:[^\n"\\]*/)||[''])[0].trim()||'Next: choose one useful step.';
-
-// The writer's answer in the brief's JSON shape: every item one `day` line with its own words, except
-// the first item that holds [decide], which becomes the one main item with three options.
-const draftFor=(prompt,found)=>{
- const items=found.items;
- const draft={main:[],world:[],day:[],more:0};
- const decide=items.find(item=>String(item?.what||'').includes('[decide]'));
- if(decide){
-  draft.main.push({
-   headline:'A decision is waiting for you',
-   happened:{text:cut(decide.what,200),cites:[decide.id]},
-   means:{text:'It needs an answer from you today.',likelihood:likelihoodOf(prompt,found.context)},
-   options:[
-    {text:'Take the first path now',cost:'a small cost today',risk:'a small risk'},
-    {text:'Take the second path later',cost:'some time this week',risk:'a modest risk'},
-    {text:'Leave it for now',cost:'nothing today',risk:'it may get harder'}],
-   recommend:{option:1,why:'It is the simplest of the three.',when:'today'}});
- }
- for(const item of items){
-  if(item===decide)continue;
-  draft.day.push({text:cut(item?.what,200),cites:[item?.id].filter(Boolean)});
- }
- if(!items.length)draft.day.push({text:nextLineOf(prompt),cites:[]});
- return draft;
-};
-
-const answerFor=prompt=>{
- if(prompt.includes('"kind":"brief-verification"'))return JSON.stringify({passed:true,reason:'The fixture accepts the deterministic scenario briefing.',rejection_scope:'non-source',rejected_source_ids:[]});
- const found=itemsOf(prompt);
- if(found)return JSON.stringify(draftFor(prompt,found));
- if(prompt.includes('"kind":"morning-brief"'))return prompt.includes('Atlas proposal')&&prompt.includes('River proposal')
-  ?'Good morning. Atlas proposal and River proposal are waiting for your decision.\n\nNext: choose Atlas proposal or River proposal.'
-  :'Good morning. Choose one useful step and finish it today.\n\nNext: Ask Godspeed to show one concrete result.';
- return 'Connected.';
-};
+ const triage=items.filter(item=>['mail','linkedin'].includes(item?.kind)).map(item=>({id:item.id,disposition:'reference',reason:'The fixture reads every mail as reference.'}));
+ return {main,world:[],day,triage,more:0};
+}
 
 const server=http.createServer((request,response)=>{
  let body='';
@@ -85,15 +55,18 @@ const server=http.createServer((request,response)=>{
  request.on('end',()=>{
   let input={};
   try{input=JSON.parse(body);}catch{}
-  const prompt=textOf(input.messages?.at(-1)?.content);
-  if(logFile&&request.method==='POST')fs.appendFileSync(logFile,JSON.stringify({t:new Date().toISOString(),text:prompt.slice(0,4000)})+'\n');
-  const content=answerFor(prompt);
+  const last=input.messages?.at(-1)?.content;
+  const prompt=String(Array.isArray(last)?last.map(part=>typeof part==='string'?part:part?.text||'').join(''):last||'');
+  if(logFile)fs.appendFileSync(logFile,JSON.stringify({t:new Date().toISOString(),text:prompt.slice(0,4000)})+'\n');
+  let asked=null;try{asked=JSON.parse(prompt);}catch{}
+  const kind=asked?.kind??(prompt.match(/"kind":"([^"]+)"/)||[])[1];
+  let content='Connected.';
+  if(kind==='brief-verification')content=JSON.stringify({passed:true,reason:'The fixture accepts the deterministic scenario briefing.',rejection_scope:'non-source',rejected_source_ids:[]});
+  else if(kind==='morning-brief'||(!kind&&Array.isArray(asked?.context?.items)))content=JSON.stringify(writerDraft(asked));
   if(input.stream===true){
-   response.writeHead(200,{'content-type':'text/event-stream'});
    const chunk=(delta,finish)=>`data: ${JSON.stringify({id:'stand-in',object:'chat.completion.chunk',choices:[{index:0,delta,finish_reason:finish}]})}\n\n`;
-   response.write(chunk({role:'assistant',content},null));
-   response.write(chunk({},'stop'));
-   response.end('data: [DONE]\n\n');
+   response.writeHead(200,{'content-type':'text/event-stream'});
+   response.end(chunk({role:'assistant',content},null)+chunk({},'stop')+'data: [DONE]\n\n');
    return;
   }
   response.writeHead(200,{'content-type':'application/json'});

@@ -7178,16 +7178,16 @@ const ask=body=>new Promise(res=>{const r=http.request({host:"127.0.0.1",port,me
  const content=a=>JSON.parse(a).choices[0].message.content;
  const hello=content(await ask({messages:[{role:"user",content:"Hello"}]}));
  const verify=JSON.parse(content(await ask({messages:[{role:"user",content:"{\"kind\":\"brief-verification\"}"}]}))).passed;
- const items=[{id:"i1",kind:"mail",what:"WOMMAIL1Z [decide] which plan should we back"},{id:"i2",kind:"calendar",what:"WOMEVENT1Z team review"}];
- const draft=JSON.parse(content(await ask({messages:[{role:"user",content:JSON.stringify({likelihoods:["likely","unlikely"],items})}]})));
- const none=JSON.parse(content(await ask({messages:[{role:"user",content:"{\"kind\":\"morning-brief\",\"items\":[],\"line\":\"Next: take a walk\"}"}]})));
+ const items=[{id:"i1",kind:"mail",what:"[decide] which plan should we back? WOMMAIL1Z please pick"},{id:"i2",kind:"calendar",what:"WOMEVENT1Z team review"}];
+ const draft=JSON.parse(content(await ask({messages:[{role:"user",content:JSON.stringify({kind:"morning-brief",context:{likelihoods:["likely","unlikely"],items}})}]})));
+ const none=JSON.parse(content(await ask({messages:[{role:"user",content:JSON.stringify({kind:"morning-brief",context:{items:[],next_line:"Next: take a walk"}})}]})));
  const streamed=await new Promise(res=>{const r=http.request({host:"127.0.0.1",port,method:"POST",path:"/v1/chat/completions",headers:{"content-type":"application/json"}},x=>{let s="";x.on("data",d=>s+=d);x.on("end",()=>res(s))});r.end(JSON.stringify({stream:true,messages:[{role:"user",content:"Hi"}]}))});
  const logged=fs.readFileSync(log,"utf8").split("\n").filter(Boolean).map(l=>JSON.parse(l));
  child.kill();
- console.log(JSON.stringify({hello,verify,main:draft.main.length,options:draft.main[0]?.options.length,cites:draft.main[0]?.happened.cites,day:draft.day.map(d=>d.cites),likelihood:draft.main[0]?.means.likelihood,none:none.day.map(d=>d.text),streamed:streamed.includes("data: [DONE]"),logged:logged.length,loggedFirst:logged[0].text,timed:!isNaN(Date.parse(logged[0].t))}));
+ console.log(JSON.stringify({hello,verify,main:draft.main.length,options:draft.main[0]?.options.length,cites:draft.main[0]?.happened.cites,day:draft.day.map(d=>d.cites),likelihood:draft.main[0]?.means.likelihood,headline:draft.main[0]?.headline,none:none.day.map(d=>d.text),streamed:streamed.includes("data: [DONE]"),logged:logged.length,loggedFirst:logged[0].text,timed:!isNaN(Date.parse(logged[0].t))}));
  process.exit(0);
 })();' "$ROOT" 2>&1)
-if [ "$WEEK_AI" = '{"hello":"Connected.","verify":true,"main":1,"options":3,"cites":["i1"],"day":[["i2"]],"likelihood":"likely","none":["Next: take a walk"],"streamed":true,"logged":5,"loggedFirst":"Hello","timed":true}' ]; then
+if [ "$WEEK_AI" = '{"hello":"Connected.","verify":true,"main":1,"options":3,"cites":["i1"],"day":[["i2"]],"likelihood":"likely","headline":"which plan should we back","none":["Next: take a walk"],"streamed":true,"logged":5,"loggedFirst":"Hello","timed":true}' ]; then
   ok "AI stand-in: answers as before, logs each request, writes the draft of the brief's shape from the items (the [decide] item as the one main item with three options), and streams when asked"
 else
   bad "AI stand-in is not as expected: $WEEK_AI"

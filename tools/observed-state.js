@@ -77,10 +77,10 @@ function lineFrom(record, t) {
   return [text, ''];
 }
 
-async function currentLine() {
+async function currentLine(t) {
   try {
     const record = JSON.parse(await get(process.env.OBSERVED_STATE_URL || URL_DEFAULT));
-    return lineFrom(record, now());
+    return lineFrom(record, t || now());
   } catch (e) {
     return [UNAVAILABLE, 'could not read the line: ' + e.message];
   }
@@ -117,4 +117,4 @@ async function main() {
 if (require.main === module) {
   main().then((code) => process.exit(code));
 }
-module.exports = { lineFrom, append, PREFIX, LINK, UNAVAILABLE };
+module.exports = { lineFrom, currentLine, append, PREFIX, LINK, UNAVAILABLE };

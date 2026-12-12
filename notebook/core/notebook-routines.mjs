@@ -59,6 +59,40 @@ export function deliveryFor(installation,{telegram=false}={}){
 export const BRIEF_JOB='Morning brief';
 export const BRIEF_SCRIPT='godspeed-morning-brief.py';
 export const isBriefJob=j=>!!j&&(j.script===BRIEF_SCRIPT||[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes('morning-brief'));
+// THE BRIEF COLLECTION (2.0.0-beta.44, #1449; scripts/brief-collect.mjs, core/brief-items.mjs). A
+// script routine made beside the script brief, half an hour before it, that reads every source of
+// the brief into the list kept on this computer, so the brief is written from what was collected and
+// fetches nothing while it writes. It moves, pauses and resumes with the brief
+// (NativeScheduler.followCollection). It is kept on "local": it sends nothing (followDelivery
+// leaves it alone), and a source that fails is the brief's to say.
+export const BRIEF_COLLECT_JOB='Brief collection';
+export const BRIEF_COLLECT_SCRIPT='godspeed-brief-collect.py';
+export const BRIEF_COLLECT_WHAT='Half an hour before your morning brief, it reads the sources your brief tells you about, such as your watch topics, and keeps what it found on this computer for seven days, so the brief is written from it. It sends nothing.';
+// THE BRIEF DELIVERY CHECK AND THE EVENING CONNECTION CHECK (2.0.0-beta.44, ticket 17, #1465;
+// core/brief-failure.mjs, core/connection-check.mjs). Two script routines made beside the script brief,
+// in its zone, that move, pause and resume with it (NativeScheduler.followBeside). The delivery check
+// looks every 10 minutes for two hours after the brief whether Hermes recorded that the brief did not
+// reach the person, and sends it again, at most twice; it is kept on "local" (followDelivery leaves it
+// alone) because what it sends goes out with `hermes send`. The evening check is the daily connection
+// check's second run, at 20:00: it checks only what tomorrow's brief reads (Gmail's sign-in, each
+// calendar link, Telegram able to write to the person) and tells one that would break it that evening.
+// It is its own job because Hermes keeps one cron line per job and the morning check's minute moves.
+export const BRIEF_DELIVERY_JOB='Brief delivery check';
+export const BRIEF_DELIVERY_SCRIPT='godspeed-brief-delivery.py';
+export const BRIEF_DELIVERY_MINUTES=130;
+export const BRIEF_DELIVERY_WHAT='For two hours after your morning brief, it looks every 10 minutes whether the brief reached you. When Telegram did not take it, it sends it again, at most twice. It sends nothing else.';
+export const EVENING_CHECK_JOB='Evening connection check';
+export const EVENING_CHECK_SCRIPT='godspeed-connection-evening.py';
+export const EVENING_CHECK_SCHEDULE='0 20 * * *';
+export const EVENING_CHECK_WHAT='Every evening at 20:00 it checks what tomorrow\'s morning brief reads: your Gmail sign-in, each calendar link and that Telegram can write to you. It tells you only when one would break tomorrow\'s brief, and how to fix it.';
+// THE WEEKLY COUNT OF MISSED STORIES (2.0.0-beta.44, ticket 13, #1461; core/brief-misses.mjs,
+// scripts/brief-misses.mjs). A script routine made beside the script brief, on Sundays one hour after it
+// (missCountSchedule), in its zone, that moves, pauses and resumes with it (NativeScheduler.followBeside).
+// It is kept on "local": it sends nothing itself (followDelivery leaves it alone); what it found is told in
+// the next brief.
+export const BRIEF_MISSES_JOB='Brief miss count';
+export const BRIEF_MISSES_SCRIPT='godspeed-brief-misses.py';
+export const BRIEF_MISSES_WHAT='On Sundays, an hour after your morning brief, your backup AI (your main AI when you have none) searches the week\'s news in your areas on its own. Each story that touched what is at stake for you and never reached your brief is told in your next brief, and the source that would have caught it is added. It sends nothing itself.';
 export const JOURNAL_JOB='Journal check-ins';
 export const JOURNAL_SCRIPT='godspeed-journal-checkins.py';
 export const JOURNAL_WHAT='Sends your journal\'s check-ins, its evening list and its weekly summary, the ones you switched on. It looks every 15 minutes whether one is due.';

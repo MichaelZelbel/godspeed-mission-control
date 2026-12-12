@@ -371,7 +371,7 @@ async function search(args) {
 
 // THE HEADER-ONLY SEARCH A TRACKER'S MAIL RULE COUNTS WITH (2026-11-04, issue #215). `fields` keeps Gmail's
 // snippet, which is body text, out of the answer altogether, and only four headers are asked for.
-async function headerSearch({ senders, after }) {
+async function headerSearch({ senders, after, refs }) {
   const c = credentials(); need(c);
   const out = [], seen = new Set();
   for (const sender of senders) {
@@ -384,7 +384,7 @@ async function headerSearch({ senders, after }) {
         if (seen.has(m.id)) continue;
         seen.add(m.id);
         const full = await gmail(c, "GET", "/messages/" + encodeURIComponent(m.id) + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&fields=id,payload/headers");
-        out.push({ message_id: hdr(full, "Message-ID").replace(/[<>]/g, "").trim() || m.id, from: hdr(full, "From"), subject: hdr(full, "Subject"), date: hdr(full, "Date") });
+        out.push({ message_id: hdr(full, "Message-ID").replace(/[<>]/g, "").trim() || m.id, from: hdr(full, "From"), subject: hdr(full, "Subject"), date: hdr(full, "Date"), ...(refs ? { ref: m.id } : {}) });
       }
       token = list.nextPageToken || "";
     } while (token);
@@ -408,6 +408,24 @@ async function read(args, wrap) {
     `Subject: ${hdr(m, "Subject")}`, att.length ? "Attachments (read one with mail_attachment): " + att.map(a => `${a.number}. ${a.name} (${a.size} bytes)`).join(", ") : "", "",
     text, cut ? `[cut at ${MAX_TEXT} characters]` : "",
   ].filter(l => l !== null));
+}
+
+// A MESSAGE READ FOR THE MORNING BRIEF (2.0.0-beta.44, ticket 10): see mc-mail-imap.js briefRead. Reading through the
+// API never marks a message read, and an attachment (a part with a file name) is never fetched or decoded.
+function linksOf(part, out = []) {
+  if (!part) return out;
+  if (!part.filename && (part.mimeType === "text/plain" || part.mimeType === "text/html") && part.body && part.body.data) {
+    for (const m of b64d(part.body.data).matchAll(/https?:\/\/[^\s"'<>)\]]+/gi)) out.push(m[0].replace(/&amp;/gi, "&").replace(/[.,;]+$/, ""));
+  }
+  for (const p of part.parts || []) linksOf(p, out);
+  return out;
+}
+async function briefRead(args) {
+  const c = credentials(); need(c);
+  if (!args || !args.message_id) throw new Error("message_id is required (from a search)");
+  const m = await gmail(c, "GET", "/messages/" + encodeURIComponent(args.message_id) + "?format=full");
+  return { message_id: String(args.message_id), rfc822_id: hdr(m, "Message-ID").replace(/[<>\s]/g, ""), from: hdr(m, "From"), to: hdr(m, "To"), date: hdr(m, "Date"), subject: hdr(m, "Subject"),
+    text: textOf(m.payload).slice(0, MAX_TEXT), links: [...new Set(linksOf(m.payload))].slice(0, 300) };
 }
 
 // ONE ATTACHMENT, FETCHED TO A PLACE OUTSIDE THE GODSPEED FOLDER.
@@ -929,5 +947,5 @@ async function status() {
   }
 }
 
-module.exports = { findAge, readDeviceEnv, shareStore, findGodspeed, credentials, state, attachment, openBrowser, search, headerSearch, read, draft, listDrafts, proposeSend, approve, reject, pending, tidy, connect, disconnect, status,
+module.exports = { findAge, readDeviceEnv, shareStore, findGodspeed, credentials, state, attachment, openBrowser, search, headerSearch, read, briefRead, draft, listDrafts, proposeSend, approve, reject, pending, tidy, connect, disconnect, status,
   authorize, writeStore, readStore, storePaths, readyAge, adoptOldHome, buildRaw, SCOPE_READ, SCOPE_COMPOSE };

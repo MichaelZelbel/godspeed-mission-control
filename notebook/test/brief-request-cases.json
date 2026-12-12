@@ -1,0 +1,22 @@
+{
+ "yes": {
+  "en": ["Today's brief?", "show me my morning brief again"],
+  "es": ["El resumen de hoy", "¿Me puedes mostrar mi briefing matutino?", "Muéstrame el resumen de esta mañana por favor", "mi briefing guardado otra vez"],
+  "pt": ["O resumo de hoje", "Me mostre o briefing da manhã", "meu briefing matinal de novo"],
+  "fr": ["Le briefing d'aujourd'hui", "Montre-moi mon briefing du matin", "le résumé du jour s'il te plaît"],
+  "de": ["Heutiges Briefing", "zeig mir das Morgenbriefing bitte"],
+  "it": ["Il briefing di oggi?", "Mostrami il riepilogo del mattino", "il mio briefing mattutino di nuovo"],
+  "nl": ["De briefing van vandaag", "Laat me de ochtendbriefing zien", "mijn briefing alsjeblieft"],
+  "hi": ["आज की ब्रीफ़िंग", "मुझे आज सुबह की ब्रीफिंग दिखाओ", "मेरी ब्रीफ़िंग फिर से"],
+  "ja": ["今日のブリーフィング", "今朝のブリーフィングを見せてください", "朝のブリーフィングをもう一度送って"],
+  "ko": ["오늘의 브리핑", "오늘 아침 브리핑 보여줘", "내 브리핑을 다시 보여주세요"],
+  "id": ["Ringkasan hari ini", "Tolong kirim briefing pagi ini", "briefing pagi saya lagi"],
+  "tr": ["Bugünün brifingi", "Bana sabah brifingimi göster", "bugünkü brifing lütfen"],
+  "ar": ["موجز اليوم", "أرني الموجز الصباحي من فضلك", "الإحاطة الصباحية مرة أخرى"]
+ },
+ "no": ["what was in yesterday's brief?", "make the brief shorter", "brief me on the garden",
+  "¿qué había en el resumen de ayer?", "hazme un resumen de este artículo", "faça um briefing para a reunião de amanhã",
+  "écris un briefing pour l'équipe", "fai un riepilogo della riunione", "maak een samenvatting van dit artikel",
+  "इस लेख की ब्रीफ़िंग बनाओ", "明日の会議のブリーフィングを作って", "내일 회의 브리핑을 써줘",
+  "buat ringkasan artikel ini", "bu makalenin özetini yaz", "اكتب موجزا عن هذا المقال", "ok", "yes please"]
+}

@@ -144,7 +144,9 @@ test('both notebook chat endpoints return the same saved brief',async t=>{
  const standard=await post('/api/functions/conversation-chat',{conversation_id:'notebook:panel',message:"today's brief",request_id:'01234567-1234-4234-8234-012345678901'});
  const browser=await post('/api/browser-chat',{message:'mein Morgenbriefing',request_id:'01234567-1234-4234-8234-012345678902'});
  assert.equal(standard.data.reply,saved);assert.equal(browser.reply,saved);assert.equal(calls,0);
- assert.equal(service.query.rows('conversation_messages').filter(message=>message.role==='assistant'&&message.content===saved).length,2);
+ // The chat keeps one line saying the brief was shown, never the brief (ticket 08).
+ assert.equal(service.query.rows('conversation_messages').filter(message=>message.role==='assistant'&&message.content===saved).length,0);
+ assert.ok(service.query.rows('conversation_messages').some(message=>message.role==='assistant'&&/stays on this computer/.test(message.content)));
 });
 
 test('with the AI connected only to the notebook, the chat asked twice shows the saved brief word for word (#1039)',async t=>{

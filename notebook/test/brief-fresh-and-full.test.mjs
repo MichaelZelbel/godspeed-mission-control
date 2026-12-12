@@ -1,6 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {briefing} from '../core/briefing.mjs';
+import {hash} from '../core/records/store.mjs';
 import {newsWindow,classify,thinCheck,MAX_GAP_DAYS} from '../core/briefing-news.mjs';import {draftItems,applyFindings} from '../core/briefing-cut.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 // Issue #387: on 10 November 2026 the brief went out at 153 words. Repair cut both numbered items
 // over a wording nit each, week-old news counted as new without its date, a partly read pool was
 // never widened, and the thin result passed every check.
@@ -17,15 +20,16 @@ const run=async(store,query,{write,check=()=>pass,repair=()=>({sentence:''}),now
   if(input.kind==='brief-sentence-repair')return repair(input);
   return write(input);
  };
- const result=await briefing({kind:'morning-brief',id:job},{store,query,provider,now});
- const note=result.record_id?store.get('notes',result.record_id):null;
+ const result=await briefing({kind:'morning-brief',id:job},{store,query,provider:jsonWriter(provider),now});
+ const note=result.brief_day?sentNote(store,result):null;
  return {result,note,calls,writes:calls.filter(c=>c.kind==='morning-brief'),receipt:kind=>store.list('job_receipts').filter(r=>r.kind===kind).at(-1)};
 };
 
 // The 10 November shape: two news paragraphs and two numbered items, each with one wording nit.
 const ITEM_ONE='1. Your 10:00 call clashes with the fictional dentist visit. He waits for you to pick one.';
 const ITEM_TWO='2. The fictional sales pause needs your decision by Friday. She waits for you to say yes.';
-const TENTH=['Your Tuesday starts with two fictional appointments. '+HEALTH,'A fictional library shipped version 2. https://fictional.invalid/news-one','A fictional standards body opened a review. https://fictional.invalid/news-two',ITEM_ONE+'\n'+ITEM_TWO].join('\n\n');
+// (Its news links are left out: a writer writes no web address since 2.0.0-beta.44, ticket 14.)
+const TENTH=['Your Tuesday starts with two fictional appointments. '+HEALTH,'A fictional library shipped version 2.','A fictional standards body opened a review.',ITEM_ONE+'\n'+ITEM_TWO].join('\n\n');
 const nits=draft=>[
  ...(draft.includes('He waits for you to pick one.')?[{sentence:'He waits for you to pick one.',problem:'wording',reason:'Nobody is waiting.'}]:[]),
  ...(draft.includes('She waits for you to say yes.')?[{sentence:'She waits for you to say yes.',problem:'wording',reason:'The sources name no person.'}]:[]),
@@ -53,8 +57,8 @@ test('only an item whose core fact is unsupported is cut, and the cut names its 
  assert.doesNotMatch(note.content,/sales pause/);
  assert.match(note.content,/^1\. Your 10:00 call clashes with the fictional dentist visit\. Pick one of the two\.$/m);
  const cut=receipt('brief-repair').changes.find(c=>c.action==='cut-item');
- assert.equal(cut.reason,'No source mentions a sales pause.');
- assert.match(cut.item,/^2\./);
+ assert.equal(cut.reason_hash,hash('No source mentions a sales pause.'));
+ assert.match(cut.item_hash,/^[0-9a-f]{64}$/);
 });
 
 test('a flagged sentence with no usable rewrite is dropped alone, never its item',async()=>{
@@ -83,7 +87,7 @@ test('a recheck that fails without naming its sentences takes the factual fallba
  assert.equal(result.fallback,true);
  assert.doesNotMatch(note.content,/Pick one of the two/);
  assert.equal(receipt('brief-repair').state,'failed');
- assert.equal(receipt('brief-repair').error,'The recheck failed without naming its sentences');
+ assert.equal(receipt('brief-repair').error_hash,hash('The recheck failed without naming its sentences'));
 });
 
 const earlierBrief=(store,day,at)=>store.save('notes',{title:'Your morning briefing',content:'An earlier fictional brief of '+day+'.',source_app:'morning-brief',brief_day:day,created_at:at});
@@ -102,11 +106,14 @@ test('an older post found since the last brief says its date; one an earlier bri
  const observation=store.save('watch_observations',{topic_id:topic.id,url:link,status:200,content:'Fictional release post.',observed_at:'2026-11-09T20:00:00Z',changed:true,comparison:{meaningful:true,evidence:'Fictional release post.',follow_up:'Read it',published:'2026-11-05'}});
  store.save('watch_findings',{topic_id:topic.id,score:60,what:'A fictional release post explains version 3.',link,status:'pending',expires:FUTURE,source_observation_id:observation.id,created_at:'2026-11-09T20:00:00Z'});
  const stale=store.save('watch_findings',{topic_id:topic.id,score:90,what:'An old fictional item.',link:'https://fictional.invalid/old',status:'pending',expires:FUTURE,created_at:'2026-11-04T08:00:00Z'});
- const {note,writes}=await run(store,query,{write:()=>HEALTH+'\n\nA fictional release post explains version 3. '+link});
- const told=writes[0].context.watch_findings;
- assert.equal(told.length,1);assert.notEqual(told[0].id,stale.id);
- assert.equal(told[0].age_label,'from 5 November');
- assert.match(note.content.split('\n\n').find(block=>block.includes(link)),/from 5 November/);
+ // The findings reach the writer as watch items (ticket 14), the older one with its age in its note.
+ const {note,writes}=await run(store,query,{write:input=>{const post=input.context.items.find(i=>i.link===link);return JSON.stringify({main:[],world:[],day:[{text:HEALTH,cites:['health']},{text:'A fictional release post explains version 3.',cites:[post.id]}]});}});
+ const told=writes[0].context.items.filter(i=>i.kind==='watch'&&/release-post|\/old$/.test(i.link));
+ // The finding and the page it was found on: the same post, never the stale one.
+ assert.ok(told.length>=1&&told.every(i=>i.link===link),'not the stale one: '+stale.link);
+ for(const item of told)assert.match(item.note,/from 5 November/);
+ assert.match(note.content.split('\n').find(line=>line.startsWith('A fictional release post explains version 3.')),/from 5 November/,'on the line that cites it');
+ assert.match(note.content,new RegExp('^\\[1\\] Fictional release notes, '+link.replaceAll('.','\\.')+'$','m'));
  assert.match(writes[0].contract,/age_label/);
 });
 
@@ -126,14 +133,15 @@ test('a partly read pool reads the owner\'s other watch topics before writing, a
  assert.deepEqual(pool.topics.find(p=>p.id===brief.id).problems,[{url:base+'/broken',reason:'could not be read'}]);
  assert.ok(pool.widened.reason.includes('partial'));
  assert.ok(pool.widened.topics_read.includes(other.id));
- assert.ok(writes[0].context.source_receipts.some(r=>r.url===base+'/fine'&&r.content==='Fictional wider source words.'));
+ assert.ok(writes[0].context.items.some(i=>i.kind==='watch'&&i.link===base+'/fine'&&i.what==='Fictional wider source words.'),'the wider read reaches the writer as an item');
 });
 
 test('a full pool of fresh news is not widened',async()=>{
  const {store,query}=workspace('full-pool');const now=new Date();
  for(const n of [1,2,3]){const topic=store.save('watch_topics',{title:'Fictional source '+n,url:'https://fictional.invalid/'+n,include_in_brief:true,next_run_at:FUTURE});store.save('watch_observations',{topic_id:topic.id,url:topic.url,status:200,content:'Fictional news '+n,observed_at:now.toISOString(),changed:true,comparison:{meaningful:true,evidence:'Fictional news '+n}});}
  const other=store.save('watch_topics',{title:'Fictional unread source',url:'https://fictional.invalid/other'});
- const {note,writes,receipt}=await run(store,query,{write:()=>HEALTH+'\n\nFictional news 1. https://fictional.invalid/1\n\nFictional news 2. https://fictional.invalid/2',now});
+ const news=(input,n)=>input.context.items.find(i=>i.link==='https://fictional.invalid/'+n).id;
+ const {note,writes,receipt}=await run(store,query,{write:input=>JSON.stringify({main:[],world:[],day:[{text:HEALTH,cites:['health']},{text:'Fictional news 1.',cites:[news(input,1)]},{text:'Fictional news 2.',cites:[news(input,2)]}]}),now});
  assert.equal(note.evidence.news_pool.status,'complete');
  assert.equal(receipt('brief-final-check').state,'passed');
  assert.equal(receipt('brief-final-check').thin_repair,'not-applicable');
@@ -148,7 +156,7 @@ test('findings the writer does not get leave the pool thin, so it is widened',as
  const topic=store.save('watch_topics',{title:'Fictional feed',paused:true});
  for(const n of [1,2,3])store.save('watch_findings',{topic_id:topic.id,score:60+n,what:'Fictional story '+n+'.',link:'https://fictional.invalid/story-'+n,status:'pending',expires:FUTURE,created_at:now.toISOString()});
  const {note,writes}=await run(store,query,{write:()=>HEALTH,now});
- assert.equal(writes[0].context.watch_findings.length,1);
+ assert.equal(writes[0].context.items.filter(i=>i.kind==='watch'&&/story-/.test(i.link)).length,1);
  assert.equal(note.evidence.news_pool.fresh,1);
  assert.deepEqual(note.evidence.news_pool.widened.reason,['thin']);
 });
@@ -159,11 +167,13 @@ const thinFixture=name=>{
  store.save('watch_findings',{topic_id:topic.id,score:60,what:'A fictional story.',link,status:'pending',expires:FUTURE});
  const draft=store.save('notes',{title:'Fictional supplier reply',content:'Fictional prepared reply to the supplier.'});
  store.save('work_items',{title:'Answer the fictional supplier',state:'awaiting_approval',draft_id:draft.id});
- return {store,query,link,artifact:'/dashboard/notes/'+encodeURIComponent(draft.id),thinText:'Your day is open. '+HEALTH+'\n\nA fictional story. '+link};
+ // The writer cites the story, and the program puts its link under Sources (ticket 14).
+ const lines=(input,...more)=>JSON.stringify({main:[],world:[],day:[{text:'Your day is open. '+HEALTH,cites:['health']},{text:'A fictional story.',cites:[input.context.items.find(i=>i.link===link).id]},...more.map(text=>({text,cites:[]}))]});
+ return {store,query,link,lines,artifact:'/dashboard/notes/'+encodeURIComponent(draft.id),thinText:'Your day is open. '+HEALTH+'\nA fictional story. [1]\n\nSources:\n[1] Fictional feed, '+link};
 };
 test('a thin brief goes back once to add the decision that was waiting',async()=>{
- const {store,query,link,artifact,thinText}=thinFixture('thin-repaired');
- const {result,note,writes,receipt}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?thinText+'\n\nRead the fictional supplier reply before you allow it: '+artifact:thinText});
+ const {store,query,link,artifact,thinText,lines}=thinFixture('thin-repaired');
+ const {result,note,writes,receipt}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?lines(input,'Read the fictional supplier reply before you allow it: '+artifact):lines(input)});
  const repair=writes.find(w=>w.phase==='thin-repair');
  assert.ok(repair);assert.equal(repair.context.missing.action_artifacts[0].link,artifact);assert.equal(repair.context.thin_draft,thinText);
  assert.equal(result.thin,undefined);
@@ -173,38 +183,38 @@ test('a thin brief goes back once to add the decision that was waiting',async()=
 });
 
 test('a thin repair that puts its step under another heading still ends with one Next line',async()=>{
- const {store,query,thinText,artifact}=thinFixture('thin-repair-next');
+ const {store,query,artifact,lines}=thinFixture('thin-repair-next');
  store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
- const {note,writes}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?thinText+'\n\nWhat I need from you:\n1. Read the fictional supplier reply: '+artifact:thinText});
+ const {note,writes}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?lines(input,'What I need from you:\n1. Read the fictional supplier reply: '+artifact):lines(input)});
  assert.ok(writes.some(w=>w.phase==='thin-repair'));
  assert.ok(note.content.includes('What I need from you'));
  assert.equal(note.content.split(/\r?\n/).filter(l=>/^Next: Ask Godspeed to work on Prepare a fictional guide/.test(l)).length,1,note.content);
 });
 
 test('a brief still thin after its repair says so and why',async()=>{
- const {store,query,thinText}=thinFixture('thin-told');
+ const {store,query,lines}=thinFixture('thin-told');
  const check=input=>input.check==='source-facts'&&/supplier/.test(input.context.draft)?{passed:false,reason:'Fictional unsupported claim.',rejection_scope:'non-source',rejected_source_ids:[]}:pass;
- const {result,note,receipt}=await run(store,query,{now:new Date(),check,write:input=>input.phase==='thin-repair'?thinText+'\n\nThe fictional supplier already agreed.':thinText});
+ const {result,note,receipt}=await run(store,query,{now:new Date(),check,write:input=>input.phase==='thin-repair'?lines(input,'The fictional supplier already agreed.'):lines(input)});
  assert.equal(result.thin.reasons[0],'nothing waits for your decision');assert.match(result.thin.reasons[1],/^only 1 fresh news item came in since \d+ \w+$/);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.$/);
+ assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
 });
 
 test('a repair that passes its checks but leaves the brief thin is recorded still thin, not passed',async()=>{
- const {store,query,thinText}=thinFixture('thin-repair-still-thin');
- const {result,note,writes,receipt}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?thinText+'\n\nA fictional quiet morning.':thinText});
+ const {store,query,lines}=thinFixture('thin-repair-still-thin');
+ const {result,note,writes,receipt}=await run(store,query,{now:new Date(),write:input=>input.phase==='thin-repair'?lines(input,'A fictional quiet morning.'):lines(input)});
  assert.ok(writes.some(w=>w.phase==='thin-repair'));
  assert.ok(note.content.includes('A fictional quiet morning.'));
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'still-thin');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.$/);
+ assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
 });
 
 test('a thin repair whose model call fails leaves the checked brief to go out, told thin',async()=>{
- const {store,query,thinText}=thinFixture('thin-repair-throws');
- const {result,note,receipt}=await run(store,query,{now:new Date(),write:input=>{if(input.phase==='thin-repair')throw Error('Fictional provider outage');return thinText;}});
+ const {store,query,thinText,lines}=thinFixture('thin-repair-throws');
+ const {result,note,receipt}=await run(store,query,{now:new Date(),write:input=>{if(input.phase==='thin-repair')throw Error('Fictional provider outage');return lines(input);}});
  assert.ok(note.content.startsWith(thinText));
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
@@ -214,7 +224,7 @@ test('a thin repair whose model call fails leaves the checked brief to go out, t
 test('a quiet installation with nothing to tell is flagged thin but not told so',async()=>{
  const {store,query}=workspace('thin-quiet');
  const {result,note,writes,receipt}=await run(store,query,{write:()=>HEALTH});
- assert.equal(note.content,HEALTH);
+ assert.equal(note.content,HEALTH+'\n\nRead: Your watch topics (0), your notebook.');
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_line,'not-needed');
@@ -246,9 +256,9 @@ test('a sentence both checks flag is cut once and the rest of the brief goes out
  const flagged=input=>{const d=input.context.draft;return [...(d.includes(STEPS)?[{sentence:STEPS,problem:'wording',reason:'Internal data.'}]:[]),...(input.check!=='source-facts'&&d.includes(MOVE)?[{sentence:MOVE,problem:'wording',reason:'Vague.'}]:[])];};
  const {result,note,receipt}=await run(store,query,{write:()=>draft,check:input=>{const found=flagged(input);return found.length?fail(found):pass;}});
  assert.equal(result.fallback,undefined);
- assert.equal(note.content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.');
+ assert.equal(note.content,'Two fictional steps are ready for you today.\n\nNext: walk 20 minutes after lunch.\n\nRead: Your watch topics (0), your notebook.');
  const repair=receipt('brief-repair');assert.equal(repair.state,'verified');
- assert.deepEqual(repair.changes.filter(c=>c.sentence===STEPS).map(c=>c.action),['drop-sentence'],'handled once');
+ assert.deepEqual(repair.changes.filter(c=>c.sentence_hash===hash(STEPS)).map(c=>c.action),['drop-sentence'],'handled once');
  // A core-unsupported finding wins over a wording one for the same sentence.
  const both=await applyFindings('1. Keep this.\n2. Gone. Also gone.',[{sentence:'Gone.',problem:'wording',reason:'w'},{sentence:'Gone.',problem:'core-unsupported',reason:'c'}],{rewrite:async()=>'Rewritten.'});
  assert.equal(both.text,'1. Keep this.');assert.deepEqual(both.changes.map(c=>c.action),['cut-item']);

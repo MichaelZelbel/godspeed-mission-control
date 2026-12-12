@@ -79,7 +79,7 @@ const fs=require("fs"),[planFile,nText,sourcesOut,inboxOut]=process.argv.slice(1
 const plan=JSON.parse(fs.readFileSync(planFile,"utf8")),n=Number(nText),today=plan.days.find(d=>d.n===n);
 const at=plan.days.findIndex(d=>d.n===n);
 const phrases=[
- ["which plan should we back this quarter","[decide] "],["notes from the supplier call",""],["the invoice for the printer",""],
+ ["which plan should we back",""],["notes from the supplier call",""],["the invoice for the printer",""],
  ["a question about the lease",""],["draft agenda for the offsite",""],["photos from the site visit",""],
  ["feedback on the poster draft",""],["a reminder about the survey",""]];
 const events=["team review","budget walk-through","design critique","planning session","vendor demo","retro","customer call","quarter review"];
@@ -95,8 +95,11 @@ const item=(d,i)=>{
 const shown=plan.days.slice(0,at+1);
 const feed=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Makers of the week</title><link>https://example.invalid/</link><description>made up for a scenario</description>${shown.map(item).join("")}</channel></rss>`;
 fs.writeFileSync(sourcesOut,JSON.stringify({"/work.ics":{status:200,type:"text/calendar",body:event},"/maker-feed.xml":{status:200,type:"application/rss+xml",body:feed}}));
-const inbox=shown.map((d,i)=>({from:`${senders[i]} Example <${senders[i].toLowerCase()}@example.invalid>`,subject:`${d.mail} ${phrases[i][1]}${phrases[i][0]}`,
- text:`${d.mail} ${phrases[i][1]}${phrases[i][0]}. Please have a look when you can.`,date:d.day+"T04:00:00Z",id:"wom-mail-"+d.n}));
+// The first day mail asks for a decision: its subject ends at a question mark and its marker stands in the body, so
+// the headline the brief makes of it (the first clause) never carries the marker of the mail into brief_answers.
+const inbox=shown.map((d,i)=>({from:`${senders[i]} Example <${senders[i].toLowerCase()}@example.invalid>`,
+ subject:i===0?"[decide] which plan should we back?":`${d.mail} ${phrases[i][0]}`,
+ text:i===0?`${d.mail} Please pick a path for the quarter.`:`${d.mail} ${phrases[i][0]}. Please have a look when you can.`,date:d.day+"T04:00:00Z",id:"wom-mail-"+d.n}));
 fs.writeFileSync(inboxOut,JSON.stringify(inbox));
 '
 # The text of a brief as the notebook keeps it: the "text" of the day's record, wherever the answer holds it.
@@ -206,10 +209,11 @@ week_connects_the_model() {
     fail "Settings on the server refused the stand-in AI: $(tr -d '\n' <"$EVIDENCE/.provider.answer" | cut -c1-200)"
 }
 week_sources_are_set_up() {
-  week_settings language '{"operation":"language","language":"en"}'
-  week_settings calendar "$("$NODE" -e 'process.stdout.write(JSON.stringify({operation:"calendar-add",label:"Work",url:process.argv[1]}))' "$WEEK_CALENDAR_URL")"
-  week_settings area '{"operation":"area-save","area":{"id":"personal-ai","name":"Personal AI","stake":"I build a personal assistant and follow what makers of such tools announce.","languages":["en"]}}'
-  week_settings confirm "$("$NODE" -e 'process.stdout.write(JSON.stringify({operation:"confirm",area:"personal-ai",chosen:[{id:"personal-ai-makers",kind:"feed",label:"Makers of the week",url:process.argv[1],maker:true,lang:"en"}]}))' "$WEEK_FEED_URL")"
+  week_settings calendar "$("$NODE" -e 'process.stdout.write(JSON.stringify({op:"calendar-add",label:"Work",url:process.argv[1]}))' "$WEEK_CALENDAR_URL")"
+  week_settings area '{"op":"area-save","area":{"name":"Personal AI","stake":"I build a personal assistant and follow what makers of such tools announce.","languages":["en"]}}'
+  WEEK_AREA=$("$NODE" -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).area?.id||""))' "$EVIDENCE/settings-area.json")
+  [ -n "$WEEK_AREA" ] || fail 'Settings saved the area "Personal AI" and named no id for it'
+  week_settings confirm "$("$NODE" -e 'process.stdout.write(JSON.stringify({op:"confirm",area:process.argv[1],sources:[{kind:"feed",url:process.argv[2],site:"Makers of the week",label:"Makers of the week",maker:true}]}))' "$WEEK_AREA" "$WEEK_FEED_URL")"
 }
 
 # ------------------------------------------------------------------------------ one morning
@@ -226,6 +230,33 @@ week_telegram_has_keyboard() {
   server_telegram_record "$EVIDENCE/.keyboard-record.json" 2>/dev/null &&
     "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit((d.sent||[]).some(m=>Array.isArray(m.keyboard)&&m.keyboard.length)?0:1)' "$EVIDENCE/.keyboard-record.json"
 }
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+week_first_brief_is_there() {
+  week_brief_sent "$(week_day 1)" "$EVIDENCE/.first-brief.json"
+  "$NODE" -e "$BRIEF_TEXT" "$EVIDENCE/.first-brief.json" 2>/dev/null | grep -q .
+}
+# The brief is turned on the way a person does it (the setup form, which makes "Morning brief" at its hour,
+# in its zone and language, and "Brief collection" before it) and its first brief is written at once:
+# the first form comes first (goal, zone, delivery), then the sources, then the form with the brief's hour.
+week_turn_the_brief_on() {
+  server_remember_gateway
+  printf '{"goal":"Keep a quiet, steady morning routine","timezone":"Europe/Berlin","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
+  [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
+    fail "the installed notebook would not make its routines for the first goal: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
+  server_pause_all_jobs
+  server_settle_gateway
+  week_sources_are_set_up
+  printf '{"goal":"Keep a quiet, steady morning routine","timezone":"Europe/Berlin","delivery":"telegram","brief_at":"07:00","language":"en"}\n' >"$EVIDENCE/.setup.json"
+  [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup-brief.json")" = 200 ] ||
+    fail "the installed notebook would not turn the morning brief on: $(tr -d '\n' <"$EVIDENCE/setup-brief.json" | cut -c1-200)"
+  server_table jobs "$EVIDENCE/.jobs.json"
+  [ -n "$(server_job_id "$WEEK_BRIEF_JOB" "$EVIDENCE/.jobs.json")" ] || fail "the setup made no routine called \"$WEEK_BRIEF_JOB\""
+  [ -n "$(server_job_id "$WEEK_COLLECT_JOB" "$EVIDENCE/.jobs.json")" ] ||
+    fail "the setup made no routine called \"$WEEK_COLLECT_JOB\", so nothing collects before the brief"
+  wait_for 1500 'the first brief to be written' week_first_brief_is_there ||
+    fail 'the brief the setup started was not written within 1500 s'
+  server_pause_all_jobs
+}
 week_morning() { # <n> <previous n, or none>
   local n=$1 previous=$2 day moment
   day=$(week_day "$n")
@@ -240,9 +271,13 @@ week_morning() { # <n> <previous n, or none>
   week_start_sources
   week_start_mailbox
   week_start_telegram
-  if [ "$n" = 1 ]; then week_sources_are_set_up; fi
-  server_run_job "collection-$n" "$WEEK_COLLECT_JOB" 900
-  server_run_job "brief-$n" "$WEEK_BRIEF_JOB" 1800
+  if [ "$n" = 1 ]; then
+    week_turn_the_brief_on
+  else
+    # a brief is kept once a day, so each morning is a day the clock has moved to
+    server_run_job "collection-$n" "$WEEK_COLLECT_JOB" 900
+    server_run_job "brief-$n" "$WEEK_BRIEF_JOB" 1800
+  fi
   week_brief_sent "$day" "$EVIDENCE/brief-day-$n.json"
   in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-items\" 2>/dev/null && find . -type f | sort" >"$EVIDENCE/items-day-$n.txt" 2>/dev/null || : >"$EVIDENCE/items-day-$n.txt"
   in_server sh -c "cat \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-items/status.json\"" >"$EVIDENCE/collection-day-$n.json" 2>/dev/null || : >"$EVIDENCE/collection-day-$n.json"
@@ -280,28 +315,11 @@ act() {
   week_start_ai
   week_connects_the_model
 
-  phase 'Telegram, connected to its stand-in, and the brief in Berlin'
+  phase 'Telegram, connected to its stand-in, with the installation in Berlin'
+  export GODSPEED_SCENARIO_TIMEZONE=Europe/Berlin
   server_telegram_setup without-ai
   WEEK_TELEGRAM=yes
-  week_start_ai
-  server_remember_gateway
-  printf '{"goal":"Keep a quiet, steady morning routine","timezone":"Europe/Berlin","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
-  [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
-    fail "the installed notebook would not make its routines for the first goal: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
-  server_pause_all_jobs
-  server_settle_gateway
   WEEK_COMPOSE+=("$SERVER_DIR/compose.scenario-telegram.yaml")
-  server_table jobs "$EVIDENCE/.jobs.json"
-  [ -n "$(server_job_id "$WEEK_BRIEF_JOB" "$EVIDENCE/.jobs.json")" ] || {
-    printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-ask.json"
-    [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
-      fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
-    server_pause_all_jobs
-    server_table jobs "$EVIDENCE/.jobs.json"
-  }
-  [ -n "$(server_job_id "$WEEK_BRIEF_JOB" "$EVIDENCE/.jobs.json")" ] || fail "the server has no routine called \"$WEEK_BRIEF_JOB\""
-  [ -n "$(server_job_id "$WEEK_COLLECT_JOB" "$EVIDENCE/.jobs.json")" ] ||
-    fail "the server has no routine called \"$WEEK_COLLECT_JOB\", so nothing collects before the brief"
 
   for n in $WEEK_DAYS; do
     week_morning "$n" "$previous"

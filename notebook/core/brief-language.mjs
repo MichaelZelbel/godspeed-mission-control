@@ -6,7 +6,11 @@
 // repair and every check each date with its weekday in one language it chose, and itself refuses a
 // sentence that gives a date the wrong weekday or is written in another language.
 
-export const LANGUAGES=Object.freeze({en:'English',de:'German'});
+// The 13 languages of the brief (release 2.0.0-beta.44). English and German keep their written-out
+// names and day forms exactly; the other eleven take weekday and month names from the JavaScript
+// runtime's Intl.DateTimeFormat with the locale below (Gregorian calendar, Latin digits).
+export const LANGUAGES=Object.freeze({en:'English',es:'Spanish',pt:'Portuguese',fr:'French',de:'German',it:'Italian',nl:'Dutch',hi:'Hindi',ja:'Japanese',ko:'Korean',id:'Indonesian',tr:'Turkish',ar:'Arabic'});
+const LOCALES={es:'es-ES',pt:'pt-BR',fr:'fr-FR',it:'it-IT',nl:'nl-NL',hi:'hi-IN',ja:'ja-JP',ko:'ko-KR',id:'id-ID',tr:'tr-TR',ar:'ar-SA'};
 const WEEKDAYS={en:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],de:['Sonntag','Montag','Dienstag','Mittwoch','Donnerstag','Freitag','Samstag']};
 const MONTHS={en:['January','February','March','April','May','June','July','August','September','October','November','December'],de:['Januar','Februar','März','April','Mai','Juni','Juli','August','September','Oktober','November','Dezember']};
 
@@ -18,13 +22,48 @@ export function briefLanguage(store){
  return Object.hasOwn(LANGUAGES,code)?code:'en';
 }
 
+// Saves the brief's language in the installation settings; a code that is not one of the 13 is refused.
+// Setup and Settings call this.
+export function setBriefLanguage(store,code){
+ const value=String(code||'').trim().toLowerCase();
+ if(!Object.hasOwn(LANGUAGES,value))throw new Error('The brief cannot be written in "'+code+'"; the languages are '+Object.keys(LANGUAGES).join(', ')+'.');
+ store.save('settings',{id:'installation',language:value});
+ return value;
+}
+
 const shift=(day,days)=>new Date(Date.parse(day+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
-export const weekdayOf=(day,language='en')=>WEEKDAYS[language][new Date(day+'T00:00:00Z').getUTCDay()];
+const formatter=(language,options)=>new Intl.DateTimeFormat(LOCALES[language]+'-u-ca-gregory-nu-latn',{timeZone:'UTC',...options});
+const utc=(y,m,d)=>new Date(Date.UTC(y,m-1,d));
+// The weekday and month names of a language other than English and German, from Intl (Sunday first).
+const NAMES=new Map();
+function namesOf(language){
+ if(!NAMES.has(language)){
+  const weekday=formatter(language,{weekday:'long'}),short=formatter(language,{weekday:'narrow'}),month=formatter(language,{month:'long'});
+  NAMES.set(language,{weekdays:Array.from({length:7},(_,i)=>weekday.format(utc(2026,12,6+i))),narrow:Array.from({length:7},(_,i)=>short.format(utc(2026,12,6+i))),months:Array.from({length:12},(_,i)=>month.format(utc(2026,i+1,15)))});
+ }
+ return NAMES.get(language);
+}
+export const weekdayOf=(day,language='en')=>(WEEKDAYS[language]||namesOf(language).weekdays)[new Date(day+'T00:00:00Z').getUTCDay()];
+
+// A month and day without the year, in the language's usual form: "4 December", "4. Dezember",
+// "4 de diciembre", "12月4日".
+export function dayAndMonth(day,language='en'){
+ const [y,m,d]=day.split('-').map(Number);
+ if(language==='en')return d+' '+MONTHS.en[m-1];
+ if(language==='de')return d+'. '+MONTHS.de[m-1];
+ return formatter(language,{day:'numeric',month:'long'}).format(utc(y,m,d));
+}
 
 // A day in words, the same however the machine's date library writes dates: "Tuesday 8 December",
 // "Dienstag, 8. Dezember", with " 2027" when the year is asked for.
 export function dayInWords(day,language='en',{year=false}={}){
- const [y,m,d]=day.split('-').map(Number),weekday=weekdayOf(day,language),month=MONTHS[language][m-1];
+ const [y,m,d]=day.split('-').map(Number);
+ if(language!=='en'&&language!=='de'){
+  // Japanese writes "12月8日(火)"; every other language takes the runtime's own full date.
+  if(language==='ja')return (year?y+'年':'')+m+'月'+d+'日('+namesOf('ja').narrow[utc(y,m,d).getUTCDay()]+')';
+  return formatter(language,{weekday:'long',day:'numeric',month:'long',...(year?{year:'numeric'}:{})}).format(utc(y,m,d));
+ }
+ const weekday=weekdayOf(day,language),month=MONTHS[language][m-1];
  return (language==='de'?weekday+', '+d+'. '+month:weekday+' '+d+' '+month)+(year?' '+y:'');
 }
 
@@ -36,7 +75,8 @@ export function calendar(today,language='en'){
 }
 
 // A sentence ends at . ! or ?, but not after a day number ("7. Dezember") or a list number ("1. Spend").
-const SPLIT=/(?<!\b\d{1,2}\.)(?<=[.!?])\s+/;
+// Japanese and Chinese full stops end a sentence without a space after them.
+const SPLIT=/(?<!\b\d{1,2}\.)(?<=[.!?।؟])\s+|(?<=[。！？])\s*/;
 const sentencesOf=line=>line.split(SPLIT).filter(s=>s.trim());
 const DAY_INDEX=new Map(Object.values(WEEKDAYS).flatMap(names=>names.map((name,i)=>[name.toLowerCase(),i])));
 const WEEKDAY=new RegExp('\\b('+[...DAY_INDEX.keys()].join('|')+')\\b','gi');
@@ -62,17 +102,43 @@ function dateOf([year,month,day],today){
  return [base-1,base,base+1].map(y=>iso(y,month,day)).find(date=>date&&date>=from&&date<=to)||null;
 }
 // Only separators between a weekday and its date: "Monday, 7 December", "Montag, den 7. Dezember",
-// "7 December (Monday)", "today, Tuesday".
-const JOINED=/^[\s,(]*(?:(?:the|den|der|am|on)\s+)?$/i,JOINED_AFTER=/^[\s,]*\(?\s*$/;
+// "7 December (Monday)", "today, Tuesday", "martes 8 de diciembre", "12月8日(火)".
+const JOINED=/^[\s,、，،:(（]*(?:(?:the|den|der|am|on|el|le|il|lo|o|op|het|di|du|em|no|pada|hari|tanggal)\s+)?$/i,JOINED_AFTER=/^[\s,、，،]*[(（]?\s*$/;
 const RELATIVE=[[/\b(today|heute)\b/gi,0],[/\b(yesterday|gestern)\b/gi,-1],[/\b(tomorrow)\b/gi,1]];
+
+// What a language other than English and German adds to the checks (English and German are always
+// checked, as before): its weekday names, found without word boundaries in Japanese and Korean, and the
+// forms its dates are written in. null for English and German.
+const EXTRA=new Map();
+const escape=value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+function extraOf(language){
+ if(language==='en'||language==='de'||!Object.hasOwn(LANGUAGES,language))return null;
+ if(EXTRA.has(language))return EXTRA.get(language);
+ const {weekdays,narrow,months}=namesOf(language),index=new Map(weekdays.map((name,i)=>[name.toLowerCase(),i]));
+ let weekday,dates;
+ if(language==='ja'||language==='ko'){
+  narrow.forEach((name,i)=>index.set(name,i));
+  // The long name ("火曜日", "화요일") anywhere; the one-character name only in brackets, as in "12月8日(火)".
+  weekday=new RegExp(weekdays.map(escape).join('|')+'|(?<=[(（])['+narrow.join('')+'](?=[)）])','g');
+  dates=[{re:language==='ja'?/(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日/g:/(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일/g,parts:m=>[m[1]?+m[1]:null,+m[2],+m[3]]}];
+ }else{
+  const edge=['(?<![\\p{L}\\p{M}])','(?![\\p{L}\\p{M}])'],monthIndex=new Map(months.map((name,i)=>[name.toLowerCase(),i+1])),monthNames=[...monthIndex.keys()].sort((a,b)=>b.length-a.length).map(escape).join('|');
+  weekday=new RegExp(edge[0]+'('+weekdays.map(name=>escape(name.toLowerCase())).sort((a,b)=>b.length-a.length).join('|')+')'+edge[1],'giu');
+  dates=[{re:new RegExp('(?<![\\p{L}\\p{M}\\d])(\\d{1,2})(?:er|º|\\.)?\\s+(?:de\\s+|del\\s+|d[\'’]\\s*)?('+monthNames+')'+edge[1]+'(?:\\s+(?:de\\s+)?(\\d{4}))?','giu'),parts:m=>[m[3]?+m[3]:null,monthIndex.get(m[2].toLowerCase()),+m[1]]}];
+ }
+ const value={index,weekday,dates};
+ EXTRA.set(language,value);
+ return value;
+}
 
 // The sentences of a text that give a date a weekday it does not have: [{sentence, date, said, weekday}].
 export function weekdayErrors(text,today,language='en'){
- const out=[];
+ const out=[],extra=extraOf(language);
  for(const sentence of String(text||'').split(/\r?\n/).flatMap(sentencesOf)){
   const days=[...sentence.matchAll(WEEKDAY)].map(m=>({index:m.index,end:m.index+m[0].length,said:m[0],day:DAY_INDEX.get(m[0].toLowerCase())}));
+  if(extra)for(const m of sentence.matchAll(extra.weekday))days.push({index:m.index,end:m.index+m[0].length,said:m[0],day:extra.index.get(m[0].toLowerCase())});
   if(!days.length)continue;
-  const dates=[...DATES.flatMap(({re,parts})=>[...sentence.matchAll(re)].map(m=>({index:m.index,end:m.index+m[0].length,date:dateOf(parts(m),today)}))),
+  const dates=[...[...DATES,...(extra?.dates||[])].flatMap(({re,parts})=>[...sentence.matchAll(re)].map(m=>({index:m.index,end:m.index+m[0].length,date:dateOf(parts(m),today)}))),
    ...RELATIVE.flatMap(([re,offset])=>[...sentence.matchAll(re)].map(m=>({index:m.index,end:m.index+m[0].length,date:shift(today,offset)})))].filter(d=>d.date);
   for(const day of days){
    const date=dates.find(d=>d.index>=day.end&&JOINED.test(sentence.slice(day.end,d.index)))||dates.find(d=>d.end<=day.index&&JOINED_AFTER.test(sentence.slice(d.end,day.index)));
@@ -96,8 +162,19 @@ const COMMON={
 const CAP='\\p{Lu}[\\p{L}\\p{M}\'’-]*';
 const JOIN='(?:auf|des|der|die|das|dem|den|von|vom|bei|für|zum|zur|und|im|am|an|in|of|the|and|for|on|at|de|la|du|van)';
 const NAME=new RegExp('(?<=\\p{L}[\\p{L},]*\\s+)'+CAP+'(?:\\s+'+CAP+')*(?:(?:\\s+'+JOIN+'){1,2}\\s+'+CAP+'(?:\\s+'+CAP+')*)+','gu');
-export function languageOf(sentence){
+// In a brief in any other language the same words are judged more strictly: only the words that are
+// plainly English or plainly German count, and three of them, so a Dutch or Indonesian sentence that
+// shares "is" or "of" with English is never taken for English.
+const STRICT={
+ en:/\b(the|and|with|your|you|this|that|not|from|have|has|had|will|been|there|what|which|today|yesterday|are|were|for|steps|hours|sleep|recorded|walked|ready|needs?)\b/gi,
+ de:/\b(und|nicht|ist|sind|wurde|wurden|ein|eine|einen|einem|einer|mit|für|auf|heute|gestern|ich|auch|noch|nur|schon|aber|oder|wenn|dass|sich|Schritte|Stunden|Schlaf|aufgezeichnet|nächste|nächsten|gelaufen|bereit)\b/gi,
+};
+export function languageOf(sentence,language='en'){
  const plain=String(sentence).replace(/https?:\/\/\S+/g,' ').replace(/"[^"]*"|“[^”]*”|„[^“”]*[“”]|«[^»]*»/g,' ').replace(NAME,' ');
+ if(language!=='en'&&language!=='de'){
+  const en=(plain.match(STRICT.en)||[]).length,de=(plain.match(STRICT.de)||[]).length;
+  return de>=3&&de>=3*en?'de':en>=3&&en>=3*de?'en':null;
+ }
  const en=(plain.match(COMMON.en)||[]).length,de=(plain.match(COMMON.de)||[]).length;
  // One language clearly ahead, or it is not told: a wrong cut costs the person a true sentence.
  if(de>=2&&de>=2*en)return 'de';
@@ -107,7 +184,7 @@ export function languageOf(sentence){
 
 // The sentences of a text written in another language than the note's: [{sentence, language}].
 export function languageErrors(text,language='en'){
- return String(text||'').split(/\r?\n/).flatMap(sentencesOf).map(sentence=>({sentence,language:languageOf(sentence)})).filter(s=>s.language&&s.language!==language);
+ return String(text||'').split(/\r?\n/).flatMap(sentencesOf).map(sentence=>({sentence,language:languageOf(sentence,language)})).filter(s=>s.language&&s.language!==language);
 }
 
 // The text without these sentences: {text, cut}. Lines left empty go, and blank lines stay single.
