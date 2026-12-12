@@ -3,6 +3,10 @@ import {Store} from '../core/records/store.mjs';import {QueryService} from '../c
 import {addonCommand} from '../core/native-personal.mjs';
 import {sentNote,sentNotes,sentDrafts} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
+// The clock of this file: every new Date() and Date.now() starts at 8 December 2026 and then runs on, so the
+// fixed dates below (the 2027 deadlines) stay in the future whatever the real day is.
+{const Real=Date,start=Real.parse('2026-12-08T08:00:00Z'),began=Real.now(),current=()=>start+(Real.now()-began);
+ globalThis.Date=class extends Real{constructor(...args){if(args.length===0)super(current());else super(...args);}static now(){return current();}};}
 const CLOSE=/\n\nRead: [^\n]*$/;
 
 // A morning briefing is never lost because of one sentence (issue #117). All data is made up.
