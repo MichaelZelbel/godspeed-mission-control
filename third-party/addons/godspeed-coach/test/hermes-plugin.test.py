@@ -1,6 +1,7 @@
 # From Godspeed Mission Control (notebook/test/habit-progress-plugin.test.py), which runs it against its bundled copy
 # of this plugin; here it runs against this repository's. Run: npm run test:hermes
 """Hermes attachment hooks, with synthetic tool results and no Telegram connection."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -34,6 +35,7 @@ class ProgressHooks(unittest.TestCase):
         self.addCleanup(self.route_patch.stop)
         plugin._progress_pending.clear()
         plugin._progress_telegram.clients.clear()
+        plugin._progress_telegram.silent = None
         plugin._output_bus.append = plugin.on_progress_reply
         if hasattr(plugin._output_bus, "voice_transform"):
             del plugin._output_bus.voice_transform
@@ -124,6 +126,34 @@ class ProgressHooks(unittest.TestCase):
             self.assertEqual(self.reply(), "Repaired text.")
             self.assertIsNone(self.reply())
             deliver.assert_called_once_with("habit-example", route, "example-session:example-turn", "en")
+
+    def hand_over(self, running):
+        """A Telegram app the gateway handed over, as the plugin records it (one per adapter)."""
+        loop = asyncio.new_event_loop()
+        self.addCleanup(loop.close)
+        plugin._progress_telegram.clients[id(loop)] = (types.SimpleNamespace(running=running), loop)
+
+    def test_no_running_telegram_app_still_sends_the_picture_as_media(self):
+        # Failed connection attempts leave apps that never ran: no native client can send.
+        self.hand_over(False)
+        self.hand_over(False)
+        with self.assertLogs("godspeed-coach", "WARNING"):
+            self.observe()
+            self.assertIn("MEDIA:" + str(self.png.resolve()), self.reply())
+            self.assertIsNone(self.reply())
+
+    def test_attempted_native_send_is_never_replayed_as_media(self):
+        plugin._progress_telegram.clients["synthetic"] = object()
+        for attempted in (True, False):
+            with patch.object(plugin._progress_telegram, "deliver", return_value=attempted):
+                self.observe()
+                self.assertNotIn("MEDIA:", self.reply())
+
+    def test_native_client_that_cannot_send_leaves_the_picture_to_media(self):
+        plugin._progress_telegram.clients["synthetic"] = object()
+        with patch.object(plugin._progress_telegram, "deliver", return_value=None):
+            self.observe()
+            self.assertIn("MEDIA:", self.reply())
 
     def test_native_invalid_route_suppresses_private_photo(self):
         plugin._progress_telegram.clients["synthetic"] = object()

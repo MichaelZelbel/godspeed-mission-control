@@ -11,6 +11,8 @@ import types
 import unittest
 import subprocess
 import shutil
+import threading
+import time
 from unittest.mock import AsyncMock, Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "hermes/plugin/godspeed-coach/telegram_progress.py"
@@ -269,6 +271,141 @@ if(process.argv[2]==='paused')setStatus(habit,'paused','2026-10-12');
             self.assertIsNone(self.bridge.route("different-session"))
             values["CHAT_TYPE"] = "group"
             self.assertIsNone(self.bridge.route("s1"))
+
+
+class App:
+    """python-telegram-bot's Application as far as the plugin uses it. PTB sets `running` in start()
+    and clears it in stop(); Hermes starts an app only once its connection worked."""
+
+    def __init__(self):
+        self.bot = types.SimpleNamespace(id=1112, send_photo=AsyncMock(return_value=types.SimpleNamespace(message_id=9)),
+                                         edit_message_media=AsyncMock(), edit_message_caption=AsyncMock(),
+                                         edit_message_reply_markup=AsyncMock())
+        self.handlers, self.running = [], False
+
+    def add_handler(self, handler):
+        self.handlers.append(handler)
+
+
+class Adapter:
+    """Hermes' Telegram adapter: one object per bot, handed to the factory with each app it builds."""
+
+
+class Reconnect(unittest.TestCase):
+    """A gateway that starts before Telegram can be reached: Hermes builds a new app for every
+    connection attempt, hands each one to the plugins, and starts only the one that connected."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="fictional-habit-reconnect-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.image = self.root / "example.png"
+        self.image.write_bytes(b"fictional PNG")
+        self.bridge = module.ProgressTelegram(lambda: str(self.root), lambda: str(self.root / "renderer.mjs"))
+        self.route = {"ownerId": "31415", "userId": "31415", "chatId": "31415", "chatType": "private"}
+        self.buttons = [{"text": "I did it", "callbackData": "gsh1:" + "a" * 32}]
+        self.habit = {"id": "habit-fictional", "progress": {"version": 1}}
+        self.env = patch.dict(os.environ, TELEGRAM_ALLOWED_USERS="31415")
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        modules = {"telegram": types.SimpleNamespace(InlineKeyboardButton=Button, InlineKeyboardMarkup=Keyboard, InputMediaPhoto=Photo),
+                   "telegram.ext": types.SimpleNamespace(CallbackQueryHandler=Handler)}
+        self.sdk = patch.dict("sys.modules", modules)
+        self.sdk.start()
+        self.addCleanup(self.sdk.stop)
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.addCleanup(self.loop.call_soon_threadsafe, self.loop.stop)
+
+    def hand(self, adapter, connected=True):
+        """The gateway hands a new app to the plugin on its own loop, then starts it if it connected."""
+        app = App()
+
+        async def wire():
+            self.bridge.factory(app, adapter)
+        asyncio.run_coroutine_threadsafe(wire(), self.loop).result(5)
+        app.running = connected
+        return app
+
+    def service(self, command, **payload):
+        if command == "issue":
+            return {"ok": True, "habit": self.habit, "buttons": self.buttons}
+        return {"ok": True, "habit": self.habit, "buttons": [], "notice": "Saved for today."}
+
+    def deliver(self):
+        # Hermes runs its finalizers in executor threads, never on the Telegram loop.
+        with patch.object(self.bridge, "call", side_effect=self.service), \
+             patch.object(self.bridge, "render", return_value=(str(self.image), "Reading")):
+            return self.bridge.deliver("habit-fictional", self.route, "session:turn", "en")
+
+    def test_after_two_failed_attempts_the_working_app_sends_and_answers_a_press(self):
+        adapter = Adapter()
+        failed = [self.hand(adapter, connected=False), self.hand(adapter, connected=False)]
+        working = self.hand(adapter)
+        self.assertTrue(self.deliver())
+        working.bot.send_photo.assert_awaited_once()
+        self.assertIsNotNone(working.bot.send_photo.call_args.kwargs["reply_markup"])
+        for app in failed:
+            app.bot.send_photo.assert_not_awaited()
+        message = types.SimpleNamespace(message_id=9, chat=types.SimpleNamespace(id=31415, type="private"),
+                                        from_user=types.SimpleNamespace(id=1112), forward_origin=None,
+                                        reply_markup=Keyboard([[Button("I did it", self.buttons[0]["callbackData"])]]))
+        query = types.SimpleNamespace(id="callback-example", message=message, data=self.buttons[0]["callbackData"],
+                                      from_user=types.SimpleNamespace(id=31415), answer=AsyncMock())
+        handler = next(h for h in working.handlers if h.pattern == r"^gsh1:")
+        with patch.object(self.bridge, "call", side_effect=self.service), \
+             patch.object(self.bridge, "render", return_value=(str(self.image), "Reading")):
+            asyncio.run_coroutine_threadsafe(handler.callback(types.SimpleNamespace(callback_query=query),
+                                                              types.SimpleNamespace(bot=working.bot)), self.loop).result(5)
+        query.answer.assert_awaited_once()
+        working.bot.edit_message_media.assert_awaited_once()
+
+    def test_two_bots_running_at_once_get_no_guess(self):
+        adapters = [Adapter(), Adapter()]  # the gateway keeps both alive
+        apps = [self.hand(adapter) for adapter in adapters]
+        with self.assertLogs("godspeed-coach", "WARNING") as logged:
+            self.assertIsNone(self.deliver())
+        self.assertEqual(len(logged.output), 1, logged.output)
+        self.assertIn("2 Telegram apps are running", logged.output[0])
+        for app in apps:
+            app.bot.send_photo.assert_not_awaited()
+
+    def test_a_released_adapter_never_hands_its_record_to_another_bot(self):
+        for _ in range(2):
+            self.hand(Adapter())  # nothing else holds the adapter, as with one the gateway let go
+        self.assertEqual(len(self.bridge.clients), 2)
+
+    def test_a_reconnect_with_a_new_adapter_replaces_the_app_that_stopped(self):
+        lost, retry = Adapter(), Adapter()
+        first = self.hand(lost)
+        first.running = False  # disconnect() stops the app
+        second = self.hand(retry)
+        self.assertIs(self.bridge.client()[0], second)
+        self.assertTrue(self.deliver())
+        first.bot.send_photo.assert_not_awaited()
+        second.bot.send_photo.assert_awaited_once()
+
+    def test_why_nothing_can_be_sent_is_logged_once_per_change_or_minute(self):
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time)
+
+        def reasons(*steps):
+            with patch.object(module, "time", clock), self.assertLogs("godspeed-coach", "DEBUG") as logged:
+                module.log.debug("asked")
+                for step in steps:
+                    step()
+                    self.bridge.client()
+            return [line.split("no habit button can be sent: ", 1)[1] for line in logged.output if "no habit button can be sent: " in line]
+
+        def wait(seconds):
+            return lambda: now.__setitem__(0, now[0] + seconds)
+        nothing = lambda: None
+        self.assertEqual(reasons(nothing, nothing, wait(30), wait(31)),
+                         ["no Telegram app was handed over yet", "no Telegram app was handed over yet"])
+        adapter = Adapter()
+        self.assertEqual(reasons(lambda: self.hand(adapter, connected=False), nothing),
+                         ["no Telegram app is running (1 handed over)"])
+        self.assertEqual(reasons(lambda: self.hand(adapter)), [])
 
 
 if __name__ == "__main__":
