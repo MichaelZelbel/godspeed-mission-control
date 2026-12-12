@@ -36,9 +36,17 @@ services:
     image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     restart: unless-stopped
     command: ["caddy", "reverse-proxy", "--from", "${GODSPEED_HOST:?Enter your VPS hostname without https://}", "--to", "godspeed:47831"]
+    # On every address of this server, as "80:80" and "443:443" did. The one-line installer can
+    # publish both on one address instead (GODSPEED_PUBLISH_ADDRESS in its .env; install.sh says when).
     ports:
-      - "80:80"
-      - "443:443"
+      - target: 80
+        published: "80"
+        protocol: tcp
+        host_ip: ${GODSPEED_PUBLISH_ADDRESS:-}
+      - target: 443
+        published: "443"
+        protocol: tcp
+        host_ip: ${GODSPEED_PUBLISH_ADDRESS:-}
     volumes:
       - godspeed-certificates:/data
       - godspeed-proxy-config:/config

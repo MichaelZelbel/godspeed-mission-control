@@ -3,7 +3,8 @@
 #
 #   bash docker/server/test.sh          the parts that need no Docker: the sslip.io address, which
 #                                       version the stage file names and the refusals around it,
-#                                       the busy-port and certificate-timeout messages, the systems
+#                                       the busy-port and certificate-timeout messages, the one
+#                                       address the web ports are published on, the systems
 #                                       it installs Docker on, waiting while the server installs
 #                                       its own updates, Docker's installer tried three times with
 #                                       a stand-in for get.docker.com, and godspeed-update with a
@@ -135,6 +136,7 @@ run_stage() {
     read_stage '$WORK/stage-work'
     [ ! -f \"\$DIR/.env\" ] || TRY=\"\$(sed -n 's/^GODSPEED_IMAGE=//p' \"\$DIR/.env\" | tail -1)\"
     decide_image
+    decide_publish
     write_env localhost $CODE"
 }
 env_line() { grep -qx "$1" "$WORK/run/.env"; }
@@ -204,6 +206,35 @@ expect_out "a GODSPEED_IMAGE that names something else stops the run in one sent
   'GODSPEED_IMAGE should name one version of Godspeed Mission Control' \
   run_stage clean - docker.io/evil/image:latest -
 
+# The one address the web page is published on (GODSPEED_PUBLISH_ADDRESS, #1515): none by default,
+# written to .env when asked, kept by a later run and by godspeed-update (which runs the installer
+# with GODSPEED_IMAGE=release and nothing else of the kind), and gone again with "all".
+run_stage clean - - - >/dev/null 2>&1
+check "without GODSPEED_PUBLISH_ADDRESS, .env names no address: every address, as before" \
+  bash -c "! grep -q '^GODSPEED_PUBLISH_ADDRESS' '$WORK/run/.env'"
+GODSPEED_PUBLISH_ADDRESS=127.0.0.1 run_stage clean - - - >/dev/null 2>&1
+kept="$(cat "$WORK/run/.env" 2>/dev/null)"
+check "GODSPEED_PUBLISH_ADDRESS=127.0.0.1 is written to .env" env_line 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1'
+run_stage clean - - "$kept" >/dev/null 2>&1
+check "and a later run without it stays on that address" env_line 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1'
+run_stage clean - release "$kept" >/dev/null 2>&1
+check "and so does godspeed-update's run of the installer" env_line 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1'
+check "godspeed-update passes no address of its own, so the kept one stands" bash -c "! grep -q 'GODSPEED_PUBLISH_ADDRESS' docker/server/update.sh"
+GODSPEED_PUBLISH_ADDRESS=all run_stage clean - - "$kept" >/dev/null 2>&1
+check "GODSPEED_PUBLISH_ADDRESS=all goes back to every address" bash -c "[ -s '$WORK/run/.env' ] && ! grep -q '^GODSPEED_PUBLISH_ADDRESS' '$WORK/run/.env'"
+expect_out "an address that is not one stops the run in one sentence, nothing changed" \
+  '^GODSPEED_PUBLISH_ADDRESS should be one IPv4 address of this server, like 127\.0\.0\.1, or all\. Nothing was changed\.$' \
+  lib 'GODSPEED_PUBLISH_ADDRESS="127.0.0.1:443"; decide_publish'
+expect_out "compose reads the address from .env only, never from the environment the line was started in" '^none 127\.0\.0\.1$' \
+  lib 'GODSPEED_PUBLISH_ADDRESS=127.0.0.1; export GODSPEED_PUBLISH_ADDRESS; decide_publish; printf "%s %s" "${GODSPEED_PUBLISH_ADDRESS:-none}" "$PUBLISH"'
+check "sudo is handed the setting with the others" grep -qE 'for v in .*GODSPEED_PUBLISH_ADDRESS' docker/server/install.sh
+expect_out "the HTTPS wait asks the one address the page is published on" '^localhost:443:127\.0\.0\.9$' \
+  lib 'PUBLISH=127.0.0.9; curl() { while [ "$#" -gt 0 ]; do [ "$1" = --resolve ] && printf "%s\n" "$2"; shift; done; }; https_ready localhost'
+expect_out "and 127.0.0.1 when it is published on every address, as before" '^localhost:443:127\.0\.0\.1$' \
+  lib 'curl() { while [ "$#" -gt 0 ]; do [ "$1" = --resolve ] && printf "%s\n" "$2"; shift; done; }; https_ready localhost'
+check "compose.yaml publishes 80 and 443 on the address .env names, empty being every address" \
+  test "$(grep -cxF '        host_ip: ${GODSPEED_PUBLISH_ADDRESS:-}' docker/hostinger/compose.yaml)" = 2
+
 refused "a version on the stage's own withdrawn list is refused, nothing changed" \
   "^Godspeed Mission Control $STAGE_VER was taken back and cannot be installed\. .*nothing was changed\.$" own-withdrawn
 refused "a version on the public stage's withdrawn list is refused, nothing changed" \
@@ -236,6 +267,27 @@ if docker compose version >/dev/null 2>&1; then
     check "docker compose config of $f names the stage's image for godspeed, Caddy as pinned" \
       bash -c "printf '%s\n' \"\$1\" | grep -qF 'image: $STAGE_IMG' && printf '%s\n' \"\$1\" | grep -qE 'image: caddy:[0-9.]+-alpine@sha256:[0-9a-f]{64}' && ! printf '%s\n' \"\$1\" | grep -q 'GODSPEED_SERVER_IMAGE'" _ "$rendered"
   done
+  # The web ports as Docker reads them (#1515): without an address exactly what "80:80" and
+  # "443:443" gave before, every address; with GODSPEED_PUBLISH_ADDRESS in .env, both on that one.
+  https_ports() { # <compose file> <.env>: the https service's ports, one "address port:target/protocol" a line
+    docker compose -f "$1" --env-file "$2" config --format json 2>/dev/null | python3 -c '
+import json, sys
+for p in sorted(json.load(sys.stdin)["services"]["https"]["ports"], key=lambda p: p["target"]):
+    print("%s %s:%s/%s" % (p.get("host_ip") or "every-address", p["published"], p["target"], p.get("protocol") or "tcp"))'
+  }
+  sed 's#^      - target: 80$#      - "80:80"#; s#^      - target: 443$#      - "443:443"#; /^        published: /d; /^        protocol: tcp$/d; /^        host_ip: /d' \
+    docker/hostinger/compose.yaml > "$WORK/compose-before.yaml"
+  check "the ports as they were before are the reference: 80:80 and 443:443" \
+    bash -c "grep -qxF '      - \"80:80\"' '$WORK/compose-before.yaml' && grep -qxF '      - \"443:443\"' '$WORK/compose-before.yaml'"
+  run_stage clean - - - >/dev/null 2>&1
+  before="$(https_ports "$WORK/compose-before.yaml" "$WORK/run/.env")"
+  every="$(https_ports docker/hostinger/compose.yaml "$WORK/run/.env")"
+  check "without an address Docker publishes both ports exactly as 80:80 and 443:443 did" \
+    test "$before" = "$every" -a "$every" = "$(printf 'every-address 80:80/tcp\nevery-address 443:443/tcp')"
+  GODSPEED_PUBLISH_ADDRESS=127.0.0.1 run_stage clean - - - >/dev/null 2>&1
+  one="$(https_ports docker/hostinger/compose.yaml "$WORK/run/.env")"
+  check "with GODSPEED_PUBLISH_ADDRESS=127.0.0.1 in .env, both on 127.0.0.1 only" \
+    test "$one" = "$(printf '127.0.0.1 80:80/tcp\n127.0.0.1 443:443/tcp')"
 else
   echo "SKIP  docker compose config of the two compose files (no Docker here)"
 fi
@@ -468,6 +520,50 @@ expect_out "a busy port stops with one sentence naming it" "Another program on t
 check "and the program holding it still runs" kill -0 "$holder"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 check "a free port passes" lib "check_ports $port"
+
+# Published on one address (#1515). On some of GitHub's machines GitHub's own outbound-proxy holds
+# 127.0.0.2:443, and on Linux that keeps any program from taking 443 on all addresses, though not on
+# 127.0.0.1. ss's own lines first, in every shape it prints an address in, so this part runs
+# anywhere: a normal install counts every listener, as before; one published on 127.0.0.1 counts
+# only those on 127.0.0.1 itself (also IPv4-mapped or with an interface) or on all addresses.
+ss_says() { # <local address:port>...: a stand-in for ss, listing one listener on each
+  local l out=''
+  for l in "$@"; do out+="LISTEN 0 4096 $l 0.0.0.0:* users:((\"holder\",pid=7,fd=3))"$'\n'; done
+  printf 'ss() { printf %%s %q; }' "$out"
+}
+for shape in 127.0.0.2:443 0.0.0.0:443 '*:443' '[::]:443' 127.0.0.1:443 '127.0.0.1%lo:443' '[::ffff:127.0.0.1]:443'; do
+  expect_out "a listener on $shape stops a normal install with the same sentence as before" \
+    '^Another program on this server already uses port 443 \(holder\)\. Godspeed Mission Control needs ports 80 and 443' \
+    lib "$(ss_says "$shape"); check_ports 443"
+done
+check "a listener on 127.0.0.2 does not stop an install published on 127.0.0.1" \
+  lib "$(ss_says 127.0.0.2:443 '[::1]:443' 10.0.0.5:443); GODSPEED_PUBLISH_ADDRESS=127.0.0.1; decide_publish; check_ports 80 443"
+for shape in 0.0.0.0:443 '*:443' '[::]:443' 127.0.0.1:443 '127.0.0.1%lo:443' '[::ffff:127.0.0.1]:443'; do
+  expect_out "a listener on $shape does stop it, naming the address and the program" \
+    '^Another program on this server already uses port 443 on 127\.0\.0\.1 \(holder\)\. ' \
+    lib "$(ss_says 127.0.0.2:443 "$shape"); GODSPEED_PUBLISH_ADDRESS=127.0.0.1; decide_publish; check_ports 443"
+done
+# The same with real listeners, where this machine has ss and can listen on 127.0.0.2 (Linux).
+if command -v ss >/dev/null 2>&1 && python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.2",0))' 2>/dev/null; then
+  port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+  python3 -c "import socket,time;s=socket.socket();s.bind(('127.0.0.2',$port));s.listen();time.sleep(30)" &
+  holder=$!
+  sleep 1
+  expect_out "a program on 127.0.0.2 stops a normal install exactly as before" \
+    "^Another program on this server already uses port $port( \\(python3[^)]*\\))?\\. Godspeed Mission Control needs ports 80 and 443" lib "check_ports $port"
+  check "and does not stop an install published on 127.0.0.1" lib "GODSPEED_PUBLISH_ADDRESS=127.0.0.1; decide_publish; check_ports $port"
+  check "where the port really is free to take" python3 -c "import socket;s=socket.socket();s.bind(('127.0.0.1',$port));s.listen()"
+  check "and the program holding 127.0.0.2 still runs" kill -0 "$holder"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  python3 -c "import socket,time;s=socket.socket();s.bind(('0.0.0.0',$port));s.listen();time.sleep(30)" &
+  holder=$!
+  sleep 1
+  expect_out "a program on every address does stop an install published on 127.0.0.1" \
+    "^Another program on this server already uses port $port on 127\\.0\\.0\\.1" lib "GODSPEED_PUBLISH_ADDRESS=127.0.0.1; decide_publish; check_ports $port"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+else
+  echo "SKIP  real listeners on 127.0.0.2 (no ss, or this machine cannot listen there)"
+fi
 
 # No certificate in time: what to open, and to run the line again. Nothing listens on that port.
 expect_out "a certificate that never comes says: ports 80 and 443, then run again" \

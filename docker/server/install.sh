@@ -37,6 +37,9 @@
 #                                      later runs; GODSPEED_IMAGE=release goes back to the stage's)
 #   GODSPEED_APT_WAIT=900              seconds to wait for a new server to finish installing its own
 #                                      updates before Docker is installed (default 15 minutes)
+#   GODSPEED_PUBLISH_ADDRESS=127.0.0.1 publish ports 80 and 443 on this one address of the server
+#                                      instead of on all of them (kept for later runs;
+#                                      GODSPEED_PUBLISH_ADDRESS=all goes back to all of them)
 # docker/README.md, "Any Linux server, one line", has the rest; docker/server/test.sh tests it.
 # =============================================================================
 
@@ -269,12 +272,41 @@ decide_image() {
   IMAGE="${TRY:-$STAGE_IMAGE}"
 }
 
-# The install's settings: the address, the setup code, the image the compose file starts, and the
-# version to try when there is one, so a later run stays on it. Only root may read them.
+# --- Which of this server's addresses the web page is published on -------------------------
+# (12 December 2026, #1515.) Ports 80 and 443 are published on every address of this server, as a
+# web page for the internet needs. GODSPEED_PUBLISH_ADDRESS=<one IPv4 address of this server>
+# publishes them on that one address instead, for a machine where another program already holds
+# port 443 on a different address of its own: on Linux one listener on 127.0.0.2:443 keeps every
+# other program from taking 443 on all addresses, but not on 127.0.0.1. GitHub's test machines are
+# such a machine (its outbound-proxy, actions/runner-images#15496), and the scenarios reach the
+# server from that same machine. The choice is kept in .env, so running the line again and
+# godspeed-update stay on it; GODSPEED_PUBLISH_ADDRESS=all goes back to every address. compose.yaml
+# reads it from .env.
+PUBLISH=""   # the one address ports 80 and 443 are published on; empty is all of them
+decide_publish() {
+  local kept=""
+  [ ! -f "$DIR/.env" ] || kept="$(sed -n 's/^GODSPEED_PUBLISH_ADDRESS=//p' "$DIR/.env" | tail -1)"
+  case "${GODSPEED_PUBLISH_ADDRESS:-}" in
+    "") PUBLISH="$kept" ;;
+    all) PUBLISH="" ;;
+    *) is_ipv4 "$GODSPEED_PUBLISH_ADDRESS" \
+         || stop "GODSPEED_PUBLISH_ADDRESS should be one IPv4 address of this server, like 127.0.0.1, or all. Nothing was changed."
+       PUBLISH="$GODSPEED_PUBLISH_ADDRESS" ;;
+  esac
+  is_ipv4 "$PUBLISH" || PUBLISH=""
+  # Compose takes a setting from the environment before the one in .env, so from here on only .env
+  # says it: the settings put back after a stop then publish where they did before.
+  unset GODSPEED_PUBLISH_ADDRESS
+}
+
+# The install's settings: the address, the setup code, the image the compose file starts, the
+# version to try when there is one, so a later run stays on it, and the one address the web page is
+# published on when there is one. Only root may read them.
 write_env() { # <host> <setup code>
   ( umask 077
     { printf 'GODSPEED_HOST=%s\nGODSPEED_SETUP_CODE=%s\nGODSPEED_SERVER_IMAGE=%s\n' "$1" "$2" "$IMAGE"
       [ -z "$TRY" ] || printf 'GODSPEED_IMAGE=%s\n' "$TRY"
+      [ -z "$PUBLISH" ] || printf 'GODSPEED_PUBLISH_ADDRESS=%s\n' "$PUBLISH"
     } > "$DIR/.env.new" ) || return 1
   mv -f "$DIR/.env.new" "$DIR/.env" && chmod 600 "$DIR/.env"
 }
@@ -424,7 +456,7 @@ change_settings() { # <host> <setup code> <first run: yes or no>
   mv -f "$DIR/compose.yaml.new" "$DIR/compose.yaml"
   [ -z "$TRY" ] || step "Using the version to try instead of the one the $GODSPEED_STAGE_REF line names: $TRY"
   write_env "$1" "$2" || stop "Could not write the settings in $DIR/.env, so nothing was changed."
-  log "address $1, first run: $first, image $IMAGE${TRY:+ (the version to try)}"
+  log "address $1, first run: $first, image $IMAGE${TRY:+ (the version to try)}${PUBLISH:+, ports 80 and 443 on $PUBLISH only}"
   compose pull -q >>"$LOG" 2>&1 || stop "The download did not finish. Check that the server has internet and at least $NEED_GB GB of free disk space, then run this line again. Nothing was changed. What went wrong is written in $LOG."
 }
 
@@ -456,24 +488,36 @@ os_supported() {
 }
 os_name() { sed -n 's/^PRETTY_NAME=//p' "${1:-/etc/os-release}" 2>/dev/null | tr -d '"'; }
 
-# 0 when something on this machine listens on that TCP port.
+# The programs listening on TCP port $1, one line each as ss prints them. With an address in $2,
+# only those that keep the port from being published on that address: one on that very address, or
+# one on all addresses (0.0.0.0, [::] or *). One on another single address, like GitHub's
+# outbound-proxy on 127.0.0.2, stands in nobody's way on 127.0.0.1. $3 p adds the program's name.
+port_listeners() { # <port> [address] [p]
+  ss "-Hltn${3:-}" "( sport = :$1 )" 2>/dev/null | awk -v a="${2:-}" '
+    a == "" { print; next }
+    { l = $4; sub(/:[0-9]+$/, "", l); sub(/%.*$/, "", l); gsub(/\[|\]/, "", l)
+      if (l == a || l == "::ffff:" a || l == "0.0.0.0" || l == "::" || l == "*") print }'
+}
+
+# 0 when something on this machine listens on that TCP port, on any address; with an address in
+# $2, only when it holds the port there (port_listeners).
 port_in_use() {
-  local p="$1"
+  local p="$1" a="${2:-}"
   if command -v ss >/dev/null 2>&1; then
-    [ -n "$(ss -Hltn "( sport = :$p )" 2>/dev/null)" ]
+    [ -n "$(port_listeners "$p" "$a")" ]
   else
-    (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null
+    (exec 3<>"/dev/tcp/${a:-127.0.0.1}/$p") 2>/dev/null
   fi
 }
-port_owner() { command -v ss >/dev/null 2>&1 && ss -Hltnp "( sport = :$1 )" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1; }
+port_owner() { command -v ss >/dev/null 2>&1 && port_listeners "$1" "${2:-}" p | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1; }
 
-# Stops with one sentence when another program holds a port Godspeed needs.
+# Stops with one sentence when another program holds a port Godspeed needs, where it publishes it.
 check_ports() {
   local p who
   for p in "$@"; do
-    port_in_use "$p" || continue
-    who="$(port_owner "$p")"
-    stop "Another program on this server already uses port $p${who:+ ($who)}. Godspeed Mission Control needs ports 80 and 443 for its secure web page, and this installer leaves other programs alone, so nothing was changed. Stop that program, or use a server that runs nothing else, then run this line again."
+    port_in_use "$p" "$PUBLISH" || continue
+    who="$(port_owner "$p" "$PUBLISH")"
+    stop "Another program on this server already uses port $p${PUBLISH:+ on $PUBLISH}${who:+ ($who)}. Godspeed Mission Control needs ports 80 and 443 for its secure web page, and this installer leaves other programs alone, so nothing was changed. Stop that program, or use a server that runs nothing else, then run this line again."
   done
 }
 
@@ -601,12 +645,13 @@ wait_healthy() {
 }
 
 # Until https://HOST answers with a certificate the browser will accept (Caddy's own for
-# localhost-like names). Asked on this machine, so a router that cannot loop back is no obstacle.
+# localhost-like names). Asked on this machine, so a router that cannot loop back is no obstacle,
+# at the one address the web page is published on when there is one.
 https_ready() {
   local host="$1" insecure=()
   local_host "$host" && insecure=(-k)
   curl -fsS "${insecure[@]}" --max-time 10 -o /dev/null \
-    --resolve "$host:$HTTPS_PORT:127.0.0.1" "https://$host:$HTTPS_PORT/health" 2>/dev/null
+    --resolve "$host:$HTTPS_PORT:${PUBLISH:-127.0.0.1}" "https://$host:$HTTPS_PORT/health" 2>/dev/null
 }
 wait_certificate() {
   local host="$1" deadline=$((SECONDS + CERT_WAIT))
@@ -615,7 +660,7 @@ wait_certificate() {
     [ "$SECONDS" -ge "$deadline" ] && break
     sleep 5
   done
-  stop "Godspeed Mission Control is running, but it could not get its security certificate for https://$host within $(minutes "$CERT_WAIT"). The certificate is only given to a server the internet can reach on ports 80 and 443. Open those two ports in your hosting company's firewall (or forward them on your home router to this machine), then run this line again; your settings and data are kept."
+  stop "Godspeed Mission Control is running, but it could not get its security certificate for https://$host within $(minutes "$CERT_WAIT"). The certificate is only given to a server the internet can reach on ports 80 and 443.${PUBLISH:+ They are published on $PUBLISH only, as GODSPEED_PUBLISH_ADDRESS asked; GODSPEED_PUBLISH_ADDRESS=all publishes them on every address.} Open those two ports in your hosting company's firewall (or forward them on your home router to this machine), then run this line again; your settings and data are kept."
 }
 
 # --- The owner's link ----------------------------------------------------------
@@ -666,7 +711,7 @@ as_root() {
   command -v sudo >/dev/null 2>&1 || stop "This needs the server's administrator account. Log in as root and run this line again."
   say "This needs the server's administrator rights, so it asks sudo (it may ask for your password)."
   local pass=() v
-  for v in GODSPEED_HOST GODSPEED_IMAGE GODSPEED_STAGE_REF GODSPEED_STAGE_RAW GODSPEED_RAW GODSPEED_SELF_URL GODSPEED_DIR GODSPEED_CERT_WAIT GODSPEED_START_WAIT GODSPEED_APT_WAIT; do
+  for v in GODSPEED_HOST GODSPEED_IMAGE GODSPEED_PUBLISH_ADDRESS GODSPEED_STAGE_REF GODSPEED_STAGE_RAW GODSPEED_RAW GODSPEED_SELF_URL GODSPEED_DIR GODSPEED_CERT_WAIT GODSPEED_START_WAIT GODSPEED_APT_WAIT; do
     [ -n "${!v:-}" ] && pass+=("$v=${!v}")
   done
   if [ -n "$SELF_FILE" ] && [ -f "$SELF_FILE" ]; then
@@ -724,6 +769,8 @@ main() {
     PREVIOUS_IMAGE="$(sed -n 's/^GODSPEED_SERVER_IMAGE=//p' "$DIR/.env" | tail -1)" PREVIOUS_TRY="$TRY"
   fi
   decide_image
+  decide_publish
+  [ -z "$PUBLISH" ] || step "Publishing its web page on $PUBLISH only, as GODSPEED_PUBLISH_ADDRESS asks, not on every address of this server."
   if [ -n "${GODSPEED_HOST:-}" ]; then
     host="$(clean_host "$GODSPEED_HOST")" || stop "GODSPEED_HOST should be a name like mission.example.com, without https:// and without a path."
   elif [ -z "$host" ]; then
