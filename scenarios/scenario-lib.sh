@@ -447,7 +447,34 @@ wait_for() { # <seconds> <what to say> <command...>
   return 1
 }
 
-# The briefing note the morning brief saved last, as plain text, for the scenarios that read it (numbers-lib.sh and server-lib.sh).
+# THE BRIEFS THE NOTEBOOK KEEPS. Since 2.0.0-beta.44 the brief as sent is no longer a note (a note is
+# synced to every device; the brief quotes mail), it is a file on the computer that wrote it, which the
+# notebook serves to its signed-in owner: GET /api/brief/sent/days lists the days kept and
+# GET /api/brief/sent?day=<day> gives one (core/brief-sent.mjs, server/main.mjs). sent_briefs asks for
+# both through <getter> (a function: <path> <file>) and writes one row per day, newest last, in the shape
+# the scenarios read a brief in (source_app "morning-brief", created_at, content), so the readers below
+# and in the scenarios keep their meaning: the newest brief, and how many days hold one.
+SENT_BRIEF_ROWS='
+const fs=require("fs");const [daysF,out]=process.argv.slice(1);
+const days=(JSON.parse(fs.readFileSync(daysF,"utf8")).days||[]).slice().sort((a,b)=>String(a.day).localeCompare(String(b.day)));
+const rows=[];
+for(const d of days){let b;try{b=JSON.parse(fs.readFileSync(out+"."+d.day,"utf8"));}catch{continue;}
+ if(typeof b.text==="string")rows.push({id:"brief-"+d.day,source_app:"morning-brief",brief_day:d.day,created_at:b.created_at||d.created_at,content:b.text});}
+fs.writeFileSync(out,JSON.stringify({data:rows}));
+for(const d of days)try{fs.unlinkSync(out+"."+d.day);}catch{}
+'
+sent_briefs() { # <getter> <file>
+  local get=$1 out=$2 days list day
+  days=$out.days
+  "$get" /api/brief/sent/days "$days" || return 1
+  list=$("$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write((d.days||[]).map(x=>x.day).join(" "))' "$days") || return 1
+  for day in $list; do "$get" "/api/brief/sent?day=$day" "$out.$day" || return 1; done
+  "$NODE" -e "$SENT_BRIEF_ROWS" "$days" "$out" || return 1
+  rm -f "$days"
+}
+notebook_get() { curl -fsS --max-time 60 "http://127.0.0.1:$NOTEBOOK_PORT$1" -o "$2"; }
+notebook_briefs() { sent_briefs notebook_get "$1"; }
+# The briefing the morning brief saved last, as plain text, for the scenarios that read it (numbers-lib.sh and server-lib.sh).
 NEWEST_BRIEFING_NOTE='
 const fs=require("fs");const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
 const notes=(Array.isArray(d)?d:(d.data||[])).filter(n=>n&&n.source_app==="morning-brief"&&!n.is_trashed)
@@ -496,11 +523,10 @@ run_the_morning_brief() { # <run answer file> <seconds> [seconds to wait until t
     fail "the notebook would not turn its morning brief on (HTTP $code): $(tr -d '\n' <"$added" | cut -c1-200)"
   id=$(json_value "$added" data.id) && [ -n "$id" ] ||
     fail "the notebook turned its morning brief on but named no routine: $(tr -d '\n' <"$added" | cut -c1-200)"
-  curl -fsS --max-time 300 -X POST -H 'Content-Type: application/json' -d '{"table":"notes"}' \
-    "http://127.0.0.1:$NOTEBOOK_PORT/api/query" -o "$tables" ||
-    fail "the notebook's own notes could not be read before the morning brief ran"
+  notebook_briefs "$tables" ||
+    fail "the notebook's kept briefs could not be read before the morning brief ran"
   before=$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$tables") ||
-    fail "the notebook's own notes could not be counted before the morning brief ran"
+    fail "the notebook's kept briefs could not be counted before the morning brief ran"
   while :; do
     code=$(curl -sS -o "$1" -w '%{http_code}' --max-time 600 -X POST -H 'Content-Type: application/json' \
       -d "{\"id\":$("$NODE" -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$id")}" \
@@ -516,8 +542,7 @@ run_the_morning_brief() { # <run answer file> <seconds> [seconds to wait until t
     fail "the notebook did not run its morning brief (HTTP $code): $(tr -d '\n' <"$1" | cut -c1-200)"
   # Done when a new note is there; or when the routine says its run finished and there is none.
   brief_done() {
-    curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d '{"table":"notes"}' \
-      "http://127.0.0.1:$NOTEBOOK_PORT/api/query" -o "$tables" 2>/dev/null &&
+    notebook_briefs "$tables" 2>/dev/null &&
       [ "$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$tables" 2>/dev/null || echo 0)" -gt "$before" ] && return 0
     curl -fsS --max-time 60 -X POST -H 'Content-Type: application/json' -d '{"table":"jobs"}' \
       "http://127.0.0.1:$NOTEBOOK_PORT/api/query" -o "$tables" 2>/dev/null &&
@@ -526,9 +551,8 @@ run_the_morning_brief() { # <run answer file> <seconds> [seconds to wait until t
   ran=''
   wait_for "$2" "the morning brief (routine $id) to save its note" brief_done ||
     fail "the morning brief saved no note within $2 s of being run (its routine $id has not finished a run)"
-  curl -fsS --max-time 300 -X POST -H 'Content-Type: application/json' -d '{"table":"notes"}' \
-    "http://127.0.0.1:$NOTEBOOK_PORT/api/query" -o "$tables" ||
-    fail "the notebook's own notes could not be read after the morning brief ran"
+  notebook_briefs "$tables" ||
+    fail "the notebook's kept briefs could not be read after the morning brief ran"
   if [ "$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$tables" || echo 0)" -le "$before" ]; then
     # Where Hermes runs the routines (GODSPEED_ORIGINAL_RUNTIME=on, every install line), the
     # "Morning brief" routine is the assistant's morning-brief recipe (core/notebook-routines.mjs),

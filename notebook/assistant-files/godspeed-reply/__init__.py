@@ -394,6 +394,12 @@ def register(ctx):
         ctx.register_hook("pre_gateway_dispatch", _load("godspeed_reply_todays_brief", "todays_brief.py").make_hook(_home))
     except Exception:
         pass
+    # A tap or a number for one of the morning brief's options reaches the model as the chosen option in
+    # Godspeed's words, never the brief (brief_options.py).
+    try:
+        ctx.register_hook("pre_gateway_dispatch", _load("godspeed_reply_brief_options", "brief_options.py").make_hook(_home))
+    except Exception:
+        pass
     if callable(getattr(ctx, "on_unload", None)):
         def detach():
             if getattr(_bus, "voice_transform", None) is on_bus:

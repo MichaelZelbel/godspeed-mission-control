@@ -90,29 +90,35 @@ test('the update can discover and complete on the exact fixture model only', asy
   await assert.rejects(() => fixture.send(request), /fetch failed/);
 });
 
+// The brief's writer answers in the brief's JSON shape and the program renders it (2.0.0-beta.44, ticket 14):
+// the checks are given the rendered draft, one line under another, the program's Charm line after the
+// writer's lines and the writer's "Next:" line last.
+const writerLines = answer => JSON.parse(answer).day.map(line => line.text);
 for (const scenario of ['briefing-breaks-a-rule', 'brief-asked-in-chat']) {
   test(scenario + ' drafts from eligible sources and verifies only that draft', async t => {
     const fixture = await start(t, scenario);
     const post = data => fixture.send([user(JSON.stringify(data))]);
     const sources = { health_freshness: { has_fresh_measurements: false, days: [] }, contribution: null,
       charm_line: scenario === 'brief-asked-in-chat' ? 'Charm Challenge: day 1 of 21, 21 days to go.' : null };
-    const draft = await reply(await post({ kind: 'morning-brief', phase: 'write', context: sources }));
-    assert.match(draft, /no recent health observations/);
-    assert.equal(draft.includes('Charm Challenge: day 1 of 21, 21 days to go.'), Boolean(sources.charm_line));
+    const answer = await reply(await post({ kind: 'morning-brief', phase: 'write', context: sources }));
+    const [health, next] = writerLines(answer);
+    assert.match(health, /no recent health observations/);assert.match(next, /^Next: /);
+    assert.ok(!answer.includes('Charm Challenge'), 'the Charm line is the program\'s, never the writer\'s');
+    const draft = [health, sources.charm_line, next].filter(Boolean).join('\n');
     for (const check of ['source-facts', 'plain-words-and-delivery']) {
       assert.equal(JSON.parse(await reply(await post({ kind: 'brief-verification', check,
-        context: { sources, draft } }))).passed, true);
+        context: { draft, items: [], notebook: [] } }))).passed, true);
     }
     for (const check of ['source-facts', 'plain-words-and-delivery']) {
-      const withBadCycle = draft.split('\n\n');
+      const withBadCycle = draft.split('\n');
       withBadCycle.splice(1, 0, badCycleLine);
       assert.equal((await post({ kind: 'brief-verification', check,
-        context: { sources: { ...sources, cycle_heads_up: badCycleLine }, draft: withBadCycle.join('\n\n') } })).status, 422);
+        context: { draft: withBadCycle.join('\n'), items: [], notebook: [] } })).status, 422);
       assert.equal((await post({ kind: 'brief-verification', check,
-        context: { sources, draft: draft + '\n\nYour paid subscription was renewed.' } })).status, 422);
+        context: { draft: draft + '\nYour paid subscription was renewed.', items: [], notebook: [] } })).status, 422);
     }
     assert.equal((await post({ kind: 'brief-verification', check: 'source-facts',
-      context: { sources, draft: 'Another draft.' } })).status, 422);
+      context: { draft: 'Another draft.', items: [], notebook: [] } })).status, 422);
     assert.equal((await post({ kind: 'morning-brief', phase: 'write',
       context: { ...sources, contribution: { content: 'A refused contribution' } } })).status, 422);
     assert.match(await fixture.log(), /completion brief-draft\ncompletion source-facts\ncompletion plain-words-and-delivery\n/);
@@ -259,18 +265,19 @@ Working directory: ${root}. Godspeed: ${root}. Assistant: hermes.`);
   const done = 'Finished and checked: Write a practical household emergency-kit checklist.';
   const sources = { goals: [{ title: goal }], done_line: done, contribution: null,
     health_freshness: { has_fresh_measurements: false } };
-  const draft = await reply(await post({ kind: 'morning-brief', phase: 'write', context: sources }));
-  assert.ok(!draft.includes(done));
-  const verify = draft => post({ kind: 'brief-verification', check: 'source-facts', context: { sources, draft } });
+  const answer = await reply(await post({ kind: 'morning-brief', phase: 'write', context: sources }));
+  assert.ok(!answer.includes(done), 'the finished-work line is the program\'s, never the writer\'s');
+  const draft = writerLines(answer).join('\n');
+  const verify = draft => post({ kind: 'brief-verification', check: 'source-facts', context: { draft, items: [], notebook: [] } });
   assert.equal((await verify(draft)).status, 422);
-  assert.equal(JSON.parse(await reply(await verify(done + '\n\n' + draft))).passed, true);
-  assert.equal((await verify(done + '\n\n' + draft + '\n\nYour package has shipped.')).status, 422);
-  const withBadCycle = draft.split('\n\n');
+  assert.equal(JSON.parse(await reply(await verify(done + '\n' + draft))).passed, true);
+  assert.equal((await verify(done + '\n' + draft + '\nYour package has shipped.')).status, 422);
+  const withBadCycle = draft.split('\n');
   withBadCycle.splice(1, 0, badCycleLine);
   for (const check of ['source-facts', 'plain-words-and-delivery']) {
     assert.equal((await post({ kind: 'brief-verification', check,
-      context: { sources: { ...sources, cycle_heads_up: badCycleLine }, draft: done + '\n\n' + withBadCycle.join('\n\n') } })).status, 422);
+      context: { draft: done + '\n' + withBadCycle.join('\n'), items: [], notebook: [] } })).status, 422);
   }
   assert.equal((await post({ kind: 'morning-brief', phase: 'write',
-    context: { ...sources, done_line: null } })).status, 422);
+      context: { ...sources, done_line: null } })).status, 422);
 });

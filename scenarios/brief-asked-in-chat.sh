@@ -116,7 +116,7 @@ insert_row() { # <table> <values as JSON> <file for the answer>
 # repair items and how many briefing notes there are.
 read_the_notebook() { # <job file> <note file> <repairs file> <count file>
   one_table jobs "$EVIDENCE/.jobs.json"
-  one_table notes "$EVIDENCE/.notes.json"
+  notebook_briefs "$EVIDENCE/.notes.json"
   one_table work_items "$EVIDENCE/.work.json"
   BRIEF_ID=${BRIEF_ID:-} "$NODE" -e "$READER" "$EVIDENCE/.jobs.json" "$EVIDENCE/.notes.json" "$EVIDENCE/.work.json" \
     "$1" "$2" "$3" "$4" ||

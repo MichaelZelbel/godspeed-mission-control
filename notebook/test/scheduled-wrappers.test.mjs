@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';
-import {routineFiles,STARTING_ROUTINES} from '../core/starting-routines.mjs';
+import {routineFiles,STARTING_ROUTINES} from '../core/starting-routines.mjs';import {isolatedEnv} from './isolated-env.mjs';
 
 // THE GENERATED PYTHON WRAPPER OF #238's NIGHTLY CLEANUP, run the way Hermes runs it: it must reach its program.
 const python=['python3','python'].find(p=>spawnSync(p,['--version']).status===0);
@@ -15,7 +15,7 @@ function install(t,{entries={},configEntries={}}={}){
  Object.assign(config,configEntries);
  files['godspeed-routines.json']=JSON.stringify(config);
  for(const [name,text] of Object.entries(files))fs.writeFileSync(path.join(scripts,name),text);
- const run=(script,env={})=>spawnSync(python,[path.join(scripts,script)],{cwd:scripts,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8',...env},timeout:120000});
+ const run=(script,env={})=>spawnSync(python,[path.join(scripts,script)],{cwd:scripts,encoding:'utf8',env:isolatedEnv(home,env),timeout:120000});
  return {root,home,run};
 }
 

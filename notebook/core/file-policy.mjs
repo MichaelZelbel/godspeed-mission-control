@@ -39,7 +39,10 @@ export const durableFiles=[...syncedFiles,notebookNote];
 // it reached several gigabytes, and because the sync commit holds the workspace
 // lock while Git hashes what it stages, every dashboard write queued behind it
 // and then failed.
-export const devicePrivatePaths=['assistant-state/history'];
+// assistant-state/briefs holds the morning brief as it was sent, one file a day (core/brief-sent.mjs):
+// it quotes what the brief read, mail and calendars included, so it stays on the computer that
+// wrote it, 30 days, and goes when the source it quotes is disconnected.
+export const devicePrivatePaths=['assistant-state/history','assistant-state/briefs'];
 export function devicePrivate(name){const value=String(name).split('\\').join('/');return devicePrivatePaths.some(p=>value===p||value.startsWith(p+'/'));}
 // What an update can change, and so all that the copy an installer makes before one has to hold
 // (core/update-copy.mjs): every durable path but work/, and never the assistant's undo archive.

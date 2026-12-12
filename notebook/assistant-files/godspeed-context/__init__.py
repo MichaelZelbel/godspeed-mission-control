@@ -19,6 +19,13 @@ background-report-*, and the last few of a day are listed before each reply (rep
 "what is this about?" can be answered from the message itself.
 
 Buttons: a waiting step's question in Telegram is sent once, as one message with Yes and No buttons (step_buttons.py).
+
+The brief that failed or did not arrive (2.0.0-beta.44, ticket 17, #1465): a morning brief that could not
+be written is kept as the day's brief, its text the one sentence that says why and what fixes it, and
+a brief Telegram did not take is marked not delivered by the brief delivery check (notebook/core/
+brief-failure.mjs). The next answer in any chat tells it first, once (brief_block): the day's record
+is marked shown before the block is given, and a record that cannot be marked gives no block, so it
+is never told twice.
 """
 import importlib.util
 import json
@@ -118,6 +125,65 @@ def voice_block(message):
             "that there, /voice tts makes every answer spoken, /voice on goes back. The voice (the free one "
             "or their ElevenLabs voice) is chosen in the notebook: Settings, Voice replies. Never ask for "
             "an ElevenLabs key in this chat.")
+
+
+BRIEF_HEADER = ("[godspeed-brief] This morning's brief did not reach your owner as it should. Before anything else in "
+                "your answer, tell them this once, in these words: \"%s\" Then answer their message.")
+
+
+def _installation(root):
+    try:
+        with open(os.path.join(root, "notebook", "_system", "settings", "installation.json"), encoding="utf-8") as f:
+            record = json.load(f)
+        return record if isinstance(record, dict) and not record.get("removed_at") else {}
+    except Exception:
+        return {}
+
+
+def _day_in(zone, now):
+    from datetime import datetime, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(now, ZoneInfo(zone)).date().isoformat()
+    except Exception:
+        return datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+
+
+def brief_block(root, now=None):
+    """Today's brief when it failed, or when it did not reach the owner and no resend got through: its
+    one sentence, told once. None otherwise, and when the record cannot be marked as shown."""
+    from datetime import datetime, timezone
+    now = now or time.time()
+    day = _day_in(str(_installation(root).get("timezone") or "UTC"), now)
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+        return None
+    path = os.path.join(root, "assistant-state", "briefs", day + ".json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            record = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(record, dict) or record.get("chat_shown_at"):
+        return None
+    resent = any(isinstance(t, dict) and t.get("ok") is True for t in record.get("resends") or [])
+    said = record.get("text") if record.get("failed") is True else record.get("not_delivered") if not resent else None
+    if not isinstance(said, str) or not said.strip():
+        return None
+    record["chat_shown_at"] = datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z")
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, indent=1) + "\n")
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return None
+    return BRIEF_HEADER % " ".join(said.split())
 
 
 REPORT_HOURS = 24  # a day's worth
@@ -290,6 +356,10 @@ def on_pre_llm_call(**kwargs):
             pass
         root = _mission_control()
         if root:
+            try:
+                blocks.insert(0, brief_block(root))
+            except Exception:
+                pass
             try:
                 with open(os.path.join(root, ".godspeed", "context-setup.json"), encoding="utf-8") as f:
                     blocks.append(context_block(json.load(f)))

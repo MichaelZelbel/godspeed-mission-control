@@ -1,6 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {briefing} from '../core/briefing.mjs';
 import {plainTitle,finishedWork,finishedLine,nextLineError,NEXT_VERBS} from '../core/briefing-done.mjs';
+import {sentNote,sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 
 // A morning brief names the work finished and checked since the last one by its title (#377; owner's
 // decision on PR #449). The first-day scenario's real brief (scenarios run 43070186384) said only that
@@ -11,8 +13,8 @@ const card=(store,{id='W-000-first-day-emergency-kit',state='verified',verified=
 const setup=name=>{const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-finished-'+name+'-'))),query=new QueryService(store);store.save('settings',{id:'installation',timezone:'UTC'});store.save('goals',{title:'Household emergency kit ready by Sunday',status:'adopted'});return {store,query};};
 const run=async({store,query},{now='2026-11-12T07:00:00Z',draft=REAL_DRAFT,id='brief-finished'}={})=>{
  const seen=[];const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the sources and the reader.'};seen.push(input);return draft;};
- const result=await briefing({id},{store,query,provider,now:new Date(now)});
- return {content:store.get('notes',result.record_id).content,seen};
+ const result=await briefing({id},{store,query,provider:jsonWriter(provider),now:new Date(now)});
+ return {content:sentNote(store,result).content,seen};
 };
 
 test('a work title reads without its file path, inline code or card ID',()=>{
@@ -101,15 +103,15 @@ test('a "Next:" line that opens with an action passes, for any goal; one with no
 const goalSetup=(name,title)=>{const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-next-'+name+'-'))),query=new QueryService(store);store.save('settings',{id:'installation',timezone:'UTC'});store.save('goals',{title,status:'adopted'});return {store,query};};
 const brief=async(env,id,drafts)=>{
  const seen=[];const provider=async input=>{if(input.kind==='brief-verification')return {passed:true,reason:'Fixture checked the sources and the reader.'};seen.push(input);return drafts[Math.min(seen.length-1,drafts.length-1)];};
- const result=await briefing({id},{store:env.store,query:env.query,provider,now:new Date('2026-11-12T07:00:00Z')});
- return {content:env.store.get('notes',result.record_id).content,seen,receipts:env.store.list('job_receipts').filter(r=>r.job_id===id),repairs:env.store.list('work_items').filter(r=>r.kind==='repair')};
+ const result=await briefing({id},{store:env.store,query:env.query,provider:jsonWriter(provider),now:new Date('2026-11-12T07:00:00Z')});
+ return {content:sentNote(env.store,result).content,seen,receipts:env.store.list('job_receipts').filter(r=>r.job_id===id),repairs:env.store.list('work_items').filter(r=>r.kind==='repair')};
 };
 
 test('a brief for a goal that is not an emergency kit keeps its ordinary next action, with no rewrite',async()=>{
  const env=goalSetup('walk','Walk 8,000 steps a day by December');
  const draft='Your walking goal is going well: the 8,000 steps a day by December are within reach.\n\nI have no fresh health readings this morning, so I can\'t say anything about your health today.\n\nNext: walk 20 minutes after lunch.';
  const {content,seen,receipts,repairs}=await brief(env,'brief-walk',[draft]);
- assert.equal(content,draft,'the brief is saved as written');
+ assert.equal(content,draft+'\n\nRead: Your watch topics (0), your notebook.','the brief is saved as written');
  assert.equal(seen.length,1,'no rewrite was asked for');
  assert.ok(!receipts.some(r=>r.kind==='brief-factual-fallback'));assert.deepEqual(repairs,[]);
 });
@@ -121,7 +123,7 @@ test('a brief whose "Next:" line opens with no action gets one rewrite, and a re
  assert.equal(seen.length,2,'the one rewrite was asked for');
  assert.equal(seen[1].phase,'one-rewrite');
  assert.ok(JSON.stringify(seen[1].context.check_feedback).includes('Start the \\"Next:\\" line with an action'),'the rewrite is told why');
- assert.equal(content,draft,'whatever the rewrite says is kept');
+ assert.equal(content,draft+'\n\nRead: Your watch topics (0), your notebook.','whatever the rewrite says is kept');
  assert.ok(!receipts.some(r=>r.kind==='brief-factual-fallback'||r.kind==='brief-cut'),'neither replaced nor cut');
  assert.deepEqual(repairs,[],'no repair card');
 });
