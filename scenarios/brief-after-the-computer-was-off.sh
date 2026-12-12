@@ -285,8 +285,12 @@ require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/
   set_the_brief_time "$(plan_value "$ontime" time)" ontime
   SINCE_MS=$("$NODE" -p 'Date.now()')
   local ontime_started_ms=$SINCE_MS
-  wait_for 420 'Hermes to run the brief at its new time' a_brief_arrived ||
+  wait_for 420 'Hermes to run the brief at its new time' a_brief_arrived || {
+    server_telegram_record "$EVIDENCE/telegram-ontime.json" || true
+    keep_jobs "$EVIDENCE/jobs-ontime.json"
+    in_server_as_hermes sh -c 'cat "$HERMES_HOME/logs/"*.log 2>/dev/null | tail -n 80' >"$EVIDENCE/hermes-log-tail.txt" 2>/dev/null || true
     fail 'no brief arrived within 7 minutes after the brief was set two minutes ahead'
+  }
   sleep 20
   server_telegram_record "$EVIDENCE/telegram-ontime.json"
   [ "$(server_get /api/brief/sent "$EVIDENCE/brief-ontime.json")" = 200 ] || fail "the notebook would not show the on-time brief it kept"
