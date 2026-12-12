@@ -558,6 +558,11 @@ run_the_morning_brief() { # <run answer file> <seconds> [seconds to wait until t
     fail "the notebook would not turn its morning brief on (HTTP $code): $(tr -d '\n' <"$added" | cut -c1-200)"
   id=$(json_value "$added" data.id) && [ -n "$id" ] ||
     fail "the notebook turned its morning brief on but named no routine: $(tr -d '\n' <"$added" | cut -c1-200)"
+  # The routine it answered is the brief (ticket 29 of 2.0.0-beta.44): until then a routine the
+  # notebook's tick made in the same second (the Nightly cleanup) could be answered, and running it
+  # ran the cleanup, silent and "ok", with no brief.
+  [ "$(json_value "$added" data.title 2>/dev/null)" = 'Morning brief' ] ||
+    fail "the notebook turned its morning brief on but answered with another routine, \"$(json_value "$added" data.title 2>/dev/null)\" ($id), so running it would not run the brief"
   notebook_briefs "$tables" ||
     fail "the notebook's kept briefs could not be read before the morning brief ran"
   before=$("$NODE" -e "$BRIEF_NOTES_COUNTER" "$tables") ||
