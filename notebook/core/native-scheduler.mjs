@@ -651,33 +651,7 @@ export class NativeScheduler{
  // so is it; a time or a pause the person gave the collection itself stays until the brief changes.
  // A brief with no time of day (an interval), or no brief, has none: the brief collects at its start.
  // A collection the person removed is made again only with a new brief (make, from makeBrief).
- async followCollection({make=false}={}){
-  const root=path.resolve(this.store.root),mine=readNotebookRoutines(this.store),jobs=hermesJobs(this.home);
-  const here=j=>typeof j.workdir==='string'&&path.resolve(j.workdir)===root,briefIds=new Set(mine.jobs.filter(e=>e.key==='morning-brief').map(e=>e.id));
-  const brief=jobs.find(j=>j.script===BRIEF_SCRIPT&&briefIds.has(j.id))||jobs.find(j=>j.script===BRIEF_SCRIPT&&here(j));
-  const entry=mine.jobs.find(e=>e.key==='brief-collect');
-  const job=(entry&&jobs.find(j=>j.id===entry.id))||jobs.find(j=>j.script===BRIEF_COLLECT_SCRIPT&&here(j));
-  const remember=record=>{const after=readNotebookRoutines(this.store);writeNotebookRoutines(this.store,{...after,jobs:[...after.jobs.filter(e=>e.key!=='brief-collect'),...(record?[record]:[])]});};
-  const want=brief?collectionSchedule(cronOf(brief)):null;
-  if(!want){if(job)await this.command(['remove',job.id]);if(entry)remember(null);return null;}
-  const follows={schedule:cronOf(brief),paused:pausedJob(brief)};
-  if(!job){
-   if(entry&&!make)return null;
-   const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,before=new Set(jobs.map(j=>j.id));
-   writeRoutineFiles(this.home,this.workoutsFiles({root:this.store.root,timezone}));
-   await this.command(['create',want,'--no-agent','--name',BRIEF_COLLECT_JOB,'--script',BRIEF_COLLECT_SCRIPT,'--deliver','local','--failure-deliver','local','--workdir',this.store.root,...this.briefZoneFlags()]);
-   const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===BRIEF_COLLECT_JOB&&j.script===BRIEF_COLLECT_SCRIPT);
-   if(!made)throw Error('Hermes did not keep the routine "'+BRIEF_COLLECT_JOB+'"');
-   if(follows.paused)try{await this.command(['pause',made.id]);}catch(error){await this.command(['remove',made.id]).catch(()=>{});throw error;}
-   remember({id:made.id,key:'brief-collect',name:BRIEF_COLLECT_JOB,what:BRIEF_COLLECT_WHAT,follows});
-   return made.id;
-  }
-  const seen=entry?.id===job.id&&entry.follows||{};
-  if(seen.schedule!==follows.schedule&&cronOf(job)!==want)await this.command(['edit',job.id,'--schedule',want]);
-  if(seen.paused!==follows.paused&&pausedJob(job)!==follows.paused)await this.command([follows.paused?'pause':'resume',job.id]);
-  if(entry?.id!==job.id||seen.schedule!==follows.schedule||seen.paused!==follows.paused||entry.what!==BRIEF_COLLECT_WHAT)remember({...(entry?.id===job.id?entry:{}),id:job.id,key:'brief-collect',name:job.name||BRIEF_COLLECT_JOB,what:BRIEF_COLLECT_WHAT,follows});
-  return job.id;
- }
+ followCollection(options){return this.followBeside({key:'brief-collect',name:BRIEF_COLLECT_JOB,script:BRIEF_COLLECT_SCRIPT,what:BRIEF_COLLECT_WHAT,schedule:collectionSchedule,deliver:'local'},options);}
  // Where a change to the brief must not fail for its collection: a collection that could not be
  // made or moved is tried again on the next tick, and meanwhile the brief collects at its start.
  followCollectionQuietly(options){
@@ -688,10 +662,10 @@ export class NativeScheduler{
  // "local", Sundays one hour after the brief (missCountSchedule). Each is made with the brief, in its zone, and
  // paused, resumed and removed with it, and moves when the brief's time moves. A time or a pause the person
  // gave one of them stays until the brief changes, and one the person removed is made again only with a new
- // brief (make), as the brief collection is.
+ // brief (make). The brief collection is made and followed the same way (followCollection).
  besideBrief(){
   return [
-   {key:'brief-misses',name:BRIEF_MISSES_JOB,script:BRIEF_MISSES_SCRIPT,what:BRIEF_MISSES_WHAT,schedule:missCountSchedule,deliver:()=>'local'},
+   {key:'brief-misses',name:BRIEF_MISSES_JOB,script:BRIEF_MISSES_SCRIPT,what:BRIEF_MISSES_WHAT,schedule:missCountSchedule,deliver:'local'},
   ];
  }
  async followBeside(spec,{make=false}={}){
@@ -708,7 +682,7 @@ export class NativeScheduler{
    if(entry&&!make)return null;
    const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,before=new Set(jobs.map(j=>j.id));
    writeRoutineFiles(this.home,this.workoutsFiles({root:this.store.root,timezone}));
-   await this.command(['create',want,'--no-agent','--name',spec.name,'--script',spec.script,'--deliver',spec.deliver(),'--failure-deliver','local','--workdir',this.store.root,...this.briefZoneFlags()]);
+   await this.command(['create',want,'--no-agent','--name',spec.name,'--script',spec.script,'--deliver',spec.deliver,'--failure-deliver','local','--workdir',this.store.root,...this.briefZoneFlags()]);
    const made=hermesJobs(this.home).find(j=>!before.has(j.id)&&j.name===spec.name&&j.script===spec.script);
    if(!made)throw Error('Hermes did not keep the routine "'+spec.name+'"');
    if(follows.paused)try{await this.command(['pause',made.id]);}catch(error){await this.command(['remove',made.id]).catch(()=>{});throw error;}

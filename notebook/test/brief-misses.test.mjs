@@ -13,7 +13,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
-import {briefSources,saveBriefSource,addItems} from '../core/brief-items.mjs';
+import {briefSources,removedSources,saveBriefSource,removeBriefSource,addItems} from '../core/brief-items.mjs';
 import {saveArea,useWorldTools,feedReaderPath,SEARCH_GAP_MS} from '../core/brief-world.mjs';
 import {saveStoryMemory,addressKey} from '../core/world-stories.mjs';
 import {countMisses,missProvider,missesForBrief,missLine,markMissesTold,missesFile,weekOf,MISS_SEARCHES,MISS_READ_TOKENS,MISS_WRITE_TOKENS,PHRASING_TOKENS} from '../core/brief-misses.mjs';
@@ -171,6 +171,28 @@ test('a big story that touched the stake and reached no brief is missed with its
  assert.equal(next.week,'2026-51');assert.deepEqual(next.misses,[]);assert.equal(next.known,2);
 });
 
+// Removing a source the count added is how the person declines it: the count never adds it again, nor any other they removed.
+test('a source the person removed is never proposed or added again, and its removal is kept',async t=>{
+ const env=workspace(t),{store,root}=env;robotWorld(t,env);fakeHermes(t,root,{feeds:ROBO_NEWS,answers:answersOf});
+ const provider=missAi({phrasings:phrasingsOf});
+ const first=await countMisses({store,now:NOW,provider,add:true});
+ const feed=first.misses.find(m=>m.source.kind==='feed').source.id,search=first.misses.find(m=>m.source.kind==='search').source.id;
+ removeBriefSource(store,feed);
+ // A week later the same story is missed again (nothing caught it): the phrasing that found it is proposed instead of the removed feed.
+ fs.rmSync(missesFile(root,WEEK));
+ const again=await countMisses({store,now:new Date(NOW.getTime()+7*DAY_MS),provider,add:true});
+ const robo=again.misses.find(m=>m.title==='Zentrix Robo 4 gets a solar arm');
+ assert.equal(robo.source.kind,'search');assert.notEqual(robo.source.id,feed);
+ assert.ok(!briefSources(store).some(s=>s.id===feed),'the removed feed stays removed');assert.ok(removedSources(store).includes(feed),'and its removal is kept');
+ // With both of its sources removed nothing is added, and the count says why.
+ removeBriefSource(store,robo.source.id);removeBriefSource(store,search);
+ fs.rmSync(missesFile(root,'2026-51'));
+ const third=await countMisses({store,now:new Date(NOW.getTime()+14*DAY_MS),provider,add:true});
+ const none=third.misses.find(m=>m.title==='Zentrix Robo 4 gets a solar arm');
+ assert.equal(none.source,null);assert.match(none.no_source,/one you removed/);
+ for(const id of [feed,search,robo.source.id])assert.ok(!briefSources(store).some(s=>s.id===id)&&removedSources(store).includes(id),id);
+});
+
 test('the backup AI makes the count when provider-backup.json exists; without it the main AI does, and its file says so',async t=>{
  const env=workspace(t),{store,root}=env;robotWorld(t,env);fakeHermes(t,root,{feeds:ROBO_NEWS,answers:answersOf});
  const main=missAi({phrasings:phrasingsOf}),backup=missAi({phrasings:phrasingsOf});
@@ -213,6 +235,9 @@ test('at most 36 searches a week, 20 seconds apart on the frozen clock, in turns
  assert.equal(again.searches.made,0);assert.equal(again.searches.left_out,54);assert.equal(fake.calls.search.length,36);
  const nextWeek=await countMisses({store,now:new Date(NOW.getTime()+7*DAY_MS),provider});
  assert.equal(nextWeek.searches.made,36);
+ // Dry runs have a weekly 36 of their own: the routine's count in the same week still has all of its.
+ const real=await countMisses({store,now:new Date(NOW.getTime()+7*DAY_MS+3600000),provider,add:true});
+ assert.equal(real.searches.made,36);assert.equal(real.searches.made_this_week,36);
 });
 
 test('what the count may read cuts the results before sending and says how many it left out; what it may write bounds every call',async t=>{
@@ -345,7 +370,7 @@ test('the command is a dry run unless --add, prints the count with --json, and d
  assert.deepEqual(briefSources(new Store(root,{device:'pc'})),before,'nothing added by the command\'s default');
  const plain=(await runMisses({root,argv:['--add'],now:NOW,provider:missAi({phrasings:phrasingsOf})})).text;
  assert.match(plain,/^Missed stories: 2\.$/m);assert.match(plain,/^- Zentrix Robo 4 gets a solar arm \(a-robonews\.invalid, fictional-robots\): the feed https:\/\/a-robonews\.invalid\/feed\.xml, added\.$/m);
- assert.match(plain,/^Searches: 2 made, 4 of 36 this week\.$/m);
+ assert.match(plain,/^Searches: 2 made, 2 of 36 this week\.$/m,'the dry run before it used none of the routine\'s searches');
  assert.match(plain,/^Tokens: [\d,]+ of 100,000 read, [\d,]+ of 3,000 written\.$/m);
  assert.match(plain,/^No backup AI is connected, so the main AI made this count, not a second one\.$/m);assert.doesNotMatch(plain,/Made by/,'said once');
  assert.equal(weekOf('2026-12-13'),WEEK);assert.equal(weekOf('2027-01-01'),'2026-53');

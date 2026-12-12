@@ -9,7 +9,8 @@
 //                      the area's name, stake and languages, at most six search phrasings per language.
 //                      The program runs them through the world collection's search helper (brief-world.mjs
 //                      searchApart), 20 seconds apart, at most 36 in a week: the count's own limit, which
-//                      never uses up an area's daily searches.
+//                      never uses up an area's daily searches. Dry runs have a weekly 36 of their own, so
+//                      one made by hand never leaves the Sunday count without searches.
 //   Its judgment       one AI call reads the results (title, outlet, description, address) with each
 //                      area's stake and names the stories that touched it, with their addresses. At most
 //                      100,000 tokens read and 3,000 written over the whole count: the program cuts the
@@ -20,9 +21,10 @@
 //                      match an item collected in those days, a story a brief told (the told-stories
 //                      memory), or a miss an earlier week's count already found.
 //   The source         that would have caught it: the outlet's own feed (Hermes's feed reader on its
-//                      site, checkSite), else the search phrasing that found it, in its language. With
-//                      `add` it is saved as a source of the area at once (added_by: 'miss-count',
-//                      added_for: the story's address); a dry run never adds one.
+//                      site, checkSite), else the search phrasing that found it, in its language; never
+//                      one the area has, nor one the person removed (removedSources). With `add` it is
+//                      saved as a source of the area at once (added_by: 'miss-count', added_for: the
+//                      story's address); a dry run never adds one.
 //   The next brief     missesForBrief: the newest count's misses whose source was added and that no brief
 //                      told yet, at most five, one program line each in the brief's language
 //                      (briefing.mjs, words key misses.line), told once the brief is sent (markMissesTold).
@@ -39,14 +41,15 @@
 //                                                                         it cost, what it missed, what was told
 //   <mission control>/.godspeed/brief-world/misses/<YYYY-WW>.dry-run.json  a dry run's, never told in a brief
 //   <mission control>/.godspeed/brief-world/misses/searches.json           the week's searches, counted before
-//                                                                         each is made
+//                                                                         each is made (searches.dry-run.json:
+//                                                                         the dry runs')
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {atomic} from './records/store.mjs';
 import {dayOf} from './trackers.mjs';
-import {briefSources,saveBriefSource,readItems,plainText,KEEP_DAYS} from './brief-items.mjs';
+import {briefSources,removedSources,saveBriefSource,readItems,plainText,KEEP_DAYS} from './brief-items.mjs';
 import {briefAreas,searchApart,checkSite,worldTools,feedSource,searchDefinition,shortReason,WORLD_FOLDER,TITLE_END} from './brief-world.mjs';
 import {worldStories,addressKey,registeredDomain,titleTokens,distinctiveNames,titlesAlike,sharedNames,loadStoryMemory} from './world-stories.mjs';
 import {tokensOf,callTokens} from './brief-writing.mjs';
@@ -58,7 +61,7 @@ import {modelProvider} from './runtime.mjs';
 export const MISSES_FOLDER='misses';
 // Search phrasings per language of an area.
 export const MISS_PHRASINGS=6;
-// The count's searches in one ISO week, all counts of that week together.
+// The count's searches in one ISO week, all counts of that week together; dry runs have as many of their own.
 export const MISS_SEARCHES=36;
 export const MISS_READ_TOKENS=100000;
 export const MISS_WRITE_TOKENS=3000;
@@ -203,7 +206,7 @@ export async function countMisses({store,root=store?.root,areas=null,days=7,lang
  }
  const saved=briefAreas(store);
  const chosen=(areas===null||areas===undefined?saved:(Array.isArray(areas)?areas:[areas]).map(a=>{const id=typeof a==='string'?a:a?.id;const found=saved.find(s=>s.id===id);if(!found)throw Error('There is no area "'+id+'"');return found;}))
-  .map(area=>({...area,languages:codes||area.languages}));
+  .filter((area,i,list)=>list.findIndex(other=>other.id===area.id)===i).map(area=>({...area,languages:codes||area.languages}));
  const tools=typeof search==='function'?{...worldTools(),search}:worldTools();
  const zone=zoneOf(store),today=dayOf(new Date(nowMs),zone),week=weekOf(today),by=provider.by==='backup'?'backup':'main';
  const release=takeLock(root);
@@ -232,7 +235,7 @@ export async function countMisses({store,root=store?.root,areas=null,days=7,lang
   // so that the week's limit leaves no area or language out.
   const plan=[];
   for(let i=0;i<MISS_PHRASINGS;i++)for(const area of chosen)for(const lang of area.languages){const p=(phrasings.get(area.id)||[]).filter(x=>x.lang===lang)[i];if(p)plan.push({area:area.id,lang,query:p.query});}
-  const budgetFile=path.join(missesFolder(root),'searches.json'),usedThisWeek=()=>{const b=readJson(budgetFile);return b?.week===week&&Number.isInteger(b.made)&&b.made>=0?b.made:0;};
+  const budgetFile=path.join(missesFolder(root),add?'searches.json':'searches.dry-run.json'),usedThisWeek=()=>{const b=readJson(budgetFile);return b?.week===week&&Number.isInteger(b.made)&&b.made>=0?b.made:0;};
   const results=new Map(chosen.map(a=>[a.id,new Map()]));
   for(const want of plan){
    if(signal?.aborted)break;
@@ -272,8 +275,9 @@ export async function countMisses({store,root=store?.root,areas=null,days=7,lang
    // The longest beginning of the list that keeps the whole count under what it may read.
    let lo=0,hi=all.length;
    while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(record.tokens.read+callTokens(input(all.slice(0,mid)),provider)<=MISS_READ_TOKENS)lo=mid;else hi=mid-1;}
+   if(room<200)lo=0;
    record.results.read=lo;record.results.left_out=all.length-lo;
-   if(record.results.left_out)record.results.note=record.results.left_out+' of '+all.length+' search results were left out, so that the count reads at most '+MISS_READ_TOKENS.toLocaleString('en')+' tokens.';
+   if(room>=200&&record.results.left_out)record.results.note=record.results.left_out+' of '+all.length+' search results were left out, so that the count reads at most '+MISS_READ_TOKENS.toLocaleString('en')+' tokens.';
    if(room<200)record.judgment={stories:0,error:'Not judged: the count had used up what it may write.'};
    else if(!lo)record.judgment={stories:0,error:'Not judged: not one search result fits in what the count may read.'};
    else{
@@ -293,7 +297,8 @@ export async function countMisses({store,root=store?.root,areas=null,days=7,lang
   }
 
   // 3. The comparison, by the program.
-  const sourcesBefore=briefSources(store),idsBefore=new Set(sourcesBefore.map(s=>s.id));
+  // A source the area has, or one the person removed, is never proposed: removing one the count added is how they decline it.
+  const sourcesBefore=briefSources(store),idsBefore=new Set([...sourcesBefore.map(s=>s.id),...removedSources(store)]);
   const collected=collectedIn(root,{today,days:span}),memory=loadStoryMemory(root);
   const earlier=countFiles(root).filter(name=>WEEK_FILE.exec(name)[1]<week).flatMap(name=>readJson(path.join(missesFolder(root),name))?.misses||[]).filter(m=>m&&Array.isArray(m.addresses));
   const misses=[];
@@ -339,7 +344,7 @@ export async function countMisses({store,root=store?.root,areas=null,days=7,lang
   };
   for(const miss of misses){
    const definition=await sourceFor(miss);
-   if(!definition){miss.no_source='Every source that could have caught it is already one of the area\'s sources.';continue;}
+   if(!definition){miss.no_source='Every source that could have caught it is already one of the area\'s sources, or one you removed.';continue;}
    miss.source={id:definition.id,kind:definition.kind,label:definition.label,...(definition.kind==='feed'?{url:definition.url,site:definition.site}:{query:definition.query,lang:definition.lang}),added:false};
    if(!add)continue;
    try{
