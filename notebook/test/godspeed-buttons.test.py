@@ -449,7 +449,8 @@ class Reconnect(unittest.TestCase):
 
     def test_a_button_sent_before_a_reconnect_is_answered_after_it(self):
         # Hermes' reconnect watcher builds a new adapter once a connection is lost or never came up.
-        first = self.hand(Adapter())
+        lost = Adapter()
+        first = self.hand(lost)
         _, yes, message_id = self.offer()
         first.running = False  # disconnect() stops the app
         retry = Adapter()
