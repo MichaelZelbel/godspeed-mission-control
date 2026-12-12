@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {nativeAgent} from '../core/native-agent.mjs';import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {Domains} from '../core/domains.mjs';import {QueryService} from '../core/query.mjs';
 import {execFileSync} from 'node:child_process';import {installStarter,adoptedMissionControl} from '../core/starter-workspace.mjs';import {FLAG,STARTING_ROUTINES,readMachineRecord,writeMachineRecord} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {beginContext,scheduleInvite,setTimezone,writeContext,INVITE_JOB} from '../core/context-setup.mjs';
-import {CHAT_TIDY_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB} from '../core/notebook-routines.mjs';
+import {CHAT_TIDY_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB,BRIEF_MISSES_JOB} from '../core/notebook-routines.mjs';
 import {addArea,findArea} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';import {openTalk,readTalk} from '../../third-party/addons/godspeed-coach/lib/talks.mjs';import {addDays,localParts,now as coachNow,weekdayOf} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';import {resolvedCoachArea,coachTalkStart} from '../core/coach-chat.mjs';import {createService} from '../server/main.mjs';import {charmNow} from '../core/charm-operation.mjs';
 const goalsTool=fileURLToPath(new URL('../../tools/goals.js',import.meta.url));
 // The chat files a goal with the original tool. It finds its mission control from GODSPEED_ROOT or the
@@ -432,8 +432,9 @@ const CHAT_JOBS={
 };
 // A Morning brief made the old way, as the recipe, is made again as the notebook's own briefing on the
 // tick (NativeScheduler.followBrief, #160), so it comes after the routines that tick started, and its
-// collection half an hour before it is made right after it (NativeScheduler.followCollection, #1449).
-const briefLast=(what,name)=>what==='a morning brief'?[...STARTING_NAMES,name,BRIEF_COLLECT_JOB]:[name,...STARTING_NAMES];
+// collection half an hour before it is made right after it (NativeScheduler.followCollection, #1449),
+// then its weekly count of missed stories (#1461).
+const briefLast=(what,name)=>what==='a morning brief'?[...STARTING_NAMES,name,BRIEF_COLLECT_JOB,BRIEF_MISSES_JOB]:[name,...STARTING_NAMES];
 const chatJob=(job,{created_at=new Date().toISOString(),...more}={})=>({id:'chat-'+job.name.toLowerCase().replace(/\W+/g,'-'),repeat:{times:null,completed:0},...job,enabled:true,state:'scheduled',created_at,next_run_at:null,last_run_at:null,...more});
 
 test('a morning brief, a research watch or a reminder asked for in the chat before the first goal never keeps the routines away',async t=>{

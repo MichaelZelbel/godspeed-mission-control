@@ -687,6 +687,20 @@ def brief_collect(c):
     return ""
 
 
+def brief_misses(c):
+    """The weekly count of missed stories (notebook/scripts/brief-misses.mjs): on Sundays an AI searches
+    the week's news in the person's areas on its own, and each story that touched what is at stake and
+    never reached a brief has the source that would have caught it added; the next brief tells it. It
+    says nothing itself. 36 searches at least 20 seconds apart, and two AI calls of up to ten minutes."""
+    try:
+        r = run([c["node"], c["brief_misses"], "--add"], c, environment(c, today(c)), timeout=5400)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The weekly count of missed stories could not run.", r)
+    return ""
+
+
 NOTICES_SAID = "godspeed-notices-said.json"
 
 
@@ -1259,7 +1273,7 @@ def coach(c, command):
 # Every other routine's words are recorded as printed (record); the two 15-minute routines record a
 # notice themselves, when it is written (tick). These print nothing for the person or feed an agent job.
 # "brief" is here too: the brief as sent stays on this computer (brief-sent.mjs), never in a synced message.
-NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect", "brief")
+NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect", "brief-misses", "brief")
 
 
 def connection_check(c):
@@ -1359,7 +1373,7 @@ ROUTINES = {"research": research, "decide": decide, "work": work, "due": due, "b
             "coach-gate": lambda c: coach(c, "gate"), "coach-tick": lambda c: coach(c, "tick"),
             "journal-tick": journal_tick, "notices": notices, "chat-tidy": chat_tidy, "connection-check": connection_check,
              "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily,
-             "brief-collect": brief_collect}
+             "brief-collect": brief_collect, "brief-misses": brief_misses}
 
 
 def stamp(c, kind):
