@@ -56,6 +56,7 @@ WEEK_DAYS='1 2 3 4 5 6 7 9'
 WEEK_BOX=/tmp/scenario-brief
 WEEK_SOURCES_PORT=47843
 WEEK_AI_PORT=47851
+WEEK_MAIL_PORT=47862   # the mailbox stand-in's port, known beforehand: the server is told it before it starts (the mail tool reads real Gmail unless a test names a stand-in)
 WEEK_WORKSPACE=/opt/data/full-candidate/workspace
 WEEK_BRIEF_JOB='Morning brief'
 WEEK_COLLECT_JOB='Brief collection'
@@ -125,8 +126,8 @@ week_tls() {
   cat "$bundle" "$dir/ca.pem" >"$dir/bundle.pem"
   sudo mkdir -p "$SERVER_DIR" && sudo cp "$dir/ca.pem" "$SERVER_DIR/scenario-sources-ca.pem" &&
     sudo cp "$dir/bundle.pem" "$SERVER_DIR/scenario-sources-bundle.pem" || fail 'the test authority could not be put beside the server'
-  printf 'services:\n  godspeed:\n    volumes:\n      - "%s/scenario-sources-ca.pem:/opt/scenario-sources/ca.pem:ro"\n      - "%s/scenario-sources-bundle.pem:/opt/scenario-sources/bundle.pem:ro"\n    environment:\n      NODE_EXTRA_CA_CERTS: /opt/scenario-sources/ca.pem\n      SSL_CERT_FILE: /opt/scenario-sources/bundle.pem\n      REQUESTS_CA_BUNDLE: /opt/scenario-sources/bundle.pem\n' \
-    "$SERVER_DIR" "$SERVER_DIR" | sudo tee "$SERVER_DIR/compose.scenario-brief-sources.yaml" >/dev/null ||
+  printf 'services:\n  godspeed:\n    volumes:\n      - "%s/scenario-sources-ca.pem:/opt/scenario-sources/ca.pem:ro"\n      - "%s/scenario-sources-bundle.pem:/opt/scenario-sources/bundle.pem:ro"\n    environment:\n      NODE_EXTRA_CA_CERTS: /opt/scenario-sources/ca.pem\n      SSL_CERT_FILE: /opt/scenario-sources/bundle.pem\n      REQUESTS_CA_BUNDLE: /opt/scenario-sources/bundle.pem\n      GODSPEED_MAIL_IMAP_TEST_SERVER: imap://127.0.0.1:%s\n' \
+    "$SERVER_DIR" "$SERVER_DIR" "$WEEK_MAIL_PORT" | sudo tee "$SERVER_DIR/compose.scenario-brief-sources.yaml" >/dev/null ||
     fail 'the server could not be told to trust the test authority'
   WEEK_COMPOSE=("$SERVER_DIR/compose.scenario-brief-sources.yaml")
 }
@@ -169,7 +170,7 @@ week_start_mailbox() {
   week_put "$HERE/mail-fixture.cjs" mail-fixture.cjs
   week_put "$EVIDENCE/.inbox.json" inbox.json
   in_server sh -c "pkill -f '[m]ail-fixture.cjs' 2>/dev/null; rm -f $WEEK_BOX/mail.out $WEEK_BOX/reject-auth" || true
-  in_server_as_hermes sh -c "cd $WEEK_BOX && nohup /usr/local/bin/node mail-fixture.cjs /opt/godspeed/kit/tools \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" $WEEK_BOX >mail.out 2>mail.err </dev/null &" ||
+  in_server_as_hermes sh -c "cd $WEEK_BOX && GODSPEED_MAIL_FIXTURE_PORT=$WEEK_MAIL_PORT nohup /usr/local/bin/node mail-fixture.cjs /opt/godspeed/kit/tools \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" $WEEK_BOX >mail.out 2>mail.err </dev/null &" ||
     fail 'the mailbox stand-in could not be started in the server'
   # shellcheck disable=SC2317,SC2329  # asked by wait_for
   week_mail_ready() { in_server grep -qx ready "$WEEK_BOX/mail.out" 2>/dev/null; }

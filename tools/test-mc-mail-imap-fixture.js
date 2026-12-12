@@ -248,7 +248,7 @@ function start(opts = {}) {
       return out(`${tag} BAD stand-in does not do ${verb}\r\n`);
     }
   });
-  return new Promise(res => server.listen(0, "127.0.0.1", () => {
+  return new Promise(res => server.listen(opts.port || 0, "127.0.0.1", () => {
     state.port = server.address().port;
     state.close = () => new Promise(r => server.close(() => r()));
     state.server = server;

@@ -89,7 +89,7 @@ if (require.main === module) (async () => {
   const [tools, root, out] = process.argv.slice(2);
   if (!tools || !root || !out) { console.error("usage: mail-fixture.cjs <tools folder> <mission control folder> <out folder>"); process.exit(2); }
   const F = require(path.join(tools, "test-mc-mail-imap-fixture.js"));
-  const f = await F.start();
+  const f = await F.start(process.env.GODSPEED_MAIL_FIXTURE_PORT ? { port: Number(process.env.GODSPEED_MAIL_FIXTURE_PORT) } : {});
   const inbox = follow(F, f, out);
   // the nine mails (with the marker of marker.txt) unless the scenario listed its own
   if (!inbox()) fill(F, f, mails(fs.readFileSync(path.join(out, "marker.txt"), "utf8").trim()));
