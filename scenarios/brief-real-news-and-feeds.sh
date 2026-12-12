@@ -217,7 +217,14 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
     # A story told by an earlier brief of this day is left out of the next one; every language is
     # proved on the same stories, so the memory of what was told is cleared between them.
     in_server_as_hermes rm -f "$WORKSPACE/.godspeed/brief-stories.json" || true
+    # The brief keeps one a day: a brief already kept for today is what a second run answers with and
+    # writes no other. Each language is a brief of its own, so the day's kept brief is taken away first
+    # (each is read right after its run, below).
+    in_server_as_hermes sh -c 'rm -f "$1"/*.json' _ "$WORKSPACE/assistant-state/briefs" || true
     server_run_job "brief-$lang" "$BRIEF" 1800
+    # What the brief's own checks said about this run, kept for whoever reads a brief that fell back.
+    server_table work_items "$EVIDENCE/repairs-$lang.json"
+    server_table job_receipts "$EVIDENCE/receipts-$lang.json"
     ref=$(notebook_get /api/brief/sent "$EVIDENCE/sent-$lang.json")
     [ "$ref" = 200 ] || fail "$lang: the notebook would not give the brief as kept (HTTP $ref): $(tr -d '\n' <"$EVIDENCE/sent-$lang.json" | cut -c1-200)"
     "$NODE" -e "$SENT_TEXT" "$EVIDENCE/sent-$lang.json" >"$EVIDENCE/brief-$lang.txt" ||
