@@ -366,6 +366,9 @@ act() {
   in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" || exit 2; grep -rlaF -f $WEEK_BOX/markers.txt --exclude-dir=.godspeed --exclude-dir=.git --exclude-dir=briefs .; r=\$?; test \$r -le 1" >>"$EVIDENCE/synced-hits.txt" ||
     fail 'the synced notebook folder could not be searched in the server'
   week_keep 9
+  # what was copied out of the container belongs to root and to the server's user
+  sudo chmod -R a+rX "$EVIDENCE" || fail 'the copied evidence is not readable by the runner'
+  sudo chown -R "$(id -u):$(id -g)" "$EVIDENCE" 2>/dev/null || :
   server_manifest
   rm -f "$EVIDENCE"/.[a-z]*
 }
