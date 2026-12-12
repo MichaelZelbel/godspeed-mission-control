@@ -34,3 +34,4 @@ server-update-keeps-everything	server-update-keeps-everything.sh	isolated	docker
 brief-failures-say-so	brief-failures-say-so.sh	isolated	docker	no	every way a brief can fail says so
 brief-after-the-computer-was-off	brief-after-the-computer-was-off.sh	isolated	docker	no	a brief after the computer was off
 brief-real-news-and-feeds	brief-real-news-and-feeds.sh	isolated	docker	no	the real news searches and feeds
+brief-a-week-of-mornings	brief-a-week-of-mornings.sh	isolated	docker	no	a week of mornings on the frozen clock

@@ -25,7 +25,7 @@ import {loadSettings as coachSettings,saveSettings as saveCoach} from '../../thi
 import {rhythmWords} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
 import {moveSettingsDeadlines} from './native-due.mjs';
 import {scrubCredentials} from './runtime.mjs';
-import {jobZone} from './brief-late.mjs';
+import {jobZone,markAsked,dropAsked} from './brief-late.mjs';
 import {HermesLifecycle} from './hermes-lifecycle.mjs';
 import {UPDATE_TRANSACTION_LIMIT} from './hermes-update.mjs';
 import {isServerBriefJob,moveOver,setUpBrief,briefHour} from './brief-setup.mjs';
@@ -1028,7 +1028,9 @@ export class NativeScheduler{
  // minutes outlived the caller: Node's fetch gave up after 300 seconds). A wrong id or a machine
  // that does not run the routines is still said at once. The run's result reaches the person the
  // way a scheduled one does, and Settings > Routines shows it when it ends.
- startRun(id){
+ // The morning brief started here (the first brief at setup, Send now, Run now) leaves a mark for its run,
+ // so it writes no line saying the computer was off (brief-late.mjs, ticket 40); by says which of the three.
+ startRun(id,{by='run-now'}={}){
   this.requireOwner('Run the routine');
   if(id&&!nativeJobs(this.home,this.device).some(j=>j.id===id))throw Error('Choose an existing Hermes task');
   const release=this.lifecycle.acquire('routine run');
@@ -1036,8 +1038,19 @@ export class NativeScheduler{
   const args=id?['run',id]:['tick'],diagnosticId='run-'+randomUUID(),command=this.routineCommand(args),evidencePaths=routineRunEvidencePaths({workspace:this.store.root,home:this.home});
   try{this.saveRunDiagnostic({id:diagnosticId,at:new Date(this.now()).toISOString(),admitted:true,lifecycle_owner:'routine run',requested_job:id||null,command:[command.executable,...command.args],child:{pid:null,tree:null},exit_status:null,signal:null,stderr:'',run_log:{path:evidencePaths.output,command_output:''}});}
   catch(error){release();throw error;}
-  const run=this.runNow(id,{diagnosticId,command,evidencePaths});this.running=run;run.catch(error=>{try{this.onFailure?.(error);}catch{}}).finally(()=>{if(this.running===run)this.running=null;release();});
+  const asked=this.markAskedBrief(id,by);
+  // A run Hermes refused, or that could not start, takes its mark away; a run Hermes handed to its
+  // gateway's next tick ends this command at once and well, so its mark waits for that run.
+  const run=this.runNow(id,{diagnosticId,command,evidencePaths});this.running=run;run.catch(error=>{dropAsked(this.store.root,asked);try{this.onFailure?.(error);}catch{}}).finally(()=>{if(this.running===run)this.running=null;release();});
   return {started:true,...(id?{id}:{})};
+ }
+ // The mark for a run of the script brief (brief-late.mjs markAsked); null for any other routine, whose
+ // run would never take it away. A mark that cannot be written leaves the brief as it was, never unrun.
+ markAskedBrief(id,by){
+  try{
+   if(!id||!hermesJobs(this.home).some(j=>j.id===id&&j.script===BRIEF_SCRIPT))return null;
+   return markAsked(this.store.root,{by,job:id,now:this.now()});
+  }catch{return null;}
  }
  recordRunDiagnostic(id,fields){if(!id)return;try{this.updateRunDiagnostic(id,fields);}catch(error){try{this.onFailure?.(error);}catch{}}}
  async runNow(id,{diagnosticId=null,command=null,evidencePaths=routineRunEvidencePaths({workspace:this.store.root,home:this.home})}={}){

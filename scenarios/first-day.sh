@@ -2,6 +2,13 @@
 # PROVING SCENARIO: a freshly installed Docker server turns one fictional first goal into useful
 # private work, a saved morning brief, and a matching reply on its installed Telegram gateway. Each
 # direct routine run retains its lifecycle admission record and Hermes run log in the evidence folder.
+#
+# THE FIRST BRIEF, WRITTEN AT SETUP (2.0.0-beta.44, ticket 40, #1532): the setup names the brief's hour,
+# as the notebook's first setup form does, and so writes the first brief at once. Its hour is three
+# hours before the setup, so a brief that took itself for Hermes's catch-up would open with "This brief
+# is late ... because the computer was off or asleep", as every new user's first brief after 07:30 did
+# until then. It must not: a person asked for it. Its day file is taken away once it is kept, as the
+# next morning would find it, so the day's brief the scheduler writes later is written fresh.
 SCENARIO=first-day
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
@@ -85,6 +92,32 @@ first_day_phase() { # <step name>
   CURRENT_STEP=$1
   phase "$1"
 }
+# The first brief's run is over once the notebook recorded how the routine run it admitted for the brief
+# ended (core/native-scheduler.mjs, startRun): its exit status, its signal, or the error it said.
+# shellcheck disable=SC2317,SC2329  # asked by wait_for
+first_day_setup_brief_ended() { # <brief routine id> <diagnostics path in the server>
+  in_server cat "$2" >"$EVIDENCE/.setup-brief-diagnostics.json" 2>/dev/null || return 1
+  "$NODE" -e 'const runs=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runs||[],run=runs.filter(r=>r?.requested_job===process.argv[2]&&r.admitted!==false).at(-1);process.exit(run&&(run.exit_status!=null||run.signal!=null||String(run.stderr||"").trim())?0:1)' \
+    "$EVIDENCE/.setup-brief-diagnostics.json" "$1"
+}
+first_day_setup_brief() {
+  local id paths diagnostics day
+  id=$(json_value "$EVIDENCE/setup.json" brief.routine) && [ -n "$id" ] && [ "$id" != null ] ||
+    fail "the setup made no morning brief, though it was given the brief's hour: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
+  [ "$(json_value "$EVIDENCE/setup.json" brief.sent)" = true ] ||
+    fail "the setup did not start the first brief: $(json_value "$EVIDENCE/setup.json" brief.said 2>/dev/null | cut -c1-300)"
+  paths=$(server_routine_evidence_paths) || fail 'the installed server did not name its routine evidence paths'
+  diagnostics=$(server_routine_evidence_path "$paths" diagnostics) || fail 'the installed server named no routine diagnostics path'
+  wait_for 1800 'the first brief, which the setup started, to be written and sent' first_day_setup_brief_ended "$id" "$diagnostics" ||
+    fail 'the first brief the setup started did not end within 1800 s'
+  server_keep_routine_diagnostics setup-brief
+  server_get /api/brief/sent "$EVIDENCE/setup-brief.json" || fail 'the notebook would not show the first brief it kept (/api/brief/sent)'
+  server_telegram_mark setup-brief cron
+  day=$(json_value "$EVIDENCE/setup-brief.json" day) && [ -n "$day" ] || fail 'the first brief as kept names no day'
+  in_server rm -f "/opt/data/full-candidate/workspace/assistant-state/briefs/$day.json" ||
+    fail "the first brief's day file could not be taken away"
+  rm -f "$EVIDENCE/.setup-brief-diagnostics.json"
+}
 act() {
   local reason
   fresh_evidence
@@ -103,7 +136,14 @@ act() {
   first_day_phase 'fictional emergency-kit goal is filed through the installed notebook'
   server_sparse_state
   server_remember_gateway
-  printf '{"goal":%s,"timezone":"Etc/UTC","delivery":"telegram"}\n' "$(quoted_json "$GOAL")" >"$EVIDENCE/.setup.json"
+  # The brief's hour three hours before now (UTC, the zone the setup names), and what the check needs:
+  # the late line's words as the stage has them, the hour and the moment of the setup.
+  local brief_at set_up_ms
+  brief_at=$("$NODE" -e 'process.stdout.write(new Date(Date.now()-3*36e5).toISOString().slice(11,16))') || fail "the brief's hour could not be worked out"
+  cp "$HERE/../notebook/core/brief-words.json" "$EVIDENCE/words.json" || fail 'the stage has no notebook/core/brief-words.json to keep'
+  set_up_ms=$("$NODE" -p 'Date.now()')
+  printf '{"brief_at":"%s","set_up_ms":%s,"zone":"Etc/UTC","language":"en"}\n' "$brief_at" "$set_up_ms" >"$EVIDENCE/setup-brief-plan.json"
+  printf '{"goal":%s,"timezone":"Etc/UTC","delivery":"telegram","brief_at":"%s","language":"en"}\n' "$(quoted_json "$GOAL")" "$brief_at" >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] ||
     fail "the installed notebook would not file the emergency-kit goal: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
   server_pause_all_jobs
@@ -112,6 +152,9 @@ act() {
   # notebook's goals are read back for the proof that it kept the goal.
   server_table goals "$EVIDENCE/goals-after-setup.json"
   step_passed 'fictional emergency-kit goal filed through the notebook'
+  first_day_phase 'the first brief, which the setup writes at once'
+  first_day_setup_brief
+  step_passed 'the first brief, written at setup, was kept'
   first_day_phase 'installed research routine'
   server_run_job research "$RESEARCH" 1800
   server_telegram_mark research cron
@@ -139,6 +182,7 @@ act() {
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/ideas "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/drafts "$EVIDENCE"
   server_fixture_matches research research-answer choice choice-answer work work-answer work-review-answer \
+    first-day-setup-brief first-day-setup-source-facts first-day-setup-plain-words-and-delivery \
     first-day-brief first-day-source-facts first-day-plain-words-and-delivery
   server_manifest
   step_passed 'morning brief was saved, delivered, and read back through Telegram'
@@ -155,6 +199,32 @@ check() { # <evidence folder>
   [ "${#SERVER_SPARSE_TABLES[@]}" -gt 0 ] || fail 'the installed server named no morning-brief source records'
   for table in "${SERVER_SPARSE_TABLES[@]}"; do sparse_files+=("sparse-${table//_/-}.json"); done
   kept_all "$folder" 'the installed first day' "${sparse_files[@]}"
+  kept_all "$folder" 'the first brief, written at setup' setup-brief.json setup-brief-plan.json words.json
+  # The first brief, which the setup started three hours after the brief's hour, says nothing about the
+  # computer being off: not as its first line, not anywhere, not as Telegram got it (ticket 40, #1532).
+  if ! reason=$("$NODE" - "$folder" 2>&1 <<'NODE'
+const fs=require('fs'),path=require('path'),folder=process.argv[2],read=file=>fs.readFileSync(path.join(folder,file),'utf8');
+const fail=message=>{console.error(message);process.exit(1)};
+// The words the owner reads: Telegram shows Markdown marks as formatting, not as characters.
+const strip=value=>String(value||'').replace(/\r\n?/g,'\n').replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/[*_~`#]/g,'').replace(/^[ \t]*>[ \t]?/gm,'').split('\n').map(line=>line.trim()).join('\n').trim();
+const plan=JSON.parse(read('setup-brief-plan.json')),words=JSON.parse(read('words.json'));
+const entry=words.late,late=typeof entry==='string'?entry:(entry&&(entry[plan.language]||entry.en))||'';
+if(!late.includes('{due}')||!late.includes('{written}'))fail(`words.json holds no late line with its {due} and {written} in "${plan.language}"`);
+const prefix=strip(late.split('{')[0]);
+// The case this is for: the setup came more than 30 minutes after the brief's hour, in the zone it named.
+const [hour,minute]=String(plan.brief_at).split(':').map(Number),at=new Date(Number(plan.set_up_ms));
+const after=(at.getUTCHours()*60+at.getUTCMinutes()-(hour*60+minute)+1440)%1440;
+if(plan.zone!=='Etc/UTC'||!Number.isFinite(after)||after<=30)fail(`the setup came ${after} minutes after the brief's hour ${plan.brief_at} (${plan.zone}), too soon for a late line to be wrong`);
+const text=strip(JSON.parse(read('setup-brief.json')).text);
+if(!text)fail('the first brief, which the setup started, was never written');
+const first=text.split('\n').find(Boolean)||'';
+if(text.includes(prefix))fail(`the first brief, which the setup started, says the computer was off: "${first.slice(0,160)}"`);
+const run=JSON.parse(read('run.json')),sent=(run.outbox||[]).filter(m=>m.label==='setup-brief'&&m.accepted!==false).map(m=>strip(m.text));
+if(sent.some(message=>message.includes(prefix)))fail('the first brief, as Telegram got it, says the computer was off');
+NODE
+  ); then
+    fail "$reason"
+  fi
   { [ -f "$folder/goals-after-setup.json" ] &&
     "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),rows=Array.isArray(d)?d:d.data||[];process.exit(rows.some(g=>String(g?.title||"").trim()===process.argv[2])?0:1)' "$folder/goals-after-setup.json" "$GOAL"; } ||
     grep -Fqx "$GOAL" <(json_value "$folder/setup.json" results.goal.title 2>/dev/null || true) ||
