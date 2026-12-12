@@ -95,6 +95,9 @@ http.createServer((q,r)=>{const f=path.join(process.argv[1],path.basename(q.url.
 clear_the_day() {
   in_server_as_hermes sh -c 'rm -f "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json' ||
     fail "the day's brief file of the last city could not be removed"
+  # The product also keeps a "sent" key of the day and the draft, and the collection's status: a morning whose
+  # draft equals an earlier one stays silent. The status goes too, so the next brief collects its own news.
+  in_server sh -c 'find / -xdev -path "*/.godspeed/brief-items/status.json" -delete 2>/dev/null; true'
 }
 
 # This city's news: its feed, with one story that holds [decide], and the area that follows it.
@@ -361,6 +364,7 @@ for(const c of cities){
   const sources=bare(word('label.sources',c.lang));
   if(!sources)say(`the words table has no "label.sources" in ${c.lang}`);
   if(!kept.includes(sources))say(`the brief has no "${sources}" label, the ${c.lang} word for Sources`);
+  if(!kept.includes('news.example.invalid/'+c.id))say(`the brief does not carry ${c.name}'s own story (its link news.example.invalid/${c.id}), so it may be an earlier morning's brief`);
   const hint=word('label.reply-hint',c.lang);
   if(!hint)say(`the words table has no "label.reply-hint" in ${c.lang}`);
   const need=parts(hint);

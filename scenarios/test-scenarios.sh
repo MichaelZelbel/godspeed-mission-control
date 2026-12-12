@@ -4031,7 +4031,7 @@ cities.forEach(([id,name,zone,lang],i)=>{
  const t=k=>table[k][lang];
  put(`job-${id}.json`,{id:'brief-1',name:'Morning brief',schedule:{kind:'cron',expr:`${Number(m)} ${Number(h)} * * *`},timezone:zone});
  put(`set-${id}.json`,{city:name,zone,language:lang,time,at_epoch:at,window_start:at-180});
- const brief=['Good morning.',`1. Atlas. ${t('label.cost')}: low. ${t('label.risk')}: low.`,`${t('label.sources')}:`,'[1] Atlas Weekly https://news.example.invalid/atlas-or-river',t('label.reply-hint'),`${t('closing.read')} your notebook and journal.`].join('\n')+'\n';
+ const brief=['Good morning.',`1. Atlas. ${t('label.cost')}: low. ${t('label.risk')}: low.`,`${t('label.sources')}:`,`[1] Atlas Weekly https://news.example.invalid/${id}`,t('label.reply-hint'),`${t('closing.read')} your notebook and journal.`].join('\n')+'\n';
  put(`brief-${id}.txt`,brief);
  put(`messages-${id}.json`,[{t:at-100,text:'The gateway started again.'},{t:at+70,text:brief}]);
 });
