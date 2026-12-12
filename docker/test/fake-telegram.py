@@ -17,6 +17,13 @@
 # happens nine seconds later, as a reader who takes their time. Every sendChatAction
 # ("typing...") is kept with its time, and every button with its label. Only standard
 # library, so it runs anywhere.
+#
+# --refuse <file> makes the stand-in refuse sends like a Telegram that blocked the bot. While the file
+# exists it holds {"method": "sendMessage", "chat": 111, "times": 2, "code": 403,
+# "description": "Forbidden: bot was blocked by the user"}: the next two such calls (to that chat, when
+# "chat" is given) are answered {"ok": false, "error_code": 403, "description": ...} and kept in the
+# record's "refused" list (and marked "refused" in "requests"); the calls after those are answered
+# as always. Writing the file again starts the count again. Without --refuse nothing changes.
 import argparse
 import email.parser
 import email.policy
@@ -107,8 +114,12 @@ def message(m):
 
 
 class Fake:
-    def __init__(self, token, scenario, record=None):
+    def __init__(self, token, scenario, record=None, refuse=None):
         self.token = token
+        self.refuse_file = refuse
+        self.refuse_stamp = None
+        self.refuse_done = 0
+        self.refused = []
         self.cv = threading.Condition()
         self.updates, self.sent, self.edits, self.calls, self.deleted, self.requests = [], [], [], {}, [], []
         self.actions = []   # sendChatAction with both wall and monotonic clocks
@@ -215,6 +226,35 @@ class Fake:
                 self.edits.append(shown(p, "text"))
             return True
 
+    def refusal(self, method, p):
+        """(code, body) when the --refuse file says this call is refused now, else None."""
+        if not self.refuse_file:
+            return None
+        try:
+            stamp = os.stat(self.refuse_file).st_mtime_ns
+            with open(self.refuse_file, encoding="utf-8") as f:
+                raw = f.read()
+            rule = json.loads(raw)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(rule, dict) or rule.get("method") != method:
+            return None
+        if "chat" in rule and str(rule["chat"]) != str(p.get("chat_id")):
+            return None
+        if (raw, stamp) != self.refuse_stamp:
+            self.refuse_stamp, self.refuse_done = (raw, stamp), 0
+        if self.refuse_done >= int(rule.get("times", 1)):
+            return None
+        self.refuse_done += 1
+        code = int(rule.get("code", 403))
+        description = rule.get("description", "Forbidden")
+        self.refused.append({"method": method, "chat_id": p.get("chat_id"), "text": shown(p, "text"),
+                             "code": code, "description": description, "t": time.time()})
+        if self.requests:
+            self.requests[-1]["refused"] = True
+            self.requests[-1]["code"] = code
+        return code, {"ok": False, "error_code": code, "description": description}
+
     def request(self, method, authorized, p):
         # Evidence names the API operation and safe message metadata only.  In particular it never
         # retains the path token or inbound text, which can carry a provider key during setup.
@@ -245,6 +285,8 @@ class Fake:
             with self.cv:
                 snapshot = {"sent": self.sent, "edits": self.edits, "calls": self.calls, "deleted": self.deleted,
                             "actions": self.actions, "requests": self.requests}
+                if self.refused:
+                    snapshot["refused"] = self.refused
                 directory = os.path.dirname(os.path.abspath(self.record))
                 fd, temporary = tempfile.mkstemp(prefix=".fake-telegram-", dir=directory)
                 try:
@@ -297,8 +339,11 @@ def serve(fake, port=0):
             authorized = bool(m and m.group(1) == fake.token)
             with fake.cv:
                 fake.request(method, authorized, p)
+                refused = fake.refusal(method, p) if authorized else None
                 if not authorized:
                     code, body = 401, {"ok": False, "error_code": 401, "description": "Unauthorized"}
+                elif refused:
+                    code, body = refused
                 else:
                     code, body = 200, {"ok": True, "result": fake.handle(method, p)}
                 fake.save()
@@ -321,9 +366,10 @@ if __name__ == "__main__":
     ap.add_argument("--token", required=True)
     ap.add_argument("--scenario", required=True)
     ap.add_argument("--record", required=True)
+    ap.add_argument("--refuse", help="a file that, while it exists, makes the next sends it names answer with an error")
     a = ap.parse_args()
     with open(a.scenario, encoding="utf-8") as f:
-        fk = Fake(a.token, json.load(f), a.record)
+        fk = Fake(a.token, json.load(f), a.record, a.refuse)
     fk.save()
     serve(fk, a.port)
     while True:
