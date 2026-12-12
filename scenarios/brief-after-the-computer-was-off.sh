@@ -237,6 +237,15 @@ require("fs").writeFileSync(out,JSON.stringify({"/check":{status:200,type:"text/
   server_pause_all_jobs
   server_table jobs "$EVIDENCE/.jobs.json"
   BRIEF_ID=$(server_job_id "$BRIEF_JOB" "$EVIDENCE/.jobs.json")
+  if [ -z "$BRIEF_ID" ]; then
+    # A goal made without an AI makes no brief; the server turns it on as its owner does in Settings.
+    printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-ask.json"
+    [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-ask.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
+      fail "the server would not turn its morning brief on: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
+    server_pause_all_jobs
+    server_table jobs "$EVIDENCE/.jobs.json"
+    BRIEF_ID=$(server_job_id "$BRIEF_JOB" "$EVIDENCE/.jobs.json")
+  fi
   [ -n "$BRIEF_ID" ] || fail "the installed server has no routine called \"$BRIEF_JOB\""
   COLLECTION_ID=$(server_job_id "$COLLECTION_JOB" "$EVIDENCE/.jobs.json")
 
