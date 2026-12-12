@@ -136,7 +136,7 @@ async function setup(){
   const record=await waitFor('API',copyRecord,record=>record!==null && typeof record==='object',15);
   // A fake from before #275 writes its record without the request log every step below reads.
   if(!Array.isArray(record.requests)) throw Error("the installed fake Telegram API keeps no request log: the stage's server image is older than these scenarios");
-  const connected=post(notebookPort,'/api/telegram/connect',{token,timezone:'Etc/UTC',address:'https://example.invalid'});
+  const connected=post(notebookPort,'/api/telegram/connect',{token,timezone:process.env.GODSPEED_SCENARIO_TIMEZONE||'Etc/UTC',address:'https://example.invalid'});
   if(!connected?.start_message) throw Error('Settings connected the bot but supplied no one-time /start message');
   await capture('setup-start','setup',()=>act({from:owner,text:connected.start_message}));
   if(!withoutAI){

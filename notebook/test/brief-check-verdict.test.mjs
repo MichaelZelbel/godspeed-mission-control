@@ -9,15 +9,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
-import {modelProvider} from '../core/runtime.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {reasonKind} from '../core/brief-sent.mjs';
-import {readAnswer,ANSWER_PROBLEMS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS,tokensOf} from '../core/brief-writing.mjs';
+import {readAnswer,readDraft,parseDraft,ANSWER_PROBLEMS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from '../core/brief-writing.mjs';
 import {asDraft} from './brief-draft.mjs';
 import {sentNote} from './sent-brief.mjs';
+import {thinkingAi,THINKING} from './thinking-ai.mjs';
 
 const VERDICT={passed:true,reason:'Every fictional sentence is supported by the {cited} items.',rejection_scope:'non-source',rejected_source_ids:[]};
 const JSON_VERDICT=JSON.stringify(VERDICT,null,1);
@@ -73,6 +72,29 @@ test('the sentence repair reads its {sentence} the same way',()=>{
  assert.equal(readAnswer(JSON_VERDICT,'sentence').problem,'no-field');
 });
 
+// Ticket 31 (#1517): the writer's draft is read by the same rule, by any of its fields main, world and day.
+// Until then it was the text from its first brace to its last, so a brace in a sentence beside the draft lost it.
+test('the writer\'s draft is read the same way, by any of main, world and day',()=>{
+ const draft={main:[],world:[],day:[{text:'The fictional choir meets on {Thursday}.',cites:[]}]},json=JSON.stringify(draft);
+ const answers={
+  'the whole answer':json,
+  'in a fence with a sentence before it':'Here is the fictional brief:\n```json\n'+JSON.stringify(draft,null,2)+'\n```',
+  'with a sentence after it that has a brace of its own':json+'\nI left out the {id} of the fictional newsletter.',
+  'between sentences with braces':'I kept every {cites} list as given. '+json+' Nothing {else} changed.',
+  'said twice the same way':json+'\nAgain: '+json,
+ };
+ for(const [shape,answer] of Object.entries(answers)){assert.deepEqual(parseDraft(answer),draft,shape);assert.equal(readDraft(answer).problem,null,shape);}
+ assert.deepEqual(readDraft({day:[]}),{value:{day:[]},problem:null},'an object that holds only one of them');
+ for(const [problem,shape,answer] of [
+  ['cut-off','cut off by its limit',json.slice(0,-20)],
+  ['no-json','words only','Good morning. Here is a free-text note.'],
+  ['no-field','JSON with none of them','{"triage":[]}'],
+  ['two-answers','two drafts that differ',json+'\nOr rather: '+JSON.stringify({...draft,day:[]})],
+ ]){const read=readDraft(answer);assert.equal(read.problem,problem,shape);assert.equal(read.value,null,shape);}
+ // A list of fields reads one answer as a single field does.
+ assert.deepEqual(readAnswer('Verdict: '+JSON_VERDICT,['passed']),readAnswer('Verdict: '+JSON_VERDICT,'passed'));
+});
+
 test('a check may write more than the verdict it is asked for, so thinking first leaves room for the answer',()=>{
  assert.ok(CHECK_OUTPUT_TOKENS>=4*CHECK_ANSWER_TOKENS,'the call\'s limit holds thinking and a full verdict');
 });
@@ -82,8 +104,6 @@ test('a check may write more than the verdict it is asked for, so thinking first
 const NOW=new Date('2026-12-08T07:00:00Z');
 const LINE='The fictional reading club meets on Saturday.';
 const NEXT='Next: review the fictional reading list and pick one chapter.';
-// What a model that thinks before it answers spends first, from the call's own limit.
-const THINKING=1500;
 
 function workspace(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-check-verdict-'));
@@ -93,21 +113,9 @@ function workspace(t){
  store.save('goals',{title:'Read the fictional reading list',status:'adopted'});
  return {root,store,query:new QueryService(store)};
 }
-// A stand-in AI answering the chat-completions requests the Settings connection sends (runtime.mjs
-// modelProvider): it thinks THINKING tokens, then writes its answer and stops where the call's max_tokens
-// runs out, as a model that thinks by default does. check(input) is what a check writes.
-async function standIn(t,check){
- const calls=[];
- const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
-  const sent=JSON.parse(body),input=JSON.parse(sent.messages[1].content);
-  calls.push({kind:input.kind,check:input.check||null,max_tokens:sent.max_tokens});
-  const answer=input.kind==='brief-verification'?check(input):input.kind==='brief-sentence-repair'?'{"sentence":""}':asDraft(LINE+'\n\n'+NEXT);
-  const room=Math.max(0,sent.max_tokens-THINKING),text=tokensOf(answer)<=room?answer:answer.slice(0,room*4);
-  response.setHeader('Content-Type','application/json');response.end(JSON.stringify({choices:[{message:{content:text},finish_reason:text===answer?'stop':'length'}]}));
- });});
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
- return {calls,provider:modelProvider({url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',key:'made-up-key',model:'made-up-model'})};
-}
+// A stand-in AI behind the Settings connection that thinks THINKING tokens, then writes its answer and stops
+// where the call's max_tokens runs out (thinking-ai.mjs). check(input) is what a check writes.
+const standIn=(t,check)=>thinkingAi(t,input=>input.kind==='brief-verification'?check(input):input.kind==='brief-sentence-repair'?'{"sentence":""}':asDraft(LINE+'\n\n'+NEXT));
 async function brief(t,check){
  const env=workspace(t),{calls,provider}=await standIn(t,check);
  const result=await briefing({id:'brief-check-verdict'},{store:env.store,query:env.query,provider,now:NOW});

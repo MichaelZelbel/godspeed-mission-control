@@ -10,8 +10,10 @@
 # the owner's goal still there, and says which version it is. The godspeed-update command the update
 # installed, run again, says the newest version is installed and changes nothing.
 #
-# The public line comes from godspeedmissioncontrol.com/server, as in server_install
-# (server-lib.sh), only without the stage: what it installs is the current public version.
+# The public line comes from godspeedmissioncontrol.com/server, the one a reader copies, without a
+# stage: what it installs is the current public version. On GitHub's machines it is asked to publish
+# the web ports on 127.0.0.1 only, as server_install asks the stage's own line (server_publish_address,
+# scenario-lib.sh); a public installer from before #1515 does not know that setting yet and ignores it.
 #
 #   bash scenarios/server-update-keeps-everything.sh this-commit
 #   bash scenarios/server-update-keeps-everything.sh --check <folder>
@@ -39,7 +41,7 @@ server_install_public() {
   say "Today's public /server line, which installs the current public version"
   curl -fsSL https://godspeedmissioncontrol.com/server >"$installer" ||
     fail "today's public /server line could not be downloaded, so there was nothing to update from"
-  sudo GODSPEED_HOST=localhost bash "$installer" >&2 ||
+  sudo GODSPEED_HOST=localhost GODSPEED_PUBLISH_ADDRESS="$(server_publish_address)" bash "$installer" >&2 ||
     fail "today's public /server line failed, so there was nothing to update from"
   server_healthy 300 || fail "the Docker server of the current public version is not healthy, so there was nothing to update from"
 }
