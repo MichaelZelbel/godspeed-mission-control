@@ -11,6 +11,12 @@ Three deliberate differences from a reader's run:
     pasted at "Paste the bot token" (default: Enter, which skips), and the
     "Press Enter once you have sent it" prompt is answered with Enter after
     TELEGRAM_HELLO_WAIT seconds (default 0), so a real bot can be messaged by hand.
+
+The morning brief's questions are answered from the environment too (default: Enter, which takes
+each question's default): BRIEF_ANSWER (y for a brief), BRIEF_HOUR (like 07:30), BRIEF_CITY (the
+first city question; a city it does not know is answered with Enter, which keeps the server's zone),
+BRIEF_LANGUAGE (the number in its list), BRIEF_AREA and BRIEF_STAKE, and BRIEF_CALENDAR, a calendar's
+secret address, which is never written to the log or the events.
 """
 import os
 import re
@@ -58,10 +64,17 @@ patterns = [
     pexpect.TIMEOUT,                                                   # 8
     re.compile(r"Connect (a notebook|Menerio) now\? \(y/n\) \[n\]:"),  # 9 setup-godspeed's Menerio question
     re.compile(r"\(y/n\) \[[yn]\]:"),                                  # 10 any other yes/no: take the default
-    re.compile(r"Send you a morning brief every day at 06:00 \S+ time \(y/n\) \[n\]:"),  # 11 the opt-in brief
+    re.compile(r"Send you a morning brief every day \(y/n\) \[n\]:"),  # 11 the opt-in brief
     re.compile(r"Paste the bot token, or press Enter to skip"),        # 12 the Telegram stop
     re.compile(r"Press Enter once you have sent it"),                  # 13 the hello step
     re.compile(r"Add that line to your morning brief \(y/n\) \[n\]:"),  # 14 the Observed State line
+    re.compile(r"(What time should it come, like 07:00|Write the hour like 07:00 or 18:30) \[07:00\]:"),  # 15 the brief's hour
+    re.compile(r"Which city do you live in(\? Enter keeps this server's time zone, \S+|, like London or Vienna):"),  # 16 its zone
+    re.compile(r"I do not know the time zone of .{1,200}? or press Enter for \S+:"),  # 17 a city it does not know
+    re.compile(r"Type its number \[1\]:"),                             # 18 its language
+    re.compile(r"One field you want the news of, in your own words, like personal AI \(Enter skips\):"),  # 19 its field
+    re.compile(r"What is at stake for you there, in a few words \(Enter skips\):"),  # 20 the field's stake
+    re.compile(r"Paste your calendar's secret address, or press Enter to skip \(it stays hidden\), then press Enter:"),  # 21 a calendar
 ]
 hermes_cancelled = False
 telegram_answers = os.environ.get("TELEGRAM_ANSWER", "").split("|") if os.environ.get("TELEGRAM_ANSWER") else []
@@ -132,6 +145,22 @@ while True:
         answer = os.environ.get("OBSERVED_ANSWER", "")
         child.sendline(answer)
         note("answered the Observed State question with " + (repr(answer) if answer else "Enter (no)"))
+    elif i in (15, 16, 18, 19, 20):
+        time.sleep(0.5)
+        name = {15: "BRIEF_HOUR", 16: "BRIEF_CITY", 18: "BRIEF_LANGUAGE", 19: "BRIEF_AREA", 20: "BRIEF_STAKE"}[i]
+        answer = os.environ.get(name, "")
+        child.sendline(answer)
+        note(f"answered the brief's {name[6:].lower()} question with " + (repr(answer) if answer else "Enter (its default)"))
+    elif i == 17:
+        time.sleep(0.5)
+        child.sendline("")
+        note("pressed Enter at a city the installer does not know (the server's zone stays)")
+    elif i == 21:
+        time.sleep(0.5)
+        answer = os.environ.get("BRIEF_CALENDAR", "")
+        child.sendline(answer)
+        # never log the address itself
+        note("answered the calendar prompt with " + ("an address (%d chars)" % len(answer) if answer else "Enter (skip)"))
     elif i == 10:
         time.sleep(0.5)
         child.sendline("")
