@@ -169,7 +169,7 @@ week_start_mailbox() {
   week_put "$HERE/mail-fixture.cjs" mail-fixture.cjs
   week_put "$EVIDENCE/.inbox.json" inbox.json
   in_server sh -c "pkill -f '[m]ail-fixture.cjs' 2>/dev/null; rm -f $WEEK_BOX/mail.out $WEEK_BOX/reject-auth" || true
-  in_server_as_hermes env HOME=/opt/data sh -c "cd $WEEK_BOX && nohup /usr/local/bin/node mail-fixture.cjs /opt/godspeed/kit/tools \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" $WEEK_BOX >mail.out 2>mail.err </dev/null &" ||
+  in_server_as_hermes sh -c "cd $WEEK_BOX && nohup /usr/local/bin/node mail-fixture.cjs /opt/godspeed/kit/tools \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}\" $WEEK_BOX >mail.out 2>mail.err </dev/null &" ||
     fail 'the mailbox stand-in could not be started in the server'
   # shellcheck disable=SC2317,SC2329  # asked by wait_for
   week_mail_ready() { in_server grep -qx ready "$WEEK_BOX/mail.out" 2>/dev/null; }
@@ -258,6 +258,11 @@ week_turn_the_brief_on() {
     fail 'the brief the setup started was not written within 1500 s'
   server_pause_all_jobs
 }
+# What the stand-ins and the mail setup looked like when the morning's brief was in, so a brief that lacks its mail says why.
+week_diagnose() { # <n>
+  in_server sh -c "echo user=\$(id -un) home=\$HOME; ls -la ~/.godspeed/mail/imap 2>&1 | head -20; echo ---fixture; cat $WEEK_BOX/mail.out $WEEK_BOX/mail.err 2>&1 | tail -n 12; echo ---commands; head -c 1500 $WEEK_BOX/commands.json 2>&1; echo; echo ---processes; ps -eo user,pid,args | grep -i '[m]ail-fixture\\|[h]imalaya\\|[h]ermes' | cut -c1-200 | head -12" >"$EVIDENCE/diagnose-day-$1.txt" 2>&1 || :
+  in_server_as_hermes sh -c "echo as-hermes home=\$HOME; ls -la ~/.godspeed/mail/imap 2>&1 | head -20" >>"$EVIDENCE/diagnose-day-$1.txt" 2>&1 || :
+}
 week_morning() { # <n> <previous n, or none>
   local n=$1 previous=$2 day moment
   day=$(week_day "$n")
@@ -282,6 +287,7 @@ week_morning() { # <n> <previous n, or none>
   week_brief_sent "$day" "$EVIDENCE/brief-day-$n.json"
   in_server sh -c "cd \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-items\" 2>/dev/null && find . -type f | sort" >"$EVIDENCE/items-day-$n.txt" 2>/dev/null || : >"$EVIDENCE/items-day-$n.txt"
   in_server sh -c "cat \"\${GODSPEED_WORKSPACE:-$WEEK_WORKSPACE}/.godspeed/brief-items/status.json\"" >"$EVIDENCE/collection-day-$n.json" 2>/dev/null || : >"$EVIDENCE/collection-day-$n.json"
+  week_diagnose "$n"
 }
 # The options of day 1, answered in Telegram: the keyboard that came after the brief, its second button's
 # exact text as the owner's own message.
