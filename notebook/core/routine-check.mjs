@@ -3,7 +3,7 @@ import path from 'node:path';
 import {atomic,hash} from './records/store.mjs';
 import {hermesJobs,pausedJob} from './native-scheduler.mjs';
 import {routineStatus} from './starting-routines.mjs';
-import {readNotebookRoutines,CONNECTION_SCRIPT} from './notebook-routines.mjs';
+import {readNotebookRoutines,CONNECTION_SCRIPT,BRIEF_SCRIPT} from './notebook-routines.mjs';
 import {cronOf,cronCalendar} from './routine-times.mjs';
 import {tellOwner} from './connection-check.mjs';
 import {CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
@@ -114,7 +114,9 @@ export function checkRoutines({store,home,day,timezone,now=()=>new Date(),jobs=h
  const before=readRecord(store),routines={},found=[],own=readNotebookRoutines(store).jobs.find(j=>j.key==='connection-check')?.id;
  for(const job of jobs){
   if(!job.id||job.id===own||job.script===CONNECTION_SCRIPT)continue;
-  const shown={...job,hermes_status:job.last_status,...routineStatus(home,job)};
+  // A brief that could not be written tells the person itself, in its own language (ticket 17), and its
+  // run ends delivered, so its kept failure is not told again here; a brief that missed its time still is.
+  const shown={...job,hermes_status:job.last_status,...(job.script===BRIEF_SCRIPT?{}:routineStatus(home,job))};
   const result=routineFinding(shown,before[job.id],{now:now().getTime(),day,timezone});
   routines[job.id]=result.entry;
   if(result.found)found.push({id:job.id,...result.found});

@@ -149,8 +149,19 @@ telegram_write() {   # $1 env file  $2 owner  $3 token  $4 user id  $5 chat id
 
 # Waits for the reader's first message to the bot and writes the three lines.
 # Returns 0 when connected, 1 when no message came.
-telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username
-  local env_file="$1" owner="$2" token="$3" bot="$4" upd="" last="" uid="" cid="" who="" i
+telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owner's Telegram id, when the QR way named it
+  local env_file="$1" owner="$2" token="$3" bot="$4" named="${5:-}" upd="" last="" uid="" cid="" who="" i
+  # The onboarding service named the person who tapped "Create Bot": in a private chat their
+  # chat id is their own id, so there is no first message to wait for.
+  case "$named" in
+    ''|*[!0-9]*) named="" ;;
+  esac
+  if [ -n "$named" ]; then
+    telegram_write "$env_file" "$owner" "$token" "$named" "$named"
+    ok "Telegram: @$bot answers the person who made it (id $named) and nobody else; a stranger gets a pairing code and waits for you"
+    log "One last thing: open @$bot in Telegram and press Start (or send it \"hi\") once. A bot can only write to someone who has opened it, and the morning brief and the watchdog's alerts arrive in that chat."
+    return 0
+  fi
   cat <<HOW
    Now open @$bot in Telegram and send it any message; "hi" will do. A bot can
    only see a chat somebody has written to, and that first message is how the
@@ -178,6 +189,75 @@ HOW
   return 0
 }
 
+# --- Telegram by QR code (2.0.0-beta.44) -------------------------------------------
+# Hermes 1.0 makes the bot itself: the person scans a QR code, Telegram opens, one tap on
+# "Create Bot", and the token comes back here. This runs Hermes' own code with Hermes' own
+# Python (notebook/assistant-files/telegram-pairing.py `terminal`, which draws the code on the
+# screen and waits up to three minutes); nothing here speaks the onboarding service's protocol.
+# When anything fails the BotFather way below follows, unchanged.
+# Hermes' Python: KB_HERMES_PYTHON, else the one Hermes' launcher runs, else its own venv.
+hermes_python() {
+  local launcher="${HERMES_BIN:-}" real py="" line cand
+  [ -n "$launcher" ] || launcher="$(kb_hermes_bin 2>/dev/null)" || launcher=""
+  if [ -n "${KB_HERMES_PYTHON:-}" ]; then printf '%s' "$KB_HERMES_PYTHON"; return 0; fi
+  if [ -n "$launcher" ] && [ -r "$launcher" ]; then
+    real="$(readlink -f "$launcher" 2>/dev/null || printf '%s' "$launcher")"
+    line="$(head -n1 "$real" 2>/dev/null)"
+    case "$line" in
+      '#!'*) cand="${line#\#!}"; cand="${cand%% *}"; case "$cand" in */env|*/sh|*/bash) ;; *) py="$cand" ;; esac ;;
+    esac
+    if [ -z "$py" ]; then
+      cand="$(sed -n 's/^[[:space:]]*exec[[:space:]]\{1,\}"\{0,1\}\([^" ]*python[0-9.]*\)"\{0,1\}.*/\1/p' "$real" 2>/dev/null | head -1)"
+      [ -n "$cand" ] && py="$cand"
+    fi
+    if [ -z "$py" ]; then
+      for cand in "$(dirname "$real")/python3" "$(dirname "$real")/../../venv/bin/python3" "$(dirname "$real")/../../.venv/bin/python3"; do
+        [ -x "$cand" ] && { py="$cand"; break; }
+      done
+    fi
+  fi
+  if [ -z "$py" ]; then
+    for cand in "${HERMES_DIR:-$HOME/.hermes}/hermes-agent/venv/bin/python3" "${AI_HOME:-$HOME}/.hermes/hermes-agent/venv/bin/python3"; do
+      [ -x "$cand" ] && { py="$cand"; break; }
+    done
+  fi
+  if [ -z "$py" ] || [ ! -x "$py" ]; then return 1; fi
+  printf '%s' "$py"
+}
+# The helper beside this script, in the kit, or from the public stage when run through a pipe.
+telegram_pairing_helper() {
+  local here="" f
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then here="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"; fi
+  for f in "${KB_TELEGRAM_PAIRING_HELPER:-}" "${KB_KIT_DIR:+$KB_KIT_DIR/notebook/assistant-files/telegram-pairing.py}" "${here:+$here/../notebook/assistant-files/telegram-pairing.py}"; do
+    if [ -n "$f" ] && [ -s "$f" ]; then printf '%s' "$f"; return 0; fi
+  done
+  f="$(mktemp 2>/dev/null)" || return 1
+  curl -fsSL "${KB_SELF_URL%/server/install.sh}/notebook/assistant-files/telegram-pairing.py" -o "$f" 2>/dev/null && [ -s "$f" ] && { printf '%s' "$f"; return 0; }
+  rm -f "$f"; return 1
+}
+# Sets QUICK_TOKEN, QUICK_BOT and QUICK_OWNER (the last may be empty); returns 1 when the quick way did not work.
+telegram_quick() {
+  local py helper src out="" token="" me="" bot=""
+  QUICK_TOKEN=""; QUICK_BOT=""; QUICK_OWNER=""
+  py="$(hermes_python)" || return 1
+  helper="$(telegram_pairing_helper)" || return 1
+  src="${KB_HERMES_SOURCE:-$(cd "$(dirname "$py")/../.." 2>/dev/null && pwd)}"
+  [ -f "$src/hermes_cli/__init__.py" ] || src="${HERMES_DIR:-$HOME/.hermes}/hermes-agent"
+  log "Making your bot the quick way: scan the code below with your phone's camera."
+  # Hermes draws its code and progress on standard error (the screen); the one answer line is on standard output.
+  out="$("$py" -B -I "$helper" "$src" terminal)" || return 1
+  token="$(printf '%s' "$out" | tail -n1 | jq -r '.token // empty' 2>/dev/null)"
+  [ -n "$token" ] || return 1
+  if me="$(telegram_api "$token" getMe)" && printf '%s' "$me" | grep -q '"ok":true'; then
+    bot="$(printf '%s' "$me" | jq -r '.result.username // empty')"
+  else
+    warn "Telegram did not accept the token the quick way returned"; return 1
+  fi
+  QUICK_TOKEN="$token"; QUICK_BOT="$bot"
+  QUICK_OWNER="$(printf '%s' "$out" | tail -n1 | jq -r '.owner_user_id // empty' 2>/dev/null)"
+  return 0
+}
+
 # The stop itself. Returns 0 when Telegram is connected at the end of it.
 connect_telegram() {   # $1 env file  $2 owner
   local env_file="$1" owner="$2" token="" me="" bot="" tries=0
@@ -193,6 +273,13 @@ connect_telegram() {   # $1 env file  $2 owner
     warn "the bot token kept here from an earlier run is no longer accepted by Telegram; asking for a fresh one"
     sed -i "/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d" "$env_file"
   fi
+  # The quick way first, unless a token was handed over in the environment (KB_TELEGRAM_TOKEN).
+  if [ -z "${KB_TELEGRAM_TOKEN:-}" ] && telegram_quick; then
+    ok "your bot is made: @$QUICK_BOT"
+    telegram_hello "$env_file" "$owner" "$QUICK_TOKEN" "$QUICK_BOT" "$QUICK_OWNER"
+    local rc=$?; QUICK_TOKEN=""; return $rc
+  fi
+  if [ -z "${KB_TELEGRAM_TOKEN:-}" ]; then warn "the quick way did not work just now; the BotFather way follows"; fi
   cat <<'WHY'
    Your assistant needs an ear. On a server there is no screen, so the ear is a
    Telegram bot of your own: you write to it from your phone, your assistant
@@ -471,6 +558,10 @@ WHY
     printf 'KB_SYNC_SOURCES=%q\n' "${KB_SYNC_SOURCES:-hermes}"
     printf 'KB_MORNING_BRIEF=%q\n' "${KB_MORNING_BRIEF:-}"
     printf 'KB_OBSERVED_STATE=%q\n' "${KB_OBSERVED_STATE:-}"
+    # The brief's answers given to the root run, only those given: one left out is asked next.
+    for v in KB_BRIEF_HOUR KB_BRIEF_ZONE KB_BRIEF_LANGUAGE KB_BRIEF_AREA KB_BRIEF_STAKE; do
+      [ -n "${!v+x}" ] && printf '%s=%q\n' "$v" "${!v}"
+    done
   } > "$CARRY"
   chown "$AI_USER":"$AI_USER" "$CARRY"
   chmod 0600 "$CARRY"
@@ -677,11 +768,20 @@ GODSPEED_REPO="$(git -C "$GODSPEED" remote get-url origin 2>/dev/null || true)"
 # opt-in, and the default is no (2026-09-05). KB_MORNING_BRIEF=yes|no
 # set in the environment skips the question; with no terminal the answer is no.
 #
-# SAY WHAT IT IS BEFORE ASKING (2026-10-02). The question used to be "Put the morning
-# brief on this server's clock", which assumed the reader already knew what a morning brief
-# is and which clock was meant. Someone seeing it for the first time thinks they missed a
-# step. So it says what the message is, when it comes and in which time zone (the server's:
-# nothing here sets another), what it is made from, and then asks the plain question.
+# SAY WHAT IT IS BEFORE ASKING (2026-10-02): what the message is, what it is made from, then
+# the plain question.
+#
+# THE NEW BRIEF'S QUESTIONS, ASKED ONCE (2.0.0-beta.44, #1467). After the yes: the hour (07:00
+# unless another is given), the city (Enter keeps this server's zone; a server on UTC is asked,
+# since UTC is nobody's morning), the language (the 13, by their own names), one field to follow and
+# what is at stake there (Enter skips), Gmail now (in this terminal, as the chat's recipe does), a
+# calendar's secret address (it stays hidden, Enter skips) and Observed State's line.
+# KB_BRIEF_HOUR, KB_BRIEF_ZONE, KB_BRIEF_LANGUAGE, KB_BRIEF_AREA and KB_BRIEF_STAKE skip their
+# questions; with no terminal the defaults hold. Until this release the brief came at 06:00 on the
+# server's zone, nobody was asked anything else, and the "yes" made no brief at all
+# (install-hermes.sh says why). Someone who has a brief already (an earlier installer's, or the
+# notebook's) is asked nothing again but, if it has none, a calendar's address: the brief keeps its
+# hour, zone, language and line about the world, and moves over to the new brief by itself.
 brief_zone() {
   local z="${HERMES_TIMEZONE:-}"
   [ -n "$z" ] || z="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
@@ -691,39 +791,159 @@ brief_zone() {
   case "$z" in ""|Etc/UTC|Etc/Universal|Universal|UCT|Zulu) z="UTC" ;; esac
   printf '%s' "$z"
 }
-if [ "${KB_MORNING_BRIEF:-}" != "yes" ] && [ "${KB_MORNING_BRIEF:-}" != "no" ]; then
-  BRIEF_ZONE="$(brief_zone)"
-  cat <<ASK
+# This machine's Node.js 22 (22.19 or newer), or the one an earlier run downloaded for the brief.
+brief_node_here() {
+  local n v f
+  n="$(command -v node 2>/dev/null || true)"
+  if [ -n "$n" ]; then
+    v="$("$n" --version 2>/dev/null || true)"
+    if [[ "$v" =~ ^v22\.([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -ge 19 ]; then printf '%s' "$n"; return 0; fi
+  fi
+  for f in "$GODSPEED"/.godspeed/integrated-runtime/runtime/node-v22.*/bin/node; do
+    [ -x "$f" ] && { printf '%s' "$f"; return 0; }
+  done
+  return 1
+}
+# Is a brief here already, and a calendar in it: one line, "brief=yes calendar=no". Before this
+# version neither a calendar nor Node.js was needed, so without Node.js an earlier installer's job
+# is the brief.
+brief_here() {
+  local node
+  if node="$(brief_node_here)" && [ -f "$KIT_DIR/notebook/scripts/brief-setup.mjs" ] \
+     && NODE_NO_WARNINGS=1 HERMES_HOME="$HERMES_DIR" "$node" "$KIT_DIR/notebook/scripts/brief-setup.mjs" --status --godspeed "$GODSPEED" 2>/dev/null; then
+    return 0
+  fi
+  if grep -qE '"name"[[:space:]]*:[[:space:]]*"(morning-brief|Morning brief)"' "$HERMES_DIR/cron/jobs.json" 2>/dev/null; then
+    echo "brief=yes calendar=no"
+  else
+    echo "brief=no calendar=no"
+  fi
+}
+# A city or a zone's name, as the zone, or nothing. Only letters, spaces, dots, dashes and
+# apostrophes are looked up, so nothing typed is read as a pattern.
+brief_find_zone() {
+  local t="$1" f
+  [[ "$t" =~ ^[A-Za-z][A-Za-z\ ._\'/-]*$ ]] || return 1
+  t="${t// /_}"
+  if [[ "$t" == */* ]] && [ -f "/usr/share/zoneinfo/$t" ]; then printf '%s' "$t"; return 0; fi
+  [[ "$t" == */* ]] && return 1
+  f="$(find /usr/share/zoneinfo/Africa /usr/share/zoneinfo/America /usr/share/zoneinfo/Asia \
+        /usr/share/zoneinfo/Atlantic /usr/share/zoneinfo/Australia /usr/share/zoneinfo/Europe \
+        /usr/share/zoneinfo/Indian /usr/share/zoneinfo/Pacific -type f -iname "$t" 2>/dev/null | sort | head -1)"
+  [ -n "$f" ] || return 1
+  printf '%s' "${f#/usr/share/zoneinfo/}"
+}
+# The zone the brief's hour is read in, or nothing for this server's own.
+ask_brief_zone() {
+  local z city zone
+  z="$(brief_zone)"
+  have_tty || return 0
+  if [ "$z" != "UTC" ]; then
+    city="$(ask "Which city do you live in? Enter keeps this server's time zone, $z" "")"
+  else
+    city="$(ask "Which city do you live in, like London or Vienna" "")"
+  fi
+  while [ -n "$city" ]; do
+    if zone="$(brief_find_zone "$city")"; then printf '%s' "$zone"; return 0; fi
+    city="$(ask "I do not know the time zone of $city. Type the nearest big city, like London or Vienna, or press Enter for $z" "")"
+  done
+}
+BRIEF_CODES=(en es pt fr de it nl hi ja ko id tr ar)
+BRIEF_NAMES=(English "Español" "Português" "Français" Deutsch Italiano Nederlands "हिन्दी" "日本語" "한국어" "Bahasa Indonesia" "Türkçe" "العربية")
+ask_brief_language() {
+  local i answer
+  have_tty || { printf 'en'; return 0; }
+  kb_tell ""
+  kb_tell "   The language your brief is written in:"
+  for i in "${!BRIEF_NAMES[@]}"; do kb_tell "     $((i + 1)). ${BRIEF_NAMES[$i]}"; done
+  while :; do
+    answer="$(ask "Type its number" "1")"
+    if [[ "$answer" =~ ^[0-9]+$ ]] && [ "$answer" -ge 1 ] && [ "$answer" -le "${#BRIEF_CODES[@]}" ]; then
+      printf '%s' "${BRIEF_CODES[$((answer - 1))]}"; return 0
+    fi
+    for i in "${!BRIEF_CODES[@]}"; do [ "$answer" = "${BRIEF_CODES[$i]}" ] && { printf '%s' "$answer"; return 0; }; done
+    kb_tell "   Type a number from 1 to ${#BRIEF_CODES[@]}."
+  done
+}
+BRIEF_HERE="$(brief_here)"
+BRIEF_NEW=no
+if [ "${KB_MORNING_BRIEF:-}" != "no" ] && [ "${BRIEF_HERE#brief=yes}" != "$BRIEF_HERE" ]; then
+  KB_MORNING_BRIEF=yes
+  ok "morning brief: you have one already; it keeps its hour, time zone and language"
+elif [ "${KB_MORNING_BRIEF:-}" != "yes" ] && [ "${KB_MORNING_BRIEF:-}" != "no" ]; then
+  cat <<'ASK'
 
    YOUR MORNING BRIEF
-   Every morning your assistant can send you a short message on Telegram
-   about your day: what is due, what is coming up, and anything it noticed
-   in what you have told it. This message is called your morning brief.
-
-   It arrives at 06:00 $BRIEF_ZONE time, the time zone this server is set to.
-   At first it is short, because your assistant knows little about you yet;
-   it grows with what you tell it. You can change what goes into it at any
-   time just by telling your assistant. How: https://godspeedmissioncontrol.com/guide/morning-brief
+   One short message on Telegram every morning: what is on your calendar
+   today, the mail that waits for your answer, what is due, and what is new
+   in the field you follow. You choose its hour and its language now, and
+   can change them later. How it works: https://godspeedmissioncontrol.com/guide/morning-brief
 
    Say no if you do not want it yet. Nothing is sent, and you can switch it
    on later by running this same install line again.
 
 ASK
-  if ask_yes "Send you a morning brief every day at 06:00 $BRIEF_ZONE time" "n"; then
+  if ask_yes "Send you a morning brief every day" "n"; then
     KB_MORNING_BRIEF=yes
+    BRIEF_NEW=yes
   else
     KB_MORNING_BRIEF=no
   fi
+elif [ "${KB_MORNING_BRIEF:-}" = "yes" ]; then
+  BRIEF_NEW=yes
 fi
 export KB_MORNING_BRIEF
+
+if [ "$BRIEF_NEW" = "yes" ]; then
+  if [ -z "${KB_BRIEF_HOUR+x}" ]; then
+    KB_BRIEF_HOUR="$(ask "What time should it come, like 07:00" "07:00")"
+    while ! [[ "$KB_BRIEF_HOUR" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]]; do
+      KB_BRIEF_HOUR="$(ask "Write the hour like 07:00 or 18:30" "07:00")"
+    done
+  fi
+  [ -n "${KB_BRIEF_ZONE+x}" ] || KB_BRIEF_ZONE="$(ask_brief_zone)"
+  [ -n "${KB_BRIEF_LANGUAGE+x}" ] || KB_BRIEF_LANGUAGE="$(ask_brief_language)"
+  if [ -z "${KB_BRIEF_AREA+x}" ]; then
+    KB_BRIEF_AREA="$(ask "One field you want the news of, in your own words, like personal AI (Enter skips)" "")"
+    if [ -n "$KB_BRIEF_AREA" ] && [ -z "${KB_BRIEF_STAKE+x}" ]; then
+      KB_BRIEF_STAKE="$(ask "What is at stake for you there, in a few words (Enter skips)" "")"
+    fi
+  fi
+  if have_tty && ask_yes "Connect your Gmail now, so the brief can read the mail that waits for you (it never sends)" "n"; then
+    KB_BRIEF_GMAIL=yes
+  fi
+fi
+export KB_BRIEF_HOUR="${KB_BRIEF_HOUR:-}" KB_BRIEF_ZONE="${KB_BRIEF_ZONE:-}" KB_BRIEF_LANGUAGE="${KB_BRIEF_LANGUAGE:-}" \
+       KB_BRIEF_AREA="${KB_BRIEF_AREA:-}" KB_BRIEF_STAKE="${KB_BRIEF_STAKE:-}" KB_BRIEF_GMAIL="${KB_BRIEF_GMAIL:-}"
+
+# A calendar by its secret address, for a new brief and for one that has none yet. It is read
+# with the terminal's echo off, kept only in this shell, and handed to install-hermes.sh on file
+# descriptor 3: never in the environment, a command line or a log.
+BRIEF_CALENDAR=""
+if [ "$KB_MORNING_BRIEF" = "yes" ] && [ "${BRIEF_HERE#*calendar=yes}" = "$BRIEF_HERE" ] && have_tty; then
+  cat <<'ASK'
+
+   YOUR CALENDAR (OPTIONAL)
+   The brief can read one calendar by its secret address in iCal format:
+   copy it from your calendar's settings. It is locked away on this server
+   and never shown. More calendars can be added later.
+
+ASK
+  while :; do
+    BRIEF_CALENDAR="$(ask_secret "Paste your calendar's secret address, or press Enter to skip")"
+    case "$BRIEF_CALENDAR" in ""|https://*|webcal://*|webcals://*) break ;; esac
+    kb_tell "   That is not a calendar's secret address: it starts with https:// or webcal://. Try again, or press Enter to skip."
+  done
+fi
 
 # --- One line about the world, optional, only with a morning brief -------------
 # Observed State (observedstate.com, by Angel Cabrera) agreed on 2026-10-01 that Godspeed Mission
 # Control may offer its daily line, off unless the reader switches it on, credited and linked
 # every time, and never weighed into a score (mc-observed-state has the whole story).
 # KB_OBSERVED_STATE=yes|no skips the question. Unset with no terminal (a re-run from the image's
-# upgrade, a script) it stays unset, and install-hermes.sh keeps whatever the brief has now.
-if [ "$KB_MORNING_BRIEF" = "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "no" ] && have_tty; then
+# upgrade, a script) it stays unset, and the brief keeps whatever it has now. Someone who has a
+# brief already is not asked again.
+if [ "$BRIEF_NEW" = "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "yes" ] && [ "${KB_OBSERVED_STATE:-}" != "no" ] && have_tty; then
   cat <<'ASK'
 
    ONE LINE ABOUT THE WORLD (OPTIONAL)
@@ -745,20 +965,25 @@ ASK
 fi
 export KB_OBSERVED_STATE="${KB_OBSERVED_STATE:-}"
 
-# --- The Hermes half: the ceiling, the folder proof, the clock ---------------
+# --- The Hermes half: the ceiling, the folder proof, the brief ----------------
 # One script, shared with readers who built the server by hand, so there is
 # exactly one copy of these steps to fix. It checks the AGENTS.md ceiling, points
 # Hermes at the folder and proves it with a file read, leaves the gateway to the
-# system service from the root phase, and, when asked for, schedules the morning
-# brief with --workdir (the one thing that hands a scheduled run its AGENTS.md)
-# and Telegram delivery.
+# system service from the root phase, and, when asked for, sets up the morning
+# brief (notebook/scripts/brief-setup.mjs).
 if [ "$KB_MORNING_BRIEF" = "yes" ]; then
   say "The morning brief, on Hermes' clock"
 else
   say "Checking Hermes against your folder"
 fi
-KB_CALLED_FROM_INSTALLER=1 GODSPEED="$GODSPEED" bash "$KIT_DIR/server/install-hermes.sh" \
-  || warn "the Hermes half reported a problem above. Read it before trusting the clock."
+if [ -n "$BRIEF_CALENDAR" ]; then
+  KB_BRIEF_CALENDAR=fd3 KB_CALLED_FROM_INSTALLER=1 GODSPEED="$GODSPEED" bash "$KIT_DIR/server/install-hermes.sh" 3< <(printf '%s\n' "$BRIEF_CALENDAR") \
+    || warn "the Hermes half reported a problem above. Read it before trusting the clock."
+else
+  KB_CALLED_FROM_INSTALLER=1 GODSPEED="$GODSPEED" bash "$KIT_DIR/server/install-hermes.sh" \
+    || warn "the Hermes half reported a problem above. Read it before trusting the clock."
+fi
+BRIEF_CALENDAR=""
 
 # --- The watchdog's self-check, once, now -------------------------------------------
 # Root put the second Hermes on the clock before the sign-in existed. Now the
@@ -791,9 +1016,9 @@ if [ "$KB_MORNING_BRIEF" = "yes" ] && [ -f "$GODSPEED/procedures.md" ] && ! grep
 
 ## Morning brief
 
-Does: reads my profile files and writes today's brief before I start work.
-Rhythm: daily, 06:00.             Lands: brief/YYYY-MM-DD.md in this folder, and my phone.
-Lives: Hermes cron, the server.   Off-switch: hermes cron pause morning-brief, on the server.
+Does: reads my calendar, my mail, my fields' news and my goals and writes today's brief.
+Rhythm: daily, at the hour I chose. Lands: my phone, and the notebook in this folder.
+Lives: Hermes cron, the server.   Off-switch: hermes cron list, then hermes cron pause <its id>, on the server.
 Last checked: $(date +%F).
 REG
   ok "register: the morning brief has its block in procedures.md"
@@ -988,9 +1213,9 @@ esac)
    repaired, or when it cannot answer at all.
 $(if [ "$KB_MORNING_BRIEF" = "yes" ]; then cat <<BRIEF
 
-   Your morning brief arrives on your bot every day at 06:00 $(brief_zone) time,
-   from the next 06:00 on. If the server was off at that time, it comes
-   once, late, when the server is back.
+   Your morning brief arrives on your bot every day at the hour you chose.
+   If the server was off at that time, it comes once, late, when the
+   server is back. How to change it: https://godspeedmissioncontrol.com/guide/morning-brief
 BRIEF
 else cat <<'BRIEF'
 

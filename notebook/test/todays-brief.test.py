@@ -3,6 +3,7 @@ word for word, answered before the model. The plugin's own code runs against a s
 `godspeed-brief` and a stand-in gateway. Run: python todays-brief.test.py [-v]"""
 import asyncio
 import importlib.util
+import json
 import os
 import sqlite3
 import stat
@@ -11,6 +12,7 @@ import tempfile
 import types
 import unittest
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assistant-files", "godspeed-reply", "todays_brief.py")
 spec = importlib.util.spec_from_file_location("todays_brief", SOURCE)
 brief = importlib.util.module_from_spec(spec)
@@ -27,6 +29,18 @@ def home_with(output, code=0):
     with open(command, "w", encoding="utf-8") as f:
         f.write("#!%s\nimport sys\nassert sys.argv[1:] == ['--saved'], sys.argv\nsys.stdout.write(%r)\nsys.exit(%d)\n"
                 % (sys.executable, output, code))
+    os.chmod(command, os.stat(command).st_mode | stat.S_IEXEC)
+    return home
+
+
+def home_answering(saved, none_today):
+    """A stand-in godspeed-brief that knows --saved and --none-today (ticket 17, #1465)."""
+    home = tempfile.mkdtemp(prefix="godspeed-todays-brief-")
+    os.makedirs(os.path.join(home, "bin"))
+    command = os.path.join(home, "bin", "godspeed-brief")
+    with open(command, "w", encoding="utf-8") as f:
+        f.write("#!%s\nimport sys\nsys.stdout.reconfigure(encoding='utf-8')\nanswers = {'--saved': %r, '--none-today': %r}\n"
+                "sys.stdout.write(answers[sys.argv[1]])\n" % (sys.executable, saved, none_today))
     os.chmod(command, os.stat(command).st_mode | stat.S_IEXEC)
     return home
 
@@ -59,12 +73,31 @@ class TodaysBrief(unittest.TestCase):
                      "yes", "", None, "today's brief " * 10):
             self.assertFalse(brief.asks_for_brief(text), text)
 
+    def test_the_asks_in_all_13_brief_languages(self):
+        with open(os.path.join(HERE, "brief-request-cases.json"), encoding="utf-8") as source:
+            cases = json.load(source)
+        self.assertEqual(len(cases["yes"]), 13)
+        for language, texts in cases["yes"].items():
+            for text in texts:
+                self.assertTrue(brief.asks_for_brief(text), language + ": " + text)
+        for text in cases["no"]:
+            self.assertFalse(brief.asks_for_brief(text), text)
+
     def test_the_saved_briefing_word_for_word_and_nothing_written(self):
         self.assertEqual(brief.answer(event("today's brief"), home_with(SAVED + "\n")), SAVED)
 
     def test_no_briefing_saved_today_is_one_sentence_in_the_language_asked(self):
         self.assertEqual(brief.answer(event("today's brief"), home_with("")), "No morning briefing is saved for today.")
         self.assertEqual(brief.answer(event("heutiges Briefing"), home_with("")), "Für heute ist kein Morgenbriefing gespeichert.")
+
+    def test_no_briefing_saved_is_said_in_the_briefs_language_and_a_failed_day_goes_to_the_model(self):
+        japanese = "今日の朝のブリーフィングは保存されていません。"
+        self.assertEqual(brief.answer(event("今日のブリーフィング"), home_answering("", japanese + "\n")), japanese)
+        self.assertEqual(brief.answer(event("today's brief"), home_answering("", japanese + "\n")), japanese,
+                         "the brief's language, whatever the message's")
+        self.assertIsNone(brief.answer(event("今日のブリーフィング"), home_answering("", "")),
+                          "today's brief could not be written: the model writes it again")
+        self.assertEqual(brief.answer(event("今日のブリーフィング"), home_answering(SAVED, "")), SAVED)
 
     def test_a_bare_briefing_follows_the_persons_earlier_messages(self):
         home = home_with("")

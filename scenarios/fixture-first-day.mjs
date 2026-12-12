@@ -116,16 +116,20 @@ function toolTurn(input, branch, command, answer, verifyOutput = () => true) {
   } catch {}
 }
 
+// The brief's writer answers in the JSON shape of notebook/core/brief-shape.mjs (2.0.0-beta.44, ticket 14),
+// and the program renders it: the finished-work line first, then the writer's lines, its own "Next:" line
+// last. The checks are given that rendered draft and what it cites, never the writer's context, so the
+// draft the writer's answer must become is kept here and the checks pass only it.
+const firstDayHealth = 'There are no recent health observations. Your aim is to prepare the household emergency kit by Sunday.';
+const firstDayNext = 'Next: Check how much drinking water you already have at home.';
+let firstDayExpected = null;
+
 function firstDayDraft(context) {
   if (!context?.goals?.some(row => row.title === goal) ||
-      !context.done_line?.includes(workTitle) || context.health_freshness?.has_fresh_measurements !== false ||
-      context.contribution !== null) return;
-  return [
-    'There are no recent health observations. Your aim is to prepare the household emergency kit by Sunday.',
-    context.cycle_heads_up,
-    context.charm_line,
-    'Next: Check how much drinking water you already have at home.',
-  ].filter(Boolean).join('\n\n');
+      context.done_line !== 'Finished and checked: ' + workTitle + '.' || context.health_freshness?.has_fresh_measurements !== false ||
+      context.contribution !== null || context.cycle_heads_up != null || context.charm_line != null || context.next_line != null) return;
+  firstDayExpected = [context.done_line, firstDayHealth, firstDayNext].join('\n');
+  return JSON.stringify({ main: [], world: [], day: [{ text: firstDayHealth, cites: ['health'] }, { text: firstDayNext, cites: [] }], triage: [], more: 0 });
 }
 
 export function firstDayReply(input, data, user) {
@@ -133,15 +137,9 @@ export function firstDayReply(input, data, user) {
     const draft = firstDayDraft(data.context);
     if (draft) return ['first-day-brief', draft];
   }
-  if (isBriefVerification(data)) {
-    const { sources, draft } = data.context ?? {};
-    const expected = firstDayDraft(sources);
-    if (expected && sources.cycle_heads_up == null && sources.charm_line == null &&
-        sources.done_line === 'Finished and checked: ' + workTitle + '.' &&
-        draft === sources.done_line + '\n\n' + expected) {
-      return ['first-day-' + data.check, JSON.stringify({ passed: true, reason: 'The draft reports the goal and the checked work from its sources.',
-        rejection_scope: 'non-source', rejected_source_ids: [] })];
-    }
+  if (isBriefVerification(data) && firstDayExpected !== null && data.context?.draft === firstDayExpected) {
+    return ['first-day-' + data.check, JSON.stringify({ passed: true, reason: 'The draft reports the goal and the checked work from its sources.',
+      rejection_scope: 'non-source', rejected_source_ids: [] })];
   }
   if (typeof user !== 'string' || !user.includes('Godspeed: ' + root + '. Assistant: hermes.')) return;
   const research = new RegExp('Today is (\\d{4}-\\d{2}-\\d{2}) \\(UTC\\)\\. Goal: ' + goalId + '\\. Mode: (founding|daily)\\.').exec(user);

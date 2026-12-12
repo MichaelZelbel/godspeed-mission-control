@@ -120,6 +120,14 @@ for(const command of (process.env.GODSPEED_ORIGINAL_RUNTIME==='on'?['mail','watc
  shellCommand(bin,[process.execPath,script],' --godspeed '+quote(root));
 }
 {
+ // A tap or a number for one of the morning brief's options (core/brief-options.mjs): the Telegram add-on
+ // godspeed-reply runs `godspeed-brief-option match` on the owner's message, so the chat AI gets the chosen option
+ // in Godspeed's words and never the brief.
+ const script=path.join(kit,'notebook','scripts','brief-option.mjs'),bin=path.join(home,'bin','godspeed-brief-option');
+ if(process.platform==='win32')atomic(bin+'.cmd',cmd(at=>'"'+at(process.execPath)+'" "'+at(script)+'" %* --godspeed "'+at(root)+'"\r\n'));
+ shellCommand(bin,[process.execPath,script],' --godspeed '+quote(root));
+}
+{
  // The morning-brief recipe's command for "today's brief" in the chat (#193): the routine's own
  // briefing, shown if today's is saved, else saved once.
  const script=path.join(kit,'notebook/scripts/morning-brief.mjs'),bin=path.join(home,'bin','godspeed-brief');
