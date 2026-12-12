@@ -132,13 +132,33 @@ function firstDayDraft(context) {
   return JSON.stringify({ main: [], world: [], day: [{ text: firstDayHealth, cites: ['health'] }, { text: firstDayNext, cites: [] }], triage: [], more: 0 });
 }
 
+// The first brief, which the setup writes at once (2.0.0-beta.44, tickets 19 and 40): the goal is filed and
+// nothing is done yet, so it has no finished-work line, no choice of the day and nothing else the program
+// writes; its writer answers with the health line and a "Next:" line of its own, which the program keeps last.
+const firstDaySetupNext = 'Next: Count the drinking water and food you already have at home.';
+let firstDaySetupExpected = null;
+
+function firstDaySetupDraft(context) {
+  if (!context?.goals?.some(row => row.title === goal) ||
+      context.done_line != null || context.health_freshness?.has_fresh_measurements !== false ||
+      context.contribution !== null || context.cycle_heads_up != null || context.charm_line != null || context.next_line != null) return;
+  firstDaySetupExpected = [firstDayHealth, firstDaySetupNext].join('\n');
+  return JSON.stringify({ main: [], world: [], day: [{ text: firstDayHealth, cites: ['health'] }, { text: firstDaySetupNext, cites: [] }], triage: [], more: 0 });
+}
+
 export function firstDayReply(input, data, user) {
   if (data?.kind === 'morning-brief' && data.phase === 'write') {
     const draft = firstDayDraft(data.context);
     if (draft) return ['first-day-brief', draft];
+    const setup = firstDaySetupDraft(data.context);
+    if (setup) return ['first-day-setup-brief', setup];
   }
   if (isBriefVerification(data) && firstDayExpected !== null && data.context?.draft === firstDayExpected) {
     return ['first-day-' + data.check, JSON.stringify({ passed: true, reason: 'The draft reports the goal and the checked work from its sources.',
+      rejection_scope: 'non-source', rejected_source_ids: [] })];
+  }
+  if (isBriefVerification(data) && firstDaySetupExpected !== null && data.context?.draft === firstDaySetupExpected) {
+    return ['first-day-setup-' + data.check, JSON.stringify({ passed: true, reason: 'The draft names the goal and one first step from its sources.',
       rejection_scope: 'non-source', rejected_source_ids: [] })];
   }
   if (typeof user !== 'string' || !user.includes('Godspeed: ' + root + '. Assistant: hermes.')) return;
