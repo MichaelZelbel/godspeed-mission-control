@@ -162,7 +162,7 @@ act() {
     IFS='|' read -r area stake langs <<<"$row"
     [ -n "$area" ] || continue
     n=$((n + 1))
-    brief_setting "$("$NODE" -e 'const [name,stake,langs]=process.argv.slice(1);process.stdout.write(JSON.stringify({operation:"area-save",area:{name,stake,languages:langs.split(" ")}}))' "$area" "$stake" "$langs")" \
+    brief_setting "$("$NODE" -e 'const [name,stake,langs]=process.argv.slice(1);process.stdout.write(JSON.stringify({op:"area-save",area:{name,stake,languages:langs.split(" ")}}))' "$area" "$stake" "$langs")" \
       "$EVIDENCE/area-$n.json" "the area \"$area\""
     id=$("$NODE" -e "$AREA_ID" "$EVIDENCE/area-$n.json" "$area")
     [ -n "$id" ] || fail "the brief's settings saved the area \"$area\" and named no id for it: $(tr -d '\n' <"$EVIDENCE/area-$n.json" | cut -c1-200)"
@@ -170,7 +170,7 @@ act() {
 const area=process.argv[1],rows=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean).map(l=>l.split("|"));
 process.stdout.write(JSON.stringify(rows.filter(r=>r[0]===area).map(([,kind,lang,what])=>kind==="feed"?{kind,lang,url:what}:{kind,lang,query:what})));
 ' "$area")
-    brief_setting "$("$NODE" -e 'process.stdout.write(JSON.stringify({operation:"confirm",areaId:process.argv[1],chosen:JSON.parse(process.argv[2])}))' "$id" "$chosen")" \
+    brief_setting "$("$NODE" -e 'process.stdout.write(JSON.stringify({op:"confirm",area:process.argv[1],sources:JSON.parse(process.argv[2])}))' "$id" "$chosen")" \
       "$EVIDENCE/confirm-$n.json" "the sources of the area \"$area\""
   done
   [ "$(notebook_get /api/brief/settings "$EVIDENCE/settings.json")" = 200 ] ||
@@ -199,7 +199,7 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
   mapfile -t languages <"$EVIDENCE/languages.txt"
   for lang in "${languages[@]}"; do
     brief_phase "the brief in $lang is written by the real AI and read as kept"
-    brief_setting "{\"operation\":\"language\",\"language\":\"$lang\"}" "$EVIDENCE/language-$lang.json" "the brief's language $lang"
+    brief_setting "{\"op\":\"language\",\"language\":\"$lang\"}" "$EVIDENCE/language-$lang.json" "the brief's language $lang"
     # A story told by an earlier brief of this day is left out of the next one; every language is
     # proved on the same stories, so the memory of what was told is cleared between them.
     in_server_as_hermes rm -f "$WORKSPACE/.godspeed/brief-stories.json" || true
@@ -242,7 +242,8 @@ const wantSources=sourcesText.split("\n").filter(Boolean).map(l=>{const [area,ki
 
 // The collection status, whatever shape holds its rows.
 const statusRaw=json("status.json");
-let rows=Array.isArray(statusRaw)?statusRaw:Array.isArray(statusRaw.sources)?statusRaw.sources:Object.entries(statusRaw).map(([k,v])=>v&&typeof v==="object"?{source:k,...v}:null).filter(Boolean);
+const statusMap=statusRaw&&typeof statusRaw.sources==="object"&&!Array.isArray(statusRaw.sources)?statusRaw.sources:statusRaw;
+let rows=Array.isArray(statusMap)?statusMap:Array.isArray(statusRaw.sources)?statusRaw.sources:Object.entries(statusMap).map(([k,v])=>v&&typeof v==="object"?{source:k,...v}:null).filter(Boolean);
 const statusOf=id=>rows.find(r=>r&&(r.source===id||r.id===id));
 
 // The settings source each feed and search became: an object with an id that holds the address or the phrase.
@@ -250,7 +251,9 @@ const found=[];
 const walk=v=>{if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==="object"){if(typeof v.id==="string")found.push(v);Object.values(v).forEach(walk)}};
 walk(settings);
 for(const f of fs.readdirSync(folder))if(/^confirm-.*\.json$/.test(f))walk(json(f));
-const sourceFor=w=>found.find(o=>o.kind===w.kind&&Object.values(o).some(x=>typeof x==="string"&&x===w.what));
+const hostOf=u=>{try{return new URL(u).hostname.replace(/^www\./,"").toLowerCase()}catch{return ""}};
+// The settings show a feed by its site (its host), a search by its phrase.
+const sourceFor=w=>found.find(o=>o.kind===w.kind&&Object.values(o).some(x=>typeof x==="string"&&(x===w.what||(w.kind==="feed"&&hostOf(w.what)&&x.replace(/^www\./,"").toLowerCase()===hostOf(w.what)))));
 
 // The items one source collected.
 const itemsOf=id=>{
@@ -308,8 +311,10 @@ for(const lang of langs){
    if(new RegExp("(?<![\\p{L}])"+esc+"(?![\\p{L}])","u").test(text))fail(lang+": the brief carries the English label \""+en+"\" ("+k+")");
   }
  }
- // the closing line is the last line, and names every search that was not read
- const readWord=String((words["closing.read"]||{})[lang]||"").trim(),notReadWord=String((words["closing.not-read"]||{})[lang]||"").trim();
+ // the closing line is the last line, and names every search that was not read. The table
+ // opening holds {list}: the part before it is the opening ("Read: "), as the line starts with it.
+ const opening=k=>String((words[k]||{})[lang]||"").split("{list}")[0].trim();
+ const readWord=opening("closing.read"),notReadWord=opening("closing.not-read");
  if(!readWord)fail(lang+": words.json has no closing.read for "+lang);
  const last=lines[lines.length-1];
  if(!last.startsWith(readWord))fail(lang+": the brief'"'"'s last line is not the closing line (it should start with \""+readWord+"\"): "+last.slice(0,120));
@@ -317,7 +322,15 @@ for(const lang of langs){
   const at=notReadWord?last.indexOf(notReadWord):-1;
   if(at<0)fail(lang+": the brief'"'"'s closing line has no \""+notReadWord+"\" part, but "+notRead.length+" search(es) were not read ("+notRead.map(n=>n.what).join(", ")+")");
   const named=last.slice(at+notReadWord.length);
-  for(const n of notRead)if(!(n.label&&named.includes(n.label))&&!named.includes(n.what))fail(lang+": the closing line does not name the search \""+n.what+"\" that was not read ("+n.reason+")");
+  // The line names one source by its label, several of one kind and reason as a count ("5 searches").
+  const byReason={};for(const n of notRead)(byReason[n.reason]||(byReason[n.reason]=[])).push(n);
+  const many=String((words["closing.many.search"]||{})[lang]||"");
+  for(const group of Object.values(byReason)){
+   if(group.length===1){const n=group[0];if(!(n.label&&named.includes(n.label))&&!named.includes(n.what))fail(lang+": the closing line does not name the search \""+n.what+"\" that was not read ("+n.reason+")");}
+   else{const count=many.replace("{n}",String(group.length));if(!named.includes(count)&&!group.every(n=>(n.label&&named.includes(n.label))||named.includes(n.what)))fail(lang+": the closing line does not name the "+group.length+" searches that were not read ("+group[0].reason+"), as \""+count+"\"");}
+  }
+  const why=String((words["closing.reason."+notRead[0].reason]||{})[lang]||"");
+  if(why&&!named.includes(why))fail(lang+": the closing line does not give the reason for the search that was not read (\""+why+"\")");
  }
  // lengths.json
  const l=lengths[lang];

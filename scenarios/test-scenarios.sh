@@ -7000,8 +7000,10 @@ const words = {
   'label.what-happened': row('What happened', 'Qué pasó', 'O que aconteceu', "Ce qui s'est passé", 'Was geschah', 'Cosa è successo', 'Wat er gebeurde', 'क्या हुआ', '何があったか', '무슨 일이 있었나', 'Apa yang terjadi', 'Ne oldu', 'ماذا حدث'),
   'label.options': row('Options', 'Opciones', 'Opções', 'Options', 'Optionen', 'Opzioni', 'Opties', 'विकल्प', '選択肢', '선택지', 'Opsi', 'Seçenekler', 'الخيارات'),
   'label.more': row(...all.map(() => 'and {n} more; ask for them')),
-  'closing.read': row('Read:', 'Leído:', 'Lido:', 'Lu :', 'Gelesen:', 'Letto:', 'Gelezen:', 'पढ़ा:', '読んだもの:', '읽음:', 'Dibaca:', 'Okunan:', 'المقروء:'),
-  'closing.not-read': row('Not read:', 'No leído:', 'Não lido:', 'Non lu :', 'Nicht gelesen:', 'Non letto:', 'Niet gelezen:', 'नहीं पढ़ा:', '読めなかったもの:', '읽지 못함:', 'Tidak dibaca:', 'Okunamayan:', 'غير المقروء:'),
+  'closing.read': row(...['Read:', 'Leído:', 'Lido:', 'Lu :', 'Gelesen:', 'Letto:', 'Gelezen:', 'पढ़ा:', '読んだもの:', '읽음:', 'Dibaca:', 'Okunan:', 'المقروء:'].map((x) => x + ' {list}.')),
+  'closing.not-read': row(...['Not read:', 'No leído:', 'Não lido:', 'Non lu :', 'Nicht gelesen:', 'Non letto:', 'Niet gelezen:', 'नहीं पढ़ा:', '読めなかったもの:', '읽지 못함:', 'Tidak dibaca:', 'Okunamayan:', 'غير المقروء:'].map((x) => x + ' {list}.')),
+  'closing.many.search': row(...all.map(() => '{n} searches')),
+  'closing.reason.refused': row(...all.map(() => 'the service refused')),
 };
 const limits = Object.fromEntries(all.map((l) => [l, l === 'ja' ? { chars: 2400 } : { words: 1200 }]));
 const feeds = [
@@ -7018,20 +7020,20 @@ const searches = [
 const w = (f, v) => { fs.mkdirSync(path.dirname(path.join(folder, f)), { recursive: true }); fs.writeFileSync(path.join(folder, f), typeof v === 'string' ? v : JSON.stringify(v, null, 1) + '\n'); };
 const sources = [], status = [], items = {};
 for (const f of feeds) {
-  sources.push({ id: f.id, kind: 'feed', url: f.url, label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', area: f.area });
-  status.push({ source: f.id, label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', collected_at: '2026-12-10T05:00:00Z', ok: true, count: 3, left_out: 0 });
+  sources.push({ id: f.id, kind: 'feed', site: new URL(f.url).hostname, label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', area: f.area });
+  status.push({ source: f.id, kind: 'feed', label: f.url.includes('itmedia') ? 'ITmedia AI+' : 'etnews', collected_at: '2026-12-10T05:00:00Z', ok: true, count: 3, left_out: 0 });
   items[f.id] = [1, 2, 3].map((n) => ({ id: f.id + n, source: f.id, kind: 'feed', at: '2026-12-10T04:00:00Z', from: 'feed', what: f.what, link: f.link + '?n=' + n }));
 }
 for (const [id, area, query, what, link] of searches) {
   sources.push({ id, kind: 'search', query, lang: 'en', area, label: query });
   const bad = refuse.includes(query);
-  status.push(bad ? { source: id, label: query, collected_at: '2026-12-10T05:01:00Z', ok: false, error_kind: 'refused', error: 'the search services refused', count: 0, left_out: 0 }
-    : { source: id, label: query, collected_at: '2026-12-10T05:01:00Z', ok: true, count: 1, left_out: 0 });
+  status.push(bad ? { source: id, kind: 'search', label: query, collected_at: '2026-12-10T05:01:00Z', ok: false, error_kind: 'refused', error: 'the service refused', count: 0, left_out: 0 }
+    : { source: id, kind: 'search', label: query, collected_at: '2026-12-10T05:01:00Z', ok: true, count: 1, left_out: 0 });
   items[id] = bad ? [] : [{ id: id + '1', source: id, kind: 'search', at: '2026-12-10T04:30:00Z', from: 'news.example', what, link }];
 }
 w('settings.json', { areas: [{ id: 'a1', name: 'Personal AI' }, { id: 'a2', name: 'VRChat' }], sources });
 w('confirm-1.json', { ok: true });
-w('status.json', status);
+w('status.json', { sources: Object.fromEntries(status.map((e) => [e.source, e])) });
 for (const [id, list] of Object.entries(items)) w(`brief-items/${id}/2026-12-10.jsonl`, list.map((x) => JSON.stringify(x)).join('\n') + (list.length ? '\n' : ''));
 w('words.json', words);
 w('limits.json', limits);
@@ -7040,8 +7042,9 @@ const notReadLabels = searches.filter((s) => refuse.includes(s[2])).map((s) => s
 const lengths = {};
 for (const l of langs) {
   const sourcesLine = words['label.sources'][l] + ':';
-  const closing = words['closing.read'][l] + ' Gmail (3), Personal AI (2 feeds, 5 searches).'
-    + (notReadLabels.length ? ' ' + words['closing.not-read'][l] + ' ' + notReadLabels.join(', ') + ' (the search services refused).' : '');
+  const unread = notReadLabels.length === 1 ? notReadLabels[0] : '{n} searches'.replace('{n}', notReadLabels.length);
+  const closing = words['closing.read'][l].replace('{list}', 'Gmail (3), Personal AI (2 feeds)')
+    + (notReadLabels.length ? ' ' + words['closing.not-read'][l].replace('{list}', unread + ' (the service refused)') : '');
   const text = [`${feeds[l === 'ko' ? 1 : 0].what} / ${l}`, `${words['label.what-happened'][l]}. A new model was announced and two outlets report it.`,
     `${words['label.options'][l]}: 1. Read it. 2. Skip it.`, '', sourcesLine, `[1] ITmedia ${feeds[0].link}?n=1`, `[2] news.example.com https://news.example.com/personal-ai-assistant`, '', closing].join('\n');
   w(`brief-${l}.txt`, text + '\n');
@@ -7119,8 +7122,12 @@ news_edit "$N/refused-not-named" brief-ja.txt 'x.replace(/ 読めなかったも
 refuses 'a refused search not named in the closing line' brief-real-news-and-feeds "$N/refused-not-named" 'ja: the brief'"'"'s closing line has no'
 
 news_good "$N/refused-other-name" en,ja,ko 'VRChat'
-news_edit "$N/refused-other-name" brief-ko.txt 'x.replace("VRChat (the search","a search (the search")'
+news_edit "$N/refused-other-name" brief-ko.txt 'x.replace("VRChat (the service","a search (the service")'
 refuses 'a refused search named by another name in the closing line' brief-real-news-and-feeds "$N/refused-other-name" 'ko: the closing line does not name the search "VRChat"'
+
+news_good "$N/all-refused-miscounted" en,ja,ko 'personal AI assistant|パーソナルAI アシスタント|개인 AI 비서|VRChat|VRChat ニュース'
+news_edit "$N/all-refused-miscounted" brief-en.txt 'x.replace("5 searches","4 searches")'
+refuses 'five refused searches told as four' brief-real-news-and-feeds "$N/all-refused-miscounted" 'en: the closing line does not name the 5 searches'
 
 news_good "$N/not-last" en,ja,ko
 printf 'One more thing.\n' >>"$N/not-last/brief-en.txt"
@@ -7139,7 +7146,7 @@ rm "$N/no-status/status.json"
 refuses 'a run that kept no collection status' brief-real-news-and-feeds "$N/no-status" 'status.json is not in what the scenario kept'
 
 news_good "$N/no-source-settings" en,ja,ko
-news_edit "$N/no-source-settings" settings.json 'x.replace("https://rss.etnews.com/Section901.xml","https://other.example/feed.xml")'
+news_edit "$N/no-source-settings" settings.json 'x.replace("rss.etnews.com","other.example")'
 refuses 'a feed that was never confirmed in the settings' brief-real-news-and-feeds "$N/no-source-settings" 'hold no feed source for https://rss.etnews.com/Section901.xml'
 
 printf '\n%s of %s pass.\n' "$PASS" "$((PASS + FAIL))"
