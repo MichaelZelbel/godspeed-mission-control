@@ -120,10 +120,23 @@ def on_progress_reply(**kwargs):
         return response
     if _progress_telegram.clients:
         # A registered native client makes routing mandatory. Never show private habit data in a group.
-        for habit in entry.get("habits", {}).values():
-            _progress_telegram.deliver(habit["id"], entry["route"], ":".join(key), entry.get("locale", "en"))
-        return response
-    paths = list(entry["paths"].values())
+        # deliver answers None when no native client could send (none connected yet, none running, or
+        # two bots at once): then the picture goes out as MEDIA, as it does with no client at all.
+        # True or False means a send was attempted, and it is never replayed.
+        habits = entry.get("habits", {})
+        unsent = []
+        for habit_id, habit in habits.items():
+            try:
+                sent = _progress_telegram.deliver(habit.get("id") or habit_id, entry["route"], ":".join(key), entry.get("locale", "en"))
+            except Exception:
+                sent = False  # Unknown outcome: the text reply stays, and nothing is replayed.
+            if sent is None:
+                unsent.append(habit_id)
+        if not unsent:
+            return response
+        paths = [entry["paths"][habit_id] for habit_id in unsent]
+    else:
+        paths = list(entry["paths"].values())
     # A repeated finalizer call cannot append twice, and the gateway deduplicates existing tags.
     tags = ["MEDIA:" + file for file in paths if file not in response]
     return response + ("\n\n" + "\n".join(tags) if tags else "")
