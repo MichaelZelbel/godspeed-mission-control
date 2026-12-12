@@ -42,6 +42,8 @@ import {lateLine,jobsOf} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
+import {newsLine} from '../core/brief-setup.mjs';
+import {notebookAddress} from '../core/notebook-address.mjs';
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
 
@@ -111,6 +113,13 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
   let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
   if(line){text=line+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
+ }
+ // The first brief after the update opens with one program line: what is new, and the calendar's
+ // secret address it still needs (core/brief-setup.mjs, newsLine). Once, and only for the routine's run.
+ if(note&&late){
+  const web=notebookAddress({env:{...env,...savedSettings(startFile(store.root))}}).link;
+  const news=newsLine(store,{link:web?web+'/settings#morning-brief':null,now});
+  if(news){text=news+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
  return {result,existing:false,text,notices};
 }

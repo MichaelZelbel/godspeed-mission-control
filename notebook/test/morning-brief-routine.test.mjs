@@ -21,7 +21,11 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {addonCommand} from '../core/native-personal.mjs';
 import {routineFiles} from '../core/starting-routines.mjs';
-import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
+import {BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,readNotebookRoutines} from '../core/notebook-routines.mjs';
+import {NativeScheduler} from '../core/native-scheduler.mjs';
+import {moveOver,readMoved} from '../core/brief-setup.mjs';
+import {observedStateOn} from '../core/brief-items.mjs';
+import {briefLanguage} from '../core/brief-language.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {startScript,startFile} from '../scripts/native-start-script.mjs';
 
@@ -351,4 +355,52 @@ test('godspeed-brief says a skipped self check once on stderr and delivers only 
  const lines=stderr.split(/\r?\n/).filter(Boolean);
  assert.equal(lines.length,1,stderr);assert.match(lines[0],/^due\/reconnect-slack\.md: self check skipped: .*"Slack"/);
  assert.equal(briefCount(root),1);assert.equal(telegramReminder(root),'closed');
+});
+
+// THE SERVER INSTALLER'S AI BRIEF, ON THE NOTEBOOK'S NEXT TICK (2.0.0-beta.44, ticket 19, #1467).
+// Earlier server installers made the brief as an AI job, "morning-brief", with a prompt; the one that
+// asked for Observed State put "mc-observed-state" in it. The tick (moveOver, then followBrief) makes
+// it the notebook's script brief at its own rhythm and delivery, in the installation's zone and with
+// catch-up, turns Observed State's setting on, and leaves a brief of the person's own alone: one in
+// another folder, and one that is a script of its own. Hermes is a stand-in keeping jobs.json.
+function hermesStandIn(home){
+ const file=path.join(home,'cron','jobs.json'),calls=[];
+ const read=()=>{try{return JSON.parse(fs.readFileSync(file,'utf8')).jobs;}catch{return [];}};
+ const write=jobs=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify({jobs},null,2));};
+ const run=async(exe,args)=>{
+  calls.push(args);if(args[0]!=='cron')return {code:0,stdout:''};
+  const [,verb,...rest]=args,flag=name=>{const i=rest.indexOf(name);return i===-1?null:rest[i+1];},jobs=read();
+  if(verb==='create')jobs.push({id:'made'+(jobs.length+1),name:flag('--name'),schedule:{kind:'cron',expr:rest[0]},schedule_display:rest[0],script:flag('--script'),no_agent:true,deliver:flag('--deliver'),workdir:flag('--workdir'),timezone:flag('--timezone'),catch_up:flag('--catch-up')==='on',enabled:true});
+  else if(verb==='edit'){const job=jobs.find(j=>j.id===rest[0]);if(flag('--schedule'))job.schedule={kind:'cron',expr:flag('--schedule')};if(flag('--deliver'))job.deliver=flag('--deliver');if(flag('--timezone'))job.timezone=flag('--timezone');}
+  else if(verb==='pause'||verb==='resume')jobs.find(j=>j.id===rest[0]).enabled=verb==='resume';
+  else if(verb==='remove'){write(jobs.filter(j=>j.id!==rest[0]));return {code:0,stdout:''};}
+  write(jobs);return {code:0,stdout:''};
+ };
+ return {run,calls,read,write};
+}
+test('the notebook\'s tick makes an earlier server installer\'s AI brief the script brief at its own rhythm and delivery, with Observed State on, and leaves the person\'s own briefs alone',async t=>{
+ const {root,store}=workspace(t),home=path.join(root,'.hermes-home'),other=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-routine-other-'));
+ t.after(()=>fs.rmSync(other,{recursive:true,force:true}));
+ const device=new Store(root).device;store.save('settings',{id:'installation',owner:device,timezone:'Europe/Berlin',delivery:'notebook'});
+ const hermes=hermesStandIn(home);
+ hermes.write([
+  {id:'server1',name:'morning-brief',prompt:'Run the recipe in skills/morning-brief/SKILL.md, then run mc-observed-state --append on today\'s brief file.',schedule:{kind:'cron',expr:'15 7 * * 1-5'},schedule_display:'15 7 * * 1-5',deliver:'telegram',workdir:root,enabled:true},
+  {id:'own1',name:'morning-brief',prompt:'A fictional brief of my own.',schedule:{kind:'cron',expr:'0 5 * * *'},deliver:'telegram',workdir:other,enabled:true},
+  {id:'own2',name:'morning-brief',script:'my-fictional-brief.py',schedule:{kind:'cron',expr:'0 4 * * *'},deliver:'local',workdir:root,enabled:true},
+ ]);
+ const scheduler=new NativeScheduler(store,{home,executable:'hermes',device,run:hermes.run});
+ await moveOver({store,scheduler});
+ const jobs=hermes.read(),brief=jobs.find(j=>j.script===BRIEF_SCRIPT);
+ assert.ok(!jobs.some(j=>j.id==='server1'),'the AI job is gone');
+ assert.deepEqual([brief.name,brief.schedule.expr,brief.timezone,brief.catch_up,brief.deliver,brief.enabled],['morning-brief','15 7 * * 1-5','Europe/Berlin',true,'telegram',true]);
+ assert.deepEqual(jobs.filter(j=>j.id.startsWith('own')).map(j=>j.id),['own1','own2'],'the person\'s own briefs stay');
+ assert.equal(jobs.filter(j=>j.script===BRIEF_COLLECT_SCRIPT).length,1,'its collection, half an hour before');
+ assert.ok(readNotebookRoutines(store).jobs.some(e=>e.id===brief.id),'the notebook knows the new brief as its own');
+ assert.equal(observedStateOn(store),true);
+ assert.equal(briefLanguage(store),'en');
+ assert.equal(readMoved(store).line,'due','its first brief says what is new and asks for the calendar');
+ // The next tick changes nothing.
+ const before=hermes.calls.length;
+ await moveOver({store,scheduler});
+ assert.deepEqual(hermes.calls.slice(before).filter(c=>c[0]==='cron'&&['create','edit','pause','resume','remove'].includes(c[1])),[]);
 });
