@@ -7588,6 +7588,9 @@ W("kept-c-41.json",{day:"2026-12-11",text:briefA,delivery:"telegram"});
 W("day-file-c-41.json",{day:"2026-12-11",text:briefA,delivery:"telegram",resends:[{at:"2026-12-11T09:41:00Z",ok:false},{at:"2026-12-11T10:01:00Z",ok:true}]});
 W("collection-status-a.json",{sources:[{source:"gmail",ok:false,error_kind:"refused"}]});
 W("marks.json",{b_brief_end:1000,b_say_at:1900});
+for(const w of ["a-collect","a-brief","c-collect","c-brief"])W("mail-server-"+w+".txt","imap.server = \"imap://127.0.0.1:47861\"\n");
+W("mail-commands-a-collect.json",["CAPABILITY","LOGIN"]);
+W("mail-commands-c-collect.json",["CAPABILITY","LOGIN","CAPABILITY","LOGIN","SELECT \"INBOX\"","UID FETCH 1:* (FLAGS)"]);
 W("ai-log.jsonl",[{t:900,message:"the brief that was refused"},{t:2000,message:"[godspeed-brief] "+sentence+"\n\nHallo"},{t:3000,message:"Danke"}].map(x=>JSON.stringify(x)).join("\n")+"\n");
 for(const n of ["brief","11","31","41"])W("hermes-jobs-c-"+n+".json",{jobs:[{name:"Morning brief",last_status:"delivery_failed",last_delivery_error:"Forbidden: bot was blocked by the user"}]});
 ' "$1"
@@ -7647,6 +7650,10 @@ bf_case 'brief-failures-say-so: a round C where Hermes recorded no failed delive
   'W("hermes-jobs-c-brief.json",{jobs:[{name:"Morning brief",last_status:"ok"}]});'
 bf_case 'brief-failures-say-so: a round C day record that lists no tries is refused' 'lists 0 resends' \
   'const k=J("day-file-c-41.json");delete k.resends;W("day-file-c-41.json",k);'
+bf_case 'brief-failures-say-so: a mail account pointed at Gmail when the brief ran is refused' 'name Gmail itself' \
+  'W("mail-server-a-brief.txt","imap.server = \"imaps://imap.gmail.com:993\"\n");'
+bf_case 'brief-failures-say-so: a round A where the mailbox stand-in saw no sign-in is refused' 'saw no sign-in' \
+  'W("mail-commands-a-collect.json",[]);'
 bf_nowords="$BF-nowords"; bf_good "$bf_nowords"; rm -f "$bf_nowords/words.json"
 refuses 'brief-failures-say-so: a folder without words.json is refused' brief-failures-say-so "$bf_nowords" 'words.json is not in what the scenario kept'
 bf_nolog="$BF-nolog"; bf_good "$bf_nolog"; rm -f "$bf_nolog/ai-log.jsonl"
