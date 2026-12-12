@@ -41,6 +41,9 @@
 #   hermes-jobs-c-brief.json, hermes-jobs-c-11.json, hermes-jobs-c-31.json, hermes-jobs-c-41.json
 #                                Hermes' own list of jobs after each step of round C
 #   sources-requests.jsonl       every request the calendars' stand-in answered
+#   mail-server-a-collect.txt, mail-server-a-brief.txt, mail-server-c-collect.txt, mail-server-c-brief.txt
+#                                the server line of the mail account's settings after each collection and before each brief
+#   mail-commands-a-collect.json, mail-commands-c-collect.json   what the mailbox stand-in had been asked by then
 SCENARIO=brief-failures-say-so
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
@@ -55,6 +58,9 @@ EVENING_CHECK='Evening connection check'
 ANY_END='ok|error|failed|delivery_failed'
 SOURCES_PORT=47900
 AI_PORT=47951
+# The mailbox stand-in's port, known beforehand: the server is told it through its compose file before it starts, because the
+# mail tool reads real Gmail unless the process that calls it names a stand-in, and the brief's collection runs in Hermes's routine.
+MAIL_PORT=47861
 # Inside the server container: the stand-ins' own folder (lost with the container), and the folder that
 # survives its restarts (the test authority and the CA bundle the server trusts).
 SCENE=/tmp/scenario-brief
@@ -169,8 +175,8 @@ tls_in_server() {
   in_scene sh -c 'cat /etc/ssl/certs/ca-certificates.crt "$1/tls/ca.pem" >"$1/ca-bundle.pem"' sh "$KEEP" ||
     fail "the server has no system certificates to put the test authority beside"
   rm -rf "$tls"
-  printf 'services:\n  godspeed:\n    environment:\n      NODE_EXTRA_CA_CERTS: %s/tls/ca.pem\n      SSL_CERT_FILE: %s/ca-bundle.pem\n      REQUESTS_CA_BUNDLE: %s/ca-bundle.pem\n' \
-    "$KEEP" "$KEEP" "$KEEP" | sudo tee "$SERVER_DIR/$COMPOSE_SOURCES" >/dev/null ||
+  printf 'services:\n  godspeed:\n    environment:\n      NODE_EXTRA_CA_CERTS: %s/tls/ca.pem\n      SSL_CERT_FILE: %s/ca-bundle.pem\n      REQUESTS_CA_BUNDLE: %s/ca-bundle.pem\n      GODSPEED_MAIL_IMAP_TEST_SERVER: imap://127.0.0.1:%s\n' \
+    "$KEEP" "$KEEP" "$KEEP" "$MAIL_PORT" | sudo tee "$SERVER_DIR/$COMPOSE_SOURCES" >/dev/null ||
     fail 'the server could not be told to trust the calendars stand-in'
   SOURCES_COMPOSE=yes
 }
@@ -188,9 +194,15 @@ start_stand_ins() {
   in_scene sh -c 'cd "$1" && nohup node brief-ai-fixture.mjs "$2" --log "$1/ai-log.jsonl" --mode "$1/ai-mode" >ai.out 2>&1 </dev/null &' sh "$SCENE" "$AI_PORT"
   wait_for 60 'the calendars stand-in to listen' stand_in_ready "$SCENE/sources-ready" || fail 'the calendars stand-in did not start'
   # The mailbox is connected the way a person connects Gmail; a refusal here would be the scenario's own fault.
-  in_scene sh -c 'cd "$1/mail" && nohup node "$1/mail-fixture.cjs" /opt/godspeed/kit/tools "$GODSPEED_WORKSPACE" "$1/mail" >out 2>err </dev/null &' sh "$SCENE"
+  in_scene sh -c 'cd "$1/mail" && GODSPEED_MAIL_FIXTURE_PORT="$2" nohup node "$1/mail-fixture.cjs" /opt/godspeed/kit/tools "$GODSPEED_WORKSPACE" "$1/mail" >out 2>err </dev/null &' sh "$SCENE" "$MAIL_PORT"
   wait_for 300 'the mailbox to be connected' mailbox_ready ||
     fail "the mail tool could not be connected to the mailbox stand-in: $(in_scene tail -n 1 "$SCENE/mail/err" 2>/dev/null)"
+}
+# Where the mail account's settings point and what the mailbox stand-in has been asked, kept at the moment <label>.
+keep_mail() { # <label>
+  in_scene sh -c 'grep -h "imap.server" ~/.godspeed/mail/imap/account.toml 2>/dev/null || echo "no account.toml"' >"$EVIDENCE/mail-server-$1.txt" 2>/dev/null ||
+    echo "no account.toml" >"$EVIDENCE/mail-server-$1.txt"
+  in_scene cat "$SCENE/mail/commands.json" >"$EVIDENCE/mail-commands-$1.json" 2>/dev/null || echo '[]' >"$EVIDENCE/mail-commands-$1.json"
 }
 settings_say() { # <JSON> <label>: one operation of the brief's Settings, which must be accepted
   printf '%s' "$1" >"$EVIDENCE/.ask.json"
@@ -237,6 +249,9 @@ act() {
   server_run_job a-collect "$COLLECT" 900 "$ANY_END"
   in_scene sh -c 'cat "$GODSPEED_WORKSPACE/.godspeed/brief-items/status.json"' >"$EVIDENCE/collection-status-a.json" ||
     fail 'the collection left no status of its sources'
+  sleep 3   # the stand-in writes what it was asked once a second
+  keep_mail a-collect
+  keep_mail a-brief
   server_run_job a-brief "$BRIEF" 1800 "$ANY_END"
   keep_telegram a-brief
   keep_brief_as_kept a
@@ -265,8 +280,11 @@ act() {
   write_sources good
   in_scene rm -f "$SCENE/mail/reject-auth"
   server_run_job c-collect "$COLLECT" 900 "$ANY_END"
+  sleep 3
+  keep_mail c-collect
   printf '{"method":"sendMessage","chat":%s,"times":2,"code":403,"description":"Forbidden: bot was blocked by the user"}\n' "$SERVER_TELEGRAM_OWNER" |
     in_server sh -c "cat >$REFUSE_FILE" || fail 'the Telegram stand-in could not be told to refuse the owner'
+  keep_mail c-brief
   server_run_job c-brief "$BRIEF" 1800 "$ANY_END"
   keep_telegram c-brief
   keep_brief_as_kept c-brief
@@ -396,6 +414,19 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  if(tries.length!==2)wrong(R,"the day\x27s record lists "+tries.length+" resends, not two");
  if(tries[1].ok!==true)wrong(R,"the day\x27s record does not say the second resend was accepted");
 }
+// ---- the mail tool reached the mailbox stand-in, never Gmail
+{
+ const R="the mailbox";
+ for(const w of ["a-collect","a-brief","c-collect","c-brief"]){
+  const line=read("mail-server-"+w+".txt");
+  if(/gmail\.com/i.test(line))wrong(R,"the mail account\x27s settings name Gmail itself when "+w+" ran ("+line.trim().slice(0,120)+")");
+  if(!/127\.0\.0\.1/.test(line))wrong(R,"the mail account\x27s settings do not name 127.0.0.1 when "+w+" ran ("+line.trim().slice(0,120)+")");
+ }
+ const a=json("mail-commands-a-collect.json"),c=json("mail-commands-c-collect.json");
+ if(!a.some(x=>/^(LOGIN|AUTHENTICATE)/.test(x)))wrong(R,"the mailbox stand-in saw no sign-in during round A\x27s collection, so Gmail was not refused by it");
+ if(a.some(x=>/(SELECT|FETCH|SEARCH)/.test(x)))wrong(R,"the mailbox stand-in refused the sign-in but was still asked to read in round A: "+a.find(x=>/(SELECT|FETCH|SEARCH)/.test(x)));
+ if(c.length<=a.length||!c.slice(a.length).some(x=>/(SELECT|FETCH|SEARCH)/.test(x)))wrong(R,"the mailbox stand-in was not asked to read anything in round C\x27s collection");
+}
 console.log("ok");
 '
 
@@ -404,6 +435,7 @@ check() { # <evidence folder>
   [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of failed briefs"
   need_node
   kept_all "$folder" 'what the failed briefs left' words.json marks.json ai-log.jsonl collection-status-a.json \
+    mail-server-a-collect.txt mail-server-a-brief.txt mail-server-c-collect.txt mail-server-c-brief.txt mail-commands-a-collect.json mail-commands-c-collect.json \
     tg-start.json tg-a-brief.json tg-a-check.json tg-b-brief.json tg-b-chat.json tg-c-brief.json tg-c-11.json tg-c-31.json tg-c-41.json \
     kept-a.json kept-b.json kept-c-41.json day-file-c-41.json hermes-jobs-c-brief.json
   if ! reason=$("$NODE" -e "$CHECK_NODE" "$folder" "${SERVER_TELEGRAM_OWNER:-31415}" 2>&1 >/dev/null); then

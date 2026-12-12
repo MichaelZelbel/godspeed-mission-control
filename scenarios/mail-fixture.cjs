@@ -59,7 +59,7 @@ if (require.main === module) (async () => {
   if (!tools || !root || !out) { console.error("usage: mail-fixture.cjs <tools folder> <mission control folder> <out folder>"); process.exit(2); }
   const MAILS = mails(fs.readFileSync(path.join(out, "marker.txt"), "utf8").trim());
   const F = require(path.join(tools, "test-mc-mail-imap-fixture.js"));
-  const f = await F.start();
+  const f = await F.start(process.env.GODSPEED_MAIL_FIXTURE_PORT ? { port: Number(process.env.GODSPEED_MAIL_FIXTURE_PORT) } : {});
   fill(F, f, MAILS);
   process.env.GODSPEED_MAIL_IMAP_TEST_SERVER = "imap://127.0.0.1:" + f.port;
   process.env.GODSPEED_DIR = root;
