@@ -72,6 +72,22 @@ server_compose() {
     ${extra[@]+"${extra[@]}"} --env-file "$SERVER_DIR/.env" "$@"
 }
 
+# A routine's start is refused while the server's own routine tick holds the lock ("another routine is
+# already running"). The shared helper waits 5 seconds once; after a chat and a refused-send round the tick
+# can hold it longer, so this scenario's starts wait for it for up to three minutes.
+eval "$(declare -f server_post | sed '1s/^server_post/server_post_once/')"
+server_post() { # <path> <json file> <answer file>
+  local code tries=0
+  while :; do
+    code=$(server_post_once "$@")
+    if [ "$1" = /api/jobs/run ] && [ "$code" != 200 ] && [ "$code" != 202 ] && [ "$tries" -lt 18 ] &&
+       grep -q 'already running' "$3" 2>/dev/null; then
+      tries=$((tries + 1)); sleep 10; continue
+    fi
+    printf '%s' "$code"; return
+  done
+}
+
 in_scene() { in_server_as_hermes "$@"; }
 put_in_server() { # <host file> <path in the container>
   in_server_as_hermes sh -c 'cat >"$1"' sh "$2" <"$1" || fail "the server would not take $2"
