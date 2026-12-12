@@ -320,6 +320,7 @@ week_answer_an_option() {
     week_diagnose_keyboard
     fail 'the brief reached Telegram with no keyboard of options after it within 180 s'
   }
+  in_server sh -c 'grep -h "Connect attempt\|Connected to Telegram\|Wired native handlers from plugin .godspeed-context\|godspeed-buttons" /opt/data/*/hermes/logs/*.log 2>/dev/null | cut -c1-240 | tail -n 40' >"$EVIDENCE/gateway-telegram-lines.txt" 2>&1 || :
   server_telegram_mark day-1-brief cron
   server_telegram_record "$EVIDENCE/.keyboard-record.json"
   "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const k=[...(d.sent||[])].reverse().find(m=>Array.isArray(m.keyboard)&&m.keyboard.length);const b=k?k.keyboard.flat():[];if(b.length<2)process.exit(1);process.stdout.write(String(b[1]))' "$EVIDENCE/.keyboard-record.json" >"$EVIDENCE/option-message.txt" ||
