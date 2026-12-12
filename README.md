@@ -24,6 +24,20 @@ New here and not a reader yet? The first chapters are free: [download the free s
 
 A new release comes out most weeks. I write about what my AI does for me and what I will not let it do in a free newsletter: [subscribe on Substack](https://michaelzelbel.substack.com/subscribe).
 
+## Free lesson: How Mission Control fixed its health table
+
+The Sunday health talk reads your phone's health data (steps, sleep, weight, food, workouts) and writes one plain note: what changed, what it means, and one concrete next step. For weeks the table it built showed inflated totals — two to three times the real values — because the routine that prepares the talk read the same raw uploads multiple times. The fix was a one-line change in the preparation routine: deduplicate by date and measurement before summing. The result is a table that matches the phone's own numbers, and a talk that no longer invents shortfalls.
+
+**What the lesson shows**
+
+- A real operating case from running Godspeed Mission Control on a server.
+- The guardrail that caught the mistake: a weekly live re-check of the table against the phone's own Health app.
+- The limit: the fix works for the Sunday talk's table; other summaries that read the same raw data still need the same deduplication.
+
+**Try it:** if you run a server install with phone health data connected, open the Sunday health talk after the next Sunday and compare its table to your phone. They should match within a few percent.
+
+## About this version (continued)
+
 Version 2 is the current edition. The install lines on this page install the current public version, which is the branch `beta` of this repository; `main` is where the work goes on, and a change merged into it reaches nobody until the next version is released. The installers set up a new, separate folder. They do not move an existing version 1 Godspeed folder or your Menerio account.
 
 ## Workouts from Hevy
