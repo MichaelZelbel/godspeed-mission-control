@@ -48,20 +48,21 @@ export function aboutFilled(root){
 }
 
 // --- Time zones ------------------------------------------------------------------------------
-// The same answers the setup chat understood (godspeed-telegram-setup, find_zone): a zone name,
-// a city the zone database names, or a few words it has no city for.
-const ZONE_WORDS={germany:'Europe/Berlin',deutschland:'Europe/Berlin',austria:'Europe/Vienna',osterreich:'Europe/Vienna',switzerland:'Europe/Zurich',schweiz:'Europe/Zurich',
-  uk:'Europe/London',england:'Europe/London',britain:'Europe/London',munich:'Europe/Berlin',munchen:'Europe/Berlin',hamburg:'Europe/Berlin',cologne:'Europe/Berlin',koln:'Europe/Berlin',
-  frankfurt:'Europe/Berlin',dusseldorf:'Europe/Berlin',san_francisco:'America/Los_Angeles',seattle:'America/Los_Angeles',boston:'America/New_York',washington:'America/New_York',
-  miami:'America/New_York',dallas:'America/Chicago',austin:'America/Chicago'};
+// A zone name, a city the zone database names, or a city or country word from core/zone-words.json,
+// the one table the setup chat (godspeed-telegram-setup, find_zone) and the server installer
+// (server/install.sh, brief_find_zone) read as well. Accents are folded, so Brasília is brasilia.
+export const ZONE_WORDS=JSON.parse(fs.readFileSync(new URL('./zone-words.json',import.meta.url),'utf8'));
+// Lower case, accents off (NFD, combining marks dropped), the letters NFD leaves alone by hand,
+// spaces, dots, apostrophes and dashes as one underscore: the key a word has in the table.
+export const zoneKey=text=>String(text||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/ß/g,'s').replace(/ø/g,'o').replace(/ł/g,'l').replace(/ı/g,'i').replace(/đ/g,'d').trim().replace(/[\s'.-]+/g,'_').replace(/^_+|_+$/g,'');
 const REGIONS=['Europe','America','Asia','Africa','Australia','Pacific','Atlantic','Indian'];
 const zones=()=>{try{return Intl.supportedValuesOf('timeZone');}catch{return [];}};
 export const validZone=zone=>{try{return !!zone&&typeof zone==='string'&&/\//.test(zone)&&!!new Intl.DateTimeFormat('en',{timeZone:zone});}catch{return false;}};
 export function findZone(text){
   const t=String(text||'').trim();if(!t||t.length>80)return null;
   if(/^[A-Za-z]+(\/[A-Za-z0-9_+-]+){1,2}$/.test(t)&&validZone(t))return t;
-  const key=t.toLowerCase().replace(/ä/g,'a').replace(/ö/g,'o').replace(/ü/g,'u').replace(/ß/g,'s').replace(/[\s-]+/g,'_');
-  if(ZONE_WORDS[key])return ZONE_WORDS[key];
+  const key=zoneKey(t);if(!key)return null;
+  if(Object.hasOwn(ZONE_WORDS,key))return ZONE_WORDS[key];
   return zones().find(z=>{const parts=z.split('/');return REGIONS.includes(parts[0])&&parts.at(-1).toLowerCase()===key;})||null;
 }
 export const cityOf=zone=>String(zone||'').split('/').at(-1).replace(/_/g,' ');
@@ -76,7 +77,7 @@ export function setHermesZone(home,zone){
 // every tick) and Hermes' own (a reminder asked for in the chat). from: browser or answer.
 export async function setTimezone(store,{zone,city,from='answer',home=process.env.HERMES_HOME}={}){
   const found=zone&&validZone(zone)?zone:findZone(city||zone);
-  if(!found)return {found:false,city:String(city||zone||'').slice(0,60)};
+  if(!found)return {found:false,city:String(city||zone||'').slice(0,60),hint:'No time zone for that place. Ask for the nearest big city, or pass the zone name itself as city (for example Asia/Kolkata).'};
   const old=store.get('settings','installation');
   await store.saveAsync('settings',{id:'installation',...(old?{}:{owner:store.device,delivery:telegramInHermes(home||'')?'telegram':'notebook'}),timezone:found});
   // The city is the first answer, before any goal: a new mission control made from the starter
