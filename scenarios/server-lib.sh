@@ -315,8 +315,24 @@ server_wait_setup_brief() { # <setup answer file>
   wait_for 1800 'the first brief, which the setup started, to be written and sent' server_setup_brief_ended "$id" "$diagnostics" ||
     fail 'the first brief the setup started did not end within 1800 s'
   server_keep_routine_diagnostics setup-brief
+  # A run Hermes hands to its gateway's next tick ends at once and well, before any brief is written
+  # (native-scheduler.mjs, startRun): after a good end, wait until the brief is really stored.
+  # shellcheck disable=SC2317,SC2329  # asked by wait_for
+  server_setup_brief_stored() {
+    server_get /api/brief/sent "$EVIDENCE/setup-brief.json" 2>/dev/null &&
+      [ -n "$(json_value "$EVIDENCE/setup-brief.json" day 2>/dev/null)" ]
+  }
+  if "$NODE" -e 'const runs=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).runs||[],run=runs.filter(r=>r?.requested_job===process.argv[2]&&r.admitted!==false).at(-1);process.exit(run&&run.exit_status===0&&run.signal==null?0:1)' "$EVIDENCE/.setup-brief-diagnostics.json" "$id"; then
+    if wait_for 600 'the first brief to be stored' server_setup_brief_stored; then
+      echo 'the setup brief run ended well and its brief is stored' >"$EVIDENCE/setup-brief-note.txt"
+    else
+      echo 'the setup brief run ended well but no brief was stored within 600 s' >"$EVIDENCE/setup-brief-note.txt"
+    fi
+  else
+    echo 'the setup brief run ended badly (not exit status 0, or a signal)' >"$EVIDENCE/setup-brief-note.txt"
+  fi
   server_telegram_mark setup-brief cron
-  in_server sh -c 'rm -f /opt/data/full-candidate/workspace/assistant-state/briefs/*.json' ||
+  in_server sh -c 'rm -f "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json' ||
     fail "the first brief's day file could not be put away"
   rm -f "$EVIDENCE/.setup-brief-diagnostics.json"
 }
