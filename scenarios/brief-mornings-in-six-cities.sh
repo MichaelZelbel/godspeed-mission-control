@@ -51,6 +51,7 @@ mumbai|Mumbai|Asia/Kolkata|hi
 tokyo|Tokyo|Asia/Tokyo|ja
 sydney|Sydney|Australia/Sydney|en'
 AI_PORT=47951
+CURRENT_ZONE=''
 ARRIVE_WITHIN=480    # seconds, from the moment the minute is set
 LATE_COPY_WAIT=90    # seconds to go on watching after the brief, for a second one
 
@@ -113,19 +114,53 @@ fs.writeFileSync(dir+"/"+id+".xml",xml);' || fail "the feed of $name could not b
   [ "$answer" = 200 ] || fail "Settings would not follow the feed of $name: $(tr -d '\n' <"$EVIDENCE/.confirm-answer.json" | cut -c1-200)"
 }
 
-# The brief's job in the notebook: its id, found by its name, or made once the way Settings makes it.
+# The brief's job in the notebook, made by the setup: its id, found by its name.
 brief_job_id() { # prints the id
   local jobs=$EVIDENCE/.jobs.json id
   server_table jobs "$jobs"
   id=$(server_job_id 'Morning brief' "$jobs")
-  if [ -z "$id" ]; then
-    printf '{"kind":"morning-brief","at":"07:00"}' >"$EVIDENCE/.brief-add.json"
-    [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-add.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
-      fail "the server would not make its morning brief: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
-    id=$(json_value "$EVIDENCE/.brief-added.json" data.id) && [ -n "$id" ] ||
-      fail 'the server made its morning brief but named no routine'
-  fi
+  [ -n "$id" ] || fail "the setup made no routine called \"Morning brief\"; the notebook's routines are: $("$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log((Array.isArray(d)?d:d.data||[]).map(j=>j.name||j.title).join(", "))' "$jobs")"
   printf '%s' "$id"
+}
+
+# Every routine but the brief is paused: only the brief may speak in the windows.
+pause_all_but_the_brief() { # <brief id>
+  local jobs=$EVIDENCE/.jobs-all.json id
+  server_table jobs "$jobs"
+  for id in $("$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const j of Array.isArray(d)?d:d.data||[])if(j?.id&&j.id!==process.argv[2])console.log(j.id)' "$jobs" "$1"); do
+    printf '{"id":%s,"paused":true}' "$(quoted_json "$id")" >"$EVIDENCE/.job-pause.json"
+    [ "$(server_post /api/jobs/update "$EVIDENCE/.job-pause.json" "$EVIDENCE/.job-pause.answer")" = 200 ] || fail "Settings would not pause routine $id"
+  done
+}
+
+# The first city, the way a person sets Godspeed up: the setup form's own answers, the brief's hour and
+# language included. setUpBrief writes a first brief at once when its answer says it was sent: that one
+# is waited for here, so it cannot be taken for a city's own brief.
+first_setup() { # <zone> <language> <name>
+  local start lang=$2
+  start=$(in_server node -e 'process.stdout.write(String(Date.now()/1000))')
+  printf '{"goal":"Sleep eight hours a night","timezone":%s,"delivery":"telegram","brief_at":"07:00","language":%s}\n' \
+    "$(quoted_json "$1")" "$(quoted_json "$2")" >"$EVIDENCE/.setup.json"
+  [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/.setup-answer.json")" = 200 ] ||
+    fail "the installed notebook would not take the setup of $3: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-300)"
+  say "the setup answered: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-300)"
+  if [ "$(json_value "$EVIDENCE/.setup-answer.json" brief.sent 2>/dev/null)" = true ]; then
+    # shellcheck disable=SC2317,SC2329  # asked by wait_for
+    first_brief_came() {
+      keep_the_messages "$start" "$EVIDENCE/.first.json"
+      "$NODE" -e "$BRIEF_ARRIVED" "$EVIDENCE/words.json" "$EVIDENCE/.first.json" "$lang"
+    }
+    wait_for 600 'the first brief the setup writes at once' first_brief_came ||
+      fail "the setup said it sent a first brief, and none reached Telegram within 600 s"
+    sleep 30
+  fi
+}
+
+# A person who moves to another city tells the assistant, which runs the brief's own setup with the
+# zone (brief-setup.mjs): the notebook's /api/setup keeps the zone of the installation it already has.
+move_to_the_zone() { # <zone>
+  in_server_as_hermes sh -c 'node /opt/godspeed/kit/notebook/scripts/brief-setup.mjs --godspeed "$GODSPEED_WORKSPACE" --hermes /opt/hermes/bin/hermes --zone "$1" --no-send' sh "$1" >&2 ||
+    fail "the brief's own setup would not move the installation to $1"
 }
 
 # The minute two to three minutes from now, in the zone: {"time":"HH:MM","at_epoch":seconds,"now":seconds}.
@@ -159,10 +194,8 @@ one_city() { # <id> <name> <zone> <language>
   local id=$1 name=$2 zone=$3 lang=$4 job minute time at start
   phase "$name: $zone, the brief in $lang"
   server_remember_gateway
-  printf '{"goal":"Sleep eight hours a night","timezone":%s,"delivery":"telegram"}\n' "$(quoted_json "$zone")" >"$EVIDENCE/.setup.json"
-  [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/.setup-answer.json")" = 200 ] ||
-    fail "the installed notebook would not take the time zone of $name: $(tr -d '\n' <"$EVIDENCE/.setup-answer.json" | cut -c1-200)"
-  server_pause_all_jobs
+  if [ "$zone" != "$CURRENT_ZONE" ]; then move_to_the_zone "$zone"; fi
+  CURRENT_ZONE=$zone
   server_settle_gateway
   printf '{"op":"language","language":%s}\n' "$(quoted_json "$lang")" >"$EVIDENCE/.language.json"
   [ "$(server_post /api/brief/settings "$EVIDENCE/.language.json" "$EVIDENCE/.language-answer.json")" = 200 ] ||
@@ -226,6 +259,11 @@ act() {
     fail "the stage has no notebook/core/brief-words.json, so the brief has no words table in its languages yet"
   start_the_stand_in_ai
   start_the_feed_server
+  IFS='|' read -r _ first_name first_zone first_lang <<<"$(printf '%s\n' "$CITIES" | head -n 1)"
+  phase "$first_name: the first setup, with the brief's hour and language"
+  first_setup "$first_zone" "$first_lang" "$first_name"
+  CURRENT_ZONE=$first_zone
+  pause_all_but_the_brief "$(brief_job_id)"
   while IFS='|' read -r id name zone lang; do
     [ -n "$id" ] || continue
     one_city "$id" "$name" "$zone" "$lang"
