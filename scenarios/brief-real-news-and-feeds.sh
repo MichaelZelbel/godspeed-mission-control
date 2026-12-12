@@ -76,8 +76,8 @@ run_languages() {
 }
 
 # A brief's measure: its words and characters without its Sources list. The list is the Sources label
-# and the numbered lines under it ("[1] ..."); the reply hint and the closing line after it are
-# counted. Used by the acting part (lengths.json) and the judging part (the limit), the same way.
+# and the numbered lines under it ("[1] ..."), the reply hint and the closing line, as the product
+# leaves them out of its limit. Used by the acting part (lengths.json) and the judging part (the limit), the same way.
 # shellcheck disable=SC2016  # JavaScript
 MEASURE='
 const sourcesLabel=(words,lang)=>{const w=(words["label.sources"]||{});return String(w[lang]||w.en||"Sources").replace(/[:：]\s*$/,"")};
@@ -89,14 +89,17 @@ const split=(text,label)=>{
  while(end<lines.length&&(lines[end].trim()===""||/^\s*\[\d+\]/.test(lines[end])))end++;
  return {body:[...lines.slice(0,at),...lines.slice(end)],list:lines.slice(at,end),hasList:true};
 };
-const measure=(text,label)=>{
- const body=split(text,label).body.join("\n").trim();
+// The product holds the limit against the body of the brief: the Sources list, the reply hint and
+// the closing line of the program come after it and are not counted.
+const programLines=(words,lang)=>["closing.read","closing.not-read","label.reply-hint"].map(k=>String((words[k]||{})[lang]||"").split("{list}")[0].trim()).filter(Boolean);
+const measure=(text,label,own=[])=>{
+ const body=split(text,label).body.filter(l=>!own.some(p=>l.trim().startsWith(p))).join("\n").trim();
  return {words:body.split(/\s+/).filter(Boolean).length,chars:[...body].length};
 };
 '
 
 # ------------------------------------------------------------------------------ the acting part
-notebook_get() { # <path> <file>
+server_get_code() { # <path> <file>
   local code
   code=$(in_server curl -sS -o /tmp/answer -w '%{http_code}' --max-time 300 "http://127.0.0.1:$INGEST_PORT$1" 2>"$2.err") || true
   in_server cat /tmp/answer >"$2" 2>/dev/null || : >"$2"
@@ -190,7 +193,7 @@ process.stdout.write(JSON.stringify(rows.filter(r=>r[0]===area).map(([,kind,lang
     brief_setting "$("$NODE" -e 'process.stdout.write(JSON.stringify({op:"confirm",area:process.argv[1],sources:JSON.parse(process.argv[2])}))' "$id" "$chosen")" \
       "$EVIDENCE/confirm-$n.json" "the sources of the area \"$area\""
   done
-  [ "$(notebook_get /api/brief/settings "$EVIDENCE/settings.json")" = 200 ] ||
+  [ "$(server_get_code /api/brief/settings "$EVIDENCE/settings.json")" = 200 ] ||
     fail "the notebook's brief settings could not be read: $(tr -d '\n' <"$EVIDENCE/settings.json" | cut -c1-200)"
   step_passed 'two areas, two feeds and five searches confirmed'
 
@@ -225,7 +228,7 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
     # What the brief's own checks said about this run, kept for whoever reads a brief that fell back.
     server_table work_items "$EVIDENCE/repairs-$lang.json"
     server_table job_receipts "$EVIDENCE/receipts-$lang.json"
-    ref=$(notebook_get /api/brief/sent "$EVIDENCE/sent-$lang.json")
+    ref=$(server_get_code /api/brief/sent "$EVIDENCE/sent-$lang.json")
     [ "$ref" = 200 ] || fail "$lang: the notebook would not give the brief as kept (HTTP $ref): $(tr -d '\n' <"$EVIDENCE/sent-$lang.json" | cut -c1-200)"
     "$NODE" -e "$SENT_TEXT" "$EVIDENCE/sent-$lang.json" >"$EVIDENCE/brief-$lang.txt" ||
       fail "$lang: the brief as kept could not be read"
@@ -239,7 +242,7 @@ import(require("url").pathToFileURL(process.argv[1]).href).then(m=>{
   "$NODE" -e "$MEASURE"'
 const fs=require("fs"),[dir,out]=process.argv.slice(1);
 const words=JSON.parse(fs.readFileSync(dir+"/words.json","utf8")),langs=fs.readFileSync(dir+"/languages.txt","utf8").split("\n").filter(Boolean);
-const lengths={};for(const l of langs)lengths[l]=measure(fs.readFileSync(dir+"/brief-"+l+".txt","utf8"),sourcesLabel(words,l));
+const lengths={};for(const l of langs)lengths[l]=measure(fs.readFileSync(dir+"/brief-"+l+".txt","utf8"),sourcesLabel(words,l),programLines(words,l));
 fs.writeFileSync(out,JSON.stringify(lengths,null,1)+"\n");
 ' "$EVIDENCE" "$EVIDENCE/lengths.json" || fail 'the length of each brief could not be measured'
   server_telegram_record "$EVIDENCE/telegram-requests.json"
@@ -266,8 +269,8 @@ const wantSources=sourcesText.split("\n").filter(Boolean).map(l=>{const [area,ki
 
 // The collection status, whatever shape holds its rows.
 const statusRaw=json("status.json");
-const statusMap=statusRaw&&typeof statusRaw.sources==="object"&&!Array.isArray(statusRaw.sources)?statusRaw.sources:statusRaw;
-let rows=Array.isArray(statusMap)?statusMap:Array.isArray(statusRaw.sources)?statusRaw.sources:Object.entries(statusMap).map(([k,v])=>v&&typeof v==="object"?{source:k,...v}:null).filter(Boolean);
+const statusMap=statusRaw&&typeof statusRaw==="object"&&statusRaw.sources&&typeof statusRaw.sources==="object"&&!Array.isArray(statusRaw.sources)?statusRaw.sources:statusRaw;
+let rows=Array.isArray(statusMap)?statusMap:Array.isArray((statusRaw||{}).sources)?statusRaw.sources:Object.entries(statusMap||{}).map(([k,v])=>v&&typeof v==="object"?{source:k,...v}:null).filter(Boolean);
 const statusOf=id=>rows.find(r=>r&&(r.source===id||r.id===id));
 
 // The settings source each feed and search became: an object with an id that holds the address or the phrase.
@@ -288,6 +291,9 @@ const itemsOf=id=>{
 const scripts={ja:/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u,ko:/\p{Script=Hangul}/u};
 
 // 1. The feeds were read with items in the feed'"'"'s own script; every search was read or recorded as not read with its reason.
+// The brief tells every kind the product does not know as "failed" (brief-closing.mjs), and groups by that.
+const KNOWN=["not-connected","refused","unreachable","not-a-calendar","not-supported","timeout","failed"],ALIAS={"needs-sign-in":"not-connected","no-collector":"not-supported","not-kept":"failed"};
+const reasonKind=k=>{const m=ALIAS[k]||k;return KNOWN.includes(m)?m:"failed"};
 const notRead=[];
 const linkSet=new Set();
 const norm=u=>{try{const x=new URL(String(u).trim());return x.hostname.replace(/^www\./,"").toLowerCase()+x.pathname.replace(/\/+$/,"")}catch{return ""}};
@@ -304,7 +310,7 @@ for(const w of wantSources){
   if(!st)fail("the search \""+w.what+"\" has no row in the collection status: it was neither read nor recorded as not read");
   if(st.ok!==true){
    if(!st.error_kind)fail("the search \""+w.what+"\" was not read and the status records no reason for it");
-   notRead.push({what:w.what,label:String(st.label||""),reason:st.error_kind});
+   notRead.push({what:w.what,label:String(st.label||""),reason:reasonKind(st.error_kind)});
   }
  }
 }
@@ -318,7 +324,7 @@ for(const lang of langs){
  // the limit
  const limit=limits[lang];
  if(!limit)fail(lang+": limits.json holds no limit for "+lang);
- const m=measure(text,label);
+ const m=measure(text,label,programLines(words,lang));
  if(limit.words!==undefined&&m.words>limit.words)fail(lang+": the brief is "+m.words+" words, over its limit of "+limit.words);
  if(limit.chars!==undefined&&m.chars>limit.chars)fail(lang+": the brief is "+m.chars+" characters, over its limit of "+limit.chars);
  // the Sources list holds a link of a feed or search item
@@ -332,7 +338,7 @@ for(const lang of langs){
    const en=String(words[k].en||"").replace(/[:：]\s*$/,""),own=String(words[k][lang]||"").replace(/[:：]\s*$/,"");
    if(!en||en.toLowerCase()===own.toLowerCase())continue;
    const esc=en.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-   if(new RegExp("(?<![\\p{L}])"+esc+"(?![\\p{L}])","u").test(text))fail(lang+": the brief carries the English label \""+en+"\" ("+k+")");
+   if(new RegExp("(?<![\\p{L}])"+esc+"(?![\\p{L}])","u").test(split(text,label).body.join("\n")))fail(lang+": the brief carries the English label \""+en+"\" ("+k+")");
   }
  }
  // the closing line is the last line, and names every search that was not read. The table
@@ -341,7 +347,7 @@ for(const lang of langs){
  const readWord=opening("closing.read"),notReadWord=opening("closing.not-read");
  if(!readWord)fail(lang+": words.json has no closing.read for "+lang);
  const last=lines[lines.length-1];
- if(!last.startsWith(readWord))fail(lang+": the brief'"'"'s last line is not the closing line (it should start with \""+readWord+"\"): "+last.slice(0,120));
+ if(!last.startsWith(readWord)&&!(notReadWord&&last.startsWith(notReadWord)))fail(lang+": the brief'"'"'s last line is not the closing line (it should start with \""+readWord+"\"): "+last.slice(0,120));
  if(notRead.length){
   const at=notReadWord?last.indexOf(notReadWord):-1;
   if(at<0)fail(lang+": the brief'"'"'s closing line has no \""+notReadWord+"\" part, but "+notRead.length+" search(es) were not read ("+notRead.map(n=>n.what).join(", ")+")");

@@ -7184,6 +7184,7 @@ const words = {
   'label.sources': row('Sources', 'Fuentes', 'Fontes', 'Sources', 'Quellen', 'Fonti', 'Bronnen', 'स्रोत', '出典', '출처', 'Sumber', 'Kaynaklar', 'المصادر'),
   'label.what-happened': row('What happened', 'Qué pasó', 'O que aconteceu', "Ce qui s'est passé", 'Was geschah', 'Cosa è successo', 'Wat er gebeurde', 'क्या हुआ', '何があったか', '무슨 일이 있었나', 'Apa yang terjadi', 'Ne oldu', 'ماذا حدث'),
   'label.options': row('Options', 'Opciones', 'Opções', 'Options', 'Optionen', 'Opzioni', 'Opties', 'विकल्प', '選択肢', '선택지', 'Opsi', 'Seçenekler', 'الخيارات'),
+  'label.option': row('option', 'opción', 'opção', 'option', 'Option', 'opzione', 'optie', 'विकल्प', '選択肢', '선택지', 'opsi', 'seçenek', 'خيار'),
   'label.more': row(...all.map(() => 'and {n} more; ask for them')),
   'closing.read': row(...['Read:', 'Leído:', 'Lido:', 'Lu :', 'Gelesen:', 'Letto:', 'Gelezen:', 'पढ़ा:', '読んだもの:', '읽음:', 'Dibaca:', 'Okunan:', 'المقروء:'].map((x) => x + ' {list}.')),
   'closing.not-read': row(...['Not read:', 'No leído:', 'Não lido:', 'Non lu :', 'Nicht gelesen:', 'Non letto:', 'Niet gelezen:', 'नहीं पढ़ा:', '読めなかったもの:', '읽지 못함:', 'Tidak dibaca:', 'Okunamayan:', 'غير المقروء:'].map((x) => x + ' {list}.')),
@@ -7313,6 +7314,21 @@ refuses 'a refused search named by another name in the closing line' brief-real-
 news_good "$N/all-refused-miscounted" en,ja,ko 'personal AI assistant|パーソナルAI アシスタント|개인 AI 비서|VRChat|VRChat ニュース'
 news_edit "$N/all-refused-miscounted" brief-en.txt 'x.replace("5 searches","4 searches")'
 refuses 'five refused searches told as four' brief-real-news-and-feeds "$N/all-refused-miscounted" 'en: the closing line does not name the 5 searches'
+
+news_good "$N/unknown-kinds" en,ja,ko 'VRChat|VRChat ニュース'
+news_edit "$N/unknown-kinds" status.json '(k=0,x.replace(/"error_kind": "refused"/g,()=>++k%2?"\"error_kind\": \"daily-limit\"":"\"error_kind\": \"no-search\""))'
+for l in en ja ko; do
+  news_edit "$N/unknown-kinds" brief-$l.txt 'x.replace(/VRChat, VRChat ニュース|2 searches/,"2 searches")'
+done
+passes 'two searches that failed in two kinds the brief tells as one, named as a count' brief-real-news-and-feeds "$N/unknown-kinds" '(2 not read)'
+
+news_good "$N/option-in-address" en,ja,ko
+news_edit "$N/option-in-address" brief-ja.txt 'x.replace("/personal-ai-assistant","/option/personal-ai-assistant")'
+passes 'an address with an English label word in the Sources list of a Japanese brief' brief-real-news-and-feeds "$N/option-in-address" 'each of 3 briefs'
+
+news_good "$N/limit-body-only" en,ja,ko
+node -e 'const fs=require("fs"),f=process.argv[1]+"/brief-en.txt",x=fs.readFileSync(f,"utf8").split("\n");x.splice(1,0,"word ".repeat(1170));fs.writeFileSync(f,x.join("\n"))' "$N/limit-body-only"
+passes 'a brief whose body is at its limit and whose closing line is not counted' brief-real-news-and-feeds "$N/limit-body-only" 'each of 3 briefs'
 
 news_good "$N/not-last" en,ja,ko
 printf 'One more thing.\n' >>"$N/not-last/brief-en.txt"
