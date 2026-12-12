@@ -253,6 +253,8 @@ function overlaps(e,first,last,zone){
 // Downloads the calendar, keeps the copy, and lists its events from the day before `first` to the
 // day after `last` with Calendula. Returns {events (those overlapping first..last, cancelled ones
 // left out, earliest first), errors (what Calendula could not read)}.
+// The calendar's secret link on this computer, or null (the evening check, connection-check.mjs, ticket 17).
+export const calendarLinkOf=id=>C.unlockLink(id);
 async function readCalendar(store,id,{first,last,zone,signal}){
  const link=C.unlockLink(id);
  if(!link){
