@@ -208,6 +208,8 @@ act() {
     fail 'the stage has no notebook/core/brief-words.json to keep'
   phase 'the server trusts the sources stand-in, and the owner is on the Telegram stand-in'
   tls_in_server
+  # The Telegram setup files the installation with its zone (Etc/UTC unless told); a later setup keeps it.
+  export GODSPEED_SCENARIO_TIMEZONE=$ZONE
   server_telegram_setup without-ai
   start_the_stand_ins
   phase "the zone $ZONE, the AI stand-in, and one calendar with an event today"
