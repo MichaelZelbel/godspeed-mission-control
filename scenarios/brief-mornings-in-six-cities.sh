@@ -119,7 +119,7 @@ brief_job_id() { # prints the id
   server_table jobs "$jobs"
   id=$(server_job_id 'Morning brief' "$jobs")
   if [ -z "$id" ]; then
-    printf '{"kind":"morning-brief","interval_ms":86400000}' >"$EVIDENCE/.brief-add.json"
+    printf '{"kind":"morning-brief","at":"07:00"}' >"$EVIDENCE/.brief-add.json"
     [ "$(server_post /api/jobs/add "$EVIDENCE/.brief-add.json" "$EVIDENCE/.brief-added.json")" = 200 ] ||
       fail "the server would not make its morning brief: $(tr -d '\n' <"$EVIDENCE/.brief-added.json" | cut -c1-200)"
     id=$(json_value "$EVIDENCE/.brief-added.json" data.id) && [ -n "$id" ] ||
