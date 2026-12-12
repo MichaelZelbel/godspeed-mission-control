@@ -7028,7 +7028,7 @@ W("kept-c-brief.json",{day:"2026-12-11",text:briefA,delivery:"telegram"});
 W("kept-c-41.json",{day:"2026-12-11",text:briefA,delivery:"telegram"});
 W("day-file-c-41.json",{day:"2026-12-11",text:briefA,delivery:"telegram",resends:[{at:"2026-12-11T09:41:00Z",ok:false},{at:"2026-12-11T10:01:00Z",ok:true}]});
 W("collection-status-a.json",{sources:[{source:"gmail",ok:false,error_kind:"refused"}]});
-W("marks.json",{b_brief_end:1000});
+W("marks.json",{b_brief_end:1000,b_say_at:1900});
 W("ai-log.jsonl",[{t:900,message:"the brief that was refused"},{t:2000,message:"[godspeed-brief] "+sentence+"\n\nHallo"},{t:3000,message:"Danke"}].map(x=>JSON.stringify(x)).join("\n")+"\n");
 for(const n of ["brief","11","31","41"])W("hermes-jobs-c-"+n+".json",{jobs:[{name:"Morning brief",last_status:"delivery_failed",last_delivery_error:"Forbidden: bot was blocked by the user"}]});
 ' "$1"

@@ -37,7 +37,7 @@
 #   kept-a.json, kept-b.json, kept-c-brief.json, kept-c-41.json   GET /api/brief/sent after each step
 #   day-file-c-41.json           the day's file of the brief as sent, which holds the delivery check's resends
 #   collection-status-a.json     the collection's status for round A
-#   ai-log.jsonl, marks.json     every request the AI stand-in received, and when round B's brief ended
+#   ai-log.jsonl, marks.json     every request the AI stand-in received, and when round B's brief ended and when the chat began
 #   hermes-jobs-c-brief.json, hermes-jobs-c-11.json, hermes-jobs-c-31.json, hermes-jobs-c-41.json
 #                                Hermes' own list of jobs after each step of round C
 #   sources-requests.jsonl       every request the calendars' stand-in answered
@@ -248,6 +248,7 @@ act() {
   set_ai_mode ok
   # What the routines sent so far is theirs; the chat helper counts only what answers its own message.
   server_telegram_mark routines-so-far
+  "$NODE" -e 'const f=process.argv[1],m=JSON.parse(require("fs").readFileSync(f,"utf8"));m.b_say_at=Number(process.argv[2]);require("fs").writeFileSync(f,JSON.stringify(m)+"\n")' "$EVIDENCE/marks.json" "$(now_ms)"
   server_telegram_say hallo 'Hallo'
   server_telegram_say danke 'Danke'
   keep_telegram b-chat
@@ -348,7 +349,7 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const calls=read("ai-log.jsonl").split("\n").filter(Boolean).map(l=>JSON.parse(l));
  const hallo=calls.find(c=>c.t>marks.b_brief_end&&String(c.message).includes("Hallo"));
  if(!hallo)wrong(R,"the AI stand-in received no request for \"Hallo\", so the chat was never asked");
- const between=calls.filter(c=>c.t>marks.b_brief_end&&c.t<hallo.t);
+ const between=calls.filter(c=>c.t>marks.b_brief_end&&c.t<marks.b_say_at);
  if(between.length)wrong(R,"the AI stand-in received "+between.length+" call(s) after the refused brief and before \"Hallo\": "+String(between[0].message).slice(0,120));
  if(!sentence.test(flat(hallo.message)))wrong(R,"the AI\x27s request for \"Hallo\" does not carry the failure sentence");
  const danke=calls.find(c=>c.t>hallo.t&&String(c.message).includes("Danke"));
