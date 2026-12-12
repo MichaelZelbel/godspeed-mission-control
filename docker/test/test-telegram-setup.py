@@ -390,6 +390,17 @@ def test_codes():
         check("a city is its zone, in any case, with spaces",
               [m.find_zone(x) for x in ("london", "New York", "Asia/Tokyo", "sao paulo", "Krefeld")] ==
               ["Europe/London", "America/New_York", "Asia/Tokyo", "America/Sao_Paulo", None])
+        # The same cases the notebook's findZone and the installer's brief_find_zone are tested with,
+        # from the one table of city and country words (notebook/core/zone-words.json).
+        cases = json.load(open(os.path.join(HERE, "..", "..", "notebook", "test", "fixtures", "zone-cases.json"), encoding="utf-8"))
+        table = json.load(open(os.path.join(HERE, "..", "..", "notebook", "core", "zone-words.json"), encoding="utf-8"))
+        wrong = {w: m.find_zone(w) for w, z in cases["found"].items() if m.find_zone(w) != z}
+        check("the shared cases (Mumbai, Osaka, Rio de Janeiro, Brasilia, Zurich ...) find their zones, accents or none", not wrong)
+        check("a country with several zones, and a small town, are not found",
+              all(m.find_zone(w) is None for w in cases["notFound"]))
+        check("every word of the table is found, typed with spaces",
+              all(m.find_zone(k.replace("_", " ")) == z for k, z in table.items()))
+        check("the setup chat reads the same table as the notebook", m.ZONE_WORDS == table)
     else:
         print("NOTE  no time zone database on this computer (pip install tzdata), so city names are not checked here")
 
