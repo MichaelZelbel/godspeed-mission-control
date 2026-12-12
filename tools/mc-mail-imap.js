@@ -480,9 +480,11 @@ async function search(args) {
 // messages came from a sender since a day and then fetches their ENVELOPES only: no BODY[...] fetch, no
 // flags, no size. The id is the mail's own Message-ID, which survives a new connection (a reference
 // made by makeRef does not).
-async function headerSearch({ senders, after }) {
+async function headerSearch({ senders, after, refs }) {
   const st = readState(); if (!st || !st.address) throw notConnected();
   const box = st.all || "INBOX";
+  // refs (the brief's LinkedIn source, 2.0.0-beta.44): also hand back each message's reference, so briefRead can open it.
+  const uv = refs ? await uidValidity(box) : 0;
   const found = new Set();
   for (const sender of senders) for (const u of await uidsMatching(box, ["--from", String(sender).replace(/[\r\n]/g, " ").trim().slice(0, 200), "--since", String(after).slice(0, 10)])) found.add(u);
   const uids = [...found].sort((x, y) => y - x), out = [];
@@ -490,7 +492,8 @@ async function headerSearch({ senders, after }) {
     const r = await himalaya(["imap", "fetch", uids.slice(i, i + 50).join(","), "-m", box, "--envelope"], { doing: "reading the list" });
     for (const m of r.messages || []) {
       const e = m.envelope || {};
-      out.push({ message_id: String(e.message_id || "").replace(/[<>]/g, "").trim() || box + ":" + m.uid, from: [].concat(e.from || []).map(x => typeof x === "object" && x ? (x.addr || x.email || x.address || "") : decodeWords(x)).join(", "), subject: decodeWords(e.subject || ""), date: e.date || "" });
+      out.push({ message_id: String(e.message_id || "").replace(/[<>]/g, "").trim() || box + ":" + m.uid, from: [].concat(e.from || []).map(x => typeof x === "object" && x ? (x.addr || x.email || x.address || "") : decodeWords(x)).join(", "), subject: decodeWords(e.subject || ""), date: e.date || "",
+        ...(refs ? { ref: makeRef(st, st.all ? "a" : "i", uv, m.uid) } : {}) });
     }
   }
   return out;
@@ -525,6 +528,28 @@ async function read(args, wrap) {
   [`From: ${h("from")}`, `To: ${h("to")}`, h("cc") ? `Cc: ${h("cc")}` : "", `Date: ${h("date")}`, `Subject: ${h("subject")}`,
     att.length ? "Attachments (this connection does not open them; see them in Gmail): " + att.map(a => `${a.name} (${a.bytes} bytes)`).join(", ") : "", "",
     text || "[no plain text in this message]", cut ? `[cut at ${MAX_TEXT} characters of ${size} bytes]` : ""]);
+}
+
+// A MESSAGE READ FOR THE MORNING BRIEF (2.0.0-beta.44, ticket 10): the parsed message as plain data, not wrapped
+// for an assistant, because the brief's collector keeps only a cut of it. Like read, it leaves the message unread
+// and opens no attachment (an attachment is skipped, never decoded). links are the http(s) addresses of the text
+// and HTML parts, taken from the parts before the markup is removed.
+const LINK = /https?:\/\/[^\s"'<>)\]]+/gi;
+function linksOfPart(p, out = []) {
+  if (p.parts.length) { for (const x of p.parts) linksOfPart(x, out); return out; }
+  if (p.disposition === "attachment" || (p.filename && !/^text\//.test(p.type)) || (p.type !== "text/plain" && p.type !== "text/html")) return out;
+  const b = bytesOf(p);
+  for (const m of (b ? charset(b, p.charset) : p.body).matchAll(LINK)) out.push(m[0].replace(/&amp;/gi, "&").replace(/[.,;]+$/, ""));
+  return out;
+}
+async function briefRead(args) {
+  const st = readState(); if (!st || !st.address) throw notConnected();
+  if (!args || !args.message_id) throw new Error("message_id is required (from a search)");
+  const { raw } = await fetchRaw(st, args.message_id);
+  const p = parsePart(raw);
+  const h = n => decodeWords(p.get(n));
+  return { message_id: String(args.message_id), rfc822_id: p.get("message-id").replace(/[<>\s]/g, ""), from: h("from"), to: h("to"), date: h("date"), subject: h("subject"),
+    text: textOfPart(p).slice(0, MAX_TEXT), links: [...new Set(linksOfPart(p))].slice(0, 300) };
 }
 
 async function listDrafts(args) {
@@ -802,7 +827,7 @@ function secretMain(argv) {
   process.stdout.write(pw + "\n");
 }
 
-module.exports = { status, check, search, headerSearch, read, listDrafts, draft, install, connectHere, openWindow, terminalCommand, haveDesktop, disconnect,
+module.exports = { status, check, search, headerSearch, read, briefRead, listDrafts, draft, install, connectHere, openWindow, terminalCommand, haveDesktop, disconnect,
   supported, readState, locked: () => fs.existsSync(file("password.age")), base, parsePart, textOfPart, attachmentsOfPart, decodeWords, buildDraft, untarOne, MANIFEST };
 if (require.main === module) {
   const argv = process.argv.slice(2);

@@ -1,7 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
-import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue} from '../core/connection-check.mjs';
+import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue,telegramSendProbe,EVENING_RECORD_FILE} from '../core/connection-check.mjs';
+import {words} from '../core/brief-words.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
 import {runConnectionCheck} from '../scripts/connection-check.mjs';
 import {telegramAPIEndpoints,rejectedTelegramAPIEndpoints} from './telegram-api-endpoints.mjs';
@@ -492,4 +493,45 @@ test('the routine entry point checks the disk only on a server install',async t=
  assert.equal(desktop.disk,undefined);assert.equal(desktop.connections.disk,undefined);assert.equal(read.length,0);
  const server=await runConnectionCheck({root,home,env:{GODSPEED_TODAY:D2,GODSPEED_WEB_ADDRESS:'https://godspeed.example'},disk});
  assert.deepEqual(server.disk,{percent:50,ran:false,told:false});assert.equal(read.length,1);assert.equal(server.connections.disk,undefined);
+});
+
+// THE EVENING RUN (2.0.0-beta.44, ticket 17, #1465): at 20:00 the check looks only at what tomorrow's brief
+// reads, and tells one that would break it that evening, in the brief's language, once while it lasts.
+test('the evening run checks only what tomorrow\'s brief reads, and tells a refused Gmail sign-in once, in the brief\'s language',async t=>{
+ const {root,store}=fixture(t);store.save('settings',{id:'installation',timezone:'Europe/Berlin',language:'de'});
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-connection-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ const morning=[];
+ const evening=day=>runConnectionCheck({root,home,env:{GODSPEED_TODAY:day},evening:true,sourceProbes:{gmail:refused,telegram:down},probes:probesFor(name=>async()=>{morning.push(name);return {set_up:true,ok:true};}),disk:{percent:()=>{morning.push('disk');return 50;}}});
+ const first=await evening(D1);
+ assert.deepEqual(first.told,['gmail'],'a network failure is not told: it may be gone by morning');
+ assert.deepEqual(morning,[],'the morning probes do not run in the evening');
+ assert.equal(fs.existsSync(path.join(store.state,RECORD_FILE)),false,'the morning record is not touched');
+ assert.ok(fs.existsSync(path.join(store.state,EVENING_RECORD_FILE)));
+ const said=readNotices(store).filter(n=>n.id.includes('evening-gmail'));
+ assert.equal(said.length,1);assert.equal(said[0].text,words('de','evening.gmail'));
+ assert.equal(store.get('notifications','brief-evening-gmail')?.status,'pending','a bell on the dashboard');
+ assert.deepEqual((await evening(D2)).told,[],'once while it lasts');
+ const fixed=await runConnectionCheck({root,home,env:{GODSPEED_TODAY:D3},evening:true,sourceProbes:{gmail:async()=>({set_up:true,ok:true})}});
+ assert.deepEqual(fixed.failing,{});assert.equal(store.get('notifications','brief-evening-gmail')?.status,'resolved');
+});
+
+test('the evening run does not tell again what the morning check told and still waits for the owner',async t=>{
+ const {root,store}=fixture(t);
+ await checkConnections({store,day:D1,probes:stubs({mail:refused}),due:()=>({status:0,out:''})});
+ const before=readNotices(store).length;
+ const {told,failing}=await runConnectionCheck({root,home:root,env:{GODSPEED_TODAY:D1},evening:true,sourceProbes:{gmail:refused}});
+ assert.deepEqual(told,[]);assert.ok(failing.gmail,'still known as failing');
+ assert.equal(readNotices(store).length,before);
+});
+
+test('Telegram may write to the owner: one typing signal to the owner\'s chat, a refusal is a sign-in',async t=>{
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-connection-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:async()=>{throw Error('not asked');}})(),{set_up:false},'no bot, nothing to check');
+ fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN='+TOKEN+'\nTELEGRAM_HOME_CHANNEL=271828\n');
+ const asked=[];
+ const answer=(status,body)=>async(url,init)=>{asked.push({url:String(url),body:JSON.parse(init.body)});return {ok:status===200,status,json:async()=>body};};
+ assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(200,{ok:true,result:true})})(),{set_up:true,ok:true});
+ assert.match(asked[0].url,/\/sendChatAction$/);assert.deepEqual(asked[0].body,{chat_id:'271828',action:'typing'});
+ assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(403,{ok:false,error_code:403,description:'Forbidden: bot was blocked by the user'})})(),{set_up:true,ok:false,kind:'sign-in'});
+ assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(502,{ok:false})})(),{set_up:true,ok:false,kind:'other'});
 });

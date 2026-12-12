@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {isolatedEnv} from './isolated-env.mjs';
 import {fileURLToPath} from 'node:url';import {execFileSync,spawnSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';import {checkConnections,CONNECTIONS} from '../core/connection-check.mjs';import {NativeScheduler,routinesOnId} from '../core/native-scheduler.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {finalReply,saveRoutineResults,RESULTS_FOLDER,STARTING_ROUTINES,routineFiles,prepareCheckIn,coachRoutineTimes} from '../core/starting-routines.mjs';import {QueryService} from '../core/query.mjs';
@@ -122,7 +123,7 @@ function scriptFixture(t,{brief}={}){
  jobsFile(home,brief?[brief]:[]);
  return {root,home};
 }
-const runScript=(home,name,env={})=>spawnSync(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8',...env},timeout:120000});
+const runScript=(home,name,env={})=>spawnSync(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home,env),timeout:120000});
 const berlinDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin'}).format(new Date());
 const plus=days=>new Date(Date.parse(berlinDay+'T12:00:00Z')+days*86400000).toISOString().slice(0,10);
 // A Berlin wall-clock time with the offset Berlin has on that day: +02:00 in summer, +01:00 in winter.
@@ -280,7 +281,7 @@ cards={"W-5":"ID: W-5\\nSTATUS: verified\\nWHAT: Put chapter one on the website\
 g.bash=lambda:"bash"
 g.run=lambda args,c,env,timeout=None:types.SimpleNamespace(returncode=0,stdout=cards.get(args[3],"") if "show" in args else log,stderr="")
 print(json.dumps(g.work(g.config())))`;
- const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:log,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+ const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:log,encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);
  assert.equal(JSON.parse(run.stdout),'Done, as you allowed: Put chapter one on the website','a step that stayed inside, with no sentence, is housekeeping');
 });
@@ -406,15 +407,15 @@ g.bash=lambda:"bash"
 g.run=lambda args,c,env,timeout=None:types.SimpleNamespace(returncode=4,stdout=sys.stdin.read(),stderr="")
 print(json.dumps(g.work(g.config())))`;
  // Exit 4: mc-work-run's own code since 11 October 2026 for a run in which an assistant did not finish (W-2 here).
- const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:log,encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+ const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:log,encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);
  assert.deepEqual(JSON.parse(run.stdout).split('\n'),['Today\'s work did not pass its check, so it is not done yet: "How do people who reached two new clients get there?".','Today\'s work could not be finished, so it is not done yet: "Draft the pitch email".']);
  const status=JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8'));assert.match(status.work.failed,/did not pass its check/);assert.equal(status.work.failure_streak,1);
  // Exit 1 to 3 is a run that never started, and says only that.
- const never=spawnSync(python,['-c',code.replace('returncode=4','returncode=1')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+ const never=spawnSync(python,['-c',code.replace('returncode=4','returncode=1')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(never.status,0,never.stderr);assert.equal(JSON.parse(never.stdout),'The daily round\'s work could not start today.');
  assert.equal(JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8')).work.failure_streak,2);
- const recovered=spawnSync(python,['-c',code.replace('returncode=4','returncode=0')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+ const recovered=spawnSync(python,['-c',code.replace('returncode=4','returncode=0')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(recovered.status,0,recovered.stderr);assert.equal(JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8')).work.failure_streak,0);
 });
 
@@ -441,7 +442,7 @@ import godspeed_routines as g
 ${result}
 c=g.config();c["connection_check"]="x";c["notices"]=${JSON.stringify(queued)}
 print(g.connection_check(c)[0])`;
-  return spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+  return spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  };
  for(const result of ['g.run=lambda args,c,env,timeout=None:types.SimpleNamespace(returncode=1,stdout="",stderr="boom")','def r(*a,**k): raise subprocess.TimeoutExpired("x",1)\ng.run=r']){
   const run=attempt(result);
@@ -574,7 +575,7 @@ import godspeed_routines as g
 g.run=lambda args,c,env,timeout=None:types.SimpleNamespace(returncode=0,stdout="",stderr="")
 c=g.config();c["connection_check"]="x";c["notices"]=${JSON.stringify(queued)}
 print(g.connection_check(c)[0])`;
- const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'}});
+ const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,words);
  assert.deepEqual(JSON.parse(fs.readFileSync(said,'utf8')).ids,[id]);
 });

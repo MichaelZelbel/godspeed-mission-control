@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync,execFile,spawnSync,spawn} from 'node:child_process';
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {isolatedEnv} from './isolated-env.mjs';import {execFileSync,execFile,spawnSync,spawn} from 'node:child_process';
 import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';import {readMachineRecord,telegramInHermes,chatAppInHermes,OWNER_CHAT_KEY,STARTING_ROUTINES} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,ROUTINES_LABEL} from '../core/connection-names.mjs';
@@ -141,7 +141,7 @@ test('results go to Telegram whenever Telegram is connected, whatever came first
 test('the journal\'s check-ins are scheduled once any of them is switched on, on the person\'s clock, and paused when all are off',async t=>{
  const {root,home,store,hermes,scheduler}=await withGoal(t);
  const journal=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
- const set=(key,value)=>execFileSync(process.execPath,[journal,'config','set',key,value,'--godspeed',root],{env:{...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'},windowsHide:true});
+ const set=(key,value)=>execFileSync(process.execPath,[journal,'config','set',key,value,'--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
  const mine=()=>hermes.jobs().find(j=>j.name===JOURNAL_JOB);
  await scheduler.followJournal();assert.equal(mine(),undefined,'nothing while every check-in is off, as they start');
  set('nudge.enabled','on');
@@ -238,11 +238,11 @@ test('a busy setup notice store does not stop Hermes ticks',async t=>{
 test('the routine scripts run the journal\'s tick and say a queued notice once',{skip:!['python','python3'].some(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}})&&'needs Python'},async t=>{
  const {root,home,store,scheduler}=await withGoal(t);
  const journal=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
- execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:{...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'},windowsHide:true});
+ execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
  await scheduler.followJournal();
  const {queueNotice}=await import('../core/notices.mjs');queueNotice(store,{id:'backup-1',text:'Last night\'s backup failed.'});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const run=()=>execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true});
+ const run=()=>execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true});
  assert.equal(run().trim(),'Last night\'s backup failed.','the notice, and the journal had nothing due');
  assert.equal(run().trim(),'','said once');
  const sent=()=>store.list('conversation_messages').filter(m=>m.source_app==='background');
@@ -252,13 +252,13 @@ test('the routine scripts run the journal\'s tick and say a queued notice once',
 test('a notice that cannot be recorded is not said or marked said, and goes out once recording works',{skip:!['python','python3'].some(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}})&&'needs Python'},async t=>{
  const {root,home,store,scheduler}=await withGoal(t);
  const journal=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
- execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:{...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'},windowsHide:true});
+ execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
  await scheduler.followJournal();
  const {queueNotice}=await import('../core/notices.mjs');queueNotice(store,{id:'backup-1',text:'Last night\'s backup failed.'});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
  const configFile=path.join(home,'scripts','godspeed-routines.json'),good=fs.readFileSync(configFile,'utf8');
  fs.writeFileSync(configFile,JSON.stringify({...JSON.parse(good),reports:path.join(root,'missing.mjs')}));
- const run=()=>spawnSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true});
+ const run=()=>spawnSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true});
  const failed=run();assert.notEqual(failed.status,0);assert.equal(failed.stdout,'');assert.match(failed.stderr,/could not be recorded/);
  assert.equal(fs.existsSync(path.join(home,'godspeed-notices-said.json')),false,'not marked said');
  fs.writeFileSync(configFile,good);
@@ -268,11 +268,11 @@ test('a notice that cannot be recorded is not said or marked said, and goes out 
 test('two queued notices are said one in each run',{skip:!['python','python3'].some(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}})&&'needs Python'},async t=>{
  const {root,home,store,scheduler}=await withGoal(t);
  const journal=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
- execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:{...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'},windowsHide:true});
+ execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
  await scheduler.followJournal();
  const {queueNotice}=await import('../core/notices.mjs');queueNotice(store,{id:'a-1',text:'First thing.'});queueNotice(store,{id:'b-1',text:'Second thing.'});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const run=()=>execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true}).trim();
+ const run=()=>execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true}).trim();
  assert.deepEqual([run(),run(),run()],['First thing.','Second thing.','']);
 });
 
@@ -535,7 +535,7 @@ test('the daily connection check\'s script says what the check queued, once',{sk
  fs.writeFileSync(stand,"import {Store} from '"+new URL('../core/records/store.mjs',import.meta.url).href+"';import {queueNotice} from '"+new URL('../core/notices.mjs',import.meta.url).href+"';queueNotice(new Store(process.env.GODSPEED_WORKSPACE,{device:'pc'}),{id:'"+CONNECTION_NOTICE_PREFIX+"telegram-2026-11-04',text:'Telegram refused your bot key.'});");
  const file=path.join(home,'scripts','godspeed-routines.json');fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file,'utf8')),connection_check:stand}));
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const run=()=>execFileSync(python,[path.join(home,'scripts','godspeed-connection-check.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true});
+ const run=()=>execFileSync(python,[path.join(home,'scripts','godspeed-connection-check.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true});
  assert.equal(run().trim(),'Telegram refused your bot key.');
  assert.equal(run().trim(),'','said once');
 });
@@ -700,12 +700,12 @@ test('a script brief already there takes the recipe brief\'s time, delivery and 
 test('two routines running at once say a queued notice once',{skip:!['python','python3'].some(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}})&&'needs Python'},async t=>{
  const {root,home,store,scheduler}=await withGoal(t);
  const journal=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
- execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:{...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'},windowsHide:true});
+ execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
  await scheduler.followJournal();
  const {queueNotice}=await import('../core/notices.mjs');queueNotice(store,{id:'backup-1',text:'Last night\'s backup failed.'});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
  const script=path.join(home,'scripts','godspeed-journal-checkins.py');
- const start=()=>new Promise(resolve=>{const child=spawn(python,[script],{cwd:path.join(home,'scripts'),env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true});let out='';child.stdout.on('data',d=>out+=d);child.on('close',code=>resolve({code,out:out.trim()}));});
+ const start=()=>new Promise(resolve=>{const child=spawn(python,[script],{cwd:path.join(home,'scripts'),env:isolatedEnv(home),windowsHide:true});let out='';child.stdout.on('data',d=>out+=d);child.on('close',code=>resolve({code,out:out.trim()}));});
  const ticks=await Promise.all([start(),start()]);
  assert.deepEqual(ticks.map(r=>r.code),[0,0]);assert.deepEqual(ticks.map(r=>r.out).sort(),['','Last night\'s backup failed.'],'said by one of them');
  assert.equal(store.list('conversation_messages').filter(m=>m.source_app==='background').length,1,'and recorded once');
@@ -715,12 +715,12 @@ test('two routines running at once say a queued notice once',{skip:!['python','p
 test('two routines running at once say two queued notices once each, and a third tick has nothing left',{skip:!['python','python3'].some(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}})&&'needs Python'},async t=>{
  const {root,home,store,scheduler}=await withGoal(t);
  const journal=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
- execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:{...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'},windowsHide:true});
+ execFileSync(process.execPath,[journal,'config','set','nudge.enabled','on','--godspeed',root],{env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'}),windowsHide:true});
  await scheduler.followJournal();
  const {queueNotice}=await import('../core/notices.mjs');queueNotice(store,{id:'backup-1',text:'Last night\'s backup failed.'});queueNotice(store,{id:'disk-1',text:'The disk is nearly full.'});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
  const script=path.join(home,'scripts','godspeed-journal-checkins.py');
- const start=()=>new Promise(resolve=>{const child=spawn(python,[script],{cwd:path.join(home,'scripts'),env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true});let out='';child.stdout.on('data',d=>out+=d);child.on('close',code=>resolve({code,out:out.trim()}));});
+ const start=()=>new Promise(resolve=>{const child=spawn(python,[script],{cwd:path.join(home,'scripts'),env:isolatedEnv(home),windowsHide:true});let out='';child.stdout.on('data',d=>out+=d);child.on('close',code=>resolve({code,out:out.trim()}));});
  const ticks=await Promise.all([start(),start()]);
  assert.deepEqual(ticks.map(r=>r.code),[0,0]);assert.deepEqual(ticks.map(r=>r.out).sort(),['Last night\'s backup failed.','The disk is nearly full.'],'one each');
  assert.equal((await start()).out,'','both are remembered');
@@ -754,7 +754,7 @@ async function adoptedFixture(t,{device='pc'}={}){
  const tick=async()=>{scheduler.lastTick=0;await scheduler.tick();};
  const job=name=>hermes.jobs().find(j=>j.name===name);
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const runScript=name=>execFileSync(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true}).trim();
+ const runScript=name=>execFileSync(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true}).trim();
  return {root,home,store,hermes,scheduler,tick,job,runScript};
 }
 
@@ -805,7 +805,7 @@ test('a reader that runs while the first-start hold is in progress says no old n
  queueNotice(store,{id:'before-1',text:'An old notice.'});await tick();
  await setRoutineSwitch(store,{key:'coach-tick',on:true});await tick();
  // Many readers start together on the first start: the hold is under one lock, so each one sees it finished.
- const run=name=>new Promise(resolve=>{const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});execFile(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true},(e,out)=>resolve(out.trim()));});
+ const run=name=>new Promise(resolve=>{const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});execFile(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true},(e,out)=>resolve(out.trim()));});
  const outs=await Promise.all(['godspeed-notices.py','godspeed-coach-reminders.py','godspeed-notices.py','godspeed-coach-reminders.py'].map(run));
  assert.deepEqual(outs,['','','','']);
  assert.equal(runScript('godspeed-notices.py'),'');
@@ -961,12 +961,12 @@ const hermesDelivers=(configText,job,out)=>{
 };
 const COACH_JOB='Coach reminders and habit check',NOTICE_JOB='Godspeed notices';
 const journalBin=fileURLToPath(new URL('../../third-party/addons/godspeed-journal/bin/godspeed-journal.mjs',import.meta.url));
-const journalEnv={...process.env,GODSPEED_JOURNAL_GIT_SYNC:'off'};
+const journalEnv=home=>isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off'});
 // An adopted mission control with the journal's check-ins and the coach's reminders switched on, after
 // the notice sender's first start: the owner's config.yaml is left as it is, so Hermes wraps.
 async function adoptedWithCheckIns(t){
  const fixture=await adoptedFixture(t),{setRoutineSwitch}=await import('../core/routine-switches.mjs');
- execFileSync(process.execPath,[journalBin,'config','set','nudge.enabled','on','--godspeed',fixture.root],{env:journalEnv,windowsHide:true});
+ execFileSync(process.execPath,[journalBin,'config','set','nudge.enabled','on','--godspeed',fixture.root],{env:journalEnv(fixture.home),windowsHide:true});
  await fixture.tick();await setRoutineSwitch(fixture.store,{key:'journal-tick',on:true});await setRoutineSwitch(fixture.store,{key:'coach-tick',on:true});await fixture.tick();
  assert.ok(fixture.job(JOURNAL_JOB)&&fixture.job(COACH_JOB)&&fixture.job(NOTICE_JOB),'all three routines are made');
  assert.equal(fixture.runScript('godspeed-notices.py'),'','the sender\'s first start');
@@ -985,11 +985,11 @@ test('a queued notice is said by the notice sender on an adopted mission control
  assert.ok(!delivered.includes(JOURNAL_JOB)&&!delivered.includes(COACH_JOB),delivered);
  // A starter-born install: wire-assistant.mjs switches Hermes' wrapper off, so the journal says it bare.
  const born=await withGoal(t);
- execFileSync(process.execPath,[journalBin,'config','set','nudge.enabled','on','--godspeed',born.root],{env:journalEnv,windowsHide:true});
+ execFileSync(process.execPath,[journalBin,'config','set','nudge.enabled','on','--godspeed',born.root],{env:journalEnv(born.home),windowsHide:true});
  await born.scheduler.followJournal();
  queueNotice(born.store,{id:'release-1',text:words});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const said=execFileSync(python,[path.join(born.home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(born.home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true}).trim();
+ const said=execFileSync(python,[path.join(born.home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(born.home,'scripts'),encoding:'utf8',env:isolatedEnv(born.home),windowsHide:true}).trim();
  const bornConfig=godspeedHermesSettings(fs.readFileSync(path.join(born.home,'config.yaml'),'utf8'));
  assert.equal(hermesDelivers(bornConfig,born.job(JOURNAL_JOB),said),words,'its own words, no stop hint');
 });
@@ -997,9 +997,9 @@ test('a queued notice is said by the notice sender on an adopted mission control
 test('a journal check-in on an adopted mission control keeps its own stop hint and leaves the queued notice to the sender',{skip:!havePython&&'needs Python'},async t=>{
  const {root,home,store,job,runScript,config}=await adoptedWithCheckIns(t),{queueNotice}=await import('../core/notices.mjs');
  queueNotice(store,{id:'backup-1',text:'Last night\'s backup failed.'});
- execFileSync(process.execPath,[journalBin,'start','Edit video','--godspeed',root],{env:{...journalEnv,GODSPEED_NOW:'2026-09-22T08:40:00Z'},windowsHide:true});
+ execFileSync(process.execPath,[journalBin,'start','Edit video','--godspeed',root],{env:{...journalEnv(home),GODSPEED_NOW:'2026-09-22T08:40:00Z'},windowsHide:true});
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
- const checkin=execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8',GODSPEED_JOURNAL_GIT_SYNC:'off',GODSPEED_NOW:'2026-09-22T11:45:00Z'},windowsHide:true}).trim();
+ const checkin=execFileSync(python,[path.join(home,'scripts','godspeed-journal-checkins.py')],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home,{GODSPEED_JOURNAL_GIT_SYNC:'off',GODSPEED_NOW:'2026-09-22T11:45:00Z'}),windowsHide:true}).trim();
  assert.match(checkin,/^From your journal: today at 10:40 you started "Edit video"/);
  const delivered=hermesDelivers(config,job(JOURNAL_JOB),checkin);
  assert.ok(delivered.endsWith(`stop reminder ${JOURNAL_JOB}").`),delivered);
@@ -1014,7 +1014,7 @@ test('on an adopted mission control each queued notice is said exactly once, by 
  words.forEach((text,i)=>queueNotice(store,{id:'notice-'+i,text}));
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
  const scripts=['godspeed-journal-checkins.py','godspeed-coach-reminders.py','godspeed-notices.py'];
- const start=name=>new Promise(resolve=>{const child=spawn(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),env:{...process.env,PYTHONIOENCODING:'utf-8'},windowsHide:true});let out='';child.stdout.on('data',d=>out+=d);child.on('close',code=>resolve({name,code,out:out.trim()}));});
+ const start=name=>new Promise(resolve=>{const child=spawn(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),env:isolatedEnv(home),windowsHide:true});let out='';child.stdout.on('data',d=>out+=d);child.on('close',code=>resolve({name,code,out:out.trim()}));});
  const runs=await Promise.all([...scripts,...scripts].map(start));
  assert.deepEqual(runs.map(r=>r.code),runs.map(()=>0));
  for(let i=0;i<words.length+1;i++)for(const name of scripts)runs.push({name,out:runScript(name)});

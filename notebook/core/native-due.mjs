@@ -1,7 +1,7 @@
 import {createRequire} from 'node:module';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';import {hash} from './records/store.mjs';
 import {localPath} from './local-path.mjs';
 import {copyOldReminders,writable} from './due-copy.mjs';
-import {zonedToUtc} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
+import {zonedToUtc,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 const {createDueCommands,skippedSelfChecks}=createRequire(import.meta.url)('../../tools/due.js');
 export {skippedSelfChecks};
 // Every reminder with a day attached, as a row of the notebook: out of the records, through the
@@ -9,6 +9,12 @@ export {skippedSelfChecks};
 // in due/ that that program cannot read is 'needs-a-look', never closed (9 October 2026: an
 // assistant's hand-written deadline showed here as closed). It carries the reason and is said in the
 // deadline reminders every day until it is fixed.
+// THE PERSON'S DAY, AS TIMES (11 December 2026). A day was turned into a time with a fixed 'Z', so a
+// reminder that starts today stayed hidden until midnight UTC (to 09:00 in Tokyo, the morning brief's
+// hours) and a last day ended early behind UTC (from 16:00 in Los Angeles). The start of a day is
+// 00:00 there and its end is the last second before the next day's 00:00 there, as snoozed_until is.
+const startOf=(day,zone)=>day?zonedToUtc(day,'00:00',zone).toISOString().replace('.000Z','Z'):null;
+const endOf=(day,zone)=>day?new Date(zonedToUtc(addDays(day,1),'00:00',zone).getTime()-1000).toISOString().replace('.000Z','Z'):null;
 export function dueRows(store,now=new Date(),{copy:alsoCopy=true}={}){
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
  // THE STORE THIS SCREEN ALREADY HAS, and the lock it may already hold: tools/due.js reads the
@@ -16,7 +22,7 @@ export function dueRows(store,now=new Date(),{copy:alsoCopy=true}={}){
  // time and is never re-entered. It takes in what an older version left in due/ on the way, which
  // costs nothing when no file there has changed. A staged or read-only copy of the workspace is
  // only read (writable), and work that cannot finish is left to the next read.
- return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:alsoCopy&&writable(store)}).stateRows().map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:r.firstDay?r.firstDay+'T00:00:00Z':null,due_at:r.lastDay?r.lastDay+'T23:59:59Z':null,target_at:r.targetDay?r.targetDay+'T23:59:59Z':null,...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,_hash:hash(r),created_at:(r.firstDay||day)+'T00:00:00Z'}));
+ return createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:alsoCopy&&writable(store)}).stateRows().map(r=>({id:'due-'+r.slug,type:'deadlines',uid:hash('due/'+r.slug).slice(0,32),title:r.title,native_file:'due/'+r.slug+'.md',native_slug:r.slug,status:['closed','dropped'].includes(r.state)?'closed':r.state,...(r.problem?{problem:r.problem}:{}),start_at:startOf(r.firstDay,timezone),due_at:endOf(r.lastDay,timezone),target_at:endOf(r.targetDay,timezone),...(r.snoozedUntil?{snoozed_until:zonedToUtc(r.snoozedUntil,'00:00',timezone).toISOString()}:{}),completion_check:r.doneWhen,completion_evidence:r.closedBy,closed_at:r.closedOn,band:r.band,attention:r.attention,sentence:r.sentence,_hash:hash(r),created_at:startOf(r.firstDay||day,timezone)}));
 }
 export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  if(!Array.isArray(args)||!['add','done','target','snooze','drop','check','state','list','today','help','--help','-h','marker'].includes(args[0])||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>a==='--godspeed'||a.startsWith('--godspeed=')))throw Error('Unsupported obligation command');

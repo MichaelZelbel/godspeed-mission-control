@@ -3,6 +3,7 @@ import {dueCommand,dueDelivered,skippedSelfChecks} from './native-due.mjs';
 import {personalOperation} from './personal-operations.mjs';
 import {visibleRows} from './visibility.mjs';
 import {briefLanguage,dayInWords} from './brief-language.mjs';
+import {words} from './brief-words.mjs';
 import {queueNotice} from './notices.mjs';
 import path from 'node:path';
 
@@ -71,8 +72,8 @@ const localDay=(at,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'n
 function reminderLine(d,stage,zone,language,now){
  if(d.sentence)return d.sentence;
  const day=value=>{const local=localDay(value,zone);return dayInWords(local,language,{year:local.slice(0,4)!==localDay(now,zone).slice(0,4)});};
- if(language==='de')return stage==='target'?`${d.title}: der Tag, den du dir vorgenommen hattest, war ${day(d.target_at)}.`:stage==='overdue'?`${d.title}: war fällig am ${day(d.due_at)}.`:`${d.title}: fällig am ${day(d.due_at)}.`;
- return stage==='target'?`${d.title}: the day you aimed for was ${day(d.target_at)}.`:stage==='overdue'?`${d.title}: it was due ${day(d.due_at)}.`:`${d.title}: due ${day(d.due_at)}.`;
+ const key=stage==='target'?'date.target':stage==='overdue'?'date.overdue':'date.due';
+ return words(language,key,{title:d.title,day:day(stage==='target'?d.target_at:d.due_at)});
 }
 
 // THE DATES THAT NEED A MENTION TODAY, FOR THE MORNING BRIEF (8 December 2026). The brief runs these

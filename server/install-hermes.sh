@@ -221,61 +221,93 @@ else
 fi
 
 # --------------------------------------------------------------------------
-# The one-line installer asks first and hands the answer over in KB_MORNING_BRIEF;
-# run by hand, this script keeps its old behaviour and schedules the job.
+# The one-line installer asks first and hands the answers over in KB_MORNING_BRIEF and
+# KB_BRIEF_*; run by hand, this script keeps its old behaviour and sets the brief up, at 07:00.
 if [ "${KB_MORNING_BRIEF:-yes}" = "no" ]; then
   say "The morning brief"
   ok "morning brief: not set up, as you asked. When you want one, run the install line again and answer yes."
 else
-say "Scheduling the morning brief"
+say "Setting up the morning brief"
 
-# This replaces the old brief.sh and its crontab line. The job runs inside
-# your folder, because --workdir is the one thing that injects AGENTS.md into
-# a scheduled run; Hermes delivers the reply to Telegram itself, chunking
-# included; and a morning that fails lands in `hermes cron incidents` instead
-# of looking like a quiet one. The job is created now and starts firing the
-# moment the gateway below is on; a slot the gateway was down for runs once, late.
-# THE CHECKS RUN IN THE JOB, NOT ONLY IN THE RECIPE (2026-09-24). A recipe a reader wrote
-# before mc-judge-brief existed never calls it, so the job itself runs both: mc-check-brief
-# refuses a path, a repeat of an earlier brief and a text to send without quotes; mc-judge-brief
-# asks your assistant, in a clean session, whether a stranger would understand and like every
-# line you are handed to post, and cuts what fails. The author's own brief repeated old news and
-# offered lines that would have backfired until exactly these two ran on every morning.
-BRIEF_PROMPT="Run the recipe in skills/morning-brief/SKILL.md; on an older godspeed it lives at .claude/skills/morning-brief/SKILL.md. It writes today's brief into brief/. Then run mc-check-brief on that file and fix whatever it refuses, and run mc-judge-brief on it: it removes every line to post that fails its judge, and nothing it removed goes back in. When it is done, commit and push this folder, then reply with the brief's full text exactly as the file now holds it. If the recipe is missing or the brief cannot be written, say exactly that instead of staying quiet: a broken morning must never look like a quiet one."
-
-# ONE LINE ABOUT THE WORLD (2026-10-02), only when the reader said yes. It is added AFTER both
-# checks, by a program, so no recipe, check or judge ever rewords it: Observed State's author
-# allowed the line on the condition that it counts and names and is never weighed into a score.
-# mc-check-brief would also refuse its link as "already sent" from the second morning on, which
-# is the other reason it comes last. Unset (a re-run with no terminal, the image's upgrade)
-# keeps what the brief job has now.
-if [ -z "${KB_OBSERVED_STATE:-}" ]; then
-  KB_OBSERVED_STATE=no
-  for d in "${HERMES_HOME:-}" "$HOME/.hermes"; do
-    [ -n "$d" ] && [ -f "$d/cron/jobs.json" ] && grep -q "mc-observed-state" "$d/cron/jobs.json" 2>/dev/null && { KB_OBSERVED_STATE=yes; break; }
-  done
-fi
-if [ "$KB_OBSERVED_STATE" = "yes" ]; then
-  BRIEF_PROMPT="$BRIEF_PROMPT Last, after both checks and before you commit, run mc-observed-state --append on today's brief file: it adds one line about the world at the very end, written by the program. Never reword, shorten, move or remove that line, and never add a score, rating or ranking to it; copy it into your reply exactly as the file holds it, link included."
-fi
-kb_cron_job "$GODSPEED" "morning-brief" "0 6 * * *" "$BRIEF_PROMPT" "telegram" || true
-# An existing job keeps whatever prompt it was created with, so it is brought up to date here.
-BRIEF_JOB="$("$HERMES" cron list 2>/dev/null | awk '/^[[:space:]]*[0-9a-f]{8,}([[:space:]]|$)/ {id=$1} /Name:[[:space:]]*morning-brief[[:space:]]*$/ {print id; exit}')"
-if [ -n "$BRIEF_JOB" ] && "$HERMES" cron edit "$BRIEF_JOB" --prompt "$BRIEF_PROMPT" >/dev/null 2>&1; then
-  ok "morning brief: it runs its two checks before it reaches you"
-fi
-if [ "$KB_OBSERVED_STATE" = "yes" ]; then
-  ok "morning brief: it ends with one line about the world from Observed State (observedstate.com)"
-fi
-
-# YOUR ASSISTANT KNOWS WHAT IT SENT YOU (2026-09-24). Without this, the brief arrives on Telegram
-# but never enters the conversation you reply into, and "what did item 3 mean?" meets an
-# assistant that has not seen item 3. The author's own bot could not answer exactly that. With it,
-# Hermes writes each delivered brief into your chat, and opens one if none is open.
-if "$HERMES" config set cron.mirror_delivery true >/dev/null 2>&1; then
-  ok "chat: the morning brief lands in your conversation too, so you can ask about it"
+# THE NOTEBOOK'S OWN BRIEF (2.0.0-beta.44, #1467). Until this release this block made an AI job
+# with a long prompt through kb_cron_job, which this product does not define (the shared install
+# code does, and its failure was hidden behind `|| true`), so a "yes" here made no brief at all and
+# only an AI job an earlier installer had made was edited. Now one command sets up the notebook's
+# own script brief, the one the notebook and the setup chat make: the hour, zone, language, area
+# and Observed State asked for, one calendar by its secret link, the zone and catch-up on the
+# routine, and the first brief written at once. An earlier installer's AI job "morning-brief"
+# becomes that brief at its own hour, with Observed State's line if its prompt had it; nothing is
+# asked twice, and running this again changes nothing (notebook/scripts/brief-setup.mjs).
+# The calendar's secret link comes from install.sh on file descriptor 3 (KB_BRIEF_CALENDAR=fd3)
+# and goes on to the command's standard input: never into a command line or a log.
+KIT="${KB_KIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
+HERMES_HOME_DIR="${HERMES_HOME:-$HOME/.hermes}"
+# Node.js 22.19 or newer within 22, which the notebook's scripts run on: this machine's, else the
+# installation's own, downloaded once from nodejs.org and checked against the checksums Node.js
+# publishes (install_node in notebook/scripts/install-native-notebook.sh, the Linux installer's).
+brief_node() {
+  local n v
+  n="$(command -v node 2>/dev/null || true)"
+  if [ -n "$n" ]; then
+    v="$("$n" --version 2>/dev/null || true)"
+    if [[ "$v" =~ ^v22\.([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -ge 19 ]; then printf '%s' "$n"; return 0; fi
+  fi
+  [ -f "$KIT/notebook/scripts/install-native-notebook.sh" ] || return 1
+  bash -c 'state=$1; GODSPEED_INSTALLER_FUNCTIONS_ONLY=1; . "$2"; install_node' _ \
+    "$GODSPEED/.godspeed/integrated-runtime" "$KIT/notebook/scripts/install-native-notebook.sh"
+}
+BRIEF_NODE="$(brief_node 2>/dev/null || true)"
+if [ -z "$BRIEF_NODE" ]; then
+  warn "morning brief: not set up, because Node.js 22 is not on this machine and could not be
+   downloaded from nodejs.org. Check the machine reaches the internet, then run this again."
+elif [ ! -f "$KIT/notebook/scripts/brief-setup.mjs" ]; then
+  warn "morning brief: not set up, because the kit at $KIT has no notebook/scripts/brief-setup.mjs.
+   Fetch the kit again, then run this again."
 else
-  warn "chat: could not switch on cron.mirror_delivery. Run: $HERMES config set cron.mirror_delivery true"
+  # Where there is no notebook to open, the brief's one line after an update names this command.
+  BRIEF_AGAIN="curl -fsSL ${KB_SELF_URL:-https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/beta/server/install.sh} | bash"
+  [ -n "${KB_CONTAINER:-}" ] && BRIEF_AGAIN="docker compose exec godspeed godspeed-setup"
+  # Gmail first, when asked for (KB_BRIEF_GMAIL=yes from install.sh), so the first brief reads it:
+  # the mail tool asks for the address and Google's app password itself, in this terminal, hidden.
+  if [ "${KB_BRIEF_GMAIL:-}" = "yes" ]; then
+    if kb_run_interactive env NODE_NO_WARNINGS=1 GODSPEED_DIR="$GODSPEED" HERMES_HOME="$HERMES_HOME_DIR" "$BRIEF_NODE" "$KIT/tools/mc-mail.js" connect gmail-imap; then
+      ok "Gmail: connected; the brief reads the mail that waits for you"
+    else
+      warn "Gmail: not connected. Later, in this terminal: mc-mail connect gmail-imap"
+    fi
+  fi
+  BRIEF_ARGS=(--godspeed "$GODSPEED" --hermes "$HERMES" --deliver telegram --again "$BRIEF_AGAIN")
+  [ -n "${KB_BRIEF_HOUR:-}" ] && BRIEF_ARGS+=(--hour "$KB_BRIEF_HOUR")
+  [ -n "${KB_BRIEF_ZONE:-}" ] && BRIEF_ARGS+=(--zone "$KB_BRIEF_ZONE")
+  [ -n "${KB_BRIEF_LANGUAGE:-}" ] && BRIEF_ARGS+=(--language "$KB_BRIEF_LANGUAGE")
+  [ -n "${KB_BRIEF_AREA:-}" ] && BRIEF_ARGS+=(--area "$KB_BRIEF_AREA")
+  [ -n "${KB_BRIEF_AREA:-}" ] && [ -n "${KB_BRIEF_STAKE:-}" ] && BRIEF_ARGS+=(--stake "$KB_BRIEF_STAKE")
+  # Unset (a re-run with no terminal, the image's upgrade) keeps what the brief has now.
+  case "${KB_OBSERVED_STATE:-}" in yes|no) BRIEF_ARGS+=(--observed-state "$KB_OBSERVED_STATE") ;; esac
+  if [ "${KB_BRIEF_CALENDAR:-}" = "fd3" ] && { true <&3; } 2>/dev/null; then
+    BRIEF_ARGS+=(--calendar-name "${KB_BRIEF_CALENDAR_NAME:-Calendar}" --calendar -)
+    NODE_NO_WARNINGS=1 HERMES_HOME="$HERMES_HOME_DIR" "$BRIEF_NODE" "$KIT/notebook/scripts/brief-setup.mjs" "${BRIEF_ARGS[@]}" <&3
+  else
+    NODE_NO_WARNINGS=1 HERMES_HOME="$HERMES_HOME_DIR" "$BRIEF_NODE" "$KIT/notebook/scripts/brief-setup.mjs" "${BRIEF_ARGS[@]}" </dev/null
+  fi
+  BRIEF_STATUS=$?
+  if [ "$BRIEF_STATUS" -eq 0 ]; then
+    ok "morning brief: set up; Settings or this install line change it"
+  else
+    warn "morning brief: not set up, for the reason just above. Run this again once it is sorted."
+  fi
+fi
+
+# THE BRIEF STAYS OUT OF YOUR CHAT (2.0.0-beta.44). A brief that quotes mail would sit in the
+# assistant's conversation as if you had written it, where a sentence in a stranger's mail reads as
+# your instruction. So Hermes does not write each delivered brief into your chat. A tap or a number
+# for one of its options reaches the assistant in Godspeed's own words (notebook/core/brief-options.mjs),
+# and "what did item 3 mean?" is answered from the saved brief (godspeed-brief). Earlier installers
+# switched this on here; it is switched off, never on.
+if "$HERMES" config set cron.mirror_delivery false >/dev/null 2>&1; then
+  ok "chat: the morning brief stays out of your conversation; an option you pick reaches the assistant on its own"
+else
+  warn "chat: could not switch off cron.mirror_delivery. Run: $HERMES config set cron.mirror_delivery false"
 fi
 fi
 
