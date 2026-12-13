@@ -58,7 +58,16 @@ const UNAVAILABLE = 'The observed state of the world: not available right now. '
       text: 'The observed state of the world: 2 things to flag today. Internet, in Mexico; a magnitude 6.4 earthquake. ' + LINK }), 200,
       'The observed state of the world: 2 things to flag today. Internet, in Mexico; a magnitude 6.4 earthquake. ' + LINK],
     ['the hourly job reporting a failure says not available', record({ status: 'unavailable', error: 'x' }), 200, UNAVAILABLE],
-    ['a copy older than six hours says not available, never yesterday\'s quiet', record({ checked_utc: '2026-10-01T22:00:00Z' }), 200, UNAVAILABLE],
+    // GitHub runs the "hourly" job two or three times a day, so the copy a brief reads is often hours old.
+    ['a copy eight hours old, as GitHub\'s schedule leaves it most mornings, prints the line', record({ checked_utc: '2026-10-01T22:00:00Z' }), 200,
+      'The observed state of the world: nothing to flag today. ' + LINK],
+    ['a copy made twenty hours ago is judged by the data it read then', record({ checked_utc: '2026-10-01T10:00:00Z', sources: {
+      adsb: { calculado_utc: '2026-09-30T23:00:00+00:00' }, ioda: { calculado_utc: '2026-09-30T23:00:00+00:00' },
+      usgs: { calculado_utc: '2026-10-01T09:00:00+00:00' } } }), 200,
+      'The observed state of the world: nothing to flag today. ' + LINK],
+    ['a copy older than a day says not available, never yesterday\'s quiet', record({ checked_utc: '2026-10-01T05:00:00Z', sources: {
+      adsb: { calculado_utc: '2026-10-01T04:00:00+00:00' }, ioda: { calculado_utc: '2026-10-01T04:00:00+00:00' },
+      usgs: { calculado_utc: '2026-10-01T04:00:00+00:00' } } }), 200, UNAVAILABLE],
     ['data older than thirty hours says not available', record({ sources: {
       adsb: { calculado_utc: '2026-09-30T19:36:51+00:00' }, ioda: { calculado_utc: '2026-10-01T17:16:21+00:00' },
       usgs: { calculado_utc: '2026-10-02T04:33:58+00:00' } } }), 200, UNAVAILABLE],

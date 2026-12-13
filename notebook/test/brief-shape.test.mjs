@@ -153,3 +153,15 @@ test('a brief without options carries no reply hint and no Sources when nothing 
   assert.equal(r.text, 'Quiet day.');
   assert.deepEqual(r.options, []);
 });
+
+// A quiet area's line carries the label once. A writer that began its own text with the label too made
+// "Personal AI: Quiet. Quiet: no material new development" on a real install (13 December 2026).
+test('a quiet world line says its label once, even when the writer starts with it', () => {
+  const line = text => render({main: [], world: [{area: 'VRChat', quiet: true, stake: false, text, cites: []}], day: [], more: 0}).text;
+  assert.equal(line('Quiet: no material new development.'), 'VRChat: Quiet. No material new development.');
+  assert.equal(line('quiet. Only a patch note.'), 'VRChat: Quiet. Only a patch note.');
+  assert.equal(line('Quiet.'), 'VRChat: Quiet.');
+  assert.equal(line('Quietly, a patch note.'), 'VRChat: Quiet. Quietly, a patch note.', 'a word that only starts like the label stays');
+  assert.equal(render({main: [], world: [{area: 'VRChat', quiet: true, stake: false, text: 'Ruhig: nichts Neues.', cites: []}], day: [], more: 0}, undefined).text,
+    'VRChat: Quiet. Ruhig: nichts Neues.', 'only this brief\'s own label is taken off');
+});
