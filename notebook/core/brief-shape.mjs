@@ -29,6 +29,16 @@ const words = s => (String(s).match(/\S+/g) || []).length;
 const measure = (s, limit) => limit && limit.chars != null ? s.length : words(s);
 const cap = limit => limit && (limit.chars ?? limit.words) != null ? (limit.chars ?? limit.words) : null;
 const str = v => typeof v === 'string' ? v.trim() : '';
+// A quiet area's words after its label, which is said once: a writer that began its own text with the label
+// too ("Quiet: no material new development") made "Personal AI: Quiet. Quiet: no material new development"
+// on a real install (13 December 2026). Only the label itself is taken off, never a word that starts like it.
+function quietLine(text, label) {
+  const t = str(text), l = str(label);
+  const after = l && t.toLocaleLowerCase().startsWith(l.toLocaleLowerCase()) ? t.slice(l.length) : null;
+  if (after === null || /^[\p{L}\p{N}]/u.test(after)) return l + '. ' + t;
+  const rest = after.replace(/^[\s.:;,!\-\u2013]+/u, '');
+  return rest ? l + '. ' + rest.charAt(0).toLocaleUpperCase() + rest.slice(1) : l + '.';
+}
 const arr = v => Array.isArray(v) ? v : [];
 const stop = s => { s = str(s); return !s || /[.!?。！？]$/.test(s) ? s : s + '.'; };
 const labelsOf = labels => ({...ENGLISH_LABELS, ...(labels || {})});
@@ -113,7 +123,7 @@ function build(draft, items, L, drop, extra) {
     lines.push(L.recommendation + ': ' + L.option + ' ' + (Number.isInteger(pick) ? first + pick - 1 : '?') + (why ? '. ' + why : '.') + (when ? ' ' + when : ''));
     blocks.push(lines.join('\n'));
   });
-  const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(w => str(w.area) + ': ' + (w.quiet ? L.quiet + '. ' : '') + str(w.text) + mark(w.cites));
+  const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(w => str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : str(w.text)) + mark(w.cites));
   if (world.length) blocks.push(world.join('\n'));
   const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => str(d.text) + mark(d.cites));
   if (day.length) blocks.push(day.join('\n'));
