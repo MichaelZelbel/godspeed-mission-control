@@ -20,6 +20,7 @@ import {saveBriefSource,addItems,writeStatus} from '../core/brief-items.mjs';
 import {saveArea} from '../core/brief-world.mjs';
 import {useMailApi} from '../core/brief-mail.mjs';
 import {sentNote} from './sent-brief.mjs';
+import {words} from '../core/brief-words.mjs';
 
 const NOW=new Date('2026-12-08T07:00:00Z'),TODAY='2026-12-08';
 const HEALTH='There are no fresh health observations to report.';
@@ -152,4 +153,32 @@ test('a check that also names a failure no sentence shows keeps it, while its fi
  assert.equal(writes.length,2,'the rewrite was asked');
  assert.ok(JSON.stringify(writes[1]).includes(MISSING),'for the missing decision');
  assert.ok(note,'and the rewritten brief went out');
+});
+
+// The release scenario of 2.0.0-beta.45, the real AI writing in German: the reader check's only finding was a
+// wording flag on the program's own "and N more" line (then "und 6 weitere; frag danach": "a tired reader
+// cannot tell what the 6 further items are"). The rewrite got the same line back, the check failed it again
+// naming it only in its reason, and the whole brief became the short note.
+test('a German brief whose only finding is a wording flag on the program\'s "more" line keeps the full brief',async t=>{
+ const env=workspace(t);env.store.save('settings',{id:'installation',timezone:'UTC',language:'de'});realMorning(env,t);
+ const MORE=words('de','label.more',{n:6});
+ const write=input=>{
+  const items=input.context.items,dentist=items.find(i=>/dentist/.test(i.what));
+  return JSON.stringify({main:[],world:[],more:6,day:[{text:'Der fiktive Zahnarzttermin ist um zehn Uhr.',cites:[dentist.id]},{text:'Es gibt keine neuen Gesundheitswerte.',cites:['health']}],
+   triage:items.filter(i=>i.kind==='mail').map(m=>({id:m.id,disposition:'reference',reason:'Nur zur Information.'}))});
+ };
+ let flagged=0;
+ const check=input=>{
+  const line=input.context.draft.split('\n').map(l=>l.trim()).find(l=>l===MORE);
+  if(input.check!=='plain-words-and-delivery'||!line)return pass;
+  return flagged++?{passed:false,reason:'The note ends with a dangling fragment, "'+line+'", that a tired reader cannot parse or act on.',rejection_scope:'non-source',rejected_source_ids:[]}
+   :{passed:false,reason:'The fragment "'+line+'" is unclear; the failure is in the wording, not in any source claim.',rejection_scope:'non-source',rejected_source_ids:[],
+    findings:[{sentence:line,problem:'wording',reason:'A tired reader cannot tell what the 6 further items are or what the line asks.'}]};
+ };
+ const {result,note,checks,writes}=await run(env,{write,check});
+ assert.ok(note&&!result.fallback,'the full brief went out');
+ assert.doesNotMatch(note.content,/konnte heute nicht geschrieben werden/);
+ assert.equal(writes.length,1,'the first draft passed: its one finding was on the program\'s line');
+ assert.ok(note.content.split('\n').includes(MORE),'with the line the program wrote: '+note.content);
+ for(const call of checks)assert.ok(call.context.program_lines.some(p=>p.line===MORE),'named to the checks as the program\'s line');
 });

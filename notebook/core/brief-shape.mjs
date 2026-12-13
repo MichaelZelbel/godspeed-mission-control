@@ -21,7 +21,7 @@ export const MIN_OPTIONS = 2;
 export const DEFAULT_LIMIT = {words: 1200};
 export const ENGLISH_LABELS = {
   happened: 'What happened', means: 'What it means', judgment: 'judgment', options: 'Options', cost: 'Cost', risk: 'Risk',
-  recommendation: 'Recommendation', option: 'option', sources: 'Sources', more: 'and {n} more; ask for them', quiet: 'Quiet',
+  recommendation: 'Recommendation', option: 'option', sources: 'Sources', more: 'Not shown here: {n} more from today; ask me and I\'ll tell you.', quiet: 'Quiet',
   reply: 'Answer an option by its number.'
 };
 

@@ -111,13 +111,13 @@ test('over the limit, unmarked day lines go first, then world lines; stake lines
   let r = render(d, {words: all - 1});
   assert.equal(r.dropped, 1);
   assert.ok(!r.text.includes('Day two.') && r.text.includes('Day one.') && r.text.includes('Day keep.'));
-  assert.match(r.text, /and 1 more; ask for them/);
+  assert.match(r.text, /Not shown here: 1 more from today; ask me and I'll tell you\./);
   assert.ok(!r.links.some(l => l.id === 'd3'), 'a dropped line leaves no link behind');
   // both unmarked day lines, then the unmarked world line
   r = render(d, {words: 330});
   assert.ok(!r.text.includes('Day one.') && !r.text.includes('Day two.') && !r.text.includes('VRChat'));
   assert.ok(r.text.includes('Day keep.') && r.text.includes('Personal AI') && r.text.includes('Your landlord wrote') && r.text.includes('A rival launched a kit'));
-  assert.match(r.text, /and 3 more; ask for them/);
+  assert.match(r.text, /Not shown here: 3 more from today; ask me and I'll tell you\./);
   assert.equal(r.dropped, 3);
   // too small for anything: still never a main item or a stake line
   r = render(d, {words: 10});
@@ -129,11 +129,11 @@ test('over the limit, unmarked day lines go first, then world lines; stake lines
 test('the writer\'s own "more" count is added to the dropped count', () => {
   const d = sample();
   d.more = 4;
-  assert.match(render(d).text, /and 4 more; ask for them/);
+  assert.match(render(d).text, /Not shown here: 4 more from today; ask me and I'll tell you\./);
   d.day.forEach(x => { x.text += ' ' + 'pad '.repeat(700); });
   const r = render(d, {words: 1200});
   assert.equal(r.dropped, 2);
-  assert.match(r.text, /and 6 more; ask for them/);
+  assert.match(r.text, /Not shown here: 6 more from today; ask me and I'll tell you\./);
 });
 
 test('a {chars: 2400} limit counts characters', () => {

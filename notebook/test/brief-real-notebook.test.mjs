@@ -95,7 +95,7 @@ test('a notebook used for months still lets the writer see every mail and event 
  const note=sentNote(env.store,result);
  assert.ok(note&&!result.fallback,'the brief went out in full');
  assert.match(note.content,/^Fictional event 0 is at eight\. \(Fictional you\)$/m,'the calendar reached the brief');
- assert.doesNotMatch(note.content,/^and \d+ more; ask for them$/m,'nothing was left out for room');
+ assert.doesNotMatch(note.content,/^Not shown here: \d+ more from today; ask me and I'll tell you\.$/m,'nothing was left out for room');
  assert.equal(note.evidence.writer.items,36);assert.equal(note.evidence.writer.left_out,0);
  // The check of a line citing a goal is given that goal, whose log no longer fills its call.
  for(const call of checks){
