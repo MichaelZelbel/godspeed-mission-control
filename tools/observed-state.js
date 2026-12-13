@@ -15,9 +15,9 @@
 // names them. It never becomes a score or a ranking: that is the author's one condition. So this command
 // prints the line exactly as built and has no option to reword, summarise or rank it.
 //
-// A BROKEN MORNING MUST NOT LOOK LIKE A QUIET ONE. When the copy cannot be read, is older than
-// six hours, or its data is older than thirty, the line says "not available right now" instead
-// of repeating yesterday's "nothing to flag".
+// A BROKEN MORNING MUST NOT LOOK LIKE A QUIET ONE. When the copy cannot be read, is older than a
+// day, or its data was older than thirty hours when the copy was made, the line says "not
+// available right now" instead of repeating yesterday's "nothing to flag".
 //
 // Usage:
 //   mc-observed-state                 print the line
@@ -32,7 +32,12 @@ const URL_DEFAULT = 'https://raw.githubusercontent.com/MichaelZelbel/godspeed-ob
 const LINK = 'https://observedstate.com/en/';
 const PREFIX = 'The observed state of the world:';
 const UNAVAILABLE = PREFIX + ' not available right now. ' + LINK;
-const MAX_CHECK_AGE_H = 6;
+// A copy up to a day old is used. GitHub runs the "hourly" job only two or three times a day (on
+// 12 and 13 December 2026: once in the evening, then not until after ten the next morning), so
+// with six hours most mornings said "not available right now" while the site was fine.
+const MAX_CHECK_AGE_H = 24;
+// The site's own data, as old as it was when the copy was made: a feed that stopped updating. Measured
+// from now, a copy of last night would fail for data that was fresh when it was read.
 const MAX_DATA_AGE_H = 30;
 
 function now() {
@@ -72,7 +77,7 @@ function lineFrom(record, t) {
   const sources = record.sources || {};
   for (const name of ['adsb', 'ioda', 'usgs']) {
     const s = sources[name] || {};
-    if (hoursSince(s.calculado_utc, t) > MAX_DATA_AGE_H) return [UNAVAILABLE, name + ' data is from ' + s.calculado_utc];
+    if (hoursSince(s.calculado_utc, new Date(record.checked_utc)) > MAX_DATA_AGE_H) return [UNAVAILABLE, name + ' data is from ' + s.calculado_utc];
   }
   return [text, ''];
 }

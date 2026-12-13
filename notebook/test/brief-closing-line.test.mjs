@@ -103,7 +103,7 @@ const workspace=t=>{
  return {root,store,query:new QueryService(store)};
 };
 
-test('with brief.observed_state on, the line stands before the closing line exactly as the copy holds it; stale it says not available; off there is none',async t=>{
+test('with brief.observed_state on, the line stands before the closing line exactly as the copy holds it; a day stale it says not available; off there is none',async t=>{
  const {root,store}=workspace(t);
  const sources=()=>briefSources(store);
  assert.ok(!sources().some(s=>s.id==='observed-state'),'off unless switched on');
@@ -118,9 +118,14 @@ test('with brief.observed_state on, the line stands before the closing line exac
  const text=applyClosing('A fictional note.',got);
  assert.deepEqual(text.split('\n\n'),['A fictional note.',LINE,got.closing]);
  assert.ok(!got.closing.includes('observed')&&!got.closing.includes('Observed'),'the closing line does not name it');
- // A copy seven hours old.
- const stale=workspace(t);setObservedState(stale.store,true);
+ // A copy seven hours old, as GitHub's schedule often leaves it: still the line.
+ const evening=workspace(t);setObservedState(evening.store,true);
  await serveCopy(t,copy(7));
+ await collectAll({root:evening.root,store:evening.store,now:NOW,only:['observed-state']});
+ assert.equal(closingBlock({status:readStatus(evening.root),sources:briefSources(evening.store),language:'en',now:NOW,zone:ZONE,observed:true}).observed,LINE);
+ // A copy more than a day old.
+ const stale=workspace(t);setObservedState(stale.store,true);
+ await serveCopy(t,copy(25));
  await collectAll({root:stale.root,store:stale.store,now:NOW,only:['observed-state']});
  got=closingBlock({status:readStatus(stale.root),sources:briefSources(stale.store),language:'en',now:NOW,zone:ZONE,observed:true});
  assert.equal(got.observed,'The observed state of the world: not available right now. https://observedstate.com/en/');
