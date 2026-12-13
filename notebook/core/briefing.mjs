@@ -11,7 +11,7 @@ import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
-import {briefInstruction,writerItem,worldView,boundView,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
+import {briefInstruction,writerItem,worldView,boundView,writerRecords,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
@@ -353,7 +353,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const NOT_FOR_WRITER=new Set(['collection','watch_findings','source_receipts']);
  // The one rewrite's own words; the view is measured as that call, with the rejected answer and the reasons at their largest.
  const REWRITE=' Correct the rejected brief in rejected_draft using these exact failure reasons (check_feedback). This is the single permitted rewrite. Answer with the same JSON shape. Keep every main item and the decision or fact it carries. Change only what the reasons name. Leave an item out only when a reason says its core fact is unsupported.';
- const bounded=boundView({...Object.fromEntries(Object.entries(context).filter(([key])=>!NOT_FOR_WRITER.has(key))),likelihoods,limit,collection:{sources:context.collection.sources},world:worldPart.areas,items:writerItems},{contract:instruction+REWRITE,provider,extra:rewriteRoom()});
+ // The notebook's records reach the writer cut as its checks read them (writerRecords, compactRecord): a goal's
+ // months of change log no longer fill the call, and the morning's items keep their room (boundView).
+ const bounded=boundView(writerRecords({...Object.fromEntries(Object.entries(context).filter(([key])=>!NOT_FOR_WRITER.has(key))),likelihoods,limit,collection:{sources:context.collection.sources},world:worldPart.areas,items:writerItems}),{contract:instruction+REWRITE,provider,extra:rewriteRoom()});
  context.writer={items:bounded.view.items.length,left_out:bounded.left_out,tokens:bounded.tokens};
  const shapeOptions={items:bounded.view.items,notebookIds,labels:shapeLabels,limit,likelihoods,world:worldPart.areas};
  // The items as the program prints their sources: a sender by name without the address, and a long
