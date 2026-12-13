@@ -444,11 +444,18 @@ export function readAnswer(raw,field){
 // What a check (or a sentence repair) is given: the rendered draft, the collected items it cites and the
 // notebook records it cites, with the calendar and the language, held under 15,000 tokens by leaving
 // out cited items from the end, then cited records. Never the whole context.
-export function checkContext({draft,cited=[],items=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,extra={}}){
+// program_lines are the lines of the draft the program wrote itself, each {line, from} with the records it is
+// written from (the date lines, the "Next:" line, the finished-work line and the like), and world the owner's
+// areas as the program read them today ({area, name, coverage, failed_sources, quiet}, no stories): both are
+// small and never cut. Until 13 December 2026 a check was given neither, so it called a date line, a goal's
+// "Next:" line and an area's quiet line unsupported, because nothing it was given held what they came from.
+export function checkContext({draft,cited=[],items=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,programLines=[],world=[],extra={}}){
  const byId=new Map(arr(items).map(item=>[String(item.id),item]));
  let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>byId.get(id));
  let notebook=arr(cited).map(String).filter(id=>records.has(id)).map(id=>({id,...records.get(id)}));
- const make=()=>({draft,items:given,notebook,calendar,language,...extra});
+ const program_lines=arr(programLines).map(p=>({line:str(p?.line),from:str(p?.from)})).filter(p=>p.line);
+ const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),quiet:!!a?.quiet}));
+ const make=()=>({draft,items:given,notebook,calendar,language,program_lines,world:areas,...extra});
  while(callTokens({kind,context:make(),contract},provider)>budget&&(given.length||notebook.length)){if(given.length)given=given.slice(0,-1);else notebook=notebook.slice(0,-1);}
  return make();
 }

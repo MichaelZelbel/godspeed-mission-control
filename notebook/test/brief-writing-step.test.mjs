@@ -143,12 +143,14 @@ test('each check is given only the draft and what it cites, under 15,000 tokens'
  assert.ok(note);assert.equal(checks.length,2);
  const dentist=writes[0].context.items.find(i=>/dentist/.test(i.what));
  for(const call of checks){
-  assert.deepEqual(Object.keys(call.context).sort(),['calendar','draft','items','language','notebook']);
+  assert.deepEqual(Object.keys(call.context).sort(),['calendar','draft','items','language','notebook','program_lines','world']);
   assert.deepEqual(call.context.items.map(i=>i.id),[dentist.id],'the cited item, not the choir');
   assert.deepEqual(call.context.notebook.map(r=>r.id),['health']);
   assert.ok(!JSON.stringify(call.context).includes('choir'));
-  // The goal reaches the draft only through the program's "Next:" line, never as a record given to the check.
-  assert.ok(!JSON.stringify({...call.context,draft:''}).includes('Fictional garden ready'));
+  // The goal reaches the draft only through the program's "Next:" line, never as a record given to the check;
+  // the check is told that line is the program's (program_lines).
+  assert.ok(!JSON.stringify({...call.context,draft:'',program_lines:[]}).includes('Fictional garden ready'));
+  assert.ok(call.context.program_lines.some(p=>p.line.startsWith('Next: ')&&p.line.includes('Fictional garden ready')&&/goal/.test(p.from)));
   assert.equal(call.max_tokens,CHECK_OUTPUT_TOKENS);assert.ok(callTokens(call)<=CHECK_INPUT_TOKENS);
   assert.equal(call.context.draft.includes('Fictional dentist at ten.'),true);
  }
