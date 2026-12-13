@@ -30,6 +30,15 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.45
+
+Fixes to the morning brief on a notebook that has been used for months.
+
+- The brief now gets your mail and your calendar even when you have many saved goals with long histories. Before, those goals could fill all the room and leave the mail and calendar out.
+- The brief's checks now know which lines Godspeed writes itself, such as your reminders and the next step for a goal, so a good brief is no longer replaced by the short "could not be written" note.
+- A reminder past its last day says the right number of days.
+- The observed state line uses a copy up to a day old, so it no longer says "not available right now" on most mornings, and a quiet area says "Quiet" once.
+
 ## New in 2.0.0-beta.44
 
 A new morning brief.
