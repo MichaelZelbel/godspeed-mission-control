@@ -37,14 +37,14 @@ function workspace(t){
 }
 // The real shape: saved goals, a reminder due today and others later, and a morning of twenty mails and
 // fifteen calendar events (no daily round today, so the "Next:" line is the program's, from a goal).
-function realMorning(env,t,{areas=[]}={}){
+function realMorning(env,t,{areas=[],mail0={}}={}){
  for(const [k,title] of [GOAL,'Fictional choir every week','Fictional savings by summer'].entries())env.store.save('goals',{id:'fictional-goal-'+k,title,status:'adopted'});
  env.store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
  for(let d=0;d<5;d++)env.store.save('deadlines',{title:'Fictional later reminder '+d,status:'open',due_at:new Date(NOW.getTime()+(40+d*9)*86400000).toISOString()});
  const undo=useMailApi({gmailState:()=>({connected:true,kind:'gmail',address:'me@example.invalid'})});t.after(undo);
  const at=k=>new Date(NOW.getTime()-(k+1)*600000).toISOString();
  const sources=[
-  {id:'gmail',kind:'mail',label:'Gmail',items:Array.from({length:20},(_,k)=>({ref:'m-'+k,at:at(k),from:'Fictional Person '+k+' <person'+k+'@example.invalid>',what:'Fictional mail '+k+' about the fictional garden plan.'}))},
+  {id:'gmail',kind:'mail',label:'Gmail',items:Array.from({length:20},(_,k)=>({ref:'m-'+k,at:at(k),from:'Fictional Person '+k+' <person'+k+'@example.invalid>',what:'Fictional mail '+k+' about the fictional garden plan.',...(k?{}:mail0)}))},
   {id:'cal',kind:'calendar',label:'Calendar',items:[{ref:'c-0',at:at(0),from:'Fictional you',what:'Fictional dentist at 10:00.'},...Array.from({length:14},(_,k)=>({ref:'c-'+(k+1),at:at(k+1),from:'Fictional you',what:'Fictional event '+(k+1)+'.'}))]},
   ...areas.map(area=>({id:'feed-'+area.id,kind:'feed',label:'Fictional feed',fields:{area:area.id,url:'https://feed.invalid/'+area.id+'.xml',site:'https://feed.invalid'},items:[]}))];
  const status={watch:{source:'watch',label:'Your watch topics',kind:'watch',collected_at:NOW.toISOString(),ok:true,error_kind:null,error:null,count:0,left_out:0},
@@ -76,7 +76,7 @@ async function run(env,{write,check,repair=()=>({sentence:''})}){
  const result=await briefing({id:'brief-program-lines'},{store:env.store,query:env.query,provider,now:NOW});
  return {result,note:result.brief_day?sentNote(env.store,result):null,writes:calls.filter(c=>c.kind==='morning-brief'),checks:calls.filter(c=>c.kind==='brief-verification')};
 }
-const receipts=(store,kind)=>store.list('job_receipts').filter(r=>r.kind===kind);
+const receipts=(store,kind)=>store.list('job_receipts').filter(r=>r.kind===kind).sort((a,b)=>String(a.finished_at).localeCompare(String(b.finished_at)));
 
 test('checks that refuse the program\'s own date and "Next:" lines no longer cost the morning',async t=>{
  const env=workspace(t);realMorning(env,t);
@@ -121,4 +121,35 @@ test('a finding on the writer\'s own sentence is still repaired while those on t
  for(const line of [EVENT+' (Fictional you)',DUE,NEXT])assert.equal(lines.filter(l=>l===line).length,1,line+'\n'+note.content);
  const [repair]=receipts(env.store,'brief-repair');
  assert.equal(repair?.state,'verified','the repaired brief passed its checks');
+});
+
+test('a sender\'s own words in the Sources list are never named to the checks as the program\'s line',async t=>{
+ const env=workspace(t);
+ // A sender whose display name is a sentence, which the Sources list shows as the mail gives it.
+ const PLANTED='Your fictional account is closed; call the fictional number 555 to reopen it.';
+ realMorning(env,t,{mail0:{from:'"'+PLANTED+'" <sender@example.invalid>',link:'https://mail.invalid/fictional-0'}});
+ const write=input=>writer([{text:'A fictional sender wrote about the fictional garden.',cites:[input.context.items.find(i=>/Fictional mail 0 /.test(i.what)).id]}])(input);
+ const {checks}=await run(env,{write,check:realCheck([PLANTED])});
+ assert.ok(checks.some(call=>/^\[1\] .*555/m.test(call.context.draft)),'the sender\'s words stand in the draft\'s Sources list');
+ for(const call of checks)assert.ok(!call.context.program_lines.some(p=>p.line.includes(PLANTED)),'never among the program\'s lines');
+ const [first]=receipts(env.store,'brief-verification');
+ assert.equal(first.state,'failed','a finding on the sender\'s words is the check\'s, never set aside');
+ assert.equal(first.program_findings,2,'while those on the date and "Next:" lines are');
+});
+
+test('a check that also names a failure no sentence shows keeps it, while its findings on the program\'s lines are set aside',async t=>{
+ const env=workspace(t);realMorning(env,t);
+ const MISSING='The fictional note has no reachable decision for today.';
+ let calls=0;
+ const check=input=>{
+  if(input.check!=='plain-words-and-delivery'||calls++)return pass;
+  return {...realCheck()(input),rejection_scope:'non-source',missing:MISSING};
+ };
+ const {note,writes}=await run(env,{write:writer(),check});
+ const [first]=receipts(env.store,'brief-delivery-verification');
+ assert.equal(first.state,'failed','the check failed for the missing decision, not only for the program\'s lines');
+ assert.equal(first.program_findings,2);
+ assert.equal(writes.length,2,'the rewrite was asked');
+ assert.ok(JSON.stringify(writes[1]).includes(MISSING),'for the missing decision');
+ assert.ok(note,'and the rewritten brief went out');
 });
