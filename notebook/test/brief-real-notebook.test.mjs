@@ -64,6 +64,9 @@ test('a notebook used for months still lets the writer see every mail and event 
  const env=workspace(t),goals=usedNotebook(env.store),collected=morning(env.store,env.root,t);
  assert.equal(collected,36);
  assert.ok(tokensOf(JSON.stringify(goals))>WRITER_INPUT_TOKENS,'the goals alone, whole, are more than the writer\'s call may hold');
+ // Yesterday's brief at full length: the writer must read all of it not to repeat its advice.
+ const yesterday=('Fictional brief of yesterday. ').padEnd(6000,'Fictional advice given yesterday. ');
+ env.store.save('notes',{title:'Fictional morning brief of yesterday',source_app:'morning-brief',content:yesterday});
  const calls=[];
  const provider=async input=>{
   calls.push(input);
@@ -88,6 +91,7 @@ test('a notebook used for months still lets the writer see every mail and event 
   assert.ok(!Object.keys(goal).some(key=>key.startsWith('_')),'and none of the store\'s own fields');
  }
  assert.ok(write.context.due_lines.length>0,'the date line is there');
+ assert.equal(write.context.previous.at(-1)?.content,yesterday,'yesterday\'s brief reached the writer whole');
  const note=sentNote(env.store,result);
  assert.ok(note&&!result.fallback,'the brief went out in full');
  assert.match(note.content,/^Fictional event 0 is at eight\. \(Fictional you\)$/m,'the calendar reached the brief');

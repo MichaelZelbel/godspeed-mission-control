@@ -149,20 +149,25 @@ export const referenceMail=item=>TRIAGED_KINDS.includes(item?.kind)&&AUTOMATED.t
 // writer's whole call). Every text in it is cut to RECORD_TEXT characters and every list in it to its newest
 // RECORD_LIST entries (a log is written oldest first), at any depth. The store's own fields go: _hash and the
 // like, and what it stamps on every record (records/store.mjs save), which says nothing about the person.
+// A record the brief is compared with or copies from keeps texts as long as a whole brief (WHOLE_TEXT): an
+// earlier brief (previous: "do not repeat unchanged prior advice"), today's round (current_decision, its
+// "For you today") and a step waiting for approval (waiting_steps, whose proposal is reproduced as named).
 // The writer and the checks read the same cut, so a check sees what the writer saw.
-const RECORD_LIST=5;
+const RECORD_LIST=5,WHOLE_TEXT=10000;
+const WHOLE=new Set(['previous','current_decision','waiting_steps']);
+const textFor=name=>WHOLE.has(name)?WHOLE_TEXT:RECORD_TEXT;
 const STORE_FIELDS=new Set(['format','uid','device','revision','user_id']);
 const STORE_DEFAULTS=new Set(['tags','aliases','references','metadata']);
 const emptied=value=>Array.isArray(value)?!value.length:!!value&&typeof value==='object'&&!Object.keys(value).length;
-const cutValue=value=>{
- if(typeof value==='string')return value.length>RECORD_TEXT?value.slice(0,RECORD_TEXT):value;
- if(Array.isArray(value))return value.slice(-RECORD_LIST).map(cutValue);
- if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!key.startsWith('_')).map(([key,inner])=>[key,cutValue(inner)]));
+const cutValue=(value,text)=>{
+ if(typeof value==='string')return value.length>text?value.slice(0,text):value;
+ if(Array.isArray(value))return value.slice(-RECORD_LIST).map(inner=>cutValue(inner,text));
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!key.startsWith('_')).map(([key,inner])=>[key,cutValue(inner,text)]));
  return value;
 };
-export function compactRecord(row){
- if(!row||typeof row!=='object'||Array.isArray(row))return cutValue(row);
- return cutValue(Object.fromEntries(Object.entries(row).filter(([key,value])=>!STORE_FIELDS.has(key)&&!(STORE_DEFAULTS.has(key)&&emptied(value)))));
+export function compactRecord(row,{text=RECORD_TEXT}={}){
+ if(!row||typeof row!=='object'||Array.isArray(row))return cutValue(row,text);
+ return cutValue(Object.fromEntries(Object.entries(row).filter(([key,value])=>!STORE_FIELDS.has(key)&&!(STORE_DEFAULTS.has(key)&&emptied(value)))),text);
 }
 // The notebook's lists of records in the writer's view, each record cut as above (the lists themselves
 // keep every record; boundView shortens them when it must). health_freshness keeps its days and leaves
@@ -170,9 +175,9 @@ export function compactRecord(row){
 const RECORD_LISTS=['goals','waiting_steps','work','deadlines','health','episodes','medications','day_notes','previous','rehearsals'];
 export function writerRecords(view){
  const out={...view};
- for(const name of RECORD_LISTS)if(Array.isArray(out[name]))out[name]=out[name].map(compactRecord);
- if(out.current_decision&&typeof out.current_decision==='object')out.current_decision=compactRecord(out.current_decision);
- if(Array.isArray(out.people?.facts))out.people={...out.people,facts:out.people.facts.map(compactRecord)};
+ for(const name of RECORD_LISTS)if(Array.isArray(out[name]))out[name]=out[name].map(row=>compactRecord(row,{text:textFor(name)}));
+ if(out.current_decision&&typeof out.current_decision==='object')out.current_decision=compactRecord(out.current_decision,{text:WHOLE_TEXT});
+ if(Array.isArray(out.people?.facts))out.people={...out.people,facts:out.people.facts.map(row=>compactRecord(row))};
  if(out.health_freshness&&typeof out.health_freshness==='object'&&out.health_freshness.observations===view.health){const {observations,...rest}=out.health_freshness;out.health_freshness=rest;}
  return out;
 }
@@ -182,14 +187,14 @@ const notebookOrder=[['day_notes'],['previous'],['workspace_sources','files'],['
 // after the notebook's lists have given way. Until 13 December 2026 every item went before any record was
 // shortened, so a notebook bigger than the call (a real one, see compactRecord) left the writer no mail and
 // no calendar at all, and the brief ended with "and 36 more; ask for them".
-export const ITEMS_ROOM=Math.floor(WRITER_INPUT_TOKENS*0.4);
+const ITEMS_ROOM=Math.floor(WRITER_INPUT_TOKENS*0.4);
 // One call held under its budget. The items are left out in this order: the world's lower-ranked stories
 // (each area keeps its best one), reference mail, then the oldest items, all counted in left_out; but
-// while they take no more than ITEMS_ROOM, the notebook's longest lists are shortened first (never
-// counted: they are the person's own), and only then the rest of the items go, in the same order.
+// while they take no more than ITEMS_ROOM, the notebook's lists are shortened first (never counted: they
+// are the person's own), and only then the rest of the items go, in the same order.
 // It is measured as the call it must fit: contract and extra are the rewrite's (the instruction with the
 // rewrite's words, and rewriteRoom()), so the first call, which adds neither, fits too.
-export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS,provider,extra={},itemsRoom=ITEMS_ROOM}={}){
+export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS,provider,extra={}}={}){
  const current={...view,items:[...arr(view.items)],world:arr(view.world).map(area=>({...area,stories:[...arr(area.stories)]}))};
  const measure=()=>callTokens(writerCall({context:{...current,...extra},contract,phase:'one-rewrite'}),provider);
  let total=measure(),left_out=0;
@@ -204,7 +209,7 @@ export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS,provider,ext
  order.push(...[...current.items].sort(oldest).map(item=>item.id));
  const leaveOut=(beyondRoom=false)=>{
   for(const id of order){
-   if(total<=budget||beyondRoom&&itemTokens<=itemsRoom)break;
+   if(total<=budget||beyondRoom&&itemTokens<=ITEMS_ROOM)break;
    const index=current.items.findIndex(item=>item.id===id);if(index<0)continue;
    const [item]=current.items.splice(index,1);left_out++;
    for(const area of current.world){const k=area.stories.indexOf(id);if(k>=0)area.stories.splice(k,1);}
@@ -214,8 +219,11 @@ export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS,provider,ext
   total=measure();
  };
  leaveOut(true);
- // The notebook gives way one record at a time, always from its longest list (the first of notebookOrder
- // among equals), so a long list of goals or work shortens before the day's notes or yesterday's brief go.
+ // The notebook gives way one record at a time, always from the list of notebookOrder that is longest in
+ // tokens (the earlier one among equals): size decides, not the order, which only names the lists that may
+ // give way. Taken in that order, list by list, a real install's notebook lost every note of the day, every
+ // earlier brief and 38 of its 40 workspace files while its twelve goals and twenty work items stayed whole;
+ // by size it kept all of those and gave way six goals and seven work items.
  const listOf=keys=>{const parent=keys.length>1?current[keys[0]]:current,list=parent?.[keys.at(-1)];return Array.isArray(list)?list:[];};
  while(total>budget){
   let longest=null,most=0;
@@ -234,9 +242,9 @@ export function boundView(view,{contract,budget=WRITER_INPUT_TOKENS,provider,ext
 // is the person's own, not data from others, and is never put among the items.
 export function notebookRecords(context){
  const records=new Map();
- const add=(id,row)=>{if(id!=null&&String(id)&&!records.has(String(id)))records.set(String(id),compactRecord(row||{}));};
- for(const name of ['goals','waiting_steps','work','deadlines','episodes','medications','day_notes','previous','health'])for(const row of arr(context[name]))add(row?.id,row);
- if(context.current_decision)add(context.current_decision.id,context.current_decision);
+ const add=(id,row,text)=>{if(id!=null&&String(id)&&!records.has(String(id)))records.set(String(id),compactRecord(row||{},{text}));};
+ for(const name of ['goals','waiting_steps','work','deadlines','episodes','medications','day_notes','previous','health'])for(const row of arr(context[name]))add(row?.id,row,textFor(name));
+ if(context.current_decision)add(context.current_decision.id,context.current_decision,WHOLE_TEXT);
  for(const artifact of arr(context.action_artifacts))add(artifact?.record_id,artifact);
  if(context.contribution){add(context.contribution.id,context.contribution);add(context.contribution.note_id,context.contribution);}
  for(const fact of arr(context.people?.facts))add(fact?.id,fact);
