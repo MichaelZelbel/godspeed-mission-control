@@ -42,7 +42,7 @@ test('the table has every key in all 13 languages, with the same placeholders an
  }
  for(const key of ['next.label','label.what-happened','label.what-it-means','label.options','label.cost','label.risk','label.recommendation','label.sources','label.quiet','label.reply-hint','label.more','closing.read','closing.not-read','chat.no-brief-yet','news.age','done.finished','date.due','date.overdue','date.target','likelihood.1','likelihood.2','likelihood.3','likelihood.4','likelihood.5'])assert.ok(WORD_KEYS.includes(key),key);
  assert.equal(words('de','label.sources'),'Quellen');assert.equal(words('xx','label.sources'),'Sources','English for a language the table lacks');
- assert.equal(words('de','label.more',{n:3}),'und 3 weitere; frag danach');assert.equal(words('en','nothing.here'),null);
+ assert.equal(words('de','label.more',{n:3}),'Hier nicht gezeigt: noch 3 von heute; frag mich, dann erzähle ich es dir.');assert.equal(words('en','nothing.here'),null);
 });
 
 test('briefLanguage returns each of the 13 codes and English for anything else; setBriefLanguage refuses what is not one of them', t => {

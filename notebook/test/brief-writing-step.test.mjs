@@ -111,7 +111,7 @@ test('200 collected items are cut under 50,000 tokens, the one rewrite too, and 
  assert.ok(tokensOf(JSON.stringify(writes[1].context.rejected_draft))<=WRITER_OUTPUT_TOKENS);
  assert.ok(writes[1].context.check_feedback.some(reason=>/^Fictional reason the draft fails\./.test(reason)),'the checks\' reasons, cut');
  assert.ok(writes[1].context.check_feedback.every(reason=>tokensOf(reason)<=300));
- assert.match(note.content,new RegExp('^and '+(200-given)+' more; ask for them$','m'));
+ assert.match(note.content,new RegExp('^Not shown here: '+(200-given)+' more from today; ask me and I\'ll tell you\\.$','m'));
  const newest=sources.flatMap(s=>s.items).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,given).map(i=>i.what);
  assert.deepEqual(new Set(writes[0].context.items.map(i=>i.what)),new Set(newest),'the oldest items went first');
  for(const call of checks)assert.ok(callTokens(call)<=CHECK_INPUT_TOKENS);
@@ -132,7 +132,7 @@ test('a Japanese context is counted one token a character and cut under 50,000 t
   const text=JSON.stringify(call)+call.contract,count=(text.match(wide)||[]).length;
   assert.ok(count+Math.ceil((text.length-count)/4)<WRITER_INPUT_TOKENS,'one token for every Japanese character: '+count);
  }
- assert.match(note.content,new RegExp('^and '+(200-given)+' more; ask for them$','m'));
+ assert.match(note.content,new RegExp('^Not shown here: '+(200-given)+' more from today; ask me and I\'ll tell you\\.$','m'));
 });
 
 test('each check is given only the draft and what it cites, under 15,000 tokens',async t=>{
@@ -283,7 +283,7 @@ test('the length cut leaves the writer\'s health sentence in, and a sender\'s lo
    return draft({day:[...Array.from({length:30},(_,k)=>day(('Fictional event '+(k+1)+' needs a few words about it.').padEnd(400,' More fictional words about it.').trim()+'.',[id])),day(HEALTH,['health'])]});}});
   assert.equal(writes.length,1);
   assert.match(note.content,new RegExp('^'+HEALTH.replace(/\./g,'\\.')+'$','m'),'the health sentence stays');
-  assert.match(note.content,/^and \d+ more; ask for them$/m,'the writer\'s other lines went from the end');
+  assert.match(note.content,/^Not shown here: \d+ more from today; ask me and I'll tell you\.$/m,'the writer\'s other lines went from the end');
  }
  {
   const env=workspace(t);

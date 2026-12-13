@@ -453,26 +453,32 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // THE PROGRAM'S OWN LINES IN A DRAFT (13 December 2026). The finished-work line, the cycle and Charm
  // Challenge lines, the "Next:" line the program builds (from today's round, or from a saved goal's title),
  // the date lines, the missed stories and the checked contribution are written by the program from the
- // owner's own records, never by the writer. The Sources list is not among them: it carries each item's
+ // owner's own records, never by the writer; so are the line that counts what the brief leaves out ("and N
+ // more", in the brief's language) and the hint under the options, which carry only the program's words and
+ // a number (the release scenario of 2.0.0-beta.45 lost its German brief to one wording flag on "und 6
+ // weitere; frag danach"). The Sources list is not among them: it carries each item's
  // sender as the item gives it, text others wrote, which must never reach a check as the program's own
  // line nor escape its findings. The checks are told them with what each is written from (program_lines),
  // and a finding on one is set aside (setAside): it is the program's line, so no repair may touch it and no
  // check may cost the morning for it. On a real install both checks called the date lines and a goal's
  // "Next:" line unsupported, the repair refused to touch a line the program owes word for word, and the
  // person got the short note that the brief could not be written, with those very lines in it.
- const programLineSources=()=>{
+ const moreLine=new RegExp('^'+shapeLabels.more.split('{n}').map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\d+')+'$');
+ const programLineSources=(text='')=>{
   const c=context.contribution,from={
    done:'the work records whose recorded check passed (work)',cycle:'the cycle tracker the owner switched on',charm:'the owner\'s own Charm Challenge count',
    round:'today\'s daily round (current_decision)',goal:'the title of a goal the owner saved (goals)',due:'a deadline reminder said today (deadlines)',
-   miss:'the weekly count of missed stories',contribution:'the checked contribution, reviewed before (contribution)'};
+   miss:'the weekly count of missed stories',contribution:'the checked contribution, reviewed before (contribution)',
+   more:'the program\'s count of what this brief leaves out, which the owner may ask for',hint:'the program\'s hint under the options'};
   return [[context.done_line,from.done],[context.cycle_heads_up,from.cycle],[context.charm_line,from.charm],[context.next_line,from.round],[decisionNext(),from.round],[goalNext(),from.goal],
    ...context.due_lines.map(line=>[line,from.due]),...misses.map(miss=>[miss.line,from.miss]),
-   ...(c?[...c.content.split(/\r?\n/).map(line=>[line,from.contribution]),[c.link,from.contribution]]:[])];
+   ...(c?[...c.content.split(/\r?\n/).map(line=>[line,from.contribution]),[c.link,from.contribution]]:[]),
+   ...String(text).split(/\r?\n/).map(line=>line.trim()).filter(line=>moreLine.test(line)).map(line=>[line,from.more]),[shapeLabels.reply,from.hint]];
  };
  // The program's lines that stand in text, once each, as {line, from}.
  const programLinesIn=text=>{
   const lines=new Set(String(text||'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean)),seen=new Set(),out=[];
-  for(const [line,from] of programLineSources()){const own=String(line||'').trim();if(own&&lines.has(own)&&!seen.has(own)){seen.add(own);out.push({line:own,from});}}
+  for(const [line,from] of programLineSources(text)){const own=String(line||'').trim();if(own&&lines.has(own)&&!seen.has(own)){seen.add(own);out.push({line:own,from});}}
   return out;
  };
  // A check's verdict without its findings on the program's lines: a sentence that stands only in such
