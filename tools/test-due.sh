@@ -317,6 +317,11 @@ missing "the next morning it is quiet" "$(said 2026-01-12)" "LATE"
 contains "three days later it is said once more" "$(said 2026-01-14)" "LATE"
 missing "and after that it waits for your word" "$(said 2026-01-20)" "LATE"
 contains "while the full list still shows it open" "$(GODSPEED_TODAY=2026-01-20 d)" "LATE: the last day was 2026-01-10"
+# How long ago is counted in days of the calendar: the 10th was ten days before the 20th and two
+# before the 12th. Until 13 December 2026 it said one day too few ("the last day was 2026-11-28,
+# 14 days ago" on 13 December), and a check of the morning brief refused the line for it.
+contains "ten days after the last day it says ten days ago" "$(GODSPEED_TODAY=2026-01-20 d)" "LATE: the last day was 2026-01-10, 10 days ago."
+contains "two days after, two days ago" "$(GODSPEED_TODAY=2026-01-12 d)" "LATE: the last day was 2026-01-10, 2 days ago."
 
 # --- ranking in the morning's three places -------------------------------------------------------
 fresh
