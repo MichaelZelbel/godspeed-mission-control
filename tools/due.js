@@ -563,7 +563,9 @@ function sentence(r, day) {
     if (asking(r, day)) return r.title + ": you aimed for " + aim + ". A new date, or as soon as you can?" + also;
     return r.title + ": still open, as soon as you can. You aimed for " + aim + "." + also;
   }
-  if (left < 0) return r.title + ": the last day was " + to + ", " + (-left) + " day" + (left === -1 ? "" : "s") + " ago." + also;
+  // left counts today among the days left, so 0 is the day after the last day and -1 two days after:
+  // the last day was 1 - left days ago, never -left (that said one day too few until 13 December 2026).
+  if (left < 0) return r.title + ": the last day was " + to + ", " + (1 - left) + " days ago." + also;
   if (left === 0) return r.title + ": the last day was yesterday, " + to + "." + also;
   // A target beside a deadline: said first, and not at all once the deadline has passed.
   const lead = !aim || day < aim ? "" : (day === aim ? " today is the day you aimed for (" + aim + ")." : " past the day you aimed for (" + aim + ").");
