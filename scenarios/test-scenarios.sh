@@ -6520,12 +6520,95 @@ refuses 'a shape-only result called verified' established-daily-trust "$EDT/weak
 copy "$EDT/good" "$EDT/stale-brief"; printf 'Atlas proposal, River proposal, and Old three.\n' >"$EDT/stale-brief/brief-note.txt"
 refuses 'a briefing that repeats a historical proposal' established-daily-trust "$EDT/stale-brief" 'historical approval list'
 
+# ============================================================ telegram-stickers
+# What reached the stand-in Telegram, in order, per case, plus the language plugin's own log.
+telegram_stickers_good() { # <folder>
+  local folder=$1
+  mkdir -p "$folder"
+  cat >"$folder/turns.json" <<'JSON'
+{
+ "sticker-en": {"delivered": true, "sent": "Done, I saved the report and moved the tests to Friday\\.", "events": [
+   {"kind": "getStickerSet", "name": "speedy_by_GodspeedStickersBot"},
+   {"kind": "sticker", "chat_id": "31415", "tag": "done", "emoji": "🫡", "set": "speedy_by_GodspeedStickersBot"},
+   {"kind": "text", "chat_id": "31415", "text": "Done, I saved the report and moved the tests to Friday\\."}]},
+ "sticker-de-draft": {"delivered": true, "sent": "All right, I have saved the entry\\. What does done look like?", "events": [
+   {"kind": "sticker", "chat_id": "31415", "tag": "done", "emoji": "🫡", "set": "speedy_by_GodspeedStickersBot"},
+   {"kind": "text", "chat_id": "31415", "text": "All right, I have saved the entry\\. What does done look like?"}]},
+ "no-tag": {"delivered": true, "sent": "Saved. The tests are moved to Friday.", "events": [
+   {"kind": "text", "chat_id": "31415", "text": "Saved\\. The tests are moved to Friday\\."}]},
+ "steps-run-twice": {"delivered": true, "sent": "You are welcome, the report is saved.", "events": [
+   {"kind": "sticker", "chat_id": "31415", "tag": "thanks", "emoji": "🙏", "set": "speedy_by_GodspeedStickersBot"},
+   {"kind": "text", "chat_id": "31415", "text": "You are welcome, the report is saved\\."}]},
+ "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
+}
+JSON
+  printf 'plugins:\n  enabled: ["godspeed-reply", "hermes-telegram-stickers"]\n' >"$folder/config.yaml"
+  printf '{"session": "s", "result": "unchanged"}\n{"session": "s", "result": "corrected"}\n{"session": "s", "result": "unchanged"}\n' >"$folder/godspeed-reply.log"
+  printf 'stand-in AI\n' >"$folder/ai.txt"
+}
+section telegram-stickers
+TS=$TMP/stickers
+if telegram_stickers_good "$TS/good"; then
+  passes "an English reply and a translated German draft bring the Speedy done sticker before their words, a reply without a tag none, a reply whose steps ran twice one" \
+    telegram-stickers "$TS/good" "reached Telegram as the Speedy done sticker"
+else
+  bad "could not prepare the Telegram stickers fixture"
+fi
+copy "$TS/good" "$TS/tag-shown"
+sed -i 's/Done, I saved the report and moved the tests to Friday\\\\\./Done, I saved the report and moved the tests to Friday. [[sticker:done]]/' "$TS/tag-shown/turns.json"
+refuses "a tag that reached Telegram as text" telegram-stickers "$TS/tag-shown" "the tag reached Telegram as text"
+copy "$TS/good" "$TS/no-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["sticker-en"].events = t["sticker-en"].events.filter(e => e.kind !== "sticker");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/no-sticker/turns.json"
+refuses "a reply whose tag sent no sticker" telegram-stickers "$TS/no-sticker" "0 stickers reached Telegram, not 1"
+copy "$TS/good" "$TS/two-stickers"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  const e = t["steps-run-twice"].events; e.unshift(e[0]);
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/two-stickers/turns.json"
+refuses "a reply whose steps ran twice and sent two stickers" telegram-stickers "$TS/two-stickers" "2 stickers reached Telegram, not 1"
+copy "$TS/good" "$TS/text-first"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["sticker-en"].events.reverse();
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/text-first/turns.json"
+refuses "the words arriving before the sticker" telegram-stickers "$TS/text-first" "reached Telegram before the sticker"
+copy "$TS/good" "$TS/sticker-for-no-tag"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["no-tag"].events.unshift({kind: "sticker", chat_id: "31415", tag: "done", emoji: "🫡", set: "speedy_by_GodspeedStickersBot"});
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/sticker-for-no-tag/turns.json"
+refuses "a reply without a tag that sent a sticker" telegram-stickers "$TS/sticker-for-no-tag" "a reply without a tag sent 1 stickers"
+copy "$TS/good" "$TS/not-english"
+sed -i 's/All right, I have saved the entry\\\\\. What does done look like?/Alles klar, ich habe den Eintrag gespeichert. Woran merkst du, dass es fertig ist?/; s/"sent": "All right, I have saved the entry\\\\. What does done look like?"/"sent": "Alles klar, ich habe den Eintrag gespeichert. Woran merkst du, dass es fertig ist?"/' "$TS/not-english/turns.json"
+refuses "a German draft that stayed German" telegram-stickers "$TS/not-english" "was not sent in English"
+copy "$TS/good" "$TS/not-enabled"
+printf 'plugins:\n  enabled: ["godspeed-reply"]\n' >"$TS/not-enabled/config.yaml"
+refuses "an install that never enabled the sticker plugin" telegram-stickers "$TS/not-enabled" "never enabled the sticker plugin"
+copy "$TS/good" "$TS/not-loaded"
+sed -i 's/, "hermes-telegram-stickers"\]$/]/' "$TS/not-loaded/turns.json"
+refuses "a Hermes that never loaded the sticker plugin" telegram-stickers "$TS/not-loaded" "did not load hermes-telegram-stickers"
+copy "$TS/good" "$TS/wrong-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["sticker-en"].events[1].set = "bit_by_GodspeedStickersBot";
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/wrong-sticker/turns.json"
+refuses "the wrong set" telegram-stickers "$TS/wrong-sticker" "did not bring the Speedy done sticker"
+copy "$TS/good" "$TS/old-evidence"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  delete t["no-tag"].events;
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/old-evidence/turns.json"
+refuses "evidence from a driver that kept no events" telegram-stickers "$TS/old-evidence" "kept no events"
+
 # ============================================================ every one of them, the same shape
 section 'every script'
 BASH_SCENARIOS=(settings-on-install night-tidy voice local-voice update-keeps-everything
   reminder-closed-elsewhere reminders-move-keeps-everything two-machines-move-at-once media-travels
   late-reminder-file closed-offline-on-both reminder-from-settings charm-challenge
-  no-video-skills-by-default update-removes-only-unchanged-skills briefing-breaks-a-rule telegram-language
+  no-video-skills-by-default update-removes-only-unchanged-skills briefing-breaks-a-rule telegram-language telegram-stickers
   brief-asked-in-chat brief-real-news-and-feeds talk-prep-honest no-question-he-cannot-judge plain-yes what-was-that connection-check
   first-day established-daily-trust phone-health-days incomplete-day phone-goes-quiet mail-count talk-on-talk-day
   chat-tidy-at-night disk-filling missed-routine deadline-closes-itself held-by-a-claim
