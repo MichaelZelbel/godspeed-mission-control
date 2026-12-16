@@ -30,6 +30,10 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.45.2
+
+- The notebook's trees remember which sections you opened: open Favorites in the notes tree, go to People and back or reopen the app, and it is still open. The same for every folder, the people tree's groups and each collection's sections; a section you closed stays closed. This is kept in the browser you use.
+
 ## New in 2.0.0-beta.45.1
 
 - The line that says how many things the brief left out is clearer in every language ("Not shown here: 6 more from today; ask me and I'll tell you"), and it can no longer cost you the whole brief.
