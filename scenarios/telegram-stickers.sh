@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# PROVING SCENARIO: the Speedy stickers arrive as stickers and never as tags.
+#
+# What it proves (product issue #1561, release 2.0.0-beta.45.3): on an install whose assistant was
+# wired by the product, the hermes-telegram-stickers plugin the install carries is loaded and enabled,
+# and a reply that ends in [[sticker:done]] reaches Telegram as the Speedy "done" sticker followed by
+# the words without the tag. A reply the model drafted in German to an English message, ending in the
+# same tag, reaches Telegram in English, with the sticker and without the tag (the language step runs
+# first, and shields the tag). A reply without a tag sends no sticker. A reply whose steps run twice
+# (godspeed-charm and godspeed-coach hand their changed reply to godspeed-reply's bus, and Hermes then
+# runs godspeed-reply's own hook on the original reply) brings one sticker.
+#
+# THROUGH THE INSTALLED HERMES, as telegram-language.sh does it (telegram-through-hermes.py): the
+# plugins the install wired are loaded by Hermes' own plugin manager, the incoming message is written
+# into Hermes' own session store, the draft goes through Hermes' own transform_llm_output hook, and the
+# result goes through Hermes' own Telegram adapter's send into a stand-in bot. Besides that, the
+# driver stands in for the Telegram Bot API on 127.0.0.1 (--sticker-set): the sticker plugin looks the
+# Speedy set up there with the bot's token and sends the sticker there, and every sticker and text is
+# kept in the order it was sent. Only the Telegram account and the model's draft are stood in for.
+#
+#   bash scenarios/telegram-stickers.sh candidate/2.0.0-beta.45.3   on a throwaway machine, the install line
+#   GODSPEED_SCENARIO_PRODUCT=<a checkout> bash scenarios/telegram-stickers.sh local
+#       the builder's copy: this checkout is installed and its assistant wired by its own
+#       wire-assistant.mjs, into folders of its own. Needs a Hermes it can run (GODSPEED_SCENARIO_HERMES
+#       names its launcher; or GODSPEED_SCENARIO_HERMES_PYTHON and GODSPEED_SCENARIO_HERMES_SOURCE).
+#   bash scenarios/telegram-stickers.sh --check <folder>
+#
+# THE AI that translates the German draft is the one connected in Settings, as in telegram-language.sh:
+# a candidate's job has GODSPEED_SCENARIO_AI_KEY (and _URL, _MODEL); on a pull request the fixture AI
+# answers from telegram-stickers-cases.json; in the builder's copy without a key a stand-in on
+# 127.0.0.1 does.
+#
+# TO ADD A CASE: a line in telegram-stickers-cases.json (name, session, user message, draft; "held"
+# and "translation" when the draft must be translated, the tag held back as {{1}}; "bus_first" to run
+# the steps twice), and its judgement in `check` below. The tags and emoji the stand-in Telegram knows
+# are in telegram-stickers-set.json.
+#
+# What it keeps for its checking part:
+#   turns.json   per case: the message, the draft, the text the hook made, whether it was delivered,
+#                "events": every sticker and text the stand-in Telegram was sent, in order; "_plugins"
+#                is what Hermes loaded
+#   config.yaml  the assistant's settings          godspeed-reply.log  the language plugin's own log
+#   ai.txt       which AI translated
+SCENARIO=telegram-stickers
+# shellcheck source=scenarios/scenario-lib.sh
+. "$(dirname "$0")/scenario-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
+scenario_arguments "$@"
+
+CASES=$HERE/telegram-stickers-cases.json
+STICKER_SET=$HERE/telegram-stickers-set.json
+STAND_IN_PORT=${GODSPEED_SCENARIO_STAND_IN_PORT:-47981}
+
+# The assistant's own Python and source folder, as the product itself finds them (an installed one).
+assistant_python() {
+  local version executable source_root
+  version=$(cat "$RUNTIME/version") || fail "the install left no version file behind"
+  executable=$(json_value "$STATE/assistant.json" executable) ||
+    fail "this install's notebook has no assistant of its own, so a reply has nothing to go through"
+  source_root=$(json_value "$STATE/assistant.json" sourceRoot) || source_root=''
+  "$NODE" -e '
+const [module_,executable,sourceRoot,home]=process.argv.slice(1);
+import(require("url").pathToFileURL(module_).href).then(m=>{
+ const {python,source}=m.hermesPython({executable,sourceRoot:sourceRoot||undefined,home});
+ process.stdout.write(JSON.stringify({python:python||"",source:source||sourceRoot||""}));
+}).catch(error=>{console.error(error.message);process.exit(1);});
+' "$RUNTIME/versions/$version/notebook/core/runtime.mjs" "$executable" "$source_root" "$HERMES"
+}
+
+# The builder's copy: the Python and source of a Hermes found by its launcher, which is a script that
+# execs the real one, which execs the Python (-I -c ...) with the source folder two levels above it.
+local_hermes() { # sets PYTHON and SOURCE
+  PYTHON=${GODSPEED_SCENARIO_HERMES_PYTHON:-}
+  SOURCE=${GODSPEED_SCENARIO_HERMES_SOURCE:-}
+  if [ -z "$PYTHON" ] || [ -z "$SOURCE" ]; then
+    local launcher=${GODSPEED_SCENARIO_HERMES:-$(command -v hermes 2>/dev/null || true)} inner
+    [ -n "$launcher" ] && [ -f "$launcher" ] ||
+      fail "no Hermes to run in this copy: set GODSPEED_SCENARIO_HERMES to its launcher, so this scenario cannot run here"
+    inner=$(sed -n 's/^exec \(\/[^ ]*\) "\$@".*/\1/p' "$launcher" | head -n 1)
+    [ -n "$inner" ] || inner=$launcher
+    PYTHON=$(sed -n 's/^exec \(\/[^ ]*\) .*/\1/p' "$inner" | head -n 1)
+    SOURCE=$(cd "$(dirname "$inner")/../.." 2>/dev/null && pwd)
+  fi
+  [ -x "$PYTHON" ] || fail "the Hermes launcher leads to no Python I can run ($PYTHON)"
+  # A Hermes source folder holds its command and its agent, and its session store: persistence_assembly.py in
+  # Hermes 0.23 and 1.0, hermes_state.py in one older (1.0 keeps hermes_state.py only as a stand-in it removes later).
+  { [ -f "$SOURCE/hermes_cli/main.py" ] && [ -f "$SOURCE/run_agent.py" ] &&
+    { [ -f "$SOURCE/persistence_assembly.py" ] || [ -f "$SOURCE/hermes_state.py" ]; }; } || fail "the Hermes launcher leads to no Hermes source folder ($SOURCE)"
+}
+
+# The AI the person connected, for the builder's copy: a stand-in endpoint when there is no key.
+# The notebook's own record of it (.godspeed/provider.json) is what godspeed-model reads where no
+# Hermes descriptor was installed.
+connect_the_local_ai() {
+  local url key model
+  if fixture_ai_requested; then
+    fixture_ai_start "$CASES"
+    url="$AI_URL/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
+  elif [ -n "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
+    check_the_ai_settings
+    url="${AI_URL%/}/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
+    echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
+  else
+    "$NODE" -e '
+const fs=require("fs");const table={};
+for(const c of JSON.parse(fs.readFileSync(process.argv[1],"utf8")))if(c.translation)table[c.held||c.draft]=c.translation;
+fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/stand-in-table.json" ||
+      fail "the stand-in AI's table could not be made"
+    python3 "$HERE/telegram-through-hermes.py" serve --port "$STAND_IN_PORT" --table "$EVIDENCE/stand-in-table.json" \
+      2>"$EVIDENCE/stand-in.log" &
+    STAND_IN_PID=$!
+    # shellcheck disable=SC2064
+    trap "kill $STAND_IN_PID 2>/dev/null" EXIT
+    url="http://127.0.0.1:$STAND_IN_PORT/v1/chat/completions" key=stand-in model=stand-in
+    echo "stand-in AI" >"$EVIDENCE/ai.txt"
+    sleep 1
+  fi
+  "$NODE" -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({url:process.argv[2],key:process.argv[3],model:process.argv[4]}),{mode:0o600})' \
+    "$STATE/provider.json" "$url" "$key" "$model" || fail "the AI could not be connected in the builder's copy"
+}
+
+act() {
+  fixture_ai_clear_inputs
+  fresh_evidence
+  local python source
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    local work=${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}
+    GODSPEED_SCENARIO_ROOT=$work/telegram-stickers-mission-control
+    install_paths
+    rm -rf "$ROOT" "$work/telegram-stickers-assistant"
+    local_install_into "$ROOT" "$NOTEBOOK_PORT" "$EVIDENCE/install-trace.log"
+    need_node
+    HERMES=$work/telegram-stickers-assistant
+    mkdir -p "$HERMES"
+    say "The assistant wired by the product's own wire-assistant.mjs into $HERMES"
+    GODSPEED_WORKSPACE="$ROOT" GODSPEED_PORT="$NOTEBOOK_PORT" GODSPEED_DEVICE=local \
+      "$NODE" "$GODSPEED_SCENARIO_PRODUCT/notebook/scripts/wire-assistant.mjs" "$HERMES" >"$EVIDENCE/wire.log" 2>&1 ||
+      fail "the product could not wire an assistant (wire.log in the evidence folder)"
+    sed 's/^/  | /' "$EVIDENCE/wire.log" >&2
+    local_hermes
+    python=$PYTHON source=$SOURCE
+    connect_the_local_ai
+  else
+    install_paths
+    install_the_stage_line "$EVIDENCE/install-trace.log"
+    need_node
+    assistant_home
+    local found
+    found=$(assistant_python) || fail "the assistant's own Python could not be found on this install"
+    python=$(printf '%s' "$found" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).python))')
+    source=$(printf '%s' "$found" | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).source))')
+    [ -n "$python" ] && [ -f "$python" ] || fail "the assistant's own Python is not on this machine"
+    if fixture_ai_requested; then
+      fixture_ai_start "$CASES"
+    else
+      echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
+    fi
+    need_the_ai_key "the translation of a reply"
+    connect_the_ai
+  fi
+  # free-first.sh reruns this scenario in the same assistant home, so drop the free run's lines: the log must hold only this run's replies
+  rm -f "$HERMES/logs/godspeed-reply.log"
+  cp "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
+  say "Replies through the installed Hermes: $python (source ${source:-none})"
+  "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" \
+    --cases "$CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns.json" 2>"$EVIDENCE/drive.log" ||
+    { sed 's/^/  | /' "$EVIDENCE/drive.log" >&2; fail "the replies did not go through the installed Hermes (its words are in the step log): $(tail -n 1 "$EVIDENCE/drive.log")"; }
+  cp "$HERMES/logs/godspeed-reply.log" "$EVIDENCE/godspeed-reply.log" 2>/dev/null ||
+    fail "the reply plugin wrote no log ($HERMES/logs/godspeed-reply.log), so it never saw a reply"
+}
+
+# Whether a text is plainly English or plainly German, by words only the one language has.
+is_english() { grep -qiwE 'the|you|what|how|it|are|and|that|will|does|done' <<<"$1" && ! grep -qiwE 'du|dass|woran|ist|und|nicht|ich|die|der|das' <<<"$1"; }
+is_german() { grep -qiwE 'du|dass|woran|ist|und|nicht|ich|die|der|das' <<<"$1" && ! grep -qiwE 'the|you|what|how|are|that|will|does|done' <<<"$1"; }
+
+# What the plugin's own log says about the replies it did not correct: its result and, for a failed
+# translation, why each try failed (godspeed-model's own error words). With a case's name, only the
+# lines that sent what reached the bot in that case. Empty when the log has nothing to add; it never changes the verdict.
+plugin_said() { # <evidence folder> [case]
+  "$NODE" -e '
+const fs=require("fs");const [folder,name]=process.argv.slice(1);
+let sent=null;
+if(name){try{sent=(JSON.parse(fs.readFileSync(folder+"/turns.json","utf8"))[name]||{}).sent??null;}catch{}}
+const said=new Set();
+for(const line of fs.readFileSync(folder+"/godspeed-reply.log","utf8").split("\n")){
+ let e;try{e=JSON.parse(line);}catch{continue;}
+ if(!e||e.result==="corrected"||e.result==="scheduled")continue;
+ if(sent!==null&&e.sent!==sent)continue;
+ said.add(String(e.result)+(Array.isArray(e.failed_tries)&&e.failed_tries.length?" (tries: "+e.failed_tries.join(" | ")+")":""));
+}
+if(said.size)process.stdout.write("; the plugin logged: "+[...said].join("; "));
+' "$1" "${2:-}" 2>/dev/null || true
+}
+
+# What the stand-in Telegram was sent for a case, read from turns.json: prints the case's events in
+# order as "sticker <tag> <emoji> <set> <chat>" and "text <text>" lines (Telegram's own MarkdownV2
+# escapes removed from the texts, which only escape punctuation), one per line, getStickerSet calls left out.
+sent_events() { # <turns.json> <case>
+  "$NODE" -e '
+const [file, name] = process.argv.slice(1);
+const turn = JSON.parse(require("fs").readFileSync(file, "utf8"))[name];
+if (!turn || !Array.isArray(turn.events)) process.exit(1);
+for (const e of turn.events) {
+  if (e.kind === "sticker") console.log(["sticker", e.tag, e.emoji, e.set, e.chat_id].join(" "));
+  else if (e.kind === "text") console.log("text " + e.text.replace(/\\(.)/g, "$1").replace(/\n/g, "\\n"));
+}' "$1" "$2"
+}
+
+check() { # <evidence folder>
+  local folder=$1 name sent events stickers texts
+  [ -d "$folder" ] || fail "there is nothing at $folder, so this scenario kept no evidence of a reply"
+  need_node
+  for file in turns.json config.yaml godspeed-reply.log ai.txt; do
+    kept "$folder" "$file" "what the replies went through and what reached the bot"
+  done
+  grep -q 'hermes-telegram-stickers' "$folder/config.yaml" ||
+    fail "hermes-telegram-stickers is not in the assistant's settings, so the install never enabled the sticker plugin"
+  grep -q 'godspeed-reply' "$folder/config.yaml" ||
+    fail "godspeed-reply is not in the assistant's settings, so the install never enabled the plugin that runs the sticker step"
+  for plugin in hermes-telegram-stickers godspeed-reply; do
+    json_value "$folder/turns.json" _plugins | grep -q "$plugin" ||
+      fail "Hermes did not load $plugin (it loaded: $(json_value "$folder/turns.json" _plugins))"
+  done
+  for name in sticker-en sticker-de-draft no-tag steps-run-twice; do
+    want_json "$folder/turns.json" "$name.delivered" true "what reached the bot in case $name"
+    events=$(sent_events "$folder/turns.json" "$name") ||
+      fail "case $name kept no events, so what reached the bot cannot be judged; recapture with the updated driver"
+    stickers=$(grep -c '^sticker ' <<<"$events" || true)
+    texts=$(grep '^text ' <<<"$events" || true)
+    # Never a tag, in any text the bot was sent.
+    grep -qiE 'sticker:|\[\[' <<<"$texts" &&
+      fail "case $name: the tag reached Telegram as text: $texts$(plugin_said "$folder" "$name")"
+    case $name in
+      no-tag)
+        [ "$stickers" = 0 ] || fail "case $name: a reply without a tag sent $stickers stickers: $events"
+        [ "$texts" = "text Saved. The tests are moved to Friday." ] ||
+          fail "case $name: the words were changed: $texts" ;;
+      *)
+        [ "$stickers" = 1 ] ||
+          fail "case $name: $stickers stickers reached Telegram, not 1 (the events: $(tr '\n' '|' <<<"$events"))$(plugin_said "$folder" "$name")"
+        # The sticker first, then the words.
+        [ "$(head -n 1 <<<"$events" | cut -d' ' -f1)" = sticker ] ||
+          fail "case $name: the words reached Telegram before the sticker: $(tr '\n' '|' <<<"$events")" ;;
+    esac
+    [ "$(grep -c '^text ' <<<"$events" || true)" = 1 ] ||
+      fail "case $name: Telegram was sent $(grep -c '^text ' <<<"$events" || true) texts, not 1"
+  done
+  local line
+  # The Speedy "done" sticker, from the Speedy set, to the chat that was answered, then the words.
+  line=$(grep '^sticker ' <<<"$(sent_events "$folder/turns.json" sticker-en)")
+  [ "$line" = "sticker done 🫡 speedy_by_GodspeedStickersBot 31415" ] ||
+    fail "the English reply did not bring the Speedy done sticker to the chat (it sent: $line)"
+  [ "$(grep '^text ' <<<"$(sent_events "$folder/turns.json" sticker-en)")" = "text Done, I saved the report and moved the tests to Friday." ] ||
+    fail "the English reply's words are not the draft without its tag"
+  # German draft to an English message: English words, the done sticker, no tag.
+  sent=$(json_value "$folder/turns.json" sticker-de-draft.sent)
+  is_english "$sent" || fail "the German draft to an English message was not sent in English: $sent$(plugin_said "$folder" sticker-de-draft)"
+  case $sent in *"Woran merkst"* | *erledigt* | *Aufkleber*) fail "the German draft's words or a translated tag reached Telegram: $sent$(plugin_said "$folder" sticker-de-draft)" ;; esac
+  line=$(grep '^sticker ' <<<"$(sent_events "$folder/turns.json" sticker-de-draft)")
+  [ "$line" = "sticker done 🫡 speedy_by_GodspeedStickersBot 31415" ] ||
+    fail "the translated reply did not bring the Speedy done sticker (it sent: $line)$(plugin_said "$folder" sticker-de-draft)"
+  # A reply whose steps ran twice: one thanks sticker.
+  line=$(grep '^sticker ' <<<"$(sent_events "$folder/turns.json" steps-run-twice)")
+  [ "$line" = "sticker thanks 🙏 speedy_by_GodspeedStickersBot 31415" ] ||
+    fail "the reply whose steps ran twice did not bring exactly the thanks sticker (it sent: $line)"
+  # The language plugin's own log: the one German draft was corrected, nothing failed to be.
+  local corrected
+  corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')
+  [ "$corrected" = 1 ] || fail "the language plugin's log records $corrected corrections, not 1 (the German draft)$(plugin_said "$folder")"
+  ! grep -q 'correction-failed' "$folder/godspeed-reply.log" ||
+    fail "the language plugin could not translate a reply and sent it with its notice$(plugin_said "$folder")"
+
+  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, and a reply whose steps ran twice sent one sticker"
+}
+
+if [ "$CHECK_ONLY" = yes ]; then
+  install_paths
+  check "$EVIDENCE"
+else
+  act
+  fixture_ai_require_matches translate-sticker-de-draft
+  check "$EVIDENCE"
+fi

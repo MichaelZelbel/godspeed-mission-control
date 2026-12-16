@@ -173,6 +173,20 @@ fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-buttons'),path.jo
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-reply'),path.join(home,'plugins','godspeed-reply'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
 atomic(path.join(home,'plugins','godspeed-reply','mission-control.txt'),root+'\n');
 atomic(path.join(home,'plugins','godspeed-reply','model-command.txt'),modelCommand.command+'\n');
+// THE TELEGRAM STICKERS (third-party/addons/hermes-telegram-stickers, the plugin's folder
+// hermes-plugin at the commit sources.json pins): Speedy, Bit and Mochi, sent as stickers where the
+// reply ends in [[sticker:done]]. It adds its own step to godspeed-reply's bus, so the language step
+// runs first and its own transformer stands aside; Hermes keeps no second one. The folder is replaced,
+// not merged: a copy the owner installed by hand is the plugin of an older version, and its files
+// would otherwise stay beside the new ones. The owner's settings for it are in config.yaml
+// (plugins.entries.hermes-telegram-stickers.settings), which this never touches, and the bot token is
+// the one the Telegram gateway holds, read through Hermes. Where Telegram is not connected the plugin
+// loads, sends nothing and only removes the tags.
+{
+ const stickers=path.join(home,'plugins','hermes-telegram-stickers');
+ fs.rmSync(stickers,{recursive:true,force:true});
+ fs.cpSync(path.join(kit,'third-party','addons','hermes-telegram-stickers','hermes-plugin'),stickers,{recursive:true,filter:source=>!/__pycache__/.test(source)});
+}
 // THE NIGHT CHAT TIDY-UP'S COMMAND (assistant-files/godspeed-chat-tidy): /godspeed-chat-tidy runs the
 // gateway's own /compress for the owner's chat, which the night routine dispatches.
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-tidy'),path.join(home,'plugins','godspeed-chat-tidy'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
@@ -295,9 +309,10 @@ const {selection,text}=withHermesConfigLock(file,()=>{
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,
 // documented in the plugin). godspeed-charm and godspeed-coach register one but hand their reply to
-// the steps (they call the output bus godspeed-reply takes), so they are not named.
+// the steps (they call the output bus godspeed-reply takes), and hermes-telegram-stickers adds its own
+// step to godspeed-reply's bus and stands aside while godspeed-reply is loaded, so none of them is named.
 try{
- const composing=['godspeed-reply','godspeed-charm','godspeed-coach'];
+ const composing=['godspeed-reply','godspeed-charm','godspeed-coach','hermes-telegram-stickers'];
  const registers=name=>{
   const dir=path.join(home,'plugins',name),files=[];
   try{for(const entry of fs.readdirSync(dir,{withFileTypes:true}))if(entry.isFile()&&entry.name.endsWith('.py'))files.push(path.join(dir,entry.name));}catch{return false;}

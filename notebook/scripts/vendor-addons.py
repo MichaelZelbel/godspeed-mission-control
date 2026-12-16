@@ -23,7 +23,14 @@ product's own tracked files, the only source it has, and says so rather than cla
 matched.
 """
 import pathlib,subprocess,json,sys,shutil,hashlib
-ADDONS=['godspeed-coach','godspeed-headache','godspeed-journal','godspeed-workouts','mc-phone','mc-video']
+ADDONS=['godspeed-coach','godspeed-headache','godspeed-journal','godspeed-workouts','hermes-telegram-stickers','mc-phone','mc-video']
+# An add-on whose checkout folder has another name than the add-on (the plugin is named
+# hermes-telegram-stickers, its repository's local checkout is dev/godspeed-stickers), and one that
+# carries only a folder of its repository (the plugin's own files, not its sticker pictures or
+# publishing scripts), and one whose licence is not MIT. Each name is a pin's name in sources.json.
+FOLDERS={'hermes-telegram-stickers':'godspeed-stickers'}
+ONLY_UNDER={'hermes-telegram-stickers':'hermes-plugin'}
+LICENSES={'hermes-telegram-stickers':'CC0-1.0'}
 ACTIVATION='Explicit setup only. No connector or outward action is enabled by packaging.'
 product=pathlib.Path(__file__).resolve().parents[2];target=product/'third-party/addons';pins_file=target/'sources.json'
 # Git's own words are captured, so a failure is said the way this script says it, in one plain
@@ -49,7 +56,12 @@ def listed(root,*a):
 def shown(p):
     return p.encode('utf-8','surrogateescape').decode('utf-8','backslashreplace')
 
+def checkout(name):
+    return source/'dev'/FOLDERS.get(name,name)
+
 def selected(name,tracked):
+    if name in ONLY_UNDER:
+        return [p for p in tracked if pathlib.PurePosixPath(p).parts[0]==ONLY_UNDER[name] and not any(x in p for x in ['__pycache__','.env.','secret'])]
     # mc-video's own sample clips are the ones its setup proves itself with (bin/mc-video.mjs,
     # stepProof); without them the setup run from this copy stopped at the proof (2026-10-18).
     own_sample=lambda p:name=='mc-video' and p.startswith('sample/')
@@ -75,7 +87,7 @@ if check:
     # both the list and the copy is as wrong as a changed one.
     wrong=[];matched=[];own=[]
     for pin in pins:
-        root,name=source/'dev'/pin['name'],pin['name']
+        name=pin['name'];root=checkout(name)
         if pin.get('carriedHere'):
             # No repository of its own, so there is no commit to read and no copy to compare with:
             # the files here ARE the source. What is still worth asking is whether the pinned list
@@ -111,16 +123,16 @@ wanted=args[1:] or list(ADDONS)
 for name in wanted:
     if any(e['name']==name and e.get('carriedHere') for e in pins):
         raise SystemExit(f'{name} is carried in this repository and has no checkout to copy from; its files here are the source.')
-    root=source/'dev'/name
+    root=checkout(name)
     if root.is_dir():
         try:git(root,'rev-parse','HEAD')
         except subprocess.CalledProcessError:root=None
     else:root=None
     if root is None:
-        print(f'{name}: no checkout at {source/"dev"/name}; give the folder that holds the add-ons\' clones.',file=sys.stderr);sys.exit(1)
+        print(f'{name}: no checkout at {checkout(name)}; give the folder that holds the add-ons\' clones.',file=sys.stderr);sys.exit(1)
 
 for name in wanted:
-    root=source/'dev'/name
+    root=checkout(name)
     commit=git(root,'rev-parse','HEAD').decode().strip()
     files=selected(name,listed(root,'ls-tree','-r','--name-only','-z',commit))
     shutil.rmtree(target/name,ignore_errors=True)
@@ -132,7 +144,7 @@ for name in wanted:
     # The hash of every carried file, so a copy edited here can be found without the add-on's
     # repository: the gate's own test (notebook/test/addon-carried-hashes.test.mjs) recomputes
     # them from the copies alone. Rewritten on every re-pin with the rest of the entry.
-    entry={'name':name,'commit':commit,'license':'MIT','files':files,'hashes':hashes,'activation':ACTIVATION}
+    entry={'name':name,'commit':commit,'license':LICENSES.get(name,'MIT'),'files':files,'hashes':hashes,'activation':ACTIVATION}
     pins=[entry if e['name']==name else e for e in pins] if any(e['name']==name for e in pins) else sorted(pins+[entry],key=lambda e:e['name'])
     print(f'{name}: {len(files)} files from {commit}')
 # LF on every platform, like the carried files themselves (written with write_bytes above). A run on

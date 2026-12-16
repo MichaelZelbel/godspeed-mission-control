@@ -88,7 +88,7 @@ def _load(name, file):
 _language = _load("godspeed_reply_language", "language.py")
 language_of, asked_language, _plain = _language.language_of, _language.asked_language, _language._plain
 ENGLISH, GERMAN, MIN_SHARE = _language.ENGLISH, _language.GERMAN, _language.MIN_SHARE
-CODE, URL, QUOTE, MEDIA = _language.CODE, _language.URL, _language.QUOTE, _language.MEDIA
+CODE, URL, QUOTE, MEDIA, STICKER = _language.CODE, _language.URL, _language.QUOTE, _language.MEDIA, _language.STICKER
 
 
 def _home():
@@ -102,7 +102,7 @@ def _protect(text):
     def hold(match):
         kept.append(match.group(0))
         return "{{%d}}" % len(kept)
-    for pattern in (CODE, MEDIA, URL, QUOTE):
+    for pattern in (CODE, STICKER, MEDIA, URL, QUOTE):
         text = pattern.sub(hold, text)
     return text, kept
 
