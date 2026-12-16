@@ -234,7 +234,7 @@ check() { # <evidence folder>
       fail "case $name: the tag reached Telegram as text: $texts$(plugin_said "$folder" "$name")"
     case $name in
       no-tag)
-        [ "$stickers" = 0 ] || fail "case $name: a reply without a tag sent $stickers stickers: $events"
+        [ "$stickers" = 0 ] || fail "case $name: a reply without a tag sent $stickers stickers: $(tr "\n" "|" <<<"$events")"
         [ "$texts" = "text Saved. The tests are moved to Friday." ] ||
           fail "case $name: the words were changed: $texts" ;;
       *)
