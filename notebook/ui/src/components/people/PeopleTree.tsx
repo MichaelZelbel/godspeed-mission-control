@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useRememberedExpanded, useRevealSelected } from "@/hooks/useRememberedExpanded";
 import { useBulkSelect } from "@/components/notes/useBulkSelect";
 import type { Person } from "@/hooks/usePeople";
 import type { ContactGroupRow } from "@/hooks/useGroups";
@@ -552,7 +553,9 @@ export function PeopleTree({
   const depthStep = isMobile ? 8 : 14;
   const basePad = isMobile ? 8 : 14;
 
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([ALL_KEY]));
+  // Which sections and groups are open is remembered, so the tree opens as it was left.
+  const [expanded, setExpanded] = useRememberedExpanded("godspeed:tree-open:people", () => [ALL_KEY]);
+  const revealSelected = useRevealSelected(setExpanded);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
@@ -636,9 +639,13 @@ export function PeopleTree({
 
   // Auto-expand the branches that contain the selected person so its highlight
   // is reachable (groups it belongs to + their ancestors, or the relevant
-  // virtual section). Mirrors NoteTree's ancestor auto-expand.
+  // virtual section). Mirrors NoteTree's ancestor auto-expand. Each branch is opened once per
+  // selection, once the person is found, so a refresh does not reopen what the person closed.
   useEffect(() => {
-    if (!selectedPersonId) return;
+    if (!selectedPersonId) {
+      revealSelected(null, []);
+      return;
+    }
     const parentById = new Map(groupLites.map((g) => [g.id, g.parent_group_id] as const));
     const keys = new Set<string>([ALL_KEY]);
     let inGroup = false;
@@ -656,22 +663,12 @@ export function PeopleTree({
           current = parentById.get(current) ?? null;
         }
       });
-    if (!inGroup) {
-      const person = knownPeople.find((p) => p.id === selectedPersonId);
-      if (person?.is_favorite) keys.add(FAVORITES_KEY);
-    }
-    setExpanded((current) => {
-      let changed = false;
-      const next = new Set(current);
-      keys.forEach((k) => {
-        if (!next.has(k)) {
-          next.add(k);
-          changed = true;
-        }
-      });
-      return changed ? next : current;
-    });
-  }, [selectedPersonId, memberships, groupLites, knownPeople]);
+    const person = knownPeople.find((p) => p.id === selectedPersonId);
+    // Not loaded yet: wait for the data that says where the person is.
+    if (!inGroup && !person) return;
+    if (!inGroup && person?.is_favorite) keys.add(FAVORITES_KEY);
+    revealSelected(selectedPersonId, keys);
+  }, [selectedPersonId, memberships, groupLites, knownPeople, revealSelected]);
 
   const toggle = useCallback((key: string) => {
     setExpanded((current) => {

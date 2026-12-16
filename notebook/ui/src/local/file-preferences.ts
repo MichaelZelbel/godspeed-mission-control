@@ -2,7 +2,9 @@ import {toast} from 'sonner';
 import {startupRequest} from './startup-request';
 // Storage is a disposable UI cache. Durable preferences are loaded from the file service first.
 let installed=false,values:Record<string,string>={},version:string|undefined,timer:any,writing=false,dirty=false;
-const durable=(key:string)=>/^(menerio|godspeed|collection|notes|people|world|sidebar|view|theme)/i.test(key)&&!/token|api[-_]key|supabase|session|auth|password/i.test(key);
+// Which tree sections are open is the view of one browser and changes on every click: kept out, so a
+// folder click is no notebook write (with history on every machine) and two windows never conflict.
+const durable=(key:string)=>/^(menerio|godspeed|collection|notes|people|world|sidebar|view|theme)/i.test(key)&&!/token|api[-_]key|supabase|session|auth|password/i.test(key)&&!/^godspeed:tree-open:/.test(key);
 async function persist(){
  if(writing)return;writing=true;dirty=false;
  try{const response=await fetch('/api/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({table:'settings',operation:'upsert',values:{id:'ui-preferences',preferences:{...values}},expected:version?{'ui-preferences':version}:{}}),keepalive:true});const result=await response.json();if(!response.ok)throw new Error(result.error);version=result.data[0]._hash;}

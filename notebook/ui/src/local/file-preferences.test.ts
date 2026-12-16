@@ -28,3 +28,16 @@ it('loads saved preferences, drops stale durable keys, and saves later durable c
  expect(saves[0].values.preferences).toEqual({'theme-mode':'light'});
  expect(saves[0].expected).toEqual({'ui-preferences':'h1'});
 });
+
+it('keeps which tree sections are open in this browser only, never in the notebook',async()=>{
+ localStorage.setItem('godspeed:tree-open:notes','["__favorites__"]');
+ const {hydrateFilePreferences}=await import('./file-preferences');
+ await hydrateFilePreferences();
+ expect(localStorage.getItem('godspeed:tree-open:notes')).toBe('["__favorites__"]');
+ vi.useFakeTimers();
+ localStorage.setItem('godspeed:tree-open:people','["__all__"]');
+ localStorage.setItem('godspeed:tree-open:collection:c1','[]');
+ localStorage.removeItem('godspeed:tree-open:notes');
+ await vi.advanceTimersByTimeAsync(300);
+ expect(queries.filter(q=>q.operation==='upsert')).toHaveLength(0);
+});
