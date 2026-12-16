@@ -21,6 +21,7 @@ import {
 
 import { Note, SemanticSearchResult, useDuplicateNote } from "@/hooks/useNotes";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useRememberedExpanded } from "@/hooks/useRememberedExpanded";
 import { cn } from "@/lib/utils";
 import { showToast } from "@/lib/toast";
 import {
@@ -690,7 +691,8 @@ export function NoteTree({
   const duplicateNote = useDuplicateNote();
   const depthStep = isMobile ? 8 : 14;
   const noteBasePad = isMobile ? 8 : 14;
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(["__root__"]));
+  // Which sections and folders are open is remembered, so the tree opens as it was left.
+  const [expanded, setExpanded] = useRememberedExpanded("godspeed:tree-open:notes", () => ["__root__"]);
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
 

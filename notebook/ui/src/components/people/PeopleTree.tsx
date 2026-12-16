@@ -48,6 +48,7 @@ import {
 } from "@/components/ui/context-menu";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useRememberedExpanded } from "@/hooks/useRememberedExpanded";
 import { useBulkSelect } from "@/components/notes/useBulkSelect";
 import type { Person } from "@/hooks/usePeople";
 import type { ContactGroupRow } from "@/hooks/useGroups";
@@ -552,7 +553,8 @@ export function PeopleTree({
   const depthStep = isMobile ? 8 : 14;
   const basePad = isMobile ? 8 : 14;
 
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([ALL_KEY]));
+  // Which sections and groups are open is remembered, so the tree opens as it was left.
+  const [expanded, setExpanded] = useRememberedExpanded("godspeed:tree-open:people", () => [ALL_KEY]);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 

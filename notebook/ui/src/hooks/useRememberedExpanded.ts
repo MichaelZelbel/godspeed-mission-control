@@ -1,0 +1,71 @@
+import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+
+// Which sections and folders of a tree are open, kept in the browser so a tree opens the way
+// it was left: after switching to another page and back, and after the app is reloaded.
+// Stored as a JSON array of keys. Nothing stored (or something unreadable) means the tree's
+// own defaults; an empty array means the person closed everything, and stays that way.
+// A browser that refuses site data never breaks the tree: it then just forgets on reload.
+
+interface Entry {
+  key: string | null;
+  open: Set<string>;
+  // Only a change the tree made is written back, so a tree nobody touched keeps
+  // following its defaults instead of freezing today's defaults into storage.
+  changed: boolean;
+}
+
+function readOpen(storageKey: string | null): Set<string> | null {
+  if (!storageKey) return null;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (raw == null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(parsed.filter((value): value is string => typeof value === "string"));
+  } catch {
+    return null;
+  }
+}
+
+function writeOpen(storageKey: string, open: Set<string>) {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify([...open]));
+  } catch {
+    // Storage refused or full: the tree keeps working, it only forgets on reload.
+  }
+}
+
+function load(storageKey: string | null, defaults: () => Iterable<string>): Entry {
+  return { key: storageKey, open: readOpen(storageKey) ?? new Set(defaults()), changed: false };
+}
+
+/**
+ * Like `useState<Set<string>>`, for the open sections of a tree, remembered under `storageKey`.
+ * A `null` key remembers nothing (the tree behaves as before). When the key changes, for
+ * example another collection, the set for the new key is read.
+ */
+export function useRememberedExpanded(
+  storageKey: string | null,
+  defaults: () => Iterable<string>,
+): [Set<string>, Dispatch<SetStateAction<Set<string>>>] {
+  const [entry, setEntry] = useState<Entry>(() => load(storageKey, defaults));
+
+  let current = entry;
+  if (entry.key !== storageKey) {
+    current = load(storageKey, defaults);
+    setEntry(current);
+  }
+
+  useEffect(() => {
+    if (entry.changed && entry.key) writeOpen(entry.key, entry.open);
+  }, [entry]);
+
+  const setOpen = useCallback<Dispatch<SetStateAction<Set<string>>>>((action) => {
+    setEntry((prev) => {
+      const next = typeof action === "function" ? action(prev.open) : action;
+      return next === prev.open ? prev : { key: prev.key, open: next, changed: true };
+    });
+  }, []);
+
+  return [current.open, setOpen];
+}

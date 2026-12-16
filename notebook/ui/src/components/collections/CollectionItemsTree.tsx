@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { useRememberedExpanded } from "@/hooks/useRememberedExpanded";
 import { parseInstant } from "@/lib/local-date";
 import {
   ContextMenu,
@@ -48,6 +49,8 @@ const DRAG_ITEM = "application/x-collection-item-id";
 const DRAG_FOLDER = "application/x-collection-folder-id";
 
 export interface CollectionItemsTreeProps {
+  /** The collection shown; which sections and folders are open is remembered per collection. */
+  collectionId?: string | null;
   items: ItemLite[];
   folders: FolderLite[];
   selectedItemId: string | null;
@@ -436,6 +439,7 @@ const SectionRow = memo(function SectionRow({
 });
 
 export function CollectionItemsTree({
+  collectionId,
   items,
   folders,
   selectedItemId,
@@ -454,8 +458,10 @@ export function CollectionItemsTree({
   const depthStep = 12;
   const basePad = 8;
 
-  const [expanded, setExpanded] = useState<Set<string>>(
-    () => new Set([FAVORITES_KEY, RECENT_KEY, ALL_KEY, SEARCH_KEY]),
+  // Which sections and folders are open is remembered per collection, so the tree opens as it was left.
+  const [expanded, setExpanded] = useRememberedExpanded(
+    collectionId ? `godspeed:tree-open:collection:${collectionId}` : null,
+    () => [FAVORITES_KEY, RECENT_KEY, ALL_KEY, SEARCH_KEY],
   );
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);

@@ -816,6 +816,7 @@ function CollectionItemsTree({
         </div>
       ) : (
         <CollectionItemsFolderTree
+          collectionId={collection?.id ?? null}
           items={treeItems}
           folders={folders}
           selectedItemId={selectedItemId ?? null}
