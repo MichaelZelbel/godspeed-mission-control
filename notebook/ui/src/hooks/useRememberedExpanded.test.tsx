@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { useRememberedExpanded } from "./useRememberedExpanded";
+import { useRememberedExpanded, useRevealSelected } from "./useRememberedExpanded";
 
 // The trees in the notebook (notes, people, a collection's items) used to forget which
 // sections were open as soon as the page was left or the app reloaded. This hook keeps them.
@@ -110,5 +110,33 @@ describe("a tree's open sections", () => {
       if (own) Object.defineProperty(window, "localStorage", own);
       else delete (window as { localStorage?: Storage }).localStorage;
     }
+  });
+});
+
+describe("opening the way to the selected item", () => {
+  const tree = () => renderHook(() => {
+    const [open, setOpen] = useRememberedExpanded(KEY, defaults);
+    return { open, setOpen, reveal: useRevealSelected(setOpen) };
+  });
+
+  it("opens each section once per selection, so one closed afterwards stays closed", () => {
+    const { result } = tree();
+    act(() => result.current.reveal("item-1", ["__all__", "folder:a"]));
+    expect(result.current.open.has("folder:a")).toBe(true);
+    toggle(result.current.setOpen, "folder:a");
+    act(() => result.current.reveal("item-1", ["__all__", "folder:a"]));
+    expect(result.current.open.has("folder:a")).toBe(false);
+    act(() => result.current.reveal("item-1", ["__all__", "folder:a", "folder:b"]));
+    expect(result.current.open.has("folder:b")).toBe(true);
+    expect(result.current.open.has("folder:a")).toBe(false);
+  });
+
+  it("opens them again when another item, or the same one later, is selected", () => {
+    const { result } = tree();
+    act(() => result.current.reveal("item-1", ["folder:a"]));
+    toggle(result.current.setOpen, "folder:a");
+    act(() => result.current.reveal(null, []));
+    act(() => result.current.reveal("item-1", ["folder:a"]));
+    expect(result.current.open.has("folder:a")).toBe(true);
   });
 });

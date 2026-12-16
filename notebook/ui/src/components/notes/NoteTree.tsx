@@ -21,7 +21,7 @@ import {
 
 import { Note, SemanticSearchResult, useDuplicateNote } from "@/hooks/useNotes";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { useRememberedExpanded } from "@/hooks/useRememberedExpanded";
+import { useRememberedExpanded, useRevealSelected } from "@/hooks/useRememberedExpanded";
 import { cn } from "@/lib/utils";
 import { showToast } from "@/lib/toast";
 import {
@@ -693,6 +693,7 @@ export function NoteTree({
   const noteBasePad = isMobile ? 8 : 14;
   // Which sections and folders are open is remembered, so the tree opens as it was left.
   const [expanded, setExpanded] = useRememberedExpanded("godspeed:tree-open:notes", () => ["__root__"]);
+  const revealSelected = useRevealSelected(setExpanded);
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
 
@@ -742,6 +743,10 @@ export function NoteTree({
     const selected = notes.find((note) => note.id === selectedId);
     return normalizePath(selected?.folder_path);
   }, [notes, selectedId]);
+  const selectedInMainList = useMemo(
+    () => !!selectedId && notes.some((note) => note.id === selectedId),
+    [notes, selectedId],
+  );
 
   // Favorites and Recent are derived from ONE pool (the main list plus the
   // favorites query), so a note can never be visible in one virtual section
@@ -782,25 +787,27 @@ export function NoteTree({
     });
   }, [trashedNotes]);
 
-  // Auto-expand virtual roots when the selected note belongs there
+  // Auto-expand virtual roots when the selected note belongs there, once per selection, so
+  // a refresh of the lists does not reopen a section the person closed.
   useEffect(() => {
-    if (!selectedId) return;
+    if (!selectedId) {
+      revealSelected(null, []);
+      return;
+    }
     const inTrash = (trashedNotes ?? []).some((n) => n.id === selectedId);
     const inFavorites =
       !inTrash &&
       (favoriteNotes ?? []).some((n) => n.id === selectedId) &&
       !notes.some((n) => n.id === selectedId);
-    if (!inTrash && !inFavorites) return;
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (inTrash) next.add("__trash__");
-      if (inFavorites) next.add("__favorites__");
-      return next;
-    });
-  }, [selectedId, trashedNotes, favoriteNotes, notes]);
+    if (inTrash) revealSelected(selectedId, ["__trash__"]);
+    if (inFavorites) revealSelected(selectedId, ["__favorites__"]);
+  }, [selectedId, trashedNotes, favoriteNotes, notes, revealSelected]);
 
+  // All Notes and the folders down to the open folder or the selected note. All Notes is
+  // opened only when something inside it needs showing, so a closed All Notes stays closed.
   useEffect(() => {
-    const requiredKeys = new Set<string>(["__root__"]);
+    const requiredKeys = new Set<string>();
+    if (selectedInMainList || activeFolderPath) requiredKeys.add("__root__");
     collectAncestorPaths(activeFolderPath).forEach((path) => requiredKeys.add(path));
     collectAncestorPaths(selectedFolderPath).forEach((path) => requiredKeys.add(path));
 
@@ -815,7 +822,7 @@ export function NoteTree({
       });
       return changed ? next : current;
     });
-  }, [activeFolderPath, selectedFolderPath]);
+  }, [activeFolderPath, selectedFolderPath, selectedInMainList, setExpanded]);
 
   const toggleFolder = useCallback((path: string) => {
     const key = path || "__root__";

@@ -22,14 +22,15 @@ const note = (id: string, title: string, is_favorite: boolean): any => ({
   created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z",
 });
 const notes = [note("n-fav", "Starred plan", true), note("n-other", "Plain note", false)];
-const tree = () => render(
+const gone = { ...note("n-gone", "Thrown away", false), is_trashed: true, trashed_at: "2026-12-02T10:00:00Z" };
+const tree = (more: Record<string, unknown> = {}) => (
   <MemoryRouter>
     <NoteTree notes={notes} folderPaths={[]} selectedId={null} activeFolderPath={null} onSelectNote={noop}
-      onSelectFolder={noop} onCreateNoteInFolder={noop} onCreateFolderInFolder={noop} onMoveNote={noop} />
-  </MemoryRouter>,
+      onSelectFolder={noop} onCreateNoteInFolder={noop} onCreateFolderInFolder={noop} onMoveNote={noop} {...more} />
+  </MemoryRouter>
 );
 // The favorite shows once under All Notes; a second time once Favorites is open.
-const timesShown = () => screen.queryAllByText("Starred plan").length;
+const timesShown = (title = "Starred plan") => screen.queryAllByText(title).length;
 
 describe("the notes tree", () => {
   afterEach(() => {
@@ -38,23 +39,40 @@ describe("the notes tree", () => {
   });
 
   it("keeps Favorites open after leaving the page and coming back", () => {
-    const first = tree();
+    const first = render(tree());
     expect(timesShown()).toBe(1);
     fireEvent.click(screen.getByRole("button", { name: /Favorites/ }));
     expect(timesShown()).toBe(2);
     first.unmount();
 
-    tree();
+    render(tree());
     expect(timesShown()).toBe(2);
   });
 
-  it("keeps Favorites closed again once it was closed", () => {
-    const first = tree();
-    fireEvent.click(screen.getByRole("button", { name: /Favorites/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Favorites/ }));
+  it("keeps All Notes closed after leaving the page and coming back", () => {
+    const first = render(tree());
+    expect(timesShown("Plain note")).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All Notes" }));
+    expect(timesShown("Plain note")).toBe(0);
     first.unmount();
 
-    tree();
-    expect(timesShown()).toBe(1);
+    render(tree());
+    expect(timesShown("Plain note")).toBe(0);
+  });
+
+  it("still opens All Notes to show the selected note", () => {
+    window.localStorage.setItem("godspeed:tree-open:notes", "[]");
+    render(tree({ selectedId: "n-other" }));
+    expect(timesShown("Plain note")).toBe(1);
+  });
+
+  it("keeps Trash closed when the lists refresh while a note in it is selected", () => {
+    const view = render(tree({ selectedId: "n-gone", trashedNotes: [gone] }));
+    expect(timesShown("Thrown away")).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: /Trash/ }));
+    expect(timesShown("Thrown away")).toBe(0);
+
+    view.rerender(tree({ selectedId: "n-gone", trashedNotes: [{ ...gone }] }));
+    expect(timesShown("Thrown away")).toBe(0);
   });
 });

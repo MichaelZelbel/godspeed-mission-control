@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { useRememberedExpanded } from "@/hooks/useRememberedExpanded";
+import { useRememberedExpanded, useRevealSelected } from "@/hooks/useRememberedExpanded";
 import { parseInstant } from "@/lib/local-date";
 import {
   ContextMenu,
@@ -463,6 +463,7 @@ export function CollectionItemsTree({
     collectionId ? `godspeed:tree-open:collection:${collectionId}` : null,
     () => [FAVORITES_KEY, RECENT_KEY, ALL_KEY, SEARCH_KEY],
   );
+  const revealSelected = useRevealSelected(setExpanded);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
@@ -509,27 +510,28 @@ export function CollectionItemsTree({
 
   const searching = searchQuery.trim().length > 0;
 
-  // Auto-expand ancestors of the selected item so its row is reachable.
+  // Auto-expand ancestors of the selected item so its row is reachable, once per selection
+  // (after the item has loaded), so a refresh does not reopen a folder the person closed.
   useEffect(() => {
-    if (!selectedItemId) return;
+    if (!selectedItemId) {
+      revealSelected(null, []);
+      return;
+    }
     const selected = items.find((i) => i.id === selectedItemId);
     if (!selected) return;
     const parentByFolder = new Map(
       folders.map((f) => [f.id, f.parent_folder_id] as const),
     );
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      next.add(ALL_KEY);
-      let cur: string | null | undefined = selected.folder_id ?? null;
-      const seen = new Set<string>();
-      while (cur && !seen.has(cur)) {
-        seen.add(cur);
-        next.add(`folder:${cur}`);
-        cur = parentByFolder.get(cur) ?? null;
-      }
-      return next;
-    });
-  }, [selectedItemId, items, folders]);
+    const keys = [ALL_KEY];
+    let cur: string | null | undefined = selected.folder_id ?? null;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      keys.push(`folder:${cur}`);
+      cur = parentByFolder.get(cur) ?? null;
+    }
+    revealSelected(selectedItemId, keys);
+  }, [selectedItemId, items, folders, revealSelected]);
 
   const toggleSection = useCallback((key: string) => {
     setExpanded((prev) => {
