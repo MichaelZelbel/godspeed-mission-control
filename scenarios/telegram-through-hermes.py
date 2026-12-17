@@ -219,13 +219,90 @@ def question_case(case, args, events):
         pass  # the loop is a daemon thread's: StepButtons' own watcher runs on it until this process ends
 
 
+_telegram_for_hermes = []  # a folder holding python-telegram-bot for Hermes' own processes, when it had none
+
+
+def telegram_library_for_hermes(args):
+    """Hermes sends a routine's words to Telegram from a process of its own (no gateway) through python-telegram-bot.
+    A gateway always has that library; the Hermes of a scenario machine, installed without a gateway, may not
+    (its Telegram adapter then logs "MarkdownV2 parse failed ... NoneType"), and the delivery of the brief fails.
+    Where the library cannot be imported, its pure-Python wheel is taken from PyPI into a folder of its own, which
+    the Hermes processes get on their path. Returns that folder, or "" when none was needed or none could be had."""
+    import subprocess
+    if _telegram_for_hermes:
+        return _telegram_for_hermes[0]
+    probe = subprocess.run([sys.executable, "-c", "import telegram, telegram.ext"], capture_output=True, text=True,
+                           env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (args.source, os.environ.get("PYTHONPATH", "")) if p)))
+    folder = ""
+    if probe.returncode != 0:
+        try:
+            import io
+            import urllib.request
+            import zipfile
+            with urllib.request.urlopen("https://pypi.org/pypi/python-telegram-bot/json", timeout=60) as response:
+                releases = json.load(response)["releases"]
+            versions = sorted((tuple(int(x) for x in v.split(".")), v) for v in releases
+                              if v.count(".") == 2 and v.split(".")[0] == "22" and all(x.isdigit() for x in v.split(".")))
+            wheel = next(f for f in releases[versions[-1][1]] if f["filename"].endswith("py3-none-any.whl"))
+            with urllib.request.urlopen(wheel["url"], timeout=120) as response:
+                data = response.read()
+            folder = os.path.join(args.home, ".scenario-python-telegram-bot")
+            zipfile.ZipFile(io.BytesIO(data)).extractall(folder)
+            sys.stderr.write("the Hermes here has no python-telegram-bot; using %s from PyPI for its own processes\n" % wheel["filename"])
+        except Exception as error:
+            sys.stderr.write("the Hermes here has no python-telegram-bot and none could be fetched (%s)\n" % error)
+            folder = ""
+    _telegram_for_hermes.append(folder)
+    return folder
+
+
+def scrub(text):
+    """Text for the log and the public evidence folder: nothing that looks like a key, a token or a password."""
+    import re
+    text = re.sub(r"\d{6,}:[A-Za-z0-9_-]{20,}", "<bot token>", str(text))
+    text = re.sub(r"\b(sk|pk|ghp|gho|xox[a-z])-?[A-Za-z0-9_-]{16,}", "<key>", text)
+    return re.sub(r"(?i)((?:api[_-]?key|token|secret|password|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+", r"\1<hidden>", text)
+
+
+def explain_failure(args, job, words, done):
+    """Why a brief run failed, from what Hermes itself kept: the command's own output, the job's last status, error and
+    delivery error in cron/jobs.json, and the tail of the newest output file of the job in cron/output. Written to
+    the driver's log (the scenario's evidence), scrubbed. Returns it as one text."""
+    lines = ["`hermes %s` ended with %s" % (" ".join(words), done.returncode if done is not None else "no result")]
+    if done is not None:
+        for name, value in (("its output", done.stdout), ("its error output", done.stderr)):
+            if (value or "").strip():
+                lines.append("%s: %s" % (name, value.strip()[-1500:]))
+    try:
+        with open(os.path.join(args.home, "cron", "jobs.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        for entry in (data.get("jobs") if isinstance(data, dict) else data) or []:
+            if entry.get("id") == job:
+                for key, value in entry.items():
+                    if key.startswith("last_") or "error" in key or key in ("execution_success", "state", "enabled"):
+                        lines.append("job %s: %s" % (key, json.dumps(value, default=str)[:600]))
+    except Exception as error:
+        lines.append("cron/jobs.json could not be read (%s)" % error)
+    folder = os.path.join(args.home, "cron", "output", str(job))
+    try:
+        newest = sorted((os.path.join(folder, n) for n in os.listdir(folder)), key=os.path.getmtime)[-1]
+        with open(newest, encoding="utf-8", errors="replace") as f:
+            lines.append("the job's newest output file (%s): %s" % (os.path.basename(newest), f.read()[-2000:]))
+    except Exception:
+        lines.append("the job left no output file in cron/output/%s" % job)
+    text = scrub("\n".join(lines))
+    sys.stderr.write("--- why the brief run failed ---\n%s\n--- end ---\n" % text)
+    return text
+
+
 def hermes_cli(args, *words):
     """One `hermes` command, run as its own process with this assistant's Python and source, the stand-in Bot
     API as every Bot's address (the product's own sitecustomize.py does that, as on a server), and no
     gateway anywhere: the way the notebook runs `hermes cron tick` itself every minute."""
     import subprocess
     env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
-               PYTHONPATH=os.pathsep.join(p for p in (args.source, args.assistant_files, os.environ.get("PYTHONPATH", "")) if p))
+               PYTHONPATH=os.pathsep.join(p for p in (args.source, args.assistant_files, telegram_library_for_hermes(args),
+                                                       os.environ.get("PYTHONPATH", "")) if p))
     env.pop("HERMES_SESSION_PLATFORM", None)
     return subprocess.run([sys.executable, "-c",
                            "import sys; from hermes_cli.main import main; sys.argv = ['hermes'] + sys.argv[1:]; main()", *words],
@@ -269,18 +346,21 @@ def brief_case(case, args, bot_api):
                           "--script", "godspeed-morning-brief.py", "--deliver", "telegram:" + chat,
                           "--failure-deliver", "local", "--workdir", args.home)
         if made.returncode != 0 or not job_id():
-            raise SystemExit("case %s: Hermes did not take the brief job (%s)" % (case["name"], (made.stderr or made.stdout)[-300:]))
+            explain_failure(args, None, ("cron", "create"), made)
+            raise SystemExit("case %s: Hermes did not take the brief job (%s)" % (case["name"], scrub((made.stderr or made.stdout)[-300:])))
     job = job_id()
     if os.path.exists(kept):
         os.remove(kept)
     for words in (("cron", "run", job), ("cron", "tick")):
         done = hermes_cli(args, *words)
         if done.returncode != 0:
-            raise SystemExit("case %s: `hermes %s` failed (%s)" % (case["name"], " ".join(words), (done.stderr or done.stdout)[-300:]))
+            why = explain_failure(args, job, words, done)
+            raise SystemExit("case %s: `hermes %s` failed: %s" % (case["name"], " ".join(words), why.replace("\n", " | ")[-600:]))
     try:
         with open(kept, encoding="utf-8") as f:
             return f.read(), job
     except OSError:
+        explain_failure(args, job, ("cron", "run", "+ tick"), None)  # the routine's program never ran
         return None, job
 
 
