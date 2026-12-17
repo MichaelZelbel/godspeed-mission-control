@@ -297,6 +297,11 @@ def brief_case(case, args, bot_api):
     job = job_id()
     if os.path.exists(kept):
         os.remove(kept)
+    if case.get("new_day"):  # the routine's once-a-day memory, as if this were another morning
+        try:
+            os.remove(os.path.join(args.home, "godspeed-brief-sticker.json"))
+        except OSError:
+            pass
     for words in (("cron", "run", job), ("cron", "tick")):
         done = hermes_cli(args, *words)
         if done.returncode != 0:

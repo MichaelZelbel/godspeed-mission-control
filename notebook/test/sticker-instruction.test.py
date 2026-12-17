@@ -102,6 +102,26 @@ class StickerSentence(unittest.TestCase):
         self.addCleanup(os.environ.pop, "GODSPEED_SCHEDULED_RUN", None)
         self.assertIsNone(self.context.on_pre_llm_call(user_message="x", platform="telegram", session_id="s"))
 
+    def registered(self, loaded):
+        """The plugin registered the way Hermes does: a context that says which plugins are loaded."""
+        calls = []
+        ctx = types.SimpleNamespace(register_hook=lambda *a: calls.append(a), has_plugin=lambda name: name in loaded)
+        self.context.register(ctx)
+        return ctx
+
+    def test_a_plugin_module_that_hermes_has_not_loaded_gives_no_sentence(self):
+        # A module stays in sys.modules after the plugin is disabled or unloaded.
+        self.stickers()
+        self.registered(loaded=("godspeed-context",))
+        self.assertNotIn(SENTENCE, self.told())
+        self.registered(loaded=("godspeed-context", "hermes-telegram-stickers"))
+        self.assertIn(SENTENCE, self.told())
+
+    def test_a_context_that_cannot_say_which_plugins_are_loaded_leaves_it_to_the_module(self):
+        self.stickers()
+        self.context.register(types.SimpleNamespace(register_hook=lambda *a: None))
+        self.assertIn(SENTENCE, self.told())
+
 
 if __name__ == "__main__":
     unittest.main()

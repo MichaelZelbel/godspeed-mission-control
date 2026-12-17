@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';
 import {installStarter} from '../core/starter-workspace.mjs';
 import {readConfigValue,configList} from '../core/hermes-config.mjs';
+import {parseDocument} from '../vendor/yaml/index.mjs';
 import {PLUGIN,STICKER_SETS,stickerChoice,withStickerChoice,stickerStatus,saveStickers} from '../core/sticker-settings.mjs';
 
 // STICKERS IN SETTINGS (2.0.0-beta.45.3, ticket 03). Four choices: Speedy (the default), Bit, Mochi and
@@ -79,7 +80,8 @@ test('settings from a hand install are the current choice and stay until another
  assert.deepEqual(stickerChoice(own),{choice:'own',set:'my_own_set_by_somebody'});
  assert.equal(stickerChoice(own.replace('my_own_set_by_somebody','MOCHI')).choice,'mochi','the plugin reads the name in any case');
  const picked=withStickerChoice(own,'bit').text;
- assert.equal(settingsAt(picked,'set'),'"bit"');assert.equal(settingsAt(picked,'tags'),'"yay=🎉"','their own tags stay');
+ assert.equal(settingsAt(picked,'set'),'"bit"');assert.equal(settingsAt(picked,'tags'),null,'their own tags are taken out: they were made for their own set (withStickerChoice answers them as tags)');
+ assert.equal(withStickerChoice(own,'bit').tags,'"yay=🎉"');
  assert.equal(settingsAt(picked,'platforms'),'[telegram, cron]');
 });
 
@@ -147,4 +149,74 @@ test('with Off the plugin sends nowhere, and with a set picked again it sends ag
  assert.equal(back.reply,true);assert.equal(back.set,'mochi_by_GodspeedStickersBot');assert.notEqual(back.send_tag,'off: platforms setting');
  const kept=plugin(t,withStickerChoice(withStickerChoice(`plugins:\n  entries:\n    ${PLUGIN}:\n      settings:\n        platforms: [telegram, cron]\n`,'off').text,'bit',{before:'[telegram, cron]'}).text);
  assert.equal(kept.reply,true);
+});
+
+// WHAT A SAVE READS BACK AS (review of 2.0.0-beta.45.3). The values are read with a real YAML parser, as the plugin's
+// own settings reader would see them, and a file in a form that cannot be edited in place is refused, never "saved".
+const yamlSetting=(text,name)=>{const doc=parseDocument(text);assert.deepEqual(doc.errors,[],'the file is valid YAML');const entry=(((doc.toJS()||{}).plugins||{}).entries||{})[PLUGIN]||{};return (entry.settings||{})[name];};
+const forms={
+ 'a flow mapping for the plugin':`plugins:\n  enabled: ["${PLUGIN}"]\n  entries:\n    ${PLUGIN}: {enabled: true}\n`,
+ 'a flow mapping for the settings':`plugins:\n  entries:\n    ${PLUGIN}:\n      settings: {set: bit}\n`,
+ 'quoted plugin keys':`"plugins":\n  "entries":\n    "${PLUGIN}":\n      "settings":\n        set: "bit"\n`,
+ 'four spaces of indentation':`plugins:\n    entries:\n        ${PLUGIN}:\n            settings:\n                set: bit\n`,
+ 'a block list with a comment':`plugins:\n  entries:\n    ${PLUGIN}:\n      settings:\n        platforms:\n          - telegram # mine\n          - cron\n`,
+ 'a list over several lines':`plugins:\n  entries:\n    ${PLUGIN}:\n      settings:\n        platforms: [telegram,\n          cron]\n`,
+};
+for(const [name,owner] of Object.entries(forms))test('a file with '+name+' is saved so the plugin reads it back, or is refused and left as it was',t=>{
+ for(const choice of ['off','bit','speedy']){
+  const {home,state}=setup(t);withToken(home);
+  fs.writeFileSync(path.join(home,'config.yaml'),owner);
+  let saved;try{saved=saveStickers({home,state,choice});}catch(error){assert.match(error.message,/was not saved/);assert.equal(config(home),owner,'the file is as it was');continue;}
+  const text=config(home);
+  if(choice==='off')assert.match(String(yamlSetting(text,'platforms')),/none/,name+' off');
+  else{assert.equal(String(yamlSetting(text,'set')??'speedy').toLowerCase(),choice,name+' '+choice);assert.doesNotMatch(String(yamlSetting(text,'platforms')),/none/);}
+  assert.equal(saved.choice,choice);
+ }
+});
+
+test('a flow mapping the editor cannot reach is refused with a plain sentence, not reported as saved',t=>{
+ const {home,state}=setup(t);withToken(home);
+ const owner=forms['a flow mapping for the settings'];fs.writeFileSync(path.join(home,'config.yaml'),owner);
+ assert.throws(()=>saveStickers({home,state,choice:'off'}),/was not saved.*Nothing was changed/);
+ assert.equal(config(home),owner);assert.equal(stickerStatus({home,state}).choice,'bit');
+});
+
+test('the choice is read as the plugin reads it: the older config subtree and the environment count too',t=>{
+ const {home,state}=setup(t);
+ withToken(home);
+ const legacy=`plugins:\n  entries:\n    ${PLUGIN}:\n      config:\n        set: mochi\n        platforms: none\n`;
+ assert.deepEqual(stickerChoice(legacy),{choice:'off',set:'mochi'});
+ assert.equal(stickerChoice('',{STICKERS_SET:'bit'}).choice,'bit');
+ assert.equal(stickerChoice('',{STICKERS_PLATFORMS:'telegram,none'}).choice,'off');
+ assert.equal(stickerChoice(`plugins:\n  entries:\n    ${PLUGIN}:\n      settings:\n        set: bit\n`,{STICKERS_SET:'mochi'}).choice,'bit','a setting wins over the environment');
+ fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=123:fictional\nSTICKERS_SET=mochi\nSTICKERS_PLATFORMS=none\n');
+ assert.deepEqual(stickerStatus({home,state}),{available:true,choice:'off',set:'mochi',sets:STICKER_SETS},'Settings shows what the plugin will do');
+});
+
+test('going back from an Off that is still in effect elsewhere writes platforms telegram, so the stickers really come back',t=>{
+ for(const [where,files] of [['the older config subtree',{config:`plugins:\n  entries:\n    ${PLUGIN}:\n      config:\n        platforms: none\n`}],['the environment',{env:'STICKERS_PLATFORMS=none\n'}]]){
+  const {home,state}=setup(t);
+  fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=123:fictional\n'+(files.env||''));
+  if(files.config)fs.writeFileSync(path.join(home,'config.yaml'),files.config);
+  assert.equal(stickerStatus({home,state}).choice,'off',where);
+  assert.equal(saveStickers({home,state,choice:'bit'}).choice,'bit',where);
+  assert.equal(String(yamlSetting(config(home),'platforms')).toLowerCase(),'telegram',where);
+ }
+});
+
+test('the owner\'s own tags are set aside when their own set gives way to Speedy, Bit or Mochi',t=>{
+ const {home,state}=setup(t);withToken(home);
+ fs.writeFileSync(path.join(home,'config.yaml'),`plugins:\n  entries:\n    ${PLUGIN}:\n      settings:\n        set: my_own_set\n        tags: "yay=🎉,hmm=🤔"\n`);
+ assert.equal(stickerStatus({home,state}).choice,'own');
+ assert.equal(saveStickers({home,state,choice:'bit'}).choice,'bit');
+ assert.equal(yamlSetting(config(home),'tags'),undefined,'the tags are out of the config, so done, copy and morning are known tags again');
+ assert.equal(JSON.parse(fs.readFileSync(path.join(state,'stickers.json'),'utf8')).tags_aside,'"yay=🎉,hmm=🤔"','and kept where the owner can get them back');
+ // Tags on a published set are the owner's choice and stay.
+ fs.writeFileSync(path.join(home,'config.yaml'),`plugins:\n  entries:\n    ${PLUGIN}:\n      settings:\n        set: speedy\n        tags: "yay=🎉"\n`);
+ saveStickers({home,state,choice:'mochi'});
+ assert.equal(yamlSetting(config(home),'tags'),'yay=🎉');
+});
+
+test('Bit and Mochi are described in words that are true of them: they name no look the repository does not hold',()=>{
+ for(const id of ['bit','mochi'])assert.match(STICKER_SETS.find(s=>s.id===id).words,/sticker set.*same moods as Speedy/);
 });

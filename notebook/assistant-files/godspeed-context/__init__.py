@@ -342,12 +342,28 @@ def waiting_step_block(message, session_id):
 # in the modules Hermes loaded (as godspeed-charm finds it) and asked where it sends and which tags it
 # knows, so the sentence follows what Settings, Stickers chose (Off is platforms: none), and the
 # owner's own tags if they replaced "done".
+# A plugin module stays in sys.modules after Hermes disables or unloads it, so the module alone does not mean
+# the plugin is active: where the context offers has_plugin (current Hermes), it must also say it is loaded,
+# as the sticker plugin itself asks of godspeed-reply. Older Hermes has no has_plugin: the module alone decides.
 STICKERS = "hermes-telegram-stickers"
+_ctx = None  # the context register() was given, to ask has_plugin at call time
 STICKER_SENTENCE = "[godspeed-sticker] When a reply reports that a job your owner asked for is finished, end it with [[sticker:done]]."
+
+
+def sticker_plugin_active():
+    has_plugin = getattr(_ctx, "has_plugin", None)
+    if callable(has_plugin):
+        try:
+            return bool(has_plugin(STICKERS))
+        except Exception:
+            return False
+    return True
 
 
 def sticker_block(platform):
     if str(platform or "") != "telegram":
+        return None
+    if not sticker_plugin_active():
         return None
     for module in list(sys.modules.values()):
         try:
@@ -420,6 +436,8 @@ _buttons = _step_buttons()
 
 
 def register(ctx):
+    global _ctx
+    _ctx = ctx
     ctx.register_hook("pre_llm_call", on_pre_llm_call)
     if _buttons is not None and callable(getattr(ctx, "register_telegram_handler", None)):
         ctx.register_telegram_handler(_buttons.factory)
