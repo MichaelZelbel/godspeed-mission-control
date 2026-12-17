@@ -310,8 +310,12 @@ async function claimedStart({root,env,fetchImpl,find,spawnImpl,command,now}){
 // The last step of an update start.mjs took over (native-start-script.mjs), once the new notebook
 // answers: what the installer does after its own restart worked. The stage files the update was
 // read from take the place of the old ones, the copy made before it stays and older ones go
-// (upgrade-copies.mjs), and of the versions only this one and the one before it stay.
-export async function settle({root,made,now=()=>new Date()}){
+// (upgrade-copies.mjs), and of the versions only this one and the one before it stay. And the chat
+// starts again when the add-ons it loads changed (#1568, scripts/restart-gateway-after-wiring.mjs): the
+// installer ran inside the notebook's service, which restarted right after it, so a restart started
+// there would have been stopped with it. Here the service runs on.
+const restartChat=async({root})=>(await import('../scripts/restart-gateway-after-wiring.mjs')).restartChatAfterWiring({root});
+export async function settle({root,made,now=()=>new Date(),chat=restartChat}){
   root=path.resolve(root);
   const state=runtime(root),current=nativeCommit(root);
   let previous='';try{previous=fs.readFileSync(path.join(state,'previous-version'),'utf8').trim();}catch{}
@@ -324,6 +328,8 @@ export async function settle({root,made,now=()=>new Date()}){
   const runtimeFolder=path.join(state,'runtime');
   for(const name of fs.existsSync(runtimeFolder)?fs.readdirSync(runtimeFolder):[])if(name.startsWith('.download.'))fs.rmSync(path.join(runtimeFolder,name),{recursive:true,force:true});
   fs.rmSync(path.join(state,'source'),{recursive:true,force:true});
+  // Never a reason for an update that worked to say it failed.
+  try{await chat({root});}catch{}
   const version=installedVersion({root});
   return writeStatus(root,{...readStatus(root),state:'updated',to:version,message:'Updated to '+version+'.'},now);
 }
