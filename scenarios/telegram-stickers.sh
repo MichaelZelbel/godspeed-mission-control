@@ -179,15 +179,24 @@ act() {
   # installer leaves out (its messaging extra): without it a delivery fails with "python-telegram-bot not installed.
   # Run: hermes pm install --extra telegram". So it is installed the way Hermes says and the way the notebook's
   # installer installs the speech extra (install-native-notebook.sh, install_local_stt), once, where it is missing.
-  if ! "$python" -c 'import telegram, telegram.ext' 2>/dev/null; then
+  # Seen the way Hermes sees it: its launcher runs the bare store Python and `import hermes_bootstrap` selects the
+  # dependency generation (the venv pm install made), so a plain `python -c "import telegram"` would not find it.
+  local see_telegram='import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import hermes_bootstrap
+except ImportError:
+    pass
+import telegram, telegram.ext'
+  if ! "$python" -I -c "$see_telegram" "$source" 2>/dev/null; then
     local hermes_bin=${GODSPEED_SCENARIO_HERMES:-$(command -v hermes 2>/dev/null || true)}
     [ -n "$hermes_bin" ] || hermes_bin=$HOME/.local/bin/hermes
     [ -x "$hermes_bin" ] || fail "no Hermes command to install its Telegram extra with ($hermes_bin)"
     say "Installing Hermes' Telegram extra: hermes pm install --extra telegram"
     "$hermes_bin" pm install --extra telegram >"$EVIDENCE/pm-install-telegram.log" 2>&1 ||
       { tail -n 5 "$EVIDENCE/pm-install-telegram.log" >&2; fail "Hermes could not install its Telegram extra (pm-install-telegram.log in the evidence folder)"; }
-    "$python" -c 'import telegram, telegram.ext' 2>/dev/null ||
-      fail "Hermes installed its Telegram extra, but its Python still cannot import python-telegram-bot"
+    "$python" -I -c "$see_telegram" "$source" 2>"$EVIDENCE/telegram-import.log" ||
+      { tail -n 3 "$EVIDENCE/telegram-import.log" >&2; fail "Hermes installed its Telegram extra, but its Python still cannot import python-telegram-bot"; }
   fi
   # The routine scripts the product installs into Hermes (routineFiles, writeRoutineFiles) and the install's
   # assistant files (whose sitecustomize.py sends a Hermes run as its own process to the stand-in Telegram).

@@ -226,17 +226,33 @@ def explain_failure(args, job, words, done):
 
 
 def hermes_cli(args, *words):
-    """One `hermes` command, run as its own process with this assistant's Python and source, the stand-in Bot
-    API as every Bot's address (the product's own sitecustomize.py does that, as on a server), and no
-    gateway anywhere: the way the notebook runs `hermes cron tick` itself every minute."""
+    """One `hermes` command, run as its own process the way Hermes' own launcher starts it (hermes_cli/_launchers.py,
+    runtime_command): the assistant's bare store Python in isolated mode, the source folder first on the path, and
+    `import hermes_bootstrap` before the entry point. The bootstrap is what selects the dependency generation (the
+    venv `hermes pm install` made, hermes_bootstrap -> pm.environments.activate_dependencies), so python-telegram-bot
+    installed there is seen exactly as Hermes sees it; a bare `python -c "import telegram"` does not see it. The
+    install's sitecustomize.py (every Bot's address is the stand-in Bot API, as on a server) is loaded after the
+    bootstrap and before anything imports telegram. No gateway runs: this is the way the notebook runs
+    `hermes cron tick` itself every minute."""
     import subprocess
-    env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
-               PYTHONPATH=os.pathsep.join(p for p in (args.source, args.assistant_files,
-                                                       os.environ.get("PYTHONPATH", "")) if p))
+    code = (
+        "import importlib.util, os, runpy, sys\n"
+        "os.environ.pop('PYTHONPATH', None)\n"
+        "sys.path.insert(0, %r)\n"
+        "try:\n"
+        "    import hermes_bootstrap\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "site_file = os.path.join(%r, 'sitecustomize.py')\n"
+        "if %r and os.path.isfile(site_file):\n"
+        "    spec = importlib.util.spec_from_file_location('godspeed_sitecustomize', site_file)\n"
+        "    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        "runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)\n"
+    ) % (args.source, args.assistant_files, args.assistant_files)
+    env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     env.pop("HERMES_SESSION_PLATFORM", None)
-    return subprocess.run([sys.executable, "-c",
-                           "import sys; from hermes_cli.main import main; sys.argv = ['hermes'] + sys.argv[1:]; main()", *words],
-                          env=env, capture_output=True, text=True, timeout=300, cwd=args.home)
+    return subprocess.run([sys.executable, "-I", "-c", code, *words], env=env, capture_output=True, text=True,
+                          timeout=300, cwd=args.home)
 
 
 def brief_case(case, args, bot_api):
