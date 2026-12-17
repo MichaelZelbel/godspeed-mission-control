@@ -30,6 +30,12 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.45.3
+
+- Telegram stickers come with every server, switched on, with the Speedy set. When a reply ends with a sticker, you get the sticker itself and never a code in the text, and the reply still comes in the language you wrote in. If you installed the sticker add-on by hand, Godspeed takes it over and keeps your settings.
+- In Telegram, the morning brief comes with a "good morning" Speedy, and a yes-or-no question with buttons comes with a "Do you copy?" Speedy, sent silently just before the words so your phone buzzes once.
+- **Settings** > **Stickers** (shown once Telegram is connected) lets you pick Speedy, Bit or Mochi, or switch stickers off. While they are on, a reply that says a job you asked for is finished ends with the "done" sticker.
+
 ## New in 2.0.0-beta.45.2
 
 - The notebook's trees remember which sections you opened: open Favorites in the notes tree, go to People and back or reopen the app, and it is still open. The same for every folder, the people tree's groups and each collection's sections; a section you closed stays closed. This is kept in the browser you use.
