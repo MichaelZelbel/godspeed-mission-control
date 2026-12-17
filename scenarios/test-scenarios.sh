@@ -6603,6 +6603,53 @@ node -e '
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/old-evidence/turns.json"
 refuses "evidence from a driver that kept no events" telegram-stickers "$TS/old-evidence" "kept no events"
 
+# ============================================================ no secret in the evidence
+# The evidence folder is uploaded as a public artifact; an assistant's settings file holds the AI's key
+# in the clear (model.api_key). copy_config_without_secrets (scenario-lib.sh) is the one way in.
+section 'secrets stay out of the evidence'
+SE=$TMP/secrets
+mkdir -p "$SE"
+cat >"$SE/config.yaml" <<'YAML'
+model:
+  provider: custom
+  api_key: "sk-ant-api03-FAKE-first-depth"
+  base_url: http://127.0.0.1:1/v1
+stt:
+  elevenlabs:
+    API_KEY: sk-ant-api03-FAKE-second-depth # a comment
+    token: 123456:FAKE-bot-token
+    model_id: scribe_v2
+auth:
+  password: hunter2-fake
+  client_secret: 'fake-secret'
+  key_env: SOME_NAME
+inline: {"api_key": "sk-ant-api03-FAKE-inline", "n": 1}
+plugins:
+  enabled: ["godspeed-reply", "hermes-telegram-stickers"]
+YAML
+if (SCENARIO=secrets-test; . "$HERE/scenario-lib.sh" >/dev/null 2>&1 </dev/null; copy_config_without_secrets "$SE/config.yaml" "$SE/copy.yaml"); then
+  if grep -qE 'FAKE|hunter2|sk-ant' "$SE/copy.yaml"; then
+    bad "a secret value survived copy_config_without_secrets: $(grep -E 'FAKE|hunter2|sk-ant' "$SE/copy.yaml" | head -n 1 | sed 's/:.*/: .../')"
+  else
+    ok "no secret value survives copy_config_without_secrets, at two depths and inline"
+  fi
+  if grep -q 'api_key: ""' "$SE/copy.yaml" && grep -q '^    API_KEY: ""$' "$SE/copy.yaml" && grep -q 'model_id: scribe_v2' "$SE/copy.yaml" &&
+    grep -q 'enabled: \["godspeed-reply", "hermes-telegram-stickers"\]' "$SE/copy.yaml"; then
+    ok "the copy keeps the key names and everything that is not a secret"
+  else
+    bad "the copy lost a key name or a value that is not a secret"
+  fi
+else
+  bad "copy_config_without_secrets could not be run"
+fi
+# A scenario that copies a settings file into the evidence with plain cp lets the AI key reach the public artifact.
+leaks=$(grep -nE '(^|[^_[:alnum:]])cp[[:space:]]+.*config[^[:space:]"]*\.ya?ml.*\$\{?EVIDENCE' "$ROOT"/scenarios/*.sh | grep -v 'test-scenarios.sh' || true)
+if [ -z "$leaks" ]; then
+  ok "no scenario copies a settings file into the evidence with plain cp"
+else
+  bad "a scenario copies a settings file into the evidence with plain cp, so the AI key reaches the public artifact: $(printf '%s' "$leaks" | head -n 1)"
+fi
+
 # ============================================================ every one of them, the same shape
 section 'every script'
 BASH_SCENARIOS=(settings-on-install night-tidy voice local-voice update-keeps-everything

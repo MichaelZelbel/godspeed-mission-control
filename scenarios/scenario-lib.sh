@@ -407,6 +407,18 @@ if(job)process.stdout.write(job.script);
 ' "$1" "$2" "$3" "$4" "$5"
 }
 
+# AN ASSISTANT'S SETTINGS FILE INTO THE EVIDENCE, WITH EVERY SECRET BLANKED. The evidence folder is
+# uploaded as a public artifact, and the settings file holds secrets in the clear (the AI's key as
+# model.api_key, tokens, passwords). A scenario never copies a settings file into $EVIDENCE with cp
+# (test-scenarios.sh fails on that); it calls this. Every line "name: value" whose name contains
+# api_key, token, secret, password or key, at any depth, in YAML, or a quoted "name": "value" pair on one line, keeps its name and gets
+# "" for its value, so the evidence still shows the shape. A name is judged without its case.
+copy_config_without_secrets() { # <settings file> <where in the evidence>
+  [ -f "$1" ] || return 1
+  sed -E -e 's/^([[:space:]]*(-[[:space:]]+)?["'"'"']?[A-Za-z0-9_.-]*([Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Kk][Ee][Yy])[A-Za-z0-9_.-]*["'"'"']?[[:space:]]*:)[[:space:]]*[^[:space:]#].*$/\1 ""/' \
+    -e 's/(["'"'"'][A-Za-z0-9_.-]*([Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Kk][Ee][Yy])[A-Za-z0-9_.-]*["'"'"'][[:space:]]*:[[:space:]]*)("[^"]*"|'"'"'[^'"'"']*'"'"')/\1""/g' "$1" >"$2"
+}
+
 # The file the evidence folder has to hold, or one plain sentence about what is missing.
 kept() { # <folder> <file> <what it should have been>
   [ -s "$1/$2" ] || fail "$2 is not in what the scenario kept: $3"

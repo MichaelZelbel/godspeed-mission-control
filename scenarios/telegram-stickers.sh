@@ -162,7 +162,7 @@ act() {
   fi
   # free-first.sh reruns this scenario in the same assistant home, so drop the free run's lines: the log must hold only this run's replies
   rm -f "$HERMES/logs/godspeed-reply.log"
-  cp "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
+  copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   say "Replies through the installed Hermes: $python (source ${source:-none})"
   "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" \
     --cases "$CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns.json" 2>"$EVIDENCE/drive.log" ||
