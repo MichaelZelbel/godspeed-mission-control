@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -335,6 +336,32 @@ def waiting_step_block(message, session_id):
     return STEP_RETRY_BLOCK
 
 
+# THE "DONE" STICKER (2.0.0-beta.45.3, ticket 03). The sticker plugin sends a sticker for a tag the
+# reply ends with and takes the tag out; the assistant has to be told when a "done" fits. One short
+# sentence, in a Telegram turn only, and only while the plugin would send it there: the plugin is found
+# in the modules Hermes loaded (as godspeed-charm finds it) and asked where it sends and which tags it
+# knows, so the sentence follows what Settings, Stickers chose (Off is platforms: none), and the
+# owner's own tags if they replaced "done".
+STICKERS = "hermes-telegram-stickers"
+STICKER_SENTENCE = "[godspeed-sticker] When a reply reports that a job your owner asked for is finished, end it with [[sticker:done]]."
+
+
+def sticker_block(platform):
+    if str(platform or "") != "telegram":
+        return None
+    for module in list(sys.modules.values()):
+        try:
+            if getattr(module, "NAME", None) != STICKERS or not callable(getattr(module, "strip_tags", None)):
+                continue
+            where = module.send_platforms()
+            if "telegram" in where or "*" in where:
+                return STICKER_SENTENCE if "done" in module.tags() else None
+            return None
+        except Exception:
+            continue  # a module whose attributes cannot be read, or a plugin that cannot say, gives no sentence
+    return None
+
+
 def on_pre_llm_call(**kwargs):
     try:
         # A scheduled run is not a conversation with the owner.
@@ -352,6 +379,10 @@ def on_pre_llm_call(**kwargs):
         try:
             if str(kwargs.get("platform") or "") == "telegram":
                 blocks.append(waiting_step_block(kwargs.get("user_message"), str(kwargs.get("session_id") or "")))
+        except Exception:
+            pass
+        try:
+            blocks.append(sticker_block(kwargs.get("platform")))
         except Exception:
             pass
         root = _mission_control()

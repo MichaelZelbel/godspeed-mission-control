@@ -16,6 +16,7 @@ import {routineRow} from './routine-row.mjs';
 import {AboutTab} from '@/components/settings/AboutTab';
 import {ConnectAI} from './ConnectAI';
 import {VoiceReplies} from './VoiceReplies';
+import {Stickers} from './Stickers';
 import {PhoneHealth} from './PhoneHealth';
 import {MorningBrief,BRIEF_LANGUAGES} from './MorningBrief';
 // A routine Settings offers: a kind's name, or {kind,label} with the original assistant.
@@ -101,6 +102,7 @@ export default function Control(){
     <TelegramSettings/>
     <WorkoutsSettings/>
     <VoiceReplies/>
+    <Stickers/>
     <PhoneHealth/>
     <details className="border rounded p-4"><summary>Privacy, suggestions and notifications</summary><AiVisibilitySettings/><AISuggestionPreferences/><Notifications/></details>
     <details id="connect-other-assistants" className="border rounded p-4"><summary>Connect other assistants</summary><ApiKeysManager/></details>
