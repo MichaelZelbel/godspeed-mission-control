@@ -146,6 +146,38 @@ def start_bot_api(set_file, events):
     return server, "http://127.0.0.1:%d" % server.server_address[1], token, spec["set"]
 
 
+def stand_in_telegram_library():
+    """The installed buttons code imports python-telegram-bot (CallbackQueryHandler, InlineKeyboardButton,
+    InlineKeyboardMarkup), which a real Telegram gateway always has, but the Hermes of a scenario machine need not
+    carry it: only the gateway imports it, and this driver stands in for the gateway. Where the library is
+    missing, a minimal stand-in of just those three classes is put in its place, so the installed buttons code and
+    its sticker send still run unchanged. Where it is there, the real one is used."""
+    try:
+        import telegram.ext  # noqa: F401
+        return
+    except ImportError:
+        pass
+    library = types.ModuleType("telegram")
+    extension = types.ModuleType("telegram.ext")
+
+    class InlineKeyboardButton:
+        def __init__(self, text, callback_data=None, **kw):
+            self.text, self.callback_data = text, callback_data
+
+    class InlineKeyboardMarkup:
+        def __init__(self, inline_keyboard):
+            self.inline_keyboard = inline_keyboard
+
+    class CallbackQueryHandler:
+        def __init__(self, callback, pattern=None, **kw):
+            self.callback, self.pattern = callback, pattern
+
+    library.InlineKeyboardButton, library.InlineKeyboardMarkup = InlineKeyboardButton, InlineKeyboardMarkup
+    extension.CallbackQueryHandler = CallbackQueryHandler
+    library.ext = extension
+    sys.modules["telegram"], sys.modules["telegram.ext"] = library, extension
+
+
 def question_case(case, args, events):
     """A waiting step's question, through the installed plugins: StepButtons posts it on a stand-in
     Telegram app whose bot records what it is sent next to the stickers. True when it was posted."""
@@ -153,6 +185,7 @@ def question_case(case, args, events):
     import threading
     chat = str(case.get("chat", "31415"))
     os.environ["TELEGRAM_ALLOWED_USERS"] = chat
+    stand_in_telegram_library()
     spec = importlib.util.spec_from_file_location(
         "scenario_step_buttons", os.path.join(args.home, "plugins", "godspeed-context", "step_buttons.py"))
     module = importlib.util.module_from_spec(spec)
