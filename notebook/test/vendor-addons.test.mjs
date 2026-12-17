@@ -114,3 +114,27 @@ test('a hand-added file whose name is not valid UTF-8 is reported by its escaped
   assert.equal(check.status,1,'a file the add-on does not carry must exit non-zero');
   assert.match(check.stdout,/lib\/latin1-\\xe9name\.md \(copied, not in the commit\)/);
 });
+
+test('the sticker plugin is copied from its repository\'s folder godspeed-stickers, and only its hermes-plugin folder is carried',t=>{
+  const f=fixture(t);
+  const repo=path.join(f.checkouts,'dev/godspeed-stickers');fs.mkdirSync(repo,{recursive:true});
+  git(repo,'init');git(repo,'config','user.email','fixture@example.com');git(repo,'config','user.name','fixture');
+  for(const file of ['hermes-plugin/__init__.py','hermes-plugin/plugin.yaml','hermes-plugin/README.md','packs/speedy/done.png','scripts/pack.py','tests/test_plugin.py','README.md','LICENSE']){
+    fs.mkdirSync(path.dirname(path.join(repo,file)),{recursive:true});fs.writeFileSync(path.join(repo,file),`content of ${file}`);
+  }
+  git(repo,'add','.');git(repo,'commit','--quiet','--message','pin');
+  const run=f.run(f.checkouts,'hermes-telegram-stickers');
+  assert.equal(run.status,0,run.stderr+run.stdout);
+  const pin=f.pins().find(entry=>entry.name==='hermes-telegram-stickers');
+  assert.deepEqual(pin.files,['hermes-plugin/README.md','hermes-plugin/__init__.py','hermes-plugin/plugin.yaml']);
+  assert.equal(pin.commit,git(repo,'rev-parse','HEAD').trim());
+  assert.equal(pin.license,'CC0-1.0');
+  assert.deepEqual(Object.keys(pin.hashes).sort(),pin.files);
+  const copy=path.join(f.product,'third-party/addons/hermes-telegram-stickers');
+  assert.equal(fs.existsSync(path.join(copy,'packs')),false,'no sticker pictures');
+  assert.equal(fs.existsSync(path.join(copy,'scripts')),false,'no publishing scripts');
+  const check=f.run('--check',f.checkouts);
+  assert.equal(check.status,0,check.stdout+check.stderr);
+  fs.writeFileSync(path.join(copy,'hermes-plugin/__init__.py'),'edited by hand');
+  assert.equal(f.run('--check',f.checkouts).status,1,'an edited copy is found');
+});

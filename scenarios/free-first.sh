@@ -11,7 +11,7 @@ set -u
 # The wrapper runs before the entry point can select its fixture on a pull request.
 if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ "$1" = bash ]; then
   case ${2:-} in
-    scenarios/update-keeps-everything.sh|scenarios/briefing-breaks-a-rule.sh|scenarios/brief-asked-in-chat.sh|scenarios/talk-prep-honest.sh|scenarios/telegram-language.sh|scenarios/plain-yes.sh|scenarios/what-was-that.sh|scenarios/first-day.sh)
+    scenarios/update-keeps-everything.sh|scenarios/briefing-breaks-a-rule.sh|scenarios/brief-asked-in-chat.sh|scenarios/talk-prep-honest.sh|scenarios/telegram-language.sh|scenarios/telegram-stickers.sh|scenarios/plain-yes.sh|scenarios/what-was-that.sh|scenarios/first-day.sh)
       export GODSPEED_SCENARIO_AI_FIXTURE=1 ;;
   esac
 fi

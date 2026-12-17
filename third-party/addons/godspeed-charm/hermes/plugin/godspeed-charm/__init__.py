@@ -566,8 +566,12 @@ def _compose(text, kwargs):
       as the coach composes with the voice filter: the voice filter when there is one (it hands
       on to the coach itself), else the coach's step. The coach's step runs once per turn, so its
       own later call adds nothing twice.
-    - the sticker plugin's tags, removed with its own strip_tags. It already sent the sticker in
-      its own call, from the original reply; only its returned text would have been lost.
+    - the sticker plugin's tags, removed with its own strip_tags. Where godspeed-reply is loaded,
+      the sticker plugin's own hook stands aside and its step on godspeed-reply's bus (run just
+      above, with the voice filter) sends the sticker and removes the tag; Hermes then also runs
+      godspeed-reply's own hook on the original reply, and the plugin sends a tag once per session
+      within 30 seconds, so one reply brings one sticker. Without godspeed-reply the plugin's own
+      hook sent it, from the original reply, and only its returned text would have been lost.
     """
     payload = dict(kwargs, response_text=text)
     voice = getattr(_output_bus, "voice_transform", None)

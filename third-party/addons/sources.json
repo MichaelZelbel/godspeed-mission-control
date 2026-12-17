@@ -403,6 +403,26 @@
     "activation": "Explicit setup only. No connector or outward action is enabled by packaging."
   },
   {
+    "name": "hermes-telegram-stickers",
+    "commit": "c09e7f8136d6faa14e04b489066ad82ddef3cbe9",
+    "license": "CC0-1.0",
+    "files": [
+      "hermes-plugin/README.md",
+      "hermes-plugin/__init__.py",
+      "hermes-plugin/after-install.md",
+      "hermes-plugin/plugin.yaml",
+      "hermes-plugin/sticker_sender.py"
+    ],
+    "hashes": {
+      "hermes-plugin/README.md": "aec7a83e93a89a36774c61af61f6012f09d01dd431c4a78eb295e4af3e181eaa",
+      "hermes-plugin/__init__.py": "4dd66c4b0c91c34b332ef46203b9ee012cd1731ccfc313f020f08e3e76246a6a",
+      "hermes-plugin/after-install.md": "524ee49989862c898666af3e7ecbbab1486f69f5713531d7380e134a3dea74aa",
+      "hermes-plugin/plugin.yaml": "221f4e1047e1eaa9ae05e8e6659f2b9799444ec05f09f379272ccc734e7c8a5a",
+      "hermes-plugin/sticker_sender.py": "e923ffcb213b56edad1dad60653f511bf54ea167ff1be2112f5e711ae7c44ed9"
+    },
+    "activation": "Explicit setup only. No connector or outward action is enabled by packaging."
+  },
+  {
     "name": "mc-phone",
     "commit": "db0b5f671fdd2c03d2203325766086e423c0dac8",
     "license": "MIT",

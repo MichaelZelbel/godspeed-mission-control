@@ -343,6 +343,38 @@ class Reply(unittest.TestCase):
             self.say("bad%d" % n, JOURNAL[0])
             self.assertEqual(self.send("bad%d" % n, draft), self.mod.NOTICE["en"] + "\n\n" + draft)
 
+    def test_a_sticker_tag_is_shielded_like_code_and_never_judged_as_a_word(self):
+        # [[sticker:done]] is an instruction to the sticker plugin; "done" is an English word, so left
+        # in a German draft it counted as a word of it, and in a German translation as a kept English
+        # word (kept-a-word), which forced the stricter second try that drops or translates the tag.
+        draft = "Alles klar, das ist gespeichert. Woran merkst du, dass es fertig ist?\n\n[[sticker:done]]"
+        held, kept = self.mod._protect(draft)
+        self.assertEqual(kept, ["[[sticker:done]]"])
+        self.assertNotIn("sticker", held)
+        self.assertEqual(self.mod._protect("Fertig [[ Sticker : thanks ]] [[sticker:ok]]")[1],
+                         ["[[ Sticker : thanks ]]", "[[sticker:ok]]"])
+        english = "Got it, that is saved. What does done look like?\n\n" + "{{1}}"
+        self.table[held] = english
+        self.save_table()
+        self.say("s", JOURNAL[0])
+        sent = self.send("s", draft)
+        self.assertEqual(sent, "Got it, that is saved. What does done look like?\n\n[[sticker:done]]")
+        self.assertEqual(len(self.requests()), 1, "the first translation was accepted")
+        self.assertEqual(self.log()[-1]["result"], "corrected")
+
+    def test_a_sticker_tag_is_not_counted_by_rejection(self):
+        draft = "Alles klar, das ist erledigt und gespeichert.\n\n[[sticker:done]]"
+        answer = "All right, that is finished and saved.\n\n[[sticker:done]]"
+        self.assertEqual(self.mod.rejection(answer, draft, "en", kept_word=True), "")
+        # The same words in a German answer: the tag's own word "done" does not make it "kept-a-word: English".
+        german = "Alles klar, das ist erledigt und gespeichert, danke für die Hilfe.\n\n[[sticker:done]]"
+        self.assertEqual(self.mod.rejection(german, "All right, that is finished.\n\n[[sticker:done]]", "de", kept_word=True), "")
+        self.assertNotIn("done", [w for w, _ in self.mod._words(german)])
+
+    def test_a_reply_without_a_tag_is_judged_as_before(self):
+        self.assertEqual(self.mod._protect("Alles klar.")[1], [])
+        self.assertTrue(self.mod.rejection("Done, and the rest too.", "Fertig, und der Rest auch.", "en", kept_word=True) == "")
+
     def test_a_cron_delivery_is_unchanged(self):
         self.say("job", JOURNAL[0], source="cron")
         self.assertEqual(self.send("job", DRAFT, platform="cron"), DRAFT)

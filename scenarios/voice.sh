@@ -114,7 +114,7 @@ act() {
   say "The key that may transcribe, saved in Settings the way a person saves it"
   save_the_key "$ELEVENLABS_TEST_KEY_STT" may
   settings_voice "$EVIDENCE/may-status.json"
-  cp "$HERMES/config.yaml" "$EVIDENCE/may-config.yaml" ||
+  copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/may-config.yaml" ||
     fail "the assistant has no settings file after Settings kept the key ($HERMES/config.yaml is not there)"
 
   local found python source extra=()
@@ -133,7 +133,7 @@ act() {
   say "The key that may not transcribe, saved the way a person replaces their key"
   save_the_key "$ELEVENLABS_TEST_KEY_NO_STT" maynot
   settings_voice "$EVIDENCE/maynot-status.json"
-  cp "$HERMES/config.yaml" "$EVIDENCE/maynot-config.yaml" ||
+  copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/maynot-config.yaml" ||
     fail "the assistant has no settings file after Settings kept the second key ($HERMES/config.yaml is not there)"
 }
 

@@ -47,11 +47,15 @@ URL = re.compile(r"https?://[^\s<>()\[\]]+|www\.[^\s<>()\[\]]+")
 CODE = re.compile(r"```.*?```|`[^`\n]+`", re.S)
 QUOTE = re.compile(r'"[^"\n]{2,}"|“[^”\n]{2,}”|„[^“”\n]{2,}[“”]|«[^»\n]{2,}»')
 MEDIA = re.compile(r"^[ \t]*MEDIA:[^\n]*$", re.M)
+# [[sticker:done]]: an instruction to the sticker plugin (hermes-telegram-stickers), not words of the
+# reply. Its tag name is an English word ("done", "morning", "thanks"), so it must neither count as a
+# word of the reply nor be translated; the plugin's own pattern allows the same spaces.
+STICKER = re.compile(r"\[\[\s*sticker\s*:\s*[A-Za-z0-9_-]+\s*\]\]", re.I)
 
 
 def _plain(text, keep=()):
     """The text without its protected parts: code, links, media lines and quotes, except the `keep` patterns."""
-    for pattern in (CODE, URL, MEDIA, QUOTE):
+    for pattern in (CODE, STICKER, URL, MEDIA, QUOTE):
         if pattern in keep:
             continue
         text = pattern.sub(" ", text)
