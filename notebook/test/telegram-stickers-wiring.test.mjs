@@ -70,3 +70,12 @@ test('another enabled plugin with its own transform_llm_output is still named, a
  assert.ok(line.includes('my-transformer'),result.stderr);
  assert.ok(!line.includes(NAME),line);
 });
+
+test('the plugin is put in place from a finished copy, and no half-made copy is left beside it',t=>{
+ const {root,home}=setup(t);
+ assert.equal(wire(root,home).status,0);
+ const left=fs.readdirSync(path.join(home,'plugins')).filter(n=>n.startsWith(NAME));
+ assert.deepEqual(left,[NAME],'only the plugin folder is there');
+ assert.ok(fs.existsSync(path.join(home,'plugins',NAME,'__init__.py')));
+ assert.match(fs.readFileSync(wireScript,'utf8'),/renameSync\(fresh,stickers\)/,'it is renamed into place');
+});

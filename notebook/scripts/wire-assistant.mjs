@@ -183,9 +183,14 @@ atomic(path.join(home,'plugins','godspeed-reply','model-command.txt'),modelComma
 // the one the Telegram gateway holds, read through Hermes. Where Telegram is not connected the plugin
 // loads, sends nothing and only removes the tags.
 {
- const stickers=path.join(home,'plugins','hermes-telegram-stickers');
+ // Copied beside it first and renamed into place, the old folder removed only once the new one is
+ // complete: an interrupted wiring never leaves an enabled plugin without a folder (which would also fail
+ // the daily Hermes update's plugins doctor step).
+ const stickers=path.join(home,'plugins','hermes-telegram-stickers'),fresh=stickers+'.new-'+process.pid;
+ fs.rmSync(fresh,{recursive:true,force:true});
+ fs.cpSync(path.join(kit,'third-party','addons','hermes-telegram-stickers','hermes-plugin'),fresh,{recursive:true,filter:source=>!/__pycache__/.test(source)});
  fs.rmSync(stickers,{recursive:true,force:true});
- fs.cpSync(path.join(kit,'third-party','addons','hermes-telegram-stickers','hermes-plugin'),stickers,{recursive:true,filter:source=>!/__pycache__/.test(source)});
+ fs.renameSync(fresh,stickers);
 }
 // THE NIGHT CHAT TIDY-UP'S COMMAND (assistant-files/godspeed-chat-tidy): /godspeed-chat-tidy runs the
 // gateway's own /compress for the owner's chat, which the night routine dispatches.
