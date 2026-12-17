@@ -6545,9 +6545,11 @@ telegram_stickers_good() { # <folder>
    {"kind": "text", "chat_id": "31415", "text": "Shall I send the finished report to Anna today?", "buttons": ["Yes", "No"]}]},
  "waiting-question-again": {"delivered": true, "events": [
    {"kind": "text", "chat_id": "31415", "text": "Shall I also move the tests to Friday?", "buttons": ["Yes", "No"]}]},
- "morning-brief": {"delivered": true, "events": [
+ "morning-brief": {"delivered": true, "kept": "Good morning. The report is finished and the tests move to Friday.\n\nOne thing needs your yes today.", "events": [
    {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
-   {"kind": "text", "chat_id": "31415", "text": "Good morning\\. The report is finished and the tests move to Friday\\.\n\nOne thing needs your yes today\\."}]},
+   {"kind": "text", "chat_id": "31415", "text": "Cronjob Response: Morning brief\n\\-\\-\\-\n\nGood morning\\. The report is finished and the tests move to Friday\\.\n\nOne thing needs your yes today\\."}]},
+ "morning-brief-again": {"delivered": true, "kept": "Good morning. A second brief on the same day, which brings no second sticker.", "events": [
+   {"kind": "text", "chat_id": "31415", "text": "Cronjob Response: Morning brief\n\\-\\-\\-\n\nGood morning\\. A second brief on the same day, which brings no second sticker\\."}]},
  "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
 }
 JSON
@@ -6659,6 +6661,18 @@ node -e '
   t["morning-brief"].events[1].text = "Good morning\\.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-reworded/turns.json"
 refuses "a morning brief whose words were changed" telegram-stickers "$TS/brief-reworded" "the morning brief's words were changed"
+copy "$TS/good" "$TS/brief-sticker-twice"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["morning-brief-again"].events.unshift(t["morning-brief"].events[0]);
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-twice/turns.json"
+refuses "a second brief the same day that brought a second sticker" telegram-stickers "$TS/brief-sticker-twice" "a second brief the same day brought a second morning sticker"
+copy "$TS/good" "$TS/brief-other-words"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["morning-brief"].kept = "Another text than the brief.";
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-other-words/turns.json"
+refuses "a routine that kept other words than the case's brief" telegram-stickers "$TS/brief-other-words" "the morning brief's words were changed"
 
 # ============================================================ no secret in the evidence
 # The evidence folder is uploaded as a public artifact; an assistant's settings file holds the AI's key

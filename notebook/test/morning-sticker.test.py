@@ -1,141 +1,162 @@
-"""The morning "morning" sticker (notebook/assistant-files/godspeed-cron-provider.py): sent silently, once per
-day's brief, before Hermes delivers the brief to Telegram. The routine's wrapper script marks a brief it
-printed (morning-brief-routine.test.mjs); this holds the delivery's side, with stand-ins for Hermes' scheduler
-and for the hermes-telegram-stickers plugin. Everything here is made up."""
+"""The morning sticker (release 2.0.0-beta.45.3): the morning brief routine's script
+(core/routine-scripts/godspeed_routines.py, send_morning_sticker) sends the "morning" sticker itself, just
+before it prints a real brief, so it comes whichever way Hermes runs the routine: the gateway's ticker or the
+notebook's own `hermes cron tick`. The sticker plugin is a stand-in that records what it was asked, the
+brief's program is a stand-in, every name is made up. Run from morning-sticker.test.mjs, or:
+python morning-sticker.test.py [-v]"""
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
-import time
-import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROVIDER = os.path.join(HERE, "..", "assistant-files", "godspeed-cron-provider.py")
-SCRIPT = "godspeed-morning-brief.py"
-OWNER = "31415"
+NOTEBOOK = os.path.join(HERE, "..")
+
+# The plugin as the routine loads it: its sender takes a config reader, send_tag answers in outcome words.
+PLUGIN = """NAME = "hermes-telegram-stickers"
+import json, os
+class sender:
+    reader = None
+    @staticmethod
+    def use_config(get):
+        sender.reader = get
+def send_tag(tag, **kw):
+    home = os.environ["PLUGIN_RECORD"]
+    with open(home, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"tag": tag, "kw": kw, "set": sender.reader("set", "default") if sender.reader else None,
+                            "token": os.environ.get("TELEGRAM_BOT_TOKEN")}) + "\\n")
+    with open(home + ".outcome", encoding="utf-8") as f:
+        return f.read().strip()
+"""
+BRIEF = "import sys\nif '--failed' in sys.argv:\n    %s\nelse:\n    %s\n"
 
 
-def stand_ins():
-    for name in ("cron", "cron.scheduler_provider", "cron.scheduler", "gateway", "gateway.platforms",
-                 "gateway.platforms.base", "cron.scheduler_delivery"):
-        sys.modules[name] = types.ModuleType(name)
-    sys.modules["cron"].scheduler = sys.modules["cron.scheduler"]
-    sys.modules["cron.scheduler_provider"].InProcessCronScheduler = type("Built", (), {})
-    scheduler = sys.modules["cron.scheduler"]
-    scheduler._normalize_deliver_value = lambda d: d
-    scheduler._delivery_lane_value = lambda job, *, for_failure=False: job["lane"]
-    scheduler._resolve_delivery_targets = lambda job, *, for_failure=False: job.get("targets", [])
-    return scheduler
-
-
-class Stickers(types.ModuleType):
-    NAME = "hermes-telegram-stickers"
-
-    def __init__(self, order, outcome="sent"):
-        super().__init__("stickers_stand_in")
-        self.order, self.outcome, self.calls = order, outcome, []
-        self.strip_tags = lambda text: text
-
-    def send_tag(self, tag, **kw):
-        self.calls.append((tag, kw))
-        self.order.append("sticker")
-        if isinstance(self.outcome, Exception):
-            raise self.outcome
-        return self.outcome
-
-
-class MorningSticker(unittest.TestCase):
+class Sticker(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.dir.cleanup)
-        self.home = os.path.join(self.dir.name, "home")
-        plugin = os.path.join(self.home, "plugins", "godspeed_notebook")
-        os.makedirs(plugin)
-        self.mark = os.path.join(self.home, "godspeed-brief-sticker.json")
-        scheduler = stand_ins()
-        self.order = []
-        # Hermes' own delivery, which the notebook's wrapper goes around.
-        scheduler._deliver_result = lambda job, content, adapters=None, loop=None, *, for_failure=False: self.order.append("brief")
-        with open(PROVIDER, encoding="utf-8") as source, open(os.path.join(plugin, "__init__.py"), "w", encoding="utf-8") as out:
-            out.write(source.read())
-        spec = importlib.util.spec_from_file_location("godspeed_notebook", os.path.join(plugin, "__init__.py"))
-        self.provider = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.provider)
-        # What the notebook's own scripts do is not under test here.
-        self.provider.record_result = lambda job, content, for_failure=False: (None, [])
-        self.provider.mark_delivered = lambda job, content, receipts, for_failure=False: None
-        self.deliver = self.provider.wrap_delivery(scheduler._deliver_result)
-        self.job = {"id": "j1", "name": "Morning brief", "script": SCRIPT, "deliver": "telegram", "lane": "telegram",
-                    "targets": [{"platform": "telegram", "chat_id": OWNER, "thread_id": None}]}
+        self.root = tempfile.mkdtemp(prefix="godspeed-morning-sticker-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.home = os.path.join(self.root, ".hermes")
+        folder = os.path.join(self.home, "plugins", "hermes-telegram-stickers")
+        os.makedirs(folder)
+        os.makedirs(os.path.join(self.home, "cron"))
+        with open(os.path.join(folder, "__init__.py"), "w", encoding="utf-8") as f:
+            f.write(PLUGIN)
+        self.record = os.path.join(self.root, "record.jsonl")
+        self.outcome("sent")
+        os.environ["PLUGIN_RECORD"] = self.record
+        self.addCleanup(os.environ.pop, "PLUGIN_RECORD", None)
+        self.addCleanup(os.environ.pop, "TELEGRAM_BOT_TOKEN", None)
+        self.jobs("telegram:4711")
+        with open(os.path.join(self.home, ".env"), "w", encoding="utf-8") as f:
+            f.write("TELEGRAM_BOT_TOKEN=123:made-up\nTELEGRAM_HOME_CHANNEL=-100200\n")
+        with open(os.path.join(self.home, "config.yaml"), "w", encoding="utf-8") as f:
+            f.write("plugins:\n  entries:\n    hermes-telegram-stickers:\n      settings:\n        set: bit\n")
+        spec = importlib.util.spec_from_file_location("godspeed_routines_%d" % id(self),
+                                                      os.path.join(NOTEBOOK, "core", "routine-scripts", "godspeed_routines.py"))
+        self.routines = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.routines)
+        self.routines.FAILED_THIS_RUN = False
 
-    def mark_pending(self, day="2026-12-17", at=None):
-        with open(self.mark, "w", encoding="utf-8") as f:
-            json.dump({"pending": True, "day": day, "at": time.time() if at is None else at}, f)
+    def outcome(self, words):
+        with open(self.record + ".outcome", "w", encoding="utf-8") as f:
+            f.write(words)
 
-    def stickers(self, outcome="sent"):
-        module = Stickers(self.order, outcome)
-        sys.modules["stickers_stand_in"] = module
-        self.addCleanup(sys.modules.pop, "stickers_stand_in", None)
-        return module
+    def jobs(self, deliver):
+        with open(os.path.join(self.home, "cron", "jobs.json"), "w", encoding="utf-8") as f:
+            json.dump({"jobs": [{"name": "other", "script": "x.py", "deliver": "local"},
+                                {"name": "Morning brief", "script": "godspeed-morning-brief.py", "deliver": deliver}]}, f)
 
-    def test_the_morning_sticker_goes_silently_before_the_brief_once_a_day(self):
-        stickers = self.stickers()
-        self.mark_pending()
-        self.assertIsNone(self.deliver(self.job, "Good morning."))
-        self.assertEqual(self.order, ["sticker", "brief"])
-        self.assertEqual(stickers.calls, [("morning", {"platform": "telegram", "chat_id": OWNER, "thread_id": None, "silent": True})])
-        self.assertIsNone(self.deliver(self.job, "Good morning."))
-        self.assertEqual(self.order, ["sticker", "brief", "brief"], "the same brief delivered again brings no second sticker")
-        with open(self.mark, encoding="utf-8") as f:
-            kept = json.load(f)
-        self.assertEqual((kept.get("pending"), kept.get("stickered")), (False, "2026-12-17"))
+    def config(self, own="sys.stdout.write('Your made-up morning brief.\\n')", failed="sys.exit(1)"):
+        script = os.path.join(self.root, "stand-in-brief.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(BRIEF % (failed, own))
+        return {"root": self.root, "home": self.home, "timezone": "Europe/Berlin", "node": sys.executable, "brief": script,
+                "brief_words": os.path.join(NOTEBOOK, "core", "brief-words.json"), "bin": os.path.join(self.home, "bin"),
+                "tools": self.root, "coach": "", "coach_app": ""}
 
-    def test_a_brief_the_routine_did_not_mark_brings_none(self):
-        stickers = self.stickers()
-        self.assertIsNone(self.deliver(self.job, "This morning's brief could not be written."))
-        self.assertEqual((self.order, stickers.calls), (["brief"], []))
+    def sent(self):
+        if not os.path.exists(self.record):
+            return []
+        with open(self.record, encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
 
-    def test_a_stale_mark_brings_none(self):
-        stickers = self.stickers()
-        self.mark_pending(at=time.time() - 7 * 3600)
-        self.deliver(self.job, "Good morning.")
-        self.assertEqual((self.order, stickers.calls), (["brief"], []))
+    def test_a_printed_brief_brings_the_morning_sticker_silently_to_its_chat_with_the_chosen_set(self):
+        said = self.routines.brief(self.config())
+        self.assertEqual(said, "Your made-up morning brief.")
+        (call,) = self.sent()
+        self.assertEqual(call["tag"], "morning")
+        self.assertEqual((call["kw"]["platform"], call["kw"]["chat_id"], call["kw"]["thread_id"], call["kw"]["silent"]),
+                         ("telegram", "4711", None, True))
+        self.assertEqual(call["set"], "bit", "the settings are read from config.yaml the way Hermes reads them")
+        self.assertEqual(call["token"], "123:made-up", "the bot token comes from Hermes' .env")
 
-    def test_only_the_morning_brief_routine_and_never_a_failure_note(self):
-        stickers = self.stickers()
-        self.mark_pending()
-        self.deliver(dict(self.job, script="other.py"), "Something else.")
-        self.deliver(self.job, "A failure note.", for_failure=True)
-        self.assertEqual(stickers.calls, [])
+    def test_the_sticker_is_never_a_tag_in_the_words_that_are_kept_and_delivered(self):
+        said = self.routines.brief(self.config())
+        self.assertNotIn("[[sticker", said)
+        self.assertEqual(said, "Your made-up morning brief.")
 
-    def test_a_brief_for_the_notebook_alone_brings_none_and_keeps_the_mark(self):
-        stickers = self.stickers()
-        self.mark_pending()
-        self.deliver(dict(self.job, deliver="local", lane="local", targets=[]), "Good morning.")
-        self.assertEqual(stickers.calls, [])
-        with open(self.mark, encoding="utf-8") as f:
-            self.assertTrue(json.load(f)["pending"])
+    def test_the_home_channel_and_its_topic_are_used_when_the_job_says_telegram(self):
+        self.jobs("telegram")
+        with open(os.path.join(self.home, ".env"), "a", encoding="utf-8") as f:
+            f.write("TELEGRAM_HOME_CHANNEL_THREAD_ID=77\n")
+        self.routines.brief(self.config())
+        (call,) = self.sent()
+        self.assertEqual((call["kw"]["chat_id"], call["kw"]["thread_id"]), ("-100200", "77"))
 
-    def test_no_sticker_plugin_or_a_plugin_that_is_off_or_failing_leaves_the_brief_as_it_was(self):
-        self.mark_pending()
-        self.assertIsNone(self.deliver(self.job, "Good morning."))
-        self.assertEqual(self.order, ["brief"])
-        for outcome in ("off: platforms setting", "failed: boom", "no-token", RuntimeError("boom")):
-            with self.subTest(outcome=repr(outcome)):
-                self.order.clear()
-                self.stickers(outcome)
-                self.mark_pending()
-                self.assertIsNone(self.deliver(self.job, "Good morning."))
-                self.assertEqual(self.order, ["sticker", "brief"])
+    def test_a_job_that_goes_elsewhere_than_telegram_brings_no_sticker(self):
+        self.jobs("local")
+        self.routines.brief(self.config())
+        self.assertEqual(self.sent(), [])
 
-    def test_a_delivery_that_fails_is_still_reported_as_it_was(self):
-        self.stickers()
-        self.mark_pending()
-        sys.modules["cron.scheduler"]._deliver_result = lambda *a, **k: "Telegram refused it."
-        deliver = self.provider.wrap_delivery(sys.modules["cron.scheduler"]._deliver_result)
-        self.assertEqual(deliver(self.job, "Good morning."), "Telegram refused it.")
+    def test_once_a_day_a_second_brief_the_same_day_brings_none(self):
+        self.routines.brief(self.config())
+        self.routines.brief(self.config())
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_failed_send_does_not_use_up_the_day_and_is_logged_once(self):
+        self.outcome("failed: timed out")
+        errors = []
+        self.routines.sys = type("S", (), {"stderr": type("E", (), {"write": staticmethod(errors.append)})(), "executable": sys.executable,
+                                           "modules": sys.modules, "argv": sys.argv})
+        self.routines.brief(self.config())
+        self.routines.brief(self.config())
+        self.assertEqual(len(self.sent()), 2, "it tried again at the second run")
+        self.assertEqual(len([e for e in errors if "morning sticker" in e]), 1, "said once per process")
+        self.outcome("sent")
+        self.routines.brief(self.config())
+        self.routines.brief(self.config())
+        self.assertEqual(len(self.sent()), 3, "and the day is used up by the one that went")
+
+    def test_off_and_an_unknown_tag_use_the_day_up_so_nothing_is_tried_again(self):
+        for words in ("off: platforms setting", "unknown-tag"):
+            self.setUp()
+            self.outcome(words)
+            self.routines.brief(self.config())
+            self.routines.brief(self.config())
+            self.assertEqual(len(self.sent()), 1, words)
+
+    def test_a_failure_sentence_and_a_silent_run_bring_no_sticker(self):
+        self.routines.brief(self.config(own="sys.stderr.write('no AI\\n'); sys.exit(1)"))
+        self.routines.brief(self.config(own="sys.exit(0)"))
+        self.assertEqual(self.sent(), [])
+
+    def test_a_failed_run_after_a_stickered_morning_brings_none_either(self):
+        # An earlier mark must never put a sticker in front of a later failure sentence.
+        self.routines.brief(self.config())
+        self.routines.brief(self.config(own="sys.exit(1)"))
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_brief_written_before_its_run_was_stopped_brings_the_sticker(self):
+        self.routines.LIMIT = 2
+        self.routines.brief(self.config(own="import time; time.sleep(30)", failed="sys.stdout.write('Rescued made-up brief.\\n')"))
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_a_plugin_that_is_missing_or_raises_never_changes_the_brief(self):
+        shutil.rmtree(os.path.join(self.home, "plugins"))
+        self.assertEqual(self.routines.brief(self.config()), "Your made-up morning brief.")
 
 
 if __name__ == "__main__":

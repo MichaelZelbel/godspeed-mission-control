@@ -167,14 +167,13 @@ test('the Morning brief routine, as Hermes runs it, reads the goal cards on an i
 });
 
 // The routine's own script, as Hermes runs it: its Python, and the entry above replaced by a stand-in.
-function scripts(t,entry,{telegram=false,config={},before=null}={}){
+function scripts(t,entry,{telegram=false,config={}}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-script-')),home=path.join(root,'.hermes'),state=path.join(root,'.godspeed');
  t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
  const files=routineFiles({root,home,state,timezone:'Europe/Berlin'}),stub=path.join(root,'stand-in-brief.mjs');
  fs.writeFileSync(stub,entry);
  files['godspeed-routines.json']=JSON.stringify({...JSON.parse(files['godspeed-routines.json']),brief:stub,...config});
  fs.mkdirSync(path.join(home,'scripts'),{recursive:true});if(telegram)fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=123:abc\n');for(const [name,text] of Object.entries(files))fs.writeFileSync(path.join(home,'scripts',name),text);
- if(before)before(home);
  return {...spawnSync(python,[path.join(home,'scripts',BRIEF_SCRIPT)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:{...process.env,PYTHONIOENCODING:'utf-8'},timeout:120000}),root};
 }
 
@@ -192,25 +191,6 @@ test('a briefing sent to Telegram is never recorded as a synced chat message: it
  const run=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');",{telegram:true});
  assert.equal(run.status,0,run.stderr);
  assert.equal(fs.existsSync(path.join(run.root,'notebook','_system','conversation_messages')),false,'no message holds the briefing');
-});
-
-// THE "MORNING" STICKER (2.0.0-beta.45.3). The routine marks a brief it printed for delivery, once a day,
-// in godspeed-brief-sticker.json beside Hermes' own files; the delivery takes the mark and sends the
-// sticker (assistant-files/godspeed-cron-provider.py, morning-sticker.test.py). A failure sentence, a
-// silent run and a day that was stickered already leave no mark, and the mark never holds any words.
-test('the routine marks a brief it printed for delivery, once a day, and never a failure sentence or a silent run',{skip:!havePython&&'no Python here'},t=>{
- const markOf=run=>{const file=path.join(run.root,'.hermes','godspeed-brief-sticker.json');return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;};
- const printed=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');");
- assert.equal(printed.status,0,printed.stderr);
- const mark=markOf(printed);
- assert.equal(mark.pending,true);assert.match(mark.day,/^\d{4}-\d{2}-\d{2}$/);assert.ok(Math.abs(mark.at-Date.now()/1000)<300,'when it was made, in seconds');
- assert.deepEqual(Object.keys(mark).sort(),['at','day','pending'],'no words of the brief are kept in it');
- assert.equal(markOf(scripts(t,'process.exit(0);')),null,'a silent run');
- assert.equal(markOf(scripts(t,"console.error('no AI');process.exit(1);")),null,'a failure sentence');
- // The day was stickered already (the delivery took the mark): a second printed brief that day marks nothing.
- const again=scripts(t,"process.stdout.write('Your morning briefing, made up.\\n');",{before:home=>fs.writeFileSync(path.join(home,'godspeed-brief-sticker.json'),JSON.stringify({pending:false,stickered:mark.day,at:mark.at}))});
- assert.equal(again.status,0,again.stderr);
- assert.equal(markOf(again).pending,false);
 });
 
 // Since 2.0.0-beta.44 (ticket 17, #1465) a brief that could not be written tells the person in one sentence

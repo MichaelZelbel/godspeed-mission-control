@@ -5,5 +5,6 @@
  {"name": "steps-run-twice", "session": "twice", "user": "Thank you for saving my report", "draft": "You are welcome, the report is saved.\n\n[[sticker:thanks]]", "bus_first": true},
  {"name": "waiting-question", "kind": "question", "text": "Shall I send the finished report to Anna today?"},
  {"name": "waiting-question-again", "kind": "question", "text": "Shall I also move the tests to Friday?"},
- {"name": "morning-brief", "kind": "brief", "brief": "Good morning. The report is finished and the tests move to Friday.\n\nOne thing needs your yes today."}
+ {"name": "morning-brief", "kind": "brief", "brief": "Good morning. The report is finished and the tests move to Friday.\n\nOne thing needs your yes today."},
+ {"name": "morning-brief-again", "kind": "brief", "brief": "Good morning. A second brief on the same day, which brings no second sticker."}
 ]

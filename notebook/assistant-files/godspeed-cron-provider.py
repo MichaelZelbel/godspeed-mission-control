@@ -33,12 +33,9 @@ at once rather than retried without a count.
 
 import inspect
 import json
-import logging
 import os
 import subprocess
-import sys
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 
 from cron.scheduler_provider import InProcessCronScheduler as _BuiltIn
@@ -246,74 +243,6 @@ def handle_failure(job, content):
         return "Not delivered: the failure could not be kept in the notebook. %s" % error
 
 
-# THE "MORNING" STICKER (2.0.0-beta.45.3). The morning brief is a script routine, so Hermes delivers its
-# words as they are printed, with no reply hook in the way; this wrapper is where the delivery is known.
-# The routine's script (routine-scripts/godspeed_routines.py, brief) marks a brief it printed for delivery,
-# once per day, in BRIEF_STICKER; the delivery of the morning brief routine to Telegram takes that mark
-# and sends the current set's "morning" sticker first, silently, to the chat the brief goes to. A brief
-# that was not printed (a failure sentence, today's brief asked for in the chat) has no mark, so no
-# sticker. The sticker plugin is found in the modules Hermes loaded, as godspeed-charm finds it; where it
-# is absent or off, or the send fails, the brief goes out as it always did.
-BRIEF_SCRIPT = "godspeed-morning-brief.py"
-BRIEF_STICKER = os.path.join(HOME, "godspeed-brief-sticker.json")
-BRIEF_STICKER_FRESH = 6 * 3600  # seconds a mark counts after the routine made it
-STICKERS = "hermes-telegram-stickers"
-log = logging.getLogger("godspeed-notebook")
-
-
-def _sticker_plugin():
-    for module in list(sys.modules.values()):
-        try:
-            if (getattr(module, "NAME", None) == STICKERS and callable(getattr(module, "strip_tags", None))
-                    and callable(getattr(module, "send_tag", None))):
-                return module
-        except Exception:
-            continue  # a module whose attributes cannot be read is not the sticker plugin
-    return None
-
-
-def _telegram_chats(job):
-    """Where Hermes will deliver this job's brief on Telegram: (chat id, topic) once each, in its order."""
-    from cron import scheduler
-    chats = []
-    for target in scheduler._resolve_delivery_targets(job):
-        chat = (str(target.get("platform")).lower(), str(target.get("chat_id") or ""), target.get("thread_id"))
-        if chat[0] == "telegram" and chat[1] and chat[1:] not in [c[1:] for c in chats]:
-            chats.append(chat)
-    return [(chat, thread) for _, chat, thread in chats]
-
-
-def morning_sticker(job, for_failure=False):
-    """Sends the "morning" sticker for a morning brief the routine marked, before Hermes delivers it.
-    Never raises and never holds the brief back beyond the sticker plugin's own budget."""
-    try:
-        if for_failure or job.get("script") != BRIEF_SCRIPT:
-            return
-        with open(BRIEF_STICKER, encoding="utf-8") as f:
-            mark = json.load(f)
-        if not (isinstance(mark, dict) and mark.get("pending") is True and isinstance(mark.get("at"), (int, float))
-                and time.time() - mark["at"] < BRIEF_STICKER_FRESH):
-            return
-        plugin, chats = _sticker_plugin(), _telegram_chats(job)
-        if not plugin or not chats:
-            return  # the mark stays: a brief that goes to Telegram later today still brings its sticker
-        # The mark is taken before the sticker goes, so a second delivery of the same brief brings none.
-        taken = {"pending": False, "stickered": str(mark.get("day") or ""), "at": mark["at"]}
-        temporary = BRIEF_STICKER + ".tmp"
-        with open(temporary, "w", encoding="utf-8") as f:
-            json.dump(taken, f)
-        os.replace(temporary, BRIEF_STICKER)
-        for chat, thread in chats[:1]:
-            try:
-                outcome = plugin.send_tag("morning", platform="telegram", chat_id=chat, thread_id=thread or None, silent=True)
-            except Exception as error:
-                outcome = "raised: %s" % error
-            if outcome != "sent" and not str(outcome).startswith("off"):
-                log.warning("godspeed-notebook: the morning sticker was not sent (%s)", str(outcome)[:160])
-    except Exception:
-        pass
-
-
 def wrap_delivery(deliver):
     def deliver_recorded(job, content, *args, for_failure=False, **kwargs):
         if for_failure and _owner_failure(job):
@@ -321,8 +250,6 @@ def wrap_delivery(deliver):
         refused, receipts = record_result(job, content, for_failure)
         if refused:
             return refused
-        if isinstance(content, str) and content.strip():
-            morning_sticker(job, for_failure)
         failed = deliver(job, content, *args, for_failure=for_failure, **kwargs)
         if failed:
             return failed
