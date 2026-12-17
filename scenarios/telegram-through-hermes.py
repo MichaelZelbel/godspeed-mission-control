@@ -29,7 +29,7 @@ A case may instead be a "kind": "question" or "kind": "brief" (2.0.0-beta.45.3, 
             and the question with its Yes and No buttons are kept in order as the case's events. Two such
             cases in a row are two questions in one chat within ten minutes.
   brief     a morning brief as Hermes delivers it with NO gateway: the routine script the product installed
-            (HERMES_HOME/scripts/godspeed-morning-brief.py, its brief program a stand-in that prints "brief" and keeps
+            (the installed godspeed_routines.py, run by the scenario's own scenario-morning-brief.py, its brief program a stand-in that prints "brief" and keeps
             it) is the script of a job made with `hermes cron create`, and `hermes cron run` then `hermes cron tick`
             (the notebook's own per-minute command) run it and deliver its words to the stand-in Telegram, whose
             Bot is routed there by the install's sitecustomize.py (--assistant-files). "kept" is the text the stand-in
@@ -213,6 +213,15 @@ def explain_failure(args, job, words, done):
                         lines.append("job %s: %s" % (key, json.dumps(value, default=str)[:600]))
     except Exception as error:
         lines.append("cron/jobs.json could not be read (%s)" % error)
+    scripts = os.path.join(args.home, "scripts")
+    for name, label in (("scenario-brief-ran.json", "the brief program the run resolved"),
+                        ("godspeed-routines.json", "the installed routines config's own brief program")):
+        try:
+            with open(os.path.join(scripts, name), encoding="utf-8") as f:
+                data = json.load(f)
+            lines.append("%s: %s" % (label, json.dumps({k: data.get(k) for k in ("brief", "node")})))
+        except Exception:
+            lines.append("%s: not readable (%s)" % (label, name))
     folder = os.path.join(args.home, "cron", "output", str(job))
     try:
         newest = sorted((os.path.join(folder, n) for n in os.listdir(folder)), key=os.path.getmtime)[-1]
@@ -255,6 +264,10 @@ def hermes_cli(args, *words):
                           timeout=300, cwd=args.home)
 
 
+SCENARIO_BRIEF = "scenario-morning-brief.py"
+SCENARIO_BRIEF_SCRIPT = '# Written by the scenario (telegram-through-hermes.py), not by the notebook: the installed morning brief routine\n# (godspeed_routines.py, brief) run with the scenario\'s own brief program. The notebook that runs on this machine\n# writes godspeed-routines.json and godspeed-morning-brief.py again whenever its folders change, so neither can carry\n# the scenario\'s program; this file and its json are names the notebook does not know.\nimport json\nimport os\nimport sys\n\nHERE = os.path.dirname(os.path.abspath(__file__))\nsys.path.insert(0, HERE)\nimport godspeed_routines as routines\n\nwith open(os.path.join(HERE, "scenario-brief-program.json"), encoding="utf-8") as f:\n    PROGRAM = json.load(f)\ninstalled = routines.config\n\n\ndef config():\n    c = installed()\n    c["brief"] = PROGRAM["brief"]\n    with open(os.path.join(HERE, "scenario-brief-ran.json"), "w", encoding="utf-8") as f:\n        json.dump({"brief": c["brief"], "node": c.get("node")}, f)\n    return c\n\n\nroutines.config = config\n# The sticker looks for the job that runs the routine by its script\'s name: this job\'s.\nroutines.BRIEF_SCRIPT_NAME = os.path.basename(__file__)\nroutines.main("brief")\n'
+
+
 def brief_case(case, args, bot_api):
     """A morning brief as Hermes delivers it with no gateway: the INSTALLED routine script
     (HERMES_HOME/scripts/godspeed-morning-brief.py, which the scenario's shell installed with the product's own
@@ -263,7 +276,6 @@ def brief_case(case, args, bot_api):
     keeps it as the notebook would keep it. Returns (the text kept, the job's id)."""
     chat = str(case.get("chat", "31415"))
     scripts = os.path.join(args.home, "scripts")
-    config_file = os.path.join(scripts, "godspeed-routines.json")
     entry = os.path.join(args.home, "brief-stand-in.js")
     kept = os.path.join(args.home, "brief-kept.txt")
     with open(os.path.join(args.home, ".env"), "a", encoding="utf-8") as f:
@@ -271,11 +283,16 @@ def brief_case(case, args, bot_api):
     with open(entry, "w", encoding="utf-8") as f:
         f.write("const fs=require('fs');const text=%s;fs.writeFileSync(%s,text);process.stdout.write(text+'\\n');\n"
                 % (json.dumps(case["brief"]), json.dumps(kept)))
-    with open(config_file, encoding="utf-8") as f:
-        config = json.load(f)
-    config["brief"] = entry
-    with open(config_file, "w", encoding="utf-8") as f:
-        json.dump(config, f)
+    # The routine runs through a script and a json of the scenario's own (see SCENARIO_BRIEF_SCRIPT): the notebook
+    # running on this machine rewrites godspeed-routines.json and the installed brief script, which once put its real
+    # brief program, and the fixture AI's "did not answer", in place of the stand-in between this write and the run.
+    with open(os.path.join(scripts, SCENARIO_BRIEF), "w", encoding="utf-8") as f:
+        f.write(SCENARIO_BRIEF_SCRIPT)
+    with open(os.path.join(scripts, "scenario-brief-program.json"), "w", encoding="utf-8") as f:
+        json.dump({"brief": entry}, f)
+    ran = os.path.join(scripts, "scenario-brief-ran.json")
+    if os.path.exists(ran):
+        os.remove(ran)
     jobs_file = os.path.join(args.home, "cron", "jobs.json")
 
     def job_id():
@@ -283,13 +300,13 @@ def brief_case(case, args, bot_api):
             with open(jobs_file, encoding="utf-8") as f:
                 data = json.load(f)
             jobs = data.get("jobs") if isinstance(data, dict) else data
-            return next(j["id"] for j in jobs if os.path.basename(str(j.get("script") or "")) == "godspeed-morning-brief.py")
+            return next(j["id"] for j in jobs if os.path.basename(str(j.get("script") or "")) == SCENARIO_BRIEF)
         except Exception:
             return None
 
     if not job_id():
-        made = hermes_cli(args, "cron", "create", "0 7 * * *", "--no-agent", "--name", "Morning brief",
-                          "--script", "godspeed-morning-brief.py", "--deliver", "telegram:" + chat,
+        made = hermes_cli(args, "cron", "create", "0 7 * * *", "--no-agent", "--name", "Scenario morning brief",
+                          "--script", SCENARIO_BRIEF, "--deliver", "telegram:" + chat,
                           "--failure-deliver", "local", "--workdir", args.home)
         if made.returncode != 0 or not job_id():
             explain_failure(args, None, ("cron", "create"), made)
@@ -297,11 +314,25 @@ def brief_case(case, args, bot_api):
     job = job_id()
     if os.path.exists(kept):
         os.remove(kept)
+    if case.get("new_day"):  # the routine's once-a-day memory, as if this were another morning
+        try:
+            os.remove(os.path.join(args.home, "godspeed-brief-sticker.json"))
+        except OSError:
+            pass
     for words in (("cron", "run", job), ("cron", "tick")):
         done = hermes_cli(args, *words)
         if done.returncode != 0:
             why = explain_failure(args, job, words, done)
             raise SystemExit("case %s: `hermes %s` failed: %s" % (case["name"], " ".join(words), why.replace("\n", " | ")[-600:]))
+    try:
+        with open(ran, encoding="utf-8") as f:
+            resolved = json.load(f).get("brief")
+    except (OSError, ValueError):
+        resolved = None
+    if resolved != entry:
+        why = explain_failure(args, job, ("cron", "run", "+ tick"), None)
+        raise SystemExit("case %s: the routine did not run the scenario's brief program (it resolved %s) | %s"
+                         % (case["name"], scrub(resolved), why.replace("\n", " | ")[-600:]))
     try:
         with open(kept, encoding="utf-8") as f:
             return f.read(), job

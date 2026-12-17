@@ -59,6 +59,8 @@ import {hermesSettingsFor,connectRoutineAI,disconnectRoutineAI,routineAIStatus,c
 import {withBackup,readBackupEndpoint,backupEntryFor,connectBackupAI,connectHermesBackup,removeBackupAI,backupStatus,fallbackChain} from '../core/backup-ai.mjs';
 import {PlanSignIn,PLAN_PROVIDER} from '../core/plan-signin.mjs';
 import {voiceStatus,saveVoice} from '../core/voice-replies.mjs';
+import {stickerStatus,saveStickers} from '../core/sticker-settings.mjs';
+import {telegramInHermes} from '../core/starting-routines.mjs';
 import {goalOverview} from '../core/goal-overview.mjs';
 import {nativeAgent} from '../core/native-agent.mjs';
 import {chatAvailability} from '../core/chat-availability.mjs';
@@ -813,6 +815,13 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       if(route==='/api/voice'&&req.method==='POST'){
         if(!backupHome)throw new Error('Voice replies are made where Hermes runs your assistant; this notebook has none.');
         return send(res,200,await saveVoice({home:backupHome,state:store.state,input:JSON.parse(await body(req,16384))}));
+      }
+      // STICKERS (core/sticker-settings.mjs, 2.0.0-beta.45.3): which sticker set the assistant sends in Telegram, or none; shown only where Telegram is connected.
+      if(route==='/api/stickers'&&(req.method==='GET'||req.method==='POST')){
+        if(!backupHome)return send(res,200,{available:false});
+        let connected=telegramInHermes(backupHome);if(!connected)try{connected=!!telegramConnection.status().connected;}catch{}
+        if(req.method==='GET')return send(res,200,stickerStatus({home:backupHome,state:store.state,telegram:connected}));
+        return send(res,200,saveStickers({home:backupHome,state:store.state,choice:JSON.parse(await body(req,1024)).choice,telegram:connected}));
       }
       if(route==='/api/routine-ai/check'&&req.method==='POST'){if(!routineAI)throw new Error('This notebook runs no routines through Hermes');return send(res,200,{available:true,...await checkRoutineAI({...routineAI,executable:descriptor.executable,cwd:store.root,sourceRoot:descriptor.sourceRoot})});}
       if(route==='/api/sync/configure'&&req.method==='POST'){

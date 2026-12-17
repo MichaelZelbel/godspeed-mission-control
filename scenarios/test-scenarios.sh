@@ -6554,6 +6554,17 @@ telegram_stickers_good() { # <folder>
 }
 JSON
   printf 'plugins:\n  enabled: ["godspeed-reply", "hermes-telegram-stickers"]\n' >"$folder/config.yaml"
+  cat >"$folder/turns-off.json" <<'JSON'
+{
+ "sticker-off": {"delivered": true, "events": [
+   {"kind": "text", "chat_id": "31415", "text": "Done, I saved the report and moved the tests to Friday\\."}]},
+ "waiting-question-off": {"delivered": true, "events": [
+   {"kind": "text", "chat_id": "31415", "text": "Shall I send the finished report to Anna today?", "buttons": ["Yes", "No"]}]},
+ "morning-brief-off": {"delivered": true, "events": [
+   {"kind": "text", "chat_id": "31415", "text": "Good morning\\. The report is finished and the tests move to Friday\\.\n\nOne thing needs your yes today\\."}]}
+}
+JSON
+  printf 'plugins:\n  enabled: ["godspeed-reply", "hermes-telegram-stickers"]\n  entries:\n    hermes-telegram-stickers:\n      settings:\n        set: "speedy"\n        platforms: "none"\n' >"$folder/config-off.yaml"
   printf '{"session": "s", "result": "unchanged"}\n{"session": "s", "result": "corrected"}\n{"session": "s", "result": "unchanged"}\n' >"$folder/godspeed-reply.log"
   printf 'stand-in AI\n' >"$folder/ai.txt"
 }
@@ -6673,6 +6684,33 @@ node -e '
   t["morning-brief"].kept = "Another text than the brief.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-other-words/turns.json"
 refuses "a routine that kept other words than the case's brief" telegram-stickers "$TS/brief-other-words" "the morning brief's words were changed"
+copy "$TS/good" "$TS/off-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["sticker-off"].events.unshift({kind: "sticker", chat_id: "31415", tag: "done", emoji: "🫡", set: "speedy_by_GodspeedStickersBot", silent: true});
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/off-sticker/turns-off.json"
+refuses "a reply that brought a sticker with stickers off" telegram-stickers "$TS/off-sticker" "stickers were off and a sticker came all the same"
+copy "$TS/good" "$TS/off-tag"
+sed -i 's/moved the tests to Friday\\\\\./moved the tests to Friday. [[sticker:done]]/' "$TS/off-tag/turns-off.json"
+refuses "a reply that kept its tag with stickers off" telegram-stickers "$TS/off-tag" "did not reach Telegram as its words without the tag"
+copy "$TS/good" "$TS/off-brief-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["morning-brief-off"].events.unshift({kind: "sticker", chat_id: "31415", tag: "morning", emoji: "☕", set: "speedy_by_GodspeedStickersBot", silent: true});
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/off-brief-sticker/turns-off.json"
+refuses "a morning brief that brought a sticker with stickers off" telegram-stickers "$TS/off-brief-sticker" "stickers were off and a sticker came all the same"
+copy "$TS/good" "$TS/off-not-written"
+printf 'plugins:\n  enabled: ["godspeed-reply", "hermes-telegram-stickers"]\n' >"$TS/off-not-written/config-off.yaml"
+refuses "Settings that wrote no platforms none" telegram-stickers "$TS/off-not-written" "so it was never written"
+copy "$TS/good" "$TS/off-disabled"
+printf 'plugins:\n  enabled: ["godspeed-reply"]\n  entries:\n    hermes-telegram-stickers:\n      settings:\n        platforms: "none"\n' >"$TS/off-disabled/config-off.yaml"
+refuses "stickers Off that switched the plugin off" telegram-stickers "$TS/off-disabled" "switched the sticker plugin off"
+copy "$TS/good" "$TS/off-block-list"
+printf 'plugins:\n  enabled:\n    - godspeed-reply\n    - "hermes-telegram-stickers"\n  entries:\n    hermes-telegram-stickers:\n      settings:\n        platforms: none\n' >"$TS/off-block-list/config-off.yaml"
+passes "stickers Off read from a settings file written with a block list and no quotes" telegram-stickers "$TS/off-block-list" "reached Telegram as the Speedy done sticker"
+copy "$TS/good" "$TS/off-not-kept"
+rm "$TS/off-not-kept/turns-off.json"
+refuses "an install whose evidence holds nothing of stickers off" telegram-stickers "$TS/off-not-kept" "turns-off.json"
 
 # ============================================================ no secret in the evidence
 # The evidence folder is uploaded as a public artifact; an assistant's settings file holds the AI's key

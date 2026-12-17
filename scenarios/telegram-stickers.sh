@@ -39,6 +39,11 @@
 # answers from telegram-stickers-cases.json; in the builder's copy without a key a stand-in on
 # 127.0.0.1 does.
 #
+# TICKET 03 (issue #1563): with Stickers set to Off in Settings (the product's own writer, notebook/core/
+# sticker-settings.mjs, writes platforms: none for the plugin and leaves it enabled), a reply ending in
+# [[sticker:done]] reaches Telegram as its words without the tag and no sticker, and a question and the morning
+# brief come with none either. A second pass of the driver runs telegram-stickers-off-cases.json after that.
+#
 # TO ADD A CASE: a line in telegram-stickers-cases.json (name, session, user message, draft; "held"
 # and "translation" when the draft must be translated, the tag held back as {{1}}; "bus_first" to run
 # the steps twice), and its judgement in `check` below. A case with "kind": "question" (a "text" to ask)
@@ -61,6 +66,9 @@ if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI
 scenario_arguments "$@"
 
 CASES=$HERE/telegram-stickers-cases.json
+# The same moments with Settings, Stickers set to Off (ticket 03): run after the cases above, in a second
+# pass of the driver, once the product's own writer has set Off in the assistant's settings.
+OFF_CASES=$HERE/telegram-stickers-off-cases.json
 STICKER_SET=$HERE/telegram-stickers-set.json
 STAND_IN_PORT=${GODSPEED_SCENARIO_STAND_IN_PORT:-47981}
 
@@ -130,6 +138,58 @@ fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/st
   fi
   "$NODE" -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({url:process.argv[2],key:process.argv[3],model:process.argv[4]}),{mode:0o600})' \
     "$STATE/provider.json" "$url" "$key" "$model" || fail "the AI could not be connected in the builder's copy"
+}
+
+# Settings, Stickers: the choice written by the product's own code (notebook/core/sticker-settings.mjs, the
+# writer behind Settings) into the assistant's settings, as the page does. The installed copy's writer is
+# used on an install line, this checkout's in the builder's copy.
+stickers_choice() { # <speedy|bit|mochi|off>
+  local writer
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    writer=$GODSPEED_SCENARIO_PRODUCT/notebook/core/sticker-settings.mjs
+  else
+    writer=$RUNTIME/versions/$(cat "$RUNTIME/version")/notebook/core/sticker-settings.mjs
+  fi
+  [ -f "$writer" ] || fail "the install holds no sticker settings writer ($writer), so Settings cannot choose stickers"
+  mkdir -p "$STATE"
+  "$NODE" --input-type=module -e '
+import {pathToFileURL} from "node:url";
+const [writer,home,state,choice]=process.argv.slice(1);
+const {saveStickers}=await import(pathToFileURL(writer).href);
+const saved=saveStickers({home,state,choice,telegram:true});
+if(saved.choice!==choice){console.error("the choice read back as "+saved.choice);process.exit(1);}' "$writer" "$HERMES" "$STATE" "$1" ||
+    fail "Settings could not choose stickers $1 in the assistant's settings"
+}
+
+# Back to the untouched default, as a fresh install has it: the plugin's own settings are taken out of the
+# assistant's settings and what Settings remembered is forgotten, so the cases of ticket 01 and 02 test the
+# default and not a leftover of the Off pass (a rerun in the same assistant home included).
+stickers_reset() {
+  local config
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    config=$GODSPEED_SCENARIO_PRODUCT/notebook/core/hermes-config.mjs
+  else
+    config=$RUNTIME/versions/$(cat "$RUNTIME/version")/notebook/core/hermes-config.mjs
+  fi
+  [ -f "$config" ] || fail "the install holds no settings editor ($config)"
+  "$NODE" --input-type=module -e '
+import {pathToFileURL} from "node:url";
+import fs from "node:fs";
+const [editor,home]=process.argv.slice(1);
+const {deleteConfigValue}=await import(pathToFileURL(editor).href);
+const file=home+"/config.yaml";
+fs.writeFileSync(file,deleteConfigValue(fs.readFileSync(file,"utf8"),["plugins","entries","hermes-telegram-stickers","settings"]));' "$config" "$HERMES" ||
+    fail "the sticker settings could not be taken out of the assistant's settings"
+  rm -f "$STATE/stickers.json" "$HERMES/godspeed-brief-sticker.json"
+}
+
+# The sticker plugin is in the assistant's list of enabled plugins, as a one-line list or as list items.
+fail_unless_enabled() { # <settings file>
+  local listed
+  listed=$(config_value "$1" plugins.enabled || true)
+  case $listed in *hermes-telegram-stickers*) return 0 ;; esac
+  grep -Eq '^[[:space:]]*-[[:space:]]+["'"'"']?hermes-telegram-stickers["'"'"']?[[:space:]]*(#.*)?$' "$1" ||
+    fail "stickers Off switched the sticker plugin off, so a tag would show as text (config-off.yaml)"
 }
 
 act() {
@@ -215,9 +275,17 @@ m.writeRoutineFiles(home,m.routineFiles({root,home,state,timezone:"Europe/Berlin
     "$kit/core/starting-routines.mjs" "$HERMES" "$ROOT" "$STATE" >"$EVIDENCE/routine-files.log" 2>&1 ||
     fail "the product's routine scripts could not be installed into the assistant (routine-files.log in the evidence folder)"
   [ -f "$HERMES/scripts/godspeed-morning-brief.py" ] || fail "the install left no morning brief script ($HERMES/scripts)"
+  stickers_reset   # a rerun in the same assistant home starts from the default
   "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" --assistant-files "$kit/assistant-files" \
     --cases "$CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns.json" 2>"$EVIDENCE/drive.log" ||
     { sed 's/^/  | /' "$EVIDENCE/drive.log" >&2; fail "the replies did not go through the installed Hermes (its words are in the step log): $(tail -n 1 "$EVIDENCE/drive.log")"; }
+  # Stickers Off, as Settings writes it, and the same moments again.
+  stickers_choice off
+  copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config-off.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
+  "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" --assistant-files "$kit/assistant-files" \
+    --cases "$OFF_CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns-off.json" 2>"$EVIDENCE/drive-off.log" ||
+    { sed 's/^/  | /' "$EVIDENCE/drive-off.log" >&2; fail "the replies with stickers off did not go through the installed Hermes: $(tail -n 1 "$EVIDENCE/drive-off.log")"; }
+  stickers_reset
   cp "$HERMES/logs/godspeed-reply.log" "$EVIDENCE/godspeed-reply.log" 2>/dev/null ||
     fail "the reply plugin wrote no log ($HERMES/logs/godspeed-reply.log), so it never saw a reply"
 }
@@ -370,6 +438,23 @@ const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.a
 const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1&&s[0].silent===true?"yes":"no");' "$folder/turns.json" "$name")" = yes ] ||
       fail "case $name: the sticker was not sent silently, so the phone buzzes twice"
   done
+  # Stickers set to Off in Settings: the plugin stays enabled and sends nowhere, so a reply's tag is taken out and
+  # no sticker comes with it, with a question or with the morning brief.
+  kept "$folder" turns-off.json "what reached the bot with stickers off"
+  kept "$folder" config-off.yaml "the assistant's settings with stickers off"
+  want_config "$folder/config-off.yaml" plugins.entries.hermes-telegram-stickers.settings.platforms none "the assistant's settings with stickers off"
+  fail_unless_enabled "$folder/config-off.yaml"
+  for name in sticker-off waiting-question-off morning-brief-off; do
+    want_json "$folder/turns-off.json" "$name.delivered" true "what reached the bot in case $name with stickers off"
+    events=$(sent_events "$folder/turns-off.json" "$name") ||
+      fail "case $name kept no events, so what reached the bot cannot be judged"
+    [ "$(grep -c '^sticker ' <<<"$events" || true)" = 0 ] ||
+      fail "case $name: stickers were off and a sticker came all the same (it sent: $(tr '\n' '|' <<<"$events"))"
+    [ "$(grep -c '^text ' <<<"$events" || true)" = 1 ] ||
+      fail "case $name: Telegram was sent $(grep -c '^text ' <<<"$events" || true) texts, not 1 (with stickers off)"
+  done
+  [ "$(sent_events "$folder/turns-off.json" sticker-off)" = "text Done, I saved the report and moved the tests to Friday." ] ||
+    fail "with stickers off the reply ending in [[sticker:done]] did not reach Telegram as its words without the tag (it sent: $(sent_events "$folder/turns-off.json" sticker-off | tr '\n' '|'))"
   # The language plugin's own log: the one German draft was corrected, nothing failed to be.
   local corrected
   corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')
@@ -377,7 +462,7 @@ const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1
   ! grep -q 'correction-failed' "$folder/godspeed-reply.log" ||
     fail "the language plugin could not translate a reply and sent it with its notice$(plugin_said "$folder")"
 
-  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a morning brief delivered by its routine came with the silent morning sticker and then its words unchanged"
+  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a morning brief delivered by its routine came with the silent morning sticker and then its words unchanged, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question and the morning brief came with none"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then
