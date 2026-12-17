@@ -258,11 +258,11 @@ test('settling an update start.mjs took over keeps the new stage files, this ver
   assert.ok(!fs.existsSync(path.join(update,'stage.json')));
 });
 
-// The installer of an update start.mjs took over ran inside the notebook's service, which restarted
-// right after it, so the chat's restart after changed add-ons (#1568) starts here, where the service runs on.
+// The installer of an update start.mjs took over ran before the new notebook started, so the chat's
+// restart after changed add-ons (#1568) starts here, once the update already counts as done.
 test('settling an update start.mjs took over starts the chat again when its add-ons changed, and never fails over it',async()=>{
   const root=computer('2.0.0-beta.30'),asked=[];
-  assert.equal((await settle({root,chat:async options=>{asked.push(options);}})).state,'updated');
-  assert.deepEqual(asked,[{root:path.resolve(root)}]);
+  assert.equal((await settle({root,chat:async options=>{asked.push({...options,status:readStatus(root).state});}})).state,'updated');
+  assert.deepEqual(asked,[{root:path.resolve(root),status:'updated'}],'the update is recorded as done before the chat is restarted');
   assert.equal((await settle({root,chat:async()=>{throw Error('no Hermes here');}})).state,'updated');
 });

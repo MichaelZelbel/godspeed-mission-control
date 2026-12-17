@@ -556,9 +556,10 @@ install_update_command() {
 # Hermes loads its plugins only when the chat (its gateway) starts, and until 17 December 2026 an
 # update copied Godspeed's add-ons in under a gateway that went on running with the old ones: the
 # sticker add-on of 2.0.0-beta.45.3 waited on one server until someone restarted the chat by hand
-# (#1568). The step starts Hermes' own restart in the background when a service runs a gateway for
-# this Hermes home and what it loads from Godspeed changed (restart-gateway-after-wiring.mjs says how
-# it decides). The installer never waits for it, and it never fails the installation.
+# (#1568). When what the gateway of this Hermes home loads from Godspeed changed, and a service starts
+# it again, the step sends it Hermes' own restart signal: it finishes its turns and its service starts
+# it with the new add-ons (restart-gateway-after-wiring.mjs says how it decides). The installer never
+# waits for that, and the step never fails the installation.
 restart_chat() {
   "$node" "$version/notebook/scripts/restart-gateway-after-wiring.mjs" "$root" "$HERMES_HOME" "$assistant" || true
 }
