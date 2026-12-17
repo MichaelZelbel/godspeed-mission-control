@@ -6619,6 +6619,8 @@ stt:
     API_KEY: sk-ant-api03-FAKE-second-depth # a comment
     token: 123456:FAKE-bot-token
     model_id: scribe_v2
+compression:
+  threshold_tokens: 100000
 auth:
   password: hunter2-fake
   client_secret: 'fake-secret'
@@ -6633,7 +6635,7 @@ if (SCENARIO=secrets-test; . "$HERE/scenario-lib.sh" >/dev/null 2>&1 </dev/null;
   else
     ok "no secret value survives copy_config_without_secrets, at two depths and inline"
   fi
-  if grep -q 'api_key: ""' "$SE/copy.yaml" && grep -q '^    API_KEY: ""$' "$SE/copy.yaml" && grep -q 'model_id: scribe_v2' "$SE/copy.yaml" &&
+  if grep -q 'api_key: ""' "$SE/copy.yaml" && grep -q '^    API_KEY: ""$' "$SE/copy.yaml" && grep -q 'model_id: scribe_v2' "$SE/copy.yaml" && grep -q 'threshold_tokens: 100000' "$SE/copy.yaml" &&
     grep -q 'enabled: \["godspeed-reply", "hermes-telegram-stickers"\]' "$SE/copy.yaml"; then
     ok "the copy keeps the key names and everything that is not a secret"
   else

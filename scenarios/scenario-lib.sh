@@ -412,10 +412,11 @@ if(job)process.stdout.write(job.script);
 # model.api_key, tokens, passwords). A scenario never copies a settings file into $EVIDENCE with cp
 # (test-scenarios.sh fails on that); it calls this. Every line "name: value" whose name contains
 # api_key, token, secret, password or key, at any depth, in YAML, or a quoted "name": "value" pair on one line, keeps its name and gets
-# "" for its value, so the evidence still shows the shape. A name is judged without its case.
+# "" for its value, so the evidence still shows the shape. A name with "tokens" in it is a count
+# (compression.threshold_tokens), not a secret, and stays. A name is judged without its case.
 copy_config_without_secrets() { # <settings file> <where in the evidence>
   [ -f "$1" ] || return 1
-  sed -E -e 's/^([[:space:]]*(-[[:space:]]+)?["'"'"']?[A-Za-z0-9_.-]*([Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Kk][Ee][Yy])[A-Za-z0-9_.-]*["'"'"']?[[:space:]]*:)[[:space:]]*[^[:space:]#].*$/\1 ""/' \
+  sed -E -e '/^[[:space:]]*(-[[:space:]]+)?[A-Za-z0-9_.-]*[Tt][Oo][Kk][Ee][Nn][Ss][A-Za-z0-9_.-]*[[:space:]]*:/b' -e 's/^([[:space:]]*(-[[:space:]]+)?["'"'"']?[A-Za-z0-9_.-]*([Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Kk][Ee][Yy])[A-Za-z0-9_.-]*["'"'"']?[[:space:]]*:)[[:space:]]*[^[:space:]#].*$/\1 ""/' \
     -e 's/(["'"'"'][A-Za-z0-9_.-]*([Aa][Pp][Ii]_?[Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Kk][Ee][Yy])[A-Za-z0-9_.-]*["'"'"'][[:space:]]*:[[:space:]]*)("[^"]*"|'"'"'[^'"'"']*'"'"')/\1""/g' "$1" >"$2"
 }
 
