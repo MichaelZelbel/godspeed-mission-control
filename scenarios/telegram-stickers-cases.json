@@ -2,5 +2,9 @@
  {"name": "sticker-en", "session": "sticker-en", "user": "Please save my report and move the tests to Friday", "draft": "Done, I saved the report and moved the tests to Friday.\n\n[[sticker:done]]"},
  {"name": "sticker-de-draft", "session": "sticker-de", "user": "Track Journal: finished the login page and starting on the API docs", "draft": "Alles klar, ich habe den Eintrag gespeichert. Woran merkst du, dass es fertig ist?\n\n[[sticker:done]]", "held": "Alles klar, ich habe den Eintrag gespeichert. Woran merkst du, dass es fertig ist?\n\n{{1}}", "translation": "All right, I have saved the entry. What does done look like?\n\n{{1}}"},
  {"name": "no-tag", "session": "no-tag", "user": "Please move the tests to Friday", "draft": "Saved. The tests are moved to Friday."},
- {"name": "steps-run-twice", "session": "twice", "user": "Thank you for saving my report", "draft": "You are welcome, the report is saved.\n\n[[sticker:thanks]]", "bus_first": true}
+ {"name": "steps-run-twice", "session": "twice", "user": "Thank you for saving my report", "draft": "You are welcome, the report is saved.\n\n[[sticker:thanks]]", "bus_first": true},
+ {"name": "waiting-question", "kind": "question", "text": "Shall I send the finished report to Anna today?"},
+ {"name": "waiting-question-again", "kind": "question", "text": "Shall I also move the tests to Friday?"},
+ {"name": "morning-brief", "kind": "brief", "brief": "Good morning. The report is finished and the tests move to Friday.\n\nOne thing needs your yes today."},
+ {"name": "morning-brief-again", "kind": "brief", "brief": "Good morning. A second brief on the same day, which brings no second sticker."}
 ]

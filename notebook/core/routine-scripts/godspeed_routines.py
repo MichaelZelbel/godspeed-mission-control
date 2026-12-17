@@ -703,10 +703,168 @@ def brief(c):
     except subprocess.TimeoutExpired:
         return brief_failed(c, env, day, "timeout", None)
     if r.returncode == 0:
+        if r.stdout.strip():
+            send_morning_sticker(c, day)
         return r.stdout.strip()
     if r.returncode == BRIEF_FAILED and r.stdout.strip():
         return brief_failed(c, env, day, None, r)
     return brief_failed(c, env, day, "failed", r)
+
+
+BRIEF_STICKER = "godspeed-brief-sticker.json"
+STICKERS = "hermes-telegram-stickers"
+BRIEF_SCRIPT_NAME = "godspeed-morning-brief.py"
+_sticker_logged = set()
+
+
+def sticker_note(kind, detail=""):
+    """One line on stderr (the run's own log, never the person's) per kind of failure and process."""
+    if kind not in _sticker_logged:
+        _sticker_logged.add(kind)
+        sys.stderr.write("the morning sticker was not sent (%s) %s\n" % (kind, str(detail)[:160]))
+
+
+def dotenv(c):
+    """HERMES_HOME/.env as a dict (plain KEY=VALUE lines); empty when it cannot be read."""
+    found = {}
+    try:
+        with open(os.path.join(c["home"], ".env"), encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, value = line.split("=", 1)
+                    key = key.strip()
+                    if key.startswith("export "):
+                        key = key[7:].strip()
+                    found[key] = value.strip().strip("\"'")
+    except Exception:
+        pass
+    return found
+
+
+def brief_chat(c, env):
+    """The Telegram chat the morning brief job delivers to, as (chat id, topic or None): the job in
+    HERMES_HOME/cron/jobs.json that runs this brief script, its deliver value "telegram:<chat>[:<topic>]"
+    or "telegram" (the home channel, TELEGRAM_HOME_CHANNEL and, for a topic, TELEGRAM_HOME_CHANNEL_THREAD_ID).
+    The first Telegram target only; None when the job goes elsewhere or cannot be read."""
+    try:
+        with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        jobs = data.get("jobs") if isinstance(data, dict) else data
+        job = next(j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME)
+    except Exception:
+        return None
+    for part in str(job.get("deliver") or "").split(","):
+        part = part.strip()
+        if part.lower() == "telegram":
+            chat = (env.get("TELEGRAM_HOME_CHANNEL") or "").strip()
+            thread = (env.get("TELEGRAM_HOME_CHANNEL_THREAD_ID") or "").strip()
+        elif part.lower().startswith("telegram:"):
+            pieces = part.split(":")[1:]
+            chat, thread = pieces[0].strip(), (pieces[1].strip() if len(pieces) > 1 else "")
+        else:
+            continue
+        if chat:
+            return chat, thread or None
+    return None
+
+
+def sticker_module(c):
+    """The sticker plugin as Hermes installed it (HERMES_HOME/plugins/hermes-telegram-stickers), loaded
+    here by its file, because this script runs in a process of its own where Hermes loaded no plugin."""
+    import importlib.util
+    folder = os.path.join(c["home"], "plugins", STICKERS)
+    spec = importlib.util.spec_from_file_location("godspeed_brief_" + STICKERS.replace("-", "_"),
+                                                  os.path.join(folder, "__init__.py"),
+                                                  submodule_search_locations=[folder])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def plain_yaml_entry(text):
+    """The mapping under plugins.entries.<sticker plugin> of a config.yaml, read line by line with no YAML
+    library: indented "key: value" lines only, a value being a scalar or a one-line [a, b] list. What
+    Hermes writes and what the notebook writes read back whole; anything fancier is left to PyYAML."""
+    path, found = [], {}
+    for raw in text.splitlines():
+        line = raw.split(" #")[0].rstrip()
+        if not line.strip() or line.lstrip().startswith("#") or ":" not in line or line.lstrip().startswith("- "):
+            continue
+        indent = len(line) - len(line.lstrip())
+        key, _, value = line.strip().partition(":")
+        key, value = key.strip().strip("\"'"), value.strip()
+        while path and path[-1][0] >= indent:
+            path.pop()
+        where = [k for _, k in path]
+        if value == "":
+            path.append((indent, key))
+        elif where[:3] == ["plugins", "entries", STICKERS] and len(where) == 4:
+            if value.startswith("[") and value.endswith("]"):
+                found.setdefault(where[3], {})[key] = [v.strip().strip("\"'") for v in value[1:-1].split(",") if v.strip()]
+            else:
+                found.setdefault(where[3], {})[key] = value.strip("\"'")
+    return found
+
+
+def sticker_config(c):
+    """The plugin's settings the way Hermes' ctx.get_config reads them: config.yaml
+    plugins.entries.<id>.settings.<key>, then the older .config subtree."""
+    with open(os.path.join(c["home"], "config.yaml"), encoding="utf-8") as f:
+        text = f.read()
+    try:
+        import yaml
+        entry = (((yaml.safe_load(text) or {}).get("plugins") or {}).get("entries") or {}).get(STICKERS) or {}
+    except ImportError:
+        entry = plain_yaml_entry(text)
+    def get(key, default=""):
+        for tree in ("settings", "config"):
+            value = (entry.get(tree) or {}).get(key) if isinstance(entry.get(tree), dict) else None
+            if value not in (None, ""):
+                return value
+        return default
+    return get
+
+
+def send_morning_sticker(c, day):
+    """Sends the current set's "morning" sticker, silently, to the chat the morning brief goes to, once
+    a day, just before the script prints the brief for Hermes to deliver. It is done here, in the script,
+    because the script runs on every path that delivers the brief (the gateway's ticker and the
+    notebook's own `hermes cron tick`), and the delivery wrappers of Hermes plugins run on only one.
+    Called only where a real brief is printed. The day is used up only by a sticker that was sent or
+    that the person switched off; a failed send tries again at the next run. Never fails the run."""
+    try:
+        path = os.path.join(c["home"], BRIEF_STICKER)
+        try:
+            with open(path, encoding="utf-8") as f:
+                if (json.load(f) or {}).get("stickered") == day:
+                    return
+        except Exception:
+            pass
+        env = dict(os.environ)
+        for key, value in dotenv(c).items():
+            env.setdefault(key, value)
+        chat = brief_chat(c, env)
+        if not chat:
+            return
+        for key in ("TELEGRAM_BOT_TOKEN", "STICKERS_SET", "STICKERS_TAGS", "STICKERS_PLATFORMS", "STICKERS_CHAT", "STICKERS_API_BASE"):
+            if env.get(key):
+                os.environ.setdefault(key, env[key])
+        plugin = sticker_module(c)
+        try:
+            plugin.sender.use_config(sticker_config(c))
+        except Exception as error:
+            sticker_note("settings", error)
+        outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat[0], thread_id=chat[1], silent=True))
+        if outcome == "sent" or outcome.startswith("off") or outcome == "unknown-tag":
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"stickered": day}, f)
+            os.replace(path + ".tmp", path)
+        else:
+            sticker_note(outcome.split(":")[0], outcome)
+    except Exception as error:
+        sticker_note("raised", error)
 
 
 def brief_failed(c, env, day, kind, result):
@@ -721,6 +879,7 @@ def brief_failed(c, env, day, kind, result):
         k = run([c["node"], c["brief"], "--failed", kind], c, env, timeout=120)
         if k.returncode == 0 and k.stdout.strip():
             # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
+            send_morning_sticker(c, day)
             return k.stdout.strip()
         if k.returncode == BRIEF_FAILED:
             sentence = k.stdout.strip()

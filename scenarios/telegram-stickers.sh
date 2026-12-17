@@ -10,6 +10,15 @@
 # (godspeed-charm and godspeed-coach hand their changed reply to godspeed-reply's bus, and Hermes then
 # runs godspeed-reply's own hook on the original reply) brings one sticker.
 #
+# TICKET 02 (issue #1562): a waiting step's yes/no question is preceded by the "copy" sticker, sent silently,
+# and a second question to the same chat within ten minutes by none; a morning brief delivered by its routine
+# is preceded by the "morning" sticker, sent silently, and its words reach Telegram unchanged, once a day. The
+# driver runs the installed StepButtons (godspeed-context, through godspeed-buttons) on a stand-in Telegram app;
+# and for the brief it installs the product's own routine scripts into Hermes, makes the job with `hermes cron
+# create` and runs it with `hermes cron run` and `hermes cron tick` as separate Hermes processes with NO gateway,
+# the way the notebook runs its own tick, the stand-in Telegram being every Bot's address; only the brief's own
+# program (what the notebook writes it from) is a stand-in, printing the case's text and keeping it.
+#
 # THROUGH THE INSTALLED HERMES, as telegram-language.sh does it (telegram-through-hermes.py): the
 # plugins the install wired are loaded by Hermes' own plugin manager, the incoming message is written
 # into Hermes' own session store, the draft goes through Hermes' own transform_llm_output hook, and the
@@ -32,7 +41,9 @@
 #
 # TO ADD A CASE: a line in telegram-stickers-cases.json (name, session, user message, draft; "held"
 # and "translation" when the draft must be translated, the tag held back as {{1}}; "bus_first" to run
-# the steps twice), and its judgement in `check` below. The tags and emoji the stand-in Telegram knows
+# the steps twice), and its judgement in `check` below. A case with "kind": "question" (a "text" to ask)
+# or "kind": "brief" (the "brief" the routine prints) goes through the buttons or Hermes' own tick, not a reply
+# (see the driver). The tags and emoji the stand-in Telegram knows
 # are in telegram-stickers-set.json.
 #
 # What it keeps for its checking part:
@@ -164,7 +175,47 @@ act() {
   rm -f "$HERMES/logs/godspeed-reply.log"
   copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   say "Replies through the installed Hermes: $python (source ${source:-none})"
-  "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" \
+  # Hermes sends a routine's words to Telegram, with no gateway, through python-telegram-bot, which Hermes' own
+  # installer leaves out (its messaging extra): without it a delivery fails with "python-telegram-bot not installed.
+  # Run: hermes pm install --extra telegram". So it is installed the way Hermes says and the way the notebook's
+  # installer installs the speech extra (install-native-notebook.sh, install_local_stt), once, where it is missing.
+  # Seen the way Hermes sees it: its launcher runs the bare store Python and `import hermes_bootstrap` selects the
+  # dependency generation (the venv pm install made), so a plain `python -c "import telegram"` would not find it.
+  local see_telegram='import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import hermes_bootstrap
+except ImportError:
+    pass
+import telegram, telegram.ext'
+  if ! "$python" -I -c "$see_telegram" "$source" 2>/dev/null; then
+    local hermes_bin=${GODSPEED_SCENARIO_HERMES:-$(command -v hermes 2>/dev/null || true)}
+    [ -n "$hermes_bin" ] || hermes_bin=$HOME/.local/bin/hermes
+    [ -x "$hermes_bin" ] || fail "no Hermes command to install its Telegram extra with ($hermes_bin)"
+    say "Installing Hermes' Telegram extra: hermes pm install --extra telegram"
+    "$hermes_bin" pm install --extra telegram >"$EVIDENCE/pm-install-telegram.log" 2>&1 ||
+      { tail -n 5 "$EVIDENCE/pm-install-telegram.log" >&2; fail "Hermes could not install its Telegram extra (pm-install-telegram.log in the evidence folder)"; }
+    "$python" -I -c "$see_telegram" "$source" 2>"$EVIDENCE/telegram-import.log" ||
+      { tail -n 3 "$EVIDENCE/telegram-import.log" >&2; fail "Hermes installed its Telegram extra, but its Python still cannot import python-telegram-bot"; }
+  fi
+  # The routine scripts the product installs into Hermes (routineFiles, writeRoutineFiles) and the install's
+  # assistant files (whose sitecustomize.py sends a Hermes run as its own process to the stand-in Telegram).
+  local kit
+  if [ -n "${GODSPEED_SCENARIO_PRODUCT:-}" ]; then
+    kit=$GODSPEED_SCENARIO_PRODUCT/notebook
+  else
+    kit=$RUNTIME/versions/$(cat "$RUNTIME/version")/notebook
+  fi
+  [ -f "$kit/core/starting-routines.mjs" ] || fail "the install holds no routine scripts ($kit/core/starting-routines.mjs), so a morning brief has no job to run"
+  "$NODE" --input-type=module -e '
+import {pathToFileURL} from "url";
+const [module_,home,root,state]=process.argv.slice(1);
+const m=await import(pathToFileURL(module_).href);
+m.writeRoutineFiles(home,m.routineFiles({root,home,state,timezone:"Europe/Berlin"}));' \
+    "$kit/core/starting-routines.mjs" "$HERMES" "$ROOT" "$STATE" >"$EVIDENCE/routine-files.log" 2>&1 ||
+    fail "the product's routine scripts could not be installed into the assistant (routine-files.log in the evidence folder)"
+  [ -f "$HERMES/scripts/godspeed-morning-brief.py" ] || fail "the install left no morning brief script ($HERMES/scripts)"
+  "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" --assistant-files "$kit/assistant-files" \
     --cases "$CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns.json" 2>"$EVIDENCE/drive.log" ||
     { sed 's/^/  | /' "$EVIDENCE/drive.log" >&2; fail "the replies did not go through the installed Hermes (its words are in the step log): $(tail -n 1 "$EVIDENCE/drive.log")"; }
   cp "$HERMES/logs/godspeed-reply.log" "$EVIDENCE/godspeed-reply.log" 2>/dev/null ||
@@ -265,6 +316,60 @@ check() { # <evidence folder>
   line=$(grep '^sticker ' <<<"$(sent_events "$folder/turns.json" steps-run-twice)")
   [ "$line" = "sticker thanks 🙏 speedy_by_GodspeedStickersBot 31415" ] ||
     fail "the reply whose steps ran twice did not bring exactly the thanks sticker (it sent: $line)"
+  # A waiting step's yes/no question (ticket 02): the "copy" sticker, silently, then the question with its
+  # Yes and No buttons; a second question to the same chat within ten minutes brings no second sticker.
+  # A morning brief delivered by its routine: the "morning" sticker, silently, then the brief word for word.
+  for name in waiting-question waiting-question-again morning-brief morning-brief-again; do
+    want_json "$folder/turns.json" "$name.delivered" true "what reached the bot in case $name"
+    events=$(sent_events "$folder/turns.json" "$name") ||
+      fail "case $name kept no events, so what reached the bot cannot be judged; recapture with the updated driver"
+    texts=$(grep '^text ' <<<"$events" || true)
+    grep -qiE 'sticker:|\[\[' <<<"$texts" && fail "case $name: a tag reached Telegram as text: $texts"
+    [ "$(grep -c '^text ' <<<"$events" || true)" = 1 ] ||
+      fail "case $name: Telegram was sent $(grep -c '^text ' <<<"$events" || true) texts, not 1 ($(tr '\n' '|' <<<"$events"))"
+  done
+  events=$(sent_events "$folder/turns.json" waiting-question)
+  [ "$(head -n 1 <<<"$events")" = "sticker copy 📡 speedy_by_GodspeedStickersBot 31415" ] &&
+    [ "$(tail -n 1 <<<"$events")" = "text Shall I send the finished report to Anna today?" ] ||
+    fail "a waiting step's question did not reach Telegram as the copy sticker and then the question (it sent: $(tr '\n' '|' <<<"$events"))"
+  events=$(sent_events "$folder/turns.json" waiting-question-again)
+  [ "$(grep -c '^sticker ' <<<"$events" || true)" = 0 ] ||
+    fail "a second question within ten minutes brought a second sticker (it sent: $(tr '\n' '|' <<<"$events"))"
+  [ "$events" = "text Shall I also move the tests to Friday?" ] ||
+    fail "the second question did not arrive as asked (it sent: $(tr '\n' '|' <<<"$events"))"
+  for name in waiting-question waiting-question-again; do
+    [ "$("$NODE" -e '
+const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];
+const text=t.events.filter(e=>e.kind==="text");
+process.stdout.write(text.length===1&&JSON.stringify(text[0].buttons)===JSON.stringify(["Yes","No"])?"yes":"no");' "$folder/turns.json" "$name")" = yes ] ||
+      fail "case $name: the question did not carry its Yes and No buttons"
+  done
+  events=$(sent_events "$folder/turns.json" morning-brief)
+  [ "$(head -n 1 <<<"$events" | cut -d' ' -f1-4)" = "sticker morning ☕ speedy_by_GodspeedStickersBot" ] &&
+    [ "$(head -n 1 <<<"$events" | cut -d' ' -f5)" = 31415 ] &&
+    [ "$(grep -c '^sticker ' <<<"$events" || true)" = 1 ] &&
+    [ "$(tail -n 1 <<<"$events" | cut -d' ' -f1)" = text ] ||
+    fail "a morning brief did not reach Telegram as the morning sticker and then the brief (it sent: $(tr '\n' '|' <<<"$events"))"
+  # The brief is the one the routine's program printed and the notebook's stand-in kept, delivered by Hermes' own
+  # `hermes cron tick` with no gateway; Hermes adds its own header and footer around it.
+  "$NODE" -e '
+const fs=require("fs");const [turns,cases]=process.argv.slice(1);
+const t=JSON.parse(fs.readFileSync(turns,"utf8"));
+const brief=JSON.parse(fs.readFileSync(cases,"utf8")).find(c=>c.name==="morning-brief").brief;
+const text=t["morning-brief"].events.filter(e=>e.kind==="text").map(e=>e.text.replace(/\\(.)/g,"$1"));
+if(t["morning-brief"].kept!==brief){console.error("the routine kept: "+JSON.stringify(t["morning-brief"].kept));process.exit(1);}
+if(text.length!==1||!text[0].includes(t["morning-brief"].kept)){console.error("the brief reached Telegram as: "+JSON.stringify(text));process.exit(1);}' "$folder/turns.json" "$CASES" ||
+    fail "the morning brief's words were changed on the way to Telegram"
+  # The same day's second brief brings no second sticker.
+  [ "$(grep -c '^sticker ' <<<"$(sent_events "$folder/turns.json" morning-brief-again)" || true)" = 0 ] ||
+    fail "a second brief the same day brought a second morning sticker"
+  # Both stickers were sent without a notification.
+  for name in waiting-question morning-brief; do
+    [ "$("$NODE" -e '
+const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];
+const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1&&s[0].silent===true?"yes":"no");' "$folder/turns.json" "$name")" = yes ] ||
+      fail "case $name: the sticker was not sent silently, so the phone buzzes twice"
+  done
   # The language plugin's own log: the one German draft was corrected, nothing failed to be.
   local corrected
   corrected=$(times_in "$folder/godspeed-reply.log" '"result": "corrected"')
@@ -272,7 +377,7 @@ check() { # <evidence folder>
   ! grep -q 'correction-failed' "$folder/godspeed-reply.log" ||
     fail "the language plugin could not translate a reply and sent it with its notice$(plugin_said "$folder")"
 
-  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, and a reply whose steps ran twice sent one sticker"
+  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a morning brief delivered by its routine came with the silent morning sticker and then its words unchanged"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then

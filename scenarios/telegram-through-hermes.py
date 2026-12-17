@@ -23,6 +23,18 @@ A case may set "bus_first": true, which first runs the reply steps the way godsp
 godspeed-coach do (the bus slot voice_transform) before the hook runs them again, as Hermes does
 with the original reply: still one sticker.
 
+A case may instead be a "kind": "question" or "kind": "brief" (2.0.0-beta.45.3, tickets 02 and 03 of the stickers):
+  question  a waiting step's yes/no question as the install sends it: the installed godspeed-context's StepButtons
+            (through godspeed-buttons) posts it on a stand-in Telegram app, so the "copy" sticker, if one is due,
+            and the question with its Yes and No buttons are kept in order as the case's events. Two such
+            cases in a row are two questions in one chat within ten minutes.
+  brief     a morning brief as Hermes delivers it with NO gateway: the routine script the product installed
+            (HERMES_HOME/scripts/godspeed-morning-brief.py, its brief program a stand-in that prints "brief" and keeps
+            it) is the script of a job made with `hermes cron create`, and `hermes cron run` then `hermes cron tick`
+            (the notebook's own per-minute command) run it and deliver its words to the stand-in Telegram, whose
+            Bot is routed there by the install's sitecustomize.py (--assistant-files). "kept" is the text the stand-in
+            program kept, which the delivered text must equal. The job goes to the chat in "chat".
+
 WHAT serve DOES. A stand-in for the AI the person connected, for a machine with no key (the builder's
 copy): an OpenAI-compatible endpoint that translates the few texts the scenario uses from a table.
 """
@@ -31,6 +43,7 @@ import asyncio
 from copy import deepcopy
 from decimal import Decimal
 import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -77,14 +90,26 @@ def start_bot_api(set_file, events):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("content-length") or 0)
+            raw = self.rfile.read(length) or b"{}"
             try:
-                body = json.loads(self.rfile.read(length) or b"{}")
+                body = json.loads(raw)
             except ValueError:
-                body = {}
+                from urllib.parse import parse_qsl
+                body = dict(parse_qsl(raw.decode("utf-8", "replace")))
             parts = self.path.strip("/").split("/")
             if len(parts) != 2 or parts[0] != "bot" + token:
                 return self.answer(401, {"ok": False, "error_code": 401, "description": "Unauthorized"})
             method = parts[1]
+            if method == "getMe":
+                return self.answer(200, {"ok": True, "result": {"id": 4242, "is_bot": True, "first_name": "Scenario",
+                                                                 "username": "scenario_bot"}})
+            if method == "sendMessage":
+                events.append({"kind": "text", "chat_id": body.get("chat_id"), "text": str(body.get("text", ""))})
+                chat = str(body.get("chat_id", "0"))
+                return self.answer(200, {"ok": True, "result": {
+                    "message_id": len(events), "date": 0, "chat": {"id": int(chat) if chat.lstrip("-").isdigit() else 0,
+                                                                    "type": "private"},
+                    "text": str(body.get("text", ""))}})
             if method == "getStickerSet":
                 events.append({"kind": "getStickerSet", "name": body.get("name")})
                 if body.get("name") != spec["set"]:
@@ -96,7 +121,8 @@ def start_bot_api(set_file, events):
                 file_id = str(body.get("sticker", ""))
                 tag = file_id[len("FILE-"):] if file_id.startswith("FILE-") else None
                 events.append({"kind": "sticker", "chat_id": body.get("chat_id"), "tag": tag,
-                               "emoji": spec["stickers"].get(tag), "set": spec["set"]})
+                               "emoji": spec["stickers"].get(tag), "set": spec["set"],
+                               "silent": bool(body.get("disable_notification"))})
                 if tag not in spec["stickers"]:
                     return self.answer(400, {"ok": False, "error_code": 400,
                                              "description": "Bad Request: wrong file identifier"})
@@ -118,6 +144,170 @@ def start_bot_api(set_file, events):
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, "http://127.0.0.1:%d" % server.server_address[1], token, spec["set"]
+
+
+def question_case(case, args, events):
+    """A waiting step's question, through the installed plugins: StepButtons posts it on a stand-in
+    Telegram app whose bot records what it is sent next to the stickers. True when it was posted."""
+    import tempfile
+    import threading
+    chat = str(case.get("chat", "31415"))
+    os.environ["TELEGRAM_ALLOWED_USERS"] = chat
+    spec = importlib.util.spec_from_file_location(
+        "scenario_step_buttons", os.path.join(args.home, "plugins", "godspeed-context", "step_buttons.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class Bot:
+        id = 7
+
+        async def send_message(self, **kw):
+            markup = kw.get("reply_markup")
+            rows = getattr(markup, "inline_keyboard", None) or []
+            events.append({"kind": "text", "chat_id": str(kw.get("chat_id")), "text": str(kw.get("text", "")),
+                           "buttons": [button.text for row in rows for button in row]})
+            return types.SimpleNamespace(message_id=len(events))
+
+        async def edit_message_reply_markup(self, **kw):
+            pass
+
+    native = types.SimpleNamespace(bot=Bot(), running=True, add_handler=lambda handler: None)
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    folder = tempfile.mkdtemp(prefix="scenario-steps-", dir=args.home)
+    steps = module.StepButtons(lambda: folder, lambda: None)
+
+    async def register():
+        steps.factory(native, None)
+    asyncio.run_coroutine_threadsafe(register(), loop).result(30)
+    try:
+        return steps.post("step-" + str(__import__("uuid").uuid4()), case["text"])
+    finally:
+        pass  # the loop is a daemon thread's: StepButtons' own watcher runs on it until this process ends
+
+
+def scrub(text):
+    """Text for the log and the public evidence folder: nothing that looks like a key, a token or a password."""
+    import re
+    text = re.sub(r"\d{6,}:[A-Za-z0-9_-]{20,}", "<bot token>", str(text))
+    text = re.sub(r"\b(sk|pk|ghp|gho|xox[a-z])-?[A-Za-z0-9_-]{16,}", "<key>", text)
+    return re.sub(r"(?i)((?:api[_-]?key|token|secret|password|authorization)[\"']?\s*[:=]\s*[\"']?)[^\s\"',}]+", r"\1<hidden>", text)
+
+
+def explain_failure(args, job, words, done):
+    """Why a brief run failed, from what Hermes itself kept: the command's own output, the job's last status, error and
+    delivery error in cron/jobs.json, and the tail of the newest output file of the job in cron/output. Written to
+    the driver's log (the scenario's evidence), scrubbed. Returns it as one text."""
+    lines = ["`hermes %s` ended with %s" % (" ".join(words), done.returncode if done is not None else "no result")]
+    if done is not None:
+        for name, value in (("its output", done.stdout), ("its error output", done.stderr)):
+            if (value or "").strip():
+                lines.append("%s: %s" % (name, value.strip()[-1500:]))
+    try:
+        with open(os.path.join(args.home, "cron", "jobs.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        for entry in (data.get("jobs") if isinstance(data, dict) else data) or []:
+            if entry.get("id") == job:
+                for key, value in entry.items():
+                    if key.startswith("last_") or "error" in key or key in ("execution_success", "state", "enabled"):
+                        lines.append("job %s: %s" % (key, json.dumps(value, default=str)[:600]))
+    except Exception as error:
+        lines.append("cron/jobs.json could not be read (%s)" % error)
+    folder = os.path.join(args.home, "cron", "output", str(job))
+    try:
+        newest = sorted((os.path.join(folder, n) for n in os.listdir(folder)), key=os.path.getmtime)[-1]
+        with open(newest, encoding="utf-8", errors="replace") as f:
+            lines.append("the job's newest output file (%s): %s" % (os.path.basename(newest), f.read()[-2000:]))
+    except Exception:
+        lines.append("the job left no output file in cron/output/%s" % job)
+    text = scrub("\n".join(lines))
+    sys.stderr.write("--- why the brief run failed ---\n%s\n--- end ---\n" % text)
+    return text
+
+
+def hermes_cli(args, *words):
+    """One `hermes` command, run as its own process the way Hermes' own launcher starts it (hermes_cli/_launchers.py,
+    runtime_command): the assistant's bare store Python in isolated mode, the source folder first on the path, and
+    `import hermes_bootstrap` before the entry point. The bootstrap is what selects the dependency generation (the
+    venv `hermes pm install` made, hermes_bootstrap -> pm.environments.activate_dependencies), so python-telegram-bot
+    installed there is seen exactly as Hermes sees it; a bare `python -c "import telegram"` does not see it. The
+    install's sitecustomize.py (every Bot's address is the stand-in Bot API, as on a server) is loaded after the
+    bootstrap and before anything imports telegram. No gateway runs: this is the way the notebook runs
+    `hermes cron tick` itself every minute."""
+    import subprocess
+    code = (
+        "import importlib.util, os, runpy, sys\n"
+        "os.environ.pop('PYTHONPATH', None)\n"
+        "sys.path.insert(0, %r)\n"
+        "try:\n"
+        "    import hermes_bootstrap\n"
+        "except ImportError:\n"
+        "    pass\n"
+        "site_file = os.path.join(%r, 'sitecustomize.py')\n"
+        "if %r and os.path.isfile(site_file):\n"
+        "    spec = importlib.util.spec_from_file_location('godspeed_sitecustomize', site_file)\n"
+        "    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        "runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)\n"
+    ) % (args.source, args.assistant_files, args.assistant_files)
+    env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    env.pop("HERMES_SESSION_PLATFORM", None)
+    return subprocess.run([sys.executable, "-I", "-c", code, *words], env=env, capture_output=True, text=True,
+                          timeout=300, cwd=args.home)
+
+
+def brief_case(case, args, bot_api):
+    """A morning brief as Hermes delivers it with no gateway: the INSTALLED routine script
+    (HERMES_HOME/scripts/godspeed-morning-brief.py, which the scenario's shell installed with the product's own
+    routineFiles) is the job's script, and `hermes cron run` then `hermes cron tick` run it and deliver what it
+    prints to the stand-in Telegram. The brief's own program is a stand-in that prints the case's brief and
+    keeps it as the notebook would keep it. Returns (the text kept, the job's id)."""
+    chat = str(case.get("chat", "31415"))
+    scripts = os.path.join(args.home, "scripts")
+    config_file = os.path.join(scripts, "godspeed-routines.json")
+    entry = os.path.join(args.home, "brief-stand-in.js")
+    kept = os.path.join(args.home, "brief-kept.txt")
+    with open(os.path.join(args.home, ".env"), "a", encoding="utf-8") as f:
+        f.write("TELEGRAM_BOT_TOKEN=%s\nSTICKERS_API_BASE=%s\n" % (bot_api[2], bot_api[1]))
+    with open(entry, "w", encoding="utf-8") as f:
+        f.write("const fs=require('fs');const text=%s;fs.writeFileSync(%s,text);process.stdout.write(text+'\\n');\n"
+                % (json.dumps(case["brief"]), json.dumps(kept)))
+    with open(config_file, encoding="utf-8") as f:
+        config = json.load(f)
+    config["brief"] = entry
+    with open(config_file, "w", encoding="utf-8") as f:
+        json.dump(config, f)
+    jobs_file = os.path.join(args.home, "cron", "jobs.json")
+
+    def job_id():
+        try:
+            with open(jobs_file, encoding="utf-8") as f:
+                data = json.load(f)
+            jobs = data.get("jobs") if isinstance(data, dict) else data
+            return next(j["id"] for j in jobs if os.path.basename(str(j.get("script") or "")) == "godspeed-morning-brief.py")
+        except Exception:
+            return None
+
+    if not job_id():
+        made = hermes_cli(args, "cron", "create", "0 7 * * *", "--no-agent", "--name", "Morning brief",
+                          "--script", "godspeed-morning-brief.py", "--deliver", "telegram:" + chat,
+                          "--failure-deliver", "local", "--workdir", args.home)
+        if made.returncode != 0 or not job_id():
+            explain_failure(args, None, ("cron", "create"), made)
+            raise SystemExit("case %s: Hermes did not take the brief job (%s)" % (case["name"], scrub((made.stderr or made.stdout)[-300:])))
+    job = job_id()
+    if os.path.exists(kept):
+        os.remove(kept)
+    for words in (("cron", "run", job), ("cron", "tick")):
+        done = hermes_cli(args, *words)
+        if done.returncode != 0:
+            why = explain_failure(args, job, words, done)
+            raise SystemExit("case %s: `hermes %s` failed: %s" % (case["name"], " ".join(words), why.replace("\n", " | ")[-600:]))
+    try:
+        with open(kept, encoding="utf-8") as f:
+            return f.read(), job
+    except OSError:
+        explain_failure(args, job, ("cron", "run", "+ tick"), None)  # the routine's program never ran
+        return None, job
 
 
 def drive(args):
@@ -174,12 +364,31 @@ def drive(args):
         bot_api = start_bot_api(args.sticker_set, events)
         os.environ["TELEGRAM_BOT_TOKEN"] = bot_api[2]
         os.environ["STICKERS_API_BASE"] = bot_api[1]
+        os.environ["GODSPEED_TELEGRAM_API"] = bot_api[1]  # a Hermes run as its own process sends through this stand-in
 
     discover_plugins()
     loaded = sorted(n for n, p in get_plugin_manager()._plugins.items() if getattr(p, "enabled", True))
     db = open_session_store()
     results = {}
     for case in cases:
+        if case.get("kind") in ("question", "brief"):
+            first_event = len(events)
+            if not bot_api:
+                raise SystemExit("case %s needs --sticker-set" % case["name"])
+            os.environ["HERMES_SESSION_PLATFORM"] = ""  # no chat is being answered: a question or a delivery
+            os.environ["HERMES_SESSION_CHAT_ID"] = ""
+            os.environ.pop("HERMES_SESSION_THREAD_ID", None)
+            if case["kind"] == "question":
+                outcome = question_case(case, args, events)
+                results[case["name"]] = {"kind": "question", "text": case["text"], "delivered": bool(outcome),
+                                         "events": events[first_event:]}
+            else:
+                kept, job = brief_case(case, args, bot_api)
+                got = events[first_event:]
+                results[case["name"]] = {"kind": "brief", "brief": case["brief"], "kept": kept, "job": job,
+                                         "delivered": any(e["kind"] == "text" for e in got), "events": got,
+                                         "sent": "\n".join(e["text"] for e in got if e["kind"] == "text")}
+            continue
         chat = case.get("chat", "31415")
         session = case["session"]
         if db.get_session(session) is None:
@@ -300,6 +509,7 @@ d.add_argument("--source", default="")
 d.add_argument("--cases", required=True)
 d.add_argument("--out", required=True)
 d.add_argument("--sticker-set", default="")
+d.add_argument("--assistant-files", default="", help="the install's notebook/assistant-files folder, whose sitecustomize.py routes a Bot to the stand-in Bot API (a case of kind brief)")
 s = sub.add_parser("serve")
 s.add_argument("--port", type=int)
 inputs = s.add_mutually_exclusive_group(required=True)

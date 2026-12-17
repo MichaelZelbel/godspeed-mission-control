@@ -24,12 +24,71 @@ import logging
 import os
 import re
 import secrets
+import sys
+import threading
 import time
 
 HEX = re.compile(r"^[a-f0-9]{32}$")
 RETENTION = 30 * 86400  # seconds; habit-button tokens are kept as long
 MAX_TOKENS = 4096
 log = logging.getLogger("godspeed-buttons")
+
+# THE "COPY" STICKER (2.0.0-beta.45.3). A question that waits for the owner's yes or no is preceded, in
+# Telegram, by the current set's "copy" sticker, sent silently so the phone buzzes once, for the
+# question. The hermes-telegram-stickers plugin does the sending (its public send_tag); it is found
+# in the modules Hermes loaded, as godspeed-charm finds it. At most one sticker per chat in ten minutes,
+# so a run of questions brings one. A sticker that cannot go (the plugin absent or off, Telegram not
+# reachable) is logged once and the question goes out as it always did.
+STICKERS = "hermes-telegram-stickers"
+STICKER_TAG = "copy"
+STICKER_EVERY = 600    # seconds between two stickers to one chat
+STICKER_RETRY = 60     # seconds before a sticker that failed is tried again for that chat
+_stickered = {}        # chat -> the time (monotonic) before which no sticker goes there
+_sticker_noted = set()  # the kinds of failure already logged
+_sticker_lock = threading.Lock()
+
+
+def sticker_plugin():
+    """The sticker plugin's own module, when Hermes loaded it in this process; None when it did not."""
+    for module in list(sys.modules.values()):
+        try:
+            if (getattr(module, "NAME", None) == STICKERS and callable(getattr(module, "strip_tags", None))
+                    and callable(getattr(module, "send_tag", None))):
+                return module
+        except Exception:
+            continue  # a module whose attributes cannot be read is not the sticker plugin
+    return None
+
+
+def send_sticker(route):
+    """The "copy" sticker for a question going to `route`'s chat, unless one went there lately. Never
+    raises and never says anything to the owner. It may take as long as the plugin's own budget."""
+    plugin = sticker_plugin()
+    chat = str(route.get("chatId") or "")
+    if not plugin or not chat:
+        return
+    now = time.monotonic()
+    with _sticker_lock:
+        if now < _stickered.get(chat, 0):
+            return
+        _stickered[chat] = now + STICKER_EVERY  # held while it is sent, so two questions at once bring one
+    try:
+        outcome = plugin.send_tag(STICKER_TAG, platform="telegram", session_id=str(route.get("sessionId") or ""),
+                                  chat_id=chat, thread_id=route.get("threadId") or None, silent=True)
+    except Exception as error:
+        outcome = "raised: %s" % error
+    outcome = str(outcome)
+    if outcome == "sent":
+        return
+    with _sticker_lock:
+        if outcome.startswith("off") or outcome == "unknown-tag":
+            _stickered.pop(chat, None)  # the owner chose none: nothing to wait for
+        else:
+            _stickered[chat] = time.monotonic() + STICKER_RETRY
+            kind = outcome.split(":", 1)[0]
+            if kind not in _sticker_noted:
+                _sticker_noted.add(kind)
+                log.warning("godspeed-buttons: the %s sticker was not sent (%s)", STICKER_TAG, outcome[:160])
 
 
 class YesNoButtons:
@@ -265,6 +324,10 @@ class YesNoButtons:
             chat = int(route["chatId"])
             if delay:
                 await asyncio.sleep(delay)
+            try:
+                await asyncio.to_thread(send_sticker, route)
+            except Exception:
+                pass
             kwargs = {"chat_id": chat, "text": words["question"], "reply_markup": self.markup(tokens, words)}
             if route.get("replyTo"):
                 kwargs["reply_to_message_id"] = int(route["replyTo"])
