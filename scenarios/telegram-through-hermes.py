@@ -146,38 +146,6 @@ def start_bot_api(set_file, events):
     return server, "http://127.0.0.1:%d" % server.server_address[1], token, spec["set"]
 
 
-def stand_in_telegram_library():
-    """The installed buttons code imports python-telegram-bot (CallbackQueryHandler, InlineKeyboardButton,
-    InlineKeyboardMarkup), which a real Telegram gateway always has, but the Hermes of a scenario machine need not
-    carry it: only the gateway imports it, and this driver stands in for the gateway. Where the library is
-    missing, a minimal stand-in of just those three classes is put in its place, so the installed buttons code and
-    its sticker send still run unchanged. Where it is there, the real one is used."""
-    try:
-        import telegram.ext  # noqa: F401
-        return
-    except ImportError:
-        pass
-    library = types.ModuleType("telegram")
-    extension = types.ModuleType("telegram.ext")
-
-    class InlineKeyboardButton:
-        def __init__(self, text, callback_data=None, **kw):
-            self.text, self.callback_data = text, callback_data
-
-    class InlineKeyboardMarkup:
-        def __init__(self, inline_keyboard):
-            self.inline_keyboard = inline_keyboard
-
-    class CallbackQueryHandler:
-        def __init__(self, callback, pattern=None, **kw):
-            self.callback, self.pattern = callback, pattern
-
-    library.InlineKeyboardButton, library.InlineKeyboardMarkup = InlineKeyboardButton, InlineKeyboardMarkup
-    extension.CallbackQueryHandler = CallbackQueryHandler
-    library.ext = extension
-    sys.modules["telegram"], sys.modules["telegram.ext"] = library, extension
-
-
 def question_case(case, args, events):
     """A waiting step's question, through the installed plugins: StepButtons posts it on a stand-in
     Telegram app whose bot records what it is sent next to the stickers. True when it was posted."""
@@ -185,7 +153,6 @@ def question_case(case, args, events):
     import threading
     chat = str(case.get("chat", "31415"))
     os.environ["TELEGRAM_ALLOWED_USERS"] = chat
-    stand_in_telegram_library()
     spec = importlib.util.spec_from_file_location(
         "scenario_step_buttons", os.path.join(args.home, "plugins", "godspeed-context", "step_buttons.py"))
     module = importlib.util.module_from_spec(spec)
@@ -217,43 +184,6 @@ def question_case(case, args, events):
         return steps.post("step-" + str(__import__("uuid").uuid4()), case["text"])
     finally:
         pass  # the loop is a daemon thread's: StepButtons' own watcher runs on it until this process ends
-
-
-_telegram_for_hermes = []  # a folder holding python-telegram-bot for Hermes' own processes, when it had none
-
-
-def telegram_library_for_hermes(args):
-    """Hermes sends a routine's words to Telegram from a process of its own (no gateway) through python-telegram-bot.
-    A gateway always has that library; the Hermes of a scenario machine, installed without a gateway, may not
-    (its Telegram adapter then logs "MarkdownV2 parse failed ... NoneType"), and the delivery of the brief fails.
-    Where the library cannot be imported, its pure-Python wheel is taken from PyPI into a folder of its own, which
-    the Hermes processes get on their path. Returns that folder, or "" when none was needed or none could be had."""
-    import subprocess
-    if _telegram_for_hermes:
-        return _telegram_for_hermes[0]
-    probe = subprocess.run([sys.executable, "-c", "import telegram, telegram.ext"], capture_output=True, text=True,
-                           env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (args.source, os.environ.get("PYTHONPATH", "")) if p)))
-    folder = ""
-    if probe.returncode != 0:
-        try:
-            import io
-            import urllib.request
-            import zipfile
-            with urllib.request.urlopen("https://pypi.org/pypi/python-telegram-bot/json", timeout=60) as response:
-                releases = json.load(response)["releases"]
-            versions = sorted((tuple(int(x) for x in v.split(".")), v) for v in releases
-                              if v.count(".") == 2 and v.split(".")[0] == "22" and all(x.isdigit() for x in v.split(".")))
-            wheel = next(f for f in releases[versions[-1][1]] if f["filename"].endswith("py3-none-any.whl"))
-            with urllib.request.urlopen(wheel["url"], timeout=120) as response:
-                data = response.read()
-            folder = os.path.join(args.home, ".scenario-python-telegram-bot")
-            zipfile.ZipFile(io.BytesIO(data)).extractall(folder)
-            sys.stderr.write("the Hermes here has no python-telegram-bot; using %s from PyPI for its own processes\n" % wheel["filename"])
-        except Exception as error:
-            sys.stderr.write("the Hermes here has no python-telegram-bot and none could be fetched (%s)\n" % error)
-            folder = ""
-    _telegram_for_hermes.append(folder)
-    return folder
 
 
 def scrub(text):
@@ -301,7 +231,7 @@ def hermes_cli(args, *words):
     gateway anywhere: the way the notebook runs `hermes cron tick` itself every minute."""
     import subprocess
     env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1",
-               PYTHONPATH=os.pathsep.join(p for p in (args.source, args.assistant_files, telegram_library_for_hermes(args),
+               PYTHONPATH=os.pathsep.join(p for p in (args.source, args.assistant_files,
                                                        os.environ.get("PYTHONPATH", "")) if p))
     env.pop("HERMES_SESSION_PLATFORM", None)
     return subprocess.run([sys.executable, "-c",

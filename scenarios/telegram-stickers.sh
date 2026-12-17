@@ -175,6 +175,20 @@ act() {
   rm -f "$HERMES/logs/godspeed-reply.log"
   copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   say "Replies through the installed Hermes: $python (source ${source:-none})"
+  # Hermes sends a routine's words to Telegram, with no gateway, through python-telegram-bot, which Hermes' own
+  # installer leaves out (its messaging extra): without it a delivery fails with "python-telegram-bot not installed.
+  # Run: hermes pm install --extra telegram". So it is installed the way Hermes says and the way the notebook's
+  # installer installs the speech extra (install-native-notebook.sh, install_local_stt), once, where it is missing.
+  if ! "$python" -c 'import telegram, telegram.ext' 2>/dev/null; then
+    local hermes_bin=${GODSPEED_SCENARIO_HERMES:-$(command -v hermes 2>/dev/null || true)}
+    [ -n "$hermes_bin" ] || hermes_bin=$HOME/.local/bin/hermes
+    [ -x "$hermes_bin" ] || fail "no Hermes command to install its Telegram extra with ($hermes_bin)"
+    say "Installing Hermes' Telegram extra: hermes pm install --extra telegram"
+    "$hermes_bin" pm install --extra telegram >"$EVIDENCE/pm-install-telegram.log" 2>&1 ||
+      { tail -n 5 "$EVIDENCE/pm-install-telegram.log" >&2; fail "Hermes could not install its Telegram extra (pm-install-telegram.log in the evidence folder)"; }
+    "$python" -c 'import telegram, telegram.ext' 2>/dev/null ||
+      fail "Hermes installed its Telegram extra, but its Python still cannot import python-telegram-bot"
+  fi
   # The routine scripts the product installs into Hermes (routineFiles, writeRoutineFiles) and the install's
   # assistant files (whose sitecustomize.py sends a Hermes run as its own process to the stand-in Telegram).
   local kit
