@@ -23,6 +23,16 @@ A case may set "bus_first": true, which first runs the reply steps the way godsp
 godspeed-coach do (the bus slot voice_transform) before the hook runs them again, as Hermes does
 with the original reply: still one sticker.
 
+A case may instead be a "kind": "question" or "kind": "brief" (2.0.0-beta.45.3, tickets 02 and 03 of the stickers):
+  question  a waiting step's yes/no question as the install sends it: the installed godspeed-context's StepButtons
+            (through godspeed-buttons) posts it on a stand-in Telegram app, so the "copy" sticker, if one is due,
+            and the question with its Yes and No buttons are kept in order as the case's events. Two such
+            cases in a row are two questions in one chat within ten minutes.
+  brief     a morning brief as its routine delivers it: the installed routine script's own mark for a printed
+            brief (--routines names the installed godspeed_routines.py), then the installed cron provider's
+            wrapped delivery (HERMES_HOME/plugins/godspeed_notebook) with the brief's words as "brief", sent to
+            the stand-in Telegram. The home channel is the chat in "chat" (TELEGRAM_HOME_CHANNEL).
+
 WHAT serve DOES. A stand-in for the AI the person connected, for a machine with no key (the builder's
 copy): an OpenAI-compatible endpoint that translates the few texts the scenario uses from a table.
 """
@@ -31,6 +41,7 @@ import asyncio
 from copy import deepcopy
 from decimal import Decimal
 import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -96,7 +107,8 @@ def start_bot_api(set_file, events):
                 file_id = str(body.get("sticker", ""))
                 tag = file_id[len("FILE-"):] if file_id.startswith("FILE-") else None
                 events.append({"kind": "sticker", "chat_id": body.get("chat_id"), "tag": tag,
-                               "emoji": spec["stickers"].get(tag), "set": spec["set"]})
+                               "emoji": spec["stickers"].get(tag), "set": spec["set"],
+                               "silent": bool(body.get("disable_notification"))})
                 if tag not in spec["stickers"]:
                     return self.answer(400, {"ok": False, "error_code": 400,
                                              "description": "Bad Request: wrong file identifier"})
@@ -118,6 +130,79 @@ def start_bot_api(set_file, events):
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, "http://127.0.0.1:%d" % server.server_address[1], token, spec["set"]
+
+
+def question_case(case, args, events):
+    """A waiting step's question, through the installed plugins: StepButtons posts it on a stand-in
+    Telegram app whose bot records what it is sent next to the stickers. True when it was posted."""
+    import tempfile
+    import threading
+    chat = str(case.get("chat", "31415"))
+    os.environ["TELEGRAM_ALLOWED_USERS"] = chat
+    spec = importlib.util.spec_from_file_location(
+        "scenario_step_buttons", os.path.join(args.home, "plugins", "godspeed-context", "step_buttons.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class Bot:
+        id = 7
+
+        async def send_message(self, **kw):
+            markup = kw.get("reply_markup")
+            rows = getattr(markup, "inline_keyboard", None) or []
+            events.append({"kind": "text", "chat_id": str(kw.get("chat_id")), "text": str(kw.get("text", "")),
+                           "buttons": [button.text for row in rows for button in row]})
+            return types.SimpleNamespace(message_id=len(events))
+
+        async def edit_message_reply_markup(self, **kw):
+            pass
+
+    native = types.SimpleNamespace(bot=Bot(), running=True, add_handler=lambda handler: None)
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    folder = tempfile.mkdtemp(prefix="scenario-steps-", dir=args.home)
+    steps = module.StepButtons(lambda: folder, lambda: None)
+
+    async def register():
+        steps.factory(native, None)
+    asyncio.run_coroutine_threadsafe(register(), loop).result(30)
+    try:
+        return steps.post("step-" + str(__import__("uuid").uuid4()), case["text"])
+    finally:
+        pass  # the loop is a daemon thread's: StepButtons' own watcher runs on it until this process ends
+
+
+def brief_case(case, args, adapter):
+    """A morning brief as the routine delivers it: the routine's mark for a printed brief, then Hermes'
+    delivery, wrapped by the installed cron provider, to the stand-in Telegram. Returns (whether Hermes'
+    delivery itself went through, the wrapper's own words for how it went: None when all went well, else for
+    instance that the notebook could not be told, which this scenario does not judge)."""
+    chat = str(case.get("chat", "31415"))
+    os.environ["TELEGRAM_HOME_CHANNEL"] = chat
+    os.environ["TELEGRAM_ALLOWED_USERS"] = chat
+    routines = importlib.util.spec_from_file_location("scenario_routines", args.routines)
+    runner = importlib.util.module_from_spec(routines)
+    routines.loader.exec_module(runner)
+    runner.mark_brief_for_sticker({"home": args.home}, case.get("day", "2026-12-17"))
+    provider_spec = importlib.util.spec_from_file_location(
+        "scenario_cron_provider", os.path.join(args.home, "plugins", "godspeed_notebook", "__init__.py"))
+    provider = importlib.util.module_from_spec(provider_spec)
+    provider_spec.loader.exec_module(provider)
+    from cron import scheduler
+
+    went = []
+
+    def hermes_delivery(job, content, *rest, for_failure=False, **kw):
+        result = asyncio.run(adapter.send(chat, content))
+        went.append(bool(getattr(result, "success", False)))
+        return None if went[-1] else "the stand-in Telegram refused it"
+
+    job = {"id": "scenario-brief", "name": "Morning brief", "script": runner.BRIEF_SCRIPT, "deliver": "telegram"}
+    asked = scheduler._resolve_delivery_targets(job)
+    if not [t for t in asked if str(t.get("platform")).lower() == "telegram"]:
+        raise SystemExit("case %s: Hermes would not deliver a job with deliver=telegram to any Telegram chat" % case["name"])
+    said = provider.wrap_delivery(hermes_delivery)(job, case["brief"])
+    return went == [True], said
 
 
 def drive(args):
@@ -180,6 +265,24 @@ def drive(args):
     db = open_session_store()
     results = {}
     for case in cases:
+        if case.get("kind") in ("question", "brief"):
+            first_event = len(events)
+            if not bot_api:
+                raise SystemExit("case %s needs --sticker-set" % case["name"])
+            os.environ["HERMES_SESSION_PLATFORM"] = ""  # no chat is being answered: a question or a delivery
+            os.environ["HERMES_SESSION_CHAT_ID"] = ""
+            os.environ.pop("HERMES_SESSION_THREAD_ID", None)
+            if case["kind"] == "question":
+                outcome = question_case(case, args, events)
+                results[case["name"]] = {"kind": "question", "text": case["text"], "delivered": bool(outcome),
+                                         "events": events[first_event:]}
+            else:
+                before = len(sent)
+                went, said = brief_case(case, args, adapter)
+                results[case["name"]] = {"kind": "brief", "brief": case["brief"], "delivered": went,
+                                         "wrapper_said": said, "events": events[first_event:],
+                                         "sent": "\n".join(str(r.get("text", "")) for r in sent[before:])}
+            continue
         chat = case.get("chat", "31415")
         session = case["session"]
         if db.get_session(session) is None:
@@ -300,6 +403,7 @@ d.add_argument("--source", default="")
 d.add_argument("--cases", required=True)
 d.add_argument("--out", required=True)
 d.add_argument("--sticker-set", default="")
+d.add_argument("--routines", default="", help="the installed godspeed_routines.py (a case of kind brief)")
 s = sub.add_parser("serve")
 s.add_argument("--port", type=int)
 inputs = s.add_mutually_exclusive_group(required=True)

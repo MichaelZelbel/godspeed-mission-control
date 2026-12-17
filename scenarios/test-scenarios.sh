@@ -6539,6 +6539,15 @@ telegram_stickers_good() { # <folder>
  "steps-run-twice": {"delivered": true, "sent": "You are welcome, the report is saved.", "events": [
    {"kind": "sticker", "chat_id": "31415", "tag": "thanks", "emoji": "🙏", "set": "speedy_by_GodspeedStickersBot"},
    {"kind": "text", "chat_id": "31415", "text": "You are welcome, the report is saved\\."}]},
+ "waiting-question": {"delivered": true, "events": [
+   {"kind": "getStickerSet", "name": "speedy_by_GodspeedStickersBot"},
+   {"kind": "sticker", "chat_id": "31415", "tag": "copy", "emoji": "📡", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+   {"kind": "text", "chat_id": "31415", "text": "Shall I send the finished report to Anna today?", "buttons": ["Yes", "No"]}]},
+ "waiting-question-again": {"delivered": true, "events": [
+   {"kind": "text", "chat_id": "31415", "text": "Shall I also move the tests to Friday?", "buttons": ["Yes", "No"]}]},
+ "morning-brief": {"delivered": true, "events": [
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+   {"kind": "text", "chat_id": "31415", "text": "Good morning\\. The report is finished and the tests move to Friday\\.\n\nOne thing needs your yes today\\."}]},
  "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
 }
 JSON
@@ -6602,6 +6611,54 @@ node -e '
   delete t["no-tag"].events;
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/old-evidence/turns.json"
 refuses "evidence from a driver that kept no events" telegram-stickers "$TS/old-evidence" "kept no events"
+copy "$TS/good" "$TS/question-no-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["waiting-question"].events = t["waiting-question"].events.filter(e => e.kind !== "sticker");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/question-no-sticker/turns.json"
+refuses "a waiting step's question that came without the copy sticker" telegram-stickers "$TS/question-no-sticker" "did not reach Telegram as the copy sticker and then the question"
+copy "$TS/good" "$TS/question-sticker-after"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["waiting-question"].events.reverse();
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/question-sticker-after/turns.json"
+refuses "a question that came before its sticker" telegram-stickers "$TS/question-sticker-after" "did not reach Telegram as the copy sticker and then the question"
+copy "$TS/good" "$TS/question-twice-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["waiting-question-again"].events.unshift({kind: "sticker", chat_id: "31415", tag: "copy", emoji: "📡", set: "speedy_by_GodspeedStickersBot", silent: true});
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/question-twice-sticker/turns.json"
+refuses "a second question within ten minutes that brought a second sticker" telegram-stickers "$TS/question-twice-sticker" "brought a second sticker"
+copy "$TS/good" "$TS/question-no-buttons"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["waiting-question"].events[2].buttons = [];
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/question-no-buttons/turns.json"
+refuses "a question that lost its buttons" telegram-stickers "$TS/question-no-buttons" "did not carry its Yes and No buttons"
+copy "$TS/good" "$TS/question-loud"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["waiting-question"].events[1].silent = false;
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/question-loud/turns.json"
+refuses "a copy sticker that was not silent" telegram-stickers "$TS/question-loud" "was not sent silently"
+copy "$TS/good" "$TS/brief-no-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["morning-brief"].events = t["morning-brief"].events.filter(e => e.kind !== "sticker");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-no-sticker/turns.json"
+refuses "a morning brief that came without the morning sticker" telegram-stickers "$TS/brief-no-sticker" "did not reach Telegram as the morning sticker and then the brief"
+copy "$TS/good" "$TS/brief-changed"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["morning-brief"].events[1].text += " [[sticker:morning]]";
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-changed/turns.json"
+refuses "a morning brief with a tag in its words" telegram-stickers "$TS/brief-changed" "a tag reached Telegram as text"
+copy "$TS/good" "$TS/brief-reworded"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["morning-brief"].events[1].text = "Good morning\\.";
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-reworded/turns.json"
+refuses "a morning brief whose words were changed" telegram-stickers "$TS/brief-reworded" "the morning brief's words were changed"
 
 # ============================================================ no secret in the evidence
 # The evidence folder is uploaded as a public artifact; an assistant's settings file holds the AI's key

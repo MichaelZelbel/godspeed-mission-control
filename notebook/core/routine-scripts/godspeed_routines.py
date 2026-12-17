@@ -703,10 +703,35 @@ def brief(c):
     except subprocess.TimeoutExpired:
         return brief_failed(c, env, day, "timeout", None)
     if r.returncode == 0:
+        if r.stdout.strip():
+            mark_brief_for_sticker(c, day)
         return r.stdout.strip()
     if r.returncode == BRIEF_FAILED and r.stdout.strip():
         return brief_failed(c, env, day, None, r)
     return brief_failed(c, env, day, "failed", r)
+
+
+BRIEF_STICKER = "godspeed-brief-sticker.json"
+
+
+def mark_brief_for_sticker(c, day):
+    """A brief was printed for delivery: the delivery (assistant-files/godspeed-cron-provider.py) sends
+    the "morning" sticker before it, once for the day. The mark holds no words of the brief. A day that was
+    stickered already (the delivery took the mark) is not marked again. Never fails the run."""
+    path = os.path.join(c["home"], BRIEF_STICKER)
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                kept = json.load(f)
+        except Exception:
+            kept = {}
+        if isinstance(kept, dict) and kept.get("stickered") == day:
+            return
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"pending": True, "day": day, "at": time.time()}, f)
+        os.replace(path + ".tmp", path)
+    except Exception:
+        pass
 
 
 def brief_failed(c, env, day, kind, result):

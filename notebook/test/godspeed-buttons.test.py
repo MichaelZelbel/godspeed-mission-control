@@ -501,5 +501,138 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(reasons(nothing, nothing), ["the Telegram loop is not running"])
 
 
+class StickerPlugin(types.ModuleType):
+    """A stand-in for the hermes-telegram-stickers plugin as Hermes loads it: found by its NAME and a callable strip_tags."""
+    NAME = "hermes-telegram-stickers"
+
+    def __init__(self, order, outcome="sent"):
+        super().__init__("stickers_stand_in")
+        self.order, self.outcome, self.calls = order, outcome, []
+        self.strip_tags = lambda text: text
+
+    def send_tag(self, tag, **kw):
+        self.calls.append((tag, kw))
+        self.order.append("sticker")
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+class StickerBeforeTheQuestion(unittest.TestCase):
+    """Telegram: the current set's "copy" sticker, silently, before a yes/no question; one per ten minutes per chat."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        os.environ["TELEGRAM_ALLOWED_USERS"] = str(OWNER)
+        buttons._stickered.clear()
+        buttons._sticker_noted.clear()
+        self.order = []
+        self.buttons = buttons.YesNoButtons(lambda: self.dir.name, {"one": lambda t: "done"}, texts=lambda: WORDS,
+                                            prefix="gsq1:", folder="question-buttons")
+        self.bot = Bot()
+        send = self.bot.send_message
+
+        async def send_message(**kw):
+            self.order.append("question")
+            return await send(**kw)
+        self.bot.send_message = send_message
+        self.app = types.SimpleNamespace(bot=self.bot, running=True)
+        self.route = {"ownerId": str(OWNER), "chatId": str(OWNER), "sessionId": "s-1", "threadId": ""}
+        self.words = WORDS["en"]
+
+    def install(self, outcome="sent"):
+        module = StickerPlugin(self.order, outcome)
+        sys.modules["stickers_stand_in"] = module
+        self.addCleanup(sys.modules.pop, "stickers_stand_in", None)
+        return module
+
+    def ask(self):
+        tokens = self.buttons.issue("one", {}, self.route, BOT, "en")
+        self.assertIsNotNone(tokens)
+        self.assertTrue(asyncio.run(self.buttons.send(self.app, self.route, tokens, self.words, 0)))
+
+    def test_the_copy_sticker_goes_silently_before_the_question(self):
+        stickers = self.install()
+        self.ask()
+        self.assertEqual(self.order, ["sticker", "question"])
+        self.assertEqual(stickers.calls, [("copy", {"platform": "telegram", "session_id": "s-1", "chat_id": str(OWNER),
+                                                    "thread_id": None, "silent": True})])
+        self.assertEqual(self.bot.sent[0]["text"], WORDS["en"]["question"])
+        self.assertEqual(self.bot.sent[0]["chat_id"], OWNER)
+
+    def test_a_second_question_within_ten_minutes_brings_no_second_sticker(self):
+        stickers = self.install()
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], time=buttons.time.time, sleep=buttons.time.sleep)
+        with mock.patch.object(buttons, "time", clock):
+            self.ask()
+            now[0] += 599
+            self.ask()
+            self.assertEqual(self.order, ["sticker", "question", "question"])
+            now[0] += 2
+            self.ask()
+        self.assertEqual(self.order, ["sticker", "question", "question", "sticker", "question"])
+        self.assertEqual(len(stickers.calls), 2)
+
+    def test_another_chat_has_its_own_ten_minutes(self):
+        stickers = self.install()
+        self.ask()
+        self.route = dict(self.route, chatId=str(OWNER + 1))
+        self.ask()
+        self.assertEqual([c[1]["chat_id"] for c in stickers.calls], [str(OWNER), str(OWNER + 1)])
+
+    def test_no_sticker_module_means_the_question_alone(self):
+        self.ask()
+        self.assertEqual(self.order, ["question"])
+
+    def test_a_module_that_is_not_the_sticker_plugin_is_not_used(self):
+        impostor = types.ModuleType("impostor")
+        impostor.NAME, impostor.send_tag = "hermes-telegram-stickers", lambda *a, **k: self.order.append("sticker")
+        sys.modules["impostor"] = impostor  # no strip_tags
+        self.addCleanup(sys.modules.pop, "impostor", None)
+        self.ask()
+        self.assertEqual(self.order, ["question"])
+
+    def test_stickers_off_in_the_plugin_means_the_question_alone_and_no_wait(self):
+        stickers = self.install("off: platforms setting")
+        self.ask()
+        self.ask()
+        self.assertEqual(self.order, ["sticker", "question", "sticker", "question"],
+                         "an off plugin is asked each time (the owner may switch it on) and costs nothing")
+        self.assertEqual(len(stickers.calls), 2)
+        self.assertEqual(buttons._stickered, {})
+
+    def test_a_failed_sticker_never_changes_the_question_and_is_logged_once(self):
+        for outcome in (RuntimeError("boom"), "failed: boom", "refused: Forbidden", "no-token", "unknown-chat"):
+            with self.subTest(outcome=repr(outcome)):
+                buttons._stickered.clear()
+                buttons._sticker_noted.clear()
+                self.order.clear()
+                self.bot.sent.clear()
+                self.install(outcome)
+                with self.assertLogs("godspeed-buttons", "WARNING") as logged:
+                    self.ask()
+                    buttons._stickered.clear()
+                    self.ask()
+                self.assertEqual(self.order, ["sticker", "question", "sticker", "question"])
+                self.assertEqual([m["text"] for m in self.bot.sent], [WORDS["en"]["question"]] * 2)
+                self.assertTrue(all("reply_markup" in m for m in self.bot.sent))
+                self.assertEqual(len(logged.output), 1, logged.output)
+
+    def test_after_a_failure_the_next_question_waits_a_minute_before_asking_again(self):
+        stickers = self.install("failed: boom")
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], time=buttons.time.time, sleep=buttons.time.sleep)
+        with mock.patch.object(buttons, "time", clock), self.assertLogs("godspeed-buttons", "WARNING"):
+            self.ask()
+            now[0] += 30
+            self.ask()
+            self.assertEqual(len(stickers.calls), 1)
+            now[0] += 31
+            self.ask()
+        self.assertEqual(len(stickers.calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
