@@ -552,6 +552,18 @@ install_update_command() {
   } > "$command.new" && chmod 755 "$command.new" && mv "$command.new" "$command"
 }
 
+# --- The chat, after the add-ons changed -------------------------------------------------
+# Hermes loads its plugins only when the chat (its gateway) starts, and until 17 December 2026 an
+# update copied Godspeed's add-ons in under a gateway that went on running with the old ones: the
+# sticker add-on of 2.0.0-beta.45.3 waited on one server until someone restarted the chat by hand
+# (#1568). When what the gateway of this Hermes home loads from Godspeed changed, and a service starts
+# it again, the step sends it Hermes' own restart signal: it finishes its turns and its service starts
+# it with the new add-ons (restart-gateway-after-wiring.mjs says how it decides). The installer never
+# waits for that, and the step never fails the installation.
+restart_chat() {
+  "$node" "$version/notebook/scripts/restart-gateway-after-wiring.mjs" "$root" "$HERMES_HOME" "$assistant" || true
+}
+
 restore_kept_settings() {
   local kept setting value
   kept="GODSPEED_DEVICE GODSPEED_SERVICE GODSPEED_PORT GODSPEED_MEDIA_ROOT GODSPEED_WEB_PORT GODSPEED_HOST"
@@ -898,6 +910,9 @@ if [ -n "$started" ]; then
   # The new notebook answers, so the update worked: the copy it made before stays, older ones
   # go. A notebook that did not answer ended the installation above.
   prune_update_copies
+  # Now that the notebook answers, the chat may start again with the add-ons wired above and find the
+  # notebook's tools. An update from inside the service does this in its last step (core/update.mjs).
+  restart_chat
 
   # The web address, now that the notebook's web door answers.
   if [ -n "$web_site" ]; then

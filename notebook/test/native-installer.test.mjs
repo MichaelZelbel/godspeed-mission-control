@@ -1,4 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {fileURLToPath} from 'node:url';import {spawn,spawnSync} from 'node:child_process';import http from 'node:http';import {createHash} from 'node:crypto';
+import {restartChatAfterWiring,runningGateway,addonFingerprint,launchdJob,systemdRestarts,SAY,RECORD,LOG} from '../scripts/restart-gateway-after-wiring.mjs';
+import {CRON_PROVIDER} from '../core/hermes-config.mjs';
+import {installStarter} from '../core/starter-workspace.mjs';
 
 // The Linux and Mac installer's own parts, run in bash without installing anything:
 // GODSPEED_INSTALLER_FUNCTIONS_ONLY=1 loads its functions and stops. On Windows it runs
@@ -459,4 +462,313 @@ test('godspeed-update runs the version switched in, and another installation\'s 
   const other=sh('install_update_command',{...env,root:scratch('another')});
   assert.equal(other.status,0);assert.match(other.err,/The command godspeed-update on this computer is another installation's\. This one updates with: GODSPEED_WORKSPACE=/);
   assert.equal(spawnSync(bash,[command,'--check'],{encoding:'utf8'}).stdout.trim(),root+'|update --check','the first installation\'s command is kept');
+});
+
+// THE CHAT AFTER AN UPDATE (#1568, 17 December 2026): Hermes loads its plugins when the chat (its
+// gateway) starts, and an update copied Godspeed's add-ons in under a gateway that kept the old ones
+// until someone restarted it by hand. scripts/restart-gateway-after-wiring.mjs sends the gateway Hermes'
+// restart signal when what it loads from Godspeed changed and a service starts it again, and asks again
+// while the same process still runs.
+const restartScript=fileURLToPath(new URL('../scripts/restart-gateway-after-wiring.mjs',import.meta.url));
+// A Hermes home with some of Godspeed's add-ons wired, and, given a pid, a gateway naming it.
+function chatHome(t,{pid,...gateway}={}){
+  const dir=scratch('chat'),root=dir+'/mission control',home=dir+'/hermes',proc=dir+'/proc';
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.mkdirSync(root+'/.godspeed/integrated-runtime',{recursive:true});
+  for(const [name,text] of [['hermes-telegram-stickers/__init__.py','STICKERS = 1\n'],['godspeed-reply/__init__.py','REPLY = 1\n'],['godspeed-reply/mission-control.txt',root+'\n'],
+    [CRON_PROVIDER+'/__init__.py','CRON = 1\n'],[CRON_PROVIDER+'/report.json','{"script":"/versions/a/background-report.mjs"}\n']]){
+    fs.mkdirSync(path.dirname(home+'/plugins/'+name),{recursive:true});fs.writeFileSync(home+'/plugins/'+name,text);
+  }
+  fs.writeFileSync(home+'/config.yaml','plugins:\n  enabled: [godspeed-reply, hermes-telegram-stickers]\ncron:\n  provider: godspeed_notebook\n');
+  const c={root,home,proc,state:root+'/.godspeed/integrated-runtime'};
+  if(pid)placeGateway(c,pid,gateway);
+  return c;
+}
+// The gateway.pid a gateway writes, and a stand-in /proc that says it started at `start` (in clock
+// ticks, the 22nd field, after a name in brackets that holds a space) in the cgroup `cgroup`: by
+// default Hermes' own systemd service.
+function placeGateway(c,pid,{start=777,cgroup='0::/system.slice/hermes-gateway.service\n',record={}}={}){
+  fs.writeFileSync(c.home+'/gateway.pid',JSON.stringify({pid,kind:'hermes-gateway',argv:['hermes','gateway','run'],start_time:start,hermes_home:c.home,...record}));
+  fs.mkdirSync(c.proc+'/'+pid,{recursive:true});fs.writeFileSync(c.proc+'/'+pid+'/stat',pid+' (hermes gateway) S 1 '+Array(17).fill('0').join(' ')+' '+start+' 0 0\n');
+  fs.writeFileSync(c.proc+'/'+pid+'/cgroup',cgroup);
+}
+// A live process standing in for the gateway.
+const gatewayProcess=t=>{const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});t.after(()=>child.kill());return child;};
+// A Hermes that writes down what it was asked in its HERMES_HOME (which the assistant's environment
+// always passes on), started through Node so it runs on every system.
+function nodeHermes(t){
+  const dir=scratch('fake-hermes'),script=dir+'/hermes.cjs',spawned=[];
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.writeFileSync(script,"require('fs').appendFileSync(require('path').join(process.env.HERMES_HOME,'restart-calls'),process.argv.slice(2).join(' ')+'\\n');\n");
+  return {spawned,spawnImpl:(command,args,options)=>{spawned.push({command,args,options});return spawn(process.execPath,[script,...args],options);}};
+}
+// What the Hermes stand-in was asked, once it has written `expect` lines (it runs in the background).
+async function restartCalls(home,expect=1){
+  const file=home+'/restart-calls',lines=()=>fs.existsSync(file)?fs.readFileSync(file,'utf8').split('\n').filter(Boolean):[];
+  for(let i=0;i<100&&lines().length<expect;i++)await new Promise(resolve=>setTimeout(resolve,100));
+  return lines();
+}
+// The step on Linux with its stand-ins: the /proc above, a service that starts the gateway again
+// (`restarts`), a signal that only writes down where it went, what it says, and a Hermes that writes down
+// what it was asked.
+function standIn(t,c,{restarts=()=>true,signal}={}){
+  const signals=[],said=[],hermes=nodeHermes(t);
+  const run=(options={})=>restartChatAfterWiring({root:c.root,home:c.home,hermes:'/usr/local/bin/hermes',platform:'linux',proc:c.proc,restarts,
+    signal:signal||((pid,name)=>{signals.push([pid,name]);}),say:text=>said.push(text),spawnImpl:hermes.spawnImpl,...options});
+  return {run,signals,said,hermes};
+}
+const saved=c=>JSON.parse(fs.readFileSync(c.state+'/'+RECORD,'utf8'));
+
+test('the fingerprint follows what the gateway loads from Godspeed, never the files it reads on each use',t=>{
+  const c=chatHome(t),before=addonFingerprint(c.home);
+  // What changes at every update (the wiring's pointers to the version's folder) or while the chat runs.
+  fs.writeFileSync(c.home+'/plugins/godspeed-reply/mission-control.txt','/another/folder\n');
+  fs.writeFileSync(c.home+'/plugins/'+CRON_PROVIDER+'/report.json','{"script":"/versions/b/background-report.mjs"}\n');
+  fs.writeFileSync(c.home+'/plugins/'+CRON_PROVIDER+'/follow-ups.json','[]\n');
+  fs.mkdirSync(c.home+'/plugins/godspeed-reply/__pycache__');fs.writeFileSync(c.home+'/plugins/godspeed-reply/__pycache__/language.cpython-311.pyc','x');
+  fs.writeFileSync(c.home+'/plugins/godspeed-reply/__init__.py.4242.tmp','half written');
+  fs.mkdirSync(c.home+'/plugins/my-own-plugin');fs.writeFileSync(c.home+'/plugins/my-own-plugin/__init__.py','MINE = 1\n');
+  assert.equal(addonFingerprint(c.home),before);
+  const config=enabled=>fs.writeFileSync(c.home+'/config.yaml','plugins:\n  enabled: ['+enabled+']\ncron:\n  provider: godspeed_notebook\n');
+  for(const [what,change] of [
+    ['an add-on\'s code',()=>fs.writeFileSync(c.home+'/plugins/godspeed-reply/__init__.py','REPLY = 2\n')],
+    ['a new file in an add-on',()=>fs.writeFileSync(c.home+'/plugins/godspeed-reply/language.py','LANGUAGE = 1\n')],
+    ['an add-on that is gone',()=>fs.rmSync(c.home+'/plugins/hermes-telegram-stickers',{recursive:true})],
+    ['a new add-on folder',()=>{fs.mkdirSync(c.home+'/plugins/godspeed-buttons');fs.writeFileSync(c.home+'/plugins/godspeed-buttons/buttons.py','B = 1\n');}],
+    ['the order add-ons load in',()=>config('hermes-telegram-stickers, godspeed-reply')],
+    ['an add-on switched off',()=>config('godspeed-reply')],
+  ]){const was=addonFingerprint(c.home);change();assert.notEqual(addonFingerprint(c.home),was,what);}
+});
+
+// A pipe is never opened: reading one would wait for ever, and hold the installation up.
+test('a pipe in an add-on folder is passed over, never read',{skip:process.platform==='win32'&&'pipes in folders are POSIX'},t=>{
+  const c=chatHome(t),before=addonFingerprint(c.home);
+  const made=spawnSync('mkfifo',[c.home+'/plugins/godspeed-reply/pipe'],{encoding:'utf8'});
+  assert.equal(made.status,0,made.stderr);
+  const module=JSON.stringify(new URL('../scripts/restart-gateway-after-wiring.mjs',import.meta.url).href);
+  const read=spawnSync(process.execPath,['--input-type=module','-e','import {addonFingerprint} from '+module+';process.stdout.write(addonFingerprint(process.argv[1]));',c.home],{encoding:'utf8',timeout:20000});
+  assert.equal(read.error,undefined,'it ended');assert.equal(read.status,0,read.stderr);
+  assert.equal(read.stdout,before);
+});
+
+// The wiring of every update writes the folder of its own version into the add-ons' pointer files. Run
+// for real from two version folders (links to this checkout, as an update's versions/<version> would
+// be), it must leave what the gateway loads the same, or the chat would restart at every update.
+test('two versions wired one after the other into the same Hermes home give the same fingerprint',t=>{
+  const base=scratch('two-versions'),root=base+'/mission control',home=base+'/hermes',links=[];
+  t.after(()=>{
+    // The links go first, so removing the scratch folder can never reach the checkout they lead to.
+    for(const link of links)try{fs.unlinkSync(link);}catch{fs.rmdirSync(link);}
+    fs.rmSync(base,{recursive:true,force:true});
+  });
+  installStarter(root);
+  const wire=version=>{
+    const folder=base+'/versions/'+version;fs.mkdirSync(path.dirname(folder),{recursive:true});
+    fs.symlinkSync(product,folder,process.platform==='win32'?'junction':'dir');links.push(folder);
+    const result=spawnSync(process.execPath,['--preserve-symlinks','--preserve-symlinks-main',folder+'/notebook/scripts/wire-assistant.mjs',home],
+      {encoding:'utf8',windowsHide:true,env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41990',GODSPEED_DEVICE:'local'}});
+    assert.equal(result.status,0,result.stderr);
+  };
+  const pointer=()=>fs.readFileSync(home+'/plugins/godspeed-context/step-command.txt','utf8');
+  wire('2.0.0-beta.45.2');
+  const first=addonFingerprint(home),before=pointer();
+  wire('2.0.0-beta.45.3');
+  assert.notEqual(pointer(),before,'each wiring points at the version it came from');
+  assert.match(pointer(),/2\.0\.0-beta\.45\.3/);
+  assert.equal(addonFingerprint(home),first,'and what the gateway loads stays the same');
+});
+
+test('the gateway of a Hermes home is the live process its gateway.pid names, with the service that starts it again',async t=>{
+  const gateway=gatewayProcess(t),c=chatHome(t,{pid:gateway.pid}),cgroup=c.proc+'/'+gateway.pid+'/cgroup',asked=[];
+  let comesBack=true;
+  const look={platform:'linux',proc:c.proc,restarts:(unit,pid)=>{asked.push([unit,pid]);return comesBack;}};
+  const record=fields=>fs.writeFileSync(c.home+'/gateway.pid',JSON.stringify({pid:gateway.pid,kind:'hermes-gateway',start_time:777,hermes_home:c.home,...fields}));
+  assert.deepEqual(runningGateway(c.home,look),{pid:gateway.pid,startTime:777,service:'hermes-gateway.service',scope:'system'});
+  assert.deepEqual(asked,[[{unit:'hermes-gateway.service',user:false},gateway.pid]],'systemd is asked about the unit and the gateway checked');
+  fs.writeFileSync(cgroup,'0::/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway-work.service\n');
+  assert.deepEqual(runningGateway(c.home,look),{pid:gateway.pid,startTime:777,service:'hermes-gateway-work.service',scope:'user'},'a user service, of a profile');
+  comesBack=false;
+  assert.deepEqual(runningGateway(c.home,look),{pid:gateway.pid,startTime:777,service:null,scope:null},'a service that would not start it again');
+  comesBack=true;
+  fs.writeFileSync(cgroup,'0::/user.slice/user-1000.slice/session-4.scope\n');
+  assert.deepEqual(runningGateway(c.home,look),{pid:gateway.pid,startTime:777,service:null,scope:null},'started by hand in a terminal');
+  record({start_time:null});
+  assert.equal(runningGateway(c.home,look).startTime,777,'a gateway.pid without its start: /proc says it');
+  record({hermes_home:scratch('original-hermes')});
+  assert.equal(runningGateway(c.home,look),null,'the gateway of another Hermes home');
+  record({start_time:778});
+  assert.equal(runningGateway(c.home,look),null,'its number, now used by another process');
+  record({kind:'hermes-dashboard'});
+  assert.equal(runningGateway(c.home,look),null,'not a gateway');
+  const gone=spawn(process.execPath,['-e','0'],{stdio:'ignore'});await new Promise(resolve=>gone.on('exit',resolve));
+  record({pid:gone.pid});
+  assert.equal(runningGateway(c.home,look),null,'a process that has ended');
+  fs.rmSync(c.home+'/gateway.pid');
+  assert.equal(runningGateway(c.home,look),null,'no gateway.pid');
+});
+
+test('systemd starts the gateway again only when it is the unit\'s main process and the unit restarts on Hermes\' code',()=>{
+  const said=[],answer=text=>(command,args,options)=>{said.push({command,args,runtime:options.env.XDG_RUNTIME_DIR});return {status:0,stdout:text};};
+  const hermesUnit='MainPID=4242\nRestart=always\nRestartForceExitStatus=75\nSuccessExitStatus=75\n';
+  const system={unit:'hermes-gateway.service',user:false},user={unit:'hermes-gateway-work.service',user:true};
+  assert.equal(systemdRestarts(system,4242,{env:{},run:answer(hermesUnit),uid:1000}),true,'Hermes\' own unit');
+  assert.deepEqual(said[0],{command:'systemctl',args:['show','-p','MainPID','-p','Restart','-p','RestartForceExitStatus','-p','SuccessExitStatus','--','hermes-gateway.service'],runtime:undefined});
+  assert.equal(systemdRestarts(user,4242,{env:{},run:answer(hermesUnit),uid:1000}),true);
+  assert.deepEqual([said[1].args[0],said[1].runtime],['--user','/run/user/1000'],'the account\'s own systemd');
+  assert.equal(systemdRestarts(system,4243,{env:{},run:answer(hermesUnit)}),false,'a gateway that is not the main process: one started from a shell inside another service');
+  for(const [text,comesBack,what] of [
+    ['MainPID=4242\nRestart=no\nRestartForceExitStatus=\nSuccessExitStatus=\n',false,'a unit that does not restart'],
+    ['MainPID=4242\nRestart=on-failure\nRestartForceExitStatus=\nSuccessExitStatus=75\n',false,'only failures restart, and 75 counts a success'],
+    ['MainPID=4242\nRestart=on-failure\nRestartForceExitStatus=\nSuccessExitStatus=\n',true,'only failures restart, and 75 is one'],
+    ['MainPID=4242\nRestart=no\nRestartForceExitStatus=75 76\nSuccessExitStatus=\n',true,'75 forces a restart'],
+  ])assert.equal(systemdRestarts(system,4242,{env:{},run:answer(text)}),comesBack,what);
+  assert.equal(systemdRestarts(system,4242,{env:{},run:()=>({status:1,stdout:''})}),false,'a systemd that cannot be asked');
+});
+
+test('on a Mac a gateway counts as run by a service when it is the process of Hermes\' own launchd job, which launchd keeps alive',t=>{
+  const agents=scratch('launch-agents');t.after(()=>fs.rmSync(agents,{recursive:true,force:true}));
+  fs.writeFileSync(agents+'/ai.hermes.gateway.plist','<plist><dict>\n<key>Label</key>\n<string>ai.hermes.gateway</string>\n<key>KeepAlive</key>\n<true/>\n</dict></plist>\n');
+  fs.writeFileSync(agents+'/com.godspeedmissioncontrol.notebook.plist','<key>KeepAlive</key><true/>');
+  const asked=[],run=(command,args)=>{asked.push(args[1]);return args[1].startsWith('user/')?{status:0,stdout:'ai.hermes.gateway = {\n\tstate = running\n\tpid = 4242\n}\n'}:{status:113,stdout:''};};
+  assert.equal(launchdJob(4242,{env:{GODSPEED_LAUNCH_AGENTS:agents},run,uid:501}),'ai.hermes.gateway');
+  assert.deepEqual(asked,['gui/501/ai.hermes.gateway','user/501/ai.hermes.gateway'],'the desktop session first, then the background one');
+  assert.equal(launchdJob(4243,{env:{GODSPEED_LAUNCH_AGENTS:agents},run,uid:501}),null,'another process');
+  assert.equal(launchdJob(4242,{env:{GODSPEED_LAUNCH_AGENTS:scratch('no-agents')},run,uid:501}),null,'no job of Hermes');
+  fs.writeFileSync(agents+'/ai.hermes.gateway.plist','<plist><dict>\n<key>Label</key>\n<string>ai.hermes.gateway</string>\n<key>RunAtLoad</key>\n<true/>\n</dict></plist>\n');
+  assert.equal(launchdJob(4242,{env:{GODSPEED_LAUNCH_AGENTS:agents},run,uid:501}),null,'a job launchd does not start again');
+});
+
+test('changed add-ons: the gateway a service runs is sent Hermes\' restart signal, and nothing once it loaded them',async t=>{
+  const gateway=gatewayProcess(t),c=chatHome(t,{pid:gateway.pid}),step=standIn(t,c);
+  // No record yet: the first update that carries the step restarts a chat that has run since before it.
+  assert.equal(fs.existsSync(c.state+'/'+RECORD),false);
+  const first=await step.run();
+  assert.equal(first.restarted,true,JSON.stringify(first));assert.equal(first.service,'hermes-gateway.service');
+  assert.deepEqual(step.signals,[[gateway.pid,'SIGUSR1']],'Hermes\' own drain-aware restart, sent to the gateway that was checked');
+  assert.equal(step.hermes.spawned.length,0,'no other program, and nothing to wait for');
+  assert.deepEqual(step.said,[]);
+  assert.deepEqual(saved(c),{home:path.resolve(c.home),fingerprint:addonFingerprint(c.home),pid:gateway.pid,startTime:777,at:saved(c).at},'with the process that has not loaded them yet');
+  assert.match(fs.readFileSync(c.state+'/'+LOG,'utf8'),/so the chat \(hermes-gateway\.service, process \d+\) was sent SIGUSR1 to restart\.\n$/);
+  // Its service started it again: a new process, which loaded what is on disk.
+  const next=gatewayProcess(t);placeGateway(c,next.pid,{start:900});
+  // The next update rewrites the wiring's pointers, and nothing the gateway loads.
+  fs.writeFileSync(c.home+'/plugins/godspeed-reply/mission-control.txt','/the next version\n');
+  assert.equal((await step.run()).why,'unchanged');
+  assert.equal(step.signals.length,1,'nothing while it loaded them');
+  fs.writeFileSync(c.home+'/plugins/hermes-telegram-stickers/__init__.py','STICKERS = 2\n');
+  assert.equal((await step.run()).restarted,true);
+  assert.deepEqual(step.signals,[[gateway.pid,'SIGUSR1'],[next.pid,'SIGUSR1']]);
+  assert.deepEqual(step.said,[]);
+});
+
+// Until the review of 17 December 2026 the add-ons counted as loaded once a restart had started, so a
+// restart Hermes refused, or one stopped before it reached the gateway, was never tried again.
+test('a gateway still running since it was asked to restart has not loaded them: it is asked again, and the step says so',async t=>{
+  const gateway=gatewayProcess(t),c=chatHome(t,{pid:gateway.pid}),step=standIn(t,c);
+  await step.run();
+  // The stand-in signal changes nothing, as a restart that never happened: the same process runs on.
+  const again=await step.run();
+  assert.equal(again.restarted,true,JSON.stringify(again));assert.equal(again.again,true);
+  assert.deepEqual(step.signals,[[gateway.pid,'SIGUSR1'],[gateway.pid,'SIGUSR1']]);
+  assert.deepEqual(step.said,[SAY.again]);
+  assert.match(SAY.again,/^[^\n]+\n$/,'one sentence');
+  // The same number, now a process started later, is not the one asked.
+  placeGateway(c,gateway.pid,{start:778});
+  assert.equal((await step.run()).why,'unchanged');
+  assert.equal(step.said.length,1);
+});
+
+test('no signal to a gateway no service would start again, or to none at all',async t=>{
+  const gateway=gatewayProcess(t);
+  // None runs, as in the home of an "integrated beside" install: a gateway that starts later loads what is on disk.
+  const none=chatHome(t),quiet=standIn(t,none);
+  assert.equal((await quiet.run()).why,'no gateway');
+  assert.deepEqual(saved(none),{home:path.resolve(none.home),fingerprint:addonFingerprint(none.home),at:saved(none).at});
+  assert.equal((await standIn(t,chatHome(t,{pid:gateway.pid,record:{hermes_home:scratch('original-hermes')}})).run()).why,'no gateway','the gateway of another Hermes home');
+  // Started by hand: the signal would end it, and nothing would start it again.
+  const byHand=chatHome(t,{pid:gateway.pid,cgroup:'0::/user.slice/user-1000.slice/session-4.scope\n'}),hand=standIn(t,byHand);
+  assert.equal((await hand.run()).why,'not run by a service');
+  assert.deepEqual(hand.signals,[]);assert.deepEqual(hand.said,[SAY.noService]);
+  assert.equal(saved(byHand).pid,gateway.pid,'the process that has not loaded them');
+  assert.equal((await hand.run()).why,'not run by a service','still not loaded while it runs');
+  placeGateway(byHand,gateway.pid,{start:900,cgroup:'0::/user.slice/user-1000.slice/session-4.scope\n'});
+  assert.equal((await hand.run()).why,'unchanged','started again by hand, with them');
+  assert.equal(hand.said.length,2);
+  const unit=standIn(t,chatHome(t,{pid:gateway.pid}),{restarts:()=>false});
+  assert.equal((await unit.run()).why,'not run by a service','a unit that would not start it again');
+  assert.deepEqual(unit.signals,[]);
+  // Ended just now: its service starts a new one, which loads what is on disk.
+  const ended=chatHome(t,{pid:gateway.pid}),late=standIn(t,ended,{signal:()=>{throw Object.assign(Error('kill ESRCH'),{code:'ESRCH'});}});
+  assert.equal((await late.run()).why,'no gateway');
+  assert.equal(saved(ended).pid,undefined);
+  assert.equal((await standIn(t,chatHome(t,{pid:gateway.pid})).run({platform:'win32'})).why,'windows');
+});
+
+test('a gateway of another account: the sentence, Hermes\' own command only for a system service, and asked again next time',async t=>{
+  const gateway=gatewayProcess(t),c=chatHome(t,{pid:gateway.pid}),chosen=c.root+'/.godspeed/native-hermes/hermes';
+  const refuse=()=>{throw Object.assign(Error('kill EPERM'),{code:'EPERM'});};
+  fs.mkdirSync(path.dirname(chosen),{recursive:true});fs.writeFileSync(chosen,'');
+  fs.writeFileSync(c.root+'/.godspeed/assistant.json',JSON.stringify({verified:true,executable:chosen,home:c.home}));
+  const step=standIn(t,c,{signal:refuse});
+  // As the last step of an update from inside the service calls it: only the mission control is named.
+  const first=await step.run({home:undefined,hermes:undefined});
+  assert.equal(first.why,'another account',JSON.stringify(first));
+  assert.deepEqual(step.said,[SAY.otherAccount]);
+  assert.deepEqual(await restartCalls(c.home),['gateway restart'],'a system service: Hermes asks systemd, or says why not in its log');
+  const [{command,options}]=step.hermes.spawned;
+  assert.equal(command,chosen,'the Hermes choose-assistant.mjs checked, from assistant.json');
+  assert.equal(options.detached,true,'in a session of its own: the installation never waits for the chat to drain');
+  assert.equal(options.env.HERMES_HOME,path.resolve(c.home));
+  assert.equal(saved(c).pid,gateway.pid);
+  assert.equal((await step.run()).why,'another account','the same process: tried again');
+  assert.equal(step.said.length,2);
+  assert.deepEqual(await restartCalls(c.home,2),['gateway restart','gateway restart']);
+  // A user service of another account is one Hermes cannot see from this one: it would run a gateway itself.
+  const user=chatHome(t,{pid:gateway.pid,cgroup:'0::/user.slice/user-1001.slice/user@1001.service/app.slice/hermes-gateway.service\n'}),theirs=standIn(t,user,{signal:refuse});
+  assert.equal((await theirs.run()).why,'another account');
+  assert.deepEqual(theirs.said,[SAY.otherAccount]);assert.equal(theirs.hermes.spawned.length,0);
+});
+
+// The step as the installer runs it, with a real signal to a stand-in gateway: /proc is stood in for, so Linux only.
+function signalledGateway(t,c){
+  const received=c.home+'/usr1',gateway=spawn('sh',['-c','trap \'echo usr1 > "$0"; exit 75\' USR1; while :; do sleep 0.1; done',received],{stdio:'ignore'});
+  const ended=new Promise(resolve=>gateway.once('exit',code=>resolve(code)));
+  t.after(()=>{if(gateway.exitCode===null)gateway.kill('SIGKILL');});
+  placeGateway(c,gateway.pid);
+  const bin=scratch('systemctl');t.after(()=>fs.rmSync(bin,{recursive:true,force:true}));
+  fs.writeFileSync(bin+'/systemctl','#!/bin/sh\nprintf "MainPID='+gateway.pid+'\\nRestart=always\\nRestartForceExitStatus=75\\nSuccessExitStatus=75\\n"\n',{mode:0o755});
+  return {received,ended,env:{GODSPEED_PROC:c.proc,GODSPEED_SYSTEMCTL:bin+'/systemctl'}};
+}
+test('the step on its own sends the gateway the signal, always ends with 0, and says at most one sentence',{skip:process.platform!=='linux'&&'the stand-in /proc is read on Linux only'},async t=>{
+  const c=chatHome(t),gateway=signalledGateway(t,c);
+  const step=()=>spawnSync(process.execPath,[restartScript,c.root,c.home,'hermes'],{encoding:'utf8',env:{...process.env,...gateway.env}});
+  let result=step();
+  assert.equal(result.status,0,result.stderr);assert.equal(result.stderr+result.stdout,'');
+  assert.equal(await gateway.ended,75,'it drained and ended with Hermes\' restart code, for its service to start it again');
+  assert.equal(fs.readFileSync(gateway.received,'utf8'),'usr1\n');
+  result=step();
+  assert.equal(result.status,0,result.stderr);assert.equal(result.stderr,'','no gateway now, and nothing to say');
+  fs.rmSync(c.state,{recursive:true,force:true});fs.writeFileSync(c.state,'not a folder');
+  result=step();
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stderr,/^The chat could not be checked for updated add-ons \(.+\), so they load the next time it starts\.\n$/);
+});
+
+test('the installer\'s step names the mission control, the Hermes home it wired and the Hermes it found',{skip:options.skip||(process.platform!=='linux'&&'the stand-in /proc is read on Linux only')},async t=>{
+  const c=chatHome(t),gateway=signalledGateway(t,c);
+  const env={node:slash(process.execPath),version:product,root:c.root,HERMES_HOME:c.home,assistant:'hermes',...gateway.env};
+  const result=sh('restart_chat',env);
+  assert.equal(result.status,0,result.err);
+  assert.equal(await gateway.ended,75);
+  assert.equal(sh('restart_chat',{...env,node:c.root+'/no-such-node'}).status,0,'a step that cannot run never ends the installation');
+});
+
+test('the installer restarts the chat after the wiring, once the new notebook answers, and not inside the service',()=>{
+  const source=fs.readFileSync(installer,'utf8').replaceAll('\r','');
+  const main=source.slice(source.indexOf('\nroot=${1:?'));
+  const wired=main.indexOf('wire-assistant.mjs" "$HERMES_HOME"'),answered=main.indexOf('if ! answers; then'),call=main.search(/^\s*restart_chat$/m);
+  assert.ok(wired>0&&answered>wired&&call>answered,'after the wiring, and after the new notebook answered');
+  assert.equal(main.match(/^\s*restart_chat$/gm).length,1,'once');
+  const handover=main.indexOf('if [ "$mode" = switch ]; then\n  "$node" -e');
+  assert.ok(handover>wired&&handover<call,'an update from inside the service ends before it; its last step does it (core/update.mjs, settle)');
 });
