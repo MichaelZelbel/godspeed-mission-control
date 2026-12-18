@@ -14,6 +14,47 @@ test('read-only people RPCs do not rebuild the full index while mutating RPCs st
   assert.equal(rebuilds,0);const saved=service.store.get('collection_templates',template.id);assert.equal(saved.usage_count,1);assert.equal(service.index.indexed.get(saved.uid),saved._hash);assert.ok(service.index.search('Fictional template').some(r=>r.id===template.id));}finally{await service.close();}
 });
 
+// Related Notes on a person's profile. Until 18 December 2026 the RPC matched the names as text in
+// a note's content, so the profile of one of two people called Al listed the other Al's notes and
+// every note that merely contained "al" inside another word ("calendar"), while the notes actually
+// linked to him were missing, and a trashed one counted against the limit (#1573).
+test("Related Notes lists the notes linked to one person's id, trashed ones left out before the limit",async()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-related-notes-')),seed=new Store(root);
+ const day=n=>'2026-12-0'+n+'T00:00:00.000Z',former='contact-al-before-the-merge';
+ const al=seed.save('contacts',{name:'Al',aliases:['Ally'],former_ids:[former]}),namesake=seed.save('contacts',{name:'Al'});
+ // His notes, each linked a different way, and none of them naming him.
+ const own=seed.save('notes',{title:'His own note',content:'Nothing names anybody here',contact_id:al.id,created_at:day(5)});
+ const matched=seed.save('notes',{title:'Matched note',content:'Nothing names anybody here',metadata:{matched_people:[{name:'Al',contact_id:al.id}]},created_at:day(4)});
+ const referenced=seed.save('notes',{title:'Referenced note',content:'Nothing names anybody here',references:[{type:'contacts',id:al.id}],created_at:day(3)});
+ const document=seed.save('notes',{title:'Linked note',content:'Nothing names anybody here',created_at:day(2)});
+ seed.save('person_documents',{contact_id:al.id,note_id:document.id});
+ // Matched before two contacts were merged into him, so its stable id is one he only answers to now.
+ const beforeMerge=seed.save('notes',{title:'Note from before the merge',content:'Nothing names anybody here',metadata:{matched_people:[{name:'Al',contact_id:former}]},created_at:day(1)});
+ // Not his: a trashed one of his own (the newest, so the limit would cut a real note if it counted),
+ // his name inside another word, his alias standing alone with nothing linked, and the namesake's.
+ seed.save('notes',{title:'Trashed note',content:'Nothing names anybody here',contact_id:al.id,is_trashed:true,created_at:day(6)});
+ seed.save('notes',{title:'The calendar',content:'AL filled the calendar all week',created_at:day(9)});
+ seed.save('notes',{title:'Someone said',content:'Ally came by and said hello',created_at:day(8)});
+ seed.save('notes',{title:'The other Al',content:'Al again',contact_id:namesake.id,created_at:day(7)});
+ const service=await createService({root,port:0}),base='http://127.0.0.1:'+service.address.port;
+ const rpc=async args=>{const response=await fetch(base+'/api/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rpc:'notes_mentioning_people',args})});assert.equal(response.status,200,await response.clone().text());return (await response.json()).data.map(n=>n.id);};
+ const his=[own.id,matched.id,referenced.id,document.id,beforeMerge.id];
+ try{
+  assert.deepEqual(await rpc({p_contact_id:al.id,p_limit:100}),his);
+  // A page still holding an id he was merged under asks about him, not about nobody.
+  assert.deepEqual(await rpc({p_contact_id:former,p_limit:100}),his);
+  // The limit is the number of his notes asked for, not a window the left-out ones eat into.
+  assert.deepEqual(await rpc({p_contact_id:al.id,p_limit:2}),[own.id,matched.id]);
+  // A tab opened before the fix sends names: an alias exactly one person goes by is that person,
+  // and a name two people share is nobody, never both their notes.
+  assert.deepEqual(await rpc({p_names:['Ally'],p_limit:100}),his);
+  assert.deepEqual(await rpc({p_names:['Al'],p_limit:100}),[]);
+  // Names that are not names at all are nobody, and answered rather than thrown.
+  assert.deepEqual(await rpc({p_names:['  ',null,7],p_limit:100}),[]);
+  assert.deepEqual(await rpc({p_names:'Al',p_limit:100}),[]);
+ }finally{await service.close();}
+});
+
 test('enabling a routine repeatedly updates its one schedule and preserves other pauses',async()=>{
  const service=await createService({root:fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-routine-choice-')),port:0}),base='http://127.0.0.1:'+service.address.port;
  const post=async(route,input)=>{const r=await fetch(base+'/api/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});assert.equal(r.status,200);return r.json();};

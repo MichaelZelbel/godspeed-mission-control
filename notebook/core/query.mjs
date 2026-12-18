@@ -664,7 +664,34 @@ export class QueryService {
       const after = all.filter(r => !args.after_id || byName(r, { name: args.after_name, id: args.after_id }) > 0);
       const rows = after.slice(0, args.page_size || 50), last = rows.at(-1); return { rows, total: all.length, next: after.length > rows.length ? { name: last.name, id: last.id } : null };
     }
-    if (name === 'notes_mentioning_people') return this.rows('notes').filter(r => (args.names || args.p_names || []).some(n => (r.content || '').toLowerCase().includes(n.toLowerCase())));
+    // Related Notes on a person's page: the notes actually linked to the
+    // person the page has open, by their id. A note is theirs when it carries
+    // their id (contact_id/person_id), when processing matched them in it
+    // (metadata.matched_people), when one of its typed references names them,
+    // or when a person_documents row ties the two together. Until
+    // 18 December 2026 it was the name matched as text anywhere in a note, so
+    // a profile listed every note whose words merely contained it ("Al" inside
+    // "calendar", and every namesake's notes), missed the notes linked to it,
+    // and counted trashed ones (#1573).
+    if (name === 'notes_mentioning_people') {
+      const person = this.relatedNotesPerson(args);
+      if (!person) return [];
+      const asked = Number(args.p_limit ?? args.limit), limit = asked > 0 ? asked : 100;
+      // Every id this person answers to, not just the current one: merging two
+      // contacts moves the id and only rewrites typed references, so a note
+      // matched before the merge still names a former id in its metadata.
+      const ids = new Set(identityIds(person));
+      const linked = new Set(this.rows('person_documents').filter(d => d.note_id && (ids.has(d.contact_id) || ids.has(d.person_id))).map(d => d.note_id));
+      const matched = note => Array.isArray(note.metadata?.matched_people) && note.metadata.matched_people.some(m => ids.has(m?.contact_id));
+      const theirs = note => ids.has(note.contact_id) || ids.has(note.person_id) || linked.has(note.id)
+        || matched(note) || (Array.isArray(note.references) ? note.references : []).some(r => r?.type === 'contacts' && ids.has(r.id));
+      // rows() leaves out removed records, so trashed and removed notes are
+      // gone before the limit cuts the list, never counted against it.
+      return this.rows('notes').filter(note => !note.is_trashed && theirs(note))
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+        .slice(0, limit)
+        .map(note => ({ id: note.id, title: note.title ?? null, created_at: note.created_at, metadata: note.metadata ?? null }));
+    }
     if(name==='increment_collection_template_usage'){
       // The templates page names the template by its slug (p_slug); until
       // 6 October 2026 that was refused, so using a template always ended in an error.
@@ -708,6 +735,22 @@ export class QueryService {
     });
     if(name==='my_staff_access_log')return [];
     throw new Error('Unimplemented RPC: ' + name);
+  }
+  // Whose notes Related Notes is about: the live contact the id the page sends
+  // belongs to, which after a merge may be the contact that took the id over.
+  // A tab opened before 18 December 2026 sends names instead; a name exactly
+  // one person goes by stands for that person, and a name two people share, or
+  // no one goes by, stands for no one, because a profile may never show a
+  // namesake's notes.
+  relatedNotesPerson(args) {
+    const live = () => this.rows('contacts').filter(c => !c.merged_into);
+    const given = args.p_contact_id || args.contact_id || args.p_person_id || args.person_id;
+    if (given) return live().find(c => identityIds(c).includes(given)) || { id: given };
+    const names = Array.isArray(args.p_names || args.names) ? (args.p_names || args.names) : [];
+    const wanted = new Set(names.filter(n => typeof n === 'string' && n.trim()).map(n => n.trim().toLowerCase()));
+    if (!wanted.size) return null;
+    const found = live().filter(c => personNames(c).some(n => wanted.has(n.trim())));
+    return found.length === 1 ? found[0] : null;
   }
   // The folders the store has saved, in the page's path shape.
   savedFolderRows(){return this.rows('note_folders').filter(folder=>folderPath(folder.path));}

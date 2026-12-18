@@ -169,7 +169,7 @@ export function ContactProfileTab({
             Related Notes
           </CardTitle>
           <p className="text-xs text-muted-foreground">
-            Automatically derived from notes that mention this person. Open a note to add or remove the mention.
+            Notes linked to this person.
           </p>
         </CardHeader>
         <CardContent>
