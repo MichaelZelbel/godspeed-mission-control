@@ -17,6 +17,21 @@ test('requestedDraftCount reads an explicit number in either digits or words',()
  assert.equal(requestedDraftCount('Give me 10 short replies to that'),10);
  assert.equal(requestedDraftCount('Give me ten short replies to that'),10);
  assert.equal(requestedDraftCount('Draft a reply back'),null);
+ assert.equal(requestedDraftCount('10 much better next post options'),10);
+});
+
+test('recentConversationExcerpt keeps an older user quote and correction past the old 12-turn window',()=>{
+ const {store,query}=setup();
+ const id='notebook:person:a';
+ store.save('conversation_messages',{role:'user',content:'She said: see you Friday at the usual place?',conversation_id:id,created_at:'2026-01-01T00:00:00Z'});
+ store.save('conversation_messages',{role:'user',content:'Please never mention the trip again.',conversation_id:id,created_at:'2026-01-01T00:00:01Z'});
+ for(let i=0;i<12;i++){
+  store.save('conversation_messages',{role:'user',content:'filler user '+i,conversation_id:id,created_at:'2026-01-01T00:0'+(2+Math.floor(i/6))+':'+String(i%60).padStart(2,'0')+'Z'});
+  store.save('conversation_messages',{role:'assistant',content:'filler assistant '+i,conversation_id:id,created_at:'2026-01-01T00:0'+(2+Math.floor(i/6))+':'+String((i%60)+1).padStart(2,'0')+'Z'});
+ }
+ const excerpt=recentConversationExcerpt(query,id);
+ assert.ok(excerpt.some(m=>m.content.includes('see you Friday at the usual place')));
+ assert.ok(excerpt.some(m=>m.content.includes('never mention the trip again')));
 });
 
 test('recentConversationExcerpt is scoped to one conversation and never mixes contacts',()=>{
@@ -40,14 +55,40 @@ test('reviewReplyDraft lets the user\'s stop take effect instead of silently kee
  await assert.rejects(reviewReplyDraft({provider:aborted,message:'Draft a reply',reply:'1. Sounds good',signal:controller.signal}),/Reply stopped/);
 });
 
-test('reviewReplyDraft uses the reviewed text when the provider corrects it',async()=>{
+test('reviewReplyDraft keeps a candidate the review accepts by index, never text from the review',async()=>{
  let seenInput;
- const provider=async input=>{seenInput=input;return {reply:'1. Improved line'};};
+ const provider=async input=>{seenInput=input;return {keep:[1]};};
  const reviewed=await reviewReplyDraft({provider,message:'Draft 1 reply back',reply:'1. Original line',count:1});
- assert.equal(reviewed,'1. Improved line');
+ assert.equal(reviewed,'1. Original line');
  assert.equal(seenInput.kind,'people-reply-review');
- assert.equal(seenInput.input.candidate,'1. Original line');
- assert.equal(seenInput.input.requested_count,1);
+ assert.deepEqual(seenInput.input.candidates,['Original line']);
+});
+
+test('reviewReplyDraft never lets a rejected candidate become the delivered reply, even after a retry',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   if(input.input.candidates.includes('Mentions the trip again'))return {keep:input.input.candidates.map((c,i)=>i+1).filter(i=>input.input.candidates[i-1]!=='Mentions the trip again')};
+   return {keep:[1]};
+  }
+  return {replies:['Mentions the trip again','A fresh safe line']};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Mentions the trip again\n2. Another unsafe one',count:2});
+ assert.ok(!reviewed.includes('Mentions the trip again'));
+});
+
+test('reviewReplyDraft reports fewer lines than requested instead of padding with a rejected one',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review')return {keep:[1]};
+  return {replies:[]};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Sounds good\n2. Not great',count:2});
+ assert.equal(reviewed,'1. Sounds good\n\n(Found 1 that read well; you asked for 2.)');
+});
+
+test('reviewReplyDraft keeps the original draft on a malformed review reply, leaking no raw rejected line',async()=>{
+ const provider=async()=>({not_keep:[1]});
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 1 reply back',reply:'1. Sounds good',count:1});
+ assert.equal(reviewed,'1. Sounds good');
 });
 
 test('native-agent.mjs sends the grounding policy and the recent excerpt for a selected person',async()=>{
@@ -64,9 +105,9 @@ test('conversation-chat runs the review pass for a reply-draft request and leave
  const alex=store.save('contacts',{name:'Alex'});
  let reviewCalls=0;
  domains.nativeAgent=async input=>({reply:/draft/i.test(input.message)?'[reply-drafts]\n1. Sounds good\n2. See you then':'1. Sounds good\n2. See you then'});
- domains.provider=async()=>{reviewCalls++;return {reply:'1. Reviewed line\n2. Reviewed line two'};};
+ domains.provider=async()=>{reviewCalls++;return {keep:[1,2]};};
  const drafted=await domains.invoke('conversation-chat',{message:'Draft 2 replies back to that',contact_id:alex.id});
- assert.equal(drafted.reply,'1. Reviewed line\n2. Reviewed line two');
+ assert.equal(drafted.reply,'1. Sounds good\n2. See you then');
  assert.equal(reviewCalls,1);
  const ordinary=await domains.invoke('conversation-chat',{message:'When did we last talk?',contact_id:alex.id});
  assert.equal(ordinary.reply,'1. Sounds good\n2. See you then');
@@ -90,12 +131,12 @@ test('the normal /api/functions/conversation-chat route reviews a reply-draft re
  const s=await createService({root:fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-people-reply-route-')),port:0}),base='http://127.0.0.1:'+s.address.port;
  const alex=s.store.save('contacts',{name:'Alex'});
  s.domains.nativeAgent=async()=>({reply:'[reply-drafts]\n1. Sounds good\n2. See you then'});
- s.domains.provider=async()=>({reply:'1. Reviewed line\n2. Reviewed line two'});
+ s.domains.provider=async()=>({keep:[1,2]});
  try{
   const r=await fetch(base+'/api/functions/conversation-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:'Draft 2 replies back to that',contact_id:alex.id})});
   const body=await r.json();
   assert.equal(r.status,200);
-  assert.equal(body.data.reply,'1. Reviewed line\n2. Reviewed line two');
+  assert.equal(body.data.reply,'1. Sounds good\n2. See you then');
  }finally{await s.close();}
 });
 
@@ -110,11 +151,11 @@ test('conversation-chat reviews a German draft and a shortening follow-up, marke
  const alex=store.save('contacts',{name:'Alex'});
  const reviewed=[];
  domains.nativeAgent=async input=>({reply:REPLY_DRAFT_MARKER+'\n1. Klingt gut\n2. Bis dann, '+(input.message.includes('kürzer')?'kurz':'lang')});
- domains.provider=async input=>{reviewed.push(input.input.message);return {reply:'1. Reviewed'};};
+ domains.provider=async input=>{reviewed.push(input.input.message);return {keep:[1,2]};};
  const german=await domains.invoke('conversation-chat',{message:'Schreib mir eine Antwort auf das.',contact_id:alex.id});
- assert.equal(german.reply,'1. Reviewed');
+ assert.equal(german.reply,'1. Klingt gut\n2. Bis dann, lang');
  const shorter=await domains.invoke('conversation-chat',{message:'mach diese kürzer',contact_id:alex.id});
- assert.equal(shorter.reply,'1. Reviewed');
+ assert.equal(shorter.reply,'1. Klingt gut\n2. Bis dann, kurz');
  assert.equal(reviewed.length,2);
 });
 
@@ -136,13 +177,13 @@ test('conversation-chat with no native agent still grounds and reviews a selecte
  const seen=[];
  domains.provider=async input=>{
   seen.push(input);
-  if(input.kind==='people-reply-review')return {reply:'1. Reviewed line'};
+  if(input.kind==='people-reply-review')return {keep:[1]};
   assert.match(input.contract,/ask one short question for that message instead of drafting from the summary/);
   assert.ok(input.context.recent_messages.some(m=>m.content.includes('see you Friday')));
   return {reply:REPLY_DRAFT_MARKER+'\n1. Sounds good',language:'en'};
  };
  const result=await domains.invoke('conversation-chat',{message:'Draft a reply back',contact_id:alex.id});
- assert.equal(result.reply,'1. Reviewed line');
+ assert.equal(result.reply,'1. Sounds good');
  assert.equal(seen.filter(c=>c.kind==='people-reply-review').length,1);
 });
 
@@ -194,10 +235,15 @@ test('conversation-chat counts the newest user message in history when not in th
  store.save('conversation_messages',{role:'user',content:'Draft three replies',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:01Z'});
  store.save('conversation_messages',{role:'assistant',content:'Here they are',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:02Z'});
  store.save('conversation_messages',{role:'user',content:'Actually two replies',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:03Z'});
- let seenCount;
+ let seenNeeded;
  domains.nativeAgent=async()=>({reply:REPLY_DRAFT_MARKER+'\n1. Option one'});
- domains.provider=async input=>{seenCount=input.input.requested_count;return {reply:'1. Reviewed'};};
+ domains.provider=async input=>{
+  if(input.kind==='people-reply-review')return {keep:[1]};
+  seenNeeded=input.input.needed;return {replies:['Option two']};
+ };
  const result=await domains.invoke('conversation-chat',{message:'Make them shorter',contact_id:alex.id});
- assert.equal(seenCount,2);
- assert.equal(result.reply,'1. Reviewed');
+ // Two were requested (seen in the earlier "Draft three replies" turn); only one original candidate
+ // existed, so one replacement was asked for to reach that count.
+ assert.equal(seenNeeded,1);
+ assert.equal(result.reply,'1. Option one\n2. Option two');
 });
