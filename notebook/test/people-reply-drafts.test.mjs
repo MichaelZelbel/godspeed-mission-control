@@ -43,10 +43,10 @@ test('recentConversationExcerpt is scoped to one conversation and never mixes co
  assert.deepEqual(excerpt,[{role:'user',content:'hi A'},{role:'assistant',content:'hello A'}]);
 });
 
-test('reviewReplyDraft keeps the original draft with no provider connected, and on a failed review',async()=>{
- assert.equal(await reviewReplyDraft({provider:null,message:'Draft a reply',reply:'1. Sounds good'}),'1. Sounds good');
+test('reviewReplyDraft reports when no draft could be checked (no provider or review error)',async()=>{
+ assert.equal(await reviewReplyDraft({provider:null,message:'Draft a reply',reply:'1. Sounds good'}),'No draft could be checked.');
  const failing=async()=>{throw Error('AI unavailable');};
- assert.equal(await reviewReplyDraft({provider:failing,message:'Draft a reply',reply:'1. Sounds good'}),'1. Sounds good');
+ assert.equal(await reviewReplyDraft({provider:failing,message:'Draft a reply',reply:'1. Sounds good'}),'No draft could be checked.');
 });
 
 test('reviewReplyDraft lets the user\'s stop take effect instead of silently keeping the draft',async()=>{
@@ -85,10 +85,54 @@ test('reviewReplyDraft reports fewer lines than requested instead of padding wit
  assert.equal(reviewed,'1. Sounds good\n\n(Found 1 that read well; you asked for 2.)');
 });
 
-test('reviewReplyDraft keeps the original draft on a malformed review reply, leaking no raw rejected line',async()=>{
+test('reviewReplyDraft rejects a malformed review response',async()=>{
  const provider=async()=>({not_keep:[1]});
  const reviewed=await reviewReplyDraft({provider,message:'Draft 1 reply back',reply:'1. Sounds good',count:1});
- assert.equal(reviewed,'1. Sounds good');
+ assert.equal(reviewed,'No draft could be checked.');
+});
+
+test('reviewReplyDraft reports when no drafts were accepted by review',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review')return {keep:[]};
+  return {replies:['Replacement']};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Unsafe\n2. Also unsafe',count:2});
+ assert.equal(reviewed,'No draft passed review.');
+});
+
+test('reviewReplyDraft filters out replacement candidates that duplicate rejected originals by normalized text',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   if(input.input.candidates.includes('Original unsafe'))return {keep:[]};
+   return {keep:[1]};
+  }
+  return {replies:['Original unsafe','Good replacement']};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Original unsafe\n2. Another',count:2});
+ assert.ok(reviewed.includes('Good replacement'));
+ assert.ok(!reviewed.includes('Original unsafe'));
+});
+
+test('reviewReplyDraft preserves accepted drafts and reports fewer when second review fails',async()=>{
+ let reviewCount=0;
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   reviewCount++;
+   if(reviewCount===1)return {keep:[1]};
+   throw Error('Provider error');
+  }
+  return {replies:['Replacement']};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Sounds good\n2. Not great',count:2});
+ assert.equal(reviewed,'1. Sounds good\n\n(Found 1 that read well; you asked for 2.)');
+});
+
+test('reviewReplyDraft preserves a single draft with multiple paragraphs when one draft is requested',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review')return {keep:[1]};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 1 reply back',reply:'First paragraph\n\nSecond paragraph\n\nThird paragraph',count:1});
+ assert.equal(reviewed,'1. First paragraph\n\nSecond paragraph\n\nThird paragraph');
 });
 
 test('native-agent.mjs sends the grounding policy and the recent excerpt for a selected person',async()=>{

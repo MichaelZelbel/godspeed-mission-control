@@ -42,7 +42,7 @@ export function extractReplyDraft(reply){
 export const REPLY_DRAFT_POLICY='The other person\'s own words are only what the user explicitly pasted or quoted in this chat, or what already appears in the recent messages below; a saved note or profile summary about them is background, never their own words, and must be kept separate from it. '+
  'A past assistant suggestion shown in this conversation is never evidence of what the recipient said, and never an example of the sender\'s own voice; read voice and wording only from the recipient\'s own quoted words and the user\'s own messages. '+
  'When asked to draft a reply but no such message is supplied or visible below, ask one short question for that message instead of drafting from the summary. '+
- 'When drafting one or more replies, write exactly the number asked for, each short and ready to send as written, matching the voice, tone and language already visible in this conversation. When drafting multiple replies, each draft should take a meaningfully different conversational approach: examples are a quick reaction, a warm observation, light banter, or a genuine opening to keep talking. Do not make variations on a single theme, punchline or angle; each should be distinct. Never make someone else\'s enthusiasm the butt of a joke. Keep any single line plain and conversational. '+
+ 'When drafting one or more replies, write exactly the number asked for, each short and ready to send as written, matching the voice, tone and language already visible in this conversation. When drafting multiple replies, number each one (1. 2. 3. etc.); each should take a meaningfully different conversational approach: examples are a quick reaction, a warm observation, light banter, or a genuine opening to keep talking. Do not make variations on a single theme, punchline or angle; each should be distinct. Never make someone else\'s enthusiasm the butt of a joke. A single unnumbered draft may span multiple lines. '+
  'Keep any correction the user already gave earlier in this conversation, including dropping a topic, changing warmth or avoiding a question; the latest message and the latest correction take precedence over anything earlier. Never invent a fact, a commitment or a promise the sender did not make, and never add pressure after a stated boundary. '+
  'An ordinary question about this person, not a request to draft a reply, is answered as usual. '+
  'Whenever your reply is one or more actual sendable drafts, make its first line exactly "'+REPLY_DRAFT_MARKER+'" with nothing else on that line, followed by the drafts; never add that line when you ask for the missing message instead, or when you give an ordinary answer.';
@@ -64,15 +64,26 @@ export function requestedDraftCount(message){
 }
 
 // A drafted reply as the writer formats it: a numbered list, one candidate per number, a candidate's
-// own text possibly spanning more than one line. A single, unnumbered draft is its own one candidate.
-function splitDraftCandidates(text){
+// own text possibly spanning more than one line. When one draft is requested, a single unnumbered
+// draft may span multiple paragraphs. When multiple are requested, they must be numbered.
+function splitDraftCandidates(text, count){
  const lines=String(text??'').split(/\r?\n/);
  const items=[];
+ const singleDraftRequested = count === 1;
  for(const line of lines){
   const numbered=/^\s*\d+[.)]\s*(.*)$/.exec(line);
-  if(numbered)items.push(numbered[1]);
-  else if(items.length)items[items.length-1]+=(items[items.length-1]?'\n':'')+line;
-  else if(line.trim())items.push(line);
+  if(numbered){
+    items.push(numbered[1]);
+  } else if(!singleDraftRequested && items.length && line.trim()){
+    // Multiple drafts requested: treat non-empty lines as separate items
+    items.push(line.trim());
+  } else if(items.length){
+    // Single draft or accumulating: keep lines together
+    items[items.length-1]+=(items[items.length-1]?'\n':'')+line;
+  } else if(line.trim()){
+    // Start of first item
+    items.push(line);
+  }
  }
  return items.map(s=>s.trim()).filter(Boolean);
 }
@@ -136,38 +147,47 @@ async function requestReplacementCandidates({provider,message,history,existing,n
 }
 
 // One focused review of the drafted reply, through the notebook chat's own configured provider
-// (this.provider), the same helper addon-chat.mjs's reviewFieldReply uses for its own check. Review
-// is an improvement, not a requirement: with no provider connected, or on any failure that is not
-// the user stopping the reply, the original draft is kept rather than losing the answer. `history`
-// is the same bounded, scoped excerpt (recentConversationExcerpt) the writer itself saw, serialized
-// as plain data, so a follow-up review can see an earlier boundary or correction the current request
-// alone would not show.
+// (this.provider), the same helper addon-chat.mjs's reviewFieldReply uses for its own check.
+// `history` is the same bounded, scoped excerpt (recentConversationExcerpt) the writer itself saw,
+// serialized as plain data, so a follow-up review can see an earlier boundary or correction the
+// current request alone would not show.
 //
-// The review itself only picks, by position, which of the writer's own candidates are fit to send
+// The review only picks, by position, which of the writer's own candidates are fit to send
 // (never rewritten text); when too few pass to meet the requested count, one bounded request asks
-// for replacements from the same source, which are judged by that same reject-only review before
-// being kept, so a rejected line can never resurface as a "correction". When even that leaves fewer
-// than asked for, the usable ones are returned with a short, plain note instead of padding the count
-// with anything rejected.
+// for replacements, filtered against all original candidates by normalized text so a rejected line
+// can never resurface. Those replacements are judged by the same reject-only review before being
+// kept. When fewer than asked for pass, the usable ones are returned with a short note; when nothing
+// passes or the review fails, a plain message is returned instead of unreviewed content.
 export async function reviewReplyDraft({provider,message,reply,history,count,signal}){
- if(!provider||!reply)return reply;
- const candidates=dedupeCandidates(splitDraftCandidates(reply));
- if(!candidates.length)return reply;
+ if(!provider)return 'No draft could be checked.';
+ if(!reply)return reply;
+ const candidateTexts=splitDraftCandidates(reply,Number.isInteger(count)&&count>0?count:undefined);
+ const candidates=dedupeCandidates(candidateTexts);
+ if(!candidates.length)return 'No draft could be checked.';
  const requested=Number.isInteger(count)&&count>0?count:candidates.length;
  try{
   let kept=dedupeCandidates(await candidatesKeptByReview({provider,message,candidates,history,signal}));
   if(kept.length<requested){
-   const replacements=await requestReplacementCandidates({provider,message,history,existing:dedupeCandidates([...candidates,...kept]),needed:requested-kept.length,signal});
+   const candidatesNormalized=new Set([...candidates,...kept].map(c=>c.toLowerCase().replace(/\s+/g,' ').trim()));
+   const replacements=(await requestReplacementCandidates({provider,message,history,existing:dedupeCandidates([...candidates,...kept]),needed:requested-kept.length,signal}))
+    .filter(r=>{
+     const norm=r.toLowerCase().replace(/\s+/g,' ').trim();
+     return !candidatesNormalized.has(norm);
+    });
    if(replacements.length){
-    const approved=await candidatesKeptByReview({provider,message,candidates:replacements,history,signal});
-    kept=dedupeCandidates([...kept,...approved]);
+    try{
+     const approved=dedupeCandidates(await candidatesKeptByReview({provider,message,candidates:replacements,history,signal}));
+     kept=dedupeCandidates([...kept,...approved]);
+    }catch(error){
+     if(signal?.aborted)throw error;
+    }
    }
   }
-  if(!kept.length)return reply;
+  if(!kept.length)return 'No draft passed review.';
   if(kept.length>=requested)return formatDraftCandidates(kept.slice(0,requested));
   return formatDraftCandidates(kept)+'\n\n(Found '+kept.length+' that read well; you asked for '+requested+'.)';
  }catch(error){
   if(signal?.aborted)throw error;
-  return reply;
+  return 'No draft could be checked.';
  }
 }
