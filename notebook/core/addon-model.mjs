@@ -83,7 +83,7 @@ function validEndpoint(provider){
 // A Python that could not start, or that answered "runtime" (Hermes did not load, so nothing was
 // asked yet), hands the request to the next one of the same Hermes; any other answer is final, so
 // no request is ever sent twice. onLoaded hears which Python loaded Hermes.
-export async function runHermesHelper({connection,root,request,deadline,spawnProcess,onLoaded=()=>{}}){
+export async function runHermesHelper({connection,root,request,deadline,signal,spawnProcess,onLoaded=()=>{}}){
  const {descriptor}=connection,candidates=connection.candidates||[{python:connection.python,sourceRoot:connection.sourceRoot}];
  const invalid=()=>Error('The Godspeed model connection returned an invalid answer');
  let why='';
@@ -91,7 +91,7 @@ export async function runHermesHelper({connection,root,request,deadline,spawnPro
   const env=assistantEnvironment({home:descriptor.home,workspace:path.resolve(root)});
   env.PYTHONPATH=[sourceRoot,env.PYTHONPATH].filter(Boolean).join(path.delimiter);
   let result;
-  try{result=await runChild(python,[helper],{cwd:sourceRoot,env,input:JSON.stringify(request),timeoutMs:Math.max(1,deadline-Date.now()),maxBytes:1024*1024,spawnProcess});}
+  try{result=await runChild(python,[helper],{cwd:sourceRoot,env,input:JSON.stringify(request),timeoutMs:Math.max(1,deadline-Date.now()),maxBytes:1024*1024,signal,spawnProcess});}
   catch(error){if(error.code==='SPAWN_FAILED'){why=why||'its Python could not start';continue;}throw error;}
   let parsed;try{parsed=JSON.parse(result.stdout.trim());}catch{throw invalid();}
   if(!parsed||typeof parsed!=='object')throw invalid();

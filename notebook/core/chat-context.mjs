@@ -28,6 +28,14 @@ export const collectionWriteSnapshot=context=>writeSnapshots.get(context)||[];
 const noteSnapshots=new WeakMap();
 export const noteWriteSnapshot=context=>noteSnapshots.get(context)||null;
 
+export function personChatContext(query,person){
+  return {
+    person:compact(person,12000),
+    person_topics:visibleRows(query,'contact_topics').filter(r=>r.contact_id===person.id&&!r.archived_at&&r.status!=='completed').slice(-20).map(r=>compact(r,1500)),
+    person_facts:visibleRows(query,'profile_facts').filter(r=>r.contact_id===person.id&&r.is_current&&r.show_to_agent).slice(-20).map(r=>compact(r,1500))
+  };
+}
+
 // A barcode as shops print it: 8, 12, 13 or 14 digits whose last is the GTIN check digit, so an
 // amount, a date or an id in a message is not one.
 export function isBarcode(code){
@@ -119,9 +127,9 @@ function buildChatContext(query,input){
   }
   const personId=input.contact_id||input.person_id||input.personId;
   if(personId){
-    context.person=visibleRows(query,'contacts').find(r=>r.id===personId);if(!context.person)throw new Error('This person is hidden from the assistant');context.person=compact(context.person,12000);
-    context.person_topics=visibleRows(query,'contact_topics').filter(r=>r.contact_id===personId&&!r.archived_at&&r.status!=='completed').slice(-20).map(r=>compact(r,1500));
-    context.person_facts=visibleRows(query,'profile_facts').filter(r=>r.contact_id===personId&&r.is_current&&r.show_to_agent).slice(-20).map(r=>compact(r,1500));
+    const person=visibleRows(query,'contacts').find(r=>r.id===personId);
+    if(!person)throw new Error('This person is hidden from the assistant');
+    Object.assign(context,personChatContext(query,person));
     context.person_conversation=input.conversationContext||null;
     context.person_evidence_policy='Use only recorded facts and topics about this person. A planned future event is not an event that has happened. Do not invent past conversations or outcomes. Follow the requested number of questions and the saved listening intent.';
   }
