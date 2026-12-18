@@ -291,3 +291,38 @@ test('conversation-chat counts the newest user message in history when not in th
  assert.equal(seenNeeded,1);
  assert.equal(result.reply,'1. Option one\n2. Option two');
 });
+
+test('reviewReplyDraft passes only user-authored history to reviewer and enforces recipient-reading rubric',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   // History should only contain user turns (actual quotes and corrections)
+   assert.ok(input.input.history.every(m=>m.role==='user'));
+   assert.ok(!input.input.history.some(m=>m.content.includes('This is an old draft')));
+
+   // Reject personality comment and defensive question, accept warmth
+   const candidates=input.input.candidates;
+   const keep=[];
+   for(const [i,text] of candidates.entries()){
+    if(!text.includes('really enthusiastic')&&!text.includes('Why do you care')){
+     keep.push(i+1); // genuine warmth grounded in context—accept
+    }
+   }
+   return {keep};
+  }
+ };
+ const history=[
+  {role:'user',content:'She said she took a new job and is really excited.'},
+  {role:'assistant',content:'This is an old draft'},
+  {role:'user',content:'Please don\'t push her to explain everything.'},
+ ];
+ const reviewed=await reviewReplyDraft({
+  provider,
+  message:'Draft 3 replies back',
+  reply:'1. You\'re really enthusiastic about everything\n2. Why do you care so much about this new job?\n3. That\'s wonderful—congrats on the opportunity!',
+  history,
+  count:3
+ });
+ assert.ok(!reviewed.includes('really enthusiastic'));
+ assert.ok(!reviewed.includes('Why do you care'));
+ assert.ok(reviewed.includes('That\'s wonderful'));
+});
