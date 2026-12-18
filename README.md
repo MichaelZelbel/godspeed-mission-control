@@ -30,6 +30,10 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.47
+
+- Drafting a reply to someone in People now grounds and reviews it the same way whether or not your assistant's own model is connected, sees a correction or dropped topic you gave earlier in that conversation during review too, and recognizes an actual draft (in German, on a follow-up, or after you supply the missing message) without relying on English phrasing.
+
 ## New in 2.0.0-beta.45.5
 
 - Related Notes on a person's profile shows notes linked to that person. Notes in the trash stay out of the list.

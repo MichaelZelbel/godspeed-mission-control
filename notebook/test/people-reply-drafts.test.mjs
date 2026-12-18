@@ -9,7 +9,7 @@ import { Store } from '../core/records/store.mjs';
 import { QueryService } from '../core/query.mjs';
 import { Domains } from '../core/domains.mjs';
 import { nativeAgent } from '../core/native-agent.mjs';
-import { looksLikeReplyDraftRequest, requestedDraftCount, recentConversationExcerpt, reviewReplyDraft } from '../core/reply-drafts.mjs';
+import { looksLikeReplyDraftRequest, requestedDraftCount, recentConversationExcerpt, reviewReplyDraft, extractReplyDraft, REPLY_DRAFT_MARKER } from '../core/reply-drafts.mjs';
 
 const setup=()=>{const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-people-reply-')));const query=new QueryService(store);return {store,query,domains:new Domains(query)};};
 
@@ -70,7 +70,7 @@ test('conversation-chat runs the review pass for a reply-draft request and leave
  const {store,query,domains}=setup();
  const alex=store.save('contacts',{name:'Alex'});
  let reviewCalls=0;
- domains.nativeAgent=async()=>({reply:'1. Sounds good\n2. See you then'});
+ domains.nativeAgent=async input=>({reply:/draft/i.test(input.message)?'[reply-drafts]\n1. Sounds good\n2. See you then':'1. Sounds good\n2. See you then'});
  domains.provider=async()=>{reviewCalls++;return {reply:'1. Reviewed line\n2. Reviewed line two'};};
  const drafted=await domains.invoke('conversation-chat',{message:'Draft 2 replies back to that',contact_id:alex.id});
  assert.equal(drafted.reply,'1. Reviewed line\n2. Reviewed line two');
@@ -96,7 +96,7 @@ test('the normal /api/functions/conversation-chat route reviews a reply-draft re
  const {default:fs}=await import('node:fs'),{default:os}=await import('node:os'),{default:path}=await import('node:path'),{createService}=await import('../server/main.mjs');
  const s=await createService({root:fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-people-reply-route-')),port:0}),base='http://127.0.0.1:'+s.address.port;
  const alex=s.store.save('contacts',{name:'Alex'});
- s.domains.nativeAgent=async()=>({reply:'1. Sounds good\n2. See you then'});
+ s.domains.nativeAgent=async()=>({reply:'[reply-drafts]\n1. Sounds good\n2. See you then'});
  s.domains.provider=async()=>({reply:'1. Reviewed line\n2. Reviewed line two'});
  try{
   const r=await fetch(base+'/api/functions/conversation-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:'Draft 2 replies back to that',contact_id:alex.id})});
@@ -104,6 +104,66 @@ test('the normal /api/functions/conversation-chat route reviews a reply-draft re
   assert.equal(r.status,200);
   assert.equal(body.data.reply,'1. Reviewed line\n2. Reviewed line two');
  }finally{await s.close();}
+});
+
+test('extractReplyDraft only recognizes the explicit marker, language-independent, and leaves ordinary text alone',()=>{
+ assert.deepEqual(extractReplyDraft(REPLY_DRAFT_MARKER+'\n1. Klingt gut\n2. Bis dann'),{isDraft:true,text:'1. Klingt gut\n2. Bis dann'});
+ assert.deepEqual(extractReplyDraft('Welche Nachricht soll ich beantworten?'),{isDraft:false,text:'Welche Nachricht soll ich beantworten?'});
+ assert.deepEqual(extractReplyDraft('Make these shorter please'),{isDraft:false,text:'Make these shorter please'});
+});
+
+test('conversation-chat reviews a German draft and a shortening follow-up, marked by the writer rather than by English regex',async()=>{
+ const {store,query,domains}=setup();
+ const alex=store.save('contacts',{name:'Alex'});
+ const reviewed=[];
+ domains.nativeAgent=async input=>({reply:REPLY_DRAFT_MARKER+'\n1. Klingt gut\n2. Bis dann, '+(input.message.includes('kürzer')?'kurz':'lang')});
+ domains.provider=async input=>{reviewed.push(input.input.message);return {reply:'1. Reviewed'};};
+ const german=await domains.invoke('conversation-chat',{message:'Schreib mir eine Antwort auf das.',contact_id:alex.id});
+ assert.equal(german.reply,'1. Reviewed');
+ const shorter=await domains.invoke('conversation-chat',{message:'mach diese kürzer',contact_id:alex.id});
+ assert.equal(shorter.reply,'1. Reviewed');
+ assert.equal(reviewed.length,2);
+});
+
+test('conversation-chat gives the recipient review the same bounded history as the writer, so a follow-up correction is not lost',async()=>{
+ const {store,query,domains}=setup();
+ const alex=store.save('contacts',{name:'Alex'});
+ store.save('conversation_messages',{role:'user',content:'Please never mention the trip again.',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:01Z'});
+ let seenHistory;
+ domains.nativeAgent=async()=>({reply:REPLY_DRAFT_MARKER+'\n1. Sounds good'});
+ domains.provider=async input=>{seenHistory=input.input.history;return {reply:'1. Reviewed'};};
+ await domains.invoke('conversation-chat',{message:'Draft a reply back',contact_id:alex.id});
+ assert.ok(seenHistory.some(m=>m.content.includes('never mention the trip again')));
+});
+
+test('conversation-chat with no native agent still grounds and reviews a selected person\'s draft through the direct provider path',async()=>{
+ const {store,query,domains}=setup();
+ const alex=store.save('contacts',{name:'Alex'});
+ store.save('conversation_messages',{role:'user',content:'She said: see you Friday?',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:01Z'});
+ const seen=[];
+ domains.provider=async input=>{
+  seen.push(input);
+  if(input.kind==='people-reply-review')return {reply:'1. Reviewed line'};
+  assert.match(input.contract,/ask one short question for that message instead of drafting from the summary/);
+  assert.ok(input.context.recent_messages.some(m=>m.content.includes('see you Friday')));
+  return {reply:REPLY_DRAFT_MARKER+'\n1. Sounds good',language:'en'};
+ };
+ const result=await domains.invoke('conversation-chat',{message:'Draft a reply back',contact_id:alex.id});
+ assert.equal(result.reply,'1. Reviewed line');
+ assert.equal(seen.filter(c=>c.kind==='people-reply-review').length,1);
+});
+
+test('conversation-chat with no native agent asks for the missing message instead of drafting, and never reviews that',async()=>{
+ const {store,query,domains}=setup();
+ const alex=store.save('contacts',{name:'Alex'});
+ let reviewCalls=0;
+ domains.provider=async input=>{
+  if(input.kind==='people-reply-review'){reviewCalls++;return {reply:'should not run'};}
+  return {reply:'Which message from her would you like me to reply to?'};
+ };
+ const result=await domains.invoke('conversation-chat',{message:'Draft a reply back',contact_id:alex.id});
+ assert.equal(result.reply,'Which message from her would you like me to reply to?');
+ assert.equal(reviewCalls,0);
 });
 
 test('the existing browser chat route carries no contact and runs no reply-draft review',async()=>{

@@ -8,6 +8,7 @@ import {runChild} from './child-process.mjs';
 import {savedProviderOrNull} from './saved-provider.mjs';
 import {keepAiFailure} from './ai-failures.mjs';
 import {charmConversation} from './charm-operation.mjs';
+import {REPLY_DRAFT_POLICY} from './reply-drafts.mjs';
 
 // Whether the assistant's home names a model of its own (config.yaml: `model:`
 // with a provider or a default under it, or a model name on the same line).
@@ -38,15 +39,6 @@ export function hermesTurn(stdout){
  }
  return {reply:hermesResponse(String(end.text||'')),interim,error:end.error?String(end.error):''};
 }
-// The grounding and drafting policy for a People chat (notebook-people-reply-drafts): sent for
-// every message about a selected person, in whatever language it is asked in, so a request this
-// repo cannot recognize by pattern still reaches it. A regex only decides whether the extra review
-// pass in reply-drafts.mjs is worth its cost; it is never the only way this policy can be followed.
-const REPLY_DRAFT_POLICY='The other person\'s own words are only what the user explicitly pasted or quoted in this chat, or what already appears in the recent messages below; a saved note or profile summary about them is background, never their own words, and must be kept separate from it. '+
- 'When asked to draft a reply but no such message is supplied or visible below, ask one short question for that message instead of drafting from the summary. '+
- 'When drafting one or more replies, write exactly the number asked for, each short and ready to send as written, matching the voice, tone and language already visible in this conversation. '+
- 'Keep any correction the user already gave earlier in this conversation, including dropping a topic, changing warmth or avoiding a question. Never invent a fact, a commitment or a promise the sender did not make, and never add pressure after a stated boundary. '+
- 'An ordinary question about this person, not a request to draft a reply, is answered as usual.';
 // A transport adapter only: Hermes owns its conversation, tools and agent loop.
 // A chat has the same ten minutes as one through hermesProvider; until
 // 6 October 2026 it had none, and only Stop ended one that never answered.
