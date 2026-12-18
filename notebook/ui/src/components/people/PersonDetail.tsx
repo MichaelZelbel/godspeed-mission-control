@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { PERSON_TABS, type AddonPersonTab } from "../../../../shared/addon-people.mts";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { useAuth } from "@/contexts/AuthContext";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { SEOHead } from "@/components/SEOHead";
@@ -79,7 +78,6 @@ function WingmanDateBadge({ person }: { person: Person }) {
  * `key={person.id}` by the page so switching people resets all local state.
  */
 export function PersonDetail({ person, people, onClose, openingTab, tabNavigationKey }: PersonDetailProps) {
-  const { user } = useAuth();
   const isMobile = useIsMobile();
   const toggleFavorite = useToggleFavoritePerson();
   const touchPersonViewed = useTouchPersonViewed();
@@ -108,35 +106,21 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [person.id]);
 
-  // Related notes (notes mentioning this person by name or alias)
+  // Related notes: the notes linked to THIS person, which the notebook works
+  // out from their id over all notes, trashed ones left out. Never from their
+  // name — two people can go by the same one, and a name matched as text put a
+  // namesake's notes on this profile and left its own linked notes off (#1573).
+  // An unnamed contact has an id like everyone else, so their notes list too.
   const { data: relatedNotes = [] } = useQuery({
-    queryKey: ["contact_notes", person.name, person.aliases],
-    enabled: !!person,
+    queryKey: ["contact_notes", person.id],
+    enabled: !!person?.id,
     queryFn: async () => {
-      const names = [person.name, ...(person.aliases || [])].filter((n): n is string => typeof n === "string" && n.trim() !== "");
-      // The database does the matching over ALL notes. Scanning the 50 newest
-      // here missed every older note about this person.
-      const { data: matched, error: rpcError } = await supabase.rpc("notes_mentioning_people" as never, {
-        p_names: names,
+      const { data, error } = await supabase.rpc("notes_mentioning_people" as never, {
+        p_contact_id: person.id,
         p_limit: 100,
       } as never);
-      if (!rpcError) return (matched as unknown as Array<{ id: string; title: string | null; created_at: string; metadata: unknown }> | null) ?? [];
-      // PGRST202: the function is not deployed yet. Fall back to the old scan
-      // rather than showing an error, until migration 20260917100100 is live.
-      if (rpcError.code !== "PGRST202") throw rpcError;
-      const { data, error } = await supabase
-        .from("notes")
-        .select("id, title, created_at, metadata")
-        .eq("user_id", user!.id)
-        .eq("is_trashed", false)
-        .order("created_at", { ascending: false })
-        .limit(50);
       if (error) throw error;
-      return (data || []).filter((note: any) => {
-        const people = note.metadata?.people as string[] | undefined;
-        if (!people || !Array.isArray(people)) return false;
-        return names.some((n) => people.some((p) => typeof p === "string" && p.toLowerCase() === n.toLowerCase()));
-      });
+      return (data as unknown as Array<{ id: string; title: string | null; created_at: string; metadata: unknown }> | null) ?? [];
     },
   });
 

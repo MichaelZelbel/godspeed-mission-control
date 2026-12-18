@@ -9,9 +9,7 @@ import { WAIT } from "@/test/wait-limits";
 
 const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => {
-  // Older databases lack notes_mentioning_people: the page then scans the newest notes itself.
-  const notes = [{ id: "n1", title: "Lunch", created_at: "2026-10-01", metadata: { people: [null, 7, "Somebody"] } }];
-  const chain: any = new Proxy({}, { get: (_t, prop) => prop === "then" ? (res: any) => Promise.resolve({ data: notes, error: null }).then(res) : () => chain });
+  const chain: any = new Proxy({}, { get: (_t, prop) => prop === "then" ? (res: any) => Promise.resolve({ data: [], error: null }).then(res) : () => chain });
   return { supabase: { rpc, from: () => chain, functions: { invoke: vi.fn(async () => ({ data: {}, error: null })) } } };
 });
 const { auth } = vi.hoisted(() => ({ auth: { user: { id: "owner" }, session: { access_token: "t", user: { id: "owner" } } } }));
@@ -35,14 +33,19 @@ vi.mock("@/components/common/AiVisibilityButton", () => ({ AiVisibilityButton: (
 
 describe("a person page for a contact that has no name", () => {
   afterEach(cleanup);
-  it("opens, shows Unnamed person, and still compares the notes' people safely", async () => {
-    rpc.mockResolvedValue({ data: null, error: { code: "PGRST202", message: "missing" } });
+  // Related Notes asks by the person's id, never by their names: a contact
+  // with no name has an id all the same, and a name two people share could
+  // never say whose notes to list (#1573).
+  it("opens, shows Unnamed person, and asks for the related notes by that person's id", async () => {
+    rpc.mockResolvedValue({ data: [{ id: "n1", title: "Lunch", created_at: "2026-10-01", metadata: {} }], error: null });
     const person: any = { id: "review-0001", aliases: ["Somebody"] };
     const other: any = { id: "x", name: "Ada", aliases: [] };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}><MemoryRouter><PersonDetail person={person} people={[person, other]} onClose={() => {}} /></MemoryRouter></QueryClientProvider>);
     expect((await screen.findAllByText("Unnamed person", undefined, WAIT)).length).toBeGreaterThan(0);
     await waitFor(() => expect(client.isFetching()).toBe(0), WAIT);
-    expect(client.getQueryState(["contact_notes", undefined, ["Somebody"]])?.status).toBe("success");
+    expect(rpc).toHaveBeenCalledWith("notes_mentioning_people", { p_contact_id: "review-0001", p_limit: 100 });
+    expect(rpc.mock.calls.some(([, args]: any[]) => args && ("p_names" in args || "names" in args))).toBe(false);
+    expect(client.getQueryState(["contact_notes", "review-0001"])?.status).toBe("success");
   });
 });
