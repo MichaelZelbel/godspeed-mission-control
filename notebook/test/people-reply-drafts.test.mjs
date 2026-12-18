@@ -326,3 +326,24 @@ test('reviewReplyDraft passes only user-authored history to reviewer and enforce
  assert.ok(!reviewed.includes('Why do you care'));
  assert.ok(reviewed.includes('That\'s wonderful'));
 });
+
+test('reviewReplyDraft treats unnumbered multiline message as one draft when no count is specified',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   // Should receive one candidate with all paragraphs, not three separate ones
+   assert.equal(input.input.candidates.length,1);
+   assert.ok(input.input.candidates[0].includes('First paragraph'));
+   assert.ok(input.input.candidates[0].includes('Second paragraph'));
+   assert.ok(input.input.candidates[0].includes('Third paragraph'));
+   return {keep:[1]};
+  }
+ };
+ const reviewed=await reviewReplyDraft({
+  provider,
+  message:'Draft a reply',
+  reply:'First paragraph\n\nSecond paragraph\n\nThird paragraph'
+ });
+ assert.ok(reviewed.includes('First paragraph'));
+ assert.ok(reviewed.includes('Second paragraph'));
+ assert.ok(reviewed.includes('Third paragraph'));
+});
