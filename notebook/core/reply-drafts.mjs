@@ -131,15 +131,21 @@ async function candidatesKeptByReview({provider,message,candidates,history,signa
   input:{message:String(message||''),candidates,history:userOnlyHistory(history)}});
  const parsed=readReply(raw);
  if(!parsed||!Array.isArray(parsed.judgments))throw unreadableReply(new Error('Invalid reply draft review'));
- const positions=new Set();
+ const positions=new Map(),sends=new Set();
  for(const judgment of parsed.judgments){
+  if(typeof judgment!=='object'||judgment===null)continue;
   if(!Number.isInteger(judgment.position))continue;
   if(typeof judgment.reading!=='string'||!judgment.reading.trim())continue;
-  if(judgment.verdict!=='send')continue;
   const n=judgment.position;
-  if(n>=1&&n<=candidates.length)positions.add(n);
+  if(n<1||n>candidates.length)continue;
+  if(positions.has(n)){
+   positions.set(n,'duplicate');
+   continue;
+  }
+  if(judgment.verdict==='send')sends.add(n);
+  positions.set(n,judgment.verdict);
  }
- return [...positions].sort((a,b)=>a-b).map(n=>candidates[n-1]);
+ return [...sends].filter(n=>positions.get(n)!=='duplicate').sort((a,b)=>a-b).map(n=>candidates[n-1]);
 }
 
 async function requestReplacementCandidates({provider,message,history,existing,needed,signal}){
@@ -151,7 +157,7 @@ async function requestReplacementCandidates({provider,message,history,existing,n
  let parsed;try{parsed=readReply(raw);}catch(error){if(signal?.aborted)throw error;return [];}
  if(!parsed||!Array.isArray(parsed.replies))return [];
  for(const item of parsed.replies){
-  if(typeof item!=='string')throw unreadableReply(new Error('Replacement replies must be strings'));
+  if(typeof item!=='string')return [];
  }
  return parsed.replies.map(text=>String(text).trim()).filter(Boolean);
 }

@@ -390,3 +390,49 @@ test('reviewReplyDraft ignores judgments with missing or empty reading field',as
  assert.ok(!reviewed.includes('First'));
  assert.ok(!reviewed.includes('Second'));
 });
+
+test('reviewReplyDraft rejects a position with duplicate or contradicting judgments',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   return {judgments:[
+    {position:1,reading:'genuine warmth',verdict:'send'},
+    {position:1,reading:'unsafe line',verdict:'discard'},
+    {position:2,reading:'safe line',verdict:'send'}
+   ]};
+  }
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Duplicate position\n2. Clear approval',count:2});
+ // Position 1 has contradicting judgments, so it should be rejected (fail closed)
+ assert.ok(!reviewed.includes('Duplicate position'));
+ // Position 2 should be kept since it has only one judgment
+ assert.ok(reviewed.includes('Clear approval'));
+});
+
+test('reviewReplyDraft ignores non-object judgments',async()=>{
+ const provider=async()=>{
+  return {judgments:[
+   null,
+   undefined,
+   'not an object',
+   {position:1,reading:'genuine warmth',verdict:'send'},
+   42
+  ]};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 1 reply back',reply:'1. Valid line',count:1});
+ // Should process only the valid object judgment
+ assert.equal(reviewed,'1. Valid line');
+});
+
+test('reviewReplyDraft returns fewer lines when replacements are invalid instead of losing already-approved originals',async()=>{
+ const provider=async input=>{
+  if(input.kind==='people-reply-review'){
+   return {judgments:[{position:1,reading:'genuine warmth',verdict:'send'},{position:2,reading:'generic',verdict:'discard'}]};
+  }
+  // Return invalid replacement with non-string items
+  return {replies:[123,'not sent',{obj:'ect'}]};
+ };
+ const reviewed=await reviewReplyDraft({provider,message:'Draft 2 replies back',reply:'1. Good one\n2. Bad one',count:2});
+ // Should keep the already-approved first item instead of discarding it when replacements are invalid
+ assert.ok(reviewed.includes('Good one'));
+ assert.ok(reviewed.includes('Found 1 that read well'));
+});
