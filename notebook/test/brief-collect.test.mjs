@@ -43,8 +43,10 @@ test('a source that throws and one that runs out of time are recorded with their
  collector(t,'test-nothing',{collect:()=>'not a list'});
  collector(t,'test-fine',{collect:({source,since})=>{assert.ok(since instanceof Date);return [{ref:'f1',what:'A fictional parent evening is on Thursday.',link:'https://school.invalid/1',from:source.label}];}});
  for(const [id,kind] of [['broken','test-throws'],['slow','test-slow'],['empty','test-nothing'],['fine','test-fine']])saveBriefSource(store,{id,kind,label:'Fictional '+id,note:'Fictional note for '+id+'.'});
+ // Collection stores items under the workspace's local day. Here UTC is still on the 19th.
+ const now=new Date('2026-01-19T23:15:00Z');
  const started=Date.now();
- const {ran,results}=await collectAll({root});
+ const {ran,results}=await collectAll({root,now});
  assert.equal(ran,true);
  assert.ok(Date.now()-started<10000,'the slow source was stopped at its limit, not waited for');
  const status=readStatus(root);
@@ -56,7 +58,8 @@ test('a source that throws and one that runs out of time are recorded with their
  assert.equal(status.watch.ok,true,'the watch topics, a source with nothing to read here');
  for(const entry of Object.values(status))assert.deepEqual(Object.keys(entry).slice(0,9),['source','label','kind','collected_at','ok','error_kind','error','count','left_out']);
  assert.equal(results.length,5);
- const items=readItems(root,{day:status.fine.collected_at.slice(0,10)});
+ assert.equal(status.fine.collected_at,now.toISOString());
+ const items=readItems(root,{day:'2026-01-20'});
  assert.deepEqual(items.map(i=>[i.source,i.what,i.note]),[['fine','A fictional parent evening is on Thursday.','Fictional note for fine.']]);
 });
 
