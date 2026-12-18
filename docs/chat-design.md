@@ -19,6 +19,26 @@ Validation: live Windows and server greeting responses; uploaded text-document a
 Final checks on 2026-10-03: the full notebook test suite passed. Background synchronization waits for an assistant file save instead of crashing the Windows service. A reading question cannot apply unsolicited model-proposed edits to the current note. The isolated full-account migration preview also started with its complete note index.
 
 
+## Discord as a People chat source
+
+Discord is off on a fresh install. An owner with a Chrome Agent Bridge browser already signed in to Discord can enable it for specific people. In the environment of the notebook service, set `GODSPEED_DISCORD_BRIDGE_URL` to the private bridge origin and `GODSPEED_DISCORD_DM_THREADS_FILE` to the absolute path of a local JSON file. When the bridge requires a bearer token, supply it as `GODSPEED_DISCORD_BRIDGE_TOKEN`. Keep that token and the file out of Git and notebook sync.
+
+On Docker, pass the variables to the notebook's container and mount the JSON file at the path you configured inside that container. Restart the notebook service after changing its environment. Keep the bridge on a private connection.
+
+The file maps notebook contact IDs to a Discord DM channel ID and its two participants. Use strings for the numeric IDs. One example with fictional IDs:
+
+```json
+{
+  "a0b1c2d3-4455-6677-8899-aabbccddeeff": {
+    "channelId": "123456789012345678",
+    "ownUserId": "234567890123456789",
+    "contactUserId": "345678901234567890"
+  }
+}
+```
+
+In the linked person's Conversation tab, ask what they last said on Discord or what to reply. The chat reads up to twelve recent text messages for that person and supplies them directly to the primary AI configured for the notebook. The source opens only the linked DM. The AI call has no tools or access to the assistant's saved session. The notebook keeps your question and the answer as a normal chat turn. To disconnect a person, remove their entry. To disable the source entirely, remove the bridge settings from the notebook service and restart it.
+
 ## Note workspace layout
 
 Reading this change as: an existing notebook workspace in Operate mode. The owner requested a collapsed main menu, collapsible note tree, Godspeed conversation in the middle, and the active note canvas on the right. Comments are hidden without deleting stored comments.

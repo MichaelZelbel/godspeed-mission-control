@@ -17,6 +17,7 @@ import { Scheduler } from '../core/jobs/scheduler.mjs';
 import {controlRoutine} from '../core/jobs/routine-control.mjs';
 import { modelProvider, jobExecutor,hermesProvider,isHermesExecutable,hermesPython,CONNECTION_TEST_BUDGET } from '../core/runtime.mjs';
 import {readSavedProvider,savedProviderOrNull} from '../core/saved-provider.mjs';
+import {hermesHelper,modelInput,runHermesHelper} from '../core/addon-model.mjs';
 import {assistantEnvironment} from '../core/assistant-files.mjs';
 import { FileSync } from '../core/sync/git.mjs';
 import {conflictView,resolveSavedConflict} from '../core/conflicts.mjs';
@@ -260,7 +261,17 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // Every reader of the AI's state reads the newest provider result, refused or an outage (#590).
   provider=trackAIHealth(provider);
   const descriptor=originalRuntime?assistant.descriptor??null:null;
-  const lifecycle=originalRuntime?new HermesLifecycle():null,domains=new Domains(query,{provider,addonNotebook}),recordRoutines=()=>new Scheduler(store,{device,executor:jobExecutor(provider,query),only:NativeScheduler.recordKinds,delivery:'notebook'}),scheduler=assistantMissing?recordRoutines():originalRuntime?new NativeScheduler(store,{...descriptor,device,lifecycle,records:recordRoutines()}):new Scheduler(store,{device,query,executor:jobExecutor(provider,query)});scheduler.onProgress=beat;scheduler.onFailure=error=>console.error('Godspeed Mission Control: a routine could not be created, the next tick tries again:',error.message);
+  const discordProvider=()=>{
+    const main=assistant.descriptor;
+    if(main?.verified)return async ({contract,signal,...payload})=>{
+      const request=modelInput({system:contract,prompt:JSON.stringify(payload)});
+      const connection=hermesHelper(main,store.state);
+      const result=await runHermesHelper({connection,root:store.root,request:{...request,route:'main'},deadline:Date.now()+request.timeout_ms,signal});
+      return result.text;
+    };
+    return modelProvider(readSavedProvider(providerPath)||{url:process.env.GODSPEED_MODEL_URL,key:process.env.GODSPEED_MODEL_KEY,model:process.env.GODSPEED_MODEL});
+  };
+  const lifecycle=originalRuntime?new HermesLifecycle():null,domains=new Domains(query,{provider,addonNotebook,discordProvider}),recordRoutines=()=>new Scheduler(store,{device,executor:jobExecutor(provider,query),only:NativeScheduler.recordKinds,delivery:'notebook'}),scheduler=assistantMissing?recordRoutines():originalRuntime?new NativeScheduler(store,{...descriptor,device,lifecycle,records:recordRoutines()}):new Scheduler(store,{device,query,executor:jobExecutor(provider,query)});scheduler.onProgress=beat;scheduler.onFailure=error=>console.error('Godspeed Mission Control: a routine could not be created, the next tick tries again:',error.message);
   // The one AI-availability state lives in the provider itself (provider.health(),
   // core/ai-health.mjs), fed by every connection check and every chat or AI action. Nothing here
   // keeps a second answer to whether the AI can be used (#806). These two only pace and share the
@@ -1284,7 +1295,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
             },{signal:controller.signal});
           }
           if(receiptId)await store.saveAsync('command_receipts',{id:receiptId,state:'attempted',request_hash:requestHash},undefined,{signal:controller.signal});
-          const data=name.startsWith('mc-api-keys')?apiKeys.invoke(name,input):await domains.invoke(name,{...input,...(isChat||isSearch?{signal:controller.signal}:{})},isAddonChat?{session:addonSession(req)}:undefined);
+          const options=isAddonChat?{session:addonSession(req)}:name==='conversation-chat'?{allowDiscordSource:auth.authorized(req)}:undefined;
+          const data=name.startsWith('mc-api-keys')?apiKeys.invoke(name,input):await domains.invoke(name,{...input,...(isChat||isSearch?{signal:controller.signal}:{})},options);
           if(retainChat)await retainCompletedConversation(store,input,data,{asyncWriter:true,signal:controller.signal});
           if(receiptId)await store.saveAsync('command_receipts',{id:receiptId,state:'verified',result:data},undefined,{signal:controller.signal});
           return send(res,200,name==='backfill-media-analysis'?data:{data,error:null});
