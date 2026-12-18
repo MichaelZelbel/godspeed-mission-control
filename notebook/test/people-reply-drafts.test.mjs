@@ -178,3 +178,33 @@ test('the existing browser chat route carries no contact and runs no reply-draft
   assert.equal(body.reply,'1. Sounds good\n2. See you then');
  }finally{await s.close();}
 });
+
+test('conversation-chat guards extractReplyDraft to contact chats only, so general chat responses are unchanged',async()=>{
+ const {store,query,domains}=setup();
+ let draftWasExtracted=false;
+ const original=extractReplyDraft;
+ try{
+  global.extractReplyDraft=()=>{draftWasExtracted=true;return original(...arguments);};
+  domains.nativeAgent=async()=>({reply:REPLY_DRAFT_MARKER+'\nThis should not be extracted'});
+  domains.provider=async()=>({reply:'ok'});
+  const result=await domains.invoke('conversation-chat',{message:'Draft a reply back'});
+  assert.ok(!draftWasExtracted);
+  assert.equal(result.reply,REPLY_DRAFT_MARKER+'\nThis should not be extracted');
+ }finally{
+  global.extractReplyDraft=original;
+ }
+});
+
+test('conversation-chat counts the newest user message in history when not in the current message',async()=>{
+ const {store,query,domains}=setup();
+ const alex=store.save('contacts',{name:'Alex'});
+ store.save('conversation_messages',{role:'user',content:'Draft three replies',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:01Z'});
+ store.save('conversation_messages',{role:'assistant',content:'Here they are',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:02Z'});
+ store.save('conversation_messages',{role:'user',content:'Actually two replies',conversation_id:'notebook:person:'+alex.id,created_at:'2026-01-01T00:00:03Z'});
+ let seenCount;
+ domains.nativeAgent=async()=>({reply:REPLY_DRAFT_MARKER+'\n1. Option one'});
+ domains.provider=async input=>{seenCount=input.input.requested_count;return {reply:'1. Reviewed'};};
+ const result=await domains.invoke('conversation-chat',{message:'Make them shorter',contact_id:alex.id});
+ assert.equal(seenCount,2);
+ assert.equal(result.reply,'1. Reviewed');
+});

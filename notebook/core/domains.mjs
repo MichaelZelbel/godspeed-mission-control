@@ -464,10 +464,10 @@ export class Domains {
       // language-independent and never raised by a clarifying question or an ordinary answer; only
       // that gets the extra review, from the recipient's point of view, through the notebook chat's
       // own configured provider (notebook-people-reply-drafts).
-      const draft=extractReplyDraft(result.reply);
+      const draft=input.contact_id?extractReplyDraft(result.reply):{isDraft:false,text:result.reply};
       result.reply=draft.text;
       if(input.contact_id&&draft.isDraft){
-        const count=requestedDraftCount(input.message)||requestedDraftCount(recentExchange.map(m=>m.content).join(' '));
+        const count=requestedDraftCount(input.message)||requestedDraftCount([...recentExchange].reverse().filter(m=>m.role==='user').map(m=>m.content).join(' '));
         result.reply=await reviewReplyDraft({provider:this.provider,message:input.message,reply:result.reply,history:recentExchange,count,signal:input.signal});
       }
       // What the assistant said on the way to its answer is kept before the answer, in order.
