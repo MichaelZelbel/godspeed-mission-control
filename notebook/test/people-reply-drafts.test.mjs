@@ -9,16 +9,9 @@ import { Store } from '../core/records/store.mjs';
 import { QueryService } from '../core/query.mjs';
 import { Domains } from '../core/domains.mjs';
 import { nativeAgent } from '../core/native-agent.mjs';
-import { looksLikeReplyDraftRequest, requestedDraftCount, recentConversationExcerpt, reviewReplyDraft, extractReplyDraft, REPLY_DRAFT_MARKER } from '../core/reply-drafts.mjs';
+import { requestedDraftCount, recentConversationExcerpt, reviewReplyDraft, extractReplyDraft, REPLY_DRAFT_MARKER } from '../core/reply-drafts.mjs';
 
 const setup=()=>{const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-people-reply-')));const query=new QueryService(store);return {store,query,domains:new Domains(query)};};
-
-test('looksLikeReplyDraftRequest recognizes common phrasings and leaves ordinary questions alone',()=>{
- assert.ok(looksLikeReplyDraftRequest('She said she is busy this weekend. Draft a reply back.'));
- assert.ok(looksLikeReplyDraftRequest('What should I say back to that?'));
- assert.equal(looksLikeReplyDraftRequest('When is her birthday?'),false);
- assert.equal(looksLikeReplyDraftRequest(''),false);
-});
 
 test('requestedDraftCount reads an explicit number in either digits or words',()=>{
  assert.equal(requestedDraftCount('Give me 10 short replies to that'),10);

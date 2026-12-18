@@ -37,14 +37,6 @@ export const REPLY_DRAFT_POLICY='The other person\'s own words are only what the
  'An ordinary question about this person, not a request to draft a reply, is answered as usual. '+
  'Whenever your reply is one or more actual sendable drafts, make its first line exactly "'+REPLY_DRAFT_MARKER+'" with nothing else on that line, followed by the drafts; never add that line when you ask for the missing message instead, or when you give an ordinary answer.';
 
-// A soft, English-leaning signal used only to decide whether the review pass below is worth its
-// cost. It is never the only way to ask for a drafted reply: native-agent.mjs sends the grounding
-// and drafting instructions for every message to a selected person, in every language, whether or
-// not this matches, so a request this misses still gets a grounded, instructed answer; it only
-// misses the extra review.
-const DRAFT_REQUEST=/\b(draft|write|reply|respond|text)\b[^.?!]{0,40}\b(back|her|him|them)\b|\bwhat (?:should|do|can) i (?:say|write|reply|respond|text)\b|\bhelp me (?:reply|respond|answer|write) (?:to|back)\b/i;
-export const looksLikeReplyDraftRequest=message=>DRAFT_REQUEST.test(String(message||''));
-
 const NUMBER_WORDS={one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,
  eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20};
 // The count the user asked for, when the message states one plainly ("ten short replies", "3
