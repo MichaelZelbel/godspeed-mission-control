@@ -3,6 +3,7 @@ import {plainAIError,publishAIFunctions} from './ai-outcome.mjs';
 import {momentDraft} from './moment-draft.mjs';
 import {assertRealClaimDates} from './real-dates.mjs';
 import {conversationRuntimeId,bindConversationSession} from './conversation-state.mjs';
+import {recentConversationExcerpt,looksLikeReplyDraftRequest,requestedDraftCount,reviewReplyDraft} from './reply-drafts.mjs';
 import {startCharmJudgement} from './charm-judgement.mjs';
 import {chatOf,classifyAnswer,heard as heardStep} from './waiting-steps.mjs';
 import {matchAnswer as matchBriefOption,recordAnswer as recordBriefOption} from './brief-options.mjs';
@@ -431,11 +432,15 @@ export class Domains {
       if(input.contact_id&&!visibleRows(this.query,'contacts').some(p=>p.id===input.contact_id))throw Error('Choose an available person');
       const files=input.uploadedFiles||[];if(files.length)chatAttachments(this.mediaRoot,files,carriedRoot(this.store));
       const nativeFiles=files.map(item=>({name:item.name||item.path,path:this.media(item.path).file}));
+      // The person chat's own recent turns, scoped by conversation_id (notebook:person:<contact_id>),
+      // so the native agent is grounded in what was actually said here, not only its own session
+      // memory, and two contacts never share an excerpt (notebook-people-reply-drafts).
+      const recentExchange=input.contact_id?recentConversationExcerpt(this.query,input.conversation_id):[];
       const start=await this.nativeCoachStart(input);
       const talkDaysBefore=start?coachTalkDays(this.store,start):null;
       // The Charm Challenge's slip judgement runs while the assistant works (core/charm-judgement.mjs).
       const judged=startCharmJudgement(this,input);
-      const ask=message=>this.nativeAgent({...input,message,nativeFiles,page_context:input[IDENTITY_PAGE],step_context:input.step_context,coach_talk_start:start});
+      const ask=message=>this.nativeAgent({...input,message,nativeFiles,recentExchange,page_context:input[IDENTITY_PAGE],step_context:input.step_context,coach_talk_start:start});
       let result=await ask(input.message).catch(error=>{judged.drop();throw error;});
       let problem=start&&coachTalkRecordProblem(this.store,start,result.reply,{requireShown:start.continuing});
       // A record with the wrong opening, or none for the start's day, is corrected to the prepared one,
@@ -455,6 +460,9 @@ export class Domains {
       if(start){try{removeStrayCoachTalks(this.store,start,talkDaysBefore);}catch(error){judged.drop();throw error;}}
       if(problem){judged.drop();throw Error(problem);}
       if(start?.opening)judged.drop();else result.reply=await judged.end(result.reply);
+      // A request to draft a reply gets one focused review, from the recipient's point of view,
+      // through the notebook chat's own configured provider (notebook-people-reply-drafts).
+      if(input.contact_id&&looksLikeReplyDraftRequest(input.message))result.reply=await reviewReplyDraft({provider:this.provider,message:input.message,reply:result.reply,count:requestedDraftCount(input.message),signal:input.signal});
       // What the assistant said on the way to its answer is kept before the answer, in order.
       for(const content of result.interim||[])await this.store.saveAsync('conversation_messages',{role:'assistant',content,conversation_id:input.conversation_id||null,contact_id:input.contact_id||null,source_app:'hermes'},undefined,{signal:input.signal});
       await this.store.saveAsync('conversation_messages',{role:'assistant',content:result.reply,conversation_id:input.conversation_id||null,contact_id:input.contact_id||null,source_app:'hermes'},undefined,{signal:input.signal});
