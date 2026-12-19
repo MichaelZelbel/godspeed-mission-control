@@ -15,13 +15,14 @@ const releases=versions=>versions.map(tag=>({tag_name:'v'+tag,published_at:tag.i
 const ago=(days,tag)=>({tag_name:'v'+tag,published_at:new Date(Date.parse(at)-days*24*60*60*1000).toISOString(),prerelease:tag.includes('-')});
 const isUpdate=call=>call.join(' ')==='hermes update --no-backup --yes';
 const applied=calls=>calls.some(isUpdate);
-function fixture(t,{breaks,rejects,isDocker=false,aiFails=false,releaseLimit,releaseUrl}={}){
+function fixture(t,{breaks,rejects,isDocker=false,aiFails=false,releaseLimit,releaseUrl,moved}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-update-')),source=path.join(root,'hermes-agent'),home=path.join(root,'.hermes'),executable=path.join(root,'bin','hermes');fs.mkdirSync(path.join(source,'hermes_cli'),{recursive:true});fs.mkdirSync(path.join(source,'venv','bin'),{recursive:true});fs.mkdirSync(path.dirname(executable),{recursive:true});fs.writeFileSync(path.join(source,'hermes_cli','__init__.py'),'');fs.writeFileSync(path.join(source,'venv','bin','python3'),'');fs.writeFileSync(executable,'');fs.mkdirSync(home,{recursive:true});fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: test\n  default: test\n');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  let version='1.0.0',offer='1.1.0',updated=false,asked=0,clock=new Date(at);const calls=[],callOptions=[],releaseUrls=[];
  const run=async(exe,args,options)=>{calls.push([path.basename(exe),...args]);callOptions.push(options);if(exe==='git'){
   if(args[0]==='rev-parse')return {code:0,stdout:args[1]==='--is-inside-work-tree'?'true\n':'old-commit\n',stderr:''};
   if(args[0]==='status')return {code:0,stdout:'',stderr:''};
   if(args[0]==='remote')return {code:0,stdout:'https://github.com/NousResearch/hermes-agent.git\n',stderr:''};
+  if(args[0]==='log'&&args[1]==='-g'&&moved)return {code:0,stdout:'HEAD@{'+Math.floor(Date.parse(moved)/1000)+'}\n',stderr:''};
   if(args[0]==='reset'){version='1.0.0';updated=false;return {code:0,stdout:'',stderr:''};}
  }
  if(path.basename(exe)==='hermes'){
@@ -267,6 +268,21 @@ test('the native service accepts its loopback scenario release fixture',async t=
 });
 
 // Its three scheduler ticks take about 1 s alone and 1.5 s or more on a loaded machine, so 2 s timed out under load (#775); a lookup that never ends still fails here.
+// 19 December 2026: every fresh install updated Hermes from the tested 1.0.0 to 1.0.7 on its first tick,
+// so the owner's first goal waited over five minutes and the first brief and chat were refused.
+test('a Hermes installed or changed today keeps its version until the next 04:15',async t=>{
+ const f=fixture(t,{moved:'2026-11-06T03:00:00Z'}),result=await f.updater.tick('UTC');
+ assert.equal(result.result,'skipped');assert.match(result.reason,/installed or changed today/);
+ assert.equal(applied(f.calls),false);assert.deepEqual(f.releaseUrls,[]);assert.equal(readHermesUpdate(f.store).last.day,'2026-11-06');
+ assert.equal(await f.updater.tick('UTC'),null);
+ f.setClock('2026-11-07T04:16:00Z');assert.equal((await f.updater.tick('UTC')).result,'updated');assert.equal(applied(f.calls),true);
+});
+test("the day Hermes was installed is the person's own day",async t=>{
+ const berlin=fixture(t,{moved:'2026-11-05T23:30:00Z'});berlin.setClock('2026-11-06T04:16:00Z');
+ assert.equal((await berlin.updater.tick('Europe/Berlin')).result,'skipped');assert.equal(applied(berlin.calls),false);
+ const utc=fixture(t,{moved:'2026-11-05T23:30:00Z'});utc.setClock('2026-11-06T04:16:00Z');
+ assert.equal((await utc.updater.tick('UTC')).result,'updated');
+});
 test('a timed-out release lookup records failure and lets routines continue',{timeout:10_000},async t=>{
  for(const [name,fetcher] of [
   ['request',async()=>await new Promise(()=>{})],
