@@ -11,7 +11,7 @@ import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
-import {briefInstruction,writerItem,worldView,boundView,writerRecords,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
+import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
@@ -58,6 +58,37 @@ const briefRehearsals=rows=>rows.filter(r=>r.kind==='brief-rehearsal').slice(-2)
 // What the brief would read out of a table's raw rows: the one place a source table is narrower than the table.
 const BRIEFING_RAW_READS={job_receipts:briefRehearsals};
 export const briefingReads=(table,rows)=>(BRIEFING_RAW_READS[table]||(all=>all))(rows);
+// WHAT THE BRIEF READ OF A SOURCE RECORD (19 December 2026). Until then any change to a record the brief
+// had read cost the whole brief: on a real install the notebook's own analysis gave a day note its tags,
+// topics and summary at 08:33, after every check had passed, and the person got the sentence that the
+// brief could not be written. Now a record counts as changed only when what the brief read of it did:
+// - a note by its words and what it is (the fields day_notes, previous and the prepared drafts give the
+//   writer, and those that choose them), never by its tags or metadata, which reach neither the writer nor
+//   a check;
+// - a watch topic by what decides its news (newsPool, briefTopics), never by when it last ran;
+// - every other record whole, as compactRecord gives it to the writer and the checks, less what the
+//   store stamps on every save (its revision and time of change) and what the brief adds itself to a
+//   finding or page it selects (brief-collectors/watch.mjs: found_at, and the age of an older one).
+const pick=fields=>row=>Object.fromEntries(fields.filter(field=>row[field]!==undefined).map(field=>[field,row[field]]));
+const READ_OF={
+ notes:pick(['id','title','content','created_at','source_app','is_trashed','brief_day','verification_id','delivery_verification_id']),
+ watch_topics:pick(['id','title','urls','url','paused','include_in_brief']),
+};
+const ADDED_BY_BRIEF={watch_findings:['found_at','age_label','published'],watch_observations:['age_label','published']};
+export function briefingRead(table,row){
+ if(!row||typeof row!=='object')return null;
+ if(READ_OF[table])return READ_OF[table](row);
+ const {updated_at,...kept}=withoutStoreFields(row);
+ for(const field of ADDED_BY_BRIEF[table]||[])delete kept[field];
+ return kept;
+}
+// Whether what the brief read of a record changed. A record whose hash is the same did not change at all,
+// so this never finds more than the whole-hash comparison it replaced (a goal card's hash is its text).
+const readChanged=(table,before,now)=>before?._hash!==now?._hash&&hash(briefingRead(table,before))!==hash(briefingRead(table,now));
+// A brief whose sources changed while it was written fails with this code, naming what changed;
+// scripts/morning-brief.mjs then writes it once more from fresh sources.
+export const SOURCES_CHANGED='BRIEF_SOURCES_CHANGED';
+const sourcesChanged=(changed,message='Briefing sources changed during judgment; retain its checks and prepare a new draft')=>Object.assign(Error(message),{code:SOURCES_CHANGED,changed});
 // The day a briefing note belongs to is the day it was asked for (brief_day), which a write that
 // commits after local midnight must not move; notes saved before that field have only created_at.
 const briefedOn=briefDayOf;
@@ -292,10 +323,23 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const sourceRefs=Object.fromEntries(Object.entries(BRIEFING_SOURCE_SELECTORS).map(([table,select])=>[table,select({actionSources,previousNotes,dayNotes,context,contribution,query,rehearsals,selectedTopics})]));
  const ids=rows=>rows.map(r=>r.id).sort();
  const approvalContract='Approval requests may come only from current_decision and waiting_steps. Reproduce only the live proposals those records name; never use historical, answered, rejected, expired or cancelled approval material. ';
- const checkCurrentSources=()=>query.withSnapshot(()=>{
-  for(const [type,selected] of Object.entries(sourceRefs)){const current=new Map(visibleRows(query,type).map(r=>[r.id,r]));if(selected.some(r=>current.get(r.id)?._hash!==r._hash))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');}
-  if(hash(ids(context.goals))!==hash(ids(visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status))))||hash(ids(context.deadlines))!==hash(ids(openDeadlines()))||hash(health)!==hash(currentHealth(query,{now:now.getTime()}))||hash(context.current_decision)!==hash(readDecision())||hash(context.workspace_sources)!==hash(fileContext(store,20000,{exclude:['work'],journalDays:7,now,zone:installationZone(store)}))||hash(context.people)!==hash(peopleAround()))throw Error('Briefing sources changed during judgment; retain its checks and prepare a new draft');
+ // What changed among the brief's sources since it read them, each as "<table>:<id>" or the part of the
+ // brief it changes; [] when nothing did. A record is compared by what the brief read of it (briefingRead),
+ // and so are today's decision record and the health observations.
+ const decisionRead=d=>d&&!d.file?briefingRead('decisions',d):d;
+ const healthRead=h=>({...h,observations:(h?.observations||[]).map(row=>briefingRead('health_observations',row))});
+ const sourceChanges=()=>query.withSnapshot(()=>{
+  const changed=[];
+  for(const [type,selected] of Object.entries(sourceRefs)){const current=new Map(visibleRows(query,type).map(r=>[r.id,r]));for(const r of selected)if(readChanged(type,r,current.get(r.id)))changed.push(type+':'+r.id);}
+  if(hash(ids(context.goals))!==hash(ids(visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status)))))changed.push('goals');
+  if(hash(ids(context.deadlines))!==hash(ids(openDeadlines())))changed.push('deadlines');
+  const healthNow=currentHealth(query,{now:now.getTime()});if(hash(health)!==hash(healthNow)&&hash(healthRead(health))!==hash(healthRead(healthNow)))changed.push('health');
+  const decision=readDecision();if(hash(context.current_decision)!==hash(decision)&&hash(decisionRead(context.current_decision))!==hash(decisionRead(decision)))changed.push('decision');
+  if(hash(context.workspace_sources)!==hash(fileContext(store,20000,{exclude:['work'],journalDays:7,now,zone:installationZone(store)})))changed.push('workspace files');
+  if(hash(context.people)!==hash(peopleAround()))changed.push('people');
+  return changed;
  });
+ const checkCurrentSources=()=>{const changed=sourceChanges();if(changed.length)throw sourcesChanged(changed);};
  // THE WRITING STEP (2.0.0-beta.44, ticket 14, brief-writing.mjs). One fixed instruction, the writer given the
  // notebook's records, the program's own lines, the world's ranked stories and today's collected items inside
  // one items list (text others wrote, never anywhere else), the whole call under 50,000 tokens; its answer is
@@ -790,7 +834,10 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const toldItems=context.collection.items.filter(item=>sortedItems.has(item.id)||citedItems.has(item.id)&&(!item.link||citedLinks.has(item.link)));
  const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
  await store.waitForWriter();
- let suppressed=false;await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>f.link&&citedLinks.has(f.link)).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(entry._hash!==contribution._hash||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw Error('The contribution changed during briefing checks; preserve it and retry later');saveSentBrief(store.root,sentRecord);try{store.commit([...(fallback?[store.prepare('work_items',{id:'repair-brief-fallback-'+hash([job.id,fallback.day]),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,brief_day:today,refusals:digest(fallback.refusals),cut:sentenceDigest(fallback.cut),draft_hash:fallback.draft_hash,error:digest(fallback.refusals).kinds.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,brief_day:today,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_brief_day:today},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_brief_day:today},entry)]:[])]);}catch(error){forgetSentBrief(store.root,today);throw error;}});
+ // A draft whose sources changed while it was written is not saved: a receipt says what changed, and the
+ // routine writes the brief once more from fresh sources (scripts/morning-brief.mjs).
+ const dropped=error=>store.saveAsync('job_receipts',{kind:'brief-sources-changed',job_id:job.id,state:'dropped',changed:(error.changed||[]).slice(0,20),draft_hash:hash(draft),finished_at:new Date().toISOString()}).catch(()=>{});
+ let suppressed=false;try{await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>f.link&&citedLinks.has(f.link)).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(readChanged('lead_entries',contribution,entry)||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw sourcesChanged(['lead_entries:'+entry.id],'The contribution changed during briefing checks; preserve it and retry later');saveSentBrief(store.root,sentRecord);try{store.commit([...(fallback?[store.prepare('work_items',{id:'repair-brief-fallback-'+hash([job.id,fallback.day]),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,brief_day:today,refusals:digest(fallback.refusals),cut:sentenceDigest(fallback.cut),draft_hash:fallback.draft_hash,error:digest(fallback.refusals).kinds.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,brief_day:today,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_brief_day:today},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_brief_day:today},entry)]:[])]);}catch(error){forgetSentBrief(store.root,today);throw error;}});}catch(error){if(error?.code===SOURCES_CHANGED)await dropped(error);throw error;}
  if(suppressed)return {verified:true,silent:true};
  // After it is sent: its options are kept for the person's answer (brief-options.mjs), and the world stories
  // it cited are told, so they come again only when they change (world-stories.mjs). A file that cannot be

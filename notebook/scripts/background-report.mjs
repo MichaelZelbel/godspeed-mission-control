@@ -19,10 +19,26 @@ import {notebookProvider} from './morning-brief.mjs';
 
 const option=(argv,name)=>{const i=argv.indexOf('--'+name);return i>=0?argv[i+1]:undefined;};
 
+// A writer that holds the workspace for a moment (the notebook's server, a routine, a brief saving itself)
+// is waited for, at most WAIT_MS, as the store's own saves wait (records/store.mjs, withLockAsync). Only the
+// lock's acquisition fails this way, before any work, so trying again repeats nothing. On 19 December 2026
+// Telegram took a message, marking it as delivered met the lock at that moment, and the message was then
+// counted as not delivered and sent a second time.
+const WAIT_MS=30000;
+async function patiently(work,{waitMs=WAIT_MS}={}){
+ const until=Date.now()+waitMs;
+ for(;;){
+  try{return await work();}catch(error){
+   if(error?.code!=='WRITER_BUSY'||Date.now()>=until)throw error;
+   await new Promise(resolve=>setTimeout(resolve,25+Math.random()*25));
+  }
+ }
+}
+
 export async function main(argv,stdin){
  const [command]=argv,root=option(argv,'godspeed'),home=option(argv,'home');
  if(!root||!home||!['say','record','delivered','failed'].includes(command))throw Error('Usage: background-report.mjs say|record|delivered|failed --godspeed <root> --home <Hermes home>');
- const store=new Store(root,{device:machineDevice(root).id});
+ const store=await patiently(()=>new Store(root,{device:machineDevice(root).id}));
  if(command==='say'){
   let provider=null;try{provider=notebookProvider(store);}catch{}
   return (await sayNotice(store,{notice:JSON.parse(stdin),home,provider})).text;
@@ -34,7 +50,7 @@ export async function main(argv,stdin){
  }
  if(command==='delivered'){
   const receipts=option(argv,'receipts')?.split(',').filter(Boolean)||[];
-  delivered(store,stdin.trim(),receipts);
+  await patiently(()=>delivered(store,stdin.trim(),receipts));
   return '';
  }
  const routine=option(argv,'routine');

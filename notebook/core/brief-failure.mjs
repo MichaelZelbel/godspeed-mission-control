@@ -153,7 +153,10 @@ export function deliveryTarget(job){
  return parts.find(p=>!['local','origin','notebook'].includes(p.toLowerCase()))||null;
 }
 
-export const deliveryFailed=job=>job?.last_status==='delivery_failed';
+// A send Telegram took whose only problem was the notebook's mark (an older godspeed-cron-provider.py said
+// so as its delivery error, "Delivered, but ...") is delivered: on 19 December 2026 the failure sentence
+// went out twice for it.
+export const deliveryFailed=job=>job?.last_status==='delivery_failed'&&!/^\s*Delivered, but\b/.test(String(job?.last_delivery_error??''));
 
 // One look, every 10 minutes for two hours after the brief. send({target, text}) sends and resolves to
 // true when the message went out. Returns what it did: {action, day?, tries?}.
@@ -170,7 +173,7 @@ export async function checkDelivery({store,jobs,now=new Date(),send}){
  if(!record)return {action:'nothing-saved',day};
  const tries=Array.isArray(record.resends)?record.resends:[];
  if(tries.some(t=>t.ok))return {action:'delivered',day,tries:tries.length};
- if(!deliveryFailed(job))return {action:job.last_status==='ok'?'delivered':'waiting',day,tries:tries.length};
+ if(!deliveryFailed(job))return {action:['ok','delivery_failed'].includes(job.last_status)?'delivered':'waiting',day,tries:tries.length};
  const target=deliveryTarget(job);
  if(!target)return {action:'no-target',day};
  // The dashboard and the chat say it at once; a resend that goes out takes it back.

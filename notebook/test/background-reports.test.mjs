@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {isolatedEnv} from './isolated-env.mjs';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {chatContext} from '../core/chat-context.mjs';
 import {queueNotice,readNotices} from '../core/notices.mjs';import {openStep,heard} from '../core/waiting-steps.mjs';import {cardSent,sayNotice,recordRoutine,delivered,followUpFailed,ASKS_FOR_CODE,REPORT_CONTRACT,FOLLOW_UP_CONTRACT,GIVEN_UP_CONTRACT} from '../core/background-reports.mjs';
@@ -135,11 +135,13 @@ deliver=sys.modules["cron.scheduler"]._deliver_result
 jobs=json.loads(sys.argv[2]);errors=[deliver(job,text,for_failure=failed) for job,text,failed in jobs]
 print(json.dumps({"errors":errors,"delivered":delivered,"created":created}))
 `;
-function wiredProvider(t,{node=process.execPath}={}){
+const REPORT_SCRIPT=fileURLToPath(new URL('../scripts/background-report.mjs',import.meta.url));
+function wiredProvider(t,{node=process.execPath,script=REPORT_SCRIPT}={}){
  const {root,home,store}=setup(t),dir=path.join(home,'plugins','godspeed_notebook');fs.mkdirSync(dir,{recursive:true});
  fs.copyFileSync(fileURLToPath(new URL('../assistant-files/godspeed-cron-provider.py',import.meta.url)),path.join(dir,'__init__.py'));
- fs.writeFileSync(path.join(dir,'report.json'),JSON.stringify({node,script:fileURLToPath(new URL('../scripts/background-report.mjs',import.meta.url)),root}));
- return {store,dir,run:jobs=>JSON.parse(execFileSync(python,['-I','-c',CRON_STUB,path.join(dir,'__init__.py'),JSON.stringify(jobs)],{encoding:'utf8',env:isolatedEnv(home)}))};
+ fs.writeFileSync(path.join(dir,'report.json'),JSON.stringify({node,script,root}));
+ // log: what the wrapper wrote to its log (Python's logging, which Hermes keeps in its own log files).
+ return {store,dir,run:jobs=>{const r=spawnSync(python,['-I','-c',CRON_STUB,path.join(dir,'__init__.py'),JSON.stringify(jobs)],{encoding:'utf8',env:isolatedEnv(home)});if(r.status!==0)throw Error(r.stderr);return {...JSON.parse(r.stdout),log:r.stderr};}};
 }
 
 test('what a Settings routine delivers is recorded as Hermes will send it, for local and Telegram delivery, before Hermes delivers it',t=>{
@@ -189,13 +191,40 @@ test('a delivery record persisted with the single step it once named still makes
  assert.ok(new Store(store.root,{device:'pc'}).get('approvals',step.id).sent_at);
 });
 
-test('a delivery whose receipt cannot be used says so, and still reports that the words went out',t=>{
+// Until 19 December 2026 the wrapper handed Hermes "Delivered, but ..." as the delivery's error, so Hermes
+// recorded a message Telegram took as not delivered, and the Brief delivery check sent it a second time.
+test('a delivery whose mark cannot be written counts as delivered, and the reason goes to the log',t=>{
  if(!python)return t.skip('needs Python');
+ // The report script, except that marking a delivery fails (a node script, so this runs on every system).
  const bin=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-node-'));t.after(()=>fs.rmSync(bin,{recursive:true,force:true}));
- const node=path.join(bin,'node');fs.writeFileSync(node,`#!/bin/sh\ncase " $* " in *" delivered "*) echo broken >&2; exit 1;; esac\nexec ${process.execPath} "$@"\n`,{mode:0o755});
- const {store,run}=wiredProvider(t,{node}),one=openAsk(store,'The bot stopped.');
+ const script=path.join(bin,'report.mjs');fs.writeFileSync(script,`import fs from 'node:fs';
+const {main}=await import(${JSON.stringify(new URL('../scripts/background-report.mjs',import.meta.url).href)});
+if(process.argv[2]==='delivered'){console.error('broken');process.exit(1);}
+try{const text=await main(process.argv.slice(2),fs.readFileSync(0,'utf8'));if(text)process.stdout.write(text+'\\n');process.exit(0);}catch(error){console.error(error.message);process.exit(1);}
+`);
+ const {store,run}=wiredProvider(t,{script}),one=openAsk(store,'The bot stopped.');
  const out=run([[TELEGRAM_JOB,one.words,false]]);
- assert.match(out.errors[0],/^Delivered, but a question in it could not be marked as answerable.*broken/);assert.deepEqual(out.delivered,[one.words]);
+ assert.deepEqual(out.errors,[null],'no delivery error: Hermes records the words as delivered');assert.deepEqual(out.delivered,[one.words]);
+ assert.match(out.log,/Delivered Asker, but a question in it could not be marked as answerable in the notebook\. broken/);
+});
+
+// The mark that a message went out waits for a writer holding the workspace, as a save does; on
+// 19 December 2026 it failed at the first busy moment ("Workspace is being written by another process").
+test('marking a delivered message waits while another program writes the workspace',async t=>{
+ const {store,home}=setup(t),step=openAsk(store,'The bot stopped.');
+ await recordRoutine(store,{routine:'Asker',text:step.words,home,delivery:['telegram']});
+ // Another program holds the writer lock: a live process (this one) that the command is not.
+ const lock=path.join(store.state,'workspace.lock');
+ fs.writeFileSync(lock,JSON.stringify({pid:process.pid,thread:99,token:'another-writer',at:new Date().toISOString()}));
+ const script=fileURLToPath(new URL('../scripts/background-report.mjs',import.meta.url));
+ const child=spawn(process.execPath,[script,'delivered','--godspeed',store.root,'--home',home],{env:isolatedEnv(home)});
+ let stderr='';child.stderr.on('data',d=>stderr+=d);child.stdin.end(step.words);
+ const exited=new Promise(resolve=>child.on('close',resolve));
+ await new Promise(resolve=>setTimeout(resolve,1500));
+ assert.equal(child.exitCode,null,'still waiting while the lock is held: '+stderr);
+ fs.unlinkSync(lock);
+ assert.equal(await exited,0,stderr);
+ assert.ok(new Store(store.root,{device:'pc'}).get('approvals',step.id).sent_at,'the step became answerable');
 });
 
 test('a Settings routine\'s result that cannot be recorded is not delivered',t=>{

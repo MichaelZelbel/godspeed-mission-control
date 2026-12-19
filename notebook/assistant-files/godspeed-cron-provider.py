@@ -19,7 +19,7 @@ Reports (4 November 2026, #198): a routine made in Settings (`--skill ... --deli
 its agent wrote, and Hermes does not put that into the chat's history. register() wraps Hermes'
 delivery of a skill job's result so the notebook first records the words Hermes will send (media tags out, redacted; without its header and footer)
 (notebook/scripts/background-report.mjs record), where the chat reads them. A composite lane is recorded for all its destinations at once or not at all. A result that could not be recorded is not delivered: the run says why in its delivery
-error, like the routines that print their own words. Once Hermes has delivered any result, the notebook is told the words (background-report.mjs delivered, with the receipts of the records written for it), and the waiting steps that record names become answerable; a delivery whose receipt could not be used says so in its delivery error. The wiring writes report.json beside this file.
+error, like the routines that print their own words. Once Hermes has delivered any result, the notebook is told the words (background-report.mjs delivered, with the receipts of the records written for it), and the waiting steps that record names become answerable; when that mark cannot be written the delivery still counts as delivered (Hermes records it so, and nothing sends it again) and Hermes' log says why. The wiring writes report.json beside this file.
 
 A failed run (11 November 2026, #385): Hermes' failure note (a job name, a Python error, a command) once
 reached the owner's Telegram word for word, and a one-time follow-up was then marked done without ever
@@ -33,6 +33,7 @@ at once rather than retried without a count.
 
 import inspect
 import json
+import logging
 import os
 import subprocess
 import threading
@@ -42,6 +43,7 @@ from cron.scheduler_provider import InProcessCronScheduler as _BuiltIn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.dirname(os.path.dirname(HERE))
+_log = logging.getLogger("godspeed_notebook")
 
 
 def _destinations(job, for_failure=False):
@@ -255,7 +257,10 @@ def wrap_delivery(deliver):
             return failed
         unmarked = mark_delivered(job, content, receipts, for_failure)
         if unmarked:
-            return "Delivered, but a question in it could not be marked as answerable in the notebook. " + unmarked
+            # The words went out, so Hermes records a delivery: a failure here made the Brief delivery
+            # check send them a second time (19 December 2026). The mark is said in Hermes' own log.
+            _log.warning("Delivered %s, but a question in it could not be marked as answerable in the notebook. %s",
+                         job.get("name") or job.get("id"), unmarked)
         return None
     deliver_recorded.godspeed_wrapped = True
     return deliver_recorded

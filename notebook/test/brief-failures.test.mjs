@@ -234,6 +234,19 @@ test('a brief Telegram took is never sent again, and one resend that went out en
  assert.equal((await checkDelivery({store:late.store,jobs:jobsWith(late.root,{last_status:'delivery_failed',last_delivery_error:'x'}),now:after(200),send})).action,'outside-window');
 });
 
+// 19 December 2026: Telegram took the failure sentence (message 1936), the notebook's mark that it went out
+// met the writer lock, the older wrapper reported that as the delivery's error, and the check sent the
+// same sentence again at 08:50.
+test('a send Telegram took whose only problem was the notebook\'s mark is never sent again',async t=>{
+ const {root,store}=workspace(t);
+ saveSentBrief(root,{day:'2026-12-11',text:'This morning\'s brief could not be written.',failed:true,failure:{kind:'failed'}});
+ const sent=[],send=async message=>{sent.push(message);return true;};
+ const jobs=jobsWith(root,{last_status:'delivery_failed',last_delivery_error:'Delivered, but a question in it could not be marked as answerable in the notebook. Workspace is being written by another process'});
+ for(const minutes of [10,20,30,60])assert.equal((await checkDelivery({store,jobs,now:after(minutes),send})).action,'delivered');
+ assert.equal(sent.length,0,'never resent');
+ const kept=sentBrief(root,'2026-12-11');assert.equal(kept.delivery_failed,undefined);assert.equal(kept.not_delivered,undefined);assert.equal(kept.resends,undefined);
+});
+
 // THE EVENING CHECK: a calendar whose secret link now answers 404.
 test('the evening run tells a calendar link that answers 404, once, in the brief\'s language',async t=>{
  const {root,store}=workspace(t,{language:'de'});
