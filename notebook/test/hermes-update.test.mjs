@@ -283,6 +283,12 @@ test("the day Hermes was installed is the person's own day",async t=>{
  const utc=fixture(t,{moved:'2026-11-05T23:30:00Z'});utc.setClock('2026-11-06T04:16:00Z');
  assert.equal((await utc.updater.tick('UTC')).result,'updated');
 });
+test("the owner's first goal never waits for a Hermes update; the notebook's own tick makes it",async t=>{
+ const f=fixture(t);let clock=Date.parse(at),asked=0;
+ const scheduler=new NativeScheduler(f.store,{home:f.updater.descriptor.home,executable:f.updater.descriptor.executable,updater:{tick:async()=>{asked++;return null;}},now:()=>clock,run:async()=>({stdout:''})});
+ await scheduler.tick({raise:true}).catch(()=>null);assert.equal(asked,0);
+ clock+=61000;await scheduler.tick();assert.equal(asked,1);
+});
 test('a timed-out release lookup records failure and lets routines continue',{timeout:10_000},async t=>{
  for(const [name,fetcher] of [
   ['request',async()=>await new Promise(()=>{})],

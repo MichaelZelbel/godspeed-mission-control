@@ -97,7 +97,8 @@ notebook_answers() { curl -fsS "http://127.0.0.1:$NOTEBOOK_PORT/health" >/dev/nu
 assistant_updates() { # <true|false> <answer file>
   local code
   code=$(curl -sS -o "$2" -w '%{http_code}' --max-time 60 -X POST -H 'Content-Type: application/json' \
-    -d "{\"enabled\":$1}" "http://127.0.0.1:$NOTEBOOK_PORT/api/hermes-update") && [ "$code" = 200 ]
+    -d "{\"enabled\":$1}" "http://127.0.0.1:$NOTEBOOK_PORT/api/hermes-update") && [ "$code" = 200 ] &&
+    [ "$(json_value "$2" enabled 2>/dev/null)" = "$1" ]
 }
 # Asked by wait_for, as notebook_answers is.
 # shellcheck disable=SC2329
