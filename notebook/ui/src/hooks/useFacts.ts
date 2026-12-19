@@ -9,6 +9,7 @@ import { reviewByFor, todayISO } from "@/lib/claims";
 import { taxonomyBySlug, taxonomyOrder } from "@/lib/profile-taxonomy";
 import type { ProfileCategory } from "@/hooks/useProfile";
 import { BRAND } from "@/lib/brand";
+import { bucketAnswers, factAnswerKey, factRecordAnswerKey } from "../../../shared/fact-answers.mjs";
 
 /**
  * Facts on a person page (docs/plans/one-fact-store.md, 3.5 and 3.7).
@@ -37,6 +38,8 @@ export interface ProfileFact {
   contact_id: string | null;
   attribute: string;
   value: string;
+  object_type?: string | null;
+  object_id?: string | null;
   valid_from: string | null;
   valid_to: string | null;
   is_current: boolean;
@@ -58,6 +61,8 @@ export interface ProfileFact {
   is_pinned: boolean;
   show_to_agent: boolean;
   has_conflict: boolean;
+  /** Other records behind this displayed value. Raw profile rows have none. */
+  supportingFacts?: ProfileFact[];
 }
 
 /** One attribute of the subject: its current values and its history. */
@@ -138,7 +143,7 @@ export interface FactActions {
 }
 
 const FACT_COLUMNS =
-  "claim_id, user_id, subject_type, subject_id, contact_id, attribute, value, valid_from, valid_to, is_current, confidence, cardinality, origin, rank, evidence_quote, source_type, source_id, review_by, created_at, updated_at, slot_id, label, category_slug, category_name, visibility_scope, is_pinned, show_to_agent, has_conflict";
+  "claim_id, user_id, subject_type, subject_id, contact_id, attribute, value, object_type, object_id, valid_from, valid_to, is_current, confidence, cardinality, origin, rank, evidence_quote, source_type, source_id, review_by, created_at, updated_at, slot_id, label, category_slug, category_name, visibility_scope, is_pinned, show_to_agent, has_conflict";
 
 const norm = (value: string) => String(value ?? "").trim().toLowerCase();
 
@@ -164,6 +169,18 @@ export function attributeLabel(attribute: string): string {
   return attribute.replace(/-/g, " ").trim();
 }
 
+function displayAnswers(rows: ProfileFact[], dated = false): ProfileFact[] {
+  const key = (fact: ProfileFact) =>
+    JSON.stringify([factRecordAnswerKey(fact), ...(dated ? [fact.valid_from, fact.valid_to] : [])]);
+  return bucketAnswers(rows, key).map(([answer, ...supportingFacts]) =>
+    supportingFacts.length ? { ...answer, supportingFacts } : answer,
+  );
+}
+
+function answerRecords(fact: ProfileFact): ProfileFact[] {
+  return [fact, ...(fact.supportingFacts ?? [])];
+}
+
 /** Group a subject's facts into slots (one per attribute). Pure. */
 export function groupSlots(facts: ProfileFact[]): FactSlot[] {
   const byKey = new Map<string, FactSlot>();
@@ -185,12 +202,8 @@ export function groupSlots(facts: ProfileFact[]): FactSlot[] {
       };
       byKey.set(key, slot);
     }
-    if (fact.is_current) {
-      slot.current.push(fact);
-      if (fact.has_conflict) slot.hasConflict = true;
-    } else {
-      slot.history.push(fact);
-    }
+    if (fact.is_current) slot.current.push(fact);
+    else slot.history.push(fact);
   }
   for (const slot of byKey.values()) {
     slot.current.sort(
@@ -203,6 +216,10 @@ export function groupSlots(facts: ProfileFact[]): FactSlot[] {
         (b.valid_to ?? "9999-12-31").localeCompare(a.valid_to ?? "9999-12-31") ||
         b.created_at.localeCompare(a.created_at),
     );
+    const singleValued = slot.current.some((fact) => fact.cardinality !== "many");
+    slot.current = displayAnswers(slot.current);
+    slot.history = displayAnswers(slot.history, true);
+    slot.hasConflict = slot.current.length > 1 && singleValued;
   }
   return [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -490,13 +507,21 @@ export async function suppressFactValue(
  * delete fail, the value still never comes back, and the user can retry.
  */
 export async function retractFact(
-  fact: Pick<ProfileFact, "claim_id" | "subject_type" | "subject_id" | "attribute" | "category_slug" | "value">,
+  fact: Pick<ProfileFact, "claim_id" | "subject_type" | "subject_id" | "attribute" | "category_slug" | "value" | "supportingFacts">,
 ) {
   await suppressFactValue(fact, fact.value);
-  const { data, error } = await supabase.from("claims").delete().eq("id", fact.claim_id).select("id");
+  const ids = [fact.claim_id, ...(fact.supportingFacts ?? []).map((row) => row.claim_id)];
+  const { data, error } = await filterClaims(supabase.from("claims").delete(), ids).select("id");
   if (error) throw error;
   // A claim guard can cancel a delete without an error; say so.
-  if (!data || data.length === 0) throw new Error("The fact could not be deleted.");
+  if (!data || data.length !== ids.length) throw new Error("The fact could not be fully deleted. Reload before trying again.");
+}
+
+function filterClaims<T extends { eq: (column: "id", value: string) => T; in: (column: "id", values: string[]) => T }>(
+  query: T,
+  ids: string[],
+): T {
+  return ids.length === 1 ? query.eq("id", ids[0]) : query.in("id", ids);
 }
 
 export function useFacts(subject: FactSubject | null) {
@@ -525,8 +550,8 @@ export function useFacts(subject: FactSubject | null) {
   });
 
   const facts = useMemo(() => factsQuery.data ?? [], [factsQuery.data]);
-  const currentFacts = useMemo(() => facts.filter((f) => f.is_current), [facts]);
   const slots = useMemo(() => groupSlots(facts), [facts]);
+  const currentFacts = useMemo(() => slots.flatMap((slot) => slot.current), [slots]);
   /** Sections from the taxonomy alone; pages that have the subject's section rows call groupFacts with them. */
   const sections = useMemo(() => groupFacts(facts), [facts]);
 
@@ -548,10 +573,15 @@ export function useFacts(subject: FactSubject | null) {
   };
 
   /** Another live copy of this value under the same attribute (the database allows one). */
-  const liveTwin = (fact: ProfileFact, value: string) =>
-    facts.find(
-      (f) => f.claim_id !== fact.claim_id && f.attribute === fact.attribute && f.valid_to === null && norm(f.value) === norm(value),
+  const liveTwin = (fact: ProfileFact, value: string) => {
+    const ids = new Set(answerRecords(fact).map((row) => row.claim_id));
+    const answer = factRecordAnswerKey({ ...fact, value });
+    return facts.find((f) =>
+      !ids.has(f.claim_id) && f.attribute === fact.attribute && f.valid_to === null && factRecordAnswerKey(f) === answer,
     );
+  };
+  const updateAnswer = (fact: ProfileFact, patch: { value?: string; valid_to?: string | null; valid_from?: string; review_by?: string | null }) =>
+    filterClaims(supabase.from("claims").update(patch), answerRecords(fact).map((row) => row.claim_id));
 
   const afterWrite = () => {
     invalidateFactViews(qc);
@@ -609,11 +639,12 @@ export function useFacts(subject: FactSubject | null) {
       // change dated in the future) ends on the new day too; left alone, it
       // stayed current beside its replacement as two answers.
       const inserted = result.facts.some((f) => f.outcome === "inserted");
-      if (inserted && norm(value) !== norm(fact.value) && (!fact.valid_from || fact.valid_from <= validFrom)) {
-        const { error } = await supabase
-          .from("claims")
-          .update({ valid_to: validFrom })
-          .eq("id", fact.claim_id)
+      const ending = answerRecords(fact).filter((row) => !row.valid_from || row.valid_from <= validFrom);
+      if (inserted && factAnswerKey(value) !== factAnswerKey(fact.value) && ending.length > 0) {
+        const { error } = await filterClaims(
+          supabase.from("claims").update({ valid_to: validFrom }),
+          ending.map((row) => row.claim_id),
+        )
           .or(`valid_to.is.null,valid_to.gt.${validFrom}`);
         if (error) throw error;
       }
@@ -634,8 +665,10 @@ export function useFacts(subject: FactSubject | null) {
       // A value "It changed" dated in the future ended the value it replaces on
       // that day. It never happened, so that value no longer ends then.
       const futureDated = !fact.is_current && fact.valid_to === null && !!fact.valid_from;
-      const replaced = futureDated
-        ? facts.filter((f) => f.claim_id !== fact.claim_id && f.attribute === fact.attribute && f.valid_to === fact.valid_from)
+      const removed = new Set(answerRecords(fact).map((row) => row.claim_id));
+      const otherFieldRows = facts.filter((f) => !removed.has(f.claim_id) && f.attribute === fact.attribute);
+      const replaced = futureDated && !otherFieldRows.some((f) => f.valid_from === fact.valid_from && f.valid_to === null)
+        ? otherFieldRows.filter((f) => f.valid_to === fact.valid_from)
         : [];
       if (replaced.length === 0) return { stillEnds: null as string | null };
       const { error } = await supabase
@@ -664,13 +697,13 @@ export function useFacts(subject: FactSubject | null) {
       // "Englsh" into an "English" that is already there is refused by the
       // database, whose message named the index.
       if (fact.valid_to === null && liveTwin(fact, next)) throw new DuplicateFactValueError(fact, next);
-      const { error } = await supabase.from("claims").update({ value: next }).eq("id", fact.claim_id);
+      const { error } = await updateAnswer(fact, { value: next });
       if (error) {
         if ((error as { code?: string }).code === "23505") throw new DuplicateFactValueError(fact, next);
         throw describeClaimWriteError(error);
       }
       // A machine's value that needed fixing was never true: do not suggest it again.
-      if (fact.origin !== "user_manual" && norm(next) !== norm(fact.value)) {
+      if (answerRecords(fact).some((row) => row.origin !== "user_manual") && norm(next) !== norm(fact.value)) {
         await suppressFactValue(fact, fact.value);
       }
       return true;
@@ -696,13 +729,17 @@ export function useFacts(subject: FactSubject | null) {
     mutationFn: async ({ fact, validFrom }: { fact: ProfileFact; validFrom: string }) => {
       if (!ISO_DAY.test(validFrom)) throw new Error(describeFactRefusal("bad_date"));
       if (fact.valid_from === validFrom) return { changed: false, moved: 0 };
-      if (fact.valid_to && validFrom >= fact.valid_to) {
-        throw new Error(`The start has to be before the day it ended (${fact.valid_to}).`);
+      // Other sources may have their own date. Correct only the records that
+      // agree on the date shown in the editor.
+      const edited = answerRecords(fact).filter((row) => row.valid_from === fact.valid_from);
+      const endsBeforeStart = edited.find((row) => row.valid_to && validFrom >= row.valid_to);
+      if (endsBeforeStart) {
+        throw new Error(`The start has to be before the day it ended (${endsBeforeStart.valid_to}).`);
       }
-      const { error } = await supabase
-        .from("claims")
-        .update({ valid_from: validFrom, review_by: reviewByFor(fact.attribute, validFrom) })
-        .eq("id", fact.claim_id);
+      const { error } = await filterClaims(
+        supabase.from("claims").update({ valid_from: validFrom, review_by: reviewByFor(fact.attribute, validFrom) }),
+        edited.map((row) => row.claim_id),
+      );
       if (error) throw describeClaimWriteError(error);
       // "It changed" ended the value this one replaced on the day it started.
       // It moves along, so the two stay back to back: a mistyped future date
@@ -740,7 +777,7 @@ export function useFacts(subject: FactSubject | null) {
     mutationFn: async (fact: ProfileFact) => {
       const already = `"${fact.value}" is already a current value, so this one stays in history.`;
       if (liveTwin(fact, fact.value)) throw new Error(already);
-      const { error } = await supabase.from("claims").update({ valid_to: null }).eq("id", fact.claim_id);
+      const { error } = await updateAnswer(fact, { valid_to: null });
       if (error) {
         if ((error as { code?: string }).code === "23505") throw new Error(already);
         throw describeClaimWriteError(error);
@@ -755,10 +792,7 @@ export function useFacts(subject: FactSubject | null) {
 
   const endFact = useMutation({
     mutationFn: async ({ fact, date }: { fact: ProfileFact; date?: string }) => {
-      const { error } = await supabase
-        .from("claims")
-        .update({ valid_to: date || (await resolveToday()) })
-        .eq("id", fact.claim_id);
+      const { error } = await updateAnswer(fact, { valid_to: date || (await resolveToday()) });
       if (error) throw error;
     },
     onSuccess: () => {
@@ -807,7 +841,7 @@ export function useFacts(subject: FactSubject | null) {
 
   const keepOnly = useMutation({
     mutationFn: async ({ slot, keep }: { slot: FactSlot; keep: ProfileFact }) => {
-      const others = slot.current.filter((f) => f.claim_id !== keep.claim_id).map((f) => f.claim_id);
+      const others = slot.current.filter((f) => f.claim_id !== keep.claim_id).flatMap(answerRecords).map((f) => f.claim_id);
       if (others.length === 0) return;
       const { error } = await supabase.from("claims").update({ valid_to: await resolveToday() }).in("id", others);
       if (error) throw error;

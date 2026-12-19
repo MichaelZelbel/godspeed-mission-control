@@ -51,6 +51,7 @@ import { EntryForm, type EntryFormData } from "@/components/profile/EntryForm";
 import { CATEGORY_SUGGESTED_LABELS } from "@/lib/profile-suggestions";
 import { highlightSegments, nameMatchesQuery, type FieldMatch } from "@/lib/profile-field-filter";
 import { formatValidityRange } from "@/lib/claims";
+import { profileWebLink } from "@/lib/safe-url";
 import { cn } from "@/lib/utils";
 import { BRAND } from "@/lib/brand";
 import type { ProfileCategory } from "@/hooks/useProfile";
@@ -74,6 +75,9 @@ interface CompactCategorySectionProps {
   allowPin?: boolean;
   /** Show the section's visibility scope and let it be changed. */
   showScope?: boolean;
+  initiallyExpanded?: boolean;
+  /** A collection of values from existing sections, with no settings of its own. */
+  displayOnly?: boolean;
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -116,14 +120,16 @@ export function CompactCategorySection({
   onDeleteCategory,
   allowPin = true,
   showScope = false,
+  initiallyExpanded = true,
+  displayOnly = false,
 }: CompactCategorySectionProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const [addingEntry, setAddingEntry] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState(section.name);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
-  const isOther = section.key === OTHER_SECTION;
+  const isOther = section.key === OTHER_SECTION || displayOnly;
   // The database refuses to delete a private section that still holds facts
   // (they would fall back to "Other" and reach assistants), so it is not offered.
   const deleteRefused = section.visibilityScope === "private" && section.slots.length > 0;
@@ -157,13 +163,14 @@ export function CompactCategorySection({
   };
 
   return (
-    <div id={`cat-${section.slug ?? "other"}`} className="rounded-lg border border-border bg-card">
+    <div id={`cat-${section.slug ?? (displayOnly ? section.key : "other")}`} className="rounded-lg border border-border bg-card">
       <div className="flex items-center gap-2 px-4 py-2.5 group">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
           className="shrink-0 text-muted-foreground hover:text-foreground"
           aria-label={isOpen ? "Collapse section" : "Expand section"}
+          aria-expanded={isOpen}
         >
           {isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
         </button>
@@ -279,7 +286,7 @@ export function CompactCategorySection({
         </div>
       )}
 
-      {isOpen && !addingEntry && visibleSlots.length === 0 && (!isFiltering || nameMatches) && (
+      {isOpen && !displayOnly && !addingEntry && visibleSlots.length === 0 && (!isFiltering || nameMatches) && (
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-border">
           <span className="text-sm text-muted-foreground">No facts yet. Add one.</span>
           <Button
@@ -372,22 +379,22 @@ function SlotRow({
           Keep this one
         </Button>
       )}
-      {fact.source_type === "note" && fact.source_id && (
-        <Tooltip>
+      {noteSources(fact).map((id) => (
+        <Tooltip key={id}>
           <TooltipTrigger asChild>
             <Button
               aria-label="Open linked note"
               variant="ghost"
               size="icon"
               className="h-7 w-7"
-              onClick={() => navigate(`/dashboard/notes/${fact.source_id}`)}
+              onClick={() => navigate(`/dashboard/notes/${id}`)}
             >
               <LinkIcon className="h-3.5 w-3.5 text-primary" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Open the note this came from</TooltipContent>
         </Tooltip>
-      )}
+      ))}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button aria-label="Edit entry" variant="ghost" size="icon" className="h-7 w-7">
@@ -565,7 +572,11 @@ function SlotRow({
           <ProfileValue
             label={slot.label}
             values={slot.current.map((f) => f.value)}
-            renderText={(t) => <Highlighted text={t} query={filterQuery} />}
+            renderText={(t) => {
+              const href = profileWebLink(t);
+              const value = <Highlighted text={t} query={filterQuery} />;
+              return href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline-offset-2 hover:underline [overflow-wrap:anywhere]">{value}</a> : value;
+            }}
             itemActions={
               single
                 ? undefined
@@ -622,6 +633,9 @@ function SlotRow({
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="start">
+                        {noteSources(fact).map((id) => (
+                          <DropdownMenuItem key={id} onSelect={() => navigate(`/dashboard/notes/${id}`)}>Open linked note</DropdownMenuItem>
+                        ))}
                         {later ? (
                           <DropdownMenuItem onSelect={() => setEditing({ fact, mode: "date" })}>
                             Fix the date
@@ -678,4 +692,10 @@ function SlotRow({
       </AlertDialog>
     </div>
   );
+}
+
+function noteSources(fact: ProfileFact): string[] {
+  return [...new Set([fact, ...(fact.supportingFacts ?? [])].flatMap((record) =>
+    record.source_type === "note" && record.source_id ? [record.source_id] : [],
+  ))];
 }

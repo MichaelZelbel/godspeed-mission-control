@@ -14,7 +14,7 @@ import { QuickAddFact } from "@/components/people/profile/QuickAddFact";
 import { ProfileCompleteness } from "@/components/profile/ProfileCompleteness";
 import { PROFILE_TAXONOMY } from "@/lib/profile-taxonomy";
 import { useContactProfile } from "@/hooks/useContactProfile";
-import { useFacts, type FactSubject } from "@/hooks/useFacts";
+import { groupSlots, useFacts, type FactSubject } from "@/hooks/useFacts";
 import { PageLoader } from "@/components/LoadingStates";
 import { RelationshipsSection } from "@/components/people/RelationshipsSection";
 import { LifeEventsStrip } from "@/components/people/LifeEventsStrip";
@@ -102,41 +102,27 @@ export function ContactProfileTab({
   const isRelationshipSection = (slug: string | null) => slug === RELATIONSHIP_SLUGS[0];
   const factCategories = categories.filter((c) => !isRelationshipSection(c.slug));
   const sectionFacts = facts.filter((f) => !isRelationshipSection(f.category_slug));
-  const milestones = facts
-    .filter((f) => f.is_current && isRelationshipSection(f.category_slug))
+  const milestones = groupSlots(facts.filter((f) => isRelationshipSection(f.category_slug)))
+    .flatMap((slot) => slot.current)
     .map((f) => ({ id: f.claim_id, label: f.label, value: f.value }));
+  const displayNotes = withoutMarkerComments(notes ?? "");
 
   return (
     <div className="space-y-3">
-      <Card>
+      {isEditingNotes && <Card>
         <CardContent className="pt-6">
-          {/* An imported person carries a whole Markdown document in this
-              field (headings, bold labels, bullet lists). It read as raw
-              source while this was a plain paragraph. Same plumbing as the
-              chat surfaces, so Markdown looks the same wherever it is shown,
-              and the importer's HTML marker comments stay out of sight. */}
-          {isEditingNotes ? (
-            <div className="space-y-2">
-              <Label htmlFor={`person-notes-${contactId}`}>Notes</Label>
-              <Textarea
-                id={`person-notes-${contactId}`}
-                value={notes ?? ""}
-                onChange={(e) => onChangeNotes?.(e.target.value)}
-                placeholder="Add private notes about this person..."
-                className="min-h-24"
-              />
-            </div>
-          ) : notes ? (
-            <div className="text-sm [overflow-wrap:anywhere]">
-              <ReactMarkdown remarkPlugins={chatMarkdownPlugins} components={chatMarkdownComponents}>{withoutMarkerComments(notes)}</ReactMarkdown>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">No notes yet.</p>
-          )}
+          <div className="space-y-2">
+            <Label htmlFor={`person-notes-${contactId}`}>Notes</Label>
+            <Textarea
+              id={`person-notes-${contactId}`}
+              value={notes ?? ""}
+              onChange={(e) => onChangeNotes?.(e.target.value)}
+              placeholder="Add private notes about this person..."
+              className="min-h-24"
+            />
+          </div>
         </CardContent>
-      </Card>
-
-      <RelationshipsSection contactId={contactId} contactName={contactName} milestones={milestones} />
+      </Card>}
 
       <ProfileSections
         categories={factCategories}
@@ -144,6 +130,7 @@ export function ContactProfileTab({
         actions={actions}
         excludeSlugs={RELATIONSHIP_SLUGS}
         showScope
+        atAGlance
         onUpdateCategory={(data) => upsertCategory.mutate(data)}
         onDeleteCategory={(id) => deleteCategory.mutate(id)}
         onAddCategory={(data) => upsertCategory.mutate(data)}
@@ -158,34 +145,33 @@ export function ContactProfileTab({
         )}
       </ProfileSections>
 
+      <RelationshipsSection contactId={contactId} contactName={contactName} milestones={milestones} />
       <LifeEventsStrip contactId={contactId} />
 
+      {!isEditingNotes && displayNotes && <details className="rounded-lg border border-border bg-card px-4 py-3">
+        <summary className="cursor-pointer text-sm font-medium">Notes</summary>
+        <div className="mt-2 text-sm [overflow-wrap:anywhere]">
+          <ReactMarkdown remarkPlugins={chatMarkdownPlugins} components={chatMarkdownComponents}>{displayNotes}</ReactMarkdown>
+        </div>
+      </details>}
 
-
-      <Card>
+      {relatedNotes.length > 0 && <Card>
         <CardHeader>
           <CardTitle className="text-sm flex items-center gap-2">
             <FileText className="h-4 w-4 text-muted-foreground" />
             Related Notes
           </CardTitle>
-          <p className="text-xs text-muted-foreground">
-            Notes linked to this person.
-          </p>
         </CardHeader>
         <CardContent>
-          {relatedNotes.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No related notes found.</p>
-          ) : (
-            <div className="space-y-2">
-              {relatedNotes.map((note) => (
-                <Link key={note.id} to={`/dashboard/notes/${note.id}`} className="block rounded-md border p-3 hover:bg-accent">
-                  <p className="text-sm font-medium">{note.title || "Untitled"}</p>
-                </Link>
-              ))}
-            </div>
-          )}
+          <div className="space-y-2">
+            {relatedNotes.map((note) => (
+              <Link key={note.id} to={`/dashboard/notes/${note.id}`} className="block rounded-md border p-3 hover:bg-accent">
+                <p className="text-sm font-medium">{note.title || "Untitled"}</p>
+              </Link>
+            ))}
+          </div>
         </CardContent>
-      </Card>
+      </Card>}
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">

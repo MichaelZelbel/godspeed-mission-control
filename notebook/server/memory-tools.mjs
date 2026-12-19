@@ -8,6 +8,7 @@ import {STOPWORDS} from '../core/index/stopwords.mjs';
 import {privateFile as markedPrivate} from '../core/context.mjs';
 import {retireShares} from '../core/shares.mjs';
 import {linkFacts, relationshipsAsked, relationshipKinds, isRelationshipFact, closeness, ownerRelationships, fieldList, newestOnly} from '../core/world-facts.mjs';
+import {bucketAnswers, factRecordAnswerKey} from '../shared/fact-answers.mjs';
 
 // Menerio's tool names and arguments, answered from the notebook. Mission
 // Control's skills, routines and memory benchmark called these names for
@@ -89,9 +90,24 @@ function factsNow(query) {
   const day = new Intl.DateTimeFormat('en-CA', {timeZone: query.rows('profiles')[0]?.timezone || 'UTC'}).format(new Date()), fields = fieldList(query.store.root);
   const own = live(visibleRows(query, 'profile_facts')), rows = newestOnly([...own, ...linkFacts(query)], fields, day);
   // Two answers are two current values of one kind of fact, whatever name each was filed under.
-  const kind = f => f.subject_type + '|' + (f.subject_id || '') + '|' + fields.canonical(f.attribute), groups = new Map();
-  for (const f of rows) if (holds(f, day)) groups.set(kind(f), [...(groups.get(kind(f)) || []), f]);
-  return rows.map(f => { const same = f.cardinality !== 'many' && holds(f, day) ? [...new Set((groups.get(kind(f)) || []).map(x => x.value))] : []; return same.length > 1 ? {...f, two_answers: same} : f; });
+  const conflicts = new Map();
+  for (const field of bucketAnswers(rows.filter(f => holds(f, day)), f => factFieldKey(f, fields))) {
+    const answers = bucketAnswers(field, factRecordAnswerKey).map(([f]) => f.value);
+    if (answers.length > 1) for (const f of field) if (f.cardinality !== 'many') conflicts.set(f, answers);
+  }
+  return rows.map(f => conflicts.has(f) ? {...f, two_answers: conflicts.get(f)} : f);
+}
+const factFieldKey = (f, fields) => JSON.stringify([f.subject_type, f.subject_id || f.subject_name || null, fields.canonical(f.attribute)]);
+
+// Collapse supporting records after the caller has selected what it may read.
+// History keeps each dated record, and the current answer links back to every
+// source that was visible in the selected rows.
+function currentAnswers(rows, {store}, day) {
+  const fields = fieldList(store.root);
+  return bucketAnswers(rows, f => holds(f, day)
+    ? JSON.stringify([factFieldKey(f, fields), factRecordAnswerKey(f)])
+    : JSON.stringify(['history', f.id]))
+    .map(([fact, ...others]) => others.length ? {...fact, corroborating_claim_ids: others.map(f => f.id)} : fact);
 }
 function subjectNames(query) {
   return new Map([...query.rows('contacts').map(p => [p.id, p.name]), ...query.rows('entities').map(e => [e.id, e.name])]);
@@ -100,6 +116,7 @@ function subjectNames(query) {
 const factView = (f, label) => ({id: f.id, subject: label(f), attribute: f.attribute, label: f.label || f.attribute, value: f.value, valid_from: f.valid_from || null, valid_to: f.valid_to || null,
   ...(!f.valid_from && f.recorded_on ? {recorded_on: f.recorded_on} : {}),
   confidence: f.confidence || null, ...(f.category_name ? {section: f.category_name} : {}), ...(f.evidence_quote ? {evidence_quote: clip(f.evidence_quote, 300)} : {}), ...(f.source_type === 'note' && f.source_id ? {source_note_id: f.source_id} : {}),
+  ...(f.corroborating_claim_ids ? {corroborating_claim_ids: f.corroborating_claim_ids} : {}),
   ...(f.two_answers ? {two_answers: f.two_answers, warning: 'TWO ANSWERS: report every value, never pick one'} : {})});
 const labeler = query => { const n = subjectNames(query); return f => f.subject_type === 'self' ? 'you' : n.get(f.subject_id) || f.subject_name || f.subject_type; };
 
@@ -217,7 +234,7 @@ async function searchBrain(a, ctx) {
     // wife's name" would bring the owner's full name first (8 October 2026).
     const fields = fieldList(ctx.store.root), kinds = asked.length ? [] : fields.asked(text);
     const ofKind = kinds.length ? all.filter(f => holds(f, day) && !f.object_type && kinds.includes(fields.canonical(f.attribute)) && (named.size ? named.has(f.subject_id) : f.subject_type === 'self')) : [];
-    claims = [...new Map([...related, ...ofKind, ...ranked].map(f => [f.id, f])).values()];
+    claims = currentAnswers([...new Map([...related, ...ofKind, ...ranked].map(f => [f.id, f])).values()], ctx, day);
     shownAsClaims = new Set(claims.slice(0, limit).map(f => f.id));
   }
   if (include.includes('note')) ({hits, mode, note} = await noteHits(ctx, text, {limit: 50}));
@@ -241,7 +258,7 @@ function userProfile(a, ctx) {
     .filter(f => !a.scope || a.scope === 'all' || [f.category_slug, f.visibility_scope].includes(a.scope));
   const categories = new Map(query.rows('profile_categories').filter(c => !c.contact_id).map(c => [c.slug, c]));
   const sections = new Map();
-  for (const f of chosen) { const slug = f.category_slug || 'other'; if (!sections.has(slug)) sections.set(slug, {name: categories.get(slug)?.name || f.category_name || 'Other', slug, entries: []}); sections.get(slug).entries.push({label: f.label || f.attribute, value: f.value, ...(f.valid_from ? {valid_from: f.valid_from} : {}), ...(f.two_answers ? {two_answers: f.two_answers} : {})}); }
+  for (const f of currentAnswers(chosen, ctx, day)) { const slug = f.category_slug || 'other'; if (!sections.has(slug)) sections.set(slug, {name: categories.get(slug)?.name || f.category_name || 'Other', slug, entries: []}); sections.get(slug).entries.push({label: f.label || f.attribute, value: f.value, ...(f.valid_from ? {valid_from: f.valid_from} : {}), ...(f.two_answers ? {two_answers: f.two_answers} : {})}); }
   // From the links between people and the dated facts first; a card's own
   // word only for someone nothing else speaks about (core/world-facts.mjs).
   const related = ownerRelationships(query, facts(query), day, word => CLOSE.test(word));
@@ -275,14 +292,14 @@ function contactContext(a, ctx) {
   return {contact: {contact_id: p.id, name: p.name, aliases: p.aliases || [], relationship: p.relationship || null, company: p.company || null, role: p.role || null, email: p.email || null, phone: p.phone || null, last_contact_date: p.last_contact_date || null, notes: p.notes ? clip(p.notes, 2000) : null},
     open_topics: live(visibleRows(query, 'contact_topics')).filter(t => t.contact_id === p.id && t.status === 'active').map(t => ({topic_id: t.id, title: t.title, priority: t.priority || 'normal', last_discussed_at: t.last_discussed_at || null})),
     recent_interactions: live(visibleRows(query, 'contact_interactions')).filter(i => i.contact_id === p.id).sort((x, y) => String(y.interaction_date || y.created_at).localeCompare(String(x.interaction_date || x.created_at))).slice(0, 10).map(i => ({date: i.interaction_date || String(i.created_at).slice(0, 10), type: i.type || i.interaction_type || null, summary: i.summary || null})),
-    facts: facts(query).filter(f => f.subject_type === 'contact' && f.subject_id === p.id && holds(f, day)).map(f => factView(f, label)),
+    facts: currentAnswers(facts(query).filter(f => f.subject_type === 'contact' && f.subject_id === p.id && holds(f, day)), ctx, day).map(f => factView(f, label)),
     relationships: live(visibleRows(query, 'contact_relationships')).filter(r => [r.source_id, r.target_id].includes(p.id)).map(r => { const other = r.source_id === p.id ? r.target_id : r.source_id; return {with: named.get(other) || other, with_id: other, label: r.label || r.relationship_type || null, direction: r.source_id === p.id ? 'from' : 'to'}; }),
     timeline: momentsWith(query, p).slice(0, 10).map(m => ({moment_id: m.id, title: m.title, happened_at: m.happened_at, status: m.status})),
     related_notes: personNotes(query, p).slice(0, 12).map(n => ({note_id: n.id, title: n.title, updated: String(n.updated_at).slice(0, 10)}))};
 }
 function contactProfile(a, ctx) {
   const {query} = ctx, p = personFor(query, a), day = today(ctx), label = labeler(query);
-  const rows = facts(query).filter(f => f.subject_type === 'contact' && f.subject_id === p.id && (a.include_history || holds(f, day)) && (a.detail === 'full' || a.include_history || f.show_to_agent !== false));
+  const rows = currentAnswers(facts(query).filter(f => f.subject_type === 'contact' && f.subject_id === p.id && (a.include_history || holds(f, day)) && (a.detail === 'full' || a.include_history || f.show_to_agent !== false)), ctx, day);
   const sections = new Map([['Contact details', [...p.aliases?.length ? [{label: 'Nicknames', value: p.aliases.join(', ')}] : [], ...['relationship', 'company', 'role', 'email', 'phone'].filter(k => p[k]).map(k => ({label: k[0].toUpperCase() + k.slice(1), value: p[k]}))]]]);
   for (const f of rows) { const s = f.category_name || 'Other'; sections.set(s, [...(sections.get(s) || []), {...factView(f, label), ...(holds(f, day) ? {} : {no_longer_true: true})}]); }
   return {contact_id: p.id, name: p.name, sections: [...sections].filter(([, list]) => list.length).map(([name, list]) => ({name, facts: list}))};
@@ -313,7 +330,8 @@ function getClaims(a, ctx) {
   const rows = facts(query).filter(f => (!a.subject_type || f.subject_type === a.subject_type) && (!ids || ids.has(f.subject_id)) && (!byName || norm(f.subject_name) === byName) && (!attribute || fields.canonical(f.attribute) === asked || listedKind === undefined && (norm(f.attribute).replace(/[\s-]+/g, '_').includes(attribute) || norm(f.label).replace(/[\s-]+/g, '_').includes(attribute)))
     && (mode === 'history' || (mode === 'changed_since' ? (f.valid_from || f.recorded_on) >= a.since || f.valid_to >= a.since : holds(f, day))))
     .sort((x, y) => String(y.valid_from || y.recorded_on || '').localeCompare(String(x.valid_from || x.recorded_on || '')));
-  return {mode, count: rows.length, claims: rows.slice(0, count(a.limit, 1, 500, 100)).map(f => factView(f, label))};
+  const answers = mode === 'current' ? currentAnswers(rows, ctx, day) : rows;
+  return {mode, count: answers.length, claims: answers.slice(0, count(a.limit, 1, 500, 100)).map(f => factView(f, label))};
 }
 
 function noteList(a, ctx) {
