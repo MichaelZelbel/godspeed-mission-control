@@ -19,6 +19,7 @@ const compare=(a,b)=>a.split('.').map(Number).reduce((result,n,index)=>result||n
 const errorText=result=>[result?.stderr,result?.stdout,result?.error?.message].filter(Boolean).join('\n');
 const failure=({step,result})=>({step,output:scrubCredentials(errorText(result)).trim().slice(-2000)});
 const backupName=file=>/^godspeed-pre-update-[0-9a-f-]+\.zip$/.test(file);
+const dayIn=(moment,timezone)=>{const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:timezone||'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(moment).filter(part=>part.type!=='literal').map(part=>[part.type,part.value]));return `${parts.year}-${parts.month}-${parts.day}`;};
 const HERMES_REPOSITORY={owner:'NousResearch',name:'hermes-agent'};
 export const HERMES_HTTPS_ORIGIN=`https://github.com/${HERMES_REPOSITORY.owner}/${HERMES_REPOSITORY.name}.git`;
 export const HERMES_RELEASES_URL=`https://api.github.com/repos/${HERMES_REPOSITORY.owner}/${HERMES_REPOSITORY.name}/releases?per_page=100`;
@@ -104,6 +105,8 @@ export class HermesUpdate{
   catch(error){return {code:typeof error?.code==='number'?error.code:1,stdout:error?.stdout||'',stderr:error?.stderr||'',error};}
  }
  async git(args,cwd){return this.command('git',args,{cwd});}
+ // When the checkout last moved (installed, or updated by anyone), from git's own log of HEAD; null when git cannot say.
+ async movedAt(source){const result=await this.git(['log','-g','-1','--date=unix','--format=%gd','HEAD'],source),seconds=result.code===0?/@\{(\d+)\}/.exec(result.stdout)?.[1]:null;return seconds?new Date(Number(seconds)*1000):null;}
  async eligibility(){
   if(this.platform==='win32')return {reason:'Windows updates are managed by its installer.'};
   const executable=this.descriptor?.executable,sourceRaw=this.descriptor?.sourceRoot||hermesPython({executable,home:this.descriptor?.home}).source,source=sourceRaw&&path.resolve(sourceRaw);
@@ -164,7 +167,7 @@ export class HermesUpdate{
  async applyRelease(eligible){
   const result=await this.command(eligible.executable,['update','--no-backup','--yes'],{cwd:eligible.source,timeoutMs:UPDATE_LIMIT});return result.code===0?{ok:true}:{ok:false,...failure({step:'Hermes update',result})};
  }
- async runNow(){
+ async runNow({timezone}={}){
   if(this.running)return {result:'skipped',reason:'A Hermes update is already running.'};
   const state=this.state();if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   if(fs.existsSync(path.join(this.store.state,'workspace.lock')))return {result:'skipped',reason:'Another Godspeed process is using this workspace.'};
@@ -179,15 +182,15 @@ export class HermesUpdate{
     fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');fs.writeFileSync(fd,String(process.pid));interrupted=true;
    }catch{release?.();return {result:'skipped',reason:'A Hermes update is already running.'};}
   }
-  this.running=this.runTransaction({interrupted}).catch(error=>this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)}));
+  this.running=this.runTransaction({interrupted,timezone}).catch(error=>this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)}));
   try{return await this.running;}finally{this.running=null;try{fs.closeSync(fd);}catch{}try{fs.unlinkSync(lock);}catch{}release?.();}
  }
  async tick(timezone){
   const now=this.now(),parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:timezone||'UTC',hour:'2-digit',minute:'2-digit',year:'numeric',month:'2-digit',day:'2-digit',hourCycle:'h23'}).formatToParts(now).filter(part=>part.type!=='literal').map(part=>[part.type,part.value])),day=`${parts.year}-${parts.month}-${parts.day}`;
   if(parts.hour<'04'||parts.hour==='04'&&parts.minute<'15'||this.state().last?.day===day)return null;
-  const result=await this.runNow();this.commit(state=>{const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};return {...state,last:{...last,day}};});return result;
+  const result=await this.runNow({timezone});this.commit(state=>{const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};return {...state,last:{...last,day}};});return result;
  }
- async runTransaction({interrupted=false}={}){
+ async runTransaction({interrupted=false,timezone}={}){
   const eligible=await this.eligibility();if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
   const before=await this.command(eligible.executable,['--version']);const installed=versionOf(before.stdout);if(before.code!==0||!installed)return this.record({result:'skipped',reason:'Hermes did not report its installed version.'});
   if(interrupted){
@@ -202,6 +205,12 @@ export class HermesUpdate{
    const checked=await this.validate({expect:installed});if(checked.ok){this.settleRestoredUpdates();return this.record({result:'checked',version:installed});}
    return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
   }
+  // A Hermes installed or changed today stays as it is until the next 04:15 (19 December 2026). The
+  // installer had just put in the version Godspeed was tested with, and once Hermes 1.0.7 was a day
+  // old every fresh install updated it on its first tick: the owner's first goal waited over five
+  // minutes for the update, and the first brief and chat were refused while it ran.
+  const moved=await this.movedAt(eligible.source);
+  if(moved&&dayIn(moved,timezone)===dayIn(this.now(),timezone))return this.record({result:'skipped',version:installed,reason:'Hermes was installed or changed today; it is checked for an update tomorrow at 04:15.'});
   const listed=await this.releases();if(listed.error)return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error:listed.error}}).output});
   let decision,target;try{decision=releaseDecision(listed.releases,installed,this.now().getTime(),this.state().failed,this.tested());target=decision.target;}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
   if(!target)return this.record({result:'skipped',version:installed,reason:decision.reason||'No eligible stable Hermes release is ready.'});

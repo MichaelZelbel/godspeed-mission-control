@@ -85,6 +85,24 @@ process.stdout.write(list(data).map(key).sort().join("\n")+"\n");
 # Asked by wait_for, which takes the command to try as its arguments.
 # shellcheck disable=SC2329
 notebook_answers() { curl -fsS "http://127.0.0.1:$NOTEBOOK_PORT/health" >/dev/null 2>&1; }
+
+# THE PUBLIC VERSION'S FIRST-DAY HERMES UPDATE (19 December 2026). Up to 2.0.0-beta.48.3 a fresh install
+# updated Hermes on its first tick once a newer Hermes release was a day old, and the owner's first goal
+# waited for the whole update (over five minutes) before it answered, so this scenario stopped there
+# every afternoon. That is the public version's own fault, kept out of later versions by
+# notebook/core/hermes-update.mjs, and no candidate can change the public version, so the owner switches
+# "keep the assistant up to date" off in Settings for the first goal and on again after it. The day's
+# check is then made (switched off counts), so nothing updates Hermes again today. Remove this once the
+# public version leaves a Hermes installed today alone.
+assistant_updates() { # <true|false> <answer file>
+  local code
+  code=$(curl -sS -o "$2" -w '%{http_code}' --max-time 60 -X POST -H 'Content-Type: application/json' \
+    -d "{\"enabled\":$1}" "http://127.0.0.1:$NOTEBOOK_PORT/api/hermes-update") && [ "$code" = 200 ] &&
+    [ "$(json_value "$2" enabled 2>/dev/null)" = "$1" ]
+}
+# Asked by wait_for, as notebook_answers is.
+# shellcheck disable=SC2329
+no_hermes_update_running() { [ ! -e "$STATE/hermes-update.lock" ]; }
 chat_store_is_ready() { chat_store count --session "$CHAT" >/dev/null 2>&1; }
 # THE STAGE'S OWN COMMAND, from this checkout, run as godspeed-update runs on the installation:
 # with its node, for its folder, against the stand-in releases.
@@ -251,6 +269,11 @@ act() {
     fail "the public install left no version file, so what it was cannot be said"
   say "The machine starts on $(cat "$EVIDENCE/version-before")"
 
+  say "Keep the assistant up to date: off for the first goal (the public version updates Hermes on its first day)"
+  assistant_updates false "$EVIDENCE/assistant-updates-off.json" ||
+    fail "the public version's notebook would not switch its assistant updates off: $(tr -d '\n' <"$EVIDENCE/assistant-updates-off.json" 2>/dev/null | cut -c1-200)"
+  wait_for 1500 "a Hermes update the public version started before the switch to end" no_hermes_update_running ||
+    fail "a Hermes update the public version started on its own did not end within 1500 s ($STATE/hermes-update.lock is still there)"
   say "The owner's first goal, so the notebook starts this install's routines"
   printf '{"goal":"%s","timezone":"Etc/UTC","delivery":"notebook"}\n' "$FIRST_GOAL" >"$EVIDENCE/.setup.json"
   local setup_status
@@ -262,6 +285,8 @@ act() {
     fail "the notebook refused the owner's first goal with HTTP $setup_status: $(tr -d '\n' <"$EVIDENCE/setup.json" | cut -c1-200)"
   [ "$(json_value "$EVIDENCE/setup.json" configured)" = true ] ||
     fail "the notebook accepted the owner's first-goal request but did not say the install is configured"
+  assistant_updates true "$EVIDENCE/assistant-updates-on.json" ||
+    fail "the public version's notebook would not switch its assistant updates on again: $(tr -d '\n' <"$EVIDENCE/assistant-updates-on.json" 2>/dev/null | cut -c1-200)"
 
   say "Something of the owner's: a notebook record, a setting of their own, and a chat history"
   printf '%s\n' '{"title":"Scenario four","content":"A note the owner wrote before the update"}' >"$EVIDENCE/note.json"
