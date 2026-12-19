@@ -75,6 +75,32 @@ test('search_brain finds facts and notes (also through their documents) in one c
   }finally{await service.close();}
 });
 
+test('a file claim and a note claim with the same answer retain both sources but display once',async()=>{
+  const {service,call,ana,note}=await setup();
+  try{
+    const subject={subject_type:'contact',subject_id:ana.id};
+    const save=(value,extra={})=>service.store.save('claims',{...subject,attribute:'favorite-pastry',value,cardinality:'one',valid_from:'2026-01-01',...extra});
+    const imported=save('Almond tart',{source_type:'file'});
+    const supporting=save(' almond tart ',{source_type:'note',source_id:note.id});
+    const reading=()=>service.query.rows('profile_facts').filter(f=>f.subject_id===ana.id&&f.attribute==='favorite-pastry');
+    const answers=async()=> (await call('get_contact_profile',{contact_id:ana.id,detail:'full'})).sections.flatMap(s=>s.facts).filter(f=>f.attribute==='favorite-pastry');
+
+    assert.deepEqual(new Set(reading().map(f=>f.claim_id)),new Set([imported.id,supporting.id]));
+    assert.ok(reading().every(f=>!f.has_conflict));
+    const [one,...repeats]=await answers();
+    assert.deepEqual(repeats,[]);
+    assert.deepEqual(new Set([one.id,...one.corroborating_claim_ids]),new Set([imported.id,supporting.id]));
+    assert.equal((await call('get_claims',{...subject,attribute:'favorite-pastry',mode:'history'})).count,2);
+
+    save('Pear tart');
+    assert.ok(reading().every(f=>f.has_conflict));
+    assert.equal((await answers()).length,2);
+    for (const answer of await answers()) {
+      assert.deepEqual(new Set(answer.two_answers.map(v=>v.trim().toLowerCase())),new Set(['almond tart','pear tart']));
+    }
+  }finally{await service.close();}
+});
+
 test('profile, recent notes, stats, trash and restore',async()=>{
   const {service,call,ana,note}=await setup();
   try{

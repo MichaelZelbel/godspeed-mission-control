@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { PERSON_TABS, type AddonPersonTab } from "../../../../shared/addon-people.mts";
+import { factAnswerKey } from "../../../../shared/fact-answers.mjs";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { showToast } from "@/lib/toast";
@@ -175,7 +176,13 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
   };
 
   const isEditing = editingAliases !== null;
-  const aliases = isEditing ? editingAliases! : (person.aliases || []);
+  const seenAliases = new Set([factAnswerKey(shownName)]);
+  const aliases = isEditing ? editingAliases! : (person.aliases || []).filter((alias) => {
+    const key = factAnswerKey(alias);
+    if (!key || seenAliases.has(key)) return false;
+    seenAliases.add(key);
+    return true;
+  });
   const notes = isEditing ? editingNotes! : (person.notes || "");
 
   return (
@@ -225,7 +232,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
                     <WingmanDateBadge person={person} />
 
                     {/* Aliases */}
-                    <div className="flex items-center gap-2 flex-wrap">
+                    {(isEditing || aliases.length > 0) && <div className="flex items-center gap-2 flex-wrap">
                       {aliases.map((alias) => (
                         <Badge key={alias} variant="secondary" className="text-xs gap-1">
                           {alias}
@@ -250,10 +257,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
                           </Button>
                         </div>
                       )}
-                      {!isEditing && aliases.length === 0 && (
-                        <span className="text-xs text-muted-foreground">No aliases</span>
-                      )}
-                    </div>
+                    </div>}
                   </div>
 
                   <div className="flex max-w-full flex-wrap gap-1 items-center [&>button]:min-h-11">

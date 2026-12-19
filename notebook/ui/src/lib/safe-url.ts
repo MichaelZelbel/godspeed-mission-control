@@ -32,6 +32,16 @@ export function safeExternalUrl(raw: unknown): string | null {
   return value;
 }
 
+/** A profile link is a complete web address, without credentials or prose. */
+export function profileWebLink(raw: string): string | null {
+  const text = raw.trim();
+  if (!/^https?:\/\/[^\s]+$/i.test(text)) return null;
+  const href = safeExternalUrl(text);
+  if (!href) return null;
+  const url = new URL(href);
+  return url.username || url.password ? null : href;
+}
+
 /**
  * The src for an embedded frame or media element: http(s) only, anything else
  * becomes about:blank. Stricter than safeExternalUrl because a frame loads

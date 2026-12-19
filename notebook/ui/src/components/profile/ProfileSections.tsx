@@ -16,6 +16,7 @@ import { CompactCategorySection, type SectionOption } from "@/components/people/
 import { PROFILE_TAXONOMY, taxonomyBySlug, taxonomyOrder } from "@/lib/profile-taxonomy";
 import { filterEntries, nameMatchesQuery } from "@/lib/profile-field-filter";
 import { showToast } from "@/lib/toast";
+import { profileWebLink } from "@/lib/safe-url";
 import type { ProfileCategory } from "@/hooks/useProfile";
 import { groupFacts, groupSlots, type FactActions, type FactSection, type ProfileFact } from "@/hooks/useFacts";
 
@@ -39,6 +40,8 @@ interface ProfileSectionsProps {
   showEmptyCategories?: boolean;
   /** Told the Filter fields text whenever it changes, so a card above can follow it. */
   onFilterChange?: (query: string) => void;
+  /** Lead with basics and web links, keeping other sections folded on a person's profile. */
+  atAGlance?: boolean;
 }
 
 /**
@@ -101,6 +104,7 @@ export function ProfileSections({
   excludeSlugs = NO_EXCLUDED_SECTIONS,
   showEmptyCategories = false,
   onFilterChange,
+  atAGlance = false,
 }: ProfileSectionsProps) {
   const [filterQuery, setFilterQueryState] = useState("");
   const setFilterQuery = (query: string) => {
@@ -117,19 +121,42 @@ export function ProfileSections({
     [facts, categories, showEmptyCategories],
   );
   const slots = useMemo(() => groupSlots(facts), [facts]);
+  const isFiltering = filterQuery.trim().length > 0;
+  const webSlots = new Set(atAGlance && !isFiltering ? slots.filter((slot) =>
+    slot.current.length > 0 && slot.current.every((fact) => profileWebLink(fact.value)),
+  ).map((slot) => slot.key) : []);
+  const linkSection: FactSection = {
+    key: "__profile_links__",
+    slug: null,
+    name: "Links",
+    icon: "link",
+    visibilityScope: "all",
+    category: null,
+    slots: slots.filter((slot) => webSlots.has(slot.key)),
+  };
+  const placedSections = atAGlance
+    ? [
+        ...sections.filter((section) => section.slug === "identity"),
+        ...(webSlots.size ? [linkSection] : []),
+        ...sections.filter((section) => section.slug !== "identity")
+          .sort((a, b) => Number(b.slots.some((slot) => slot.isPinned)) - Number(a.slots.some((slot) => slot.isPinned))),
+      ].map((section) => section.key === linkSection.key ? section : {
+        ...section,
+        slots: section.slots.filter((slot) => !webSlots.has(slot.key)),
+      }).filter((section) => section.slots.length > 0 || (section.slug && !(section.slug in taxonomyBySlug)))
+    : sections;
 
   const matches = useMemo(
     () => filterEntries(facts.map((f) => ({ id: f.claim_id, label: f.label, value: f.value })), filterQuery),
     [facts, filterQuery],
   );
-  const isFiltering = filterQuery.trim().length > 0;
 
   const visibleSections = isFiltering
-    ? sections.filter((s) =>
+    ? placedSections.filter((s) =>
         nameMatchesQuery(s.name, filterQuery) ||
         s.slots.some((slot) => [...slot.current, ...slot.history].some((f) => matches.has(f.claim_id))),
       )
-    : sections;
+    : placedSections;
 
   const sectionOptions = useMemo(() => moveTargets(categories, excludeSlugs), [categories, excludeSlugs]);
 
@@ -232,7 +259,7 @@ export function ProfileSections({
         </div>
       )}
 
-      {showPinned && (
+      {showPinned && !atAGlance && (
         <PinnedHighlights
           slots={slots}
           onTogglePin={(slot) => actions.updateSlot(slot, { is_pinned: !slot.isPinned })}
@@ -260,6 +287,8 @@ export function ProfileSections({
             if (sec.category) onDeleteCategory(sec.category.id);
           }}
           showScope={showScope}
+          initiallyExpanded={!atAGlance || section.slug === "identity" || section.slug === "location" || section.key === linkSection.key || section.slots.some((slot) => slot.isPinned)}
+          displayOnly={section.key === linkSection.key}
         />
       ))}
     </div>
