@@ -1,29 +1,34 @@
 {
   "stageFormat": 1,
-  "version": "2.0.0-beta.6",
-  "productCommit": "9390da492a0035a41b0eb02584234e269bca6dc8",
+  "version": "2.0.0-beta.48.3",
+  "productCommit": "1a73e85847eff1ef092e2310a0797206e9e9b1c2",
   "kitBootstrap": {
-    "unixEngineCommit": "86da1dd27fea804ab131a8494b79a2ccf868e847",
-    "windowsBootstrapCommit": "5364e82b44ab0b093e04262c680a21d666faf5e1"
+    "unixEngineCommit": "7ae7d664c0a3864216190c6c06aa7d895bcec0fc",
+    "windowsBootstrapCommit": "5d5071eb5b26c148a4b25d7c77357c84f803aa50"
   },
   "serverEditions": {
     "server": {
-      "image": "ghcr.io/michaelzelbel/godspeed-mission-control@sha256:70a07e63bad57ee9cf114a86be3261db533191af28927453a81d5ea8fc330291"
+      "image": "ghcr.io/michaelzelbel/godspeed-mission-control@sha256:ed969609dfc958b7ba3090dac592b9f8d64c9b119b1be9f85c1fd82cab4f4c37"
     }
   },
   "windowsSetup": {
     "file": "GodspeedSetup.exe",
-    "releaseTag": "godspeed-v2-integrated-2026-10-24-2",
-    "sha256": "4a1c63c8a14af59a0c5b295b63a2bc5e45f6637174b706f1b2b7826fd513c2a5"
+    "releaseTag": "candidate/2.0.0-beta.48.3",
+    "sha256": "3e4251be1c4cd61868b5fef9d277ae64fe884ba46b2962a87456d5e139516e18"
   },
   "addons": {
-    "godspeed-charm": "9390da492a0035a41b0eb02584234e269bca6dc8",
-    "godspeed-coach": "085eb63febce37b87dbf947eac2b840dc0c5fdc3",
-    "godspeed-headache": "d07d6a0250ff3266ed3ddff2416cbd788c6dfb2c",
-    "godspeed-journal": "d370b082fec8ef85eee54b4be1f64b502b00447d",
-    "mc-phone": "ceab2992233c6f360accb1542624fcf527a22df8",
-    "mc-video": "fecb22dd6f0376ebec810fa733a50eb880484f2e"
+    "godspeed-charm": "1a73e85847eff1ef092e2310a0797206e9e9b1c2",
+    "godspeed-coach": "452ef1901f64d5c707f65ac7626ca346eaac657d",
+    "godspeed-headache": "c39de0c7f098c00921923f60e721fb00b3e69133",
+    "godspeed-journal": "bf6f40e958e2e26b55c20c89376a187711c5a852",
+    "godspeed-workouts": "1e79e994701abb8073a8a6e65c277f310f33b5dd",
+    "hermes-telegram-stickers": "c09e7f8136d6faa14e04b489066ad82ddef3cbe9",
+    "mc-phone": "db0b5f671fdd2c03d2203325766086e423c0dac8",
+    "mc-video": "68b0d11579e68b95c7dbd15c1b03f56d451432bc"
   },
-  "previous": null,
+  "previous": {
+    "version": "2.0.0-beta.45.2",
+    "stageCommit": "2d524e28e098ed8523658514613554bf38be8a33"
+  },
   "withdrawn": []
 }
