@@ -1,0 +1,103 @@
+// A SOURCE THAT CHANGES WHILE THE BRIEF IS WRITTEN (19 December 2026).
+//
+// On a real install the brief read a day note ("Obligations needing attention"), wrote, rewrote and
+// passed every check, and at 08:33 the notebook's own analysis gave that note its tags, topics and
+// summary. The brief compared every record it read by its whole hash, threw "Briefing sources changed
+// during judgment" while saving, and the person got the sentence that the brief could not be written.
+// Now a record counts as changed only when what the brief read of it changed, and a brief whose
+// sources really changed is written once more from fresh sources before anything says it failed.
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {Store} from '../core/records/store.mjs';
+import {QueryService} from '../core/query.mjs';
+import {visibleRows} from '../core/visibility.mjs';
+import {briefingRead} from '../core/briefing.mjs';
+import {recordFailedBrief} from '../core/brief-failure.mjs';
+import {sentBrief} from '../core/brief-sent.mjs';
+import {runMorningBrief} from '../scripts/morning-brief.mjs';
+import {sentNotes} from './sent-brief.mjs';
+import {jsonWriter} from './brief-draft.mjs';
+
+const OK='No fresh health observations are recorded. Review the fictional list today.';
+function workspace(t){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-sources-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
+ const store=new Store(root);store.save('settings',{id:'installation',timezone:'UTC'});
+ fs.mkdirSync(path.join(root,'profile'),{recursive:true});
+ fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\n\n```\n');
+ // A note of today, as the due routine writes one during the brief's run: one of the brief's day notes.
+ const note=store.save('notes',{title:'Fictional obligations needing attention',content:'Fictional: the tax return is due on Friday.'});
+ return {root,store,note};
+}
+// Another program, as the notebook's own note analysis does: tags, metadata and a new time of change,
+// the note's words untouched.
+const analyse=(root,id)=>new Store(root).save('notes',{id,tags:['fictional-taxes','deadline'],metadata:{type:'task',topics:['fictional taxes'],sentiment:'neutral',summary:'A fictional tax return is due on Friday.',people:[],action_items:['File the fictional tax return']}});
+const edit=(root,id,content)=>new Store(root).save('notes',{id,content});
+// A stand-in AI: the checks pass, and change(attempt) runs at each writing's first check, after the brief
+// chose its sources and before it saves. writes holds what each writing was given of the note.
+function writer(id,change=()=>{}){
+ const writes=[];let checks=0;
+ const provider=jsonWriter(async input=>{
+  if(input.kind==='brief-verification'){if(input.check==='source-facts'&&checks++===0)change(writes.length);return {passed:true,reason:'Fictional sources checked.'};}
+  if(input.kind==='morning-brief'){checks=0;writes.push(input.context.day_notes.find(n=>n.id===id)||null);return OK;}
+  return {passed:true,reason:'Fictional.'};
+ });
+ return {provider,writes};
+}
+const receipts=(root,kind)=>new Store(root).list('job_receipts').filter(r=>r.kind===kind);
+
+test('a day note the notebook analyses while the brief is written does not cost the brief',async t=>{
+ const {root,note}=workspace(t),{provider,writes}=writer(note.id,()=>analyse(root,note.id));
+ const {text,existing}=await runMorningBrief({root,provider});
+ assert.equal(writes.length,1,'written once: tags, metadata and a new time are not what the brief read');
+ assert.equal(writes[0].content,note.content,'the note was one of the brief\'s sources');
+ const tagged=new Store(root).get('notes',note.id);
+ assert.deepEqual(tagged.tags,['fictional-taxes','deadline']);assert.equal(tagged.metadata.summary,'A fictional tax return is due on Friday.');
+ assert.equal(existing,false);assert.match(text,/Review the fictional list today\./);
+ const saved=sentNotes(new Store(root));assert.equal(saved.length,1);assert.equal(saved[0].content.trim(),text);
+ assert.equal(receipts(root,'brief-sources-changed').length,0);
+});
+
+test('a source whose words change while the brief is written gets the brief written once more, from fresh sources',async t=>{
+ const {root,note}=workspace(t);
+ const {provider,writes}=writer(note.id,attempt=>{if(attempt===1)edit(root,note.id,'Fictional: the tax return was filed this morning.');});
+ const {text,existing}=await runMorningBrief({root,provider});
+ assert.equal(writes.length,2,'one more writing');
+ assert.deepEqual(writes.map(w=>w.content),[note.content,'Fictional: the tax return was filed this morning.'],'the second writing read the note as it is now');
+ assert.equal(existing,false);assert.match(text,/Review the fictional list today\./);
+ const saved=sentNotes(new Store(root));assert.equal(saved.length,1,'saved once');assert.equal(saved[0].content.trim(),text);
+ assert.equal(new Store(root).list('notifications').filter(n=>n.brief_day).length,1,'one notification for the day');
+ const [dropped,...more]=receipts(root,'brief-sources-changed');
+ assert.equal(more.length,0);assert.ok(dropped.changed.includes('notes:'+note.id),'the receipt names what changed: '+JSON.stringify(dropped.changed));
+ assert.equal(sentBrief(root,saved[0].brief_day).failed,undefined);
+});
+
+test('a source that changes during both writings still ends in the sentence that the brief could not be written',async t=>{
+ const {root,note}=workspace(t);
+ const {provider,writes}=writer(note.id,attempt=>edit(root,note.id,'Fictional change number '+attempt+'.'));
+ const error=await runMorningBrief({root,provider}).then(()=>null,e=>e);
+ assert.ok(error,'the run fails');assert.match(error.message,/sources changed/);
+ assert.equal(writes.length,2,'written twice, never a third time');
+ assert.equal(sentNotes(new Store(root)).length,0,'nothing saved');
+ assert.equal(receipts(root,'brief-sources-changed').length,2);
+ // What the routine's script then does with the error (scripts/morning-brief.mjs).
+ const store=new Store(root),failed=recordFailedBrief({store,error});
+ assert.equal(failed.kind,'failed');assert.equal(failed.kept,false);
+ assert.equal(sentBrief(root,failed.day).failed,true);assert.equal(sentBrief(root,failed.day).text,failed.text);
+});
+
+test('what the brief read of a note is its words and what it is, of a watch topic what decides its news',t=>{
+ const {root,store,note}=workspace(t);
+ const query=new QueryService(store),read=id=>visibleRows(query,'notes').find(n=>n.id===id);
+ const before=read(note.id);analyse(root,note.id);store.scan(true);const after=read(note.id);
+ assert.notEqual(after._hash,before._hash);assert.notEqual(after.updated_at,before.updated_at);
+ assert.deepEqual(briefingRead('notes',after),briefingRead('notes',before),'tags, metadata and the time of change are not read');
+ edit(root,note.id,'Fictional: changed words.');store.scan(true);
+ assert.notDeepEqual(briefingRead('notes',read(note.id)),briefingRead('notes',before),'the words are read');
+ const topic=store.save('watch_topics',{title:'Fictional topic',urls:['https://fictional.invalid/'],paused:false,include_in_brief:true});
+ const ran=store.save('watch_topics',{id:topic.id,last_run_at:new Date().toISOString(),next_run_at:new Date(Date.now()+86400000).toISOString(),blind_runs:1});
+ assert.deepEqual(briefingRead('watch_topics',ran),briefingRead('watch_topics',topic),'when a topic last ran is not read');
+ assert.notDeepEqual(briefingRead('watch_topics',store.save('watch_topics',{id:topic.id,paused:true})),briefingRead('watch_topics',topic));
+ const goal=store.save('goals',{title:'Fictional goal',status:'adopted'}),resaved=store.save('goals',{id:goal.id,status:'adopted'});
+ assert.deepEqual(briefingRead('goals',resaved),briefingRead('goals',goal),'a save that changes nothing the brief reads');
+ assert.notDeepEqual(briefingRead('goals',store.save('goals',{id:goal.id,tags:['fictional']})),briefingRead('goals',goal),'a goal reaches the writer whole, its tags too');
+});

@@ -49,7 +49,7 @@ import {pathToFileURL} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
-import {briefing,savedBriefToday,failedToday} from '../core/briefing.mjs';
+import {briefing,savedBriefToday,failedToday,SOURCES_CHANGED} from '../core/briefing.mjs';
 import {words} from '../core/brief-words.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
@@ -63,6 +63,8 @@ import {notebookAddress} from '../core/notebook-address.mjs';
 
 // The exit status of a brief that could not be written and printed the sentence that says so.
 export const BRIEF_FAILED=3;
+// How long a first writing may have taken for a brief whose sources changed to be written once more.
+export const RETRY_WITHIN_MS=20*60000;
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
 
@@ -123,11 +125,27 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  const {note:saved,hidden}=savedBriefToday(store,now);
  if(saved)return {result:null,existing:true,text:String(saved.content||''),notices:[]};
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
- const query=notebookQuery(store,env);
+ let query=notebookQuery(store,env);
  const ai=provider||notebookProvider(store,env);
  if(!ai)throw Error('The morning brief has no AI to write with: connect one in Settings, Your AI.');
- const notices=[];
- const result=await briefing({id:'morning-brief',kind:'morning-brief'},{store,query,provider:ai,now,notices});
+ let notices=[],result;
+ // A SOURCE THAT CHANGED WHILE THE BRIEF WAS WRITTEN (19 December 2026): the brief is written once more,
+ // from fresh sources, and only a second such failure is the day's failure. Nothing of the first draft was
+ // saved or sent (core/briefing.mjs saves it only after its sources are checked, under the writer lock),
+ // and a receipt says what changed. A first writing that took longer than RETRY_WITHIN_MS is not repeated:
+ // the routine stops a run after 55 minutes (godspeed_routines.py, LIMIT), and a brief takes a few.
+ for(let attempt=0;;attempt++){
+  const started=Date.now();
+  try{result=await briefing({id:'morning-brief',kind:'morning-brief'},{store,query,provider:ai,now,notices});break;}
+  catch(error){
+   if(attempt||error?.code!==SOURCES_CHANGED||Date.now()-started>RETRY_WITHIN_MS)throw error;
+   console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
+   // A brief another run saved meanwhile is the day's, and that run delivered it.
+   const again=savedBriefToday(store,now);
+   if(again.note||again.hidden)return {result:null,existing:true,text:again.note?String(again.note.content||''):'',notices};
+   query=notebookQuery(store,env);notices=[];
+  }
+ }
  // The brief as sent is kept on this computer (core/brief-sent.mjs), not as a note.
  const note=result.brief_day?sentBrief(store.root,result.brief_day):null;
  let text=note?String(note.text||'').trim():'';

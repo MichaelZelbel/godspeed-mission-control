@@ -165,9 +165,11 @@ const cutValue=(value,text)=>{
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([key])=>!key.startsWith('_')).map(([key,inner])=>[key,cutValue(inner,text)]));
  return value;
 };
+// A record without what the store keeps for itself: what compactRecord starts from, uncut.
+export const withoutStoreFields=row=>Object.fromEntries(Object.entries(row).filter(([key,value])=>!key.startsWith('_')&&!STORE_FIELDS.has(key)&&!(STORE_DEFAULTS.has(key)&&emptied(value))));
 export function compactRecord(row,{text=RECORD_TEXT}={}){
  if(!row||typeof row!=='object'||Array.isArray(row))return cutValue(row,text);
- return cutValue(Object.fromEntries(Object.entries(row).filter(([key,value])=>!STORE_FIELDS.has(key)&&!(STORE_DEFAULTS.has(key)&&emptied(value)))),text);
+ return cutValue(withoutStoreFields(row),text);
 }
 // The notebook's lists of records in the writer's view, each record cut as above (the lists themselves
 // keep every record; boundView shortens them when it must). health_freshness keeps its days and leaves
