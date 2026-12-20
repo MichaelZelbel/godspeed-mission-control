@@ -66,6 +66,7 @@ export function saveSentBrief(of,record){
  const cited=itemRefs(record.cited),told=itemRefs(record.told);
  const drafts=record.drafts&&typeof record.drafts==='object'?record.drafts:{};
  const saved={day:record.day,created_at:record.created_at||new Date().toISOString(),text:record.text,delivery:record.delivery||'notebook',cited,told,
+  ...(record.news_incomplete===true?{news_incomplete:true}:{}),
   evidence:record.evidence??null,drafts:{rejected:drafts.rejected??null,cut:Array.isArray(drafts.cut)?drafts.cut:[],reasons:Array.isArray(drafts.reasons)?drafts.reasons:[]},
   ...(record.failed===true?{failed:true,failure:{kind:typeof record.failure?.kind==='string'?record.failure.kind:'failed'}}:{}),...deliveryFields(record)};
  folder(sentFolder(of));

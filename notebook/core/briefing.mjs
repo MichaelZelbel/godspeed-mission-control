@@ -514,6 +514,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // (brief-writing.mjs, CHECK_OUTPUT_TOKENS). Its verdict is read wherever its answer holds one (readAnswer);
  // when there is none the check has failed, and its reason and receipt say why (ticket 28, #1510).
  let rendered=null;
+ const attemptedStoryLinks=new Set();
  const cited=()=>rendered?.ids||[];
  // THE PROGRAM'S OWN LINES IN A DRAFT (13 December 2026). The finished-work line, the cycle and Charm
  // Challenge lines, the "Next:" line the program builds (from today's round, or from a saved goal's title),
@@ -732,6 +733,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const draftRead=readDraft(raw),parsed=draftRead.value,shape=draftRefusals(parsed,shapeOptions),usable=parsed&&(shape.length?cutDraft(parsed,shapeOptions):parsed);
   rejectedAnswer=rejectedDraft(raw,provider);
   rendered=usable?renderDraft(usable):null;
+  for(const link of rendered?.links||[])attemptedStoryLinks.add(link.url);
   // The draft is kept whatever the week's phone days were; only a sentence that states a number of
   // a day the phone sent only part of is cut (#255; until 8 December 2026 the whole draft went).
   let replyError=null,healthCut=[];
@@ -806,31 +808,57 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    fallback={day,refusals,cut:cut.cut,draft_hash:hash(draft)};draft=fallbackText;rendered=null;break;
   }
  }
- // A brief with nothing to decide and under two fresh news items is thin (#387). One rewrite that
- // adds the missing decision or news must pass every check; a brief still thin says so and why,
- // where the installation had sources or decisions to fill it. A repair that passes its checks
- // but leaves the brief thin is recorded as 'still-thin', never 'passed' (#412).
- const checkThin=text=>thinCheck(text,{...context,world_items:worldPart.items,verified_development_ids:rendered?.verifiedDevelopments});
+ // Count only sources still cited in the body after the checks and cuts. A good action can
+ // coexist with lost news. The same one repair can recover one different, useful story.
+ const linksStillGiven=(text,render=rendered)=>render
+  ?givenLinks(text,render.links,shapeLabels.sources,render.prefixes,timingLabels(render))
+  :{text,links:[]};
+ const checkThin=text=>thinCheck(text,{...context,world_items:worldPart.items,verified_development_ids:rendered?.verifiedDevelopments,
+  cited_news_links:linksStillGiven(text).links.map(link=>link.url)});
+ const timelyStories=worldPart.items.filter(item=>item.link&&item.published_at&&item.freshness==='fresh');
+ const timelyLinks=new Set(timelyStories.map(item=>item.link));
+ const timelyIds=new Set(timelyStories.map(item=>item.id));
  let thin=checkThin(draft),thinRepair='not-applicable',thinProblem=null;
- if(thin.thin&&!fallback&&(thin.missing_actions.length||thin.missing_news.length)){
+ const missingAllNews=()=>timelyLinks.size>0&&thin.usable_news===0;
+ const newsGap=missingAllNews();
+ const missingActions=thin.thin?thin.missing_actions:[];
+ const alternatives=bounded.view.items.filter(item=>timelyIds.has(item.id)&&!attemptedStoryLinks.has(item.link)&&!rejectedIds.has(String(item.id))).slice(0,5);
+ const missingNews=newsGap?alternatives.map(item=>item.id):bounded.view.items.filter(item=>item.link&&thin.missing_news.includes(item.link)).map(item=>item.id);
+ const recoveringNews=newsGap&&missingNews.length>0;
+ if(!fallback&&(recoveringNews||(thin.thin&&(missingActions.length||missingNews.length)))){
   thinRepair='failed';
-  // The news it lacks, as the ids of the items the writer was given; never the pages' text a second time.
-  const missingNews=bounded.view.items.filter(item=>item.link&&thin.missing_news.includes(item.link)).map(item=>item.id);
   // The checked brief is already deliverable: a failure in this optional step leaves it as it was. The same
   // bounded call as the writer's, and its answer the same JSON, refused here rather than rewritten.
+  const before=rendered;
+  const original=linksStillGiven(draft,before);
+  const addedNews=new Set(alternatives.map(item=>item.link));
+  const bodyLines=text=>{
+   const lines=text.split('\n'),sourcesAt=lines.indexOf(shapeLabels.sources+':');
+   const body=sourcesAt<0?lines:lines.slice(0,sourcesAt);
+   return body.map(line=>line.replace(/\[\d+\]/g,'').trim()).filter(line=>line&&line!==shapeLabels.reply&&!moreLine.test(line));
+  };
+  const originalLines=bodyLines(original.text);
+  let kept=false;
   try{
-   const raw=await provider({kind:'morning-brief',phase:'thin-repair',max_tokens:callLimit(WRITER_OUTPUT_TOKENS),context:{...bounded.view,thin_draft:draft,missing:{action_artifacts:thin.missing_actions,news:missingNews}},contract:instruction+' The checked brief in thin_draft gives the owner nothing to decide and too little fresh news. Write it again as the same JSON, keeping what it says, and add the decisions (action_artifacts) and the news (items, by id) named in missing.'});
+   const repairInstruction=recoveringNews
+    ?' Keep the checked brief in thin_draft unchanged. Add one timely story in world from an item id in missing.news, only if its source supports a concrete implication for the reader. Cite that exact item. Leave the brief as it is if no candidate qualifies. Return the same JSON shape.'
+    :' Keep the checked brief in thin_draft. Write it again in the same JSON shape and add the decisions (action_artifacts) and recent news (items, by id) named in missing.';
+   const raw=await provider({kind:'morning-brief',phase:'thin-repair',max_tokens:callLimit(WRITER_OUTPUT_TOKENS),context:{...bounded.view,thin_draft:original.text,missing:{action_artifacts:missingActions,news:missingNews}},contract:instruction+repairInstruction});
    const thinRead=readDraft(raw),parsed=thinRead.value;thinProblem=thinRead.problem;
    if(parsed&&!draftRefusals(parsed,shapeOptions).length){
-    const before=rendered;rendered=renderDraft(parsed);let kept=false;
+    rendered=renderDraft(parsed);
     const repaired=cutProgramRefusals(doneFirst(withDates(withNext(cutUnknownHealth(rendered.text,'text',health).text)))).text;
-    if(!codeGate(repaired).length){
-     const facts=await verify(repaired,'source-facts'),reader=await verify(repaired,'plain-words-and-delivery');
-     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=repaired;check=facts.receipt;deliveryCheck=reader.receipt;thin=checkThin(draft);thinRepair=thin.thin?'still-thin':'passed';kept=true;}
+    const proposed=linksStillGiven(repaired);
+    const newStories=proposed.links.filter(link=>timelyLinks.has(link.url));
+    const keptLines=new Set(bodyLines(proposed.text));
+    const preservesBrief=originalLines.every(line=>keptLines.has(line))&&original.links.every(link=>proposed.links.some(kept=>kept.url===link.url));
+    const allowedNews=!recoveringNews||(preservesBrief&&newStories.length===1&&addedNews.has(newStories[0].url));
+    if(allowedNews&&!codeGate(proposed.text).length){
+     const facts=await verify(proposed.text,'source-facts'),reader=await verify(proposed.text,'plain-words-and-delivery');
+     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=proposed.text;check=facts.receipt;deliveryCheck=reader.receipt;thin=checkThin(draft);thinRepair=thin.thin?'still-thin':'passed';kept=true;}
     }
-    if(!kept)rendered=before;
    }
-  }catch{}
+  }catch{}finally{if(!kept)rendered=before;}
  }
  const agedNews=[...context.watch_findings,...context.source_receipts].filter(item=>item.age_label);
  // The rendered brief names a link by its number on the line that cites it (renderBrief), so the age goes on that line.
@@ -840,6 +868,12 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const line='This brief is thin today: '+thinNote.reasons.join('; ')+'.',told=draft.trimEnd()+'\n\n'+line;
   if(!ruleRefusals(line,voice,{skipOpener:true}).length&&!codeGate(told).length){draft=told;thinLine='told';}else thinLine='refused';
  }
+ const newsMissing=missingAllNews();
+ const newsOutcome=newsMissing?{news_incomplete:true}:{};
+ if(newsMissing){
+  const line=w('news.none-checked'),told=draft.trimEnd()+'\n\n'+line;
+  if(!ruleRefusals(line,voice,{skipOpener:true}).length&&!codeGate(told).length)draft=told;
+ }
  // A promise that was missed, never kept or cannot be read opens the brief. It goes in after the
  // writing and its checks, not among the required lines, which a repair puts back at the end.
  if(promises.length){
@@ -848,15 +882,16 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(!errors.length)draft=told;
   else{const id='repair-brief-line-'+hash(['the promise lines',lines]),old=store.get('work_items',id);if(!old||old.state==='verified')await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing left out a promise that was not kept, because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:'the promise lines',line:lines.join('\n'),error:errors.join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  }
- await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,usable_news:thin.usable_news,thin_repair:thinRepair,...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
+ await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:newsMissing?'news-incomplete':thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,usable_news:thin.usable_news,thin_repair:thinRepair,...(newsMissing?{news_status:'no-accepted-recent-story'}:{}),...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
  // The links the note as it stands still gives (ticket 14): a source whose line a cut or a repair took out
  // leaves the Sources list, and only the links still given count as told or shown below.
- let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes,timingLabels(rendered)));}
+ const finalLinks=linksStillGiven(draft),given=finalLinks.links;
+ draft=finalLinks.text;
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
  const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
  closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
- if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
+ if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...newsOutcome,...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
  const key='brief-'+hash([today,draft]);if(store.get('notifications',key))return {verified:true,silent:true};
  // The brief as sent stays on this computer (brief-sent.mjs). The synced records below keep no text of it.
  // What the brief as sent cites (ticket 14): its options still in the text, the links it still gives, and the
@@ -869,7 +904,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // given) and every mail it sorted. The briefs of the next seven days, while its items are kept, are not given them again (brief-collect.mjs briefCollection).
  const citedItems=new Set(rendered?.cited||[]),sortedItems=new Set(rendered?.sorted||[]);
  const toldItems=context.collection.items.filter(item=>sortedItems.has(item.id)||citedItems.has(item.id)&&(!item.link||citedLinks.has(item.link)));
- const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
+ const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',...newsOutcome,cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
  await store.waitForWriter();
  // A draft whose sources changed while it was written is not saved: a receipt says what changed, and the
  // routine writes the brief once more from fresh sources (scripts/morning-brief.mjs).
@@ -887,5 +922,5 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // mark that cannot be written leaves them to say it twice, never to lose it.
  const carried=remindersCarried(query,today,draft);
  if(carried.length)try{dueCarried(store,carried,now);}catch{}
- return {verified:true,brief_day:today,content_hash:hash(draft),delivery:'notebook',...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};
+ return {verified:true,brief_day:today,content_hash:hash(draft),delivery:'notebook',...newsOutcome,...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};
 }

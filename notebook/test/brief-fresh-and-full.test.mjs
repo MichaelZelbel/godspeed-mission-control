@@ -3,6 +3,7 @@ import {Store} from '../core/records/store.mjs';import {QueryService} from '../c
 import {hash} from '../core/records/store.mjs';
 import {newsWindow,classify,thinCheck,MAX_GAP_DAYS} from '../core/briefing-news.mjs';import {draftItems,applyFindings} from '../core/briefing-cut.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+import {sentBrief} from '../core/brief-sent.mjs';
 import {jsonWriter} from './brief-draft.mjs';
 import {WRITER_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {addItems,saveBriefSource,writeStatus} from '../core/brief-items.mjs';
@@ -224,6 +225,65 @@ for(const mode of ['green checks','sentence repair'])test('the official Sunday r
  }
  assert.equal(receipt('brief-final-check').fresh_news,1);
  assert.deepEqual(calls.filter(call=>call.kind==='brief-verification').slice(-2).map(call=>call.check),['source-facts','plain-words-and-delivery']);
+});
+
+for(const outcome of ['recovers','rejects the alternative','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
+ const {store,query}=workspace('news-with-actions');
+ const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
+ const release='https://github.com/Fiction/Tool/releases/tag/v1.0.8',other='https://maker.invalid/guides/persistent-jobs';
+ t.after(useWorldTools({publisher:async url=>url===release?published:null}));
+ store.save('settings',{id:'installation',timezone:'Europe/Berlin'});
+ const area=saveArea(store,{name:'Personal AI',stake:'I run scheduled work on a small computer.'});
+ const official=saveBriefSource(store,{id:'official',kind:'feed',label:'Fictional releases',area:area.id,url:'https://github.com/Fiction/Tool/releases.atom',maker:true});
+ const guides=saveBriefSource(store,{id:'guide',kind:'feed',label:'Fictional vendor',area:area.id,url:'https://maker.invalid/feed'});
+ const status=source=>({source:source.id,kind:'feed',ok:true,count:1,collected_at:now.toISOString()});
+ writeStatus(store.root,{[official.id]:status(official),[guides.id]:status(guides)});
+ if(outcome!=='is quiet')addItems(store.root,{source:official,day,now,items:[{link:release,at:published,what:'Version 1.0.8 has 416 changes.'}]});
+ if(!['has no alternative','is quiet'].includes(outcome))addItems(store.root,{source:guides,day,now,items:[
+  {link:other,at:published,published_at:published,what:'Jobs retain their saved state after a reboot, so replay no longer starts a second copy.'},
+ ]});
+ const action=store.save('notes',{title:'Fictional supplier reply',content:'Fictional prepared reply to the supplier.'});
+ store.save('work_items',{title:'Answer the fictional supplier',state:'awaiting_approval',draft_id:action.id});
+ const next='Next: Read the fictional supplier reply before you allow it: /dashboard/notes/'+encodeURIComponent(action.id);
+ const generic='The release has 416 changes.',useful='Saved job state survives a reboot, so you can restart the computer without replaying the job.';
+ const {note,result,receipt,writes,calls}=await run(store,query,{now,write:input=>{
+  const recovering=input.phase==='thin-repair',link=recovering?other:release;
+  const source=input.context.items.find(item=>item.link===link);
+  if(recovering){
+   assert.deepEqual(input.context.missing.news,[source.id]);
+   assert.deepEqual(input.context.missing.action_artifacts,[]);
+   assert.match(input.contract,/source supports a concrete implication/);
+  }
+  return {main:[],world:source?[{area:area.name,text:recovering?useful:generic,cites:[source.id]}]:[],day:[{text:HEALTH,cites:['health']},{text:next,cites:[]}]};
+ },check:input=>{
+  const draft=input.context.draft;
+  if(draft.includes(generic))return fail([{sentence:generic,problem:'wording',reason:'The count has no concrete implication for the reader.'}]);
+  if(outcome==='rejects the alternative'&&draft.includes(useful)&&input.check==='source-facts')return fail([{sentence:useful,problem:'core-unsupported',reason:'The source does not establish that consequence.'}]);
+  return pass;
+ }});
+ const saved=receipt('brief-final-check');
+ assert.equal(result.fallback,undefined);
+ const incomplete=['rejects the alternative','has no alternative'].includes(outcome)?true:undefined;
+ assert.equal(result.news_incomplete,incomplete);
+ assert.equal(sentBrief(store.root,day).news_incomplete,incomplete);
+ assert.ok(note.content.includes(next));
+ assert.equal(saved.has_action,true);
+ assert.ok(!note.content.includes(release));
+ const attempts=writes.filter(call=>call.phase==='thin-repair');
+ assert.equal(attempts.length,['recovers','rejects the alternative'].includes(outcome)?1:0);
+ if(outcome==='recovers'){
+  assert.ok(note.content.includes(useful)&&note.content.includes(other));
+  assert.match(note.content,/Published 20 December 09:07\. Event timing unverified\./);
+  assert.deepEqual([saved.state,saved.thin_repair,saved.usable_news],['passed','passed',1]);
+  assert.deepEqual(calls.filter(call=>call.kind==='brief-verification'&&call.context.draft.includes(useful)).map(call=>call.check),['source-facts','plain-words-and-delivery']);
+ }else if(outcome!=='is quiet'){
+  assert.ok(!note.content.includes(other));
+  assert.match(note.content,/No recent story passed the checks for this brief\.\n\nRead:/);
+  assert.deepEqual([saved.state,saved.news_status],['news-incomplete','no-accepted-recent-story']);
+ }else{
+  assert.equal(saved.state,'passed');
+  assert.doesNotMatch(note.content,/No recent story passed/);
+ }
 });
 
 test('findings the writer does not get leave the pool thin, so it is widened',async()=>{
