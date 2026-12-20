@@ -16,6 +16,7 @@
 // options, cost, risk, recommendation, option, sources, more (with {n}), quiet, reply. The module
 // adds the punctuation around them (a full stop after "What happened"), so a label is a bare word.
 import {isVerifiedDevelopment} from './brief-publication.mjs';
+import {withoutReleaseTiming} from './brief-language.mjs';
 
 export const MAX_MAIN = 3;
 export const MIN_OPTIONS = 2;
@@ -24,7 +25,9 @@ export const ENGLISH_LABELS = {
   happened: 'What happened', means: 'What it means', judgment: 'judgment', options: 'Options', cost: 'Cost', risk: 'Risk',
   recommendation: 'Recommendation', option: 'option', sources: 'Sources', more: 'Not shown here: {n} more from today; ask me and I\'ll tell you.', quiet: 'Quiet',
   reply: 'Answer an option by its number.', background: day => 'Background from ' + day,
-  reporting: day => 'Published ' + day + '. Event timing unverified.'
+  reporting: day => 'Published ' + day + '. Event timing unverified.',
+  releaseDate: (day,stamp) => 'Released ' + day + ' ' + new Date(stamp).toISOString().slice(11,16) + ' UTC',
+  releaseText: text => withoutReleaseTiming(text)
 };
 
 const words = s => (String(s).match(/\S+/g) || []).length;
@@ -92,8 +95,9 @@ export function checkDraft(draft, {items = [], labels, limit, likelihoods} = {})
 // was dropped never leaves a link behind. Returns the text (body = everything before Sources).
 function build(draft, items, L, drop, extra) {
   const byId = new Map(arr(items).map(i => [String(i?.id), i]));
-  const links = [], urlNumber = new Map(), cited = [], verifiedDevelopments = new Set(), reportingLabels={};
+  const links = [], urlNumber = new Map(), cited = [], verifiedDevelopments = new Set(), reportingLabels={}, releaseLabels={};
   const reportedIds=new Set();
+  const releaseText=(text,cites)=>arr(cites).some(id=>byId.get(String(id))?.event_at)?L.releaseText(text):str(text);
   const eventStatus = cites => {
     const sources = arr(cites).map(id => byId.get(String(id))).filter(Boolean);
     const stories = sources.filter(item => item.kind === 'story');
@@ -113,7 +117,13 @@ function build(draft, items, L, drop, extra) {
       const tag = '[' + urlNumber.get(url) + ']';
       if (!seen.has(tag) && seen.add(tag)) {
         out += (out.endsWith(']') ? '' : ' ') + tag;
-        if (reporting && item.kind === 'story' && item.publication_day && !(item.event_at && item.freshness === 'background')) {
+        if (item.event_at && item.publication_day) {
+          const release=L.releaseDate(item.publication_day,item.event_at);
+          const label=item.freshness==='background'?L.background(item.publication_day)+'. '+release:release;
+          releaseLabels[urlNumber.get(url)]=label;
+          out += ' (' + label + ')';
+        }
+        else if (reporting && item.kind === 'story' && item.publication_day) {
           const label=L.reporting(item.publication_day,item.published_at);
           reportingLabels[urlNumber.get(url)]=label;
           out += ' (' + label + ')';
@@ -126,10 +136,11 @@ function build(draft, items, L, drop, extra) {
   const blocks = [], options = [];
   let n = 0;
   arr(draft.main).forEach((m, k) => {
-    const lines = [str(m.headline)];
-    lines.push(L.happened + '. ' + stop(m.happened?.text) + mark(m.happened?.cites,eventStatus(m.happened?.cites)));
+    const headline=releaseText(m.headline,m.happened?.cites);
+    const lines = [headline];
+    lines.push(L.happened + '. ' + stop(releaseText(m.happened?.text,m.happened?.cites)) + mark(m.happened?.cites,eventStatus(m.happened?.cites)));
     const lk = str(m.means?.likelihood);
-    lines.push(L.means + ' (' + L.judgment + (lk ? ', ' + lk : '') + '). ' + stop(m.means?.text));
+    lines.push(L.means + ' (' + L.judgment + (lk ? ', ' + lk : '') + '). ' + stop(releaseText(m.means?.text,m.happened?.cites)));
     lines.push(L.options);
     const first = n + 1;
     for (const o of arr(m.options)) {
@@ -144,14 +155,14 @@ function build(draft, items, L, drop, extra) {
   const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(row => ({row, reporting:eventStatus(row.cites)}));
   for (const reporting of [false,true]) {
     const lines = world.filter(w => w.reporting === reporting).map(({row:w}) =>
-      str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : str(w.text)) + mark(w.cites,reporting));
+      str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : releaseText(w.text,w.cites)) + mark(w.cites,reporting));
     if (lines.length) blocks.push(lines.join('\n'));
   }
-  const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => str(d.text) + mark(d.cites,eventStatus(d.cites)));
+  const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => releaseText(d.text,d.cites) + mark(d.cites,eventStatus(d.cites)));
   if (day.length) blocks.push(day.join('\n'));
   const more = extra + (Number.isFinite(Number(draft.more)) ? Math.max(0, Math.floor(Number(draft.more))) : 0);
   if (more > 0) blocks.push(L.more.replace('{n}', more));
-  return {body: blocks.join('\n\n'), links, options, cited, more, reportingLabels,
+  return {body: blocks.join('\n\n'), links, options, cited, more, reportingLabels, releaseLabels,
     verifiedDevelopments:[...verifiedDevelopments].filter(id=>!reportedIds.has(id))};
 }
 
@@ -178,6 +189,7 @@ export function renderBrief(draft, {items = [], labels, limit} = {}) {
     cited: r.cited,
     verifiedDevelopments: r.verifiedDevelopments,
     reportingLabels: r.reportingLabels,
+    releaseLabels: r.releaseLabels,
     dropped,
     size: {words: words(r.body), chars: r.body.length}
   };

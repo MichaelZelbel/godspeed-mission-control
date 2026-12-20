@@ -188,6 +188,44 @@ for(const mode of ['green checks','sentence repair','thin repair'])test('recent 
  assert.ok(checks.every(call=>/Event timing unverified/.test(call.context.draft)));
 });
 
+for(const mode of ['green checks','sentence repair'])test('the official Sunday release date wins through '+mode,async t=>{
+ const {store,query}=workspace('verified-release-time');
+ const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
+ const link='https://github.com/Fiction/Hermes/releases/tag/v1.0.8';
+ t.after(useWorldTools({publisher:async url=>url===link?published:null}));
+ store.save('settings',{id:'installation',timezone:'Europe/Berlin'});
+ const area=saveArea(store,{name:'Personal AI',stake:'I run scheduled work on Hermes.'});
+ const source=saveBriefSource(store,{id:'release-feed',kind:'feed',label:'Fictional releases',area:area.id,url:'https://github.com/Fiction/Hermes/releases.atom',maker:true});
+ addItems(store.root,{source,day,now,items:[{link,at:published,what:'Hermes v1.0.8 ¶ Release Date: December 19. Retries now preserve their state.'}]});
+ writeStatus(store.root,{[source.id]:{source:source.id,kind:'feed',ok:true,count:1,collected_at:now.toISOString()}});
+ const label='Released Sunday 20 December 09:07',weak='It improves retries.';
+ const {note,result,receipt,calls}=await run(store,query,{now,write:input=>{
+  const release=input.context.items.find(item=>item.link===link);
+  assert.equal(release.event_at,'2026-12-20T08:07:16.000Z');
+  assert.match(release.what,/Retries now preserve their state/);
+  assert.doesNotMatch(release.what,/Release Date|December 19/);
+  return {main:[],world:[{area:area.name,text:'Hermes v1.0.8 shipped on Friday, December 19. '+weak,cites:[release.id]}],
+   day:[{text:HEALTH,cites:['health']}]};
+ },check:input=>{
+  const draft=input.context.draft,numbered=weak+' [1] ('+label+')';
+  assert.doesNotMatch(draft,/Friday|Saturday|December 19/);
+  if(input.check==='source-facts')assert.ok(input.context.items.some(item=>item.link===link&&item.event_at===published.replace('Z','.000Z')&&!item.what.includes('December 19')));
+  return mode==='sentence repair'&&input.check==='source-facts'&&draft.includes(numbered)
+   ?fail([{sentence:numbered,problem:'wording',reason:'Explain how retries change.'}]):pass;
+ },repair:()=>({sentence:'Retries keep their state after the release on Saturday, December 19.'})});
+ assert.equal(result.fallback,undefined);
+ assert.match(note.content,/Hermes v1\.0\.8 shipped\./);
+ assert.ok(note.content.includes('[1] ('+label+')'));
+ assert.doesNotMatch(note.content,/Friday|Saturday|December 19/);
+ if(mode==='sentence repair'){
+  assert.ok(calls.some(call=>call.kind==='brief-sentence-repair'));
+  assert.equal(receipt('brief-repair').state,'verified');
+  assert.match(note.content,/Retries keep their state after the release\./);
+ }
+ assert.equal(receipt('brief-final-check').fresh_news,1);
+ assert.deepEqual(calls.filter(call=>call.kind==='brief-verification').slice(-2).map(call=>call.check),['source-facts','plain-words-and-delivery']);
+});
+
 test('findings the writer does not get leave the pool thin, so it is widened',async()=>{
  const {store,query}=workspace('queued-findings');const now=new Date();
  const topic=store.save('watch_topics',{title:'Fictional feed',paused:true});

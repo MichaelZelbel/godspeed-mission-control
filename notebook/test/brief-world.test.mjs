@@ -497,7 +497,7 @@ test('dated background stays visible as context and does not satisfy the fresh-n
   {area:'Fictional releases',text:'A useful earlier item.',cites:['older']},
   {area:'Fictional releases',text:'A new item.',cites:['fresh']},
  ]},{items:[fresh,older]});
- assert.match(text,/earlier item\. \[2\] \(Background from 2026-12-19\)/);
+ assert.match(text,/earlier item\. \[2\] \(Background from 2026-12-19\. Released 2026-12-19 00:00 UTC\)/);
  assert.doesNotMatch(text,/new item\. \[1\] \(Background/);
  assert.equal(thinCheck(text,{world_items:[fresh,older],verified_development_ids:verifiedDevelopments,watch_findings:[{link:older.link}]}).fresh_news,1);
 });
@@ -512,7 +512,7 @@ test('recent reporting remains useful but its citation cannot count as a verifie
  const promoted=make('A limited rollout has just begun.',[report1.id]);
  const analysis=make('This coverage helps explain who has access.',[report2.id]);
  const doc=renderBrief({world:[promoted,standalone,analysis]},{items});
- assert.match(doc.text,/went live today\. \[1\]\n\n[^\n]*has just begun\. \[2\] \(Published 2026-12-20\. Event timing unverified\.\)/);
+ assert.match(doc.text,/went live\. \[1\] \(Released 2026-12-20 01:00 UTC\)\n\n[^\n]*has just begun\. \[2\] \(Published 2026-12-20\. Event timing unverified\.\)/);
  assert.deepEqual(doc.verifiedDevelopments,[official.id]);
  const check=thinCheck(doc.text,{world_items:items,verified_development_ids:doc.verifiedDevelopments});
  assert.deepEqual([check.fresh_news,check.usable_news,check.thin],[1,3,false]);
@@ -521,7 +521,7 @@ test('recent reporting remains useful but its citation cannot count as a verifie
  assert.deepEqual(mixed.verifiedDevelopments,[]);
  assert.match(mixed.text,/Published 2026-12-20\. Event timing unverified/);
  const rewritten=mixed.text.replaceAll(' (Published 2026-12-20. Event timing unverified.)','');
- assert.equal(givenLinks(rewritten,mixed.links,'Sources',[],mixed.reportingLabels).text,mixed.text);
+ assert.equal(givenLinks(rewritten,mixed.links,'Sources',[],{...mixed.reportingLabels,...mixed.releaseLabels}).text,mixed.text);
  const useful=thinCheck(mixed.text,{world_items:items,verified_development_ids:mixed.verifiedDevelopments});
  assert.deepEqual([useful.fresh_news,useful.usable_news,useful.thin],[0,3,false]);
 });
