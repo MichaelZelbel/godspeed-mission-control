@@ -15,6 +15,8 @@
 // Labels come from the brief's language table, given as an object. Keys: happened, means, judgment,
 // options, cost, risk, recommendation, option, sources, more (with {n}), quiet, reply. The module
 // adds the punctuation around them (a full stop after "What happened"), so a label is a bare word.
+import {isVerifiedDevelopment} from './brief-publication.mjs';
+import {withoutReleaseTiming} from './brief-language.mjs';
 
 export const MAX_MAIN = 3;
 export const MIN_OPTIONS = 2;
@@ -22,7 +24,10 @@ export const DEFAULT_LIMIT = {words: 1200};
 export const ENGLISH_LABELS = {
   happened: 'What happened', means: 'What it means', judgment: 'judgment', options: 'Options', cost: 'Cost', risk: 'Risk',
   recommendation: 'Recommendation', option: 'option', sources: 'Sources', more: 'Not shown here: {n} more from today; ask me and I\'ll tell you.', quiet: 'Quiet',
-  reply: 'Answer an option by its number.'
+  reply: 'Answer an option by its number.', background: day => 'Background from ' + day,
+  reporting: day => 'Published ' + day + '. Event timing unverified.',
+  releaseDate: (day,stamp) => 'Released ' + day + ' ' + new Date(stamp).toISOString().slice(11,16) + ' UTC',
+  releaseText: text => withoutReleaseTiming(text)
 };
 
 const words = s => (String(s).match(/\S+/g) || []).length;
@@ -88,10 +93,19 @@ export function checkDraft(draft, {items = [], labels, limit, likelihoods} = {})
 
 // One pass over the kept lines. Numbers links by first citation among what is kept, so a line that
 // was dropped never leaves a link behind. Returns the text (body = everything before Sources).
-function build(draft, items, L, drop, extra) {
+function build(draft, items, L, drop, extra, linkOffset=0) {
   const byId = new Map(arr(items).map(i => [String(i?.id), i]));
-  const links = [], urlNumber = new Map(), cited = [];
-  const mark = cites => {
+  const links = [], urlNumber = new Map(), cited = [], verifiedDevelopments = new Set(), reportingLabels={}, releaseLabels={};
+  const reportedIds=new Set();
+  const releaseText=(text,cites)=>arr(cites).some(id=>byId.get(String(id))?.event_at)?L.releaseText(text):str(text);
+  const eventStatus = cites => {
+    const sources = arr(cites).map(id => byId.get(String(id))).filter(Boolean);
+    const stories = sources.filter(item => item.kind === 'story');
+    const reporting = stories.length > 0 && !sources.every(isVerifiedDevelopment);
+    for (const story of stories) (reporting?reportedIds:verifiedDevelopments).add(story.id);
+    return reporting;
+  };
+  const mark = (cites, reporting) => {
     let out = '';const seen=new Set();
     for (const id of arr(cites).map(String)) {
       const item = byId.get(id);
@@ -99,19 +113,34 @@ function build(draft, items, L, drop, extra) {
       if (!cited.includes(id)) cited.push(id);
       const url = str(item.link);
       if (!url) { out += ' (' + (str(item.from) || str(item.source) || id) + ')'; continue; }
-      if (!urlNumber.has(url)) { urlNumber.set(url, links.length + 1); links.push({n: links.length + 1, id, url, item}); }
+      if (!urlNumber.has(url)) { const n=linkOffset+links.length+1; urlNumber.set(url,n); links.push({n,id,url,item}); }
       const tag = '[' + urlNumber.get(url) + ']';
-      if (!seen.has(tag) && seen.add(tag)) out += (out.endsWith(']') ? '' : ' ') + tag;
+      if (!seen.has(tag) && seen.add(tag)) {
+        out += (out.endsWith(']') ? '' : ' ') + tag;
+        if (item.event_at && item.publication_day) {
+          const release=L.releaseDate(item.publication_day,item.event_at);
+          const label=item.freshness==='background'?L.background(item.publication_day)+'. '+release:release;
+          releaseLabels[urlNumber.get(url)]=label;
+          out += ' (' + label + ')';
+        }
+        else if (reporting && item.kind === 'story' && item.publication_day) {
+          const label=L.reporting(item.publication_day,item.published_at);
+          reportingLabels[urlNumber.get(url)]=label;
+          out += ' (' + label + ')';
+        }
+        else if (item.freshness === 'background' && item.publication_day) out += ' (' + L.background(item.publication_day) + ')';
+      }
     }
     return out;
   };
   const blocks = [], options = [];
   let n = 0;
   arr(draft.main).forEach((m, k) => {
-    const lines = [str(m.headline)];
-    lines.push(L.happened + '. ' + stop(m.happened?.text) + mark(m.happened?.cites));
+    const headline=releaseText(m.headline,m.happened?.cites);
+    const lines = [headline];
+    lines.push(L.happened + '. ' + stop(releaseText(m.happened?.text,m.happened?.cites)) + mark(m.happened?.cites,eventStatus(m.happened?.cites)));
     const lk = str(m.means?.likelihood);
-    lines.push(L.means + ' (' + L.judgment + (lk ? ', ' + lk : '') + '). ' + stop(m.means?.text));
+    lines.push(L.means + ' (' + L.judgment + (lk ? ', ' + lk : '') + '). ' + stop(releaseText(m.means?.text,m.happened?.cites)));
     lines.push(L.options);
     const first = n + 1;
     for (const o of arr(m.options)) {
@@ -123,26 +152,31 @@ function build(draft, items, L, drop, extra) {
     lines.push(L.recommendation + ': ' + L.option + ' ' + (Number.isInteger(pick) ? first + pick - 1 : '?') + (why ? '. ' + why : '.') + (when ? ' ' + when : ''));
     blocks.push(lines.join('\n'));
   });
-  const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(w => str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : str(w.text)) + mark(w.cites));
-  if (world.length) blocks.push(world.join('\n'));
-  const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => str(d.text) + mark(d.cites));
+  const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(row => ({row, reporting:eventStatus(row.cites)}));
+  for (const reporting of [false,true]) {
+    const lines = world.filter(w => w.reporting === reporting).map(({row:w}) =>
+      str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : releaseText(w.text,w.cites)) + mark(w.cites,reporting));
+    if (lines.length) blocks.push(lines.join('\n'));
+  }
+  const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => releaseText(d.text,d.cites) + mark(d.cites,eventStatus(d.cites)));
   if (day.length) blocks.push(day.join('\n'));
   const more = extra + (Number.isFinite(Number(draft.more)) ? Math.max(0, Math.floor(Number(draft.more))) : 0);
   if (more > 0) blocks.push(L.more.replace('{n}', more));
-  return {body: blocks.join('\n\n'), links, options, cited, more};
+  return {body: blocks.join('\n\n'), links, options, cited, more, reportingLabels, releaseLabels,
+    verifiedDevelopments:[...verifiedDevelopments].filter(id=>!reportedIds.has(id))};
 }
 
 // The plain text of the brief, held to the limit. Never drops a main item or a line marked stake.
-export function renderBrief(draft, {items = [], labels, limit} = {}) {
+export function renderBrief(draft, {items = [], labels, limit, linkOffset=0} = {}) {
   const L = labelsOf(labels), lim = limit ?? DEFAULT_LIMIT, max = cap(lim);
   const d = draft && typeof draft === 'object' ? draft : {};
   const drop = {world: new Set(), day: new Set()};
   const droppable = (list, set) => arr(list).map((l, i) => i).filter(i => !set.has(i) && !arr(list)[i]?.stake).reverse();
-  let r = build(d, items, L, drop, 0);
+  let r = build(d, items, L, drop, 0, linkOffset);
   while (max != null && measure(r.body, lim) > max) {
     const day = droppable(d.day, drop.day), world = droppable(d.world, drop.world);
     if (day.length) drop.day.add(day[0]); else if (world.length) drop.world.add(world[0]); else break;
-    r = build(d, items, L, drop, drop.day.size + drop.world.size);
+    r = build(d, items, L, drop, drop.day.size + drop.world.size, linkOffset);
   }
   const dropped = drop.day.size + drop.world.size;
   const tail = [];
@@ -153,7 +187,32 @@ export function renderBrief(draft, {items = [], labels, limit} = {}) {
     options: r.options,
     links: r.links.map(({n, id, url}) => ({n, id, url})),
     cited: r.cited,
+    verifiedDevelopments: r.verifiedDevelopments,
+    reportingLabels: r.reportingLabels,
+    releaseLabels: r.releaseLabels,
     dropped,
     size: {words: words(r.body), chars: r.body.length}
   };
+}
+
+// Render one recovered story without asking the model to reproduce anything already checked.
+// Insert it before Sources and keep the original body, source numbers, entries and reply hint.
+export function appendWorldStory(text, row, {items, labels, limit=DEFAULT_LIMIT}) {
+  const L=labelsOf(labels), sourceHeading=L.sources+':', lines=text.split('\n');
+  const sourcesAt=lines.indexOf(sourceHeading), hintAt=lines.indexOf(L.reply);
+  const at=sourcesAt>=0?sourcesAt:hintAt>=0?hintAt:lines.length;
+  const oldBody=lines.slice(0,at).join('\n').trimEnd();
+  const linkOffset=[...text.matchAll(/\[(\d+)\]/g)].reduce((max,[,n])=>Math.max(max,Number(n)),0);
+  const rendered=renderBrief({world:[row]},{items,labels,limit,linkOffset});
+  if(rendered.links.length!==1)return null;
+  const [line,entry]=rendered.text.split('\n\n'+sourceHeading+'\n');
+  if(!line||!entry)return null;
+  let end=at;
+  if(sourcesAt>=0){end++;while(/^\[\d+\] /.test(lines[end]))end++;}
+  const oldEntries=sourcesAt>=0?lines.slice(at+1,end):[];
+  const rest=lines.slice(end).join('\n').trimStart();
+  const body=[oldBody,line,rest===L.reply?'':rest].filter(Boolean).join('\n\n');
+  if(measure(body,limit)>cap(limit))return null;
+  const sources=[sourceHeading,...oldEntries,entry].join('\n');
+  return {...rendered,line,entry,text:[oldBody,line,sources,rest].filter(Boolean).join('\n\n')};
 }

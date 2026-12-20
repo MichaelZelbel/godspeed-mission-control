@@ -25,8 +25,10 @@
 //
 // Pure: no AI, no files but the instruction, no clock. briefing.mjs calls these in its writer loop.
 import fs from 'node:fs';
+import {withoutReleaseDateField} from './brief-language.mjs';
 import {checkDraft,MAX_MAIN} from './brief-shape.mjs';
 import {plainText} from './brief-items.mjs';
+import {RELEASE_EXCERPT_LIMIT} from './brief-publication.mjs';
 
 export const WRITER_INPUT_TOKENS=50000;
 export const WRITER_OUTPUT_TOKENS=4000;
@@ -71,10 +73,12 @@ const str=value=>typeof value==='string'?value.trim():'';
 // THE INSTRUCTION ----------------------------------------------------------------------------------
 
 const INSTRUCTION=fs.readFileSync(new URL('./brief-instruction.md',import.meta.url),'utf8').replace(/^﻿?<!--[\s\S]*?-->\s*/,'');
+export const CLAIM_SCOPE=' Keep each claim within its source’s exact scope and conditions. Use only, latest, first and similar claims about a whole set or order only when the cited evidence covers that set or order. Evidence that one check failed does not establish that it was the sole obstacle. State implications as implications.';
+export const NEWS_VALUE=' Each news item must name one specific change or behavior the source supports, including the condition under which it applies, and explain what that changes for the reader. A list of products, features or areas covered, a change count, or telling the reader to look up release notes does not supply that implication. The reader need not take an action for the item to matter.';
 // The fixed instruction with the brief's language and limits filled in: {language}, {code}, {next_label},
 // {output_tokens}, {limit}. A placeholder not given stays as written.
 export function briefInstruction(values={}){
- return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim();
+ return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim()+CLAIM_SCOPE+NEWS_VALUE;
 }
 
 // TOKENS -------------------------------------------------------------------------------------------
@@ -110,6 +114,7 @@ export const writerCall=({context,contract,phase='write'})=>({kind:'morning-brie
 export function writerItem(item){
  const out={id:String(item.id),source:item.source,kind:item.kind,at:item.at,from:item.from??null,what:item.what};
  if(item.link)out.link=item.link;
+ if(item.kind==='calendar'&&item.calendar?.repeat==='daily')out.repeats_daily=true;
  out.note=item.note??null;
  return out;
 }
@@ -128,12 +133,18 @@ export function worldView(world,collected=[]){
    const note=[area.name,story.independent+' independent '+(story.independent===1?'outlet':'outlets'),
     arr(story.countries).length?'countries: '+story.countries.join(', '):null,story.primary?'the maker\'s own announcement':null,
     story.big?'widely reported':null,story.changed==='wider'?'reported more widely since the brief told it':story.changed==='maker'?'the maker announced it since the brief told it':null].filter(Boolean).join('; ');
-   const item={id:story.key,source:'world',kind:'story',at:story.first_seen,from:story.from||first?.outlet||null,what:plainText(raw?.what||story.title)};
+   const excerpt=first?.event_at?first.release_excerpt:null;
+   const prefix=excerpt?plainText(story.title,300)+' ¶ ':'';
+   const evidence=excerpt?prefix+excerpt:raw?.what||story.title;
+   const item={id:story.key,source:'world',kind:'story',at:first?.published_at||null,
+    published_at:first?.published_at||null,publication_day:first?.publication_day||null,publication_source:first?.publication_source||null,
+    event_at:first?.event_at||null,found_at:first?.found_at||null,freshness:first?.freshness||'background',
+    from:story.from||first?.outlet||null,what:plainText(first?.event_at?withoutReleaseDateField(evidence):evidence,excerpt?prefix.length+RELEASE_EXCERPT_LIMIT:undefined)};
    if(first?.link)item.link=first.link;
    item.note=note;
    items.push(item);ids.push(story.key);
   }
-  areas.push({area:area.area,name:area.name,stake:area.stake??null,coverage:area.coverage||'ok',failed_sources:arr(area.failed_sources),quiet:!!area.quiet,more:Number(area.more)||0,stories:ids});
+  areas.push({area:area.area,name:area.name,stake:area.stake??null,coverage:area.coverage||'ok',failed_sources:arr(area.failed_sources),unverified_sources:arr(area.unverified_sources),quiet:!!area.quiet,more:Number(area.more)||0,stories:ids});
  }
  return {areas,items};
 }
@@ -175,12 +186,17 @@ export function compactRecord(row,{text=RECORD_TEXT}={}){
 // keep every record; boundView shortens them when it must). health_freshness keeps its days and leaves
 // out its observations, which are the very rows of health.
 const RECORD_LISTS=['goals','waiting_steps','work','deadlines','health','episodes','medications','day_notes','previous','rehearsals'];
+const healthSummary=health=>{
+ if(!health||typeof health!=='object')return health;
+ const {observations,...summary}=health;
+ return summary;
+};
 export function writerRecords(view){
  const out={...view};
  for(const name of RECORD_LISTS)if(Array.isArray(out[name]))out[name]=out[name].map(row=>compactRecord(row,{text:textFor(name)}));
  if(out.current_decision&&typeof out.current_decision==='object')out.current_decision=compactRecord(out.current_decision,{text:WHOLE_TEXT});
  if(Array.isArray(out.people?.facts))out.people={...out.people,facts:out.people.facts.map(row=>compactRecord(row))};
- if(out.health_freshness&&typeof out.health_freshness==='object'&&out.health_freshness.observations===view.health){const {observations,...rest}=out.health_freshness;out.health_freshness=rest;}
+ if(out.health_freshness&&out.health_freshness.observations===view.health)out.health_freshness=healthSummary(out.health_freshness);
  return out;
 }
 
@@ -252,7 +268,9 @@ export function notebookRecords(context){
  for(const fact of arr(context.people?.facts))add(fact?.id,fact);
  // A file of the workspace the brief read (a calendar export, a note): cited as "file:" and its path.
  for(const file of arr(context.workspace_sources?.files))if(file?.path)add('file:'+file.path,file);
- records.set('health',{health_latest:context.health_latest??null,health_partial_days:context.health_partial_days??null,health_freshness:context.health_freshness??null});
+ // The dated columns are the evidence for the health sentence. The raw observations duplicate them
+ // and can fill the entire review budget, crowding out the evidence for every other sentence too.
+ records.set('health',{health_latest:context.health_latest??null,health_partial_days:context.health_partial_days??null,health_freshness:healthSummary(context.health_freshness)??null});
  return records;
 }
 
@@ -420,7 +438,7 @@ export function assemble(draft,{before=[],after=[],replies=[],replyLine=reply=>r
 // whose tag is gone leave the list, and its label goes when none is left.
 // links: renderBrief's [{n, id, url}]. Returns {text, links}.
 const MARKS=/(?:\s*(?:\[\d+\]|\([^()]*\)))+\s*$/;
-export function givenLinks(text,links,sourcesLabel,prefixes=[]){
+export function givenLinks(text,links,sourcesLabel,prefixes=[],reportingLabels={}){
  let lines=String(text??'').split('\n'),at=lines.indexOf(sourcesLabel+':');
  if(at<0)return {text,links:[]};
  const labels=new Set(arr(prefixes).map(p=>String(p).trim()).filter(Boolean));
@@ -431,7 +449,11 @@ export function givenLinks(text,links,sourcesLabel,prefixes=[]){
  const entry=/^\[(\d+)\] /;let end=at+1;
  while(end<lines.length&&entry.test(lines[end]))end++;
  const kept=lines.slice(at+1,end).filter(line=>tags.has(Number(entry.exec(line)[1])));
- const out=[...lines.slice(0,at),...(kept.length?[lines[at],...kept]:[]),...lines.slice(end)];
+ const annotated=lines.slice(0,at).map(line=>line.replace(/\[(\d+)\]/g,(tag,n)=>{
+  const label=reportingLabels[n];
+  return label&&!line.includes(tag+' ('+label+')')?tag+' ('+label+')':tag;
+ }));
+ const out=[...annotated,...(kept.length?[lines[at],...kept]:[]),...lines.slice(end)];
  const tidy=[];for(const line of out){if(!line.trim()&&(!tidy.length||!tidy.at(-1).trim()))continue;tidy.push(line);}
  while(tidy.length&&!tidy.at(-1).trim())tidy.pop();
  return {text:tidy.join('\n'),links:arr(links).filter(link=>tags.has(Number(link.n)))};
@@ -503,12 +525,16 @@ export function readAnswer(raw,field){
 // areas as the program read them today ({area, name, coverage, failed_sources, quiet}, no stories): both are
 // small and never cut. Until 13 December 2026 a check was given neither, so it called a date line, a goal's
 // "Next:" line and an area's quiet line unsupported, because nothing it was given held what they came from.
-export function checkContext({draft,cited=[],items=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,programLines=[],world=[],extra={}}){
+export function checkContext({draft,cited=[],items=[],links=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,programLines=[],world=[],extra={}}){
  const byId=new Map(arr(items).map(item=>[String(item.id),item]));
- let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>byId.get(id));
+ const numberByLink=new Map(arr(links).map(link=>[link.url,link.n]));
+ let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>{
+  const item=byId.get(id),number=numberByLink.get(str(item.link));
+  return number===undefined?item:{...item,citation_number:number};
+ });
  let notebook=arr(cited).map(String).filter(id=>records.has(id)).map(id=>({id,...records.get(id)}));
  const program_lines=arr(programLines).map(p=>({line:str(p?.line),from:str(p?.from)})).filter(p=>p.line);
- const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),quiet:!!a?.quiet}));
+ const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,stake:a?.stake??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),unverified_sources:arr(a?.unverified_sources),quiet:!!a?.quiet}));
  const make=()=>({draft,items:given,notebook,calendar,language,program_lines,world:areas,...extra});
  while(callTokens({kind,context:make(),contract},provider)>budget&&(given.length||notebook.length)){if(given.length)given=given.slice(0,-1);else notebook=notebook.slice(0,-1);}
  return make();

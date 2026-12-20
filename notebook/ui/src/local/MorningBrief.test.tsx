@@ -121,7 +121,7 @@ describe("The morning brief in Settings", () => {
       await new Promise<void>(resolve => { release = resolve; });
       return new Response(JSON.stringify({ preview: { area: "personal-ai", day: "2026-12-10", stories: [{ key: "s1", title: "A fictional assistant ships", links: [{ link: "https://maker.invented.test/news/1", outlet: "maker.invented.test" }] }], errors: [] } }), { status: 200 });
     }));
-    fireEvent.click(screen.getByRole("button", { name: "What it would have found yesterday" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview recent news" }));
     expect(await screen.findByText(/Each search takes about 20 seconds/, undefined, WAIT)).toHaveTextContent("Keep this page open.");
     release();
     expect(await screen.findByText(/A fictional assistant ships/, undefined, WAIT)).toHaveTextContent("A fictional assistant ships (maker.invented.test)");

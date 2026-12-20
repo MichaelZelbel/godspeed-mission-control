@@ -16,6 +16,7 @@ import {sentBrief} from '../core/brief-sent.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {sentNotes} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const OK='No fresh health observations are recorded. Review the fictional list today.';
 function workspace(t){
@@ -71,18 +72,22 @@ test('a source whose words change while the brief is written gets the brief writ
  assert.equal(sentBrief(root,saved[0].brief_day).failed,undefined);
 });
 
-test('a source that changes during both writings still ends in the sentence that the brief could not be written',async t=>{
+// A source that changed during both writings: the brief is built from the records, never a sentence that it
+// could not be written (20 December 2026), and the AI is not asked a third time.
+test('a source that changes during both writings still ends in a brief built from the records',async t=>{
  const {root,note}=workspace(t);
  const {provider,writes}=writer(note.id,attempt=>edit(root,note.id,'Fictional change number '+attempt+'.'));
- const error=await runMorningBrief({root,provider}).then(()=>null,e=>e);
- assert.ok(error,'the run fails');assert.match(error.message,/sources changed/);
+ const outcome=await runMorningBrief({root,provider,pauseMs:0});
  assert.equal(writes.length,2,'written twice, never a third time');
- assert.equal(sentNotes(new Store(root)).length,0,'nothing saved');
  assert.equal(receipts(root,'brief-sources-changed').length,2);
- // What the routine's script then does with the error (scripts/morning-brief.mjs).
- const store=new Store(root),failed=recordFailedBrief({store,error});
- assert.equal(failed.kind,'failed');assert.equal(failed.kept,false);
- assert.equal(sentBrief(root,failed.day).failed,true);assert.equal(sentBrief(root,failed.day).text,failed.text);
+ assert.equal(outcome.result.fallback,true);assert.equal(outcome.result.without_ai,'failed');
+ assert.match(outcome.text,/^Next: /m);assertNoErrorSentence(outcome.text);
+ assert.equal(receipts(root,'brief-without-ai').length,1);
+ const sent=sentBrief(root,outcome.result.brief_day);
+ assert.equal(sent.failed,undefined);assert.equal(sent.text,outcome.text);
+ // What the routine's script does when even that brief cannot be built (scripts/morning-brief.mjs).
+ const store=new Store(root),failed=recordFailedBrief({store,error:Object.assign(Error('sources changed'),{code:'sources-changed'})});
+ assert.equal(failed.kept,true,'the brief of the day stays the one that went out');
 });
 
 test('what the brief read of a note is its words and what it is, of a watch topic what decides its news',t=>{

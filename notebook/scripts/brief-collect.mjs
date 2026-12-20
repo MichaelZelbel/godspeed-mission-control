@@ -3,14 +3,14 @@
 // before the brief is written, into the list core/brief-items.mjs keeps on this computer. The
 // "Brief collection" routine runs this half an hour before the brief (core/native-scheduler.mjs,
 // followCollection; core/routine-scripts/godspeed_routines.py, brief_collect), and the brief runs
-// it at its own start for every source not collected today, such as after the computer was off
-// (core/briefing.mjs, briefCollection below).
+// it at its own start for every source not collected today and once more for a source that timed
+// out earlier today (core/briefing.mjs, briefCollection below).
 //
 //   GODSPEED_WORKSPACE=<mission control> node notebook/scripts/brief-collect.mjs [--godspeed <mission control>]
 //
 // Each enabled source runs with its own time limit (its collector's, 60 seconds unless it says
 // otherwise), all at once. A source that fails or runs out of time is recorded in status.json and
-// skipped; it never stops the others or the brief. One collection runs at a time on this computer: a
+// never stops the others or the brief. One collection runs at a time on this computer: a
 // second caller waits for the running one (up to the longest limit), then collects only what that
 // run did not. It prints nothing and sends nothing; only a failure of its own files fails the run,
 // with one sentence that carries nothing it collected.
@@ -26,6 +26,7 @@ import {toldOn} from '../core/brief-sent.mjs';
 import {collectorFor,DEFAULT_TIMEOUT_MS} from '../core/brief-collectors.mjs';
 import {prepareMailSources} from '../core/brief-mail.mjs';
 import {sweepCalendars} from '../core/brief-calendar.mjs';
+import {collectPublisherDates,PUBLISHER_COLLECT_TIMEOUT_MS,WORLD_KINDS} from '../core/brief-world.mjs';
 
 // How much longer than the longest source a caller waits for a running collection.
 export const LOCK_MARGIN_MS=5000;
@@ -34,7 +35,7 @@ const zoneOf=store=>store.get('settings','installation')?.timezone||'UTC';
 const sentence=error=>scrubCredentials(String(error?.message||error||'It failed.').split('\n')[0]).trim().slice(0,300)||'It failed.';
 const errorKind=error=>typeof error?.kind==='string'&&/^[a-z][a-z0-9-]{0,31}$/.test(error.kind)?error.kind:'failed';
 // What a collector may add to its source's status: plain values, never item text (brief-collectors.mjs).
-const RESERVED=new Set(['source','label','kind','collected_at','ok','error_kind','error','count','left_out']);
+const RESERVED=new Set(['source','label','kind','collected_at','ok','error_kind','error','count','left_out','brief_timeout_retry_day']);
 function ownStatus(value){
  if(!value||typeof value!=='object'||Array.isArray(value))return {};
  let text;try{text=JSON.stringify(Object.fromEntries(Object.entries(value).filter(([key])=>!RESERVED.has(key))));}catch{return {};}
@@ -59,9 +60,9 @@ async function collectOne({store,query,provider,source,collector,previous,now,to
  finally{clearTimeout(timer);controller.abort();}
 }
 
-// Collects every enabled source, or those named in only. missing: only the sources not collected
-// today (the brief). Returns {ran, busy, results}: busy when another collection still ran after the
-// wait, results the status of each source collected now.
+// Collects every enabled source, or those named in only. With missing, collects sources not
+// collected today and today's timeouts that have not had a brief retry. Returns {ran, busy, results},
+// where busy means the other collection did not finish in time, and results lists what ran here.
 export async function collectAll({root,store=null,query=null,provider=null,now=new Date(),only=null,missing=false,waitMs=null}={}){
  store||=new Store(root,{device:machineDevice(root).id});query||=new QueryService(store);
  const zone=zoneOf(store),today=dayOf(now,zone);
@@ -71,15 +72,30 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
  const collectors=new Map(await Promise.all(wanted.map(async s=>[s.id,await collectorFor(s.kind).catch(()=>null)])));
  const longest=Math.max(DEFAULT_TIMEOUT_MS,...[...collectors.values()].filter(Boolean).map(c=>c.timeoutMs));
  const before=readStatus(store.root);
- const lock=await takeCollectLock(store.root,{waitMs:waitMs??longest+LOCK_MARGIN_MS});
+ const publisherWait=briefSources(store).some(s=>s.enabled!==false&&WORLD_KINDS.includes(s.kind))?PUBLISHER_COLLECT_TIMEOUT_MS:0;
+ const lock=await takeCollectLock(store.root,{waitMs:waitMs??longest+publisherWait+LOCK_MARGIN_MS});
  if(!lock)return {ran:false,busy:true,results:[]};
  try{
   pruneItems(store.root,{today,defined:briefSources(store).map(s=>s.id)});
   // A calendar removed, here or on another computer, leaves no link or copy behind (brief-calendar.mjs).
   try{sweepCalendars(store,{now:now.getTime()});}catch{}
   const status=readStatus(store.root);
-  // A caller that waited collects only what the run it waited for did not.
-  const todo=wanted.filter(s=>!(missing&&collectedOn(status[s.id],today,zone))&&!(lock.waited&&status[s.id]?.collected_at&&status[s.id].collected_at!==before[s.id]?.collected_at));
+  const retries=new Set((missing?wanted:[]).filter(({id})=>{
+   const entry=status[id];
+   return collectedOn(entry,today,zone)&&entry.ok===false&&entry.error_kind==='timeout'&&entry.brief_timeout_retry_day!==today;
+  }).map(s=>s.id));
+  // Claim the retry before making the request. A later collection cannot repeat it if this
+  // process stops mid-read, and a waiting brief rechecks the claim under the same lock.
+  if(retries.size){
+   for(const id of retries)status[id].brief_timeout_retry_day=today;
+   writeStatus(store.root,status);
+  }
+  // A caller that waited collects only what the other run did not, or a newly timed-out source.
+  const todo=wanted.filter(({id})=>{
+   const entry=status[id],at=entry?.collected_at;
+   const collectedWhileWaiting=lock.waited&&at&&at!==before[id]?.collected_at;
+   return retries.has(id)||(!collectedWhileWaiting&&!(missing&&collectedOn(entry,today,zone)));
+  });
   const runs=await Promise.all(todo.map(source=>collectOne({store,query,provider,source,collector:collectors.get(source.id),previous:status[source.id],now,today})));
   // A source disconnected while it was read keeps nothing (brief-items.mjs forgetSource).
   const defined=new Set(briefSources(store).map(s=>s.id)),results=[];
@@ -87,6 +103,7 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
   for(const run of runs){
    if(!defined.has(run.source))continue;
    const {items,own,collector_left_out=0,...entry}=run;
+   if(status[run.source]?.brief_timeout_retry_day===today)entry.brief_timeout_retry_day=today;
    if(entry.ok)try{
     const stored=addItems(store.root,{source:todo.find(s=>s.id===run.source),day:today,items,now});
     Object.assign(entry,{count:stored.count,left_out:stored.left_out+collector_left_out},own);
@@ -94,13 +111,14 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
    latest[run.source]=entry;results.push(entry);
   }
   writeStatus(store.root,latest);
+  try{await collectPublisherDates({store,today,only});}catch(error){console.error('The brief could not keep its publisher dates: '+sentence(error));}
   return {ran:true,busy:false,results};
  }finally{lock.release();}
 }
 
 // What the brief is given about its sources (core/briefing.mjs): it collects first every enabled
-// source not collected today, then reads each source's status and today's items. Nothing here
-// stops the brief: a collection that cannot run leaves the sources as they were, said in their status.
+// source not collected today and retries today's timeouts once, then reads each source's status
+// and today's items. A collection that cannot run leaves the sources as they were.
 //
 // AN ITEM IS TOLD ONCE (ticket 38, #1527). The mail window reaches back to the last good collection and
 // at least 24 hours (core/brief-mail.mjs windowStart), so two collections less than a day apart, a late

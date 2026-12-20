@@ -1,5 +1,6 @@
 ---
 name: morning-brief
+brief-carries: dates, next, going-out
 description: Show the person today's morning brief by running `godspeed-brief`, the notebook's own briefing, which also reaches them each morning when they switched it on in setup. Only where that command does not exist (a server's morning job) write the brief by hand into brief/YYYY-MM-DD.md, with what their watches found. The starter version every mission control ships with, which the person makes their own by asking you to change it. Use when the person asks for "today's brief", "my brief" or "the brief again", when a morning brief job without that command runs, when they answer a list of steps going out (in the brief, or in the daily round's morning message on a day without a brief) with "stop" or "stop" and a number, when they ask to put back a step the brief reported as done without asking, and when they ask to switch the morning brief on.
 ---
 
@@ -16,7 +17,9 @@ When `godspeed-brief` is a command you can run (where assistant wiring installed
 Run `godspeed-brief`, with no other word. It prints today's "Your morning briefing" if the
 notebook already saved it, or writes it once and prints it. Your answer is its text, word for word.
 When it prints nothing and succeeds, the notebook keeps today's briefing silent: say in one
-sentence that there is no briefing today. When it fails, give its one sentence and stop. Never write
+sentence that there is no briefing today. When it fails, it prints nothing: say in one sentence that
+today's brief is not ready yet and that you can try again in a few minutes, and stop. Never pass on
+an error message. Never write
 `brief/YYYY-MM-DD.md` by hand for "today's brief", "my brief" or "the brief again", and never
 add to or reword what it printed. Requests that overlap in time rely on the notebook's existing same-day check, which refuses a note it already saved today. The sections below on going out tonight, going out without asking,
 and switching it on still apply; everything else from "What to read" through "Your answer" is

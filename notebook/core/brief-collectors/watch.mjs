@@ -31,7 +31,10 @@ export function watchNews({store,query,now=new Date(),zone=zoneOf(store),today=d
  const span=newsWindow({previousBriefs:[...query.rows('notes').map(n=>({day:briefDayOf(n,zone),created_at:n.created_at})).filter(b=>b.day),...sentDaysBefore(sentRoot,today)],today});
  const aged=(row,c)=>c.state==='older'?{...row,age_label:c.age_label,published:c.published}:row;
  const observations=visibleRows(query,'watch_observations'),byId=new Map(observations.map(o=>[o.id,o]));
- const findings=JSON.parse(watchCommand({store,query},['queue']).result).map(f=>({row:{...f,found_at:f.created_at},...classify({published:byId.get(f.source_observation_id)?.comparison?.published,found_at:f.created_at},span,today,zone)}));
+ const findings=JSON.parse(watchCommand({store,query},['queue']).result).map(f=>{
+  const published=byId.get(f.source_observation_id)?.comparison?.published;
+  return {row:{...f,found_at:f.created_at,...(published?{published}:{})},...classify({published,found_at:f.created_at},span,today,zone)};
+ });
  const told=findings.filter(f=>f.state!=='stale').slice(0,1),chosen=told.map(f=>aged(f.row,f));
  const selected=new Set([...watch.map(t=>t.id),...chosen.map(f=>f.topic_id),...extraTopics]),latest=new Map();
  for(const source of observations.filter(o=>selected.has(o.topic_id)&&Date.parse(o.observed_at)<=Date.now()).sort((a,b)=>a.observed_at.localeCompare(b.observed_at)))latest.set(JSON.stringify([source.topic_id,source.url]),source);

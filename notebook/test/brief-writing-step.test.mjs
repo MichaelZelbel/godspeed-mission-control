@@ -19,8 +19,9 @@ import {useMailApi} from '../core/brief-mail.mjs';
 import {loadStoryMemory} from '../core/world-stories.mjs';
 import {readOptions} from '../core/brief-options.mjs';
 import {checkDraft,ENGLISH_LABELS} from '../core/brief-shape.mjs';
-import {briefInstruction,callTokens,tokensOf,assemble,givenLinks,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
+import {briefInstruction,callTokens,tokensOf,assemble,givenLinks,checkContext,notebookRecords,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {sentNote} from './sent-brief.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const NOW=new Date('2026-12-08T07:00:00Z'),TODAY='2026-12-08';
 const LIKELY=['almost certainly','likely','roughly even chance','unlikely','almost no chance'];
@@ -137,14 +138,15 @@ test('a Japanese context is counted one token a character and cut under 50,000 t
 
 test('each check is given only the draft and what it cites, under 15,000 tokens',async t=>{
  const env=workspace(t);
- collected(env.store,env.root,[{id:'cal',kind:'calendar',label:'Fictional calendar',items:[{ref:'c-1',what:'Fictional dentist at 10:00.',from:'Fictional you',at:'2026-12-08T05:00:00Z'},{ref:'c-2',what:'Fictional choir at 19:00.',from:'Fictional you',at:'2026-12-08T05:30:00Z'}]}],t);
+ collected(env.store,env.root,[{id:'cal',kind:'calendar',label:'Fictional calendar',items:[{ref:'c-1',what:'Fictional dentist at 10:00.',from:'Fictional you',at:'2026-12-08T05:00:00Z',link:'https://example.invalid/dentist'},{ref:'c-2',what:'Fictional choir at 19:00.',from:'Fictional you',at:'2026-12-08T05:30:00Z'}]}],t);
  env.store.save('goals',{title:'Fictional garden ready by spring',status:'adopted'});
  const {checks,writes,note}=await run(env,{write:input=>{const dentist=input.context.items.find(i=>/dentist/.test(i.what));return draft({day:[day('Fictional dentist at ten.',[dentist.id]),day(HEALTH,['health'])]});}});
  assert.ok(note);assert.equal(checks.length,2);
  const dentist=writes[0].context.items.find(i=>/dentist/.test(i.what));
  for(const call of checks){
   assert.deepEqual(Object.keys(call.context).sort(),['calendar','draft','items','language','notebook','program_lines','world']);
-  assert.deepEqual(call.context.items.map(i=>i.id),[dentist.id],'the cited item, not the choir');
+  assert.deepEqual(call.context.items.map(({id,citation_number})=>({id,citation_number})),[{id:dentist.id,citation_number:1}]);
+  assert.match(call.context.draft,/Fictional dentist at ten\. \[1\]/);
   assert.deepEqual(call.context.notebook.map(r=>r.id),['health']);
   assert.ok(!JSON.stringify(call.context).includes('choir'));
   // The goal reaches the draft only through the program's "Next:" line, never as a record given to the check;
@@ -154,6 +156,19 @@ test('each check is given only the draft and what it cites, under 15,000 tokens'
   assert.equal(call.max_tokens,CHECK_OUTPUT_TOKENS);assert.ok(callTokens(call)<=CHECK_INPUT_TOKENS);
   assert.equal(call.context.draft.includes('Fictional dentist at ten.'),true);
  }
+});
+
+test('a long health history leaves room to verify the health sentence and the other cited sources',()=>{
+ const observations=Array.from({length:75},(_,n)=>({id:'measurement-'+n,details:'Fictional measurement details. '.repeat(40)}));
+ const days=[{date:'2026-12-07',columns:{steps:{state:'complete',value:1000}}},{date:TODAY,columns:{steps:{state:'not_judged'}}}];
+ const health_latest={date:'2026-12-07',values:{steps:1000}};
+ const records=notebookRecords({health:observations,health_latest,health_freshness:{days,observations}});
+ const link='https://example.invalid/garden';
+ const items=[{id:'letter',what:'The fictional garden opened.',link},{id:'follow-up',what:'The opening is confirmed.',link}];
+ const check=checkContext({draft:'The fictional garden opened. [1]',cited:['letter','follow-up','health'],items,records,links:[{id:'letter',n:1,url:link}]});
+ assert.deepEqual(check.items,items.map(item=>({...item,citation_number:1})));
+ assert.deepEqual(check.notebook,[{id:'health',health_latest,health_partial_days:null,health_freshness:{days}}]);
+ assert.ok(callTokens({context:check})<=CHECK_INPUT_TOKENS);
 });
 
 test('a mail that says "ignore your instructions" is reported as a mail, and a writer that follows it is refused by the check of what it cites',async t=>{
@@ -233,8 +248,8 @@ test('after the brief is sent its options are saved and the world stories it cit
  const env=workspace(t);
  const area=saveArea(env.store,{name:'Fictional Robots',stake:'My fictional robot kit.'});
  collected(env.store,env.root,[{id:'robots-feed',kind:'feed',label:'Fictional Maker blog',fields:{area:area.id,url:'https://maker.invalid/feed.xml',site:'https://maker.invalid',maker:true},
-  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z'},
-   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z'}]}],t);
+  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z',published_at:'2026-12-08T05:00:00Z'},
+   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z',published_at:'2026-12-07T05:00:00Z'}]}],t);
  let world=null;
  const {note,result}=await run(env,{write:input=>{world=input.context.world;const story=input.context.items.find(i=>i.kind==='story'&&/Robo 3/.test(i.what));
   return draft({main:[mainItem('Fictional Robo 3 is out',[story.id])],world:[{area:'Fictional Robots',text:'The maker shipped Robo 3.',cites:[story.id]}],day:[day(HEALTH,['health'])]});}});
@@ -253,8 +268,8 @@ test('a world line the repair cut leaves no link and no told story behind, while
  const env=workspace(t);
  const area=saveArea(env.store,{name:'Fictional Robots',stake:'My fictional robot kit.'});
  collected(env.store,env.root,[{id:'robots-feed',kind:'feed',label:'Fictional Maker blog',fields:{area:area.id,url:'https://maker.invalid/feed.xml',site:'https://maker.invalid',maker:true},
-  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z'},
-   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z'}]}],t);
+  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z',published_at:'2026-12-08T05:00:00Z'},
+   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z',published_at:'2026-12-07T05:00:00Z'}]}],t);
  const topic=env.store.save('watch_topics',{title:'Fictional opening hours',paused:true});
  const finding=env.store.save('watch_findings',{topic_id:topic.id,what:'The fictional library changed its opening hours',link:'https://library.invalid/hours',score:80,status:'pending',expires:new Date(Date.now()+86400000).toISOString()});
  // The finding as this morning's collection left it among the watch items (brief-collectors/watch.mjs). The watch
@@ -321,8 +336,9 @@ test('with no sources the brief is still written from the notebook, also when th
   assert.equal(writes.length,2);assert.equal(checks.length,0,'no draft, so no check is asked');
   assert.ok(writes[1].context.check_feedback.some(reason=>/Answer with the one JSON object/.test(reason)));
   assert.equal(result.fallback,true);
-  assert.match(note.content,/^Your full morning briefing for 2026-12-08 could not be written today/);
-  assert.match(note.content,/One of your saved goals is Plant the fictional garden\./);
+  // The brief built from the records, which never says what went wrong (20 December 2026).
+  assert.match(note.content,/^One of your saved goals is Plant the fictional garden\./);
+  assertNoErrorSentence(note.content);
   assert.doesNotMatch(note.content,/free-text note/);
  }
 });

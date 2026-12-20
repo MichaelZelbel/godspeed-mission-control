@@ -79,11 +79,11 @@ const base=Date.parse(process.argv[1]+"T00:00:00Z"),days=process.argv[2].split("
 const date=n=>new Date(base+(n-1)*86400000).toISOString().slice(0,10);
 process.stdout.write(JSON.stringify({base:process.argv[1],mail_port:mailPort,days:days.map(n=>({n,day:date(n),at:n===1?new Date(now0).toISOString():date(n)+"T06:00:00Z",arrived:new Date(n===1?Math.max(Date.parse(date(n)+"T00:00:00Z"),Math.min(Date.parse(date(n)+"T04:00:00Z"),now0-1800000)):Date.parse(date(n)+"T04:00:00Z")).toISOString(),event_at:new Date(n===1?now0+7200000:Date.parse(date(n)+"T09:00:00Z")).toISOString(),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
 '
-# What the sources hold on morning <n> (argv: plan file, n, sources out, inbox out, calendar path, feed path):
+# What the sources hold on morning <n> (argv: plan file, n, sources out, inbox out, feed URL):
 # the calendar with that day's one event, the feed with story 1 and the new story of each day since, and the
 # inbox with every mail so far, each dated as it arrived (day 1 at most 30 minutes before the clock of morning 1, the others at 04:00 UTC of their own day).
 WEEK_SOURCES='
-const fs=require("fs"),[planFile,nText,sourcesOut,inboxOut]=process.argv.slice(1);
+const fs=require("fs"),[planFile,nText,sourcesOut,inboxOut,feedUrl]=process.argv.slice(1);
 const plan=JSON.parse(fs.readFileSync(planFile,"utf8")),n=Number(nText),today=plan.days.find(d=>d.n===n);
 const at=plan.days.findIndex(d=>d.n===n);
 const phrases=[
@@ -97,13 +97,14 @@ const stampAt=(iso,plus)=>new Date(Date.parse(iso)+plus).toISOString().replace(/
 const stamp=(day,time)=>day.replaceAll("-","")+"T"+time+"Z";
 const vevent=(d,i)=>`BEGIN:VEVENT\r\nUID:wom-event-${d.n}@example.invalid\r\nDTSTAMP:${stamp(plan.days[0].day,"000000")}\r\nDTSTART:${stampAt(d.event_at,0)}\r\nDTEND:${stampAt(d.event_at,1800000)}\r\nSUMMARY:${d.event} ${events[i]}\r\nEND:VEVENT\r\n`;
 const event_=()=>`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//scenario//week of mornings//EN\r\n${plan.days.slice(0,at+1).map(vevent).join("")}END:VCALENDAR\r\n`;
+const publisher=new URL(feedUrl).origin;
 const item=(d,i)=>{
  const published=new Date(Date.parse(d.arrived)).toUTCString();
  const first=i===0;
- return `<item><title>${d.story} ${stories[i]}</title><link>https://example.invalid/stories/${first?1:d.n}</link><guid>wom-story-${first?1:d.n}</guid><pubDate>${first?new Date(Date.parse(today.arrived)).toUTCString():published}</pubDate><description>${stories[i]}, told by the maker itself.</description></item>`;
+ return `<item><title>${d.story} ${stories[i]}</title><link>${publisher}/stories/${d.n}</link><guid>wom-story-${d.n}</guid><pubDate>${first?new Date(Date.parse(today.arrived)).toUTCString():published}</pubDate><description>${stories[i]}, told by the maker itself.</description></item>`;
 };
 const shown=plan.days.slice(0,at+1);
-const feed=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Makers of the week</title><link>https://example.invalid/</link><description>made up for a scenario</description>${shown.map(item).join("")}</channel></rss>`;
+const feed=`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Makers of the week</title><link>${publisher}/</link><description>made up for a scenario</description>${shown.map(item).join("")}</channel></rss>`;
 fs.writeFileSync(sourcesOut,JSON.stringify({"/work.ics":{status:200,type:"text/calendar",body:event_()},"/maker-feed.xml":{status:200,type:"application/rss+xml",body:feed}}));
 // The first day mail asks for a decision: its subject ends at a question mark and its marker stands in the body, so
 // the headline the brief makes of it (the first clause) never carries the marker of the mail into brief_answers.
@@ -282,7 +283,7 @@ week_morning() { # <n> <previous n, or none>
   day=$(week_day "$n")
   moment=$(week_moment "$n")
   phase "morning $n, $day, the clock at $moment"
-  "$NODE" -e "$WEEK_SOURCES" "$EVIDENCE/plan.json" "$n" "$EVIDENCE/.sources.json" "$EVIDENCE/.inbox.json" ||
+  "$NODE" -e "$WEEK_SOURCES" "$EVIDENCE/plan.json" "$n" "$EVIDENCE/.sources.json" "$EVIDENCE/.inbox.json" "$WEEK_FEED_URL" ||
     fail "the sources of morning $n could not be written"
   if [ "$previous" != none ]; then week_keep "$previous"; fi
   server_clock_at "$moment" "${WEEK_COMPOSE[@]}"

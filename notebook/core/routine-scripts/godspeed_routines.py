@@ -88,6 +88,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -338,11 +339,69 @@ def local_day(stamp, c):
         return str(stamp)[:10]
 
 
-BRIEF = re.compile(r"morning[\s_-]*brief", re.I)
-
-
 # The Morning brief that is the notebook's own briefing (#160, notebook-routines.mjs BRIEF_SCRIPT).
 BRIEF_SCRIPT = "godspeed-morning-brief.py"
+
+# WHAT A BRIEF CARRIES IS DECLARED, NEVER GUESSED FROM ITS NAME (20 December 2026). Until then any
+# job whose name, skill or prompt said "morning brief" counted as a brief that carries the dates,
+# the daily round's line and the steps going out, so a person's own job called "Morning brief"
+# silenced the deadline reminders and the daily round's line for a week on a real server while it
+# carried none of them. Now a job counts only when one of its skills says so in its SKILL.md
+# frontmatter, with all three: brief-carries: dates, next, going-out
+BRIEF_CARRIES = re.compile(r"^brief-carries[ \t]*:[ \t]*['\"]?([^'\"\r\n]*)", re.M)
+BRIEF_CARRIES_ALL = {"dates", "next", "going-out"}
+
+
+def skill_folders(c):
+    """The folders Hermes reads skills from: HERMES_HOME/skills, the skills.external_dirs of its
+    config.yaml, and the mission control's own skills folder, which is what Godspeed wires there."""
+    folders = [os.path.join(c["home"], "skills")]
+    try:
+        with open(os.path.join(c["home"], "config.yaml"), encoding="utf-8") as f:
+            text = f.read()
+        try:
+            import yaml
+            dirs = (((yaml.safe_load(text) or {}).get("skills") or {}).get("external_dirs")) or []
+        except ImportError:
+            block = re.search(r"^skills:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)", text, re.M)
+            line = re.search(r"^[ \t]+external_dirs:[ \t]*(.*)$", block.group(1), re.M) if block else None
+            listed = line.group(1).strip() if line else ""
+            if listed.startswith("["):
+                dirs = [d.strip().strip("\"'") for d in listed.strip("[]").split(",")]
+            else:
+                after = block.group(1)[line.end():] if line else ""
+                dirs = re.findall(r"^[ \t]+-[ \t]+['\"]?([^'\"\r\n]+)", after, re.M)
+        folders += [os.path.expanduser(str(d)) for d in (dirs if isinstance(dirs, list) else [dirs]) if str(d).strip()]
+    except Exception:
+        pass
+    folders.append(os.path.join(c["root"], "skills"))
+    return folders
+
+
+def skill_file(c, name):
+    """The SKILL.md of a skill by its folder's name, as Hermes finds it (a category folder may hold it)."""
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", str(name or "")):
+        return None
+    for folder in skill_folders(c):
+        for candidate in [os.path.join(folder, name, "SKILL.md")] + \
+                [os.path.join(folder, d, name, "SKILL.md") for d in (os.listdir(folder) if os.path.isdir(folder) else [])]:
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def carries_brief(c, job):
+    """Whether one of this job's skills declares that it carries the dates, the Next line and the steps going out."""
+    for name in [job.get("skill")] + list(job.get("skills") or []):
+        path = skill_file(c, name)
+        text = read(path) if path else ""
+        if not text.lstrip("\ufeff").startswith("---"):
+            continue
+        front = text.lstrip("\ufeff")[3:].split("\n---", 1)[0]
+        m = BRIEF_CARRIES.search(front)
+        if m and BRIEF_CARRIES_ALL <= {w.strip().lower() for w in m.group(1).split(",")}:
+            return True
+    return False
 
 
 def brief_today(c, day):
@@ -350,10 +409,11 @@ def brief_today(c, day):
     today). The brief carries the dates and the daily round's line itself (Teach It Once,
     Chapter 25), so the routines here never say the same thing twice in one morning.
 
-    Only the starter recipe's brief does that. The notebook's own briefing (BRIEF_SCRIPT, since
-    3 November 2026) carries neither the daily round's line nor the steps going out tonight unless
-    the person says stop, so beside it the daily round and the deadline reminders speak for
-    themselves: a step must never go out without its one chance to be stopped."""
+    Only a brief whose recipe declares it (carries_brief, the starter recipe's) does that. The
+    notebook's own briefing (BRIEF_SCRIPT, since 3 November 2026) does not carry the steps going out
+    tonight unless the person says stop, and any other job, whatever its name, is not known to carry
+    them, so beside it the daily round and the deadline reminders speak for themselves: a step must
+    never go out without its one chance to be stopped."""
     try:
         with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
             data = json.load(f)
@@ -364,10 +424,7 @@ def brief_today(c, day):
     for j in jobs:
         if not isinstance(j, dict) or j.get("enabled") is False or str(j.get("state") or "") in ("paused", "completed"):
             continue
-        if j.get("script") == BRIEF_SCRIPT:
-            continue
-        names = [j.get("skill") or ""] + list(j.get("skills") or []) + [j.get("name") or "", j.get("prompt") or ""]
-        if not any(BRIEF.search(str(n)) for n in names):
+        if j.get("script") == BRIEF_SCRIPT or not carries_brief(c, j):
             continue
         if local_day(j.get("last_run_at"), c) == day:
             ran = True
@@ -660,11 +717,15 @@ def due(c):
     return ("From your deadline reminders:\n" + "\n".join(said)) if said else ""
 
 
-# The exit status of a brief that could not be written and printed the sentence that says so
+# The exit status of a day on which not even the brief without AI could be built; it printed nothing
 # (scripts/morning-brief.mjs, BRIEF_FAILED).
 BRIEF_FAILED = 3
-# The sentences of a brief whose own program could not say why (brief-words.json, failure.timeout and
-# failure.failed), in English for a words table that cannot be read.
+# The second try after a crash or a run that was stopped, and the brief built without AI after that
+# (seconds). With LIMIT they stay inside Hermes' 9000 seconds and the two hours the delivery is watched.
+BRIEF_RETRY_LIMIT = 1800
+BRIEF_WITHOUT_AI_LIMIT = 600
+# What Settings, Routines says of a day nothing went out (brief-words.json, failure.timeout and
+# failure.failed), in English for a words table that cannot be read. Never sent to the chat.
 BRIEF_FALLBACK = {
     "timeout": "This morning's brief could not be written: it took too long and was stopped. Ask me for today's brief to try again.",
     "failed": "This morning's brief could not be written. Ask me for today's brief to try again; if it fails again, look at Settings, Routines.",
@@ -688,30 +749,64 @@ def brief_words(c, key):
 def brief(c):
     """The Morning brief routine: the notebook's own briefing, its words printed for Hermes to deliver.
 
-    A brief that cannot be written says so to the person (ticket 17, #1465). Until 2.0.0-beta.44 this
-    failed the run with an English sentence, which Hermes sent only to the computer. Now the brief's
-    program prints one sentence in the brief's language with its fix and exits BRIEF_FAILED; this
-    prints that sentence for Hermes to deliver like the brief, and keeps the run as failed, so
-    Settings, Routines shows it failed (starting-routines.mjs, routineStatus). When the program itself
-    crashed or ran out of time, it is asked for the sentence of that kind alone (--failed), which
-    writes no brief; when even that fails, the sentence comes from the words table here. Said once a
-    day: a second run that fails the same way stays quiet."""
+    A BRIEF NEVER BRINGS AN ERROR MESSAGE (20 December 2026). The brief's program writes it again or
+    builds it without AI when the AI fails (scripts/morning-brief.mjs). When the program itself crashes
+    or runs out of time, it runs once more (--again: a brief that run saved before it was stopped is
+    printed), and after that the brief is built without AI (--without-ai). Only when even that cannot be
+    built does nothing go out: the run is kept as failed, so Settings, Routines shows it
+    (starting-routines.mjs, routineStatus), and the program filed a repair item for Mission Control.
+    Every text this prints is a brief, and every brief earns its morning sticker once Telegram has
+    confirmed it (remember_morning_sticker)."""
     day = today(c)
     env = environment(c, day)
+    kind, last = "failed", None
+    for limit, again in ((LIMIT, []), (BRIEF_RETRY_LIMIT, ["--again"])):
+        try:
+            r = run([c["node"], c["brief"], "--routine-status", *again], c, env, timeout=limit)
+        except subprocess.TimeoutExpired:
+            kind, last = "timeout", None
+            continue
+        if r.returncode == 0:
+            return delivered_brief(c, day, r.stdout)
+        if r.returncode == BRIEF_FAILED:
+            return brief_failed(c, day, r, kind)
+        kind, last = "failed", r
+    log_last_line(last)
     try:
-        r = run([c["node"], c["brief"]], c, env, timeout=LIMIT)
-    except subprocess.TimeoutExpired:
-        return brief_failed(c, env, day, "timeout", None)
-    if r.returncode == 0:
-        if r.stdout.strip():
-            send_morning_sticker(c, day)
-        return r.stdout.strip()
-    if r.returncode == BRIEF_FAILED and r.stdout.strip():
-        return brief_failed(c, env, day, None, r)
-    return brief_failed(c, env, day, "failed", r)
+        k = run([c["node"], c["brief"], "--routine-status", "--without-ai", kind], c, env, timeout=BRIEF_WITHOUT_AI_LIMIT)
+    except Exception:
+        return brief_failed(c, day, None, kind)
+    if k.returncode == 0:
+        return delivered_brief(c, day, k.stdout)
+    return brief_failed(c, day, k, kind)
+
+
+def delivered_brief(c, day, stdout):
+    """A run that printed a brief (or nothing, for a brief already delivered today)."""
+    text = (stdout or "").strip()
+    if text:
+        remember_morning_sticker(c, day, text)
+    return text
+
+
+def log_last_line(result):
+    """Why, for the run's own log: the program's last line on stderr, never on stdout, which is the person's."""
+    lines = [l for l in ((result.stderr if result is not None else "") or "").splitlines() if l.strip()]
+    if lines:
+        sys.stderr.write(lines[-1].strip()[:300] + "\n")
+
+
+def brief_failed(c, day, result, kind="failed"):
+    """Nothing could be built today: nothing goes to the chat, and the run is kept as failed with the
+    sentence Settings, Routines shows (once a day, like every routine's failure)."""
+    log_last_line(result)
+    sentence = brief_words(c, "failure." + kind) or BRIEF_FALLBACK.get(kind) or BRIEF_FALLBACK["failed"]
+    went_wrong(c, "brief", day, sentence)
+    return ""
 
 
 BRIEF_STICKER = "godspeed-brief-sticker.json"
+BRIEF_STICKER_INTENT = "godspeed-brief-sticker-intent.json"
 STICKERS = "hermes-telegram-stickers"
 BRIEF_SCRIPT_NAME = "godspeed-morning-brief.py"
 _sticker_logged = set()
@@ -751,7 +846,21 @@ def brief_chat(c, env):
         with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
             data = json.load(f)
         jobs = data.get("jobs") if isinstance(data, dict) else data
-        job = next(j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME)
+        scripts = [j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME]
+        root = os.path.normcase(os.path.realpath(c["root"]))
+        here = [j for j in scripts if j.get("workdir") and os.path.normcase(os.path.realpath(j["workdir"])) == root]
+        try:
+            routines = json.loads((Path(c["root"]) / ".godspeed" / "notebook-routines.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            routines = {}
+        remembered = {j.get("id") for j in routines.get("jobs", []) if j.get("key") == "morning-brief"}
+        managed = [j for j in scripts if j.get("id") in remembered or (j in here and j.get("name") in ("Morning brief", "morning-brief"))]
+        if not managed:
+            managed = here if len(here) == 1 else scripts if len(scripts) == 1 and not scripts[0].get("workdir") else []
+        active = [j for j in managed if j.get("enabled") is not False and j.get("state") != "paused" and not j.get("paused_at")]
+        job = next((j for j in active if j.get("id") == routines.get("briefSenderId")), active[0] if active else None)
+        if job is None:
+            return None
     except Exception:
         return None
     for part in str(job.get("deliver") or "").split(","):
@@ -827,13 +936,43 @@ def sticker_config(c):
     return get
 
 
-def send_morning_sticker(c, day):
-    """Sends the current set's "morning" sticker, silently, to the chat the morning brief goes to, once
-    a day, just before the script prints the brief for Hermes to deliver. It is done here, in the script,
-    because the script runs on every path that delivers the brief (the gateway's ticker and the
-    notebook's own `hermes cron tick`), and the delivery wrappers of Hermes plugins run on only one.
-    Called only where a real brief is printed. The day is used up only by a sticker that was sent or
-    that the person switched off; a failed send tries again at the next run. Never fails the run."""
+def remember_morning_sticker(c, day, text):
+    """Only a full brief may earn a sticker. Keep its hash, never its words, until Telegram receives it."""
+    env = {**dotenv(c), **os.environ}
+    chat = brief_chat(c, env)
+    if not chat:
+        return
+    temp = None
+    try:
+        record = {"day": day, "chat": chat[0], "thread": chat[1], "hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=c["home"], delete=False) as f:
+            temp = f.name
+            json.dump(record, f)
+        os.replace(temp, os.path.join(c["home"], BRIEF_STICKER_INTENT))
+    except Exception as error:
+        sticker_note("intent", error)
+    finally:
+        if temp and os.path.exists(temp):
+            with contextlib.suppress(OSError):
+                os.unlink(temp)
+
+
+def confirmed_morning_sticker(c, chat, digest):
+    """Receipt-only entry point: both the original chat and the exact brief must match."""
+    path = Path(c["home"]) / BRIEF_STICKER_INTENT
+    day = today(c)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if record.get("day") != day or record.get("chat") != chat or record.get("hash") != digest:
+            return
+        path.unlink()  # One caller takes the matching intent. An uncertain sticker send is never retried.
+    except (OSError, ValueError, AttributeError):
+        return
+    send_morning_sticker(c, day, (chat, record.get("thread")))
+
+
+def send_morning_sticker(c, day, chat):
+    """Silently send the current set's morning sticker after the whole brief reaches Telegram."""
     try:
         path = os.path.join(c["home"], BRIEF_STICKER)
         try:
@@ -842,12 +981,13 @@ def send_morning_sticker(c, day):
                     return
         except Exception:
             pass
+        # Record the attempt before calling Telegram. A lost sticker receipt cannot safely be retried.
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"stickered": day}, f)
+        os.replace(path + ".tmp", path)
         env = dict(os.environ)
         for key, value in dotenv(c).items():
             env.setdefault(key, value)
-        chat = brief_chat(c, env)
-        if not chat:
-            return
         for key in ("TELEGRAM_BOT_TOKEN", "STICKERS_SET", "STICKERS_TAGS", "STICKERS_PLATFORMS", "STICKERS_CHAT", "STICKERS_API_BASE"):
             if env.get(key):
                 os.environ.setdefault(key, env[key])
@@ -857,48 +997,16 @@ def send_morning_sticker(c, day):
         except Exception as error:
             sticker_note("settings", error)
         outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat[0], thread_id=chat[1], silent=True))
-        if outcome == "sent" or outcome.startswith("off") or outcome == "unknown-tag":
-            with open(path + ".tmp", "w", encoding="utf-8") as f:
-                json.dump({"stickered": day}, f)
-            os.replace(path + ".tmp", path)
-        else:
+        if outcome != "sent" and not outcome.startswith("off") and outcome != "unknown-tag":
             sticker_note(outcome.split(":")[0], outcome)
     except Exception as error:
         sticker_note("raised", error)
 
 
-def brief_failed(c, env, day, kind, result):
-    # Why, for the run's own log: the program's last line on stderr, never on stdout, which is the person's.
-    lines = [l for l in ((result.stderr if result is not None else "") or "").splitlines() if l.strip()]
-    if lines:
-        sys.stderr.write(lines[-1].strip()[:300] + "\n")
-    if kind is None:
-        return went_wrong(c, "brief", day, result.stdout.strip())
-    sentence = ""
-    try:
-        k = run([c["node"], c["brief"], "--failed", kind], c, env, timeout=120)
-        if k.returncode == 0 and k.stdout.strip():
-            # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
-            send_morning_sticker(c, day)
-            return k.stdout.strip()
-        if k.returncode == BRIEF_FAILED:
-            sentence = k.stdout.strip()
-    except Exception:
-        pass
-    if not sentence:
-        sentence = brief_words(c, "failure." + kind) or BRIEF_FALLBACK[kind]
-    return went_wrong(c, "brief", day, sentence)
-
-
 def brief_delivery(c):
-    """The Brief delivery check (notebook/scripts/brief-delivery-check.mjs, ticket 17): every 10 minutes
-    for two hours after the brief, it sends the day's brief again when Hermes recorded that Telegram
-    did not take it, at most twice. It sends with `hermes send` itself and prints nothing."""
-    args = [c["node"], c["brief_delivery"]]
-    if c.get("hermes"):
-        args += ["--hermes", c["hermes"]]
+    """Records the delivery status on the saved brief. Hermes sends the brief."""
     try:
-        r = run(args, c, environment(c, today(c)), timeout=300)
+        r = run([c["node"], c["brief_delivery"]], c, environment(c, today(c)), timeout=300)
     except subprocess.TimeoutExpired:
         r = None
     if r is None or r.returncode != 0:
@@ -1712,3 +1820,9 @@ def main(kind):
         # UTF-8 whatever the console's code page: a curly quote must not end the run on Windows.
         sys.stdout.buffer.write((out + "\n").encode("utf-8"))
         sys.stdout.flush()
+
+
+if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--confirmed-morning-sticker":
+    # Managed store Python has no Hermes package on its cold subprocess path.
+    sys.path.insert(0, sys.argv[2])
+    confirmed_morning_sticker(config(), sys.argv[3], sys.argv[4])

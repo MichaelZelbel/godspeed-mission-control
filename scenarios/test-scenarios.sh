@@ -3040,6 +3040,11 @@ copy "$TMP/briefing-good" "$TMP/briefing-case"
 printf 'Your full morning briefing for 2026-11-02 could not be written today.\n' >"$TMP/briefing-case/brief-note.txt"
 refuses 'briefing: the note is the short fallback' briefing-breaks-a-rule "$TMP/briefing-case" 'short fallback'
 
+# Since 20 December 2026 the fallback says nothing of itself; its repair item still names it.
+copy "$TMP/briefing-good" "$TMP/briefing-case"
+printf 'repair-brief-line-abc\tneeds_review\tthe Charm Challenge line\tBANNED-WORD: Challenge\nrepair-brief-fallback-def\tneeds_review\tRepair the morning briefing of 2026-11-02: only the short fallback went out\tvoice\n' >"$TMP/briefing-case/repairs.txt"
+refuses 'briefing: a fallback that says nothing of itself is still the short fallback' briefing-breaks-a-rule "$TMP/briefing-case" 'short fallback'
+
 copy "$TMP/briefing-good" "$TMP/briefing-case"
 printf 'Review the fictional list today.\nCharm Challenge: day 1 of 21, 21 days to go.\n' >"$TMP/briefing-case/brief-note.txt"
 refuses 'briefing: the note carries the line that breaks the rules' briefing-breaks-a-rule "$TMP/briefing-case" \
@@ -4789,7 +4794,7 @@ sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/emergency-kit-checklist.md -
 passes 'a verified card whose result is a draft under drafts/' first-day "$FD/product-work-draft" 'answered today'
 copy "$FD/product-work-draft" "$FD/product-work-draft-thin"
 printf 'Water, food and a torch.\n' >"$FD/product-work-draft-thin/drafts/emergency-kit-checklist.md"
-refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'under work/, goals/, ideas/, drafts/'
+refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'kept in the workspace (at least 50 words'
 copy "$FD/product-work-draft" "$FD/product-work-draft-placeholder"
 printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
 refuses 'a draft under drafts/ that is a placeholder' first-day "$FD/product-work-draft-placeholder" 'no other work for the goal was verified'
@@ -4805,7 +4810,22 @@ copy "$FD/product-work-draft" "$FD/product-work-other-folder"
 mkdir -p "$FD/product-work-other-folder/notes"
 mv "$FD/product-work-other-folder/drafts/emergency-kit-checklist.md" "$FD/product-work-other-folder/notes/emergency-kit-checklist.md"
 sed -i 's#^CHECK: .*#CHECK: mc-check-written notes/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-other-folder/work/W-20261106-01.md"
-refuses 'a result in a folder the product does not keep results in' first-day "$FD/product-work-other-folder" 'under work/, goals/, ideas/, drafts/'
+passes 'a result kept in any folder of the workspace' first-day "$FD/product-work-other-folder" 'answered today'
+# The nightly of 20 December 2026: the work routine kept the checklist at the top of the workspace and its
+# check named it there; the brief named that work.
+copy "$FD/product-work-draft" "$FD/product-work-top"
+mv "$FD/product-work-top/drafts/emergency-kit-checklist.md" "$FD/product-work-top/household-emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written household-emergency-kit-checklist.md#' "$FD/product-work-top/work/W-20261106-01.md"
+passes 'a result kept at the top of the workspace' first-day "$FD/product-work-top" 'answered today'
+copy "$FD/product-work-top" "$FD/product-work-hidden"
+mkdir -p "$FD/product-work-hidden/.godspeed"
+mv "$FD/product-work-hidden/household-emergency-kit-checklist.md" "$FD/product-work-hidden/.godspeed/household-emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written .godspeed/household-emergency-kit-checklist.md#' "$FD/product-work-hidden/work/W-20261106-01.md"
+refuses 'a result in a hidden folder' first-day "$FD/product-work-hidden" 'no other work for the goal was verified'
+copy "$FD/product-work-top" "$FD/product-work-card"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written work/W-20261106-01.md#' "$FD/product-work-card/work/W-20261106-01.md"
+rm "$FD/product-work-card/household-emergency-kit-checklist.md"
+refuses 'a work card named as its own result' first-day "$FD/product-work-card" 'no other work for the goal was verified'
 copy "$FD/product-work" "$FD/product-work-no-result"
 rm "$FD/product-work-no-result/goals/playbooks/emergency-kit.md"
 refuses 'verified product work whose result was not kept' first-day "$FD/product-work-no-result" 'no other work for the goal was verified'
@@ -6546,10 +6566,23 @@ telegram_stickers_good() { # <folder>
  "waiting-question-again": {"delivered": true, "events": [
    {"kind": "text", "chat_id": "31415", "text": "Shall I also move the tests to Friday?", "buttons": ["Yes", "No"]}]},
  "morning-brief": {"delivered": true, "kept": "Good morning. The report is finished and the tests move to Friday.\n\nOne thing needs your yes today.", "events": [
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
    {"kind": "text", "chat_id": "31415", "text": "Cronjob Response: Morning brief\n\\-\\-\\-\n\nGood morning\\. The report is finished and the tests move to Friday\\.\n\nOne thing needs your yes today\\."}]},
  "morning-brief-again": {"delivered": true, "kept": "Good morning. A second brief on the same day, which brings no second sticker.", "events": [
    {"kind": "text", "chat_id": "31415", "text": "Cronjob Response: Morning brief\n\\-\\-\\-\n\nGood morning\\. A second brief on the same day, which brings no second sticker\\."}]},
+ "checked-morning-brief": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
+   {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
+   {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "text", "chat_id": "31415", "text": "The fictional library opened a new reading room\\."},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+ "checked-morning-fallback": {"fallback": true, "kept": "There are no fresh health observations to report.\n\nNext: Tell Godspeed one goal to work on today.", "repeat": [], "checks": [
+   {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
+   {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "text", "chat_id": "31415", "text": "There are no fresh health observations to report\\.\n\nNext: Tell Godspeed one goal to work on today\\."},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+ "checked-morning-refused": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
+   {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
+   {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "refused", "chat_id": "31415"}]},
  "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
 }
 JSON
@@ -6657,25 +6690,25 @@ refuses "a copy sticker that was not silent" telegram-stickers "$TS/question-lou
 copy "$TS/good" "$TS/brief-no-sticker"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief"].events = t["morning-brief"].events.filter(e => e.kind !== "sticker");
+  t["checked-morning-brief"].events = t["checked-morning-brief"].events.filter(e => e.kind !== "sticker");
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-no-sticker/turns.json"
-refuses "a morning brief that came without the morning sticker" telegram-stickers "$TS/brief-no-sticker" "did not reach Telegram as the morning sticker and then the brief"
+refuses "a confirmed morning brief that came without the morning sticker" telegram-stickers "$TS/brief-no-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
 copy "$TS/good" "$TS/brief-changed"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief"].events[1].text += " [[sticker:morning]]";
+  t["morning-brief"].events[0].text += " [[sticker:morning]]";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-changed/turns.json"
 refuses "a morning brief with a tag in its words" telegram-stickers "$TS/brief-changed" "a tag reached Telegram as text"
 copy "$TS/good" "$TS/brief-reworded"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief"].events[1].text = "Good morning\\.";
+  t["morning-brief"].events[0].text = "Good morning\\.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-reworded/turns.json"
 refuses "a morning brief whose words were changed" telegram-stickers "$TS/brief-reworded" "the morning brief's words were changed"
 copy "$TS/good" "$TS/brief-sticker-twice"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief-again"].events.unshift(t["morning-brief"].events[0]);
+  t["morning-brief-again"].events.unshift(t["checked-morning-brief"].events[1]);
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-twice/turns.json"
 refuses "a second brief the same day that brought a second sticker" telegram-stickers "$TS/brief-sticker-twice" "a second brief the same day brought a second morning sticker"
 copy "$TS/good" "$TS/brief-other-words"
@@ -6684,6 +6717,31 @@ node -e '
   t["morning-brief"].kept = "Another text than the brief.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-other-words/turns.json"
 refuses "a routine that kept other words than the case's brief" telegram-stickers "$TS/brief-other-words" "the morning brief's words were changed"
+copy "$TS/good" "$TS/brief-refused-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[1]);
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-refused-sticker/turns.json"
+refuses "a refused full brief that brought a sticker" telegram-stickers "$TS/brief-refused-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/fallback-no-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-fallback"].events = t["checked-morning-fallback"].events.filter(e => e.kind !== "sticker");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/fallback-no-sticker/turns.json"
+refuses "a brief built from the records that came without its sticker" telegram-stickers "$TS/fallback-no-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/fallback-error"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  const said = "The full morning brief could not be written today.";
+  t["checked-morning-fallback"].kept = said; t["checked-morning-fallback"].events[0].text = said.replace(/\./g, "\\.");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/fallback-error/turns.json"
+refuses "a brief built from the records that says it could not be written" telegram-stickers "$TS/fallback-error" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/brief-lost-source"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-brief"].checks[0].numbers = [1];
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-lost-source/turns.json"
+refuses "a full brief whose reviewer lost a source" telegram-stickers "$TS/brief-lost-source" "the real brief lost its sources, changed in delivery, or was sent twice"
 copy "$TS/good" "$TS/off-sticker"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
@@ -7790,8 +7848,8 @@ const J=n=>JSON.parse(fs.readFileSync(path.join(dir,n),"utf8"));
 const W=(n,o)=>fs.writeFileSync(path.join(dir,n),typeof o==="string"?o:JSON.stringify(o));
 const OWNER='"$BF_OWNER"';
 '
-# A folder as the acting part keeps it when every round worked: the brief of round A ends with the closing line, the
-# credit sentence is all round B's owner received, and the blocked bot is sent to three times in round C.
+# Older evidence: the brief ends with the closing line, the owner receives one credit sentence,
+# and round C records the two resends that the older delivery checker used to make.
 bf_good() { # <folder>
   rm -rf "$1"; mkdir -p "$1"
   node -e "$BF_PRELUDE"'
@@ -7844,7 +7902,62 @@ bf_case() { # <case> <words the verdict has to say> <js that spoils the folder>
 }
 BF_N=0
 bf_good "$BF-good"
-passes 'brief-failures-say-so: a folder where every round worked passes' brief-failures-say-so "$BF-good" 'the prewritten sentence'
+BF_PASS='missing sources were named, an AI out of credit still brought one real brief and no error sentence, and the saved brief stayed available when Telegram refused delivery'
+passes 'brief-failures-say-so: a legacy folder with its historic resends passes' brief-failures-say-so "$BF-good" "$BF_PASS"
+
+# Current evidence: the checker has no Telegram requests and the original stays available with a notice.
+BF_CURRENT="$BF-current"
+bf_good "$BF_CURRENT"
+node -e "$BF_PRELUDE"'
+const notice="Ich konnte nicht bestätigen, dass das heutige Morgenbriefing angekommen ist. Lies es auf der Startseite deines Notizbuchs oder frag mich danach.";
+const words=J("words.json");words["failure.delivery-unconfirmed"]={de:notice};W("words.json",words);
+for(const round of ["11","31","41"])W("tg-c-"+round+".json",J("tg-c-brief.json"));
+const kept=J("kept-c-brief.json");
+W("kept-c-41.json",{...kept,notice});
+W("day-file-c-41.json",{...kept,delivery_failed:"2026-12-11T09:41:00Z",not_delivered:notice});
+' "$BF_CURRENT"
+passes 'brief-failures-say-so: the saved brief stays available after an unconfirmed delivery' brief-failures-say-so "$BF_CURRENT" "$BF_PASS"
+# Since 20 December 2026: an AI out of credit still brings a real brief, built from the records, which opens
+# with the sentence on adding credit and carries no error sentence; the chat is not told any failure.
+BF_REAL="$BF-real-brief"; cp -R "$BF_CURRENT" "$BF_REAL"
+node -e "$BF_PRELUDE"'
+const words=J("words.json");
+words["without-ai.ai-credit"]={de:"Dein KI-Konto bei {provider} hat kein Guthaben mehr, darum habe ich dieses Briefing ohne die KI zusammengestellt. Lade dort Guthaben auf oder verbinde eine andere KI unter Settings, Your AI."};
+words["without-ai.ai-credit-unnamed"]={de:"Dein KI-Konto hat kein Guthaben mehr, darum habe ich dieses Briefing ohne die KI zusammengestellt. Lade dort Guthaben auf oder verbinde eine andere KI unter Settings, Your AI."};
+words["next.label"]={de:"Als Nächstes:"};
+W("words.json",words);
+const brief="Dein KI-Konto bei 127.0.0.1 hat kein Guthaben mehr, darum habe ich dieses Briefing ohne die KI zusammengestellt. Lade dort Guthaben auf oder verbinde eine andere KI unter Settings, Your AI.\n\nFür deine Gesundheit ist heute nichts Neues aufgezeichnet.\n\nAls Nächstes: Nenne mir ein Ziel und seinen ersten Schritt.";
+for(const name of ["tg-b-brief.json","tg-b-chat.json","tg-c-brief.json","tg-c-11.json","tg-c-31.json","tg-c-41.json"]){const t=J(name);t.sent[3].text=brief;W(name,t);}
+W("kept-b.json",{day:"2026-12-11",text:brief,fallback:true,delivery:"telegram"});
+W("ai-log.jsonl",[{t:900,message:"the brief that was refused"},{t:2000,message:"Hallo"},{t:3000,message:"Danke"}].map(x=>JSON.stringify(x)).join("\n")+"\n");
+' "$BF_REAL"
+passes 'brief-failures-say-so: an AI out of credit still brings one real brief that says what to do' brief-failures-say-so "$BF_REAL" "$BF_PASS"
+bf_real_case() { # <case> <words the verdict has to say> <js that spoils the folder>
+  local d="$BF-real-$((++BF_N))"
+  cp -R "$BF_REAL" "$d"
+  node -e "$BF_PRELUDE$3" "$d"
+  refuses "$1" brief-failures-say-so "$d" "$2"
+}
+bf_real_case 'brief-failures-say-so: a round B brief that carries a failure sentence is refused' 'carries an error sentence (failure.ai-credit)' \
+  'const t=J("tg-b-brief.json");t.sent[3].text+="\n\nDer Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei X hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.";W("tg-b-brief.json",t);'
+bf_real_case 'brief-failures-say-so: a round B brief that says its checks refused it is refused' 'carries an error sentence (checks)' \
+  'const t=J("tg-b-brief.json");t.sent[3].text+="\n\nThe checks refused both drafts.";W("tg-b-brief.json",t);'
+bf_real_case 'brief-failures-say-so: a round B brief that does not say how to add credit is refused' 'does not open with the sentence on adding credit' \
+  'const t=J("tg-b-brief.json");t.sent[3].text=t.sent[3].text.split("\n\n").slice(1).join("\n\n");W("tg-b-brief.json",t);'
+bf_real_case 'brief-failures-say-so: a round B brief without its next step is refused' 'has no "Als Nächstes:" line' \
+  'const t=J("tg-b-brief.json");t.sent[3].text=t.sent[3].text.replace(/\n\nAls Nächstes:.*$/s,"");W("tg-b-brief.json",t);'
+bf_real_case 'brief-failures-say-so: a round B that kept the day as failed is refused' 'says the brief failed' \
+  'const k=J("kept-b.json");k.failed=true;W("kept-b.json",k);'
+bf_real_case 'brief-failures-say-so: a round B chat request that carries a failure sentence is refused' 'request for "Hallo" carries an error sentence' \
+  'const l=fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").split("\n").filter(Boolean).map(x=>JSON.parse(x));l[1].message="[godspeed-brief] Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei X hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.\n\nHallo";W("ai-log.jsonl",l.map(x=>JSON.stringify(x)).join("\n")+"\n");'
+BF_UNEXPECTED_SEND="$BF-unexpected-send"; cp -R "$BF_CURRENT" "$BF_UNEXPECTED_SEND"
+node -e "$BF_PRELUDE"'
+const t=J("tg-c-41.json");t.requests.push({method:"sendMessage",authorized:true,chat_id:OWNER});W("tg-c-41.json",t);
+' "$BF_UNEXPECTED_SEND"
+refuses 'brief-failures-say-so: the current delivery checker must stay silent' brief-failures-say-so "$BF_UNEXPECTED_SEND" 'the delivery checker attempted to send the brief'
+BF_MISSING_NOTICE="$BF-missing-notice"; cp -R "$BF_CURRENT" "$BF_MISSING_NOTICE"
+cp "$BF_MISSING_NOTICE/kept-c-brief.json" "$BF_MISSING_NOTICE/kept-c-41.json"
+refuses 'brief-failures-say-so: the current saved brief needs its unconfirmed notice' brief-failures-say-so "$BF_MISSING_NOTICE" 'the saved brief has no notice that delivery was unconfirmed'
 bf_case 'brief-failures-say-so: a round A brief that names Gmail after the word for Read is refused' 'round A' \
   'const k=J("kept-a.json"),t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gelesen: dein","Gelesen: Gmail, dein");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A that never names Gmail among what was not read is refused' 'Gmail is missing after' \

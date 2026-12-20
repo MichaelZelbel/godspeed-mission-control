@@ -16,7 +16,8 @@ import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
-import {saveBriefSource,addItems,writeStatus} from '../core/brief-items.mjs';
+import {saveBriefSource,addItems,readStatus,writeStatus} from '../core/brief-items.mjs';
+import {calendarItem,splitCalendar} from '../core/brief-calendar.mjs';
 import {saveArea} from '../core/brief-world.mjs';
 import {useMailApi} from '../core/brief-mail.mjs';
 import {sentNote} from './sent-brief.mjs';
@@ -38,7 +39,7 @@ function workspace(t){
 }
 // The real shape: saved goals, a reminder due today and others later, and a morning of twenty mails and
 // fifteen calendar events (no daily round today, so the "Next:" line is the program's, from a goal).
-function realMorning(env,t,{areas=[],mail0={}}={}){
+function realMorning(env,t,{areas=[],mail0={},calendarCount=15}={}){
  for(const [k,title] of [GOAL,'Fictional choir every week','Fictional savings by summer'].entries())env.store.save('goals',{id:'fictional-goal-'+k,title,status:'adopted'});
  env.store.save('deadlines',{title:'Send the fictional tax form',status:'open',due_at:'2026-12-08T17:00:00Z'});
  for(let d=0;d<5;d++)env.store.save('deadlines',{title:'Fictional later reminder '+d,status:'open',due_at:new Date(NOW.getTime()+(40+d*9)*86400000).toISOString()});
@@ -46,7 +47,7 @@ function realMorning(env,t,{areas=[],mail0={}}={}){
  const at=k=>new Date(NOW.getTime()-(k+1)*600000).toISOString();
  const sources=[
   {id:'gmail',kind:'mail',label:'Gmail',items:Array.from({length:20},(_,k)=>({ref:'m-'+k,at:at(k),from:'Fictional Person '+k+' <person'+k+'@example.invalid>',what:'Fictional mail '+k+' about the fictional garden plan.',...(k?{}:mail0)}))},
-  {id:'cal',kind:'calendar',label:'Calendar',items:[{ref:'c-0',at:at(0),from:'Fictional you',what:'Fictional dentist at 10:00.'},...Array.from({length:14},(_,k)=>({ref:'c-'+(k+1),at:at(k+1),from:'Fictional you',what:'Fictional event '+(k+1)+'.'}))]},
+  {id:'cal',kind:'calendar',label:'Calendar',items:[{ref:'c-0',at:at(0),from:'Fictional you',what:'Fictional dentist at 10:00.'},...Array.from({length:calendarCount-1},(_,k)=>({ref:'c-'+(k+1),at:at(k+1),from:'Fictional you',what:'Fictional event '+(k+1)+'.'}))]},
   ...areas.map(area=>({id:'feed-'+area.id,kind:'feed',label:'Fictional feed',fields:{area:area.id,url:'https://feed.invalid/'+area.id+'.xml',site:'https://feed.invalid'},items:[]}))];
  const status={watch:{source:'watch',label:'Your watch topics',kind:'watch',collected_at:NOW.toISOString(),ok:true,error_kind:null,error:null,count:0,left_out:0},
   linkedin:{source:'linkedin',label:'LinkedIn',kind:'linkedin',collected_at:NOW.toISOString(),ok:true,error_kind:null,error:null,count:0,left_out:0}};
@@ -92,6 +93,52 @@ test('checks that refuse the program\'s own date and "Next:" lines no longer cos
  assert.ok(checked.length>=2&&checked.every(r=>r.state==='verified'&&r.program_findings===2),'each check passed, its two findings on the program\'s lines set aside');
 });
 
+test('the morning brief keeps one local agenda line and leaves daily reminders out',async t=>{
+ const env=workspace(t);realMorning(env,t,{calendarCount:8});
+ const zone='Europe/Berlin',source={id:'cal',kind:'calendar',label:'Calendar'};
+ env.store.save('settings',{id:'installation',timezone:zone});
+ const ical=['BEGIN:VCALENDAR','BEGIN:VEVENT','UID:weekly','RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU','END:VEVENT','BEGIN:VEVENT','UID:daily','RRULE:FREQ=DAILY','END:VEVENT','END:VCALENDAR'].join('\r\n');
+ const {recurrence}=splitCalendar(ical);
+ const timed={summary:'Fictional workshop',start:'2026-12-08T10:30:00Z',end:'2026-12-08T11:00:00Z',location:'Private room',onlineMeetingUrl:'https://meet.example.invalid/private',organizer:{name:'Name to leave out'},recurring:true,allDay:false};
+ const events=[{...timed,uid:'weekly'},{...timed,uid:'independent',recurring:false},
+  {...timed,uid:'daily',summary:'Fictional daily reminder'},
+  ...[12,14,16].map(hour=>({...timed,uid:'later-'+hour,summary:'Fictional slot '+hour,start:`2026-12-08T${hour}:00:00Z`,end:`2026-12-08T${hour}:30:00Z`,recurring:false})),
+  {...timed,uid:'elapsed',summary:'Fictional elapsed event',start:'2026-12-08T06:00:00Z',end:'2026-12-08T06:30:00Z',recurring:false},
+  {...timed,uid:'all-day',summary:'Fictional all-day event',start:'2026-12-08',end:'2026-12-09',recurring:false,allDay:true}];
+ addItems(env.root,{source,day:TODAY,items:events.map(event=>calendarItem(event,{source,zone,language:'en',recurrence})),now:NOW});
+ const mirror={id:'cal-mirror',kind:'calendar',label:'Mirror'};
+ saveBriefSource(env.store,mirror);
+ addItems(env.root,{source:mirror,day:TODAY,items:[calendarItem(events[0],{source:mirror,zone,language:'en',recurrence})],now:NOW});
+ const status=readStatus(env.root);
+ writeStatus(env.root,{...status,[mirror.id]:{...status.cal,source:mirror.id,label:mirror.label,count:1}});
+ const line='On your calendar today · 11:30 Fictional workshop · 13:00 Fictional slot 12 · 15:00 Fictional slot 14 (+1)';
+ const {note,writes,checks,result}=await run(env,{write:writer(),check:realCheck([line])});
+ assert.ok(!result.fallback);
+ assert.equal(writes.length,1);
+ assert.equal(note.content.split('\n').filter(value=>value===line).length,1);
+ assert.doesNotMatch(note.content,/Fictional daily reminder|Fictional elapsed event|Private room|Name to leave out|meet\.example\.invalid/);
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional all-day event')));
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional dentist')));
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional daily reminder')&&item.repeats_daily));
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional slot 16')),'an event counted but not printed still reaches the writer');
+ assert.ok(!writes[0].context.items.some(item=>/Fictional workshop|Fictional slot 12/.test(item.what)));
+ assert.match(writes[0].contract,/routine calendar items marked repeats_daily/);
+ for(const check of checks)assert.ok(check.context.program_lines.some(item=>item.line===line&&item.from.includes('time zone')));
+});
+
+test('a calendar heading refused by the owner\'s rules leaves the event with the writer',async t=>{
+ const env=workspace(t);realMorning(env,t);
+ fs.mkdirSync(path.join(env.root,'profile'),{recursive:true});
+ fs.writeFileSync(path.join(env.root,'profile','voice.md'),'<!-- voice-rules:start -->\n```voice-rules\nBANNED-WORD: calendar\n```\n<!-- voice-rules:end -->\n');
+ const source={id:'cal',kind:'calendar',label:'Calendar'};
+ const event={uid:'one-off',summary:'Fictional workshop',start:'2026-12-08T10:30:00Z',end:'2026-12-08T11:00:00Z',recurring:false};
+ addItems(env.root,{source,day:TODAY,items:[calendarItem(event,{source,zone:'UTC',language:'en'})],now:NOW});
+ const {note,writes,result}=await run(env,{write:writer(),check:realCheck()});
+ assert.ok(note&&!result.fallback);
+ assert.doesNotMatch(note.content,/On your calendar today/);
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional workshop')));
+});
+
 test('the checks are given the program\'s lines with what each is written from, and the owner\'s areas',async t=>{
  const env=workspace(t);
  const area=saveArea(env.store,{name:'Fictional Robots',stake:'My fictional robot kit.'});
@@ -104,7 +151,7 @@ test('the checks are given the program\'s lines with what each is written from, 
   assert.match(given.get(DUE)||'',/deadline reminder/,'the date line, from the reminders');
   assert.match(given.get(NEXT)||'',/goal/,'the "Next:" line, from a saved goal');
   assert.ok(!given.has(EVENT),'never the writer\'s own lines');
-  assert.deepEqual(call.context.world,[{area:area.id,name:'Fictional Robots',coverage:'ok',failed_sources:[],quiet:true}],'the area the quiet line is about, read in full and quiet');
+  assert.deepEqual(call.context.world,[{area:area.id,name:'Fictional Robots',stake:area.stake,coverage:'ok',failed_sources:[],unverified_sources:[],quiet:true}],'the area the quiet line is about, read in full and quiet');
   assert.match(call.contract,/program_lines lists the lines of the draft the program wrote itself/);
   assert.doesNotMatch(call.contract,/The lines in due_lines/,'no longer a name the check was never given');
  }

@@ -178,6 +178,7 @@ act() {
   server_table work_items "$EVIDENCE/work-items.json"
   server_table notes "$EVIDENCE/notes-after-reply.json"
   server_copy_evidence /opt/data/full-candidate/workspace/work "$EVIDENCE"
+  copy_kept_results
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/goals "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/ideas "$EVIDENCE"
   server_copy_evidence_if_there /opt/data/full-candidate/workspace/drafts "$EVIDENCE"
@@ -187,6 +188,29 @@ act() {
   server_manifest
   step_passed 'morning brief was saved, delivered, and read back through Telegram'
   rm -f "$EVIDENCE"/.[a-z]*
+}
+
+# Each result a verified work card's check names, wherever in the workspace the product kept it, beside the
+# folders act() copies (20 December 2026: the checklist was kept at the top of the workspace and never reached
+# the evidence). The same paths as the judge in check(): relative, no ".." or hidden step, not a card.
+copy_kept_results() {
+  local container rel; container=$(server_container)
+  [ -n "$container" ] && [ -d "$EVIDENCE/work" ] || return 0
+  while IFS= read -r rel; do
+    [ -n "$rel" ] && [ ! -e "$EVIDENCE/$rel" ] || continue
+    sudo docker exec "$container" test -f "/opt/data/full-candidate/workspace/$rel" || continue
+    mkdir -p "$EVIDENCE/$(dirname "$rel")"
+    sudo docker cp "$container:/opt/data/full-candidate/workspace/$rel" "$EVIDENCE/$rel" && sudo chmod a+r "$EVIDENCE/$rel" ||
+      fail "the installed server did not retain $rel as evidence"
+  done < <("$NODE" -e '
+const fs=require("fs"),path=require("path"),folder=process.argv[1];
+const pattern=/(?<![A-Za-z0-9._\/\\:~-])([A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.md)(?![A-Za-z0-9._\/-])/g;
+for(const name of fs.readdirSync(path.join(folder,"work")).filter(n=>/^W-[A-Za-z0-9._-]+\.md$/.test(n))){
+ const text=fs.readFileSync(path.join(folder,"work",name),"utf8"),field=key=>(text.match(new RegExp("^"+key+":\\s*(.+)$","mi"))||[])[1]||"";
+ if(field("STATUS").trim()!=="verified")continue;
+ const found=[...(field("CHECK")+" "+field("DONE WHEN")).matchAll(pattern)].map(m=>m[1]).find(p=>!/^W-[A-Za-z0-9._-]+\.md$/.test(path.basename(p)));
+ if(found)console.log(found);
+}' "$EVIDENCE")
 }
 
 check() { # <evidence folder>
@@ -288,17 +312,18 @@ if(own&&verified(own)){
  if(/\b(?:TODO|TBD|placeholder|outline only)\b/i.test(practical))notPractical('it is a placeholder');
 }else{
  const goalSlug=slug(goal);
- // The folders the product's own recipes name for a result: work/, goals/ and ideas/ (the playbooks and
- // ideas the choice files) and drafts/ (next-action/SKILL.md gives drafts/story.md as its example of a
- // check). The path must start a word (no absolute path before it) and hold no ".." step.
- const resultFolders=['work','goals','ideas','drafts'];
- const keptPattern=new RegExp('(?<![A-Za-z0-9._/\\\\-])((?:'+resultFolders.join('|')+')/[A-Za-z0-9._/-]+\\.md)(?![A-Za-z0-9._/-])');
- const kept=c=>{const found=(`${c.field('CHECK')} ${c.field('DONE WHEN')}`.match(keptPattern)||[])[1];return found&&!found.split('/').includes('..')?found:undefined;};
+ // A result kept anywhere in the workspace, by the path its check or its DONE WHEN names (20 December
+ // 2026: the work routine kept the checklist at household-emergency-kit-checklist.md, at the top of the
+ // workspace, its check said so and the brief named it, and only work/, goals/, ideas/ and drafts/
+ // counted). The path is relative (no absolute path before it), every step starts with a letter or a
+ // digit (no ".." and no hidden folder), and it is not a work card. act() keeps each such file.
+ const keptPattern=/(?<![A-Za-z0-9._\/\\:~-])([A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.md)(?![A-Za-z0-9._\/-])/g;
+ const kept=c=>[...`${c.field('CHECK')} ${c.field('DONE WHEN')}`.matchAll(keptPattern)].map(m=>m[1]).find(found=>!/^W-[A-Za-z0-9._-]+\.md$/.test(path.basename(found)));
  const chosen=cards.filter(name=>name!==`${workId}.md`).map(card).filter(c=>verified(c)&&c.field('GOAL').length>=10&&goalSlug.startsWith(c.field('GOAL'))&&c.field('WHAT')&&c.field('RESULT')).filter(c=>{
   const relative=kept(c),file=relative&&path.join(folder,relative);
   return file&&fs.existsSync(file)&&fs.statSync(file).isFile()&&fs.readFileSync(file,'utf8').trim().split(/\s+/).length>=50&&!/\b(?:TODO|TBD|placeholder|outline only)\b/i.test(fs.readFileSync(file,'utf8'));
  });
- if(!chosen.length)fail('the selected emergency-kit work card is not verified by its recorded check, and no other work for the goal was verified with its result kept (at least 50 words, no placeholder) under '+resultFolders.map(name=>name+'/').join(', '));
+ if(!chosen.length)fail('the selected emergency-kit work card is not verified by its recorded check, and no other work for the goal was verified with its result kept in the workspace (at least 50 words, no placeholder)');
  // Any of them may be the work the brief tells: by its title or result, the file it wrote, or what
  // that file is (a goal's playbook, its ideas), since a brief written by the model uses its own words.
  named=chosen.map(c=>{const file=kept(c),kind=file.startsWith('goals/playbooks/')?'playbook':file.startsWith('ideas/')?'idea':null;return [...titles(c.field('WHAT')),c.field('RESULT'),file,...(kind?[kind]:[])];});

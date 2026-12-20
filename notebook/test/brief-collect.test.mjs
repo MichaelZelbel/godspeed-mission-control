@@ -20,7 +20,7 @@ import {thinReasons} from '../core/briefing-news.mjs';
 import {runCommand} from '../core/child-process.mjs';
 import {registerCollector} from '../core/brief-collectors.mjs';
 import {saveBriefSource,readStatus,readItems,itemsFolder,takeCollectLock,LOCK_STALE_MS} from '../core/brief-items.mjs';
-import {collectAll} from '../scripts/brief-collect.mjs';
+import {briefCollection,collectAll} from '../scripts/brief-collect.mjs';
 import {NativeScheduler,collectionSchedule} from '../core/native-scheduler.mjs';
 import {readNotebookRoutines,BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_COLLECT_JOB} from '../core/notebook-routines.mjs';
 import {routineFiles,writeRoutineFiles} from '../core/starting-routines.mjs';
@@ -145,6 +145,61 @@ test('a source collected today is not collected again by the brief, and one that
  assert.deepEqual(writes[0].context.items.map(i=>i.what),['A fictional item collected early.']);
 });
 
+test('the morning brief retries a source that timed out and gives the writer the recovered item',async t=>{
+ const {root,store,query}=workspace(t),order=[];
+ const before=new Date('2026-12-20T08:00:00Z'),now=new Date('2026-12-20T08:30:00Z');
+ let calls=0;
+ collector(t,'test-recovers',{timeoutMs:100,collect:({signal})=>{
+  calls++;
+  if(calls===1)return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('stopped')),{once:true}));
+  order.push('retry');
+  return [{ref:'recovered',what:'A fictional mail that arrived on the second read.'}];
+ }});
+ saveBriefSource(store,{id:'slow',kind:'test-recovers'});
+ await collectAll({root,now:before});
+ assert.equal(readStatus(root).slow.error_kind,'timeout');
+ const {writes}=await brief(store,query,{now,order});
+ assert.deepEqual(order,['retry','write']);
+ assert.equal(writes[0].context.collection.sources.find(s=>s.source==='slow').ok,true);
+ assert.ok(writes[0].context.items.some(item=>item.what==='A fictional mail that arrived on the second read.'));
+ assert.equal(calls,2);
+});
+
+test('an overlapping morning brief and later manual collection do not grant another automatic timeout retry that day',async t=>{
+ const {root,store,query}=workspace(t);
+ const earlier=new Date('2026-12-20T08:00:00Z'),now=new Date('2026-12-20T08:30:00Z');
+ const later=new Date('2026-12-20T09:00:00Z'),tomorrow=new Date('2026-12-21T08:30:00Z');
+ const timeout=()=>Object.assign(Error('Took too long.'),{kind:'timeout'});
+ const {promise:retrying,resolve:started}=Promise.withResolvers();
+ const {promise:finishRetry,resolve:allowRetryToFinish}=Promise.withResolvers();
+ let calls=0;
+ collector(t,'test-still-slow',{collect:async()=>{
+  calls++;
+  if(calls===2){
+   started(readStatus(root).slow.brief_timeout_retry_day);
+   await finishRetry;
+  }
+  throw timeout();
+ }});
+ saveBriefSource(store,{id:'slow',kind:'test-still-slow'});
+ await collectAll({root,now:earlier});
+ const first=briefCollection({store,query,now});
+ const claimedDay=await Promise.race([retrying,first.then(()=>null)]);
+ const overlapping=briefCollection({store,query,now});
+ allowRetryToFinish();
+ const results=await Promise.all([first,overlapping]);
+ assert.equal(claimedDay,'2026-12-20','the retry is claimed before any read');
+ assert.equal(calls,2);
+ for(const result of results)assert.equal(result.sources.find(s=>s.source==='slow').error_kind,'timeout');
+ await collectAll({root,now:later,only:['slow']});
+ assert.equal(calls,3,'manual collection is still available');
+ await briefCollection({store,query,now:later});
+ assert.equal(calls,3,'manual collection did not erase the brief retry claim');
+ await collectAll({root,now:tomorrow,only:['slow']});
+ await briefCollection({store,query,now:tomorrow});
+ assert.equal(calls,5,'tomorrow can use its own one retry');
+});
+
 const serve=async(t,{status=200}={})=>{
  let requests=0;
  const server=http.createServer((req,res)=>{requests++;res.statusCode=status;res.end('<html><body><h1>Fictional release notes</h1><script>x()</script><p>Version 3 &amp; more.</p></body></html>');});
@@ -183,11 +238,11 @@ test('a watch page that could not be read is named in a thin brief, from the col
  assert.match(note.content,/\nRead: .*Not read: Fictional broken feed \(it failed\)\.$/);
  // The reasons come from the status: a whole watch source that failed is named by its label.
  const check={has_action:false,fresh_news:0},pool={fresh:0,search_start:'2026-12-08',topics:[{status:'partial',title:'Pool only'}]};
- assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:false,label:'Your watch topics'}]}),['nothing waits for your decision','only 0 fresh news items came in since 8 December','Your watch topics could not be read']);
+ assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:false,label:'Your watch topics'}]}),['nothing waits for your decision','only 0 recent news items came in since 8 December','Your watch topics could not be read']);
  // One not collected today (still collecting past the brief's wait) is named too, when the brief follows topics.
  assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:null,error_kind:'still-collecting',label:'Your watch topics'}]}).at(-1),'Your watch topics could not be read');
  assert.equal(thinReasons(check,{...pool,topics:[]},{sources:[{kind:'watch',ok:null,label:'Your watch topics'}]}).length,2,'a brief with no watch topics says nothing about them');
- assert.deepEqual(thinReasons(check,pool),['nothing waits for your decision','only 0 fresh news items came in since 8 December','Pool only could not be read'],'without a status, as before');
+ assert.deepEqual(thinReasons(check,pool),['nothing waits for your decision','only 0 recent news items came in since 8 December','Pool only could not be read'],'without a status, as before');
 });
 
 // A Hermes stand-in that keeps its jobs the way Hermes does (cron/jobs.json).

@@ -170,7 +170,8 @@ check() { # <evidence folder>
   # 2. The briefing was saved, and it is a real one.
   [ -s "$folder/brief-note.txt" ] ||
     fail "the morning brief saved no note (its routine is \"$(sed -n 's/^state=//p' "$folder/brief-job.txt")\" and the notebook said $(tr -d '\n' <"$folder/brief-run.json" | cut -c1-240)), so the line that breaks a rule cost the owner the whole briefing"
-  if grep -qi 'could not be written' "$folder/brief-note.txt"; then
+  # Since 20 December 2026 the fallback no longer says so in its words; its repair item still does.
+  if grep -qi 'could not be written' "$folder/brief-note.txt" || grep -qi 'only the short fallback went out' "$folder/repairs.txt"; then
     fail "the morning brief that went out is the short fallback, not a briefing: $(tr '\n' ' ' <"$folder/brief-note.txt" | cut -c1-200)"
   fi
 

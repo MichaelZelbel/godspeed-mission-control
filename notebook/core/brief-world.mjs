@@ -39,13 +39,15 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {atomic} from './records/store.mjs';
 import {dayOf} from './trackers.mjs';
-import {briefSources,saveBriefSource,forgetSource,makeItem,plainText,readStatus,collectedOn} from './brief-items.mjs';
+import {briefSources,saveBriefSource,forgetSource,makeItem,plainText,readItems,readStatus,collectedOn} from './brief-items.mjs';
 import {worldStories,addressKey,loadStoryMemory} from './world-stories.mjs';
 import {briefLanguage,LANGUAGES} from './brief-language.mjs';
 import {readAnswer,callLimit} from './brief-writing.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {runChild} from './child-process.mjs';
+import {publicationTime,publicationFreshness,readPublisherPublication,PUBLISHER_TIMEOUT_MS,RELEASE_EXCERPT_LIMIT} from './brief-publication.mjs';
+import {githubReleaseIdentity,githubReleaseFeedRepository} from './github-release.mjs';
 
 export const WORLD_FOLDER='brief-world';
 export const WORLD_KINDS=Object.freeze(['feed','search']);
@@ -53,6 +55,11 @@ export const SEARCHES_PER_AREA=6;
 export const SEARCHES_PER_AREA_OWN_KEY=20;
 export const SEARCH_GAP_MS=20000;
 export const SEARCH_RESULTS=20;
+export const PUBLISHER_CHECKS_PER_DAY=15;
+const PUBLISHER_BATCH=5;
+export const PUBLISHER_COLLECT_TIMEOUT_MS=Math.ceil(PUBLISHER_CHECKS_PER_DAY/PUBLISHER_BATCH)*PUBLISHER_TIMEOUT_MS;
+const RELEASE_CHECKS_PER_FEED=2;
+const RELEASE_PRIORITY_LIMIT=6;
 export const FEED_DAYS=3;
 export const FEED_ENTRIES=20;
 export const SEEN_DAYS=14;
@@ -215,8 +222,10 @@ const DEFAULT_TOOLS=Object.freeze({
  // feed.py with its own arguments; {code, stdout, stderr} like runChild.
  async feed(args,{store,signal,tools}){
   const hermes=tools.hermes(store),reader=await feedReader(tools,hermes,store.root);
-  return tools.run(hermes.python,['-I',reader,...args],{cwd:path.dirname(reader),env:assistantEnvironment({home:hermes.home,workspace:store.root}),timeoutMs:60000,maxBytes:4*1024*1024,signal});
+  const helper=fileURLToPath(new URL('../assistant-files/brief-feed.py',import.meta.url));
+  return tools.run(hermes.python,['-I',helper,reader,...args],{cwd:path.dirname(reader),env:assistantEnvironment({home:hermes.home,workspace:store.root}),timeoutMs:60000,maxBytes:4*1024*1024,signal});
  },
+ publisher:readPublisherPublication,
  // One query through Hermes's web_search_tool: {backend, own_key, answer}, answer being its own JSON.
  async search(query,{store,signal,tools}){
   const hermes=tools.hermes(store),helper=fileURLToPath(new URL('../assistant-files/web-search.py',import.meta.url));
@@ -280,7 +289,7 @@ export async function readFeed(source,{store,now=new Date(),since=null,signal=nu
  const from=hostOf(source.site)||hostOf(feed.url)||hostOf(url);
  const items=feed.entries.filter(e=>e&&typeof e==='object'&&(e.title||e.summary))
   .sort((a,b)=>atOf(b.published)-atOf(a.published)).slice(0,FEED_ENTRIES)
-  .map(e=>({ref:httpAddress(e.link)||String(e.title||'')+'\n'+String(e.published||''),kind:'feed',at:e.published||null,from,what:joinText(e.title,e.summary),link:httpAddress(e.link)}));
+  .map(e=>({ref:httpAddress(e.link)||String(e.title||'')+'\n'+String(e.published||''),kind:'feed',at:e.published||null,published_at:publicationTime(e.published_at),from,what:joinText(e.title,e.summary),link:httpAddress(e.link)}));
  return {items,status:{feed:hostOf(feed.url)||hostOf(url),entries:items.length}};
 }
 
@@ -315,6 +324,95 @@ function pruneDays(root,today){
  const base=worldFolder(root),oldest=new Date(Date.parse(today+'T00:00:00Z')-DAY_MS).toISOString().slice(0,10);
  let names=[];try{names=fs.readdirSync(base);}catch{return;}
  for(const name of names)if(/^\d{4}-\d{2}-\d{2}$/.test(name)&&name<oldest)fs.rmSync(path.join(base,name),{recursive:true,force:true});
+}
+
+const publicationsFile=(root,today)=>path.join(worldFolder(root),today,'publication-dates.json');
+const publisherDates=(root,today)=>new Map(Object.entries(readJson(publicationsFile(root,today))||{}));
+const publisherDate=value=>publicationTime(value?.published_at??value);
+const earlier=(a,b)=>a&&b?(Date.parse(a)<=Date.parse(b)?a:b):a||b||null;
+// Techmeme's own article links are dated roundups, not publication evidence for the articles they cite.
+const roundup=value=>hostOf(value)==='techmeme.com';
+const publisherCandidates=items=>[...items].sort((a,b)=>(a.search_rank??SEARCH_RESULTS+1)-(b.search_rank??SEARCH_RESULTS+1));
+const eligiblePublisher=(item,key,known)=>key&&item.link.startsWith('https://')&&!roundup(item.link)&&!known.has(key);
+
+async function fetchPublisherDates(todo,checked,tools,{signal,save=()=>{}}={}){
+ for(let i=0;i<todo.length;i+=PUBLISHER_BATCH){
+  await Promise.all(todo.slice(i,i+PUBLISHER_BATCH).map(async ([key,url])=>{
+   try{
+    const release=githubReleaseIdentity(url);
+    const found=await tools.publisher(url,{signal,...(release?{includeReleaseEvidence:true}:{})});
+    const published_at=publisherDate(found);
+    const release_excerpt=release&&published_at?plainText(found?.release_excerpt,RELEASE_EXCERPT_LIMIT):'';
+    checked.set(key,release_excerpt?{published_at,release_excerpt}:published_at);
+   }catch{}
+  }));
+  save();
+ }
+}
+
+// Only the publisher's own feed can supply a date for its article. A link from an aggregator
+// can still be checked on the actual publisher page.
+function datedFeedItems(items,sources){
+ const byId=new Map(sources.filter(s=>s.kind==='feed').map(s=>[s.id,s]));
+ const result=new Map();
+ for(const item of items){
+  if(item.kind!=='feed'||roundup(item.link))continue;
+  const source=byId.get(item.source),publisher=hostOf(source?.site||source?.url||source?.feed_url),host=hostOf(item.link);
+  const published_at=publicationTime(item.published_at),key=addressKey(item.link);
+  if(publisher!==host||!host||!key||!published_at)continue;
+  const known=result.get(key);
+  if(!known||Date.parse(published_at)<Date.parse(known.published_at))result.set(key,{...item,published_at});
+ }
+ return result;
+}
+
+// Called only while collecting sources under the collection lock. One local-day budget for
+// the whole notebook, regardless of how many search sources it follows. Claim every lookup
+// before fetching, so a restart or another collection does not spend the same budget again.
+export async function collectPublisherDates({store,today,only=null,tools=activeTools()}){
+ const sources=briefSources(store).filter(s=>s.enabled!==false&&WORLD_KINDS.includes(s.kind));
+ if(!sources.length)return;
+ const items=readItems(store.root,{day:today,sources:sources.map(s=>s.id)});
+ const known=datedFeedItems(items,sources),checked=publisherDates(store.root,today),todo=[];
+ const eligible=(item,key)=>eligiblePublisher(item,key,known)&&(!only||only.includes(item.source));
+ const claim=(key,item)=>{checked.set(key,null);todo.push([key,item.link]);};
+
+ // The configured makers' own release feeds get a turn before search fills the shared budget.
+ const releaseFeeds=new Map();
+ for(const source of sources){
+  if(source.kind!=='feed'||source.maker!==true)continue;
+  const repository=githubReleaseFeedRepository(source.url||source.feed_url);
+  if(repository)releaseFeeds.set(source.id,{repository,items:new Map(),attempted:0});
+ }
+ const attemptedReleases=new Set();
+ for(const item of items){
+  const feed=releaseFeeds.get(item.source);
+  if(!feed||githubReleaseIdentity(item.link)?.repository!==feed.repository)continue;
+  const key=addressKey(item.link);
+  if(!eligible(item,key)||feed.items.has(key))continue;
+  feed.items.set(key,item);
+  if(checked.has(key)){feed.attempted++;attemptedReleases.add(key);}
+ }
+ for(let round=0;round<RELEASE_CHECKS_PER_FEED;round++){
+  for(const feed of releaseFeeds.values()){
+   if(checked.size>=PUBLISHER_CHECKS_PER_DAY||attemptedReleases.size>=RELEASE_PRIORITY_LIMIT)break;
+   if(feed.attempted>round)continue;
+   const next=[...feed.items].find(([key])=>!checked.has(key));
+   if(!next)continue;
+   claim(...next);feed.attempted++;attemptedReleases.add(next[0]);
+  }
+ }
+
+ for(const item of publisherCandidates(items)){
+  const key=addressKey(item.link);
+  if(checked.size>=PUBLISHER_CHECKS_PER_DAY)break;
+  if(!eligible(item,key)||checked.has(key))continue;
+  claim(key,item);
+ }
+ if(!todo.length)return;
+ const save=()=>writeJson(publicationsFile(store.root,today),Object.fromEntries(checked));
+ save();
+ await fetchPublisherDates(todo,checked,tools,{save});
 }
 
 // When Godspeed first saw each address (the search gives no date), for 14 days.
@@ -427,7 +525,7 @@ export async function searchSource(source,{store,now=new Date(),signal=null,tool
    if(newsAggregator(result.url))continue;
    const key=addressKey(result.url);if(!key)continue;
    if(!seen[key]){seen[key]=new Date(nowMs).toISOString();changed=true;}
-   items.push({ref:result.url,kind:'search',at:seen[key],from:hostOf(result.url),what:joinText(result.title,result.description),link:result.url});
+   items.push({ref:result.url,kind:'search',at:seen[key],search_rank:items.length+1,from:hostOf(result.url),what:joinText(result.title,result.description),link:result.url});
   }
   if(changed||!fs.existsSync(path.join(worldFolder(root),'seen.json')))writeSeen(root,seen,nowMs);
   return {items,status:{service:kept.service||null,reused}};
@@ -529,6 +627,38 @@ const toStorySource=s=>({id:s.id,name:s.label||s.id,area:s.area,lang:s.lang||nul
 // The stories are grouped by an item's title, without the summary after it.
 const titleOnly=item=>{const what=String(item?.what||''),at=what.indexOf(TITLE_END);return at>0?{...item,what:what.slice(0,at)}:item;};
 
+function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,checked=null}){
+ const instant=new Date(now),zone=zoneOf(store),today=dayOf(instant,zone);
+ checked||=publisherDates(store.root,today);
+ const feeds=datedFeedItems(items,sources),unverified=new Set(),usable=[];
+ for(const item of items){
+  const key=addressKey(item.link);
+  if(!key)continue;
+  if(roundup(item.link)){unverified.add(item.source);continue;}
+  const feed=feeds.get(key),page=checked.get(key),pageDate=publisherDate(page);
+  const event_at=githubReleaseIdentity(item.link)?pageDate:null;
+  const published_at=event_at||earlier(feed?.published_at,pageDate);
+  if(!published_at){unverified.add(item.source);continue;}
+  const day=published_at.length===10?published_at:dayOf(new Date(published_at),zone);
+  if(day>today||(published_at.length>10&&Date.parse(published_at)>instant.getTime())){unverified.add(item.source);continue;}
+  if(day<since)continue;
+  usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,event_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
+   ...(event_at&&page?.release_excerpt?{release_excerpt:page.release_excerpt}:{}),
+   freshness:publicationFreshness(published_at,instant,today),
+   publication_source:!event_at&&published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
+ }
+ const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
+ const datedSources=new Set(usable.map(item=>item.source));
+ for(const area of result.areas){
+  const names=sources.filter(s=>s.area===area.area&&unverified.has(s.id)).map(s=>s.label||s.id);
+  if(names.length){
+   area.unverified_sources=names;area.coverage='partial';area.quiet=false;
+   if(!sources.some(s=>s.area===area.area&&datedSources.has(s.id)))area.undated_only=true;
+  }
+ }
+ return result;
+}
+
 // "What it would have found yesterday": the area's sources (the proposal's, before they are confirmed,
 // or the saved ones) collected once for the day before, and ranked as world-stories.mjs ranks them, as
 // if nothing had been told yet. Nothing is kept in the brief's items; the searches count in the day's
@@ -546,7 +676,16 @@ export async function previewArea(area,sources=null,{store,now=new Date(),signal
    for(const raw of found.items){const item=makeItem(raw,{source,now});if(item)items.push(item);}
   }catch(error){failed.push(source.id);errors.push({source:source.id,label:source.label,error_kind:error?.kind||'failed',error:shortReason(error?.message)});}
  }));
- const world=worldStories({items:items.map(titleOnly),sources:list.map(toStorySource),areas:[a],memory:null,now,failed});
+ const known=datedFeedItems(items,list),checked=publisherDates(store.root,dayOf(new Date(now),zoneOf(store))),todo=[];
+ for(const item of publisherCandidates(items)){
+  if(todo.length>=PUBLISHER_BATCH||signal?.aborted)break;
+  const key=addressKey(item.link);
+  if(!eligiblePublisher(item,key,known)||checked.has(key))continue;
+  checked.set(key,null);
+  todo.push([key,item.link]);
+ }
+ await fetchPublisherDates(todo,checked,tools,{signal});
+ const world=publishedWorld({store,items,sources:list,areas:[a],now,since:dayBefore,failed,checked});
  return {...world.areas[0],day:dayBefore,errors};
 }
 
@@ -562,9 +701,9 @@ function failedSources(store,sources,status,now){
 // For the writing step: the collected feed and search items with their sources and the areas, grouped,
 // measured and ranked per area by world-stories.mjs. Returns its {areas, memory}; the brief marks what
 // it told (markTold) and keeps the memory (saveStoryMemory) after it is sent.
-export function worldForBrief({store,items=[],status=null,now=new Date(),memory=null}){
+export function worldForBrief({store,items=[],status=null,now=new Date(),since=null,memory=null}){
  const areas=briefAreas(store);
  const sources=briefSources(store).filter(s=>WORLD_KINDS.includes(s.kind)&&s.enabled!==false&&areas.some(a=>a.id===s.area));
- return worldStories({items:(Array.isArray(items)?items:[]).filter(i=>WORLD_KINDS.includes(i?.kind)).map(titleOnly),sources:sources.map(toStorySource),areas,
-  memory:memory||loadStoryMemory(store.root),now,failed:failedSources(store,sources,status,now)});
+ return publishedWorld({store,items:(Array.isArray(items)?items:[]).filter(i=>WORLD_KINDS.includes(i?.kind)),sources,areas,
+  memory:memory||loadStoryMemory(store.root),now,since:since||dayOf(new Date(new Date(now).getTime()-FEED_DAYS*DAY_MS),zoneOf(store)),failed:failedSources(store,sources,status,now)});
 }

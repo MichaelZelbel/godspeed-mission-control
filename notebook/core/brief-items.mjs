@@ -101,7 +101,15 @@ export function makeItem(raw,{source,now=new Date()}){
  const link=safeLink(raw.link),at=isoTime(raw.at,new Date(now).toISOString());
  const ref=raw.ref!==undefined&&raw.ref!==null&&String(raw.ref)!==''?'ref:'+String(raw.ref):link?'link:'+link:'text:'+at+'\n'+what;
  const kind=typeof raw.kind==='string'&&KIND.test(raw.kind)?raw.kind:source.kind;
- return {id:itemId(source.id,ref),source:source.id,kind,at,from:plainText(raw.from,FROM_LIMIT)||null,what,link,note:plainText(source.note,NOTE_LIMIT)||null};
+ const item={id:itemId(source.id,ref),source:source.id,kind,at,from:plainText(raw.from,FROM_LIMIT)||null,what,link,note:plainText(source.note,NOTE_LIMIT)||null};
+ if(kind==='feed'&&typeof raw.published_at==='string')item.published_at=raw.published_at;
+ if(kind==='search'&&Number.isInteger(raw.search_rank)&&raw.search_rank>0)item.search_rank=raw.search_rank;
+ if(kind==='calendar'&&raw.calendar&&['daily','other'].includes(raw.calendar.repeat)){
+  const title=plainText(raw.calendar.title,80);
+  const key=typeof raw.calendar.key==='string'&&/^[a-f0-9]{40}$/.test(raw.calendar.key)?raw.calendar.key:null;
+  if(title)item.calendar={title,repeat:raw.calendar.repeat,...(key?{key}:{})};
+ }
+ return item;
 }
 
 function readDayFile(file){

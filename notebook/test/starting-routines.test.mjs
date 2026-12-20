@@ -271,6 +271,38 @@ test('with a morning brief still to come today, the daily round leaves the steps
  assert.equal(run.status,0,run.stderr);assert.doesNotMatch(run.stdout,/Going out/);
  assert.doesNotMatch(step.card(),/^ANNOUNCED:/m,'the brief marks what it shows');
 });
+// WHAT A BRIEF CARRIES IS DECLARED (20 December 2026). A person's own brief job named "morning brief"
+// silenced the deadline reminders and the daily round's line for a week on a real server, though it
+// carried neither. Only a recipe whose SKILL.md says `brief-carries: dates, next, going-out` counts,
+// wherever Hermes keeps it (its skills folder, a category in it, or skills.external_dirs).
+test('a brief job of the person\'s own counts only when its recipe declares what it carries, whatever its name',{skip:(!havePython||!bash)&&'no Python or bash here'},t=>{
+ const brief={id:'mine',name:'Morning brief (my recipe)',skill:'morning-brief-mine',enabled:true,state:'scheduled',next_run_at:berlinAt(berlinDay,'23:59:00'),last_run_at:null};
+ const recipe=(folder,front)=>{fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'SKILL.md'),'---\nname: morning-brief-mine\ndescription: My own morning brief.\n'+front+'---\n\n# My morning brief\n\nWrite my brief.\n');};
+ const fixture=()=>{const f=scriptFixture(t,{brief});addDue(f.root);decidingAssistant(f.root,f.home);standingStep(f.root);return f;};
+ // No declaration: the reminders and the daily round's line and steps are printed beside it.
+ const plain=fixture();recipe(path.join(plain.home,'skills','morning-brief-mine'),'');
+ const due=runScript(plain.home,'godspeed-deadline-reminders.py');
+ assert.equal(due.status,0,due.stderr);assert.match(due.stdout,/^From your deadline reminders:\r?\nRunning out\. Tax return/,'the reminders speak');
+ const round=runScript(plain.home,'godspeed-daily-round-choose.py');
+ assert.equal(round.status,0,round.stderr);
+ assert.match(round.stdout,/^Is your race still on 19 April\?/,'the daily round\'s line is printed');
+ assert.match(round.stdout,/Going out unless you say stop:/,'and the steps going out');
+ // Only part of it declared is no declaration either.
+ const part=fixture();recipe(path.join(part.home,'skills','writing','morning-brief-mine'),'brief-carries: dates, next\n');
+ assert.match(runScript(part.home,'godspeed-deadline-reminders.py').stdout,/Tax return/,'all three are needed');
+ // Declared, in a category folder of Hermes' skills: the brief carries them, so the routines leave them to it.
+ const declared=fixture();recipe(path.join(declared.home,'skills','writing','morning-brief-mine'),'brief-carries: dates, next, going-out\n');
+ const quiet=runScript(declared.home,'godspeed-deadline-reminders.py');
+ assert.equal(quiet.status,0,quiet.stderr);assert.equal(quiet.stdout,'','the brief will carry the dates');
+ const left=runScript(declared.home,'godspeed-daily-round-choose.py');
+ assert.equal(left.status,0,left.stderr);assert.equal(left.stdout,'','the brief opens with the line and shows the steps');
+ // Declared in a folder of skills.external_dirs (where a mission control keeps its own recipes).
+ const outside=fixture(),own=path.join(outside.root,'my-recipes');recipe(path.join(own,'morning-brief-mine'),'brief-carries: "dates, next, going-out"\n');
+ fs.writeFileSync(path.join(outside.home,'config.yaml'),'skills:\n  external_dirs: ['+JSON.stringify(own)+']\n');
+ assert.equal(runScript(outside.home,'godspeed-deadline-reminders.py').stdout,'','found through external_dirs');
+ // The starter recipe declares it.
+ assert.match(fs.readFileSync(new URL('../../starter-godspeed/skills/morning-brief/SKILL.md',import.meta.url),'utf8'),/^---\n(?:.*\n)*?brief-carries: dates, next, going-out\n(?:.*\n)*?---\n/);
+});
 test('a step that went out on a standing permission is always said after the work, with its words',{skip:!havePython&&'no Python here'},t=>{
  const {home}=scriptFixture(t);
  const log=['10:00:01Z W-5 taken (do): Put chapter one on the website','10:03:00Z W-5 verified','10:03:01Z W-6 taken (do): Tidy the notes','10:04:00Z W-6 verified','10:04:01Z run end: 2 taken, 2 attempted, 2 verified'].join('\n');
