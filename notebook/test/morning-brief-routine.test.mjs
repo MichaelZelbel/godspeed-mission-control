@@ -227,7 +227,7 @@ test('asking in chat returns the saved factual fallback exactly once',async t=>{
  assert.equal(again.text,first.text);assert.equal(briefNotes(root).length,1);
 });
 
-test('the scheduled CLI distinguishes a checked fallback from a full brief, including after recovery',async t=>{
+test('the scheduled CLI keeps useful incomplete brief text and declines its sticker, including after recovery',async t=>{
  const {root,store}=workspace(t),day='2026-12-20';
  store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
@@ -261,6 +261,15 @@ test('the scheduled CLI distinguishes a checked fallback from a full brief, incl
  const older=await run('--routine-status','--failed','timeout');
  assert.equal(older.status,4,older.stderr);
  assert.equal(older.stdout,first.stdout);
+ const useful='On your calendar today: 10:00 Fictional review.\n\nNext: Ask Godspeed to work on Prepare a fictional guide.';
+ for(const [news_incomplete,expected] of [[true,4],[false,0]]){
+  fs.writeFileSync(path.join(sentFolder(root),day+'.json'),JSON.stringify({
+   ...previousFormat,text:useful,fallback:false,news_incomplete
+  }));
+  const recovered=await run('--routine-status','--failed','timeout');
+  assert.equal(recovered.status,expected,recovered.stderr);
+  assert.equal(recovered.stdout,useful+'\n');
+ }
 });
 
 test('a saved briefing keeps its boundary whitespace when asked for in the chat',async t=>{

@@ -41,7 +41,8 @@
 // brief: the routine's script calls it when this script itself crashed or ran out of time. When the
 // day already holds a brief written before that, --failed prints that brief instead.
 // The scheduled wrapper opts into exit 4 with --routine-status so it can deliver a checked
-// fallback without a morning sticker. Other callers keep the normal exit status for a saved brief.
+// fallback or a brief with incomplete news without a sticker. Other callers keep the normal exit
+// status for a saved brief.
 //
 // The AI is the notebook's own: the one connected in Settings (.godspeed/provider.json), else the
 // assistant the notebook was wired to (assistant.json), as the notebook's server chooses it.
@@ -65,14 +66,16 @@ import {notebookAddress} from '../core/notebook-address.mjs';
 
 // The exit status of a brief that could not be written and printed the sentence that says so.
 export const BRIEF_FAILED=3;
-const BRIEF_FALLBACK_SAVED=4;
+const BRIEF_TEXT_ONLY=4;
 // How long a first writing may have taken for a brief whose sources changed to be written once more.
 export const RETRY_WITHIN_MS=20*60000;
 
-function printRecoveredBrief({text,kept,fallback},routineStatus){
- process.stdout.write(text+'\n');
- if(!kept)process.exit(BRIEF_FAILED);
- process.exit(routineStatus&&fallback?BRIEF_FALLBACK_SAVED:0);
+const briefTextOnly=result=>result?.fallback||result?.news_incomplete===true;
+
+function printRecoveredBrief(result,routineStatus){
+ process.stdout.write(result.text+'\n');
+ if(!result.kept)process.exit(BRIEF_FAILED);
+ process.exit(routineStatus&&briefTextOnly(result)?BRIEF_TEXT_ONLY:0);
 }
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
@@ -201,7 +204,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
    const {text,existing,notices,result}=await runMorningBrief({root,late:today?null:{}});
    if(text&&(today||!existing))process.stdout.write(text+'\n');
    for(const line of notices)console.error(line);
-   process.exit(routineStatus&&!today&&result?.fallback?BRIEF_FALLBACK_SAVED:0);
+   process.exit(routineStatus&&!today&&briefTextOnly(result)?BRIEF_TEXT_ONLY:0);
   }catch(error){
    // The error's first line for the routine's log; the person gets the sentence on stdout.
    console.error(String(error?.message||error).split('\n')[0].slice(0,400));
