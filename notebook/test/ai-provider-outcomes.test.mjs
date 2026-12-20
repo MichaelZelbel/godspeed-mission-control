@@ -133,6 +133,7 @@ function fixturesFor(seeded){
     '/api/functions/draft-event':()=>[{message:'Lunch with Ada yesterday'}],
     '/api/functions/draft-chat-moments':()=>[{month:'2025-03',person:{name:'Ada'},lines:['2025-03-02 Ada: I got the job in Lisbon!']}],
     '/api/functions/process-note':()=>[{note_id:note.id,reason:'manual'}],
+    '/api/functions/preview-note-facts':()=>[{contact_id:seeded.person.id,note_id:note.id}],
     '/api/functions/generate-profile-suggestions':()=>[{}],
     '/api/functions/enrich-people':()=>[{}],
     '/api/functions/extract-moment-profile':()=>[{moment_id:moment.id}],

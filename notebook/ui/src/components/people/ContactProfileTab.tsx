@@ -18,6 +18,7 @@ import { groupSlots, useFacts, type FactSubject } from "@/hooks/useFacts";
 import { PageLoader } from "@/components/LoadingStates";
 import { RelationshipsSection } from "@/components/people/RelationshipsSection";
 import { LifeEventsStrip } from "@/components/people/LifeEventsStrip";
+import { ImportFactsFromNote } from "@/components/people/ImportFactsFromNote";
 
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -183,10 +184,14 @@ export function ContactProfileTab({
             </Link>
           )}
         </div>
-        <Button variant="outline" size="sm" onClick={runEnrich} disabled={enriching}>
-          {enriching ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-2 h-3.5 w-3.5" />}
-          Enrich from notes & timeline
-        </Button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* One note, read on request, with every fact ticked by hand (ImportFactsFromNote). */}
+          <ImportFactsFromNote contactId={contactId} contactName={contactName} relatedNotes={relatedNotes} />
+          <Button variant="outline" size="sm" onClick={runEnrich} disabled={enriching}>
+            {enriching ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <Sparkles className="mr-2 h-3.5 w-3.5" />}
+            Enrich from notes & timeline
+          </Button>
+        </div>
       </div>
 
       <ProfileCompleteness categories={categories} facts={facts} totalSlots={PROFILE_TAXONOMY.length} />
