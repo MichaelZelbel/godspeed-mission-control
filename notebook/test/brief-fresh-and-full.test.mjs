@@ -190,7 +190,7 @@ for(const mode of ['green checks','sentence repair','thin repair'])test('recent 
  assert.ok(checks.every(call=>/Event timing unverified/.test(call.context.draft)));
 });
 
-for(const mode of ['green checks','sentence repair'])test('the official Sunday release date wins through '+mode,async t=>{
+for(const mode of ['green checks','date-only finding','sentence repair'])test('the official Sunday release date wins through '+mode,async t=>{
  const {store,query}=workspace('verified-release-time');
  const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
  const link='https://github.com/Fiction/Hermes/releases/tag/v1.0.8';
@@ -211,10 +211,19 @@ for(const mode of ['green checks','sentence repair'])test('the official Sunday r
  },check:input=>{
   const draft=input.context.draft,numbered=weak+' [1] ('+label+')';
   assert.doesNotMatch(draft,/Friday|Saturday|December 19/);
+  const [timing]=input.context.citation_dates;
+  assert.deepEqual(timing,{source_id:timing.source_id,citation:1,fragment:'[1] ('+label+')',label,event_at_utc:'2026-12-20T08:07:16.000Z',published_at:'2026-12-20T08:07:16.000Z',display_time_zone:'Europe/Berlin',display_utc_offset:'+01:00'});
+  assert.ok(input.context.program_lines.some(line=>line.line===timing.fragment));
+  assert.ok(!input.context.program_lines.some(line=>line.line.includes(weak)));
+  if(mode==='date-only finding'&&input.check==='source-facts')return fail([{sentence:label,problem:'wording',reason:'Mistook local 09:07 for 09:07 UTC.'}]);
   if(input.check==='source-facts')assert.ok(input.context.items.some(item=>item.link===link&&item.event_at===published.replace('Z','.000Z')&&!item.what.includes('December 19')));
   return mode==='sentence repair'&&input.check==='source-facts'&&draft.includes(numbered)
    ?fail([{sentence:numbered,problem:'wording',reason:'Explain how retries change.'}]):pass;
- },repair:()=>({sentence:'Retries keep their state after the release on Saturday, December 19.'})});
+ },repair:input=>{
+  assert.equal(input.context.citation_dates[0].display_time_zone,'Europe/Berlin');
+  assert.ok(input.context.program_lines.some(line=>line.line==='[1] ('+label+')'));
+  return {sentence:'Retries keep their state after the release on Saturday, December 19.'};
+ }});
  assert.equal(result.fallback,undefined);
  assert.match(note.content,/Hermes v1\.0\.8 shipped\./);
  assert.ok(note.content.includes('[1] ('+label+')'));
@@ -224,11 +233,15 @@ for(const mode of ['green checks','sentence repair'])test('the official Sunday r
   assert.equal(receipt('brief-repair').state,'verified');
   assert.match(note.content,/Retries keep their state after the release\./);
  }
+ if(mode==='date-only finding'){
+  assert.equal(receipt('brief-verification').program_findings,1);
+  assert.ok(!calls.some(call=>call.kind==='brief-sentence-repair'));
+ }
  assert.equal(receipt('brief-final-check').fresh_news,1);
  assert.deepEqual(calls.filter(call=>call.kind==='brief-verification').slice(-2).map(call=>call.check),['source-facts','plain-words-and-delivery']);
 });
 
-for(const outcome of ['recovers','rejects the alternative','declines an unauthorized source','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
+for(const outcome of ['recovers','repairs one legitimate finding','rejects the alternative','declines an unauthorized source','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
  const {store,query}=workspace('news-with-actions');
  const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
  const release='https://github.com/Fiction/Tool/releases/tag/v1.0.8',other='https://maker.invalid/guides/persistent-jobs';
@@ -251,6 +264,8 @@ for(const outcome of ['recovers','rejects the alternative','declines an unauthor
  store.save('work_items',{title:'Answer the fictional supplier',state:'awaiting_approval',draft_id:action.id});
  const next='Next: Read the fictional supplier reply before you allow it: /dashboard/notes/'+encodeURIComponent(action.id);
  const generic='The release has 416 changes.',useful='Saved job state survives a reboot, so you can restart the computer without replaying the job.';
+ const overclaim='Only Fictional Anna’s delivery needs a reply.';
+ const correctsOld=outcome==='repairs one legitimate finding';
  let mailId;
  const {note,result,receipt,writes,calls}=await run(store,query,{now,write:input=>{
   const recovering=input.phase==='thin-repair',link=recovering?other:release;
@@ -258,6 +273,8 @@ for(const outcome of ['recovers','rejects the alternative','declines an unauthor
   if(recovering){
    assert.deepEqual(input.context.missing.news,[source.id]);
    assert.deepEqual(input.context.missing.action_artifacts,[]);
+   assert.match(input.contract,/name its exact version/);
+   assert.match(input.contract,/only, latest, first/);
    // The real rescue returned a useful world line plus a broken triage list and a rewritten day.
    // Neither can replace work the brief already checked, even if the model still returns them.
    return {world:[{text:useful,cites:[outcome==='declines an unauthorized source'?mailId:source.id]}],
@@ -265,14 +282,15 @@ for(const outcome of ['recovers','rejects the alternative','declines an unauthor
   }
   mailId=input.context.items.find(item=>item.link===mailLink).id;
   return {main:[],world:source?[{area:area.name,text:generic,cites:[source.id]}]:[],
-   day:[{text:HEALTH,cites:['health']},{text:mailLine,cites:[mailId]},{text:next,cites:[]}],
+   day:[{text:HEALTH,cites:['health']},{text:correctsOld?overclaim:mailLine,cites:[mailId]},{text:next,cites:[]}],
    triage:[{id:mailId,disposition:'reply',reason:'The supplier asked.',reply:'Tomorrow’s delivery works.'}]};
  },check:input=>{
   const draft=input.context.draft;
   if(draft.includes(generic))return fail([{sentence:generic,problem:'wording',reason:'The count has no concrete implication for the reader.'}]);
+  if(correctsOld&&draft.includes(useful)&&draft.includes(overclaim))return fail([{sentence:overclaim,problem:'wording',reason:'The one email cannot establish that it is the only one.'}]);
   if(outcome==='rejects the alternative'&&draft.includes(useful)&&input.check==='source-facts')return fail([{sentence:useful,problem:'core-unsupported',reason:'The source does not establish that consequence.'}]);
   return pass;
- }});
+ },repair:input=>({sentence:correctsOld&&input.context.sentence===overclaim?mailLine:''})});
  const saved=receipt('brief-final-check');
  assert.equal(result.fallback,undefined);
  const incomplete=['rejects the alternative','declines an unauthorized source','has no alternative'].includes(outcome)?true:undefined;
@@ -285,14 +303,15 @@ for(const outcome of ['recovers','rejects the alternative','declines an unauthor
  assert.equal(saved.has_action,true);
  assert.ok(!note.content.includes(release));
  const attempts=writes.filter(call=>call.phase==='thin-repair');
- assert.equal(attempts.length,['recovers','rejects the alternative','declines an unauthorized source'].includes(outcome)?1:0);
- if(outcome==='recovers'){
+ assert.equal(attempts.length,['recovers','repairs one legitimate finding','rejects the alternative','declines an unauthorized source'].includes(outcome)?1:0);
+ if(outcome==='recovers'||correctsOld){
   assert.ok(note.content.includes(useful)&&note.content.includes(other));
   assert.match(note.content,/Published 20 December 09:07\. Event timing unverified\./);
   assert.deepEqual([saved.state,saved.thin_repair,saved.usable_news],['passed','passed',1]);
   const checks=calls.filter(call=>call.kind==='brief-verification'&&call.context.draft.includes(useful));
-  assert.deepEqual(checks.map(call=>call.check),['source-facts','plain-words-and-delivery']);
-  for(const check of checks){
+  assert.deepEqual(checks.map(call=>call.check),Array.from({length:correctsOld?2:1},()=>['source-facts','plain-words-and-delivery']).flat());
+  assert.doesNotMatch(note.content,/Only Fictional Anna/);
+  for(const check of checks.slice(-2)){
    assert.ok(check.context.draft.includes(next)&&check.context.draft.includes(mailLine));
    assert.deepEqual(check.context.items.map(item=>item.link).filter(Boolean).sort(),[mailLink,other].sort());
   }
