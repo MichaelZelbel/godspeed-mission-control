@@ -4,7 +4,7 @@ import {briefCollection} from '../scripts/brief-collect.mjs';
 import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
-import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth} from './brief-language.mjs';
+import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth,withoutReleaseTiming} from './brief-language.mjs';
 import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
@@ -372,7 +372,10 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
  const reportTime=new Intl.DateTimeFormat(language,{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
  const reporting=(day,stamp)=>w('news.reporting',{day:dayAndMonth(day,language)+(stamp?.length>10?' '+reportTime.format(new Date(stamp)):'')});
- const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)}),reporting};
+ const releaseDate=(day,stamp)=>w('news.released',{when:dayInWords(day,language)+' '+reportTime.format(new Date(stamp))});
+ const releaseText=text=>withoutReleaseTiming(text,language);
+ const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)}),reporting,releaseDate,releaseText};
+ const timingLabels=render=>({...render?.reportingLabels,...render?.releaseLabels});
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
@@ -496,7 +499,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const ownLines=context.charm_line?' The line "'+context.charm_line+'" is the person\'s own Charm Challenge count: they started it themselves, the program writes it and checks it word for word. Never fail the draft because of that line; judge the rest of the note.':'';
  // The program's own lines are named to the checks in program_lines, each with what it is written from
  // (programLinesIn below): until 13 December 2026 this sentence named due_lines, which no check was given.
- const newsTiming=' Use published_at and freshness for the date of the coverage, found_at for discovery, and event_at for the verified release of a piece of software. For other developments, require the cited text to show that the event happened within the freshness window starting at '+context.news_pool.fresh_since+' before accepting a claim that it is recent. The program labels reporting by the date of the coverage. Reject any line that claims a new event on the strength of the coverage date. A headline or release count alone is insufficient. Check for one concrete implication grounded in the source and the reader\'s work or day. Reject advice that assumes an older or undated event just happened. If the event is supported and the newness alone is wrong, mark that as wording so the supported fact can be repaired.';
+ const newsTiming=' Use published_at and freshness for the date of the coverage and found_at for discovery. The program prints a release\'s verified event_at beside its citation. That timestamp is authoritative. Leave the date and weekday out of the writer\'s prose about when that release happened. For other developments, require the cited text to show that the event happened within the freshness window starting at '+context.news_pool.fresh_since+' before accepting a claim that it is recent. The program labels reporting by the date of the coverage. Reject any line that claims a new event on the strength of the coverage date. A headline or release count alone is insufficient. Check for one concrete implication grounded in the source and the reader\'s work or day. Reject advice that assumes an older or undated event just happened. If the event is supported and the newness alone is wrong, mark that as wording so the supported fact can be repaired.';
  const programNote=' program_lines lists the lines of the draft the program wrote itself from the owner\'s own records, each with what it is written from: they are not the writer\'s claims, so never fail the draft because of one of them and never return a finding for one; judge the rest of the note. world gives each of the owner\'s areas as the program read it today: a world line that calls an area quiet is supported when world says that area is quiet. The citation\'s dated background label was supplied by the program; fail the writer claim if it contradicts that label.'+newsTiming;
  const doneNote=(context.done_line?' The line "'+context.done_line+'" is written by the program from the work records whose recorded check passed (work); never fail the draft because of that line.':'')+(context.due_lines.length?' The date lines in program_lines are written by the program from the deadline reminders said today; never fail the draft because of them.':'')+(context.next_line?' The line "'+context.next_line+'" is written by the program from the first choice of today’s daily round (current_decision); never fail the draft because of that line.':'')+(misses.length?' The lines that begin with "'+missOpening(language)+'" are written by the program from the weekly count of missed stories; never fail the draft because of them.':'')
   // The language and the weekdays are the program's (brief-language.mjs): a model that judged a weekday itself
@@ -657,9 +660,14 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    try{
     const value=readAnswer(raw,'sentence').value;
     if(typeof value?.sentence!=='string'||!value.sentence.trim())return '';
-    const replacement=cutUnknownHealth(value.sentence,'sentence',health).text;
+    const lines=text.split(/\r?\n/),line=lines.findIndex(row=>row.includes(sentence));
+    const after=lines[line+1]?.startsWith(shapeLabels.happened+'. ')?lines[line+1]:'';
+    const isRelease=[...((lines[line]||'')+after).matchAll(/\[(\d+)\]/g)].some(([,n])=>rendered?.releaseLabels?.[n]);
+    const prose=isRelease?releaseText(value.sentence):value.sentence;
+    const replacement=cutUnknownHealth(prose,'sentence',health).text;
     if(!replacement.trim())return '';
-    const tags=[...sentence.matchAll(/\[(\d+)\]/g)].filter(([,n])=>rendered?.reportingLabels?.[n]).map(([tag])=>tag);
+    const labels=timingLabels(rendered);
+    const tags=[...sentence.matchAll(/\[(\d+)\]/g)].filter(([,n])=>labels[n]).map(([tag])=>tag);
     return [replacement,...new Set(tags.filter(tag=>!replacement.includes(tag)))].join(' ');
    }catch{return '';}
   };
@@ -668,7 +676,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    const cut=cutRefused(applied.text,voice,protectedLines());changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
    const program=cutProgramRefusals(restoreRequired(cut.text).text);changes.push(...program.cut.map(sentence=>({action:'cut-program',sentence})));
    const next=restoreNext(program.text);
-   const restored=rendered?givenLinks(next,rendered.links,shapeLabels.sources,rendered.prefixes,rendered.reportingLabels).text:next;
+   const restored=rendered?givenLinks(next,rendered.links,shapeLabels.sources,rendered.prefixes,timingLabels(rendered)).text:next;
    const errors=codeGate(restored);
    if(errors.length)throw Error('The repaired note fails its checks: '+errors.join('; '));
    if(!ownLinesOf(program.text).length)throw Error('Nothing of the note is left after repair');
@@ -843,7 +851,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,usable_news:thin.usable_news,thin_repair:thinRepair,...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
  // The links the note as it stands still gives (ticket 14): a source whose line a cut or a repair took out
  // leaves the Sources list, and only the links still given count as told or shown below.
- let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes,rendered.reportingLabels));}
+ let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes,timingLabels(rendered)));}
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
  const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
  closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);

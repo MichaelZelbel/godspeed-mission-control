@@ -148,6 +148,69 @@ export function weekdayErrors(text,today,language='en'){
  return out;
 }
 
+// Official release timestamps are supplied by the program. These are date spans in the writer's
+// own prose, using the same calendar vocabulary as the weekday check.
+function dateSpans(text,language='en'){
+ const extra=extraOf(language);
+ const spans=[...text.matchAll(WEEKDAY),...(extra?[...text.matchAll(extra.weekday)]:[])];
+ for(const {re,parts} of [...DATES,...(extra?.dates||[])]){
+  for(const match of text.matchAll(re)){
+   const [year,month,day]=parts(match);
+   if(iso(year||2000,month,day)&&!/(?<=\d)\.$/.test(text.slice(0,match.index)))spans.push(match);
+  }
+ }
+ const relative=new Intl.RelativeTimeFormat(LOCALES[language]||LOCALES.en,{numeric:'auto'});
+ const terms=[...new Set([-1,0,1].map(offset=>relative.format(offset,'day')).concat(['today','yesterday','tomorrow']))];
+ const relativeDates=new RegExp('(?<![\\p{L}\\p{M}])(?:'+terms.map(escape).join('|')+')(?![\\p{L}\\p{M}])','giu');
+ spans.push(...text.matchAll(relativeDates));
+ spans.push(...text.matchAll(/\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:am|pm|UTC|GMT))?\b/gi));
+ return spans.map(match=>({start:match.index,end:match.index+match[0].length})).sort((a,b)=>a.start-b.start||b.end-a.end);
+}
+
+const DATE_JOIN=/^[\s,，、()（）-]*(?:(?:at|um|à)\s+)?$/iu;
+const DATE_LEAD=/(?:\s|^)(?:(?:on|at|am|um|vom|el|le|il|op|em|pada|geçen|last|this|den|the)\s+)+$/iu;
+export function withoutReleaseTiming(text,language='en'){
+ return sentencesOf(String(text||'')).map(sentence=>{
+  const spans=dateSpans(sentence,language),phrases=[];
+  for(const span of spans){
+   const previous=phrases.at(-1);
+   if(previous&&(span.start<=previous.end||DATE_JOIN.test(sentence.slice(previous.end,span.start))))previous.end=Math.max(previous.end,span.end);
+   else phrases.push({...span});
+  }
+  for(const {start,end} of phrases.reverse()){
+   const before=sentence.slice(0,start),after=sentence.slice(end),lead=DATE_LEAD.exec(before);
+   if(lead){
+    const head=before.slice(0,lead.index).trimEnd();
+    sentence=head+after.replace(/^\s*[,，、]\s*/u,head?', ':'');
+    continue;
+   }
+   if(!before.trim()&&/^\s*[,，、]/u.test(after)){sentence=after.replace(/^\s*[,，、]\s*/u,'');continue;}
+   if(before.trim()&&/^[\s.!?。！？।]*$/u.test(after)){sentence=before.trimEnd()+after;continue;}
+   return '';
+  }
+  return sentence.trim();
+ }).filter(Boolean).join(' ');
+}
+
+// GitHub release notes can have their own date heading even though the release API supplies the
+// timestamp. Remove that labeled metadata while keeping the surrounding release notes.
+export function withoutReleaseDateField(text){
+ const source=String(text||''),fields=[...source.matchAll(/(?:\*{1,2})?\bRelease\s+Date(?:\*{1,2})?\s*:\s*\**\s*/gi)];
+ let result=source;
+ for(const field of fields.reverse()){
+  const start=field.index+field[0].length,spans=dateSpans(source.slice(start,start+75));
+  if(!spans.length||spans[0].start!==0)continue;
+  let end=spans[0].end;
+  for(const span of spans.slice(1)){
+   if(span.start>end&&!DATE_JOIN.test(source.slice(start+end,start+span.start)))break;
+   end=Math.max(end,span.end);
+  }
+  const after=result.slice(start+end).replace(/^\**[ \t]*(?:[·|.][ \t]*)?/u,'');
+  result=result.slice(0,field.index).trimEnd()+' '+after;
+ }
+ return result.trim();
+}
+
 // Which of the two languages a sentence is written in, by its common words: 'en', 'de' or null when
 // it is too short or mixed to tell. Quoted text and links do not count: a title or a name copied from
 // the sources stays as it was written.
