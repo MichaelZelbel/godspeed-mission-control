@@ -65,6 +65,8 @@ function fakeHermes(home){
   else if(verb==='edit'){
    const job=jobs.find(j=>j.id===rest[0]);
    if(flag('--schedule'))Object.assign(job,{schedule:{kind:'cron',expr:flag('--schedule')},schedule_display:flag('--schedule')});
+   if(flag('--script'))job.script=flag('--script');if(rest.includes('--no-agent'))job.no_agent=true;
+   if(rest.includes('--clear-skills'))Object.assign(job,{skill:null,skills:[]});
    if(flag('--timezone'))job.timezone=flag('--timezone');if(flag('--catch-up'))job.catch_up=flag('--catch-up')==='on';if(flag('--deliver'))job.deliver=flag('--deliver');
   }else if(verb==='pause'||verb==='resume'){const job=jobs.find(j=>j.id===rest[0]);job.enabled=verb==='resume';job.state=verb==='resume'?'scheduled':'paused';}
   else if(verb==='remove'){write(jobs.filter(j=>j.id!==rest[0]));return {code:0,stdout:''};}
@@ -172,7 +174,7 @@ test('an earlier installer\'s AI job "morning-brief" with Observed State in its 
  // The image's upgrade: the installer again, with nothing asked.
  assert.equal(await main(['--godspeed',root,'--hermes',bin,'--deliver','telegram','--again','docker compose exec godspeed godspeed-setup'],deps({root,home,hermes,started})),0);
  const jobs=hermes.jobs(),brief=jobs.find(j=>j.script===BRIEF_SCRIPT);
- assert.ok(!jobs.some(j=>j.id==='old1'),'the AI job is gone');
+ assert.equal(brief.id,'old1','the legacy job keeps its ID');
  assert.deepEqual([brief.name,brief.schedule.expr,brief.timezone,brief.catch_up,brief.deliver,brief.enabled],['morning-brief','0 6 * * *','Europe/Vienna',true,'telegram',false]);
  assert.ok(jobs.some(j=>j.id==='mine1')&&jobs.some(j=>j.id==='mine2'),'a brief of their own, in another folder or by another name, stays');
  const store=new Store(root,{device:'server'});
@@ -241,7 +243,7 @@ if(args[0]==='--version'){console.log('Hermes Agent v1.0.0 (fictional stand-in)'
 if(args[0]==='cron'){
  const [,verb,...rest]=args,flag=n=>{const i=rest.indexOf(n);return i===-1?null:rest[i+1];},jobs=read();
  if(verb==='create')jobs.push({id:'job'+(jobs.length+1),name:flag('--name'),schedule:{kind:'cron',expr:rest[0]},script:flag('--script'),deliver:flag('--deliver'),workdir:flag('--workdir'),timezone:flag('--timezone'),catch_up:flag('--catch-up')==='on',enabled:true});
- if(verb==='edit'){const j=jobs.find(j=>j.id===rest[0]);if(flag('--deliver'))j.deliver=flag('--deliver');if(flag('--timezone'))j.timezone=flag('--timezone');if(flag('--schedule'))j.schedule={kind:'cron',expr:flag('--schedule')};}
+ if(verb==='edit'){const j=jobs.find(j=>j.id===rest[0]);if(flag('--deliver'))j.deliver=flag('--deliver');if(flag('--timezone'))j.timezone=flag('--timezone');if(flag('--schedule'))j.schedule={kind:'cron',expr:flag('--schedule')};if(flag('--script'))j.script=flag('--script');if(rest.includes('--no-agent'))j.no_agent=true;}
  write(jobs);
 }
 process.exit(0);

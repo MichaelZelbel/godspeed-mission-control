@@ -21,8 +21,15 @@ function fakeHermes(home){
   calls.push(args);const [,verb,...rest]=args,flag=name=>{const i=rest.indexOf(name);return i===-1?null:rest[i+1];};
   const jobs=read();
   if(verb==='create'){const noAgent=rest.includes('--no-agent');jobs.push({id:'job'+(++serial),name:flag('--name'),schedule:{kind:'cron',expr:rest[0]},schedule_display:rest[0],prompt:noAgent?null:rest[1],script:flag('--script'),skill:flag('--skill'),no_agent:noAgent,deliver:flag('--deliver'),failure_deliver:flag('--failure-deliver'),workdir:flag('--workdir'),enabled:true,state:'scheduled',created_at:new Date().toISOString()});write(jobs);}
-  if(verb==='edit'){const job=jobs.find(j=>j.id===rest[0]);if(!job)throw Error('Job not found');if(flag('--schedule'))Object.assign(job,{schedule:{kind:'cron',expr:flag('--schedule')},schedule_display:flag('--schedule')});if(flag('--deliver'))job.deliver=flag('--deliver');write(jobs);}
-  if(verb==='pause'||verb==='resume'){const job=jobs.find(j=>j.id===rest[0]);job.enabled=verb==='resume';if(job.enabled)Object.assign(job,{state:'scheduled',paused_at:null});write(jobs);}
+  if(verb==='edit'){
+   const job=jobs.find(j=>j.id===rest[0]);if(!job)throw Error('Job not found');
+   if(flag('--schedule'))Object.assign(job,{schedule:{kind:'cron',expr:flag('--schedule')},schedule_display:flag('--schedule')});
+   for(const [flagName,key] of [['--script','script'],['--deliver','deliver'],['--failure-deliver','failure_deliver'],['--name','name']])if(flag(flagName))job[key]=flag(flagName);
+   if(rest.includes('--no-agent'))job.no_agent=true;
+   if(rest.includes('--clear-skills'))Object.assign(job,{skill:null,skills:[]});
+   write(jobs);
+  }
+  if(verb==='pause'||verb==='resume'){const job=jobs.find(j=>j.id===rest[0]);job.enabled=verb==='resume';job.state=job.enabled?'scheduled':'paused';if(job.enabled)job.paused_at=null;write(jobs);}
   if(verb==='remove')write(jobs.filter(j=>j.id!==rest[0]));
   return {stdout:''};
  };
@@ -781,14 +788,17 @@ for(const maker of [
 test('a Morning brief the notebook made as the recipe becomes the script, at its time and paused as it was',async t=>{
  const {store,hermes,scheduler}=await withGoal(t);
  const jobs=hermes.jobs();
- jobs.push({id:'old-brief',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt:'Follow the morning-brief recipe for this mission control.',script:null,skill:'morning-brief',no_agent:false,deliver:'telegram',workdir:store.root,enabled:false});
+ const next='2026-12-21T06:15:00Z',previous='2026-12-20T06:15:00Z';
+ jobs.push({id:'old-brief',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt:'Follow the morning-brief recipe for this mission control.',script:null,skill:'morning-brief',no_agent:false,deliver:'telegram',workdir:store.root,enabled:false,next_run_at:next,last_run_at:previous,last_status:'ok'});
  jobs.push({id:'theirs',name:'My own brief',schedule:{kind:'cron',expr:'0 9 * * *'},schedule_display:'0 9 * * *',prompt:'Brief me',script:null,skill:'morning-brief',no_agent:false,deliver:'local',workdir:'/somewhere/else',enabled:true});
  hermes.write(jobs);rememberNotebookRoutine(store,{id:'old-brief',key:'morning-brief',name:'Morning brief',skill:'morning-brief'});
  const moved=await scheduler.followBrief();
  assert.equal(moved.length,1);
  const now=hermes.jobs(),made=now.find(j=>j.id===moved[0]);
- assert.equal(now.some(j=>j.id==='old-brief'),false,'the recipe job is gone');
+ assert.deepEqual([made.id,made.last_run_at,made.last_status,made.next_run_at],['old-brief',previous,'ok',next]);
  assert.equal(made.script,BRIEF_SCRIPT);assert.equal(made.schedule.expr,'15 6 * * *');assert.equal(made.enabled,false,'paused as it was');assert.equal(made.deliver,'telegram');
+ assert.equal(made.no_agent,true);assert.equal(made.skill,null);
+ assert.ok(!hermes.calls.some(call=>call[1]==='create'&&call.includes(BRIEF_SCRIPT)));
  assert.ok(now.some(j=>j.id==='theirs'),'a brief of the owner\'s own stays');
  assert.deepEqual(readNotebookRoutines(store).jobs.filter(e=>e.key==='morning-brief').map(e=>e.id),[made.id]);
  assert.deepEqual(await scheduler.followBrief(),[],'once');
@@ -804,19 +814,45 @@ test('Settings, Notifications moves a recipe brief over before it changes it',as
  assert.equal(briefs.length,1);assert.equal(briefs[0].script,BRIEF_SCRIPT);assert.equal(briefs[0].schedule.expr,'30 7 * * *');
 });
 
-test('a move of the recipe brief that stopped half-way never leaves two briefs, nor a paused one running',async t=>{
+test('a move of the recipe brief resumes safely after interruption and never enables a second sender',async t=>{
  const {store,hermes,scheduler,home}=await withGoal(t);
  const recipe=over=>({id:'old-brief',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt:'Follow the morning-brief recipe for this mission control.',script:null,skill:'morning-brief',no_agent:false,deliver:'local',workdir:store.root,enabled:true,...over});
- // A script brief made by a move that stopped before the recipe job went: the recipe job only goes.
- hermes.write([...hermes.jobs(),recipe(),{id:'made-before',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt:null,script:BRIEF_SCRIPT,no_agent:true,deliver:'local',workdir:store.root,enabled:true}]);
+ const replacement={id:'made-before',name:'Morning brief',schedule:{kind:'cron',expr:'30 7 * * *'},schedule_display:'30 7 * * *',prompt:null,script:BRIEF_SCRIPT,no_agent:true,deliver:'local',workdir:store.root,enabled:true,last_status:'ok'};
+ const selected=()=>hermes.jobs().filter(job=>job.name==='Morning brief');
+ const stop=(verb,id)=>new NativeScheduler(store,{home,executable:'hermes',device:'pc',run:async(exe,args,options)=>{
+  if(args[1]===verb&&args[2]===id)throw Error('Interrupted migration');
+  const result=await hermes.run(exe,args,options);
+  if(['edit','pause','resume','remove'].includes(args[1]))assert.ok(selected().filter(job=>job.enabled).length<=1);
+  return result;
+ }});
+ hermes.write([...hermes.jobs(),recipe(),replacement]);
+ await assert.rejects(stop('remove','old-brief').followBrief(),/Interrupted migration/);
+ assert.deepEqual(selected().map(job=>job.enabled),[false,false],'both IDs are held during the handoff');
+ await assert.rejects(stop('edit',replacement.id).followBrief(),/Interrupted migration/);
+ assert.deepEqual(selected().map(job=>[job.id,job.enabled]),[[replacement.id,false]],'legacy is gone before editing the replacement');
+ await assert.rejects(stop('resume',replacement.id).followBrief(),/Interrupted migration/);
+ assert.deepEqual(selected().map(job=>[job.id,job.enabled]),[[replacement.id,false]],'legacy is gone before a resume is attempted');
  assert.deepEqual(await scheduler.followBrief(),[]);
- assert.deepEqual(hermes.jobs().filter(j=>j.name==='Morning brief').map(j=>j.id),['made-before']);
- // A paused recipe brief whose new script brief could not be paused: the new one is taken out again.
- hermes.write([...hermes.jobs().filter(j=>j.name!=='Morning brief'),recipe({enabled:false})]);
- const failing=new NativeScheduler(store,{home,executable:'hermes',device:'pc',run:async(exe,args,options)=>{if(args[1]==='pause')throw Error('Hermes could not pause it');return hermes.run(exe,args,options);}});
- await assert.rejects(failing.followBrief(),/could not pause/);
- const left=hermes.jobs().filter(j=>j.name==='Morning brief');
- assert.deepEqual(left.map(j=>[j.id,j.enabled]),[['old-brief',false]],'only the paused recipe brief is left, for the next tick');
+ assert.deepEqual(selected().map(j=>[j.id,j.enabled,j.last_status,j.schedule.expr]),[[replacement.id,true,'ok','15 6 * * *']]);
+ assert.equal(readNotebookRoutines(store).briefHandoff,undefined);
+ // A paused recipe keeps its replacement paused, including after interrupted retirement.
+ hermes.write([...hermes.jobs().filter(j=>j.name!=='Morning brief'),recipe({enabled:false}),replacement]);
+ await assert.rejects(stop('remove','old-brief').followBrief(),/Interrupted migration/);
+ assert.deepEqual(selected().map(job=>job.enabled),[false,false]);
+ await scheduler.followBrief();
+ assert.deepEqual(selected().map(job=>[job.id,job.enabled]),[[replacement.id,false]]);
+});
+
+test('Enable routine reuses a paused managed morning brief and leaves a custom sender alone',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ const managed={id:'managed',name:'Morning brief',script:BRIEF_SCRIPT,workdir:store.root,schedule:{kind:'cron',expr:'15 6 * * *'},deliver:'telegram',enabled:false,state:'paused',last_status:'ok'};
+ const custom={...managed,id:'custom',name:'My own brief',script:'mine.py',enabled:true,state:'scheduled'};
+ hermes.write([...hermes.jobs(),managed,custom]);
+ const enabled=await scheduler.control({kind:'morning-brief',at:'07:30'},{enable:true});
+ assert.equal(enabled.id,managed.id);
+ assert.deepEqual(hermes.jobs().find(job=>job.id===custom.id),custom);
+ assert.deepEqual(hermes.jobs().filter(job=>job.script===BRIEF_SCRIPT).map(job=>[job.id,job.enabled,job.deliver,job.schedule.expr,job.last_status]),[['managed',true,'telegram','30 7 * * *','ok']]);
+ assert.ok(!hermes.calls.some(call=>call[1]==='create'&&call.includes(BRIEF_SCRIPT)));
 });
 
 test('a script brief already there takes the recipe brief\'s time, delivery and on or off before the recipe brief goes',async t=>{

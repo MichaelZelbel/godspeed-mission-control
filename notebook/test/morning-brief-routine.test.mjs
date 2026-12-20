@@ -425,7 +425,12 @@ function hermesStandIn(home){
   calls.push(args);if(args[0]!=='cron')return {code:0,stdout:''};
   const [,verb,...rest]=args,flag=name=>{const i=rest.indexOf(name);return i===-1?null:rest[i+1];},jobs=read();
   if(verb==='create')jobs.push({id:'made'+(jobs.length+1),name:flag('--name'),schedule:{kind:'cron',expr:rest[0]},schedule_display:rest[0],script:flag('--script'),no_agent:true,deliver:flag('--deliver'),workdir:flag('--workdir'),timezone:flag('--timezone'),catch_up:flag('--catch-up')==='on',enabled:true});
-  else if(verb==='edit'){const job=jobs.find(j=>j.id===rest[0]);if(flag('--schedule'))job.schedule={kind:'cron',expr:flag('--schedule')};if(flag('--deliver'))job.deliver=flag('--deliver');if(flag('--timezone'))job.timezone=flag('--timezone');}
+  else if(verb==='edit'){
+   const job=jobs.find(j=>j.id===rest[0]);
+   if(flag('--schedule'))job.schedule={kind:'cron',expr:flag('--schedule')};if(flag('--deliver'))job.deliver=flag('--deliver');
+   if(flag('--timezone'))job.timezone=flag('--timezone');if(flag('--catch-up'))job.catch_up=flag('--catch-up')==='on';
+   if(flag('--script'))job.script=flag('--script');if(rest.includes('--no-agent'))job.no_agent=true;
+  }
   else if(verb==='pause'||verb==='resume')jobs.find(j=>j.id===rest[0]).enabled=verb==='resume';
   else if(verb==='remove'){write(jobs.filter(j=>j.id!==rest[0]));return {code:0,stdout:''};}
   write(jobs);return {code:0,stdout:''};
@@ -445,8 +450,8 @@ test('the notebook\'s tick makes an earlier server installer\'s AI brief the scr
  const scheduler=new NativeScheduler(store,{home,executable:'hermes',device,run:hermes.run});
  await moveOver({store,scheduler});
  const jobs=hermes.read(),brief=jobs.find(j=>j.script===BRIEF_SCRIPT);
- assert.ok(!jobs.some(j=>j.id==='server1'),'the AI job is gone');
- assert.deepEqual([brief.name,brief.schedule.expr,brief.timezone,brief.catch_up,brief.deliver,brief.enabled],['morning-brief','15 7 * * 1-5','Europe/Berlin',true,'telegram',true]);
+ assert.equal(brief.id,'server1','the legacy job keeps its ID');
+ assert.deepEqual([brief.name,brief.schedule.expr,brief.deliver,brief.enabled],['morning-brief','15 7 * * 1-5','telegram',true]);
  assert.deepEqual(jobs.filter(j=>j.id.startsWith('own')).map(j=>j.id),['own1','own2'],'the person\'s own briefs stay');
  assert.equal(jobs.filter(j=>j.script===BRIEF_COLLECT_SCRIPT).length,1,'its collection, half an hour before');
  assert.ok(readNotebookRoutines(store).jobs.some(e=>e.id===brief.id),'the notebook knows the new brief as its own');
