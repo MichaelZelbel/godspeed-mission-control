@@ -368,7 +368,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   return {...item,observed_at:item.at,published_at,note:[item.note,label,!published_at?'Observed change or page read. Publication date is unconfirmed.':null].filter(Boolean).join('; ')||null};
  };
  const agenda=calendarAgenda(collection.items,{now,zone,language,allow:line=>!ruleRefusals(line,voice,{skipOpener:true}).length});
- const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)&&item.calendar?.repeat!=='daily'&&!agenda.shown.has(item.id)).map(writerItem).map(aged),...worldPart.items];
+ const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)&&!agenda.shown.has(item.id)).map(writerItem).map(aged),...worldPart.items];
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
