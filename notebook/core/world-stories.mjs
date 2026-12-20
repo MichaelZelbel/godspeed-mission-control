@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {githubReleaseIdentity} from './github-release.mjs';
 
 export const DAY_MS=86400000;
 // Two articles belong to one story only when first seen this close together.
@@ -36,6 +37,8 @@ export function addressKey(link){
  let url;
  try{url=new URL(String(link).trim());}catch{return null;}
  if(!/^https?:$/.test(url.protocol))return null;
+ const release=githubReleaseIdentity(url);
+ if(release)return 'github.com/'+release.repository+'/releases/tag/'+encodeURIComponent(release.tag);
  const host=url.host.toLowerCase().replace(/^www\./,'');
  let pathname=url.pathname.replace(/^\/amp(?=\/)/i,'').replace(/\/amp\/*$/i,'').replace(/\.amp(?=\.\w+$|$)/i,'').replace(/\/+$/,'');
  const query=[...url.searchParams].filter(([k])=>!TRACKING.test(k)).map(([k,v])=>k+'='+v).sort().join('&');
@@ -155,6 +158,7 @@ function prepare(items,sourceById,areaById){
   if(!address||!Number.isFinite(at)||!title)continue;
   const host=new URL(item.link).host.replace(/^www\./i,'').toLowerCase();
   const article={id:item.id,source:source.id,area:source.area,address,at,title,from:item.from||null,link:item.link,
+   release:githubReleaseIdentity(item.link),
    ...(item.published_at?{published_at:item.published_at,publication_day:item.publication_day,publication_source:item.publication_source,found_at:item.found_at||null,freshness:item.freshness}:{}),
    outlet:registeredDomain(host),country:countryOfHost(host)||(source.country?String(source.country).toUpperCase():null),
    lang:source.lang||null,maker:source.maker===true,title_key:normalTitle(title),tokens:titleTokens(title),names:distinctiveNames(title,areaById.get(source.area).name)};
@@ -186,9 +190,13 @@ export function backgroundWords(articles,areaName=''){
 
 // Stories by average linkage: two groups of pages merge only when more than half of the pairs between
 // them are alike, so a page that is alike to only one page of a group (A like B, B like C) does not
-// pull its group in. Pages with one address are one page.
-export function storyGroups(count,alike){
+// pull its group in. A pair of different tags from the same GitHub repository always blocks a merge.
+export function storyGroups(count,alike,releaseAt=()=>null){
  const size=new Array(count).fill(1),cross=Array.from({length:count},()=>new Map()),gone=new Array(count).fill(false);
+ const releases=Array.from({length:count},(_,i)=>{
+  const release=releaseAt(i);
+  return release?new Map([[release.repository,release.tag]]):null;
+ });
  for(let i=0;i<count;i++)for(let j=i+1;j<count;j++)if(alike(i,j)){cross[i].set(j,1);cross[j].set(i,1);}
  const members=Array.from({length:count},(_,i)=>[i]);
  for(;;){
@@ -199,6 +207,7 @@ export function storyGroups(count,alike){
     if(b<a)continue;
     const share=n/(size[a]*size[b]);
     if(share<=0.5)continue;
+    if(releases[a]&&releases[b]&&[...releases[a]].some(([repo,tag])=>releases[b].has(repo)&&releases[b].get(repo)!==tag))continue;
     if(!best||share>best.share||(share===best.share&&n>best.n)||(share===best.share&&n===best.n&&(a<best.a||(a===best.a&&b<best.b))))best={a,b,n,share};
    }
   }
@@ -211,6 +220,7 @@ export function storyGroups(count,alike){
   }
   cross[a].delete(b);cross[b]=new Map();gone[b]=true;
   size[a]+=size[b];members[a]=members[a].concat(members[b]).sort((x,y)=>x-y);
+  if(releases[b])releases[a]=new Map([...(releases[a]||[]),...releases[b]]);
  }
  return members.filter((_,i)=>!gone[i]);
 }
@@ -222,7 +232,7 @@ function buildStories(articles){
   if(Math.abs(a.at-b.at)>STORY_WINDOW_DAYS*DAY_MS)return false;
   return titlesAlike(a.tokens,b.tokens)||sharedNames(a.names,b.names);
  };
- return storyGroups(articles.length,alike).map(ix=>{
+ return storyGroups(articles.length,alike,i=>articles[i].release).map(ix=>{
   const list=ix.map(i=>articles[i]);
   const first=list[0],start=first.at,window=list.filter(a=>a.at-start<=STORY_WINDOW_DAYS*DAY_MS);
   const m=measure(list),inWindow=measure(window);
@@ -251,6 +261,15 @@ const outputLinks=story=>{
 function matches(story,entry){
  if(entry.area!==story.area)return false;
  const known=new Set(entry.links||[]);
+ const releases=story.articles.map(a=>a.release).filter(Boolean);
+ if(releases.length){
+  // Old digests could group different tags and kept every address, including links never shown.
+  const told=[...known].map(link=>githubReleaseIdentity('https://'+link)).filter(Boolean);
+  return releases.every(release=>{
+   const tags=new Set(told.filter(t=>t.repository===release.repository).map(t=>t.tag));
+   return tags.size===1&&tags.has(release.tag);
+  });
+ }
  if(story.addresses.some(a=>known.has(a)))return true;
  if(Math.abs(Date.parse(story.first_seen)-Date.parse(entry.first_seen))>STORY_WINDOW_DAYS*DAY_MS)return false;
  const sig=entry.signature||{titles:[],names:[]};

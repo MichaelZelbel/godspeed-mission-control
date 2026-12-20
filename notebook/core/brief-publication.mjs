@@ -1,5 +1,6 @@
 import {publicSource} from './public-source.mjs';
 import {addressKey} from './world-stories.mjs';
+import {githubReleaseIdentity} from './github-release.mjs';
 
 // Accept an explicit calendar date or an ISO timestamp with an offset, never search prose.
 export function publicationTime(value){
@@ -64,14 +65,7 @@ export async function readPublisherPublication(url,{signal,read=publicSource}={}
 }
 
 function githubReleaseApi(value){
- let url;
- try{url=new URL(value);}catch{return null;}
- if(url.origin!=='https://github.com'||url.username||url.password)return null;
- const release=/^\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/releases\/tag\/([^/]+)\/?$/.exec(url.pathname);
+ const release=githubReleaseIdentity(value);
  if(!release)return null;
- const [,owner,repo,segment]=release;
- let tag;
- try{tag=decodeURIComponent(segment);}catch{return null;}
- if(!tag||/[\u0000-\u0020\u007f]/.test(tag))return null;
- return 'https://api.github.com/repos/'+owner.toLowerCase()+'/'+repo.toLowerCase()+'/releases/tags/'+encodeURIComponent(tag);
+ return 'https://api.github.com/repos/'+release.repository+'/releases/tags/'+encodeURIComponent(release.tag);
 }

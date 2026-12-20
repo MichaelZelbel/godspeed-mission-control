@@ -153,6 +153,49 @@ test('a story that was shown but not told is not remembered', () => {
  assert.equal(again.areas[0].stories.length,1);
 });
 
+test('distinct official releases stay separate even when related coverage could bridge the tags',()=>{
+ const title='Hermes Agent release notes';
+ const stable='https://github.com/example/hermes/releases/tag/v1.0.8';
+ const older='https://github.com/example/hermes/releases/tag/v1.0.7';
+ const canary='https://github.com/example/hermes/releases/tag/canary';
+ const items=[
+  item('s-en',older,title,'2026-12-08T23:00:00Z'),
+  item('s-en',canary,title,'2026-12-10T02:00:00Z'),
+  item('s-en',stable,title,'2026-12-10T05:00:00Z'),
+  item('s-en','https://github.com/Example/Hermes/releases/tag/%761.0.8?utm_medium=news',title,'2026-12-10T05:00:00Z'),
+  item('s-gb','https://one.example/releases',title),
+  item('s-de','https://two.example/releases',title),
+ ];
+ const {areas:out,memory}=worldStories({areas,sources,now:NOW,items});
+ assert.equal(out[0].stories.length,3);
+ assert.deepEqual(memory.pending.map(story=>story.links.filter(link=>link.startsWith('github.com/')).length),[1,1,1]);
+ assert.deepEqual(new Set(out[0].stories.map(story=>story.links.find(link=>link.outlet==='github.com')?.link)),new Set([stable,older,canary]));
+ assert.equal(memory.pending.reduce((count,story)=>count+story.links.length,0),5);
+});
+
+test('the next digest remembers the exact official tag and does not suppress a new one',()=>{
+ const title='Hermes Agent release notes';
+ const old='https://github.com/example/hermes/releases/tag/v1.0.7';
+ const next='https://github.com/example/hermes/releases/tag/v1.0.8';
+ const day1=worldStories({areas,sources,now:NOW,items:[item('s-en',old,title)]});
+ const told=markTold(day1.memory,[day1.areas[0].stories[0].key],'2026-12-09');
+ const rollover='2026-12-11T06:00:00Z';
+ const day2=worldStories({areas,sources,memory:told,now:rollover,items:[
+  item('s-en','https://github.com/Example/Hermes/releases/tag/%761.0.7?utm_source=feed',title),
+  item('s-en',next,title,'2026-12-11T05:00:00Z'),
+ ]});
+ assert.deepEqual(day2.areas[0].stories.map(story=>story.links[0].link),[next]);
+ const stored=markTold(day2.memory,[day2.areas[0].stories[0].key],'2026-12-11');
+ assert.equal(stored.told.length,2);
+ assert.equal(worldStories({areas,sources,memory:stored,now:rollover,items:[item('s-en',next,title)]}).areas[0].stories.length,0);
+
+ // A pre-upgrade record listed both clustered release URLs even if the body showed just one.
+ const legacy={...told,told:told.told.map(story=>({...story,links:[...story.links,addressKey(next)]}))};
+ assert.deepEqual(worldStories({areas,sources,memory:legacy,now:rollover,items:[
+  item('s-en',next,title,'2026-12-11T05:00:00Z'),
+ ]}).areas[0].stories.map(story=>story.links[0].link),[next]);
+});
+
 test('memory entries older than 30 days are dropped', () => {
  const day1=worldStories({areas,sources,now:NOW,items:bigItems(2)});
  const told=markTold(day1.memory,[day1.areas[0].stories[0].key],'2026-12-09');
