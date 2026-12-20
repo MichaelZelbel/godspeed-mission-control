@@ -751,7 +751,21 @@ def brief_chat(c, env):
         with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
             data = json.load(f)
         jobs = data.get("jobs") if isinstance(data, dict) else data
-        job = next(j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME)
+        scripts = [j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME]
+        root = os.path.normcase(os.path.realpath(c["root"]))
+        here = [j for j in scripts if j.get("workdir") and os.path.normcase(os.path.realpath(j["workdir"])) == root]
+        try:
+            routines = json.loads((Path(c["root"]) / ".godspeed" / "notebook-routines.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            routines = {}
+        remembered = {j.get("id") for j in routines.get("jobs", []) if j.get("key") == "morning-brief"}
+        managed = [j for j in scripts if j.get("id") in remembered or (j in here and j.get("name") in ("Morning brief", "morning-brief"))]
+        if not managed:
+            managed = here if len(here) == 1 else scripts if len(scripts) == 1 and not scripts[0].get("workdir") else []
+        active = [j for j in managed if j.get("enabled") is not False and j.get("state") != "paused" and not j.get("paused_at")]
+        job = next((j for j in active if j.get("id") == routines.get("briefSenderId")), active[0] if active else None)
+        if job is None:
+            return None
     except Exception:
         return None
     for part in str(job.get("deliver") or "").split(","):
