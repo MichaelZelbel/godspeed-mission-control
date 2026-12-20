@@ -46,7 +46,7 @@ import {readAnswer,callLimit} from './brief-writing.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {runChild} from './child-process.mjs';
-import {publicationTime,publicationFreshness,readPublisherPublication,PUBLISHER_TIMEOUT_MS} from './brief-publication.mjs';
+import {publicationTime,publicationFreshness,readPublisherPublication,PUBLISHER_TIMEOUT_MS,RELEASE_EXCERPT_LIMIT} from './brief-publication.mjs';
 import {githubReleaseIdentity,githubReleaseFeedRepository} from './github-release.mjs';
 
 export const WORLD_FOLDER='brief-world';
@@ -328,6 +328,7 @@ function pruneDays(root,today){
 
 const publicationsFile=(root,today)=>path.join(worldFolder(root),today,'publication-dates.json');
 const publisherDates=(root,today)=>new Map(Object.entries(readJson(publicationsFile(root,today))||{}));
+const publisherDate=value=>publicationTime(value?.published_at??value);
 const earlier=(a,b)=>a&&b?(Date.parse(a)<=Date.parse(b)?a:b):a||b||null;
 // Techmeme's own article links are dated roundups, not publication evidence for the articles they cite.
 const roundup=value=>hostOf(value)==='techmeme.com';
@@ -337,7 +338,13 @@ const eligiblePublisher=(item,key,known)=>key&&item.link.startsWith('https://')&
 async function fetchPublisherDates(todo,checked,tools,{signal,save=()=>{}}={}){
  for(let i=0;i<todo.length;i+=PUBLISHER_BATCH){
   await Promise.all(todo.slice(i,i+PUBLISHER_BATCH).map(async ([key,url])=>{
-   try{checked.set(key,publicationTime(await tools.publisher(url,{signal})));}catch{}
+   try{
+    const release=githubReleaseIdentity(url);
+    const found=await tools.publisher(url,{signal,...(release?{includeReleaseEvidence:true}:{})});
+    const published_at=publisherDate(found);
+    const release_excerpt=release&&published_at?plainText(found?.release_excerpt,RELEASE_EXCERPT_LIMIT):'';
+    checked.set(key,release_excerpt?{published_at,release_excerpt}:published_at);
+   }catch{}
   }));
   save();
  }
@@ -628,7 +635,7 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,
   const key=addressKey(item.link);
   if(!key)continue;
   if(roundup(item.link)){unverified.add(item.source);continue;}
-  const feed=feeds.get(key),pageDate=publicationTime(checked.get(key));
+  const feed=feeds.get(key),page=checked.get(key),pageDate=publisherDate(page);
   const event_at=githubReleaseIdentity(item.link)?pageDate:null;
   const published_at=event_at||earlier(feed?.published_at,pageDate);
   if(!published_at){unverified.add(item.source);continue;}
@@ -636,6 +643,7 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,
   if(day>today||(published_at.length>10&&Date.parse(published_at)>instant.getTime())){unverified.add(item.source);continue;}
   if(day<since)continue;
   usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,event_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
+   ...(event_at&&page?.release_excerpt?{release_excerpt:page.release_excerpt}:{}),
    freshness:publicationFreshness(published_at,instant,today),
    publication_source:!event_at&&published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
  }

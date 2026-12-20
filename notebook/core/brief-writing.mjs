@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import {withoutReleaseDateField} from './brief-language.mjs';
 import {checkDraft,MAX_MAIN} from './brief-shape.mjs';
 import {plainText} from './brief-items.mjs';
+import {RELEASE_EXCERPT_LIMIT} from './brief-publication.mjs';
 
 export const WRITER_INPUT_TOKENS=50000;
 export const WRITER_OUTPUT_TOKENS=4000;
@@ -131,11 +132,13 @@ export function worldView(world,collected=[]){
    const note=[area.name,story.independent+' independent '+(story.independent===1?'outlet':'outlets'),
     arr(story.countries).length?'countries: '+story.countries.join(', '):null,story.primary?'the maker\'s own announcement':null,
     story.big?'widely reported':null,story.changed==='wider'?'reported more widely since the brief told it':story.changed==='maker'?'the maker announced it since the brief told it':null].filter(Boolean).join('; ');
-   const evidence=raw?.what||story.title;
+   const excerpt=first?.event_at?first.release_excerpt:null;
+   const prefix=excerpt?plainText(story.title,300)+' ¶ ':'';
+   const evidence=excerpt?prefix+excerpt:raw?.what||story.title;
    const item={id:story.key,source:'world',kind:'story',at:first?.published_at||null,
     published_at:first?.published_at||null,publication_day:first?.publication_day||null,publication_source:first?.publication_source||null,
     event_at:first?.event_at||null,found_at:first?.found_at||null,freshness:first?.freshness||'background',
-    from:story.from||first?.outlet||null,what:plainText(first?.event_at?withoutReleaseDateField(evidence):evidence)};
+    from:story.from||first?.outlet||null,what:plainText(first?.event_at?withoutReleaseDateField(evidence):evidence,excerpt?prefix.length+RELEASE_EXCERPT_LIMIT:undefined)};
    if(first?.link)item.link=first.link;
    item.note=note;
    items.push(item);ids.push(story.key);

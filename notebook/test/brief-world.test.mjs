@@ -543,6 +543,40 @@ test('public GitHub release dates come from the matching published release, neve
  assert.equal(await readPublisherPublication(url,{read}),null);
 });
 
+test('the official release body supplies changes after a long download table to the writer and its checks',async t=>{
+ const {root,store}=workspace(t),calls=[];
+ const feed='https://github.com/Fiction/Tool/releases.atom',release='https://github.com/Fiction/Tool/releases/tag/v2.4';
+ const published=later(NOW,-3600000),change='Queued jobs now stagger their starts to avoid opening every connection at once.';
+ const scope='A broad update covers the fictional desktop and command line.';
+ const downloads='| Platform | Installer |\n'+('| Fictional desktop | [Download this installer](https://downloads.invalid/package-v24) |\n'.repeat(13));
+ const body=['# Fictional Tool v2.4','**Release Date:** December 9, 2026','This patch rolls up 416 merged PRs across the command line and desktop.',
+  '## Desktop downloads',downloads,'## About this release','Measured at commit abc123, the previous release added 2,058 commits.',
+  '## Highlights',scope,'## Fixed',change].join('\n\n');
+ fakeHermes(t,root,{
+  feeds:{[feed]:{entries:[entry('release',published,{title:'Fictional Tool v2.4',link:release,published_at:null,summary:body})]}},
+  publisher:(url,options)=>readPublisherPublication(url,{...options,read:async input=>{
+   calls.push(input);
+   return {url:input,content:JSON.stringify({html_url:release,draft:false,published_at:published,body})};
+  }}),
+ });
+ const area=saveArea(store,{name:'Fictional releases',stake:'My scheduled jobs.'});
+ confirmSources(store,area.id,[{kind:'feed',url:feed,maker:true}]);
+ const now=new Date(NOW);
+ await collectAll({root,store,now});
+ const items=readItems(root,{day:today()}),raw=items.find(i=>i.link===release);
+ assert.match(raw.what,/Download this installer/);
+ assert.doesNotMatch(raw.what,/stagger their starts/);
+ const world=worldForBrief({store,items,now,since:'2026-12-09'}),view=worldView(world,items);
+ const official=view.items.find(item=>item.link===release);
+ assert.equal(official.what,'Fictional Tool v2.4 ¶ '+scope+' '+change);
+ assert.equal(official.event_at,published);
+ const checked=checkContext({draft:'Queued jobs start separately.',items:view.items,cited:[official.id],world:view.areas});
+ assert.equal(checked.items[0].what,official.what);
+ assert.equal(checked.items[0].link,release);
+ await collectAll({root,store,now});
+ assert.deepEqual(calls,['https://api.github.com/repos/fiction/tool/releases/tags/v2.4']);
+});
+
 test('a dated Techmeme roundup stays in discovery without going to the writer as source news',async t=>{
  const {root,store}=workspace(t),link='https://www.techmeme.com/261210/p5#a261210p5';
  fakeHermes(t,root,{feeds:{'https://www.techmeme.com/feed.xml':{entries:[entry('roundup',later(NOW,-3600000),{link})]}}});
