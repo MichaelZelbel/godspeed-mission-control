@@ -6546,10 +6546,22 @@ telegram_stickers_good() { # <folder>
  "waiting-question-again": {"delivered": true, "events": [
    {"kind": "text", "chat_id": "31415", "text": "Shall I also move the tests to Friday?", "buttons": ["Yes", "No"]}]},
  "morning-brief": {"delivered": true, "kept": "Good morning. The report is finished and the tests move to Friday.\n\nOne thing needs your yes today.", "events": [
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
    {"kind": "text", "chat_id": "31415", "text": "Cronjob Response: Morning brief\n\\-\\-\\-\n\nGood morning\\. The report is finished and the tests move to Friday\\.\n\nOne thing needs your yes today\\."}]},
  "morning-brief-again": {"delivered": true, "kept": "Good morning. A second brief on the same day, which brings no second sticker.", "events": [
    {"kind": "text", "chat_id": "31415", "text": "Cronjob Response: Morning brief\n\\-\\-\\-\n\nGood morning\\. A second brief on the same day, which brings no second sticker\\."}]},
+ "checked-morning-brief": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
+   {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
+   {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "text", "chat_id": "31415", "text": "The fictional library opened a new reading room\\."},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+ "checked-morning-fallback": {"fallback": true, "kept": "The full morning brief could not be written today.", "repeat": [], "checks": [
+   {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
+   {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "text", "chat_id": "31415", "text": "The full morning brief could not be written today\\."}]},
+ "checked-morning-refused": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
+   {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
+   {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "refused", "chat_id": "31415"}]},
  "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
 }
 JSON
@@ -6657,25 +6669,25 @@ refuses "a copy sticker that was not silent" telegram-stickers "$TS/question-lou
 copy "$TS/good" "$TS/brief-no-sticker"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief"].events = t["morning-brief"].events.filter(e => e.kind !== "sticker");
+  t["checked-morning-brief"].events = t["checked-morning-brief"].events.filter(e => e.kind !== "sticker");
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-no-sticker/turns.json"
-refuses "a morning brief that came without the morning sticker" telegram-stickers "$TS/brief-no-sticker" "did not reach Telegram as the morning sticker and then the brief"
+refuses "a confirmed morning brief that came without the morning sticker" telegram-stickers "$TS/brief-no-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
 copy "$TS/good" "$TS/brief-changed"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief"].events[1].text += " [[sticker:morning]]";
+  t["morning-brief"].events[0].text += " [[sticker:morning]]";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-changed/turns.json"
 refuses "a morning brief with a tag in its words" telegram-stickers "$TS/brief-changed" "a tag reached Telegram as text"
 copy "$TS/good" "$TS/brief-reworded"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief"].events[1].text = "Good morning\\.";
+  t["morning-brief"].events[0].text = "Good morning\\.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-reworded/turns.json"
 refuses "a morning brief whose words were changed" telegram-stickers "$TS/brief-reworded" "the morning brief's words were changed"
 copy "$TS/good" "$TS/brief-sticker-twice"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief-again"].events.unshift(t["morning-brief"].events[0]);
+  t["morning-brief-again"].events.unshift(t["checked-morning-brief"].events[1]);
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-twice/turns.json"
 refuses "a second brief the same day that brought a second sticker" telegram-stickers "$TS/brief-sticker-twice" "a second brief the same day brought a second morning sticker"
 copy "$TS/good" "$TS/brief-other-words"
@@ -6684,6 +6696,18 @@ node -e '
   t["morning-brief"].kept = "Another text than the brief.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-other-words/turns.json"
 refuses "a routine that kept other words than the case's brief" telegram-stickers "$TS/brief-other-words" "the morning brief's words were changed"
+copy "$TS/good" "$TS/brief-refused-sticker"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[1]);
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-refused-sticker/turns.json"
+refuses "a refused full brief that brought a sticker" telegram-stickers "$TS/brief-refused-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/brief-lost-source"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-brief"].checks[0].numbers = [1];
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-lost-source/turns.json"
+refuses "a full brief whose reviewer lost a source" telegram-stickers "$TS/brief-lost-source" "the real brief lost its sources, changed in delivery, or was sent twice"
 copy "$TS/good" "$TS/off-sticker"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));

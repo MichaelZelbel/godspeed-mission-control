@@ -420,7 +420,10 @@ def checked_brief_case(case, args, bot_api, events):
             cron("run", job)
             cron("tick")
             record = json.loads((root / "assistant-state/briefs" / (clock["day"] + ".json")).read_text(encoding="utf-8"))
-            checks = (root / "checks.jsonl").read_text(encoding="utf-8").splitlines()
+            check_file = root / "checks.jsonl"
+            if not check_file.is_file():
+                raise RuntimeError("The scheduled brief never reached its verifier; saved outcome: " + record["text"].splitlines()[0])
+            checks = check_file.read_text(encoding="utf-8").splitlines()
             return {"kept": record["text"], "fallback": record.get("fallback") is True,
                     "events": events[first:again], "repeat": events[again:], "checks": list(map(json.loads, checks))}
         finally:
