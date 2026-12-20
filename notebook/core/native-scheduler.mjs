@@ -53,6 +53,7 @@ function madeRoutine(home,before,{name,script,skill}){
  return hermesJobs(home).find(j=>!before.has(j.id)&&(name===undefined||String(j.name??'').trim()===String(name).trim())&&(script===undefined||j.script===script)&&(skill===undefined||recipes(j).includes(skill)))||null;
 }
 export const pausedJob=job=>job.enabled===false||job.state==='paused'||!!job.paused_at;
+const briefSchedule=job=>job.schedule?.kind==='interval'&&Number.isFinite(job.schedule.minutes)?job.schedule.minutes+'m':cronOf(job).replace(/^every\s+/,'');
 // When a routine last ran and how it went is Hermes' own record (last_run_at, last_status,
 // last_error); until 8 October 2026 the Routines list showed neither. A daily round that told the
 // person it went wrong is shown as failed (starting-routines.mjs, routineStatus).
@@ -652,43 +653,83 @@ export class NativeScheduler{
  // in the chat ("Morning brief", the morning-brief recipe, this mission control's folder), and since
  // 2.0.0-beta.44 (#1467) the AI job earlier server installers made ("morning-brief", a prompt, this
  // folder), whose "mc-observed-state" in the prompt becomes Observed State's setting; a brief
- // of the owner's under another name or folder stays. Safe to stop anywhere: a script brief that is
- // already there is never made twice; it takes the recipe job's time, delivery and on or off, and
- // only then does the recipe job go. A new one whose delivery or pause could not be set is taken out
- // again, so a paused brief never comes back on and the recipe job stays for the next tick.
+ // of the owner's under another name or folder stays. Edit the existing ID in one Hermes write so
+ // its next run, pause state and history stay together. For an older interrupted two-job migration,
+ // hold both jobs before moving the settings, then remove the legacy sender before any resume.
+ managedBrief(job,mine=readNotebookRoutines(this.store)){
+  const root=path.resolve(this.store.root),here=typeof job.workdir==='string'&&path.resolve(job.workdir)===root;
+  const known=mine.jobs.some(entry=>entry.key==='morning-brief'&&entry.id===job.id);
+  if(job.script===BRIEF_SCRIPT)return known||(here&&[BRIEF_JOB,'morning-brief'].includes(job.name));
+  if(job.script)return false;
+  return (isServerBriefJob(job,root)&&(known||String(job.prompt||'').includes('skills/morning-brief/SKILL.md')))
+   ||(isBriefJob(job)&&(known||(here&&job.name===BRIEF_JOB)));
+ }
+ saveBriefHandoff(handoff){
+  const routines=readNotebookRoutines(this.store);
+  if(handoff)routines.briefHandoff=handoff;
+  else delete routines.briefHandoff;
+  writeNotebookRoutines(this.store,routines);
+ }
+ async finishBriefHandoff(handoff){
+  const jobs=hermesJobs(this.home),replacement=jobs.find(job=>job.id===handoff.replacement&&job.script===BRIEF_SCRIPT&&this.managedBrief(job));
+  if(!replacement){this.saveBriefHandoff(null);return;}
+  const legacy=jobs.find(job=>job.id===handoff.legacy&&job.script!==BRIEF_SCRIPT&&this.managedBrief(job));
+  if(legacy){
+   if(!pausedJob(legacy))await this.command(['pause',legacy.id]);
+   if(!pausedJob(replacement))await this.command(['pause',replacement.id]);
+   // Hermes also cancels a live run when its ID is removed. An occurrence already sent stays in
+   // the saved brief. This changes neither its text nor its delivery record.
+   await this.command(['remove',legacy.id]);
+   if(hermesJobs(this.home).some(job=>job.id===legacy.id))throw Error('Hermes did not retire the old morning brief');
+  }else if(jobs.some(job=>job.id===handoff.legacy)){
+   // A routine repurposed by the owner after interruption is no longer ours to remove.
+   this.saveBriefHandoff(null);return;
+  }
+  const current=hermesJobs(this.home).find(job=>job.id===replacement.id);
+  if(current){
+   const settings=['edit',replacement.id];
+   if(handoff.schedule!==briefSchedule(current))settings.push('--schedule',handoff.schedule,...this.briefZoneFlags());
+   if(handoff.deliver&&handoff.deliver!==current.deliver)settings.push('--deliver',handoff.deliver);
+   if(settings.length>2)await this.command(settings);
+   if(handoff.enabled&&pausedJob(current))await this.command(['resume',replacement.id]);
+  }
+  const routines=readNotebookRoutines(this.store);
+  routines.jobs=routines.jobs.filter(job=>job.id!==handoff.legacy);
+  delete routines.briefHandoff;
+  writeNotebookRoutines(this.store,routines);
+ }
+ briefMove=null;
  async followBrief(){
-  const mine=readNotebookRoutines(this.store),root=path.resolve(this.store.root);
-  const all=hermesJobs(this.home);
-  const old=all.filter(j=>(isBriefJob(j)&&j.script!==BRIEF_SCRIPT&&(mine.jobs.some(e=>e.id===j.id)||(j.name===BRIEF_JOB&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)))||isServerBriefJob(j,root));
-  if(!old.length)return [];
-  const moved=[],done=id=>{const after=readNotebookRoutines(this.store);writeNotebookRoutines(this.store,{...after,jobs:after.jobs.filter(e=>e.id!==id)});};
-  let existing=all.find(j=>j.script===BRIEF_SCRIPT&&typeof j.workdir==='string'&&path.resolve(j.workdir)===root)?.id||null;
-  for(const job of old){
-   const schedule=job.schedule?.kind==='interval'&&Number.isFinite(job.schedule.minutes)?job.schedule.minutes+'m':(job.schedule?.expr||job.schedule_display);
-   if(typeof schedule!=='string'||!schedule.trim())continue;
-   // The server installer's job added Observed State's line by its prompt; the script brief by its setting.
+  if(this.briefMove)return this.briefMove;
+  this.briefMove=this.moveBriefJobs();
+  try{return await this.briefMove;}finally{this.briefMove=null;}
+ }
+ async moveBriefJobs(){
+  const handoff=readNotebookRoutines(this.store).briefHandoff;
+  if(handoff)await this.finishBriefHandoff(handoff);
+  const mine=readNotebookRoutines(this.store),all=hermesJobs(this.home).filter(job=>this.managedBrief(job,mine));
+  const moved=[],root=path.resolve(this.store.root);
+  let existing=all.find(job=>job.script===BRIEF_SCRIPT)?.id;
+  for(const job of all.filter(job=>job.script!==BRIEF_SCRIPT)){
+   const schedule=briefSchedule(job);
+   if(!schedule)continue;
    if(isServerBriefJob(job,root)&&String(job.prompt||'').includes('mc-observed-state')&&!observedStateOn(this.store))setObservedState(this.store,true);
    if(existing){
-    // The script brief takes the recipe job's settings, then the recipe job goes.
-    const there=hermesJobs(this.home).find(j=>j.id===existing),when=schedule.trim().replace(/^every\s+/,'');
-    if(there){
-     const theirs=there.schedule?.kind==='interval'&&Number.isFinite(there.schedule.minutes)?there.schedule.minutes+'m':(there.schedule?.expr||there.schedule_display);
-     if(String(theirs||'').trim().replace(/^every\s+/,'')!==when)await this.command(['edit',existing,'--schedule',when,...this.briefZoneFlags()]);
-     if(job.deliver&&job.deliver!==there.deliver)await this.command(['edit',existing,'--deliver',job.deliver]);
-     if((job.enabled===false)!==(there.enabled===false))await this.command([job.enabled===false?'pause':'resume',existing]);
-    }
-    await this.command(['remove',job.id]);done(job.id);continue;
+    const pending={legacy:job.id,replacement:existing,enabled:!pausedJob(job),schedule,deliver:job.deliver};
+    this.saveBriefHandoff(pending);
+    await this.finishBriefHandoff(pending);
+    continue;
    }
-   const id=await this.makeBrief(schedule.trim().replace(/^every\s+/,''),job.name);
-   if(!id)continue; // the old one stays until Hermes keeps the new one
-   try{
-    const made=hermesJobs(this.home).find(j=>j.id===id);
-    if(job.deliver&&made&&job.deliver!==made.deliver)await this.command(['edit',id,'--deliver',job.deliver]);
-    if(job.enabled===false)await this.command(['pause',id]);
-   }catch(error){await this.command(['remove',id]).catch(()=>{});done(id);throw error;}
-   await this.command(['remove',job.id]);done(job.id);
-   existing=id;moved.push(id);
+   writeRoutineFiles(this.home,this.workoutsFiles());
+   await this.command(['edit',job.id,'--script',BRIEF_SCRIPT,'--no-agent','--clear-skills','--failure-deliver','local']);
+   const made=hermesJobs(this.home).find(row=>row.id===job.id&&row.script===BRIEF_SCRIPT&&row.no_agent===true);
+   if(!made)throw Error('Hermes did not convert the morning brief');
+   const known=enableKind('morning-brief');
+   rememberNotebookRoutine(this.store,{id:made.id,key:'morning-brief',name:made.name||known.label,skill:'morning-brief',what:known.what});
+   this.writePromise({kind:'brief',name:made.name||known.label,what:known.what,schedule});
+   existing=made.id;moved.push(made.id);
   }
+  if(moved.length)await this.followCollectionQuietly({make:true});
   return moved;
  }
  // THE BRIEF COLLECTION (2.0.0-beta.44, #1449; notebook-routines.mjs, scripts/brief-collect.mjs).
@@ -1071,16 +1112,35 @@ export class NativeScheduler{
    this.requireOwner('Add the routine');
    const known=enableKind(input.kind),skill=known?.skill||skills[input.kind]||input.kind;
    if(!/^[a-z0-9-]+$/.test(skill)||!fs.existsSync(path.join(this.store.root,'skills',skill,'SKILL.md')))throw Error('This mission control does not have the recipe for that routine');
+   const brief=input.kind==='morning-brief';
+   if(brief)await this.followBrief();
    const starting=STARTING_ROUTINES.find(routine=>routine.key===input.kind)||null;
    const installed=starting&&installedRoutine(this.home,this.store.root,starting);
    if(installed)throw Error('"'+starting.name+'" already runs this. Change its time under Routine times, or pause it under Routines.');
-   const running=hermesJobs(this.home).find(j=>!pausedJob(j)&&(input.kind==='morning-brief'?isBriefJob(j):[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes(skill)));
+   const jobs=hermesJobs(this.home),mine=brief?readNotebookRoutines(this.store):null;
+   const running=jobs.find(j=>!pausedJob(j)&&(brief?this.managedBrief(j,mine):[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes(skill)));
    if(running)throw Error('"'+(running.name||skill)+'" already runs this. Change its time under Routine times, or pause it under Routines.');
    const daily=dailyTime(input.at);
    if(!daily&&(!Number.isFinite(input.interval_ms)||input.interval_ms<60000))throw Error('Choose a daily time or a routine interval of at least a minute');
    // The answer is the brief that was made, or an error: never the last routine in the list, which a
    // routine made meanwhile can be (ticket 29), and which "Run now" would then run instead of the brief.
-   if(input.kind==='morning-brief'){const name=input.title||known.label,id=await this.makeBrief(daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m',input.title);const row=id&&nativeJobs(this.home,this.device).find(j=>j.id===id);if(!row)throw Error('Hermes did not keep the routine "'+name+'"');return row;}
+   if(brief){
+    const name=input.title||known.label,schedule=daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m';
+    const managed=jobs.find(job=>job.script===BRIEF_SCRIPT&&this.managedBrief(job,mine));
+    let id=managed?.id;
+    if(managed){
+     rememberNotebookRoutine(this.store,{id,key:'morning-brief',name:input.title||managed.name||known.label,skill:'morning-brief',what:known.what});
+     const settings=['edit',id];
+     if(briefSchedule(managed)!==schedule)settings.push('--schedule',schedule,...this.briefZoneFlags());
+     if(input.title&&input.title!==managed.name)settings.push('--name',input.title);
+     if(settings.length>2)await this.command(settings);
+     await this.command(['resume',id]);
+     await this.followCollectionQuietly({make:true});
+    }else id=await this.makeBrief(schedule,input.title);
+    const row=id&&nativeJobs(this.home,this.device).find(job=>job.id===id);
+    if(!row)throw Error('Hermes did not keep the routine "'+name+'"');
+    return row;
+   }
    const delivery=deliveryFor(this.store.get('settings','installation'),{telegram:telegramInHermes(this.home)}),before=new Set(hermesJobs(this.home).map(j=>j.id));
    if(starting){
     const timezone=this.store.get('settings','installation')?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;

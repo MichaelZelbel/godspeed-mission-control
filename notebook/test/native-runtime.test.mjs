@@ -185,6 +185,14 @@ function fakeHermes(home,{fail}={}){
    const once=/^\d{4}-\d\d-\d\dT/.test(rest[0]),schedule=once?{kind:'once',run_at:rest[0]}:{kind:'cron',expr:rest[0]};
    const jobs=read();jobs.push({id:'job'+(++serial),name:flag('--name'),schedule,schedule_display:rest[0],repeat:{times:once?1:null,completed:0},prompt,script:flag('--script'),skill:flag('--skill'),no_agent:noAgent,deliver:flag('--deliver'),failure_deliver:flag('--failure-deliver'),workdir:flag('--workdir'),enabled:true,state:'scheduled',created_at:new Date().toISOString(),next_run_at:null,last_run_at:null,last_status:null});write(jobs);
   }
+  if(verb==='edit'){
+   const jobs=read(),job=jobs.find(job=>job.id===rest[0]);
+   const flag=name=>{const i=rest.indexOf(name);return i===-1?null:rest[i+1];};
+   if(flag('--script'))job.script=flag('--script');if(rest.includes('--no-agent'))job.no_agent=true;
+   if(rest.includes('--clear-skills'))Object.assign(job,{skill:null,skills:[]});
+   if(flag('--timezone'))job.timezone=flag('--timezone');
+   write(jobs);
+  }
   if(verb==='remove')write(read().filter(j=>j.id!==rest[0]));
   return {stdout:''};
  };
@@ -430,12 +438,12 @@ const CHAT_JOBS={
  'a reminder every weekday at seven':()=>({name:'Stretch',schedule:{kind:'cron',expr:'0 7 * * 1-5'},schedule_display:'0 7 * * 1-5',prompt:'Remind me to stretch.',workdir:null,deliver:'origin'}),
  'a one-time reminder':()=>({name:'Call the dentist',schedule:{kind:'once',run_at:'2026-10-20T09:00:00+02:00'},schedule_display:'once at 2026-10-20 09:00',repeat:{times:1,completed:0},prompt:'Remind me to call the dentist.',workdir:null,deliver:'origin'}),
 };
-// A Morning brief made the old way, as the recipe, is made again as the notebook's own briefing on the
-// tick (NativeScheduler.followBrief, #160), so it comes after the routines that tick started, and its
+// A Morning brief made as the recipe becomes the notebook's own briefing in place on the
+// tick (NativeScheduler.followBrief, #160), so it keeps its position, and its
 // collection half an hour before it is made right after it (NativeScheduler.followCollection, #1449), then its
 // delivery check, the evening connection check (NativeScheduler.followBeside, ticket 17) and its weekly count
 // of missed stories (#1461).
-const briefLast=(what,name)=>what==='a morning brief'?[...STARTING_NAMES,name,BRIEF_COLLECT_JOB,BRIEF_DELIVERY_JOB,EVENING_CHECK_JOB,BRIEF_MISSES_JOB]:[name,...STARTING_NAMES];
+const briefLast=(what,name)=>what==='a morning brief'?[name,...STARTING_NAMES,BRIEF_COLLECT_JOB,BRIEF_DELIVERY_JOB,EVENING_CHECK_JOB,BRIEF_MISSES_JOB]:[name,...STARTING_NAMES];
 const chatJob=(job,{created_at=new Date().toISOString(),...more}={})=>({id:'chat-'+job.name.toLowerCase().replace(/\W+/g,'-'),repeat:{times:null,completed:0},...job,enabled:true,state:'scheduled',created_at,next_run_at:null,last_run_at:null,...more});
 
 test('a morning brief, a research watch or a reminder asked for in the chat before the first goal never keeps the routines away',async t=>{
