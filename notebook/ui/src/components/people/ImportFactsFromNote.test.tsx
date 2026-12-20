@@ -153,11 +153,22 @@ describe("Import from a note", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1), WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: "Import from a note" }));
-    release({ data: PREVIEW, error: null });
+    // Cancelling gave up on that read, so the reopened dialog is usable again: picking a note and
+    // reading it works, where before the picker stayed disabled for as long as the page lived.
+    const second = screen.getByRole("button", { name: "Harbour walk" });
+    expect(second).toBeEnabled();
+    fireEvent.click(second);
+    fireEvent.click(screen.getByRole("button", { name: "Read this note" }));
+    await waitFor(() => expect(bodies("preview-note-facts")).toHaveLength(2), WAIT);
+    expect(bodies("preview-note-facts")[1]).toEqual({ contact_id: "ada", note_id: "note-2" });
+    // The first read answers while the second is still in flight: its proposals belong to a read
+    // the dialog gave up on, so they never appear.
+    release({ data: { ...PREVIEW, facts: [{ ...PREVIEW.facts[0], key: "stale-fact", value: "https://example.invalid/@stale" }] }, error: null });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // The answer belonged to the read before the dialog was closed, so it fills nothing in.
-    expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByRole("button", { name: "Save 0 facts" })).toBeDisabled();
+    expect(screen.queryByRole("checkbox", { name: /@stale/ })).toBeNull();
+    // The second read's own proposals are there, so the abandoned one did not take it down with it.
+    expect(addition()).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save 1 fact" })).toBeEnabled();
   });
 
   it("will not switch notes while a read is in flight, and ignores the answer once it did", async () => {

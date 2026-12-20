@@ -104,7 +104,11 @@ export function ImportFactsFromNote({ contactId, contactName, relatedNotes = [] 
             : NO_AI_ANALYSIS;
 
   const reset = () => {
+    // The read this dialog was waiting for is abandoned here, and its own `finally` will leave the
+    // spinner alone because the run has moved on - so this clears it. Without it, cancelling while
+    // a read was in flight left the picker disabled for good.
     readRun.current += 1;
+    setReading(false);
     setNoteId(null);
     setNoteTitle(null);
     setPreview(null);

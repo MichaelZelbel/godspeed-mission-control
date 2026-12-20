@@ -192,7 +192,7 @@ export function proposedFacts(query, {note, person, shaped, fields = fieldList()
     // How this fact is already shown stays as the owner has it: its name and its section are the
     // setting row's, not the model's, so a value filed in a private section is shown - and saved -
     // there. A kind they have under another name keeps that row's section too, as writeFact does.
-    const label = slot.own?.label || s.payload.label;
+    const label = slot.own?.label || slot.kinSlot?.label || s.payload.label;
     const category_slug = slot.own?.category_slug ?? slot.kinSlot?.category_slug ?? s.payload.category_slug ?? null;
     // The same fact twice in one answer is one proposal.
     const twice = attribute + '|' + (valueKey(value).key === 'text:' ? lower(value) : valueKey(value).key);
@@ -267,11 +267,14 @@ export function applyNoteFacts(domains, input) {
       if (kinds.has(attribute)) throw new Error(TWO_VALUES);
       kinds.add(attribute);
     }
-    // A fact the profile already shows somewhere keeps the name and the section the owner gave it:
-    // nothing is sent for those, so writeFact keeps the setting row's own (its `oldSlot`, and for a
-    // kind held under another name its `kinSlot`, which is what keeps a private section private).
+    // A fact the profile already shows somewhere keeps the name and the section the owner gave it.
+    // Under the kind's fixed name nothing is sent for those, so writeFact keeps that row's own
+    // (`oldSlot`). Where the kind is only held under another name, this is the first value under
+    // the fixed name: writeFact carries the old row's section over by itself, but not its name or
+    // its "Always show to assistants", so those are sent on, a deliberate false included.
     chosen.push({attribute, value, quote, replaces,
-      label: slot.own ? null : label,
+      label: slot.own ? null : slot.kinSlot?.label || label,
+      show_to_agent: slot.own || !slot.kinSlot ? undefined : slot.kinSlot.show_to_agent !== false,
       category_slug: slot.own || slot.kinSlot ? null : raw.category_slug ? slug(String(raw.category_slug)).slice(0, 60) || null : null});
   }
   const saved = [];
@@ -280,6 +283,7 @@ export function applyNoteFacts(domains, input) {
       subject_type: 'contact', subject_id: person.id, contact_id: person.id,
       attribute: fact.attribute, value: fact.value,
       ...(fact.label ? {label: fact.label} : {}), ...(fact.category_slug ? {category_slug: fact.category_slug} : {}),
+      ...(fact.show_to_agent === undefined ? {} : {show_to_agent: fact.show_to_agent}),
       // Where it came from, in the shape the profile's own evidence affordance reads: the note's id
       // as the source and the note's own words as the quote.
       source_type: 'note', source_id: note.id, evidence_quote: fact.quote, origin: 'note_import',

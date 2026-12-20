@@ -254,15 +254,39 @@ test('a replacement in a private section keeps that section, its name and its pr
   assert.equal(visibleRows(nb.query, 'claims').some(c => c.id === saved.id), false, 'and the new value is as private as the one it replaced');
 });
 
-test('a kind kept under another name keeps that section when its fixed name takes over', async t => {
+test('a kind kept under another name keeps that section, its name and "show to assistants" when its fixed name takes over', async t => {
   const nb = notebook(t);
   nb.store.save('profile_categories', {slug: 'work-in-confidence', name: 'Work, in confidence', contact_id: nb.person.id, visibility_scope: 'private'});
-  nb.domains.writeFact({contact_id: nb.person.id, label: 'Works at', attribute: 'works-at', value: 'Fictional Ferries', category_slug: 'work-in-confidence'});
+  // An imported fact, filed under one of the kind's other names before the notebook had one fixed
+  // name per kind, in the owner's private section and off the list assistants are read unasked.
+  nb.store.save('fact_slots', {subject_type: 'contact', subject_id: nb.person.id, contact_id: nb.person.id,
+    attribute: 'works-at', label: 'Works at', category_slug: 'work-in-confidence', cardinality: 'one', show_to_agent: false});
+  nb.store.save('claims', {subject_type: 'contact', subject_id: nb.person.id, attribute: 'works-at',
+    value: 'Fictional Ferries', valid_from: null, valid_to: null, cardinality: 'one', origin: 'menerio_import'});
+  assert.equal(nb.query.rows('profile_facts').find(f => f.attribute === 'works-at').label, 'Works at');
   nb.answer([employerFact]);
   const preview = await nb.preview();
   assert.equal(preview.facts[0].category_slug, 'work-in-confidence');
+  assert.equal(preview.facts[0].label, 'Works at', 'the preview shows the name the owner gave it');
   await nb.save({note_fingerprint: preview.note.fingerprint, facts: [ticked(preview.facts[0])]});
-  assert.equal(nb.query.rows('fact_slots').find(s => s.attribute === 'employer').category_slug, 'work-in-confidence');
+  // The first value under the fixed name carries all three over, the deliberate "no" included.
+  const canonical = nb.query.rows('fact_slots').find(s => s.attribute === 'employer');
+  assert.equal(canonical.category_slug, 'work-in-confidence');
+  assert.equal(canonical.label, 'Works at');
+  assert.equal(canonical.show_to_agent, false, 'and stays off the list it is read unasked from');
+});
+
+test('a fact with its own setting row keeps its own "show to assistants", whatever the import says', async t => {
+  const nb = notebook(t);
+  nb.domains.writeFact({contact_id: nb.person.id, label: 'Where she works', attribute: 'employer', value: 'Fictional Ferries', category_slug: 'professional'});
+  const own = nb.query.rows('fact_slots').find(s => s.attribute === 'employer');
+  nb.store.save('fact_slots', {id: own.id, show_to_agent: false}, own._hash);
+  nb.answer([employerFact]);
+  const preview = await nb.preview();
+  await nb.save({note_fingerprint: preview.note.fingerprint, facts: [ticked(preview.facts[0])]});
+  const after = nb.query.rows('fact_slots').find(s => s.attribute === 'employer');
+  assert.equal(after.show_to_agent, false, 'the canonical row decides, as it did before');
+  assert.equal(after.label, 'Where she works');
 });
 
 test('a fact keeps "both are true" from its own setting row after every value of it was deleted', async t => {
