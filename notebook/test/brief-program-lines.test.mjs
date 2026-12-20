@@ -17,6 +17,7 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
 import {saveBriefSource,addItems,writeStatus} from '../core/brief-items.mjs';
+import {calendarItem,splitCalendar} from '../core/brief-calendar.mjs';
 import {saveArea} from '../core/brief-world.mjs';
 import {useMailApi} from '../core/brief-mail.mjs';
 import {sentNote} from './sent-brief.mjs';
@@ -90,6 +91,30 @@ test('checks that refuse the program\'s own date and "Next:" lines no longer cos
  for(const line of [EVENT+' (Fictional you)',DUE,NEXT])assert.equal(lines.filter(l=>l===line).length,1,line+'\n'+note.content);
  const checked=[...receipts(env.store,'brief-verification'),...receipts(env.store,'brief-delivery-verification')];
  assert.ok(checked.length>=2&&checked.every(r=>r.state==='verified'&&r.program_findings===2),'each check passed, its two findings on the program\'s lines set aside');
+});
+
+test('the morning brief keeps one local agenda line and leaves daily reminders out',async t=>{
+ const env=workspace(t);realMorning(env,t);
+ const zone='Europe/Berlin',source={id:'cal',kind:'calendar',label:'Calendar'};
+ env.store.save('settings',{id:'installation',timezone:zone});
+ const ical=['BEGIN:VCALENDAR','BEGIN:VEVENT','UID:weekly','RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU','END:VEVENT','BEGIN:VEVENT','UID:daily','RRULE:FREQ=DAILY','END:VEVENT','END:VCALENDAR'].join('\r\n');
+ const {recurrence}=splitCalendar(ical);
+ const timed={summary:'Fictional workshop',start:'2026-12-08T10:30:00Z',end:'2026-12-08T11:00:00Z',location:'Private room',onlineMeetingUrl:'https://meet.example.invalid/private',organizer:{name:'Name to leave out'},recurring:true,allDay:false};
+ const events=[{...timed,uid:'weekly'},{...timed,uid:'duplicate',recurring:false},
+  {...timed,uid:'daily',summary:'Fictional daily reminder'},
+  {...timed,uid:'elapsed',summary:'Fictional elapsed event',start:'2026-12-08T06:00:00Z',end:'2026-12-08T06:30:00Z',recurring:false},
+  {...timed,uid:'all-day',summary:'Fictional all-day event',start:'2026-12-08',end:'2026-12-09',recurring:false,allDay:true}];
+ addItems(env.root,{source,day:TODAY,items:events.map(event=>calendarItem(event,{source,zone,language:'en',recurrence})),now:NOW});
+ const line='On your calendar today · 11:30 Fictional workshop';
+ const {note,writes,checks,result}=await run(env,{write:writer(),check:realCheck([line])});
+ assert.ok(!result.fallback);
+ assert.equal(writes.length,1);
+ assert.equal(note.content.split('\n').filter(value=>value===line).length,1);
+ assert.doesNotMatch(note.content,/Fictional daily reminder|Fictional elapsed event|Private room|Name to leave out|meet\.example\.invalid/);
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional all-day event')));
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional dentist')));
+ assert.ok(!writes[0].context.items.some(item=>/Fictional daily reminder|Fictional workshop/.test(item.what)));
+ for(const check of checks)assert.ok(check.context.program_lines.some(item=>item.line===line&&item.from.includes('time zone')));
 });
 
 test('the checks are given the program\'s lines with what each is written from, and the owner\'s areas',async t=>{

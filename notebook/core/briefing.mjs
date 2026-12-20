@@ -9,6 +9,7 @@ import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
+import {calendarAgenda} from './brief-calendar.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
@@ -351,7 +352,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // An older watch item (#387) carries its age in its note for the writer; the program labels it as well (ensureAgeLabels below).
  const ageOf=new Map([...context.watch_findings,...context.source_receipts].filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
  const aged=item=>{const label=item.kind==='watch'&&item.link?ageOf.get(item.link):null;return label?{...item,note:[item.note,label].filter(Boolean).join('; ')}:item;};
- const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)).map(writerItem).map(aged),...worldPart.items];
+ const agenda=calendarAgenda(collection.items,{now,zone,language,allow:line=>!ruleRefusals(line,voice,{skipOpener:true}).length});
+ const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)&&item.calendar?.repeat!=='daily'&&!agenda.shown.has(item.id)).map(writerItem).map(aged),...worldPart.items];
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
@@ -414,6 +416,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const contribution=context.contribution;
   if(contribution&&([contribution.id,contribution.note_id,...contribution.source_ids].some(id=>id!=null&&rejectedIds.has(String(id)))))context.contribution=null;
   const required=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines].filter(Boolean);
+  add(agenda.line);
   // A goal line states only the record's own title, which no refused draft sentence can make unsupported, so a rejected id never drops it (#1105).
   const goals=goalsWorkedFirst(excluded);
   const goal=goals.find(row=>text(row.title)),anyGoal=goals.length>0;
@@ -456,7 +459,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // doubt; it states nothing else from the sources. null when every wording breaks a rule.
  const honestNote=unidentified=>{
   if(unidentified)context.contribution=null;
-  const c=context.contribution,own=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...(c?[c.content,c.link]:[])].filter(Boolean);
+  const c=context.contribution,own=[agenda.line,context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...(c?[c.content,c.link]:[])].filter(Boolean);
   // A malformed review cannot safely tell us which drafted claims to retain. A current goal and a
   // live deadline still support an imperative, not a claim: open the dated obligation and choose
   // its first step. This leaves every refused sentence out while the person still gets somewhere
@@ -513,8 +516,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    done:'the work records whose recorded check passed (work)',cycle:'the cycle tracker the owner switched on',charm:'the owner\'s own Charm Challenge count',
    round:'today\'s daily round (current_decision)',goal:'the title of a goal the owner saved (goals)',due:'a deadline reminder said today (deadlines)',
    miss:'the weekly count of missed stories',contribution:'the checked contribution, reviewed before (contribution)',
-   more:'the program\'s count of what this brief leaves out, which the owner may ask for',hint:'the program\'s hint under the options'};
-  return [[context.done_line,from.done],[context.cycle_heads_up,from.cycle],[context.charm_line,from.charm],[context.next_line,from.round],[decisionNext(),from.round],[goalNext(),from.goal],
+   more:'the program\'s count of what this brief leaves out, which the owner may ask for',hint:'the program\'s hint under the options',agenda:'the upcoming timed entries on the connected calendars, shown in the owner\'s time zone'};
+  return [[agenda.line,from.agenda],[context.done_line,from.done],[context.cycle_heads_up,from.cycle],[context.charm_line,from.charm],[context.next_line,from.round],[decisionNext(),from.round],[goalNext(),from.goal],
    ...context.due_lines.map(line=>[line,from.due]),...misses.map(miss=>[miss.line,from.miss]),
    ...(c?[...c.content.split(/\r?\n/).map(line=>[line,from.contribution]),[c.link,from.contribution]]:[]),
    ...String(text).split(/\r?\n/).map(line=>line.trim()).filter(line=>moreLine.test(line)).map(line=>[line,from.more]),[shapeLabels.reply,from.hint]];
@@ -605,7 +608,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The writer's own lines: a "Next:" line the program put there is not the writer's, and no verb
  // request is ever about it.
  const ownNext=text=>String(text||'').split(/\r?\n/).filter(l=>![decisionNext(),goalNext()].includes(l.trim())).join('\n');
- const requiredLines=()=>[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...misses.map(m=>m.line)].filter(Boolean);
+ const requiredLines=()=>[agenda.line,context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines,...misses.map(m=>m.line)].filter(Boolean);
  const protectedLines=()=>{const c=context.contribution;return [...requiredLines(),...(c?[...c.content.split(/\r?\n/),c.link]:[])];};
  const restoreRequired=text=>{const c=context.contribution,missing=[...requiredLines().filter(line=>!text.split(/\r?\n/).some(l=>l.trim()===line)),...(c&&!text.includes(c.content)?[c.content]:[]),...(c&&!text.includes(c.link)?[c.link]:[])];return {text:missing.length?text.trimEnd()+'\n\n'+missing.join('\n\n'):text,missing};};
  // The writer's own lines: not a line the program must carry, nor the "Next:" line or the rendering (the Sources list,
@@ -676,7 +679,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // The checked contribution and its link are the program's lines too: a post draft may hold a web address,
   // which no writer line may, and it is put in word for word, citing its record for the checks.
   const c=context.contribution,contributionLines=c?[{text:c.content,cites:[String(c.id)]},c.link]:[];
-  const full=assemble(parsed,{before:[context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line),...contributionLines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
+  const full=assemble(parsed,{before:[agenda.line,context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line),...contributionLines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
   const out=renderBrief(full,{items:renderItems,labels:shapeLabels,limit});
   const lines=out.text.split('\n'),at=lines.indexOf(shapeLabels.sources+':'),said=replies.map(replyLine),more=shapeLabels.more.replace('{n}',String(full.more+out.dropped));
   const exempt=lines.filter((line,i)=>(at>=0&&i>=at)||line===shapeLabels.reply||line===more||said.some(start=>line.startsWith(start)));
@@ -819,6 +822,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
  closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
+ if(agenda.line&&draft.split(/\r?\n/).filter(line=>line.trim()===agenda.line).length!==1)throw Error('The saved calendar line must appear exactly once');
  if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
  const key='brief-'+hash([today,draft]);if(store.get('notifications',key))return {verified:true,silent:true};
  // The brief as sent stays on this computer (brief-sent.mjs). The synced records below keep no text of it.
