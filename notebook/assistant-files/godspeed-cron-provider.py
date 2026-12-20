@@ -253,13 +253,22 @@ def brief_receipt_scope(job, content, for_failure):
     if for_failure or job.get("script") != "godspeed-morning-brief.py":
         return None
     # The receipt reports the chat but not its forum topic. A chat with two resolved targets
-    # cannot authorize either sticker. Use the original text so Hermes may format or wrap it.
+    # cannot authorize either sticker.
     try:
         from cron import scheduler
         chats = [str(t["chat_id"]) for t in scheduler._resolve_delivery_targets(job, for_failure=False)
                  if str(getattr(t["platform"], "value", t["platform"])).lower() == "telegram"]
         digest = sha256(content.strip().encode("utf-8")).hexdigest()
-        return {chat: digest for chat in chats if chats.count(chat) == 1}
+        # Both pinned Hermes send paths record their complete prepared text. Accept its stock
+        # cron envelope for this job as well as the unchanged words. Other edits fail closed.
+        name = job.get("name", job.get("id", ""))
+        wrapped = (
+            f"Cronjob Response: {name}\n(job_id: {job.get('id', '')})\n-------------\n\n"
+            f"{content}\n\nTo stop or manage this job, send me a new message "
+            f'(e.g. "stop reminder {name}").'
+        )
+        wrapped_digest = sha256(wrapped.encode("utf-8")).hexdigest()
+        return {chat: (digest, wrapped_digest) for chat in chats if chats.count(chat) == 1}
     except Exception:
         return None
 
@@ -299,14 +308,17 @@ def wrap_delivery(deliver, receipts_only=False):
 def observe_morning_receipt(record):
     def recorded(platform, chat, text, result):
         record(platform, chat, text, result)
-        digest = (_brief_delivery.get() or {}).get(str(chat))
-        if not digest or str(getattr(platform, "value", platform)).lower() != "telegram":
+        digests = (_brief_delivery.get() or {}).get(str(chat))
+        if not digests or str(getattr(platform, "value", platform)).lower() != "telegram":
+            return
+        if not isinstance(text, str) or sha256(text.strip().encode("utf-8")).hexdigest() not in digests:
             return
         field = result.get if isinstance(result, dict) else lambda key: getattr(result, key, None)
         raw = field("raw_response")
         if field("success") is not True or not field("message_id") or field("error") or field("delivery") in ("partial", "uncertain", "none"):
             return
-        if isinstance(raw, dict) and (raw.get("partial_overflow") or raw.get("failure_notice_sent")):
+        if isinstance(raw, dict) and any(raw.get(key) for key in
+                                        ("partial_overflow", "failure_notice_sent", "delivery_uncertain", "ambiguous", "skipped")):
             return
         # Both Hermes delivery lanes report the result here. Keep this optional action out of the
         # gateway's confirmation wait, with the credentials and exact payload belonging to this home.
@@ -322,7 +334,7 @@ def observe_morning_receipt(record):
             if token := get_secret("TELEGRAM_BOT_TOKEN"):
                 env["TELEGRAM_BOT_TOKEN"] = token
             with open(os.path.join(home, "logs", "godspeed-morning-sticker.log"), "ab") as log:
-                subprocess.Popen([sys.executable, "-I", script, "--confirmed-morning-sticker", source, str(chat), digest],
+                subprocess.Popen([sys.executable, "-I", script, "--confirmed-morning-sticker", source, str(chat), digests[0]],
                                  env=env, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=log,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
