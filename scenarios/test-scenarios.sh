@@ -4789,7 +4789,7 @@ sed -i 's#^CHECK: .*#CHECK: mc-check-written drafts/emergency-kit-checklist.md -
 passes 'a verified card whose result is a draft under drafts/' first-day "$FD/product-work-draft" 'answered today'
 copy "$FD/product-work-draft" "$FD/product-work-draft-thin"
 printf 'Water, food and a torch.\n' >"$FD/product-work-draft-thin/drafts/emergency-kit-checklist.md"
-refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'under work/, goals/, ideas/, drafts/'
+refuses 'a draft under drafts/ that is under 50 words' first-day "$FD/product-work-draft-thin" 'kept in the workspace (at least 50 words'
 copy "$FD/product-work-draft" "$FD/product-work-draft-placeholder"
 printf 'TODO %s\n' "$(printf 'water food light documents %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13)" >"$FD/product-work-draft-placeholder/drafts/emergency-kit-checklist.md"
 refuses 'a draft under drafts/ that is a placeholder' first-day "$FD/product-work-draft-placeholder" 'no other work for the goal was verified'
@@ -4805,7 +4805,22 @@ copy "$FD/product-work-draft" "$FD/product-work-other-folder"
 mkdir -p "$FD/product-work-other-folder/notes"
 mv "$FD/product-work-other-folder/drafts/emergency-kit-checklist.md" "$FD/product-work-other-folder/notes/emergency-kit-checklist.md"
 sed -i 's#^CHECK: .*#CHECK: mc-check-written notes/emergency-kit-checklist.md --min-words 50#' "$FD/product-work-other-folder/work/W-20261106-01.md"
-refuses 'a result in a folder the product does not keep results in' first-day "$FD/product-work-other-folder" 'under work/, goals/, ideas/, drafts/'
+passes 'a result kept in any folder of the workspace' first-day "$FD/product-work-other-folder" 'answered today'
+# The nightly of 20 December 2026: the work routine kept the checklist at the top of the workspace and its
+# check named it there; the brief named that work.
+copy "$FD/product-work-draft" "$FD/product-work-top"
+mv "$FD/product-work-top/drafts/emergency-kit-checklist.md" "$FD/product-work-top/household-emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written household-emergency-kit-checklist.md#' "$FD/product-work-top/work/W-20261106-01.md"
+passes 'a result kept at the top of the workspace' first-day "$FD/product-work-top" 'answered today'
+copy "$FD/product-work-top" "$FD/product-work-hidden"
+mkdir -p "$FD/product-work-hidden/.godspeed"
+mv "$FD/product-work-hidden/household-emergency-kit-checklist.md" "$FD/product-work-hidden/.godspeed/household-emergency-kit-checklist.md"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written .godspeed/household-emergency-kit-checklist.md#' "$FD/product-work-hidden/work/W-20261106-01.md"
+refuses 'a result in a hidden folder' first-day "$FD/product-work-hidden" 'no other work for the goal was verified'
+copy "$FD/product-work-top" "$FD/product-work-card"
+sed -i 's#^CHECK: .*#CHECK: mc-check-written work/W-20261106-01.md#' "$FD/product-work-card/work/W-20261106-01.md"
+rm "$FD/product-work-card/household-emergency-kit-checklist.md"
+refuses 'a work card named as its own result' first-day "$FD/product-work-card" 'no other work for the goal was verified'
 copy "$FD/product-work" "$FD/product-work-no-result"
 rm "$FD/product-work-no-result/goals/playbooks/emergency-kit.md"
 refuses 'verified product work whose result was not kept' first-day "$FD/product-work-no-result" 'no other work for the goal was verified'
