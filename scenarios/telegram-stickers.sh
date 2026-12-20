@@ -250,9 +250,9 @@ try:
 except ImportError:
     pass
 import telegram, telegram.ext'
+  local hermes_bin=${GODSPEED_SCENARIO_HERMES:-$(command -v hermes 2>/dev/null || true)}
+  [ -n "$hermes_bin" ] || hermes_bin=$HOME/.local/bin/hermes
   if ! "$python" -I -c "$see_telegram" "$source" 2>/dev/null; then
-    local hermes_bin=${GODSPEED_SCENARIO_HERMES:-$(command -v hermes 2>/dev/null || true)}
-    [ -n "$hermes_bin" ] || hermes_bin=$HOME/.local/bin/hermes
     [ -x "$hermes_bin" ] || fail "no Hermes command to install its Telegram extra with ($hermes_bin)"
     say "Installing Hermes' Telegram extra: hermes pm install --extra telegram"
     "$hermes_bin" pm install --extra telegram >"$EVIDENCE/pm-install-telegram.log" 2>&1 ||
@@ -279,13 +279,13 @@ m.writeRoutineFiles(home,m.routineFiles({root,home,state,timezone:"Europe/Berlin
   [ -f "$HERMES/scripts/godspeed-morning-brief.py" ] || fail "the install left no morning brief script ($HERMES/scripts)"
   stickers_reset   # a rerun in the same assistant home starts from the default
   "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" --assistant-files "$kit/assistant-files" \
-    --cases "$CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns.json" 2>"$EVIDENCE/drive.log" ||
+    --hermes "$hermes_bin" --cases "$CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns.json" 2>"$EVIDENCE/drive.log" ||
     { sed 's/^/  | /' "$EVIDENCE/drive.log" >&2; fail "the replies did not go through the installed Hermes (its words are in the step log): $(tail -n 1 "$EVIDENCE/drive.log")"; }
   # Stickers Off, as Settings writes it, and the same moments again.
   stickers_choice off
   copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config-off.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   "$python" "$HERE/telegram-through-hermes.py" drive --home "$HERMES" --source "$source" --assistant-files "$kit/assistant-files" \
-    --cases "$OFF_CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns-off.json" 2>"$EVIDENCE/drive-off.log" ||
+    --hermes "$hermes_bin" --cases "$OFF_CASES" --sticker-set "$STICKER_SET" --out "$EVIDENCE/turns-off.json" 2>"$EVIDENCE/drive-off.log" ||
     { sed 's/^/  | /' "$EVIDENCE/drive-off.log" >&2; fail "the replies with stickers off did not go through the installed Hermes: $(tail -n 1 "$EVIDENCE/drive-off.log")"; }
   stickers_reset
   cp "$HERMES/logs/godspeed-reply.log" "$EVIDENCE/godspeed-reply.log" 2>/dev/null ||

@@ -261,11 +261,12 @@ def hermes_cli(args, *words, preload=False):
         "    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
         "if %r:\n"
         "    entry = os.path.join(%r, 'preload-cron-provider.py')\n"
-        "    sys.argv = [entry, %r, *sys.argv[1:]]\n"
+        "    sys.argv = [entry, %r, %r, *sys.argv[1:]]\n"
         "    runpy.run_path(entry, run_name='__main__')\n"
         "else:\n"
         "    runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)\n"
-    ) % (args.source, args.assistant_files, args.assistant_files, preload, args.assistant_files, args.source)
+    ) % (args.source, args.assistant_files, args.assistant_files, preload, args.assistant_files, args.source,
+         args.hermes if preload else "")
     env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     env.pop("HERMES_SESSION_PLATFORM", None)
     return subprocess.run([sys.executable, "-I", "-c", code, *words], env=env, capture_output=True, text=True,
@@ -641,6 +642,7 @@ sub = parser.add_subparsers(dest="mode", required=True)
 d = sub.add_parser("drive")
 d.add_argument("--home", required=True)
 d.add_argument("--source", default="")
+d.add_argument("--hermes", default="", help="the installed Hermes executable for the cron launcher's fallback")
 d.add_argument("--cases", required=True)
 d.add_argument("--out", required=True)
 d.add_argument("--sticker-set", default="")
