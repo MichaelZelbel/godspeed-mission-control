@@ -18,6 +18,9 @@
 # create` and runs it with `hermes cron run` and `hermes cron tick` as separate Hermes processes with NO gateway,
 # the way the notebook runs its own tick, the stand-in Telegram being every Bot's address; only the brief's own
 # program (what the notebook writes it from) is a stand-in, printing the case's text and keeping it.
+# The checked morning cases additionally run Godspeed's real writer, verifier and saved-brief path.
+# A synthetic large health history must leave room for the two sources. The full briefing arrives once
+# with the sticker. If both drafts fail review, the saved fallback arrives once without a sticker.
 #
 # THROUGH THE INSTALLED HERMES, as telegram-language.sh does it (telegram-through-hermes.py): the
 # plugins the install wired are loaded by Hermes' own plugin manager, the incoming message is written
@@ -431,6 +434,21 @@ if(text.length!==1||!text[0].includes(t["morning-brief"].kept)){console.error("t
   # The same day's second brief brings no second sticker.
   [ "$(grep -c '^sticker ' <<<"$(sent_events "$folder/turns.json" morning-brief-again)" || true)" = 0 ] ||
     fail "a second brief the same day brought a second morning sticker"
+  "$NODE" -e '
+const assert=require("node:assert/strict");
+const turns=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+for(const name of ["checked-morning-brief","checked-morning-fallback"]){
+ const run=turns[name],fallback=name==="checked-morning-fallback";
+ assert.equal(run.fallback,fallback,name);
+ assert.ok(run.checks.some(c=>c.check==="source-facts"),name);
+ assert.ok(run.checks.some(c=>c.check==="plain-words-and-delivery"),name);
+ for(const check of run.checks){assert.equal(check.health,true,name);assert.deepEqual(check.numbers,[1,2],name);}
+ const sent=run.events.filter(e=>e.kind==="sticker"||e.kind==="text");
+ assert.deepEqual(sent.map(e=>e.kind),fallback?["text"]:["sticker","text"],name);
+ if(!fallback){assert.equal(sent[0].tag,"morning");assert.equal(sent[0].silent,true);assert.match(run.kept,/The fictional library opened a new reading room/);}
+ assert.ok(sent.at(-1).text.replace(/\\(.)/g,"$1").includes(run.kept),name);
+ assert.deepEqual(run.repeat,[],name);
+}' "$folder/turns.json" || fail "the real brief lost its sources, changed in delivery, or was sent twice"
   # Both stickers were sent without a notification.
   for name in waiting-question morning-brief; do
     [ "$("$NODE" -e '

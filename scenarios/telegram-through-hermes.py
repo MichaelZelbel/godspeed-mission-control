@@ -341,6 +341,84 @@ def brief_case(case, args, bot_api):
         return None, job
 
 
+def checked_brief_case(case, args, bot_api, events):
+    """Use the real notebook writer with just its inputs, model and Telegram stood in for."""
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+
+    with tempfile.TemporaryDirectory(prefix="checked-brief-") as temporary:
+        root = Path(temporary) / "workspace"
+        home = Path(temporary) / "assistant"
+        root.mkdir()
+        home.mkdir()
+        plugin = Path("plugins") / "hermes-telegram-stickers"
+        shutil.copytree(Path(args.home) / plugin, home / plugin, ignore=shutil.ignore_patterns("__pycache__"))
+        # A managed Hermes needs its selected Python and Telegram dependencies. Give the fixture
+        # its own install metadata and reuse the already-installed package generation read-only.
+        for facts in Path(args.home).glob("installs/*/facts.json"):
+            target = home / "installs" / facts.parent.name
+            target.mkdir(parents=True)
+            shutil.copyfile(facts, target / "facts.json")
+            (target / "environments").symlink_to(facts.parent / "environments", target_is_directory=True)
+        chat = str(case.get("chat", "31415"))
+        (home / ".env").write_text("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_HOME_CHANNEL=%s\nSTICKERS_API_BASE=%s\n"
+                                   % (bot_api[2], chat, bot_api[1]), encoding="utf-8")
+        (home / "config.yaml").write_text("_config_version: 12\nplugins:\n  enabled: [hermes-telegram-stickers]\n"
+                                         "platforms:\n  telegram:\n    enabled: true\n    extra:\n"
+                                         "      base_url: %s/bot\n      base_file_url: %s/file/bot\n"
+                                         "cron:\n  wrap_response: false\n" % (bot_api[1], bot_api[1]), encoding="utf-8")
+        configuration = json.loads((Path(args.home) / "scripts/godspeed-routines.json").read_text(encoding="utf-8"))
+        fixture = Path(__file__).with_name("telegram-brief-fixture.mjs")
+        settings = root / "fixture.json"
+        fixture_run = subprocess.Popen([configuration["node"], str(fixture), str(root), str(home), case["mode"]],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        before = {key: os.environ.get(key) for key in ("GODSPEED_NOW", "HERMES_DISABLE_LAZY_INSTALLS")}
+        try:
+            end = time.monotonic() + 30
+            while not settings.is_file() and fixture_run.poll() is None and time.monotonic() < end:
+                time.sleep(0.1)
+            if not settings.is_file():
+                raise RuntimeError("The synthetic morning could not start")
+            clock = json.loads(settings.read_text(encoding="utf-8"))
+            os.environ.update(GODSPEED_NOW=clock["at"], HERMES_DISABLE_LAZY_INSTALLS="1")
+            sandbox = types.SimpleNamespace(**{**vars(args), "home": str(home)})
+
+            def cron(*words):
+                run = hermes_cli(sandbox, "cron", *words)
+                if run.returncode:
+                    raise RuntimeError(explain_failure(sandbox, None, ("cron", *words), run))
+
+            cron("create", "30 9 * * *", "--no-agent", "--name", "Morning brief", "--script", "godspeed-morning-brief.py",
+                 "--deliver", "telegram:" + chat, "--failure-deliver", "local", "--workdir", str(root))
+            jobs = json.loads((home / "cron/jobs.json").read_text(encoding="utf-8"))
+            jobs = jobs.get("jobs", []) if isinstance(jobs, dict) else jobs
+            if len(jobs) != 1:
+                raise RuntimeError("The synthetic installation must have exactly one scheduled brief")
+            job = jobs[0]["id"]
+            first = len(events)
+            cron("run", job)
+            cron("tick")
+            again = len(events)
+            cron("run", job)
+            cron("tick")
+            record = json.loads((root / "assistant-state/briefs" / (clock["day"] + ".json")).read_text(encoding="utf-8"))
+            checks = (root / "checks.jsonl").read_text(encoding="utf-8").splitlines()
+            return {"kept": record["text"], "fallback": record.get("fallback") is True,
+                    "events": events[first:again], "repeat": events[again:], "checks": list(map(json.loads, checks))}
+        finally:
+            for key, value in before.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            fixture_run.terminate()
+            _, stderr = fixture_run.communicate(timeout=10)
+            if stderr:
+                sys.stderr.write(stderr)
+
+
 def drive(args):
     with open(args.cases, encoding="utf-8") as f:
         cases = json.load(f, parse_float=Decimal)
@@ -402,7 +480,7 @@ def drive(args):
     db = open_session_store()
     results = {}
     for case in cases:
-        if case.get("kind") in ("question", "brief"):
+        if case.get("kind") in ("question", "brief", "checked-brief"):
             first_event = len(events)
             if not bot_api:
                 raise SystemExit("case %s needs --sticker-set" % case["name"])
@@ -413,6 +491,8 @@ def drive(args):
                 outcome = question_case(case, args, events)
                 results[case["name"]] = {"kind": "question", "text": case["text"], "delivered": bool(outcome),
                                          "events": events[first_event:]}
+            elif case["kind"] == "checked-brief":
+                results[case["name"]] = checked_brief_case(case, args, bot_api, events)
             else:
                 kept, job = brief_case(case, args, bot_api)
                 got = events[first_event:]
