@@ -37,6 +37,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -315,7 +316,9 @@ def observe_morning_receipt(record):
             return
         field = result.get if isinstance(result, dict) else lambda key: getattr(result, key, None)
         raw = field("raw_response")
-        if field("success") is not True or not field("message_id") or field("error") or field("delivery") in ("partial", "uncertain", "none"):
+        if field("success") is not True or not re.fullmatch(r"[1-9][0-9]*", str(field("message_id"))):
+            return
+        if field("error") or field("delivery") in ("partial", "uncertain", "none"):
             return
         if isinstance(raw, dict) and any(raw.get(key) for key in
                                         ("partial_overflow", "failure_notice_sent", "delivery_uncertain", "ambiguous", "skipped")):
