@@ -71,6 +71,14 @@ class Sticker(unittest.TestCase):
             json.dump({"jobs": [{"name": "other", "script": "x.py", "deliver": "local"},
                                 {"name": "Morning brief", "script": "godspeed-morning-brief.py", "deliver": deliver}]}, f)
 
+    def test_brief_chat_uses_the_active_managed_job_in_its_workspace(self):
+        job = {"name": "Morning brief", "script": "godspeed-morning-brief.py", "workdir": self.root}
+        with open(os.path.join(self.home, "cron", "jobs.json"), "w", encoding="utf-8") as f:
+            json.dump({"jobs": [dict(job, workdir=self.home, deliver="telegram:2222"),
+                                dict(job, enabled=False, deliver="telegram:3333"),
+                                dict(job, enabled=True, deliver="telegram:4444:55")]}, f)
+        self.assertEqual(self.routines.brief_chat({"root": self.root, "home": self.home}, {}), ("4444", "55"))
+
     def config(self, own="sys.stdout.write('Your made-up morning brief.\\n')", failed="sys.exit(1)"):
         script = os.path.join(self.root, "stand-in-brief.py")
         with open(script, "w", encoding="utf-8") as f:

@@ -4,6 +4,7 @@ import {installStarter} from '../core/starter-workspace.mjs';import {readMachine
 import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,ROUTINES_LABEL} from '../core/connection-names.mjs';
 import {cronCalendar,calendarCron,retimeWhat} from '../core/routine-times.mjs';import {enableKinds,readNotebookRoutines,rememberNotebookRoutine,writeNotebookRoutines,JOURNAL_JOB,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_DELIVERY_SCRIPT,deliveryFor,CONNECTION_JOB,CONNECTION_WHAT} from '../core/notebook-routines.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {readArea} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
+import {briefJob} from '../core/brief-failure.mjs';
 import {acceptUpload} from '../core/phone-health.mjs';import {readConfigValue,godspeedHermesSettings} from '../core/hermes-config.mjs';
 import {stateDir,statePaths} from '../../third-party/addons/godspeed-workouts/lib/paths.mjs';import {saveKey} from '../../third-party/addons/godspeed-workouts/lib/keys.mjs';
 
@@ -879,6 +880,7 @@ test('Settings and Routines keep one existing managed script active without losi
  for(const job of [older,installed])rememberNotebookRoutine(store,{id:job.id,key:'morning-brief',name:job.name});
  await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
  assert.equal(scheduler.notificationJob('morning-brief').id,installed.id);
+ assert.equal(briefJob(hermes.jobs(),store.root,readNotebookRoutines(store)).id,installed.id);
  assert.deepEqual(hermes.jobs().find(job=>job.id===older.id),older,'the old paused ID is left as history');
  // A pre-upgrade race can also leave both already enabled. Pause and fence the extra claim.
  hermes.write(hermes.jobs().map(job=>job.id===older.id?{...job,enabled:true,state:'scheduled',fire_claim:{at:'2026-12-20T06:15:01Z'}}:job));

@@ -22,7 +22,7 @@ import {words} from './brief-words.mjs';
 import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId} from './brief-sent.mjs';
 import {readStatus,briefSources,collectedOn} from './brief-items.mjs';
 import {briefLanguage} from './brief-language.mjs';
-import {BRIEF_SCRIPT,BRIEF_DELIVERY_MINUTES} from './notebook-routines.mjs';
+import {BRIEF_SCRIPT,BRIEF_DELIVERY_MINUTES,isManagedBriefScript,preferredBriefScript,readNotebookRoutines} from './notebook-routines.mjs';
 import {dayOf} from './trackers.mjs';
 
 export const FAILURE_KINDS=Object.freeze(['ai-credit','ai-key','ai-unreachable','timeout','no-sources','failed']);
@@ -141,9 +141,12 @@ export const WATCH_MINUTES=BRIEF_DELIVERY_MINUTES;
 const sameRoot=(a,b)=>typeof a==='string'&&typeof b==='string'&&path.resolve(a)===path.resolve(b);
 
 // The brief job of this mission control in Hermes's list.
-export function briefJob(jobs,root){
+export function briefJob(jobs,root,routines={jobs:[]}){
  const mine=(jobs||[]).filter(j=>j&&j.script===BRIEF_SCRIPT);
- return mine.find(j=>sameRoot(j.workdir,root))||(mine.length===1&&!mine[0].workdir?mine[0]:null);
+ const remembered=new Set(routines.jobs.filter(job=>job.key==='morning-brief').map(job=>job.id));
+ const managed=mine.filter(job=>isManagedBriefScript(job,sameRoot(job.workdir,root),remembered.has(job.id)));
+ const here=mine.filter(job=>sameRoot(job.workdir,root));
+ return preferredBriefScript(managed,routines.briefSenderId)||(here.length===1?here[0]:mine.length===1&&!mine[0].workdir?mine[0]:null);
 }
 
 // Where the brief is delivered (Hermes's deliver: "telegram", "telegram:<chat>", or a list), the first
@@ -160,7 +163,7 @@ export const deliveryFailed=job=>job?.last_status==='delivery_failed'&&!/^\s*Del
 
 // One look, every 10 minutes for two hours after the brief. Returns {action, day?}.
 export function checkDelivery({store,jobs,now=new Date()}){
- const job=briefJob(jobs,store.root);
+ const job=briefJob(jobs,store.root,readNotebookRoutines(store));
  if(!job)return {action:'no-brief-job'};
  const ran=Date.parse(job.last_run_at||'');
  if(!Number.isFinite(ran))return {action:'not-run'};
