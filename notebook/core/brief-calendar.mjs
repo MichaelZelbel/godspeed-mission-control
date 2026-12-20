@@ -151,7 +151,17 @@ export function splitCalendar(text){
  const own=header.filter(line=>!/^(VERSION|PRODID)[;:]/i.test(line));
  const top=['BEGIN:VCALENDAR','VERSION:2.0',header.find(line=>/^PRODID[;:]/i.test(line))||'PRODID:-//Godspeed Mission Control//Calendar copy//EN',...own,...[...zones.values()].flat()];
  const files=[...events.entries()].map(([uid,blocks])=>['e-'+createHash('sha256').update(uid).digest('hex').slice(0,40)+'.ics',[...top,...blocks.flat(),'END:VCALENDAR'].join('\r\n')+'\r\n']);
- return {ok:true,events:events.size,files};
+ const recurrence=new Map();
+ for(const [uid,blocks] of events){
+  // Only the master VEVENT has the series rule. A time zone's RRULE or an exception is not the event's cadence.
+  const master=blocks.find(block=>!property(block,'RECURRENCE-ID'));
+  if(!master)continue;
+  const rule=property(master,'RRULE')?.toUpperCase().split(';')||[];
+  if(!rule.length&&!property(master,'RDATE'))continue;
+  const daily=rule.includes('FREQ=DAILY')&&(!rule.some(part=>part.startsWith('INTERVAL='))||rule.includes('INTERVAL=1'))&&!rule.some(part=>/^BY(?:DAY|MONTH|WEEKNO|YEARDAY|SETPOS)/.test(part));
+  recurrence.set(uid,daily?'daily':'other');
+ }
+ return {ok:true,events:events.size,files,...(recurrence.size?{recurrence}:{})};
 }
 
 // ============================================================ the downloaded copy
@@ -272,7 +282,7 @@ async function readCalendar(store,id,{first,last,zone,signal}){
  if(![0,3].includes(run.code)||!Array.isArray(listed?.events))throw fail('reader-failed','The calendar reader could not list the calendar\'s events'+(listed?.code?' ('+String(listed.code).slice(0,60)+')':'')+'.');
  const events=listed.events.filter(e=>e&&typeof e==='object'&&String(e.status||'').toUpperCase()!=='CANCELLED'&&overlaps(e,first,last,zone))
   .sort((a,b)=>startsAt(a,zone)-startsAt(b,zone)||String(a.summary||'').localeCompare(String(b.summary||'')));
- return {events,errors:Array.isArray(listed.errors)?listed.errors:[]};
+ return {events,recurrence:parsed.recurrence,errors:Array.isArray(listed.errors)?listed.errors:[]};
 }
 
 // One event in the person's words: its local start and end (or all day), title, place, organizer and
@@ -296,11 +306,35 @@ export function eventText(e,{zone,language='en'}){
 
 // THE COLLECTOR (brief-collectors/calendar.mjs): one item per event of the person's today and
 // tomorrow, a repeating event once for each day it falls on.
+export function calendarItem(event,{source,zone,language,recurrence}){
+ const uid=String(event.uid||event.id);
+ const repeat=recurrence?.get(uid)||(event.recurring===false?'other':null);
+ // Keep the title separately from the description so the agenda needs neither to parse prose nor show details such as meeting links.
+ const title=plainText(String(event.summary||'').replace(/\b(?:https?:\/\/|mailto:)\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi,''),80);
+ const calendar=!event.allDay&&repeat&&title?{title,repeat}:null;
+ return {ref:'event:'+uid+'\n'+String(event.recurrenceId||''),kind:'calendar',at:new Date(startsAt(event,zone)).toISOString(),from:source.label,what:eventText(event,{zone,language}),link:typeof event.onlineMeetingUrl==='string'?event.onlineMeetingUrl:null,...(calendar?{calendar}:{})};
+}
+
+export function calendarAgenda(items,{now,zone,language,allow=()=>true}){
+ const day=localDay(now,zone),seen=new Set(),shown=new Set(),entries=[];
+ for(const item of items.filter(item=>item.kind==='calendar'&&item.calendar?.repeat==='other').sort((a,b)=>a.at.localeCompare(b.at))){
+  const start=Date.parse(item.at);
+  if(!(start>=now.getTime())||localDay(start,zone)!==day)continue;
+  const text=localTime(start,zone)+' '+item.calendar.title.replace(/[\u2013\u2014\u2015]/g,'-');
+  if(!allow(text))continue;
+  shown.add(item.id);
+  if(seen.has(text))continue;
+  seen.add(text);entries.push(text);
+ }
+ const extra=entries.length>3?' (+'+(entries.length-3)+')':'';
+ return {line:entries.length?words(language,'calendar.agenda',{list:entries.slice(0,3).join(' · ')})+extra:'',shown};
+}
+
 export async function collectCalendar({store,source,now=new Date(),signal}){
  const zone=zoneOf(store),language=briefLanguage(store),today=localParts(now,zone).date;
- const {events,errors}=await readCalendar(store,source.id,{first:today,last:dayAfter(today,1),zone,signal});
+ const {events,recurrence,errors}=await readCalendar(store,source.id,{first:today,last:dayAfter(today,1),zone,signal});
  const kept=events.slice(0,MAX_EVENTS);
- const items=kept.map(e=>({ref:'event:'+String(e.uid||e.id)+'\n'+String(e.recurrenceId||''),kind:'calendar',at:new Date(startsAt(e,zone)).toISOString(),from:source.label,what:eventText(e,{zone,language}),link:typeof e.onlineMeetingUrl==='string'?e.onlineMeetingUrl:null}));
+ const items=kept.map(event=>calendarItem(event,{source,zone,language,recurrence}));
  // What Calendula could not read is counted by its code, never its text (it can quote the event).
  const codes=[...new Set(errors.map(e=>String(e?.code||'unreadable').slice(0,60)))].slice(0,10);
  return {items,status:{events:events.length,...(events.length>kept.length?{events_left_out:events.length-kept.length}:{}),unreadable:errors.length,...(codes.length?{unreadable_codes:codes}:{})}};

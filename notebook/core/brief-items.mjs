@@ -104,6 +104,10 @@ export function makeItem(raw,{source,now=new Date()}){
  const item={id:itemId(source.id,ref),source:source.id,kind,at,from:plainText(raw.from,FROM_LIMIT)||null,what,link,note:plainText(source.note,NOTE_LIMIT)||null};
  if(kind==='feed'&&typeof raw.published_at==='string')item.published_at=raw.published_at;
  if(kind==='search'&&Number.isInteger(raw.search_rank)&&raw.search_rank>0)item.search_rank=raw.search_rank;
+ if(kind==='calendar'&&raw.calendar&&['daily','other'].includes(raw.calendar.repeat)){
+  const title=plainText(raw.calendar.title,80);
+  if(title)item.calendar={title,repeat:raw.calendar.repeat};
+ }
  return item;
 }
 
