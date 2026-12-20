@@ -235,7 +235,8 @@ class Receipt(unittest.TestCase):
         self.assertIsNone(self.observe({"success": True, "message_id": "17"}))
 
     def test_no_sticker_until_telegram_confirms_the_whole_brief(self):
-        for result in ({"success": True}, {"success": False, "message_id": "17", "delivery": "partial"},
+        for result in ({"success": True}, {"success": True, "message_id": "0"},
+                       {"success": False, "message_id": "17", "delivery": "partial"},
                        {"success": True, "message_id": "17", "raw_response": {"partial_overflow": True}},
                        {"success": True, "message_id": "17", "raw_response": {"delivery_uncertain": True}},
                        {"success": True, "message_id": "17", "raw_response": {"ambiguous": True}},
