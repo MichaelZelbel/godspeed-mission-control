@@ -73,10 +73,11 @@ const str=value=>typeof value==='string'?value.trim():'';
 
 const INSTRUCTION=fs.readFileSync(new URL('./brief-instruction.md',import.meta.url),'utf8').replace(/^﻿?<!--[\s\S]*?-->\s*/,'');
 export const CLAIM_SCOPE=' Keep each claim within its source’s exact scope and conditions. Use only, latest, first and similar claims about a whole set or order only when the cited evidence covers that set or order. Evidence that one check failed does not establish that it was the sole obstacle. State implications as implications.';
+export const NEWS_VALUE=' Each news item must name one specific change or behavior the source supports, including the condition under which it applies, and explain what that changes for the reader. A list of products, features or areas covered, a change count, or telling the reader to look up release notes does not supply that implication. The reader need not take an action for the item to matter.';
 // The fixed instruction with the brief's language and limits filled in: {language}, {code}, {next_label},
 // {output_tokens}, {limit}. A placeholder not given stays as written.
 export function briefInstruction(values={}){
- return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim()+CLAIM_SCOPE;
+ return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim()+CLAIM_SCOPE+NEWS_VALUE;
 }
 
 // TOKENS -------------------------------------------------------------------------------------------
