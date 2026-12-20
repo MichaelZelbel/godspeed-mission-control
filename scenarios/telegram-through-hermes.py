@@ -78,7 +78,7 @@ def open_session_store():
     return Store()
 
 
-def start_bot_api(set_file, events):
+def start_bot_api(set_file, events, reject_text=False):
     """The Telegram Bot API as far as the sticker plugin uses it, on 127.0.0.1. Returns (server, base
     address, token, the set's name). Every call it answers is appended to `events` in order."""
     import threading
@@ -104,6 +104,9 @@ def start_bot_api(set_file, events):
                 return self.answer(200, {"ok": True, "result": {"id": 4242, "is_bot": True, "first_name": "Scenario",
                                                                  "username": "scenario_bot"}})
             if method == "sendMessage":
+                if reject_text:
+                    events.append({"kind": "refused", "chat_id": body.get("chat_id")})
+                    return self.answer(403, {"ok": False, "error_code": 403, "description": "Forbidden: fixture refusal"})
                 events.append({"kind": "text", "chat_id": body.get("chat_id"), "text": str(body.get("text", ""))})
                 chat = str(body.get("chat_id", "0"))
                 return self.answer(200, {"ok": True, "result": {
@@ -234,7 +237,7 @@ def explain_failure(args, job, words, done):
     return text
 
 
-def hermes_cli(args, *words):
+def hermes_cli(args, *words, preload=False):
     """One `hermes` command, run as its own process the way Hermes' own launcher starts it (hermes_cli/_launchers.py,
     runtime_command): the assistant's bare store Python in isolated mode, the source folder first on the path, and
     `import hermes_bootstrap` before the entry point. The bootstrap is what selects the dependency generation (the
@@ -256,8 +259,13 @@ def hermes_cli(args, *words):
         "if %r and os.path.isfile(site_file):\n"
         "    spec = importlib.util.spec_from_file_location('godspeed_sitecustomize', site_file)\n"
         "    spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
-        "runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)\n"
-    ) % (args.source, args.assistant_files, args.assistant_files)
+        "if %r:\n"
+        "    entry = os.path.join(%r, 'preload-cron-provider.py')\n"
+        "    sys.argv = [entry, %r, *sys.argv[1:]]\n"
+        "    runpy.run_path(entry, run_name='__main__')\n"
+        "else:\n"
+        "    runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)\n"
+    ) % (args.source, args.assistant_files, args.assistant_files, preload, args.assistant_files, args.source)
     env = dict(os.environ, HERMES_HOME=args.home, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     env.pop("HERMES_SESSION_PLATFORM", None)
     return subprocess.run([sys.executable, "-I", "-c", code, *words], env=env, capture_output=True, text=True,
@@ -355,6 +363,9 @@ def checked_brief_case(case, args, bot_api, events):
         home.mkdir()
         plugin = Path("plugins") / "hermes-telegram-stickers"
         shutil.copytree(Path(args.home) / plugin, home / plugin, ignore=shutil.ignore_patterns("__pycache__"))
+        provider = home / "plugins/godspeed_notebook"
+        provider.mkdir()
+        shutil.copyfile(Path(args.assistant_files) / "godspeed-cron-provider.py", provider / "__init__.py")
         # A managed Hermes needs its selected Python and Telegram dependencies. Give the fixture
         # its own install metadata and reuse the already-installed package generation read-only.
         for facts in Path(args.home).glob("installs/*/facts.json"):
@@ -365,10 +376,10 @@ def checked_brief_case(case, args, bot_api, events):
         chat = str(case.get("chat", "31415"))
         (home / ".env").write_text("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_HOME_CHANNEL=%s\nSTICKERS_API_BASE=%s\n"
                                    % (bot_api[2], chat, bot_api[1]), encoding="utf-8")
-        (home / "config.yaml").write_text("_config_version: 12\nplugins:\n  enabled: [hermes-telegram-stickers]\n"
+        (home / "config.yaml").write_text("_config_version: 12\nplugins:\n  enabled: [hermes-telegram-stickers, godspeed_notebook]\n"
                                          "platforms:\n  telegram:\n    enabled: true\n    extra:\n"
                                          "      base_url: %s/bot\n      base_file_url: %s/file/bot\n"
-                                         "cron:\n  wrap_response: false\n" % (bot_api[1], bot_api[1]), encoding="utf-8")
+                                         "cron:\n  provider: godspeed_notebook\n  wrap_response: false\n" % (bot_api[1], bot_api[1]), encoding="utf-8")
         configuration = json.loads((Path(args.home) / "scripts/godspeed-routines.json").read_text(encoding="utf-8"))
         fixture = Path(__file__).with_name("telegram-brief-fixture.mjs")
         settings = root / "fixture.json"
@@ -385,9 +396,9 @@ def checked_brief_case(case, args, bot_api, events):
             os.environ.update(GODSPEED_NOW=clock["at"], HERMES_DISABLE_LAZY_INSTALLS="1")
             sandbox = types.SimpleNamespace(**{**vars(args), "home": str(home)})
 
-            def cron(*words):
-                run = hermes_cli(sandbox, "cron", *words)
-                if run.returncode:
+            def cron(*words, permit_refusal=False):
+                run = hermes_cli(sandbox, "cron", *words, preload=words[0] in ("run", "tick"))
+                if run.returncode and not permit_refusal:
                     raise RuntimeError(explain_failure(sandbox, None, ("cron", *words), run))
 
             cron("create", "30 9 * * *", "--no-agent", "--name", "Morning brief", "--script", "godspeed-morning-brief.py",
@@ -397,9 +408,14 @@ def checked_brief_case(case, args, bot_api, events):
             if len(jobs) != 1:
                 raise RuntimeError("The synthetic installation must have exactly one scheduled brief")
             job = jobs[0]["id"]
+            refused = case.get("reject_text") is True
             first = len(events)
-            cron("run", job)
+            cron("run", job, permit_refusal=refused)
             cron("tick")
+            if case["mode"] == "full":
+                end = time.monotonic() + (1 if refused else 10)
+                while not any(event["kind"] == "sticker" for event in events[first:]) and time.monotonic() < end:
+                    time.sleep(0.1)
             again = len(events)
             cron("run", job)
             cron("tick")
@@ -492,7 +508,12 @@ def drive(args):
                 results[case["name"]] = {"kind": "question", "text": case["text"], "delivered": bool(outcome),
                                          "events": events[first_event:]}
             elif case["kind"] == "checked-brief":
-                results[case["name"]] = checked_brief_case(case, args, bot_api, events)
+                rejected_bot = start_bot_api(args.sticker_set, events, reject_text=True) if case.get("reject_text") else None
+                try:
+                    results[case["name"]] = checked_brief_case(case, args, rejected_bot or bot_api, events)
+                finally:
+                    if rejected_bot:
+                        rejected_bot[0].shutdown()
             else:
                 kept, job = brief_case(case, args, bot_api)
                 got = events[first_event:]

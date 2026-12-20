@@ -11,8 +11,7 @@
 # runs godspeed-reply's own hook on the original reply) brings one sticker.
 #
 # TICKET 02 (issue #1562): a waiting step's yes/no question is preceded by the "copy" sticker, sent silently,
-# and a second question to the same chat within ten minutes by none; a morning brief delivered by its routine
-# is preceded by the "morning" sticker, sent silently, and its words reach Telegram unchanged, once a day. The
+# and a second question to the same chat within ten minutes by none. The
 # driver runs the installed StepButtons (godspeed-context, through godspeed-buttons) on a stand-in Telegram app;
 # and for the brief it installs the product's own routine scripts into Hermes, makes the job with `hermes cron
 # create` and runs it with `hermes cron run` and `hermes cron tick` as separate Hermes processes with NO gateway,
@@ -20,7 +19,7 @@
 # program (what the notebook writes it from) is a stand-in, printing the case's text and keeping it.
 # The checked morning cases additionally run Godspeed's real writer, verifier and saved-brief path.
 # A synthetic large health history must leave room for the two sources. The full briefing arrives once
-# with the sticker. If both drafts fail review, the saved fallback arrives once without a sticker.
+# and the sticker follows its confirmation. If both drafts fail review, the saved fallback arrives once without a sticker.
 #
 # THROUGH THE INSTALLED HERMES, as telegram-language.sh does it (telegram-through-hermes.py): the
 # plugins the install wired are loaded by Hermes' own plugin manager, the incoming message is written
@@ -389,7 +388,7 @@ check() { # <evidence folder>
     fail "the reply whose steps ran twice did not bring exactly the thanks sticker (it sent: $line)"
   # A waiting step's yes/no question (ticket 02): the "copy" sticker, silently, then the question with its
   # Yes and No buttons; a second question to the same chat within ten minutes brings no second sticker.
-  # A morning brief delivered by its routine: the "morning" sticker, silently, then the brief word for word.
+  # A direct Hermes run without the provider still delivers the words, with no optional sticker.
   for name in waiting-question waiting-question-again morning-brief morning-brief-again; do
     want_json "$folder/turns.json" "$name.delivered" true "what reached the bot in case $name"
     events=$(sent_events "$folder/turns.json" "$name") ||
@@ -416,11 +415,9 @@ process.stdout.write(text.length===1&&JSON.stringify(text[0].buttons)===JSON.str
       fail "case $name: the question did not carry its Yes and No buttons"
   done
   events=$(sent_events "$folder/turns.json" morning-brief)
-  [ "$(head -n 1 <<<"$events" | cut -d' ' -f1-4)" = "sticker morning ☕ speedy_by_GodspeedStickersBot" ] &&
-    [ "$(head -n 1 <<<"$events" | cut -d' ' -f5)" = 31415 ] &&
-    [ "$(grep -c '^sticker ' <<<"$events" || true)" = 1 ] &&
-    [ "$(tail -n 1 <<<"$events" | cut -d' ' -f1)" = text ] ||
-    fail "a morning brief did not reach Telegram as the morning sticker and then the brief (it sent: $(tr '\n' '|' <<<"$events"))"
+  [ "$(grep -c '^sticker ' <<<"$events" || true)" = 0 ] &&
+    [ "$(grep -c '^text ' <<<"$events" || true)" = 1 ] ||
+    fail "a direct Hermes run did not deliver the morning brief alone (it sent: $(tr '\n' '|' <<<"$events"))"
   # The brief is the one the routine's program printed and the notebook's stand-in kept, delivered by Hermes' own
   # `hermes cron tick` with no gateway; Hermes adds its own header and footer around it.
   "$NODE" -e '
@@ -437,20 +434,21 @@ if(text.length!==1||!text[0].includes(t["morning-brief"].kept)){console.error("t
   "$NODE" -e '
 const assert=require("node:assert/strict");
 const turns=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
-for(const name of ["checked-morning-brief","checked-morning-fallback"]){
- const run=turns[name],fallback=name==="checked-morning-fallback";
+for(const name of ["checked-morning-brief","checked-morning-fallback","checked-morning-refused"]){
+ const run=turns[name],fallback=name==="checked-morning-fallback",refused=name==="checked-morning-refused";
  assert.equal(run.fallback,fallback,name);
  assert.ok(run.checks.some(c=>c.check==="source-facts"),name);
  assert.ok(run.checks.some(c=>c.check==="plain-words-and-delivery"),name);
  for(const check of run.checks){assert.equal(check.health,true,name);assert.equal(check.currentNews,true,name);assert.deepEqual(check.numbers,[1,2],name);}
- const sent=run.events.filter(e=>e.kind==="sticker"||e.kind==="text");
- assert.deepEqual(sent.map(e=>e.kind),fallback?["text"]:["sticker","text"],name);
- if(!fallback){assert.equal(sent[0].tag,"morning");assert.equal(sent[0].silent,true);assert.match(run.kept,/The fictional library opened a new reading room/);}
- assert.ok(sent.at(-1).text.replace(/\\(.)/g,"$1").includes(run.kept),name);
+ const sent=run.events.filter(e=>["sticker","text","refused"].includes(e.kind));
+ assert.deepEqual(sent.map(e=>e.kind),refused?["refused"]:fallback?["text"]:["text","sticker"],name);
+ if(!fallback)assert.match(run.kept,/The fictional library opened a new reading room/);
+ if(!refused&&!fallback){assert.equal(sent[1].tag,"morning");assert.equal(sent[1].silent,true);}
+ if(!refused)assert.ok(sent[0].text.replace(/\\(.)/g,"$1").includes(run.kept),name);
  assert.deepEqual(run.repeat,[],name);
 }' "$folder/turns.json" || fail "the real brief lost its sources, changed in delivery, or was sent twice"
-  # Both stickers were sent without a notification.
-  for name in waiting-question morning-brief; do
+  # The waiting question's sticker was also sent without a notification.
+  for name in waiting-question; do
     [ "$("$NODE" -e '
 const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))[process.argv[2]];
 const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1&&s[0].silent===true?"yes":"no");' "$folder/turns.json" "$name")" = yes ] ||
