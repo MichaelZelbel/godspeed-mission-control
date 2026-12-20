@@ -339,11 +339,69 @@ def local_day(stamp, c):
         return str(stamp)[:10]
 
 
-BRIEF = re.compile(r"morning[\s_-]*brief", re.I)
-
-
 # The Morning brief that is the notebook's own briefing (#160, notebook-routines.mjs BRIEF_SCRIPT).
 BRIEF_SCRIPT = "godspeed-morning-brief.py"
+
+# WHAT A BRIEF CARRIES IS DECLARED, NEVER GUESSED FROM ITS NAME (20 December 2026). Until then any
+# job whose name, skill or prompt said "morning brief" counted as a brief that carries the dates,
+# the daily round's line and the steps going out, so a person's own job called "Morning brief"
+# silenced the deadline reminders and the daily round's line for a week on a real server while it
+# carried none of them. Now a job counts only when one of its skills says so in its SKILL.md
+# frontmatter, with all three: brief-carries: dates, next, going-out
+BRIEF_CARRIES = re.compile(r"^brief-carries[ \t]*:[ \t]*['\"]?([^'\"\r\n]*)", re.M)
+BRIEF_CARRIES_ALL = {"dates", "next", "going-out"}
+
+
+def skill_folders(c):
+    """The folders Hermes reads skills from: HERMES_HOME/skills, the skills.external_dirs of its
+    config.yaml, and the mission control's own skills folder, which is what Godspeed wires there."""
+    folders = [os.path.join(c["home"], "skills")]
+    try:
+        with open(os.path.join(c["home"], "config.yaml"), encoding="utf-8") as f:
+            text = f.read()
+        try:
+            import yaml
+            dirs = (((yaml.safe_load(text) or {}).get("skills") or {}).get("external_dirs")) or []
+        except ImportError:
+            block = re.search(r"^skills:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)", text, re.M)
+            line = re.search(r"^[ \t]+external_dirs:[ \t]*(.*)$", block.group(1), re.M) if block else None
+            listed = line.group(1).strip() if line else ""
+            if listed.startswith("["):
+                dirs = [d.strip().strip("\"'") for d in listed.strip("[]").split(",")]
+            else:
+                after = block.group(1)[line.end():] if line else ""
+                dirs = re.findall(r"^[ \t]+-[ \t]+['\"]?([^'\"\r\n]+)", after, re.M)
+        folders += [os.path.expanduser(str(d)) for d in (dirs if isinstance(dirs, list) else [dirs]) if str(d).strip()]
+    except Exception:
+        pass
+    folders.append(os.path.join(c["root"], "skills"))
+    return folders
+
+
+def skill_file(c, name):
+    """The SKILL.md of a skill by its folder's name, as Hermes finds it (a category folder may hold it)."""
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", str(name or "")):
+        return None
+    for folder in skill_folders(c):
+        for candidate in [os.path.join(folder, name, "SKILL.md")] + \
+                [os.path.join(folder, d, name, "SKILL.md") for d in (os.listdir(folder) if os.path.isdir(folder) else [])]:
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def carries_brief(c, job):
+    """Whether one of this job's skills declares that it carries the dates, the Next line and the steps going out."""
+    for name in [job.get("skill")] + list(job.get("skills") or []):
+        path = skill_file(c, name)
+        text = read(path) if path else ""
+        if not text.lstrip("\ufeff").startswith("---"):
+            continue
+        front = text.lstrip("\ufeff")[3:].split("\n---", 1)[0]
+        m = BRIEF_CARRIES.search(front)
+        if m and BRIEF_CARRIES_ALL <= {w.strip().lower() for w in m.group(1).split(",")}:
+            return True
+    return False
 
 
 def brief_today(c, day):
@@ -351,10 +409,11 @@ def brief_today(c, day):
     today). The brief carries the dates and the daily round's line itself (Teach It Once,
     Chapter 25), so the routines here never say the same thing twice in one morning.
 
-    Only the starter recipe's brief does that. The notebook's own briefing (BRIEF_SCRIPT, since
-    3 November 2026) carries neither the daily round's line nor the steps going out tonight unless
-    the person says stop, so beside it the daily round and the deadline reminders speak for
-    themselves: a step must never go out without its one chance to be stopped."""
+    Only a brief whose recipe declares it (carries_brief, the starter recipe's) does that. The
+    notebook's own briefing (BRIEF_SCRIPT, since 3 November 2026) does not carry the steps going out
+    tonight unless the person says stop, and any other job, whatever its name, is not known to carry
+    them, so beside it the daily round and the deadline reminders speak for themselves: a step must
+    never go out without its one chance to be stopped."""
     try:
         with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
             data = json.load(f)
@@ -365,10 +424,7 @@ def brief_today(c, day):
     for j in jobs:
         if not isinstance(j, dict) or j.get("enabled") is False or str(j.get("state") or "") in ("paused", "completed"):
             continue
-        if j.get("script") == BRIEF_SCRIPT:
-            continue
-        names = [j.get("skill") or ""] + list(j.get("skills") or []) + [j.get("name") or "", j.get("prompt") or ""]
-        if not any(BRIEF.search(str(n)) for n in names):
+        if j.get("script") == BRIEF_SCRIPT or not carries_brief(c, j):
             continue
         if local_day(j.get("last_run_at"), c) == day:
             ran = True
