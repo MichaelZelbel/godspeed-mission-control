@@ -106,15 +106,17 @@ export function ensureAgeLabels(text,items,voice,language='en'){
 
 const NUMBERED=/^[ \t]*\d+[.)][ \t]+\S/m;
 // Timely reporting helps fill a brief without counting as a verified new development.
-export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_receipts=[],world_items=[],verified_development_ids=[]}){
+export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_receipts=[],world_items=[],verified_development_ids=[],cited_news_links}){
  const has_action=NUMBERED.test(text)||action_artifacts.some(a=>a.link&&text.includes(a.link));
  const world=new Map(world_items.filter(item=>item.link).map(item=>[item.link,item.freshness]));
  const watched=freshLinks({findings:watch_findings.filter(f=>!f.age_label).map(f=>({...f,state:'fresh'})),receipts:source_receipts.filter(r=>!r.age_label).map(r=>({...r,state:'fresh'}))}).filter(link=>!world.has(link));
  const fresh=[...watched,...[...world].filter(([,state])=>state==='fresh').map(([link])=>link)];
- const usable_news=fresh.filter(link=>text.includes(link)).length;
+ const cited=cited_news_links==null?null:new Set(cited_news_links);
+ const given=link=>cited?cited.has(link):text.includes(link);
+ const usable_news=fresh.filter(given).length;
  const verified=new Set(verified_development_ids);
- const fresh_news=new Set(world_items.filter(item=>item.link&&verified.has(item.id)&&isVerifiedDevelopment(item)&&text.includes(item.link)).map(item=>item.link)).size;
- return {thin:!has_action&&usable_news<2,has_action,usable_news,fresh_news,missing_news:fresh.filter(link=>!text.includes(link)),missing_actions:action_artifacts.filter(a=>a.link&&!text.includes(a.link))};
+ const fresh_news=new Set(world_items.filter(item=>item.link&&verified.has(item.id)&&isVerifiedDevelopment(item)&&given(item.link)).map(item=>item.link)).size;
+ return {thin:!has_action&&usable_news<2,has_action,usable_news,fresh_news,missing_news:fresh.filter(link=>!given(link)),missing_actions:action_artifacts.filter(a=>a.link&&!text.includes(a.link))};
 }
 
 // The plain reasons a thin brief gives the owner. sources is how each source's collection went
