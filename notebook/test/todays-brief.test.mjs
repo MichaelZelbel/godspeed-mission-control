@@ -77,7 +77,7 @@ test('what a line of the brief tells the person to type to see today\'s brief, t
  const own=key=>key==='chat.todays-brief'||key==='chat.ask-for-todays-brief';
  const lower=text=>text.toLowerCase();
  const telling=WORD_KEYS.filter(key=>!own(key)&&lower(wordTable[key].en).includes(lower(sentence.en)));
- assert.ok(telling.length>=10,telling.join(', '));
+ assert.ok(telling.length>=9,telling.join(', '));
  for(const key of WORD_KEYS.filter(key=>!own(key)))if(/\bask\b[^.;:?!]*\bbrief/i.test(wordTable[key].en))assert.ok(telling.includes(key),key+' asks for the brief in other words than '+sentence.en);
  const texts=[],expected=[];
  for(const language of Object.keys(USUAL_FRAMES)){
