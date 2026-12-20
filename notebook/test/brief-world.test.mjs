@@ -401,6 +401,53 @@ test('a search discovery is fresh only when the original publisher confirms a cu
  assert.equal(fake.calls.search.length,1);
 });
 
+test('configured maker release feeds share a bounded priority ahead of ordinary publisher checks',async t=>{
+ for(const [feedCount,expected] of [[2,[0,1,0,1]],[4,[0,1,2,3,0,1]]]){
+  await t.test(feedCount+' configured makers',async t=>{
+   const {root,store}=workspace(t),calls=[],feeds={},definitions=[];
+   const release=(i,tag)=>'https://github.com/Fictional/project-'+i+'/releases/tag/'+tag;
+   const datedAt=offset=>later(NOW,-offset*60000);
+   for(let i=0;i<feedCount;i++){
+    const url='https://github.com/fictional/Project-'+i+'/releases.atom';
+    feeds[url]={entries:[0,1,2,3].map(tag=>entry(tag,datedAt(tag+5),{link:release(i,tag),published_at:null}))};
+    definitions.push({kind:'feed',url,maker:true});
+   }
+   feeds[definitions[0].url].entries.unshift(entry(99,datedAt(1),{link:release('unrelated',99),published_at:null}));
+   const nonMaker='https://github.com/fictional/project-other/releases.atom';
+   feeds[nonMaker]={entries:[entry(0,datedAt(1),{link:release('other',0),published_at:null})]};
+   definitions.push({kind:'feed',url:nonMaker,maker:false});
+   const searchLink=(query,i)=>'https://search-'+query+'.invalid/story-'+i;
+   const answers={};
+   for(let query=0;query<4;query++){
+    const phrase='fictional results '+query;
+    definitions.push({kind:'search',query:phrase,lang:'en'});
+    answers[phrase]={results:Array.from({length:18},(_,i)=>({title:'Fictional search story '+i,url:searchLink(query,i)}))};
+   }
+   fakeHermes(t,root,{feeds,answers,publisher:async url=>{
+    calls.push(url);
+    if(url===release(0,0))throw Error('Fictional publisher refused');
+    return datedAt(15);
+   }});
+   const area=saveArea(store,{name:'Fictional releases'});
+   confirmSources(store,area.id,definitions);
+   await collectAll({root,store,now:new Date(NOW)});
+   const priority=expected.map((source,i)=>release(source,i<feedCount?0:1));
+   assert.deepEqual(calls.slice(0,priority.length),priority);
+   assert.equal(calls.length,15);
+   const ranked=readItems(root,{day:today()}).filter(item=>item.kind==='search').sort((a,b)=>a.search_rank-b.search_rank);
+   assert.deepEqual(calls.slice(priority.length),ranked.slice(0,15-priority.length).map(item=>item.link));
+   assert.equal(new Set(calls).size,15);
+
+   await collectAll({root,store,now:new Date(NOW)});
+   assert.equal(calls.length,15,'the same-day attempts, including a failed lookup, still fill the budget');
+   const tomorrow=new Date(later(NOW,DAY_MS));
+   await collectAll({root,store,now:tomorrow});
+   assert.equal(calls.length,30,'a new local day gets its own budget');
+   assert.deepEqual(calls.slice(15,15+priority.length),priority);
+  });
+ }
+});
+
 test('publisher dates ignore modified metadata, body prose, fake comments and dates for a different article',()=>{
  const url='https://publisher.invalid/article';
  const modified='<meta property=article:modified_time content="2026-12-10T02:00:00Z">';

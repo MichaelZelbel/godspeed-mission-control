@@ -47,6 +47,7 @@ import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {runChild} from './child-process.mjs';
 import {publicationTime,publicationFreshness,readPublisherPublication} from './brief-publication.mjs';
+import {githubReleaseIdentity,githubReleaseFeedRepository} from './github-release.mjs';
 
 export const WORLD_FOLDER='brief-world';
 export const WORLD_KINDS=Object.freeze(['feed','search']);
@@ -56,6 +57,8 @@ export const SEARCH_GAP_MS=20000;
 export const SEARCH_RESULTS=20;
 export const PUBLISHER_CHECKS_PER_DAY=15;
 const PUBLISHER_BATCH=5;
+const RELEASE_CHECKS_PER_FEED=2;
+const RELEASE_PRIORITY_LIMIT=6;
 export const FEED_DAYS=3;
 export const FEED_ENTRIES=20;
 export const SEEN_DAYS=14;
@@ -352,13 +355,41 @@ export async function collectPublisherDates({store,today,only=null,tools=activeT
  if(!sources.length)return;
  const items=readItems(store.root,{day:today,sources:sources.map(s=>s.id)});
  const known=datedFeedItems(items,sources),checked=publisherDates(store.root,today),todo=[];
+ const eligible=(item,key)=>key&&item.link.startsWith('https://')&&!roundup(item.link)&&!known.has(key)&&(!only||only.includes(item.source));
+ const claim=(key,item)=>{checked.set(key,null);todo.push([key,item.link]);};
+
+ // The configured makers' own release feeds get a turn before search fills the shared budget.
+ const releaseFeeds=new Map();
+ for(const source of sources){
+  if(source.kind!=='feed'||source.maker!==true)continue;
+  const repository=githubReleaseFeedRepository(source.url||source.feed_url);
+  if(repository)releaseFeeds.set(source.id,{repository,items:new Map(),attempted:0});
+ }
+ const attemptedReleases=new Set();
+ for(const item of items){
+  const feed=releaseFeeds.get(item.source);
+  if(!feed||githubReleaseIdentity(item.link)?.repository!==feed.repository)continue;
+  const key=addressKey(item.link);
+  if(!eligible(item,key)||feed.items.has(key))continue;
+  feed.items.set(key,item);
+  if(checked.has(key)){feed.attempted++;attemptedReleases.add(key);}
+ }
+ for(let round=0;round<RELEASE_CHECKS_PER_FEED;round++){
+  for(const feed of releaseFeeds.values()){
+   if(checked.size>=PUBLISHER_CHECKS_PER_DAY||attemptedReleases.size>=RELEASE_PRIORITY_LIMIT)break;
+   if(feed.attempted>round)continue;
+   const next=[...feed.items].find(([key])=>!checked.has(key));
+   if(!next)continue;
+   claim(...next);feed.attempted++;attemptedReleases.add(next[0]);
+  }
+ }
+
  const ranked=[...items].sort((a,b)=>(a.search_rank??SEARCH_RESULTS+1)-(b.search_rank??SEARCH_RESULTS+1));
  for(const item of ranked){
   const key=addressKey(item.link);
   if(checked.size>=PUBLISHER_CHECKS_PER_DAY)break;
-  if(!key||!item.link.startsWith('https://')||roundup(item.link)||known.has(key)||checked.has(key)||(only&&!only.includes(item.source)))continue;
-  checked.set(key,null);
-  todo.push([key,item.link]);
+  if(!eligible(item,key)||checked.has(key))continue;
+  claim(key,item);
  }
  if(!todo.length)return;
  const save=()=>writeJson(publicationsFile(store.root,today),Object.fromEntries(checked));
