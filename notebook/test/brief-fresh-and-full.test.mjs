@@ -8,6 +8,7 @@ import {jsonWriter} from './brief-draft.mjs';
 import {WRITER_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {addItems,saveBriefSource,writeStatus} from '../core/brief-items.mjs';
 import {saveArea,useWorldTools} from '../core/brief-world.mjs';
+import {useMailApi} from '../core/brief-mail.mjs';
 // Issue #387: on 10 November 2026 the brief went out at 153 words. Repair cut both numbered items
 // over a wording nit each, week-old news counted as new without its date, a partly read pool was
 // never widened, and the thin result passed every check.
@@ -227,7 +228,7 @@ for(const mode of ['green checks','sentence repair'])test('the official Sunday r
  assert.deepEqual(calls.filter(call=>call.kind==='brief-verification').slice(-2).map(call=>call.check),['source-facts','plain-words-and-delivery']);
 });
 
-for(const outcome of ['recovers','rejects the alternative','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
+for(const outcome of ['recovers','rejects the alternative','declines an unauthorized source','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
  const {store,query}=workspace('news-with-actions');
  const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
  const release='https://github.com/Fiction/Tool/releases/tag/v1.0.8',other='https://maker.invalid/guides/persistent-jobs';
@@ -236,8 +237,12 @@ for(const outcome of ['recovers','rejects the alternative','has no alternative',
  const area=saveArea(store,{name:'Personal AI',stake:'I run scheduled work on a small computer.'});
  const official=saveBriefSource(store,{id:'official',kind:'feed',label:'Fictional releases',area:area.id,url:'https://github.com/Fiction/Tool/releases.atom',maker:true});
  const guides=saveBriefSource(store,{id:'guide',kind:'feed',label:'Fictional vendor',area:area.id,url:'https://maker.invalid/feed'});
- const status=source=>({source:source.id,kind:'feed',ok:true,count:1,collected_at:now.toISOString()});
- writeStatus(store.root,{[official.id]:status(official),[guides.id]:status(guides)});
+ const mail=saveBriefSource(store,{id:'gmail',kind:'mail',label:'Gmail'});
+ t.after(useMailApi({gmailState:()=>({connected:true,kind:'gmail',address:'me@example.invalid'})}));
+ const status=source=>({source:source.id,kind:source.kind,ok:true,count:1,collected_at:now.toISOString()});
+ writeStatus(store.root,{[official.id]:status(official),[guides.id]:status(guides),[mail.id]:status(mail),linkedin:status({id:'linkedin',kind:'linkedin'})});
+ const mailLink='https://mail.example.invalid/message/ref',mailLine='Fictional Anna asks you to confirm tomorrow’s delivery.';
+ addItems(store.root,{source:mail,day,now,items:[{ref:'supplier',what:mailLine,from:'Fictional Anna <anna@example.invalid>',link:mailLink,at:published}]});
  if(outcome!=='is quiet')addItems(store.root,{source:official,day,now,items:[{link:release,at:published,what:'Version 1.0.8 has 416 changes.'}]});
  if(!['has no alternative','is quiet'].includes(outcome))addItems(store.root,{source:guides,day,now,items:[
   {link:other,at:published,published_at:published,what:'Jobs retain their saved state after a reboot, so replay no longer starts a second copy.'},
@@ -246,15 +251,22 @@ for(const outcome of ['recovers','rejects the alternative','has no alternative',
  store.save('work_items',{title:'Answer the fictional supplier',state:'awaiting_approval',draft_id:action.id});
  const next='Next: Read the fictional supplier reply before you allow it: /dashboard/notes/'+encodeURIComponent(action.id);
  const generic='The release has 416 changes.',useful='Saved job state survives a reboot, so you can restart the computer without replaying the job.';
+ let mailId;
  const {note,result,receipt,writes,calls}=await run(store,query,{now,write:input=>{
   const recovering=input.phase==='thin-repair',link=recovering?other:release;
   const source=input.context.items.find(item=>item.link===link);
   if(recovering){
    assert.deepEqual(input.context.missing.news,[source.id]);
    assert.deepEqual(input.context.missing.action_artifacts,[]);
-   assert.match(input.contract,/source supports a concrete implication/);
+   // The real rescue returned a useful world line plus a broken triage list and a rewritten day.
+   // Neither can replace work the brief already checked, even if the model still returns them.
+   return {world:[{text:useful,cites:[outcome==='declines an unauthorized source'?mailId:source.id]}],
+    day:[{text:'Next: Rewrite the schedule.',cites:[]}],triage:[{id:'unknown-mail',disposition:'reply'}]};
   }
-  return {main:[],world:source?[{area:area.name,text:recovering?useful:generic,cites:[source.id]}]:[],day:[{text:HEALTH,cites:['health']},{text:next,cites:[]}]};
+  mailId=input.context.items.find(item=>item.link===mailLink).id;
+  return {main:[],world:source?[{area:area.name,text:generic,cites:[source.id]}]:[],
+   day:[{text:HEALTH,cites:['health']},{text:mailLine,cites:[mailId]},{text:next,cites:[]}],
+   triage:[{id:mailId,disposition:'reply',reason:'The supplier asked.',reply:'Tomorrow’s delivery works.'}]};
  },check:input=>{
   const draft=input.context.draft;
   if(draft.includes(generic))return fail([{sentence:generic,problem:'wording',reason:'The count has no concrete implication for the reader.'}]);
@@ -263,23 +275,32 @@ for(const outcome of ['recovers','rejects the alternative','has no alternative',
  }});
  const saved=receipt('brief-final-check');
  assert.equal(result.fallback,undefined);
- const incomplete=['rejects the alternative','has no alternative'].includes(outcome)?true:undefined;
+ const incomplete=['rejects the alternative','declines an unauthorized source','has no alternative'].includes(outcome)?true:undefined;
  assert.equal(result.news_incomplete,incomplete);
  assert.equal(sentBrief(store.root,day).news_incomplete,incomplete);
  assert.ok(note.content.includes(next));
+ assert.ok(note.content.includes(mailLine)&&note.content.includes(mailLink));
+ assert.match(note.content,/Tomorrow’s delivery works/);
+ assert.doesNotMatch(note.content,/Rewrite the schedule|unknown-mail/);
  assert.equal(saved.has_action,true);
  assert.ok(!note.content.includes(release));
  const attempts=writes.filter(call=>call.phase==='thin-repair');
- assert.equal(attempts.length,['recovers','rejects the alternative'].includes(outcome)?1:0);
+ assert.equal(attempts.length,['recovers','rejects the alternative','declines an unauthorized source'].includes(outcome)?1:0);
  if(outcome==='recovers'){
   assert.ok(note.content.includes(useful)&&note.content.includes(other));
   assert.match(note.content,/Published 20 December 09:07\. Event timing unverified\./);
   assert.deepEqual([saved.state,saved.thin_repair,saved.usable_news],['passed','passed',1]);
-  assert.deepEqual(calls.filter(call=>call.kind==='brief-verification'&&call.context.draft.includes(useful)).map(call=>call.check),['source-facts','plain-words-and-delivery']);
+  const checks=calls.filter(call=>call.kind==='brief-verification'&&call.context.draft.includes(useful));
+  assert.deepEqual(checks.map(call=>call.check),['source-facts','plain-words-and-delivery']);
+  for(const check of checks){
+   assert.ok(check.context.draft.includes(next)&&check.context.draft.includes(mailLine));
+   assert.deepEqual(check.context.items.map(item=>item.link).filter(Boolean).sort(),[mailLink,other].sort());
+  }
  }else if(outcome!=='is quiet'){
   assert.ok(!note.content.includes(other));
   assert.match(note.content,/No recent story passed the checks for this brief\.\n\nRead:/);
   assert.deepEqual([saved.state,saved.news_status],['news-incomplete','no-accepted-recent-story']);
+  if(outcome==='declines an unauthorized source')assert.ok(!calls.some(call=>call.kind==='brief-verification'&&call.context.draft.includes(useful)));
  }else{
   assert.equal(saved.state,'passed');
   assert.doesNotMatch(note.content,/No recent story passed/);
