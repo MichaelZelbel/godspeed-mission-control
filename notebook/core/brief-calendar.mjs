@@ -309,25 +309,29 @@ export function eventText(e,{zone,language='en'}){
 export function calendarItem(event,{source,zone,language,recurrence}){
  const uid=String(event.uid||event.id);
  const repeat=recurrence?.get(uid)||(event.recurring===false?'other':null);
+ const at=new Date(startsAt(event,zone)).toISOString();
  // Keep the title separately from the description so the agenda needs neither to parse prose nor show details such as meeting links.
  const title=plainText(String(event.summary||'').replace(/\b(?:https?:\/\/|mailto:)\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi,''),80);
- const calendar=!event.allDay&&repeat&&title?{title,repeat}:null;
- return {ref:'event:'+uid+'\n'+String(event.recurrenceId||''),kind:'calendar',at:new Date(startsAt(event,zone)).toISOString(),from:source.label,what:eventText(event,{zone,language}),link:typeof event.onlineMeetingUrl==='string'?event.onlineMeetingUrl:null,...(calendar?{calendar}:{})};
+ const key=event.uid?createHash('sha256').update(uid+'\n'+at).digest('hex').slice(0,40):null;
+ const calendar=!event.allDay&&repeat&&title?{title,repeat,key}:null;
+ return {ref:'event:'+uid+'\n'+String(event.recurrenceId||''),kind:'calendar',at,from:source.label,what:eventText(event,{zone,language}),link:typeof event.onlineMeetingUrl==='string'?event.onlineMeetingUrl:null,...(calendar?{calendar}:{})};
 }
 
 export function calendarAgenda(items,{now,zone,language,allow=()=>true}){
- const day=localDay(now,zone),seen=new Set(),shown=new Set(),entries=[];
+ const day=localDay(now,zone),seen=new Set(),included=new Set(),shown=new Set(),entries=[];
  for(const item of items.filter(item=>item.kind==='calendar'&&item.calendar?.repeat==='other').sort((a,b)=>a.at.localeCompare(b.at))){
   const start=Date.parse(item.at);
   if(!(start>=now.getTime())||localDay(start,zone)!==day)continue;
   const text=localTime(start,zone)+' '+item.calendar.title.replace(/[\u2013\u2014\u2015]/g,'-');
   if(!allow(text))continue;
-  if(!seen.has(text)&&entries.length<3)entries.push(text);
-  seen.add(text);
-  if(entries.includes(text))shown.add(item.id);
+  const key=item.calendar.key||item.id;
+  if(!seen.has(key)&&entries.length<3){entries.push(text);included.add(key);}
+  seen.add(key);
+  if(included.has(key))shown.add(item.id);
  }
  const extra=seen.size>entries.length?' (+'+(seen.size-entries.length)+')':'';
- return {line:entries.length?words(language,'calendar.agenda',{list:entries.join(' · ')})+extra:'',shown};
+ const line=entries.length?words(language,'calendar.agenda',{list:entries.join(' · ')})+extra:'';
+ return line&&allow(line)?{line,shown}:{line:'',shown:new Set()};
 }
 
 export async function collectCalendar({store,source,now=new Date(),signal}){

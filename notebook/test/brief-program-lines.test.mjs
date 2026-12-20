@@ -16,7 +16,7 @@ import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
-import {saveBriefSource,addItems,writeStatus} from '../core/brief-items.mjs';
+import {saveBriefSource,addItems,readStatus,writeStatus} from '../core/brief-items.mjs';
 import {calendarItem,splitCalendar} from '../core/brief-calendar.mjs';
 import {saveArea} from '../core/brief-world.mjs';
 import {useMailApi} from '../core/brief-mail.mjs';
@@ -100,13 +100,18 @@ test('the morning brief keeps one local agenda line and leaves daily reminders o
  const ical=['BEGIN:VCALENDAR','BEGIN:VEVENT','UID:weekly','RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TU','END:VEVENT','BEGIN:VEVENT','UID:daily','RRULE:FREQ=DAILY','END:VEVENT','END:VCALENDAR'].join('\r\n');
  const {recurrence}=splitCalendar(ical);
  const timed={summary:'Fictional workshop',start:'2026-12-08T10:30:00Z',end:'2026-12-08T11:00:00Z',location:'Private room',onlineMeetingUrl:'https://meet.example.invalid/private',organizer:{name:'Name to leave out'},recurring:true,allDay:false};
- const events=[{...timed,uid:'weekly'},{...timed,uid:'duplicate',recurring:false},
+ const events=[{...timed,uid:'weekly'},{...timed,uid:'independent',recurring:false},
   {...timed,uid:'daily',summary:'Fictional daily reminder'},
   ...[12,14,16].map(hour=>({...timed,uid:'later-'+hour,summary:'Fictional slot '+hour,start:`2026-12-08T${hour}:00:00Z`,end:`2026-12-08T${hour}:30:00Z`,recurring:false})),
   {...timed,uid:'elapsed',summary:'Fictional elapsed event',start:'2026-12-08T06:00:00Z',end:'2026-12-08T06:30:00Z',recurring:false},
   {...timed,uid:'all-day',summary:'Fictional all-day event',start:'2026-12-08',end:'2026-12-09',recurring:false,allDay:true}];
  addItems(env.root,{source,day:TODAY,items:events.map(event=>calendarItem(event,{source,zone,language:'en',recurrence})),now:NOW});
- const line='On your calendar today · 11:30 Fictional workshop · 13:00 Fictional slot 12 · 15:00 Fictional slot 14 (+1)';
+ const mirror={id:'cal-mirror',kind:'calendar',label:'Mirror'};
+ saveBriefSource(env.store,mirror);
+ addItems(env.root,{source:mirror,day:TODAY,items:[calendarItem(events[0],{source:mirror,zone,language:'en',recurrence})],now:NOW});
+ const status=readStatus(env.root);
+ writeStatus(env.root,{...status,[mirror.id]:{...status.cal,source:mirror.id,label:mirror.label,count:1}});
+ const line='On your calendar today · 11:30 Fictional workshop · 11:30 Fictional workshop · 13:00 Fictional slot 12 (+2)';
  const {note,writes,checks,result}=await run(env,{write:writer(),check:realCheck([line])});
  assert.ok(!result.fallback);
  assert.equal(writes.length,1);
@@ -116,9 +121,22 @@ test('the morning brief keeps one local agenda line and leaves daily reminders o
  assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional dentist')));
  assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional daily reminder')&&item.repeats_daily));
  assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional slot 16')),'an event counted but not printed still reaches the writer');
- assert.ok(!writes[0].context.items.some(item=>/Fictional workshop|Fictional slot 12|Fictional slot 14/.test(item.what)));
+ assert.ok(!writes[0].context.items.some(item=>/Fictional workshop|Fictional slot 12/.test(item.what)));
  assert.match(writes[0].contract,/routine calendar items marked repeats_daily/);
  for(const check of checks)assert.ok(check.context.program_lines.some(item=>item.line===line&&item.from.includes('time zone')));
+});
+
+test('a calendar heading refused by the owner\'s rules leaves the event with the writer',async t=>{
+ const env=workspace(t);realMorning(env,t);
+ fs.mkdirSync(path.join(env.root,'profile'),{recursive:true});
+ fs.writeFileSync(path.join(env.root,'profile','voice.md'),'<!-- voice-rules:start -->\n```voice-rules\nBANNED-WORD: calendar\n```\n<!-- voice-rules:end -->\n');
+ const source={id:'cal',kind:'calendar',label:'Calendar'};
+ const event={uid:'one-off',summary:'Fictional workshop',start:'2026-12-08T10:30:00Z',end:'2026-12-08T11:00:00Z',recurring:false};
+ addItems(env.root,{source,day:TODAY,items:[calendarItem(event,{source,zone:'UTC',language:'en'})],now:NOW});
+ const {note,writes,result}=await run(env,{write:writer(),check:realCheck()});
+ assert.ok(note&&!result.fallback);
+ assert.doesNotMatch(note.content,/On your calendar today/);
+ assert.ok(writes[0].context.items.some(item=>item.what.includes('Fictional workshop')));
 });
 
 test('the checks are given the program\'s lines with what each is written from, and the owner\'s areas',async t=>{

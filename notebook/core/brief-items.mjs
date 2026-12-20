@@ -104,7 +104,8 @@ export function makeItem(raw,{source,now=new Date()}){
  const item={id:itemId(source.id,ref),source:source.id,kind,at,from:plainText(raw.from,FROM_LIMIT)||null,what,link,note:plainText(source.note,NOTE_LIMIT)||null};
  if(kind==='calendar'&&raw.calendar&&['daily','other'].includes(raw.calendar.repeat)){
   const title=plainText(raw.calendar.title,80);
-  if(title)item.calendar={title,repeat:raw.calendar.repeat};
+  const key=typeof raw.calendar.key==='string'&&/^[a-f0-9]{40}$/.test(raw.calendar.key)?raw.calendar.key:null;
+  if(title)item.calendar={title,repeat:raw.calendar.repeat,...(key?{key}:{})};
  }
  return item;
 }
