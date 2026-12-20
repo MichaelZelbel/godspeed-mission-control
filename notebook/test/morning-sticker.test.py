@@ -1,16 +1,16 @@
-"""The morning sticker (release 2.0.0-beta.45.3): the morning brief routine's script
-(core/routine-scripts/godspeed_routines.py, send_morning_sticker) sends the "morning" sticker itself, just
-before it prints a real brief, so it comes whichever way Hermes runs the routine: the gateway's ticker or the
-notebook's own `hermes cron tick`. The sticker plugin is a stand-in that records what it was asked, the
-brief's program is a stand-in, every name is made up. Run from morning-sticker.test.mjs, or:
+"""The morning sticker follows the matching receipt for a full brief.
+The sticker plugin and writer are stand-ins. Run from morning-sticker.test.mjs, or:
 python morning-sticker.test.py [-v]"""
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOTEBOOK = os.path.join(HERE, "..")
@@ -83,9 +83,21 @@ class Sticker(unittest.TestCase):
         with open(self.record, encoding="utf-8") as f:
             return [json.loads(line) for line in f if line.strip()]
 
-    def test_a_printed_brief_brings_the_morning_sticker_silently_to_its_chat_with_the_chosen_set(self):
+    def confirm(self, said, chat="4711"):
+        self.routines.confirmed_morning_sticker(self.config(), chat, hashlib.sha256(said.encode()).hexdigest())
+
+    def confirmed_brief(self, **kwargs):
+        said = self.routines.brief(self.config(**kwargs))
+        self.confirm(said)
+        return said
+
+    def test_only_the_matching_receipt_brings_a_silent_morning_sticker(self):
         said = self.routines.brief(self.config())
         self.assertEqual(said, "Your made-up morning brief.")
+        self.confirm(said, "4712")
+        self.confirm("A different report.")
+        self.assertEqual(self.sent(), [])
+        self.confirm(said)
         (call,) = self.sent()
         self.assertEqual(call["tag"], "morning")
         self.assertEqual((call["kw"]["platform"], call["kw"]["chat_id"], call["kw"]["thread_id"], call["kw"]["silent"]),
@@ -102,73 +114,118 @@ class Sticker(unittest.TestCase):
         self.jobs("telegram")
         with open(os.path.join(self.home, ".env"), "a", encoding="utf-8") as f:
             f.write("TELEGRAM_HOME_CHANNEL_THREAD_ID=77\n")
-        self.routines.brief(self.config())
+        self.confirm(self.routines.brief(self.config()), "-100200")
         (call,) = self.sent()
         self.assertEqual((call["kw"]["chat_id"], call["kw"]["thread_id"]), ("-100200", "77"))
 
     def test_a_job_that_goes_elsewhere_than_telegram_brings_no_sticker(self):
         self.jobs("local")
-        self.routines.brief(self.config())
+        self.confirmed_brief()
         self.assertEqual(self.sent(), [])
 
     def test_once_a_day_a_second_brief_the_same_day_brings_none(self):
-        self.routines.brief(self.config())
-        self.routines.brief(self.config())
+        self.confirmed_brief()
+        self.confirmed_brief()
         self.assertEqual(len(self.sent()), 1)
 
-    def test_a_failed_send_does_not_use_up_the_day_and_is_logged_once(self):
+    def test_a_failed_sticker_send_is_not_replayed_for_the_same_receipt(self):
         self.outcome("failed: timed out")
         errors = []
         self.routines.sys = type("S", (), {"stderr": type("E", (), {"write": staticmethod(errors.append)})(), "executable": sys.executable,
                                            "modules": sys.modules, "argv": sys.argv})
-        self.routines.brief(self.config())
-        self.routines.brief(self.config())
-        self.assertEqual(len(self.sent()), 2, "it tried again at the second run")
+        said = self.confirmed_brief()
+        self.confirm(said)
+        self.assertEqual(len(self.sent()), 1)
         self.assertEqual(len([e for e in errors if "morning sticker" in e]), 1, "said once per process")
         self.outcome("sent")
-        self.routines.brief(self.config())
-        self.routines.brief(self.config())
-        self.assertEqual(len(self.sent()), 3, "and the day is used up by the one that went")
+        self.confirmed_brief()
+        self.confirmed_brief()
+        self.assertEqual(len(self.sent()), 1, "even a new confirmed brief must not retry an uncertain sticker")
 
     def test_off_and_an_unknown_tag_use_the_day_up_so_nothing_is_tried_again(self):
         for words in ("off: platforms setting", "unknown-tag"):
             self.setUp()
             self.outcome(words)
-            self.routines.brief(self.config())
-            self.routines.brief(self.config())
+            self.confirmed_brief()
+            self.confirmed_brief()
             self.assertEqual(len(self.sent()), 1, words)
 
     def test_a_failure_sentence_and_a_silent_run_bring_no_sticker(self):
-        self.routines.brief(self.config(own="sys.stderr.write('no AI\\n'); sys.exit(1)"))
-        self.routines.brief(self.config(own="sys.exit(0)"))
+        self.confirmed_brief(own="sys.stderr.write('no AI\\n'); sys.exit(1)")
+        self.confirmed_brief(own="sys.exit(0)")
         self.assertEqual(self.sent(), [])
 
     def test_a_checked_fallback_is_delivered_without_using_the_morning_sticker(self):
-        said = self.routines.brief(self.config(own="sys.stdout.write('Short checked fallback.\\n'); sys.exit(4)"))
+        said = self.confirmed_brief(own="sys.stdout.write('Short checked fallback.\\n'); sys.exit(4)")
         self.assertEqual(said, "Short checked fallback.")
         self.assertEqual(self.sent(), [])
-        self.routines.brief(self.config())
+        self.confirmed_brief()
         self.assertEqual(len(self.sent()), 1)
 
     def test_recovering_a_checked_fallback_after_an_error_does_not_send_the_sticker(self):
-        said = self.routines.brief(self.config(own="sys.exit(1)", failed="sys.stdout.write('Recovered fallback.\\n'); sys.exit(4)"))
+        said = self.confirmed_brief(own="sys.exit(1)", failed="sys.stdout.write('Recovered fallback.\\n'); sys.exit(4)")
         self.assertEqual(said, "Recovered fallback.")
         self.assertEqual(self.sent(), [])
 
     def test_a_failed_run_after_a_stickered_morning_brings_none_either(self):
         # An earlier mark must never put a sticker in front of a later failure sentence.
-        self.routines.brief(self.config())
-        self.routines.brief(self.config(own="sys.exit(1)"))
+        self.confirmed_brief()
+        self.confirmed_brief(own="sys.exit(1)")
         self.assertEqual(len(self.sent()), 1)
 
     def test_a_brief_written_before_its_run_was_stopped_brings_the_sticker(self):
         self.routines.LIMIT = 2
-        self.routines.brief(self.config(own="import time; time.sleep(30)", failed="sys.stdout.write('Rescued made-up brief.\\n')"))
+        self.confirmed_brief(own="import time; time.sleep(30)", failed="sys.stdout.write('Rescued made-up brief.\\n')")
         self.assertEqual(len(self.sent()), 1)
 
     def test_a_plugin_that_is_missing_or_raises_never_changes_the_brief(self):
         shutil.rmtree(os.path.join(self.home, "plugins"))
-        self.assertEqual(self.routines.brief(self.config()), "Your made-up morning brief.")
+        self.assertEqual(self.confirmed_brief(), "Your made-up morning brief.")
+
+
+class Receipt(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="godspeed-receipt-")
+        self.addCleanup(temporary.cleanup)
+        self.home = temporary.name
+        os.makedirs(os.path.join(self.home, "logs"))
+        scheduler = types.SimpleNamespace(__file__=os.path.join(self.home,"cron","scheduler.py"),
+                                          _resolve_delivery_targets=lambda *a, **k: self.targets)
+        cron = types.SimpleNamespace(scheduler=scheduler)
+        modules = {"cron": cron, "cron.scheduler_provider": types.SimpleNamespace(InProcessCronScheduler=object),
+                   "agent.secret_scope": types.SimpleNamespace(get_secret=lambda name: None),
+                   "hermes_constants": types.SimpleNamespace(get_hermes_home=lambda: self.home)}
+        active = patch.dict(sys.modules, modules)
+        active.start()
+        self.addCleanup(active.stop)
+        spec = importlib.util.spec_from_file_location("provider_under_test", os.path.join(NOTEBOOK, "assistant-files", "godspeed-cron-provider.py"))
+        self.provider = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.provider)
+        self.job = {"script": "godspeed-morning-brief.py"}
+        self.text = "The complete morning brief."
+        self.targets = [{"platform": "telegram", "chat_id": "4711", "thread_id": "77"}]
+
+    def observe(self, result):
+        original = lambda *a: None
+        record = self.provider.observe_morning_receipt(original)
+        deliver = self.provider.wrap_delivery(lambda *a, **k: record("telegram", "4711", "Hermes header\n" + self.text, result), receipts_only=True)
+        with patch.object(self.provider.subprocess, "Popen") as launch:
+            deliver(self.job, self.text)
+            return launch.call_args
+
+    def test_exact_intent_uses_original_words_and_complete_receipt(self):
+        launch = self.observe({"success": True, "message_id": "17"})
+        self.assertEqual(launch.args[0][-2:], ["4711", hashlib.sha256(self.text.encode()).hexdigest()])
+
+    def test_two_topics_in_one_chat_cannot_authorize_one_destination(self):
+        self.targets.append({"platform": "telegram", "chat_id": "4711", "thread_id": "88"})
+        self.assertIsNone(self.observe({"success": True, "message_id": "17"}))
+
+    def test_no_sticker_until_telegram_confirms_the_whole_brief(self):
+        for result in ({"success": True}, {"success": False, "message_id": "17", "delivery": "partial"},
+                       {"success": True, "message_id": "17", "raw_response": {"partial_overflow": True}},
+                       {"error": "Lost acknowledgment", "delivery": "uncertain"}):
+            self.assertIsNone(self.observe(result), result)
 
 
 if __name__ == "__main__":
