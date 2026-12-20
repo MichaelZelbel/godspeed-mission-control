@@ -30,6 +30,13 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.48.5.1
+
+- Updating Godspeed Mission Control or turning a paused morning brief back on reuses its built-in job. Hermes sends the brief. If Telegram cannot confirm delivery, the saved brief stays in your notebook with its delivery status. When stickers are on, Speedy follows a full brief after Telegram confirms all of its text.
+- The reviewers keep the source for each citation alongside the health summary. News uses the publisher's date and labels recent reporting, verified new developments and older background. If every recent story is removed during review, the brief tries another source when one is available and says when no story passed.
+- A source that timed out during collection gets one more try when the brief starts.
+- The brief lists today's upcoming timed events from your connected calendar, including ones the draft missed. Everyday reminders stay out of that list.
+
 ## New in 2.0.0-beta.48.5
 
 - A fresh install no longer gets stuck for minutes on its first goal while the assistant's own updater runs. A Hermes installed or changed today is left alone until the next scheduled update at 04:15.
