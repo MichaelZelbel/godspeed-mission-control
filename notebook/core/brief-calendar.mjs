@@ -318,18 +318,24 @@ export function calendarItem(event,{source,zone,language,recurrence}){
 }
 
 export function calendarAgenda(items,{now,zone,language,allow=()=>true}){
- const day=localDay(now,zone),seen=new Set(),included=new Set(),shown=new Set(),entries=[];
+ const day=localDay(now,zone),seen=new Set(),included=new Set(),shown=new Set(),others=new Set(),entries=[];
  for(const item of items.filter(item=>item.kind==='calendar'&&item.calendar?.repeat==='other').sort((a,b)=>a.at.localeCompare(b.at))){
   const start=Date.parse(item.at);
   if(!(start>=now.getTime())||localDay(start,zone)!==day)continue;
   const text=localTime(start,zone)+' '+item.calendar.title.replace(/[\u2013\u2014\u2015]/g,'-');
   if(!allow(text))continue;
   const key=item.calendar.key||item.id;
-  if(!seen.has(key)&&entries.length<3){entries.push(text);included.add(key);}
+  if(!seen.has(key)){
+   // The same entry kept in two calendars is printed once and counts as shown (20 December 2026: the
+   // line said "11:30 Workshop · 11:30 Workshop" and pushed a real third entry into the count).
+   if(entries.includes(text))included.add(key);
+   else if(entries.length<3){entries.push(text);included.add(key);}
+   else others.add(text);
+  }
   seen.add(key);
   if(included.has(key))shown.add(item.id);
  }
- const extra=seen.size>entries.length?' (+'+(seen.size-entries.length)+')':'';
+ const extra=others.size?' (+'+others.size+')':'';
  const line=entries.length?words(language,'calendar.agenda',{list:entries.join(' · ')})+extra:'';
  return line&&allow(line)?{line,shown}:{line:'',shown:new Set()};
 }

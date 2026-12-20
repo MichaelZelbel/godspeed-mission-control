@@ -169,6 +169,10 @@ function dateSpans(text,language='en'){
 
 const DATE_JOIN=/^[\s,，、()（）-]*(?:(?:at|um|à)\s+)?$/iu;
 const DATE_LEAD=/(?:\s|^)(?:(?:on|at|am|um|vom|el|le|il|op|em|pada|geçen|last|this|den|the)\s+)+$/iu;
+const ARTICLE=/^(?:the|el|le|il)$/iu;
+// The words after the last comma before a date, when they are only a short aside ("published").
+const ASIDE=/[,，、]\s*(?:[\p{L}\p{M}'’-]+\s*){0,3}$/u;
+const capital=text=>{const t=text.trimStart();return t.charAt(0).toLocaleUpperCase()+t.slice(1);};
 export function withoutReleaseTiming(text,language='en'){
  return sentencesOf(String(text||'')).map(sentence=>{
   const spans=dateSpans(sentence,language),phrases=[];
@@ -180,15 +184,22 @@ export function withoutReleaseTiming(text,language='en'){
   for(const {start,end} of phrases.reverse()){
    const before=sentence.slice(0,start),after=sentence.slice(end),lead=DATE_LEAD.exec(before);
    if(lead){
-    const head=before.slice(0,lead.index).trimEnd();
-    sentence=head+after.replace(/^\s*[,，、]\s*/u,head?', ':'');
+    const head=before.slice(0,lead.index).trimEnd(),article=ARTICLE.exec(lead[0].trim());
+    // "The 12 December release ..." keeps its article: "The release ...".
+    sentence=head?head+after.replace(/^\s*[,，、]\s*/u,', '):capital((article?article[0]+' ':'')+after.replace(/^\s*[,，、]\s*/u,'').trimStart());
     continue;
    }
-   if(!before.trim()&&/^\s*[,，、]/u.test(after)){sentence=after.replace(/^\s*[,，、]\s*/u,'');continue;}
+   if(!before.trim()&&/^\s*[,，、]/u.test(after)){sentence=capital(after.replace(/^\s*[,，、]\s*/u,''));continue;}
    if(before.trim()&&/^[\s.!?。！？।]*$/u.test(after)){sentence=before.trimEnd()+after;continue;}
-   return '';
+   // A date inside the sentence leaves the sentence: "landed 12 December with" becomes "landed with",
+   // and an aside that only carried it goes with it: "The update, published 12 December 2026, removes"
+   // becomes "The update removes" (20 December 2026: the whole sentence was dropped, leaving a release
+   // line with its citation and no words).
+   const aside=ASIDE.exec(before);
+   if(aside&&/^\s*[,，、]/u.test(after)){sentence=before.slice(0,aside.index)+after.replace(/^\s*[,，、]\s*/u,' ');continue;}
+   sentence=(before.trimEnd()+' '+after.trimStart()).replace(/\s+([,，、.!?。！？])/gu,'$1').replace(/([,，、])\s*[,，、]/gu,'$1');
   }
-  return sentence.trim();
+  return sentence.replace(/\s{2,}/gu,' ').trim();
  }).filter(Boolean).join(' ');
 }
 

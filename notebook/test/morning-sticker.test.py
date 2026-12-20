@@ -238,6 +238,23 @@ class Receipt(unittest.TestCase):
                       wrapped.replace("complete", "broken")):
             self.assertIsNone(self.observe(complete, wrong))
 
+    def test_hermes_own_record_keeps_its_answer_and_never_sees_a_sticker_error(self):
+        seen = []
+        record = self.provider.observe_morning_receipt(lambda *a, **k: seen.append((a, k)) or "kept")
+        complete = {"success": True, "message_id": "17"}
+        # Called by keyword, with a parameter a later Hermes might add, and with a result the check cannot read.
+        with patch.object(self.provider.subprocess, "Popen") as launch:
+            self.assertEqual(record("telegram", chat_id="4711", text=self.text, send_result=complete, extra=1), "kept")
+            self.assertEqual(record("telegram", "4711"), "kept")
+            launch.side_effect = OSError("no process")
+            token = self.provider._brief_delivery.set({"4711": (hashlib.sha256(self.text.encode()).hexdigest(),)})
+            try:
+                self.assertEqual(record("telegram", "4711", self.text, complete), "kept")
+            finally:
+                self.provider._brief_delivery.reset(token)
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(seen[0][1]["extra"], 1)
+
     def test_two_topics_in_one_chat_cannot_authorize_one_destination(self):
         self.targets.append({"platform": "telegram", "chat_id": "4711", "thread_id": "88"})
         self.assertIsNone(self.observe({"success": True, "message_id": "17"}))

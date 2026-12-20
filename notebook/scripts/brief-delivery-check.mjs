@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // THE BRIEF DELIVERY CHECK, AS THE ROUTINE RUNS IT (release 2.0.0-beta.44, ticket 17, #1465;
-// core/brief-failure.mjs, checkDelivery, says what it looks at and when it sends).
+// core/brief-failure.mjs, checkDelivery, says what it looks at).
 //
-//   GODSPEED_WORKSPACE=<mission control> HERMES_HOME=<hermes home> node notebook/scripts/brief-delivery-check.mjs [--hermes <path>]
+//   GODSPEED_WORKSPACE=<mission control> HERMES_HOME=<hermes home> node notebook/scripts/brief-delivery-check.mjs
 //
 // Reads Hermes's last run and adds a status to the saved brief when delivery could not be confirmed.
 // Hermes owns all delivery. The watcher runs locally and prints nothing unless it cannot run.

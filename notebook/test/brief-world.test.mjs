@@ -22,6 +22,7 @@ import {saveArea,removeArea,briefAreas,proposeSources,confirmSources,previewArea
 import {CHECK_OUTPUT_TOKENS,worldView,checkContext,givenLinks} from '../core/brief-writing.mjs';
 import {publisherPublication,publicationFreshness,readPublisherPublication} from '../core/brief-publication.mjs';
 import {renderBrief} from '../core/brief-shape.mjs';
+import {withoutReleaseTiming} from '../core/brief-language.mjs';
 import {thinCheck} from '../core/briefing-news.mjs';
 import {thinkingAi,THINKING} from './thinking-ai.mjs';
 
@@ -679,4 +680,18 @@ test('web-search.py runs Hermes\'s web_search_tool for one query and says whethe
  const {items,status}=await searchSource({id:'s',kind:'search',area:'a',query:'fictional robots',lang:'en'},{store,now:new Date(NOW)});
  assert.deepEqual(items.map(i=>[i.kind,i.from,i.link,i.what]),[['search','outlet.invalid','https://outlet.invalid/20','Story about fictional robots'+TITLE_END+'Gefunden: Grüße']]);
  assert.deepEqual(status,{service:null,reused:false});
+});
+
+test('a date inside a release sentence leaves only the date, never the sentence',()=>{
+ const official={id:'official',kind:'story',link:'https://publisher.invalid/release',event_at:'2026-12-19T10:00:00Z',freshness:'fresh',publication_day:'2026-12-19'};
+ const said=text=>renderBrief({world:[{area:'Tooling',text,cites:['official']}]},{items:[official]}).text;
+ for(const [text,kept] of [
+  ['Version 2.3 landed 12 December with new TLS defaults.','Version 2.3 landed with new TLS defaults.'],
+  ['Grafana 11.4 was released yesterday and adds a new alerting rule view.','Grafana 11.4 was released and adds a new alerting rule view.'],
+  ['The update, published 12 December 2026, removes the legacy exporter.','The update removes the legacy exporter.'],
+  ['The 12 December release changes TLS defaults.','The release changes TLS defaults.'],
+ ]){
+  assert.equal(withoutReleaseTiming(text),kept);
+  assert.ok(said(text).includes(kept+' [1] (Released 2026-12-19 10:00 UTC)'),said(text));
+ }
 });

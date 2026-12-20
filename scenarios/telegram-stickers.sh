@@ -455,7 +455,10 @@ const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1
       fail "case $name: the sticker was not sent silently, so the phone buzzes twice"
   done
   # Stickers set to Off in Settings: the plugin stays enabled and sends nowhere, so a reply's tag is taken out and
-  # no sticker comes with it, with a question or with the morning brief.
+  # no sticker comes with it or with a question. The morning-brief-off case still checks that the brief's words
+  # arrive once, but it cannot show the Off setting: its stand-in job is not the morning brief's script, so it
+  # never earns a sticker anyway. That the morning sticker obeys Off is shown by morning-sticker.test.py
+  # (test_off_and_an_unknown_tag_use_the_day_up_so_nothing_is_tried_again).
   kept "$folder" turns-off.json "what reached the bot with stickers off"
   kept "$folder" config-off.yaml "the assistant's settings with stickers off"
   want_config "$folder/config-off.yaml" plugins.entries.hermes-telegram-stickers.settings.platforms none "the assistant's settings with stickers off"
@@ -478,7 +481,7 @@ const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1
   ! grep -q 'correction-failed' "$folder/godspeed-reply.log" ||
     fail "the language plugin could not translate a reply and sent it with its notice$(plugin_said "$folder")"
 
-  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a checked morning brief's words arrived once unchanged followed by its silent sticker, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question and the morning brief came with none"
+  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a checked morning brief's words arrived once unchanged followed by its silent sticker, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question came with none"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then

@@ -177,8 +177,10 @@ export function checkDelivery({store,jobs,now=new Date()}){
  if(!deliveryTarget(job))return {action:'no-target',day};
  if(job.last_run_silent===true)return {action:'waiting',day};
  const unverified=job.last_status==='ok'&&Array.isArray(job.last_delivery_unverified)&&job.last_delivery_unverified.length>0;
- // Hermes can report ok after it stopped waiting for an in-flight send. The reconnect ledger does
- // not update the cron job with a Telegram receipt, so later job status does not erase this notice.
+ // Hermes can report ok for a send it has no evidence of: Hermes 1.0.0 lists every target that answered
+ // a bare success with no message in last_delivery_unverified (cron/scheduler_delivery.py,
+ // _record_delivery_verification), which `hermes cron list` shows too. No later job status brings a
+ // Telegram receipt for it, so later job status does not erase this notice.
  if(!deliveryFailed(job)&&!unverified)return {action:job.last_status==='ok'?'reported-ok':'waiting',day};
  const notice=words(briefLanguage(store),'failure.delivery-unconfirmed');
  if(record.not_delivered!==notice)updateSentBrief(store.root,day,{delivery_failed:record.delivery_failed||now.toISOString(),not_delivered:notice});

@@ -111,7 +111,7 @@ test('the morning brief keeps one local agenda line and leaves daily reminders o
  addItems(env.root,{source:mirror,day:TODAY,items:[calendarItem(events[0],{source:mirror,zone,language:'en',recurrence})],now:NOW});
  const status=readStatus(env.root);
  writeStatus(env.root,{...status,[mirror.id]:{...status.cal,source:mirror.id,label:mirror.label,count:1}});
- const line='On your calendar today · 11:30 Fictional workshop · 11:30 Fictional workshop · 13:00 Fictional slot 12 (+2)';
+ const line='On your calendar today · 11:30 Fictional workshop · 13:00 Fictional slot 12 · 15:00 Fictional slot 14 (+1)';
  const {note,writes,checks,result}=await run(env,{write:writer(),check:realCheck([line])});
  assert.ok(!result.fallback);
  assert.equal(writes.length,1);
