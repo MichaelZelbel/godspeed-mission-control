@@ -105,9 +105,11 @@ export function ensureAgeLabels(text,items,voice,language='en'){
 
 const NUMBERED=/^[ \t]*\d+[.)][ \t]+\S/m;
 // A brief is thin when it gives the owner nothing to decide and fewer than two fresh news items.
-export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_receipts=[]}){
+export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_receipts=[],world_items=[]}){
  const has_action=NUMBERED.test(text)||action_artifacts.some(a=>a.link&&text.includes(a.link));
- const fresh=freshLinks({findings:watch_findings.filter(f=>!f.age_label).map(f=>({...f,state:'fresh'})),receipts:source_receipts.filter(r=>!r.age_label).map(r=>({...r,state:'fresh'}))});
+ const world=new Map(world_items.filter(item=>item.link).map(item=>[item.link,item.freshness]));
+ const watched=freshLinks({findings:watch_findings.filter(f=>!f.age_label).map(f=>({...f,state:'fresh'})),receipts:source_receipts.filter(r=>!r.age_label).map(r=>({...r,state:'fresh'}))}).filter(link=>!world.has(link));
+ const fresh=[...watched,...[...world].filter(([,state])=>state==='fresh').map(([link])=>link)];
  const fresh_news=fresh.filter(link=>text.includes(link)).length;
  return {thin:!has_action&&fresh_news<2,has_action,fresh_news,missing_news:fresh.filter(link=>!text.includes(link)),missing_actions:action_artifacts.filter(a=>a.link&&!text.includes(a.link))};
 }

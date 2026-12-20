@@ -129,7 +129,8 @@ export function worldView(world,collected=[]){
     arr(story.countries).length?'countries: '+story.countries.join(', '):null,story.primary?'the maker\'s own announcement':null,
     story.big?'widely reported':null,story.changed==='wider'?'reported more widely since the brief told it':story.changed==='maker'?'the maker announced it since the brief told it':null].filter(Boolean).join('; ');
    const item={id:story.key,source:'world',kind:'story',at:first?.published_at||null,
-    published_at:first?.published_at||null,publication_source:first?.publication_source||null,found_at:first?.found_at||null,
+    published_at:first?.published_at||null,publication_day:first?.publication_day||null,publication_source:first?.publication_source||null,
+    found_at:first?.found_at||null,freshness:first?.freshness||'background',
     from:story.from||first?.outlet||null,what:plainText(raw?.what||story.title)};
    if(first?.link)item.link=first.link;
    item.note=note;

@@ -20,7 +20,9 @@ import {collectAll} from '../scripts/brief-collect.mjs';
 import {saveArea,removeArea,briefAreas,proposeSources,confirmSources,previewArea,worldForBrief,useWorldTools,feedReaderPath,searchSource,readFeed,
  RSS_FEEDS_SKILL,SEARCH_GAP_MS,TITLE_END,PROPOSAL_TOKENS} from '../core/brief-world.mjs';
 import {CHECK_OUTPUT_TOKENS,worldView,checkContext} from '../core/brief-writing.mjs';
-import {publisherPublication,readPublisherPublication} from '../core/brief-publication.mjs';
+import {publisherPublication,publicationFreshness,readPublisherPublication} from '../core/brief-publication.mjs';
+import {renderBrief} from '../core/brief-shape.mjs';
+import {thinCheck} from '../core/briefing-news.mjs';
 import {thinkingAi,THINKING} from './thinking-ai.mjs';
 
 const NOW='2026-12-10T05:00:00Z',DAY_MS=86400000;
@@ -407,6 +409,56 @@ test('publisher dates ignore modified metadata, body prose, fake comments and da
  const stale='2025-11-09T18:57:37+00:00';
  assert.equal(publisherPublication('<head>'+modified+'<!--<meta property=article:published_time content="2026-12-10">-->'+json(article(url+'/other',stale))+'</head><body>Published today</body>',url),null);
  assert.equal(publisherPublication('<head>'+modified+json({'@graph':[article(url+'/other','2026-12-10'),article(url,stale)]})+'</head>',url),'2025-11-09T18:57:37.000Z');
+});
+
+test('publication freshness uses exact elapsed hours, the local Monday allowance and a known time',()=>{
+ const sunday=new Date('2026-12-20T08:30:00Z'),monday=new Date('2026-12-21T08:30:00Z');
+ assert.equal(publicationFreshness('2026-12-19T08:30:00.000Z',sunday,'2026-12-20'),'fresh');
+ assert.equal(publicationFreshness('2026-12-19T08:29:59.999Z',sunday,'2026-12-20'),'background');
+ assert.equal(publicationFreshness('2026-12-19T20:30:00.000Z',monday,'2026-12-21'),'fresh');
+ assert.equal(publicationFreshness('2026-12-19T20:29:59.999Z',monday,'2026-12-21'),'background');
+ assert.equal(publicationFreshness('2026-12-20',sunday,'2026-12-20'),'background');
+});
+
+test('dated background stays visible as context and does not satisfy the fresh-news count',()=>{
+ const fresh={id:'fresh',link:'https://publisher.invalid/current',freshness:'fresh',publication_day:'2026-12-20'};
+ const older={id:'older',link:'https://publisher.invalid/older',freshness:'background',publication_day:'2026-12-19'};
+ const {text}=renderBrief({world:[
+  {area:'Fictional releases',text:'A useful earlier item.',cites:['older']},
+  {area:'Fictional releases',text:'A new item.',cites:['fresh']},
+ ]},{items:[fresh,older]});
+ assert.match(text,/earlier item\. \[1\] \(Background from 2026-12-19\)/);
+ assert.doesNotMatch(text,/new item\. \[2\] \(Background/);
+ assert.equal(thinCheck(text,{world_items:[fresh,older],watch_findings:[{link:older.link}]}).fresh_news,1);
+});
+
+test('public GitHub release dates come from the matching published release, never its tag or page',async()=>{
+ const url='https://github.com/Fiction/Tool/releases/tag/v2026-12-20%2Fbeta';
+ const expected='https://api.github.com/repos/fiction/tool/releases/tags/v2026-12-20%2Fbeta';
+ const record={html_url:url,draft:false,published_at:'2025-11-09T18:57:37Z',created_at:'2025-11-01T10:00:00Z'};
+ const read=async(raw,{timeoutMs,maxBytes})=>{
+  assert.equal(raw,expected);assert.equal(timeoutMs,5000);assert.equal(maxBytes,1024*1024);
+  return {url:raw,content:JSON.stringify(record)};
+ };
+ assert.equal(await readPublisherPublication(url,{read}),'2025-11-09T18:57:37.000Z');
+ record.draft=true;
+ assert.equal(await readPublisherPublication(url,{read}),null);
+ record.draft=false;record.html_url='https://github.com/Fiction/Other/releases/tag/v2026-12-20%2Fbeta';
+ assert.equal(await readPublisherPublication(url,{read}),null);
+ record.html_url=url;record.published_at=null;
+ assert.equal(await readPublisherPublication(url,{read}),null);
+});
+
+test('a dated Techmeme roundup stays in discovery without going to the writer as source news',async t=>{
+ const {root,store}=workspace(t),link='https://www.techmeme.com/261210/p5#a261210p5';
+ fakeHermes(t,root,{feeds:{'https://www.techmeme.com/feed.xml':{entries:[entry('roundup',later(NOW,-3600000),{link})]}}});
+ const area=saveArea(store,{name:'Fictional releases',stake:'My kit.'});
+ confirmSources(store,area.id,[{kind:'feed',url:'https://www.techmeme.com/feed.xml'}]);
+ await collectAll({root,store,now:new Date(NOW)});
+ const items=readItems(root,{day:today()}),world=worldForBrief({store,items,now:new Date(NOW)});
+ assert.ok(items.some(item=>item.link===link));
+ assert.deepEqual(worldView(world,items).items,[]);
+ assert.equal(world.areas[0].coverage,'partial');
 });
 
 test('a Google News or Bing News address is never read or kept, as a feed saved by hand or as a search result',async t=>{

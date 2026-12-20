@@ -11,6 +11,13 @@ export function publicationTime(value){
  return stamp.length===10?stamp:new Date(stamp).toISOString();
 }
 
+// A calendar date alone does not establish that the publication falls inside an elapsed-hours window.
+export function publicationFreshness(stamp,now,localDay){
+ const age=now.getTime()-Date.parse(stamp);
+ const hours=new Date(localDay+'T00:00:00Z').getUTCDay()===1?36:24;
+ return stamp?.length>10&&age>=0&&age<=hours*3600000?'fresh':'background';
+}
+
 const attrs=markup=>Object.fromEntries([...markup.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+))/g)].map(([,name,a,b,c])=>[name.toLowerCase(),a??b??c]));
 const firstDate=values=>values.map(publicationTime).filter(Boolean).sort()[0]||null;
 const publishedMeta=new Set(['article:published_time','og:article:published_time','datepublished']);
@@ -45,6 +52,26 @@ export function publisherPublication(html,url){
 }
 
 export async function readPublisherPublication(url,{signal,read=publicSource}={}){
- const page=await read(url,{timeoutMs:5000,maxBytes:1024*1024,signal});
+ const options={timeoutMs:5000,maxBytes:1024*1024,signal};
+ const releaseApi=githubReleaseApi(url);
+ if(releaseApi){
+  const page=await read(releaseApi,options);
+  const release=JSON.parse(page.content);
+  return release?.draft===false&&githubReleaseApi(release.html_url)===releaseApi?publicationTime(release.published_at):null;
+ }
+ const page=await read(url,options);
  return publisherPublication(page.content,page.url);
+}
+
+function githubReleaseApi(value){
+ let url;
+ try{url=new URL(value);}catch{return null;}
+ if(url.origin!=='https://github.com'||url.username||url.password)return null;
+ const release=/^\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/releases\/tag\/([^/]+)\/?$/.exec(url.pathname);
+ if(!release)return null;
+ const [,owner,repo,segment]=release;
+ let tag;
+ try{tag=decodeURIComponent(segment);}catch{return null;}
+ if(!tag||/[\u0000-\u0020\u007f]/.test(tag))return null;
+ return 'https://api.github.com/repos/'+owner.toLowerCase()+'/'+repo.toLowerCase()+'/releases/tags/'+encodeURIComponent(tag);
 }

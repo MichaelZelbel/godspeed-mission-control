@@ -46,7 +46,7 @@ import {readAnswer,callLimit} from './brief-writing.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {runChild} from './child-process.mjs';
-import {publicationTime,readPublisherPublication} from './brief-publication.mjs';
+import {publicationTime,publicationFreshness,readPublisherPublication} from './brief-publication.mjs';
 
 export const WORLD_FOLDER='brief-world';
 export const WORLD_KINDS=Object.freeze(['feed','search']);
@@ -325,6 +325,8 @@ function pruneDays(root,today){
 const publicationsFile=(root,today)=>path.join(worldFolder(root),today,'publication-dates.json');
 const publisherDates=(root,today)=>new Map(Object.entries(readJson(publicationsFile(root,today))||{}));
 const earlier=(a,b)=>a&&b?(Date.parse(a)<=Date.parse(b)?a:b):a||b||null;
+// Techmeme's own article links are dated roundups, not publication evidence for the articles they cite.
+const roundup=value=>hostOf(value)==='techmeme.com';
 
 // Only the publisher's own feed can supply a date for its article. A link from an aggregator
 // can still be checked on the actual publisher page.
@@ -332,7 +334,7 @@ function datedFeedItems(items,sources){
  const byId=new Map(sources.filter(s=>s.kind==='feed').map(s=>[s.id,s]));
  const result=new Map();
  for(const item of items){
-  if(item.kind!=='feed')continue;
+  if(item.kind!=='feed'||roundup(item.link))continue;
   const source=byId.get(item.source),publisher=hostOf(source?.site||source?.url||source?.feed_url),host=hostOf(item.link);
   const published_at=publicationTime(item.published_at),key=addressKey(item.link);
   if(publisher!==host||!host||!key||!published_at)continue;
@@ -354,7 +356,7 @@ export async function collectPublisherDates({store,today,only=null,tools=activeT
  for(const item of ranked){
   const key=addressKey(item.link);
   if(checked.size>=PUBLISHER_CHECKS_PER_DAY)break;
-  if(!key||!item.link.startsWith('https://')||known.has(key)||checked.has(key)||(only&&!only.includes(item.source)))continue;
+  if(!key||!item.link.startsWith('https://')||roundup(item.link)||known.has(key)||checked.has(key)||(only&&!only.includes(item.source)))continue;
   checked.set(key,null);
   todo.push([key,item.link]);
  }
@@ -582,16 +584,18 @@ const toStorySource=s=>({id:s.id,name:s.label||s.id,area:s.area,lang:s.lang||nul
 const titleOnly=item=>{const what=String(item?.what||''),at=what.indexOf(TITLE_END);return at>0?{...item,what:what.slice(0,at)}:item;};
 
 function publishedWorld({store,items,sources,areas,now,since,failed,memory=null}){
- const zone=zoneOf(store),today=dayOf(new Date(now),zone),checked=publisherDates(store.root,today);
+ const instant=new Date(now),zone=zoneOf(store),today=dayOf(instant,zone),checked=publisherDates(store.root,today);
  const feeds=datedFeedItems(items,sources),unverified=new Set(),usable=[];
  for(const item of items){
+  if(roundup(item.link)){unverified.add(item.source);continue;}
   const key=addressKey(item.link),feed=feeds.get(key),pageDate=publicationTime(checked.get(key));
   const published_at=earlier(feed?.published_at,pageDate);
   if(!published_at){unverified.add(item.source);continue;}
   const day=published_at.length===10?published_at:dayOf(new Date(published_at),zone);
-  if(day>today||(published_at.length>10&&Date.parse(published_at)>new Date(now).getTime())){unverified.add(item.source);continue;}
+  if(day>today||(published_at.length>10&&Date.parse(published_at)>instant.getTime())){unverified.add(item.source);continue;}
   if(day<since)continue;
-  usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,found_at:item.kind==='search'?item.at:null,
+  usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
+   freshness:publicationFreshness(published_at,instant,today),
    publication_source:published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
  }
  const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
