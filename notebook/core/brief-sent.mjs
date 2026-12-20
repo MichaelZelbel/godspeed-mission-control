@@ -39,6 +39,7 @@ import {dayOf} from './trackers.mjs';
 
 export const SENT_FOLDER='assistant-state/briefs';
 export const KEEP_DAYS=30;
+export const fallbackRepairId=(job,day)=>'repair-brief-fallback-'+hash([job,day]);
 const MODES=process.platform!=='win32';
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
 const FILE=/^(\d{4}-\d{2}-\d{2})\.json$/;
@@ -58,7 +59,7 @@ function folder(dir){
 function read(file){try{const data=JSON.parse(fs.readFileSync(file,'utf8'));return data&&typeof data==='object'&&typeof data.text==='string'?data:null;}catch{return null;}}
 
 // Saves the day's brief, replacing the day's file. record: {day, text, created_at?, delivery?,
-// cited?, told?, evidence?, drafts?}. Day files older than 30 days go with every save.
+// cited?, told?, evidence?, drafts?, fallback?}. Day files older than 30 days go with every save.
 const itemRefs=list=>(Array.isArray(list)?list:[]).filter(c=>c&&typeof c.id==='string'&&typeof c.source==='string').map(c=>({id:c.id,source:c.source}));
 export function saveSentBrief(of,record){
  if(!record||!isDay(record.day))throw Error('A brief is saved under its day, like 2026-12-10');
@@ -67,6 +68,7 @@ export function saveSentBrief(of,record){
  const drafts=record.drafts&&typeof record.drafts==='object'?record.drafts:{};
  const saved={day:record.day,created_at:record.created_at||new Date().toISOString(),text:record.text,delivery:record.delivery||'notebook',cited,told,
   evidence:record.evidence??null,drafts:{rejected:drafts.rejected??null,cut:Array.isArray(drafts.cut)?drafts.cut:[],reasons:Array.isArray(drafts.reasons)?drafts.reasons:[]},
+  ...(typeof record.fallback==='boolean'?{fallback:record.fallback}:{}),
   ...(record.failed===true?{failed:true,failure:{kind:typeof record.failure?.kind==='string'?record.failure.kind:'failed'}}:{}),...deliveryFields(record)};
  folder(sentFolder(of));
  const file=fileOf(of,record.day);

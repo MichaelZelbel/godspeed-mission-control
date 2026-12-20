@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {words} from './brief-words.mjs';
-import {saveSentBrief,sentBrief,updateSentBrief,isDay} from './brief-sent.mjs';
+import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId} from './brief-sent.mjs';
 import {readStatus,briefSources,collectedOn} from './brief-items.mjs';
 import {briefLanguage} from './brief-language.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_MINUTES} from './notebook-routines.mjs';
@@ -119,7 +119,11 @@ export function recordFailedBrief({store,error=null,kind=null,now=new Date(),env
  const found=FAILURE_KINDS.includes(kind)?kind:failureKind(error,{nothingRead:nothingReadToday(store,day,zone)});
  const text=failureSentence(found,language,{provider:providerLabel(store.root,env)});
  const existing=sentBrief(store.root,day);
- if(existing&&!existing.failed)return {kind:found,text:existing.text,day,kept:true};
+ if(existing&&!existing.failed){
+  // Days saved before the flag was added already have a repair item if only a fallback went out.
+  const fallback=existing.fallback??(store.get('work_items',fallbackRepairId('morning-brief',day))?.brief_day===day);
+  return {kind:found,text:existing.text,day,kept:true,fallback};
+ }
  // The same failure again (a second run, a catch-up) keeps the day as it is: the chat told it, the delivery check counted its tries.
  if(existing?.failed&&existing.text===text)return {kind:found,text,day,kept:false};
  // Another failure the same day changes the sentence and its kind only: the delivery check's tries, and

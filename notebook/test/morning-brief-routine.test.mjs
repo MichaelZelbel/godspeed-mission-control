@@ -1,6 +1,6 @@
 // THE MORNING BRIEF ROUTINE RUNS THE NOTEBOOK'S OWN BRIEFING (3 November 2026, #160).
 import {sentNote,sentNotes} from './sent-brief.mjs';
-import {sentFolder} from '../core/brief-sent.mjs';
+import {sentBrief,sentFolder} from '../core/brief-sent.mjs';
 //
 // On every install the assistant runs the routines, and its Morning brief was the starter recipe, so
 // the notebook's briefing (core/briefing.mjs: the Charm Challenge line word for word, a sentence that
@@ -225,6 +225,42 @@ test('asking in chat returns the saved factual fallback exactly once',async t=>{
  assert.equal(first.result.fallback,true);assert.equal(briefNotes(root).length,1);
  const again=await runMorningBrief({root,provider:async()=>{throw Error('the AI must not be asked');}});
  assert.equal(again.text,first.text);assert.equal(briefNotes(root).length,1);
+});
+
+test('the scheduled CLI distinguishes a checked fallback from a full brief, including after recovery',async t=>{
+ const {root,store}=workspace(t),day='2026-12-20';
+ store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
+ const server=http.createServer((request,response)=>{let body='';request.on('data',c=>body+=c);request.on('end',()=>{
+  const input=JSON.parse(JSON.parse(body).messages[1].content);
+  const answer=input.kind==='brief-verification'
+   ? JSON.stringify(readerFails(input,'No actionable next step'))
+   : asDraft('Unsupported private outcome.');
+  response.setHeader('Content-Type','application/json');
+  response.end(JSON.stringify({choices:[{message:{content:answer}}]}));
+ });});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close());
+ fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:`http://127.0.0.1:${server.address().port}/v1/chat/completions`,key:'made-up',model:'made-up'}));
+ const script=fileURLToPath(new URL('../scripts/morning-brief.mjs',import.meta.url));
+ const run=(...args)=>new Promise(resolve=>{
+  const child=spawn(process.execPath,[script,'--godspeed',root,...args],{env:{...withoutRuntime(),GODSPEED_NOW:day+'T08:30:00Z'}});
+  let stdout='',stderr='';child.stdout.on('data',c=>stdout+=c);child.stderr.on('data',c=>stderr+=c);
+  child.on('close',status=>resolve({status,stdout,stderr}));
+ });
+ const first=await run('--routine-status'),saved=sentBrief(root,day);
+ assert.equal(first.status,4,first.stderr);
+ assert.equal(saved.fallback,true);
+ assert.equal(first.stdout,saved.text+'\n');
+ for(const [args,expected,prints] of [[['--routine-status','--failed','timeout'],4,true],[['--failed','timeout'],0,true],[['--today'],0,true],[['--routine-status'],0,false],[[],0,false]]){
+  const result=await run(...args);
+  assert.equal(result.status,expected,result.stderr);
+  assert.equal(result.stdout,prints?first.stdout:'');
+ }
+ // An install updated after it saved a fallback still has the repair item that identifies it.
+ const {fallback,...previousFormat}=saved;
+ fs.writeFileSync(path.join(sentFolder(root),day+'.json'),JSON.stringify(previousFormat));
+ const older=await run('--routine-status','--failed','timeout');
+ assert.equal(older.status,4,older.stderr);
+ assert.equal(older.stdout,first.stdout);
 });
 
 test('a saved briefing keeps its boundary whitespace when asked for in the chat',async t=>{

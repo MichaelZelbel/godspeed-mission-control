@@ -143,6 +143,18 @@ class Sticker(unittest.TestCase):
         self.routines.brief(self.config(own="sys.exit(0)"))
         self.assertEqual(self.sent(), [])
 
+    def test_a_checked_fallback_is_delivered_without_using_the_morning_sticker(self):
+        said = self.routines.brief(self.config(own="sys.stdout.write('Short checked fallback.\\n'); sys.exit(4)"))
+        self.assertEqual(said, "Short checked fallback.")
+        self.assertEqual(self.sent(), [])
+        self.routines.brief(self.config())
+        self.assertEqual(len(self.sent()), 1)
+
+    def test_recovering_a_checked_fallback_after_an_error_does_not_send_the_sticker(self):
+        said = self.routines.brief(self.config(own="sys.exit(1)", failed="sys.stdout.write('Recovered fallback.\\n'); sys.exit(4)"))
+        self.assertEqual(said, "Recovered fallback.")
+        self.assertEqual(self.sent(), [])
+
     def test_a_failed_run_after_a_stickered_morning_brings_none_either(self):
         # An earlier mark must never put a sticker in front of a later failure sentence.
         self.routines.brief(self.config())
