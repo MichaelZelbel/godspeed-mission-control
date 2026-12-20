@@ -322,12 +322,12 @@ export function calendarAgenda(items,{now,zone,language,allow=()=>true}){
   if(!(start>=now.getTime())||localDay(start,zone)!==day)continue;
   const text=localTime(start,zone)+' '+item.calendar.title.replace(/[\u2013\u2014\u2015]/g,'-');
   if(!allow(text))continue;
-  shown.add(item.id);
-  if(seen.has(text))continue;
-  seen.add(text);entries.push(text);
+  if(!seen.has(text)&&entries.length<3)entries.push(text);
+  seen.add(text);
+  if(entries.includes(text))shown.add(item.id);
  }
- const extra=entries.length>3?' (+'+(entries.length-3)+')':'';
- return {line:entries.length?words(language,'calendar.agenda',{list:entries.slice(0,3).join(' · ')})+extra:'',shown};
+ const extra=seen.size>entries.length?' (+'+(seen.size-entries.length)+')':'';
+ return {line:entries.length?words(language,'calendar.agenda',{list:entries.join(' · ')})+extra:'',shown};
 }
 
 export async function collectCalendar({store,source,now=new Date(),signal}){

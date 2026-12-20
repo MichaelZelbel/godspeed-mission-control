@@ -110,6 +110,7 @@ export const writerCall=({context,contract,phase='write'})=>({kind:'morning-brie
 export function writerItem(item){
  const out={id:String(item.id),source:item.source,kind:item.kind,at:item.at,from:item.from??null,what:item.what};
  if(item.link)out.link=item.link;
+ if(item.kind==='calendar'&&item.calendar?.repeat==='daily')out.repeats_daily=true;
  out.note=item.note??null;
  return out;
 }

@@ -353,7 +353,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const ageOf=new Map([...context.watch_findings,...context.source_receipts].filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
  const aged=item=>{const label=item.kind==='watch'&&item.link?ageOf.get(item.link):null;return label?{...item,note:[item.note,label].filter(Boolean).join('; ')}:item;};
  const agenda=calendarAgenda(collection.items,{now,zone,language,allow:line=>!ruleRefusals(line,voice,{skipOpener:true}).length});
- const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)&&item.calendar?.repeat!=='daily'&&!agenda.shown.has(item.id)).map(writerItem).map(aged),...worldPart.items];
+ const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)&&!agenda.shown.has(item.id)).map(writerItem).map(aged),...worldPart.items];
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
