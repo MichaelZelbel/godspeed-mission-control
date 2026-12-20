@@ -12,9 +12,9 @@
 #   B  the AI account out of credit (HTTP 402): Telegram receives the prewritten sentence, nothing else;
 #      the day's record says it failed; the AI is not asked anything more until the owner writes
 #      "Hallo" in the chat; that request carries the sentence and the one for "Danke" does not
-#   C  a bot the owner blocked (the first two sends are refused with 403): Hermes records the delivery
-#      as failed, the delivery check sends the brief again once after 11 minutes (refused again) and
-#      once after 31 minutes (accepted), and nothing after 41 minutes
+#   C  a bot the owner blocked (the stand-in returns 403): Hermes reports the failed delivery and
+#      the notebook shows the saved brief with its delivery status. Repeated checks send nothing.
+#      When run against an older stage the scenario checks that stage's two scheduled resends.
 #
 # THE STAND-INS run INSIDE the server container, because that is the only place its loopback reaches:
 # the mailbox (scenarios/mail-fixture.cjs, connected as Gmail is), the calendars' HTTPS server
@@ -35,7 +35,7 @@
 #   tg-c-brief.json, tg-c-11.json, tg-c-31.json, tg-c-41.json
 #                                the Telegram stand-in's whole record after each step
 #   kept-a.json, kept-b.json, kept-c-brief.json, kept-c-41.json   GET /api/brief/sent after each step
-#   day-file-c-41.json           the day's file of the brief as sent, which holds the delivery check's resends
+#   day-file-c-41.json           the saved brief and its delivery status
 #   collection-status-a.json     the collection's status for round A
 #   ai-log.jsonl, marks.json     every request the AI stand-in received, and when round B's brief ended and when the chat began
 #   hermes-jobs-c-brief.json, hermes-jobs-c-11.json, hermes-jobs-c-31.json, hermes-jobs-c-41.json
@@ -107,7 +107,7 @@ keep_brief_as_kept() { # <name>
   [ "$(server_get_code /api/brief/sent "$EVIDENCE/kept-$1.json")" = 200 ] ||
     fail "the server's notebook would not give the brief as kept ($1): $(tr -d '\n' <"$EVIDENCE/kept-$1.json" | cut -c1-200)"
 }
-# The day's file of the brief as sent (core/brief-sent.mjs): the delivery check's resends are written there,
+# The day's file of the brief as sent (core/brief-sent.mjs): the delivery status is written there,
 # and the notebook's own answer to GET /api/brief/sent does not carry them.
 keep_day_file() { # <name>
   in_scene sh -c 'cat "$(ls -t "$GODSPEED_WORKSPACE"/assistant-state/briefs/*.json | head -n 1)"' >"$EVIDENCE/day-file-$1.json" ||
@@ -396,6 +396,16 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const first=attempts(brief)-attempts(before);
  if(first<1)wrong(R,"the brief was not sent to the owner at all");
  const a=[attempts(brief),attempts(r11),attempts(r31),attempts(r41)];
+ const sentBrief=kept("kept-c-brief.json"),keptEnd=kept("kept-c-41.json");
+ if(!String(sentBrief?.text||"").trim()||keptEnd?.text!==sentBrief.text)
+  wrong(R,"the original saved brief must stay available after the check");
+ const dayFile=json("day-file-c-41.json"),tries=Array.isArray(dayFile.resends)?dayFile.resends:[];
+ if(words["failure.delivery-unconfirmed"]||words.de?.["failure.delivery-unconfirmed"]){
+  if(a.some(n=>n!==a[0]))wrong(R,"the delivery checker attempted to send the brief");
+  if(fresh(r41,brief).length)wrong(R,"a message arrived after the delivery checker ran");
+  if(keptEnd.notice!==word("failure.delivery-unconfirmed"))wrong(R,"the saved brief has no notice that delivery was unconfirmed");
+  if(tries.length)wrong(R,"the delivery checker recorded its own resend");
+ }else{
  if(a[1]-a[0]===0)wrong(R,"no resend after the 11-minute step");
  if(a[1]-a[0]>1)wrong(R,"more than one resend after the 11-minute step ("+(a[1]-a[0])+")");
  if(a[2]-a[1]===0)wrong(R,"no second resend after the 31-minute step");
@@ -404,16 +414,13 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  if((r11.refused||[]).length!==2)wrong(R,"the first resend was not the second refused send ("+(r11.refused||[]).length+" refused in all)");
  if(ownerSends(r11).length!==ownerSends(brief).length)wrong(R,"a brief arrived after the 11-minute step though the bot was still blocked");
  const accepted=fresh(r31,r11);
- const sentBrief=kept("kept-c-brief.json");
  const startOf=flat(String(sentBrief&&sentBrief.text||"")).slice(0,40);
  if(accepted.length!==1)wrong(R,"the second resend was not accepted ("+accepted.length+" new messages after the 31-minute step)");
  if(accepted.length===1&&(!startOf||!flat(accepted[0]).includes(startOf)))wrong(R,"the message that was sent again is not the brief that was written: "+accepted[0].slice(0,160));
- const keptEnd=kept("kept-c-41.json");
- if(keptEnd&&sentBrief&&String(keptEnd.text)!==String(sentBrief.text))wrong(R,"the day\x27s brief changed between the first send and the last check");
  if((r31.refused||[]).length!==2)wrong(R,"the second resend was refused too");
- const dayFile=json("day-file-c-41.json"),tries=Array.isArray(dayFile.resends)?dayFile.resends:[];
  if(tries.length!==2)wrong(R,"the day\x27s record lists "+tries.length+" resends, not two");
  if(tries[1].ok!==true)wrong(R,"the day\x27s record does not say the second resend was accepted");
+ }
 }
 // ---- the mail tool reached the mailbox stand-in, never Gmail
 {
@@ -438,11 +445,11 @@ check() { # <evidence folder>
   kept_all "$folder" 'what the failed briefs left' words.json marks.json ai-log.jsonl collection-status-a.json \
     mail-server-a-collect.txt mail-server-a-brief.txt mail-server-c-collect.txt mail-server-c-brief.txt mail-commands-a-collect.json mail-commands-c-collect.json \
     tg-start.json tg-a-brief.json tg-a-check.json tg-b-brief.json tg-b-chat.json tg-c-brief.json tg-c-11.json tg-c-31.json tg-c-41.json \
-    kept-a.json kept-b.json kept-c-41.json day-file-c-41.json hermes-jobs-c-brief.json
+    kept-a.json kept-b.json kept-c-brief.json kept-c-41.json day-file-c-41.json hermes-jobs-c-brief.json
   if ! reason=$("$NODE" -e "$CHECK_NODE" "$folder" "${SERVER_TELEGRAM_OWNER:-31415}" 2>&1 >/dev/null); then
     fail "$reason"
   fi
-  pass "with Gmail refused and two calendars down the brief's closing line named all three after \"Nicht gelesen\" and the connection check told the owner; with the AI out of credit Telegram received the prewritten sentence and no AI call was made until the owner wrote, when the chat carried it once; with the bot blocked the delivery check sent the brief again once after 11 and once after 31 minutes, accepted the second, and sent nothing after 41"
+  pass "missing sources were named, the AI failure sentence went out once, and the saved brief stayed available when Telegram refused delivery"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

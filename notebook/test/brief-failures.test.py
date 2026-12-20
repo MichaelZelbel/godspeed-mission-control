@@ -148,7 +148,7 @@ class ChatBlock(unittest.TestCase):
         self.assertTrue(second is None or "[godspeed-brief]" not in second["context"])
 
     def test_a_brief_that_did_not_arrive_is_told_until_a_resend_went_out(self):
-        notice = TABLE["failure.not-delivered"]["en"]
+        notice = TABLE["failure.delivery-unconfirmed"]["en"]
         self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": True}]})
         self.assertIsNone(self.context.brief_block(self.root, self.NOW), "a resend went out")
         self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": False}]})

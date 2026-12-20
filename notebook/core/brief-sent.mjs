@@ -21,8 +21,9 @@
 // failure: {kind}. It is never an earlier brief to the next one (sentDaysBefore, sentAsNotes) and never
 // today's brief to the chat (briefing.mjs savedBriefToday), so asking for today's brief writes it again.
 // When Telegram refused the brief, the delivery check (brief-failure.mjs checkDelivery) adds
-// delivery_failed (when it saw it), not_delivered (the sentence that says so), resends ([{at, ok}], two
-// at most) and chat_shown_at (when the chat told it), through updateSentBrief.
+// delivery_failed (when it saw an unconfirmed delivery), not_delivered (the sentence that says so),
+// and chat_shown_at (when the chat told it), through updateSentBrief. Older day files may also have
+// resends ([{at, ok}], two at most). Those receipts still suppress the notice after a successful send.
 //
 // assistant-state/briefs is a device-private path (file-policy.mjs devicePrivatePaths): never synced,
 // never in the update copy, never indexed for search, never in a backup. The folder is this account's

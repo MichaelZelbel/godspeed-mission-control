@@ -894,14 +894,9 @@ def brief_failed(c, env, day, kind, result):
 
 
 def brief_delivery(c):
-    """The Brief delivery check (notebook/scripts/brief-delivery-check.mjs, ticket 17): every 10 minutes
-    for two hours after the brief, it sends the day's brief again when Hermes recorded that Telegram
-    did not take it, at most twice. It sends with `hermes send` itself and prints nothing."""
-    args = [c["node"], c["brief_delivery"]]
-    if c.get("hermes"):
-        args += ["--hermes", c["hermes"]]
+    """Records the delivery status on the saved brief. Hermes sends the brief."""
     try:
-        r = run(args, c, environment(c, today(c)), timeout=300)
+        r = run([c["node"], c["brief_delivery"]], c, environment(c, today(c)), timeout=300)
     except subprocess.TimeoutExpired:
         r = None
     if r is None or r.returncode != 0:
