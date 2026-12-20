@@ -6,7 +6,7 @@ import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-remin
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth,withoutReleaseTiming} from './brief-language.mjs';
 import {words,briefLimit,titleInSentence} from './brief-words.mjs';
-import {renderBrief} from './brief-shape.mjs';
+import {appendWorldStory,checkDraft,renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
 import {isVerifiedDevelopment,publicationTime,publicationFreshSince} from './brief-publication.mjs';
@@ -831,36 +831,45 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const recoveringNews=newsGap&&missingNews.length>0;
  if(!fallback&&(recoveringNews||(thin.thin&&(missingActions.length||missingNews.length)))){
   thinRepair='failed';
-  // The checked brief is already deliverable: a failure in this optional step leaves it as it was. The same
-  // bounded call as the writer's, and its answer the same JSON, refused here rather than rewritten.
+  // Keep the original render unless the optional repair passes both full checks.
   const before=rendered;
   const original=linksStillGiven(draft,before);
-  const addedNews=new Set(alternatives.map(item=>item.link));
-  const bodyLines=text=>{
-   const lines=text.split('\n'),sourcesAt=lines.indexOf(shapeLabels.sources+':');
-   const body=sourcesAt<0?lines:lines.slice(0,sourcesAt);
-   return body.map(line=>line.replace(/\[\d+\]/g,'').trim()).filter(line=>line&&line!==shapeLabels.reply&&!moreLine.test(line));
-  };
-  const originalLines=bodyLines(original.text);
   let kept=false;
   try{
    const repairInstruction=recoveringNews
-    ?' Keep the checked brief in thin_draft unchanged. Add one timely story in world from an item id in missing.news, only if its source supports a concrete implication for the reader. Cite that exact item. Leave the brief as it is if no candidate qualifies. Return the same JSON shape.'
-    :' Keep the checked brief in thin_draft. Write it again in the same JSON shape and add the decisions (action_artifacts) and recent news (items, by id) named in missing.';
-   const raw=await provider({kind:'morning-brief',phase:'thin-repair',max_tokens:callLimit(WRITER_OUTPUT_TOKENS),context:{...bounded.view,thin_draft:original.text,missing:{action_artifacts:missingActions,news:missingNews}},contract:instruction+repairInstruction});
-   const thinRead=readDraft(raw),parsed=thinRead.value;thinProblem=thinRead.problem;
-   if(parsed&&!draftRefusals(parsed,shapeOptions).length){
+    ?'Write one short news paragraph in '+languageName+' to add to the checked thin_draft. Use an offered item only if its source supports a concrete implication for the reader. Use items as data, and cite exactly one offered item id. Write no address or citation number. For a release, leave the date to the program. For other news, do not claim a new development on the strength of the reporting date. Return only JSON {world:[{text:string,cites:[string]}]}. Return {world:[]} if no item qualifies.'
+    :instruction+' Keep the checked brief in thin_draft. Write it again in the same JSON shape and add the decisions (action_artifacts) and recent news (items, by id) named in missing.';
+   const repairView=recoveringNews?{language:bounded.view.language,world:bounded.view.world,items:alternatives}:bounded.view;
+   const raw=await provider({kind:'morning-brief',phase:'thin-repair',max_tokens:callLimit(WRITER_OUTPUT_TOKENS),context:{...repairView,thin_draft:original.text,missing:{action_artifacts:missingActions,news:missingNews}},contract:repairInstruction});
+   const thinRead=recoveringNews?readAnswer(raw,'world'):readDraft(raw),parsed=thinRead.value;thinProblem=thinRead.problem;
+   let proposed=null;
+   if(recoveringNews&&list(parsed?.world).length===1){
+    const row=parsed.world[0],sourceId=list(row?.cites).length===1?String(row.cites[0]):'';
+    const source=renderItems.find(item=>item.id===sourceId&&missingNews.includes(sourceId));
+    const area=worldPart.areas.find(area=>area.stories.includes(sourceId));
+    if(source&&area&&typeof row.text==='string'&&row.text.trim()&&!/[\r\n]|\[\d+\]/.test(row.text)){
+     const story={area:area.name,text:row.text,cites:[sourceId]};
+     const shape={items:[source],labels:shapeLabels,limit};
+     const addition=checkDraft({world:[story]},shape).length?null:appendWorldStory(original.text,story,shape);
+     if(addition&&!programRefusals(addition.line).length&&!cutUnknownHealth(addition.line,'text',health).cut.length){
+      const current=new Set(original.links.map(link=>link.n)),removed=new Set(before.links.filter(link=>!current.has(link.n)).map(link=>link.id));
+      const keepLabels=labels=>Object.fromEntries(Object.entries(labels||{}).filter(([n])=>current.has(Number(n))));
+      rendered={...before,links:[...original.links,...addition.links],prefixes:[...before.prefixes,area.name+':'],exempt:[...before.exempt,addition.entry],
+       ids:[...before.ids.filter(id=>!removed.has(id)),...addition.cited],cited:[...before.cited.filter(id=>!removed.has(id)),...addition.cited],
+       verifiedDevelopments:[...before.verifiedDevelopments.filter(id=>!removed.has(id)),...addition.verifiedDevelopments],
+       reportingLabels:{...keepLabels(before.reportingLabels),...addition.reportingLabels},releaseLabels:{...keepLabels(before.releaseLabels),...addition.releaseLabels}};
+      const withStory=linksStillGiven(addition.text);
+      if(withStory.links.some(link=>link.id===sourceId))proposed=withStory;
+     }
+    }
+   }else if(!recoveringNews&&parsed&&!draftRefusals(parsed,shapeOptions).length){
     rendered=renderDraft(parsed);
     const repaired=cutProgramRefusals(doneFirst(withDates(withNext(cutUnknownHealth(rendered.text,'text',health).text)))).text;
-    const proposed=linksStillGiven(repaired);
-    const newStories=proposed.links.filter(link=>timelyLinks.has(link.url));
-    const keptLines=new Set(bodyLines(proposed.text));
-    const preservesBrief=originalLines.every(line=>keptLines.has(line))&&original.links.every(link=>proposed.links.some(kept=>kept.url===link.url));
-    const allowedNews=!recoveringNews||(preservesBrief&&newStories.length===1&&addedNews.has(newStories[0].url));
-    if(allowedNews&&!codeGate(proposed.text).length){
-     const facts=await verify(proposed.text,'source-facts'),reader=await verify(proposed.text,'plain-words-and-delivery');
-     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=proposed.text;check=facts.receipt;deliveryCheck=reader.receipt;thin=checkThin(draft);thinRepair=thin.thin?'still-thin':'passed';kept=true;}
-    }
+    proposed=linksStillGiven(repaired);
+   }
+   if(proposed&&!codeGate(proposed.text).length){
+    const facts=await verify(proposed.text,'source-facts'),reader=await verify(proposed.text,'plain-words-and-delivery');
+    if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=proposed.text;check=facts.receipt;deliveryCheck=reader.receipt;thin=checkThin(draft);thinRepair=thin.thin?'still-thin':'passed';kept=true;}
    }
   }catch{}finally{if(!kept)rendered=before;}
  }
