@@ -122,7 +122,8 @@ export function recordFailedBrief({store,error=null,kind=null,now=new Date(),env
  if(existing&&!existing.failed){
   // Days saved before the flag was added already have a repair item if only a fallback went out.
   const fallback=existing.fallback??(store.get('work_items',fallbackRepairId('morning-brief',day))?.brief_day===day);
-  return {kind:found,text:existing.text,day,kept:true,fallback};
+  return {kind:found,text:existing.text,day,kept:true,fallback,
+   ...(existing.news_incomplete===true?{news_incomplete:true}:{})};
  }
  // The same failure again (a second run, a catch-up) keeps the day as it is: the chat told it, the delivery check counted its tries.
  if(existing?.failed&&existing.text===text)return {kind:found,text,day,kept:false};

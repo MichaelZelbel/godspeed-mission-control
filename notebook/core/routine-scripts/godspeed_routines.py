@@ -664,8 +664,8 @@ def due(c):
 # The exit status of a brief that could not be written and printed the sentence that says so
 # (scripts/morning-brief.mjs, BRIEF_FAILED).
 BRIEF_FAILED = 3
-# The checked fallback has something safe to deliver, but it is not the full morning brief.
-BRIEF_FALLBACK_SAVED = 4
+# A checked fallback or a brief with incomplete news has useful text and no morning sticker.
+BRIEF_TEXT_ONLY = 4
 # The sentences of a brief whose own program could not say why (brief-words.json, failure.timeout and
 # failure.failed), in English for a words table that cannot be read.
 BRIEF_FALLBACK = {
@@ -705,7 +705,7 @@ def brief(c):
         r = run([c["node"], c["brief"], "--routine-status"], c, env, timeout=LIMIT)
     except subprocess.TimeoutExpired:
         return brief_failed(c, env, day, "timeout", None)
-    if r.returncode in (0, BRIEF_FALLBACK_SAVED):
+    if r.returncode in (0, BRIEF_TEXT_ONLY):
         if r.returncode == 0 and r.stdout.strip():
             remember_morning_sticker(c, day, r.stdout.strip())
         return r.stdout.strip()
@@ -908,7 +908,7 @@ def brief_failed(c, env, day, kind, result):
     sentence = ""
     try:
         k = run([c["node"], c["brief"], "--routine-status", "--failed", kind], c, env, timeout=120)
-        if k.returncode in (0, BRIEF_FALLBACK_SAVED) and k.stdout.strip():
+        if k.returncode in (0, BRIEF_TEXT_ONLY) and k.stdout.strip():
             # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
             if k.returncode == 0:
                 remember_morning_sticker(c, day, k.stdout.strip())
