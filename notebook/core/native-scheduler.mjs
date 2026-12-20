@@ -24,7 +24,7 @@ import {mailCountWanted} from './mail-trackers.mjs';
 import {loadSettings as coachSettings,saveSettings as saveCoach} from '../../third-party/addons/godspeed-coach/lib/settings.mjs';
 import {rhythmWords} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
 import {moveSettingsDeadlines} from './native-due.mjs';
-import {scrubCredentials} from './runtime.mjs';
+import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {jobZone,markAsked,dropAsked} from './brief-late.mjs';
 import {HermesLifecycle} from './hermes-lifecycle.mjs';
 import {UPDATE_TRANSACTION_LIMIT} from './hermes-update.mjs';
@@ -166,7 +166,16 @@ export class NativeScheduler{
  // A connected provider reaches the record routines too (/api/provider).
  set executor(value){if(this.records)this.records.executor=value;}
  get executor(){return this.records?.executor||null;}
- routineCommand(args){return {executable:this.executable,args:['cron',...args]};}
+ routineCommand(args){
+  if((args[0]==='tick'||args[0]==='run')&&fs.existsSync(path.join(this.home,'plugins','godspeed_notebook','__init__.py'))){
+   const {python,source}=hermesPython({executable:this.executable,home:this.home});
+   if(python&&source&&fs.existsSync(path.join(source,'cron','scheduler_delivery.py'))){
+    const entry=fileURLToPath(new URL('../assistant-files/preload-cron-provider.py',import.meta.url));
+    return {executable:python,args:['-I',entry,source,'cron',...args]};
+   }
+  }
+  return {executable:this.executable,args:['cron',...args]};
+ }
  async runRoutineCommand(command,{timeout=120000,onStart,detail=false}={}){const timezone=this.store.get('settings','installation')?.timezone,env=assistantEnvironment({home:this.home,workspace:this.store.root});if(timezone)env.HERMES_TIMEZONE=timezone;const result=await this.run(command.executable,command.args,{cwd:this.store.root,windowsHide:true,shell:false,env,maxBuffer:1024*1024,timeout,onStart});return detail?{...result,command:[command.executable,...command.args]}:result.stdout;}
  async command(args,options={}){return this.runRoutineCommand(this.routineCommand(args),options);}
  saveRunDiagnostic(entry){const diagnostics=readRunDiagnostics(this.store);diagnostics.runs=[...diagnostics.runs,entry].slice(-MAX_RUN_DIAGNOSTICS);writeRunDiagnostics(this.store,diagnostics);}
