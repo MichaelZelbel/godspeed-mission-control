@@ -15,6 +15,7 @@
 // Labels come from the brief's language table, given as an object. Keys: happened, means, judgment,
 // options, cost, risk, recommendation, option, sources, more (with {n}), quiet, reply. The module
 // adds the punctuation around them (a full stop after "What happened"), so a label is a bare word.
+import {isVerifiedDevelopment} from './brief-publication.mjs';
 
 export const MAX_MAIN = 3;
 export const MIN_OPTIONS = 2;
@@ -22,7 +23,8 @@ export const DEFAULT_LIMIT = {words: 1200};
 export const ENGLISH_LABELS = {
   happened: 'What happened', means: 'What it means', judgment: 'judgment', options: 'Options', cost: 'Cost', risk: 'Risk',
   recommendation: 'Recommendation', option: 'option', sources: 'Sources', more: 'Not shown here: {n} more from today; ask me and I\'ll tell you.', quiet: 'Quiet',
-  reply: 'Answer an option by its number.', background: day => 'Background from ' + day
+  reply: 'Answer an option by its number.', background: day => 'Background from ' + day,
+  reporting: day => 'Published ' + day + '. Event timing unverified.'
 };
 
 const words = s => (String(s).match(/\S+/g) || []).length;
@@ -90,8 +92,16 @@ export function checkDraft(draft, {items = [], labels, limit, likelihoods} = {})
 // was dropped never leaves a link behind. Returns the text (body = everything before Sources).
 function build(draft, items, L, drop, extra) {
   const byId = new Map(arr(items).map(i => [String(i?.id), i]));
-  const links = [], urlNumber = new Map(), cited = [];
-  const mark = cites => {
+  const links = [], urlNumber = new Map(), cited = [], verifiedDevelopments = new Set(), reportingLabels={};
+  const reportedIds=new Set();
+  const eventStatus = cites => {
+    const sources = arr(cites).map(id => byId.get(String(id))).filter(Boolean);
+    const stories = sources.filter(item => item.kind === 'story');
+    const reporting = stories.length > 0 && !sources.every(isVerifiedDevelopment);
+    for (const story of stories) (reporting?reportedIds:verifiedDevelopments).add(story.id);
+    return reporting;
+  };
+  const mark = (cites, reporting) => {
     let out = '';const seen=new Set();
     for (const id of arr(cites).map(String)) {
       const item = byId.get(id);
@@ -103,7 +113,12 @@ function build(draft, items, L, drop, extra) {
       const tag = '[' + urlNumber.get(url) + ']';
       if (!seen.has(tag) && seen.add(tag)) {
         out += (out.endsWith(']') ? '' : ' ') + tag;
-        if (item.freshness === 'background' && item.publication_day) out += ' (' + L.background(item.publication_day) + ')';
+        if (reporting && item.kind === 'story' && item.publication_day && !(item.event_at && item.freshness === 'background')) {
+          const label=L.reporting(item.publication_day,item.published_at);
+          reportingLabels[urlNumber.get(url)]=label;
+          out += ' (' + label + ')';
+        }
+        else if (item.freshness === 'background' && item.publication_day) out += ' (' + L.background(item.publication_day) + ')';
       }
     }
     return out;
@@ -112,7 +127,7 @@ function build(draft, items, L, drop, extra) {
   let n = 0;
   arr(draft.main).forEach((m, k) => {
     const lines = [str(m.headline)];
-    lines.push(L.happened + '. ' + stop(m.happened?.text) + mark(m.happened?.cites));
+    lines.push(L.happened + '. ' + stop(m.happened?.text) + mark(m.happened?.cites,eventStatus(m.happened?.cites)));
     const lk = str(m.means?.likelihood);
     lines.push(L.means + ' (' + L.judgment + (lk ? ', ' + lk : '') + '). ' + stop(m.means?.text));
     lines.push(L.options);
@@ -126,13 +141,18 @@ function build(draft, items, L, drop, extra) {
     lines.push(L.recommendation + ': ' + L.option + ' ' + (Number.isInteger(pick) ? first + pick - 1 : '?') + (why ? '. ' + why : '.') + (when ? ' ' + when : ''));
     blocks.push(lines.join('\n'));
   });
-  const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(w => str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : str(w.text)) + mark(w.cites));
-  if (world.length) blocks.push(world.join('\n'));
-  const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => str(d.text) + mark(d.cites));
+  const world = arr(draft.world).filter((_, i) => !drop.world?.has(i)).map(row => ({row, reporting:eventStatus(row.cites)}));
+  for (const reporting of [false,true]) {
+    const lines = world.filter(w => w.reporting === reporting).map(({row:w}) =>
+      str(w.area) + ': ' + (w.quiet ? quietLine(w.text, L.quiet) : str(w.text)) + mark(w.cites,reporting));
+    if (lines.length) blocks.push(lines.join('\n'));
+  }
+  const day = arr(draft.day).filter((_, i) => !drop.day?.has(i)).map(d => str(d.text) + mark(d.cites,eventStatus(d.cites)));
   if (day.length) blocks.push(day.join('\n'));
   const more = extra + (Number.isFinite(Number(draft.more)) ? Math.max(0, Math.floor(Number(draft.more))) : 0);
   if (more > 0) blocks.push(L.more.replace('{n}', more));
-  return {body: blocks.join('\n\n'), links, options, cited, more};
+  return {body: blocks.join('\n\n'), links, options, cited, more, reportingLabels,
+    verifiedDevelopments:[...verifiedDevelopments].filter(id=>!reportedIds.has(id))};
 }
 
 // The plain text of the brief, held to the limit. Never drops a main item or a line marked stake.
@@ -156,6 +176,8 @@ export function renderBrief(draft, {items = [], labels, limit} = {}) {
     options: r.options,
     links: r.links.map(({n, id, url}) => ({n, id, url})),
     cited: r.cited,
+    verifiedDevelopments: r.verifiedDevelopments,
+    reportingLabels: r.reportingLabels,
     dropped,
     size: {words: words(r.body), chars: r.body.length}
   };

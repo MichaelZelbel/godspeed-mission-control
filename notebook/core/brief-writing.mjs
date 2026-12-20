@@ -423,7 +423,7 @@ export function assemble(draft,{before=[],after=[],replies=[],replyLine=reply=>r
 // whose tag is gone leave the list, and its label goes when none is left.
 // links: renderBrief's [{n, id, url}]. Returns {text, links}.
 const MARKS=/(?:\s*(?:\[\d+\]|\([^()]*\)))+\s*$/;
-export function givenLinks(text,links,sourcesLabel,prefixes=[]){
+export function givenLinks(text,links,sourcesLabel,prefixes=[],reportingLabels={}){
  let lines=String(text??'').split('\n'),at=lines.indexOf(sourcesLabel+':');
  if(at<0)return {text,links:[]};
  const labels=new Set(arr(prefixes).map(p=>String(p).trim()).filter(Boolean));
@@ -434,7 +434,11 @@ export function givenLinks(text,links,sourcesLabel,prefixes=[]){
  const entry=/^\[(\d+)\] /;let end=at+1;
  while(end<lines.length&&entry.test(lines[end]))end++;
  const kept=lines.slice(at+1,end).filter(line=>tags.has(Number(entry.exec(line)[1])));
- const out=[...lines.slice(0,at),...(kept.length?[lines[at],...kept]:[]),...lines.slice(end)];
+ const annotated=lines.slice(0,at).map(line=>line.replace(/\[(\d+)\]/g,(tag,n)=>{
+  const label=reportingLabels[n];
+  return label&&!line.includes(tag+' ('+label+')')?tag+' ('+label+')':tag;
+ }));
+ const out=[...annotated,...(kept.length?[lines[at],...kept]:[]),...lines.slice(end)];
  const tidy=[];for(const line of out){if(!line.trim()&&(!tidy.length||!tidy.at(-1).trim()))continue;tidy.push(line);}
  while(tidy.length&&!tidy.at(-1).trim())tidy.pop();
  return {text:tidy.join('\n'),links:arr(links).filter(link=>tags.has(Number(link.n)))};

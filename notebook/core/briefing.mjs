@@ -9,7 +9,7 @@ import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
-import {publicationTime,publicationFreshSince} from './brief-publication.mjs';
+import {isVerifiedDevelopment,publicationTime,publicationFreshSince} from './brief-publication.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
@@ -355,7 +355,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(item.link&&item.freshness==='fresh')originalNews.add(item.link);
   if(item.link&&item.freshness==='background')originalNews.delete(item.link);
  }
- context.news_pool.fresh=originalNews.size;
+ context.news_pool.usable=originalNews.size;
+ context.news_pool.fresh=new Set(worldPart.items.filter(isVerifiedDevelopment).map(item=>item.link)).size;
  // An older watch item (#387) carries its age in its note for the writer; the program labels it as well (ensureAgeLabels below).
  const watchEvidence=[...context.source_receipts,...context.watch_findings];
  const ageOf=new Map(watchEvidence.filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
@@ -369,7 +370,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
- const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)})};
+ const reportTime=new Intl.DateTimeFormat(language,{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+ const reporting=(day,stamp)=>w('news.reporting',{day:dayAndMonth(day,language)+(stamp?.length>10?' '+reportTime.format(new Date(stamp)):'')});
+ const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)}),reporting};
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
@@ -493,7 +496,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const ownLines=context.charm_line?' The line "'+context.charm_line+'" is the person\'s own Charm Challenge count: they started it themselves, the program writes it and checks it word for word. Never fail the draft because of that line; judge the rest of the note.':'';
  // The program's own lines are named to the checks in program_lines, each with what it is written from
  // (programLinesIn below): until 13 December 2026 this sentence named due_lines, which no check was given.
- const newsTiming=' Use published_at and freshness for the date of the coverage, found_at for discovery, and event_at for the verified release of a piece of software. For other developments, require the cited text to show that the event happened within the freshness window starting at '+context.news_pool.fresh_since+' before accepting a claim that it is recent. Recent coverage of an older or undated event belongs only in clearly dated context with a concrete implication for the reader. Reject advice that assumes such an event just happened. If the event is supported and the newness alone is wrong, mark that as wording so the supported fact can be repaired.';
+ const newsTiming=' Use published_at and freshness for the date of the coverage, found_at for discovery, and event_at for the verified release of a piece of software. For other developments, require the cited text to show that the event happened within the freshness window starting at '+context.news_pool.fresh_since+' before accepting a claim that it is recent. The program labels reporting by the date of the coverage. Reject any line that claims a new event on the strength of the coverage date. A headline or release count alone is insufficient. Check for one concrete implication grounded in the source and the reader\'s work or day. Reject advice that assumes an older or undated event just happened. If the event is supported and the newness alone is wrong, mark that as wording so the supported fact can be repaired.';
  const programNote=' program_lines lists the lines of the draft the program wrote itself from the owner\'s own records, each with what it is written from: they are not the writer\'s claims, so never fail the draft because of one of them and never return a finding for one; judge the rest of the note. world gives each of the owner\'s areas as the program read it today: a world line that calls an area quiet is supported when world says that area is quiet. The citation\'s dated background label was supplied by the program; fail the writer claim if it contradicts that label.'+newsTiming;
  const doneNote=(context.done_line?' The line "'+context.done_line+'" is written by the program from the work records whose recorded check passed (work); never fail the draft because of that line.':'')+(context.due_lines.length?' The date lines in program_lines are written by the program from the deadline reminders said today; never fail the draft because of them.':'')+(context.next_line?' The line "'+context.next_line+'" is written by the program from the first choice of today’s daily round (current_decision); never fail the draft because of that line.':'')+(misses.length?' The lines that begin with "'+missOpening(language)+'" are written by the program from the weekly count of missed stories; never fail the draft because of them.':'')
   // The language and the weekdays are the program's (brief-language.mjs): a model that judged a weekday itself
@@ -651,13 +654,22 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    const raw=await provider({kind:'brief-sentence-repair',max_tokens:CHECK_OUTPUT_TOKENS,context:checkContext({draft:text,cited:cited(),items:bounded.view.items,records,calendar:context.calendar,language:context.language,contract,kind:'brief-sentence-repair',provider,programLines:programLinesIn(text),world:worldPart.areas,extra:{item,sentence,reason}}),contract});
    // A rewrite that states a number of a day the phone sent only part of is no rewrite (#255). The answer is
    // read as a check's is (readAnswer): an answer with no {sentence} drops the sentence, as an empty one does.
-   try{const value=readAnswer(raw,'sentence').value;return typeof value?.sentence==='string'&&value.sentence.trim()?cutUnknownHealth(value.sentence,'sentence',health).text:'';}catch{return '';}
+   try{
+    const value=readAnswer(raw,'sentence').value;
+    if(typeof value?.sentence!=='string'||!value.sentence.trim())return '';
+    const replacement=cutUnknownHealth(value.sentence,'sentence',health).text;
+    if(!replacement.trim())return '';
+    const tags=[...sentence.matchAll(/\[(\d+)\]/g)].filter(([,n])=>rendered?.reportingLabels?.[n]).map(([tag])=>tag);
+    return [replacement,...new Set(tags.filter(tag=>!replacement.includes(tag)))].join(' ');
+   }catch{return '';}
   };
   const settle=async(source,list,rewrite)=>{
    const applied=await applyFindings(source,list,{protectedLines:protectedLines(),voice,rewrite});changes.push(...applied.changes);
    const cut=cutRefused(applied.text,voice,protectedLines());changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
    const program=cutProgramRefusals(restoreRequired(cut.text).text);changes.push(...program.cut.map(sentence=>({action:'cut-program',sentence})));
-   const restored=restoreNext(program.text),errors=codeGate(restored);
+   const next=restoreNext(program.text);
+   const restored=rendered?givenLinks(next,rendered.links,shapeLabels.sources,rendered.prefixes,rendered.reportingLabels).text:next;
+   const errors=codeGate(restored);
    if(errors.length)throw Error('The repaired note fails its checks: '+errors.join('; '));
    if(!ownLinesOf(program.text).length)throw Error('Nothing of the note is left after repair');
    return restored;
@@ -790,7 +802,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // adds the missing decision or news must pass every check; a brief still thin says so and why,
  // where the installation had sources or decisions to fill it. A repair that passes its checks
  // but leaves the brief thin is recorded as 'still-thin', never 'passed' (#412).
- const checkThin=text=>thinCheck(text,{...context,world_items:worldPart.items});
+ const checkThin=text=>thinCheck(text,{...context,world_items:worldPart.items,verified_development_ids:rendered?.verifiedDevelopments});
  let thin=checkThin(draft),thinRepair='not-applicable',thinProblem=null;
  if(thin.thin&&!fallback&&(thin.missing_actions.length||thin.missing_news.length)){
   thinRepair='failed';
@@ -828,10 +840,10 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(!errors.length)draft=told;
   else{const id='repair-brief-line-'+hash(['the promise lines',lines]),old=store.get('work_items',id);if(!old||old.state==='verified')await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing left out a promise that was not kept, because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:'the promise lines',line:lines.join('\n'),error:errors.join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  }
- await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,thin_repair:thinRepair,...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
+ await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,usable_news:thin.usable_news,thin_repair:thinRepair,...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
  // The links the note as it stands still gives (ticket 14): a source whose line a cut or a repair took out
  // leaves the Sources list, and only the links still given count as told or shown below.
- let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes));}
+ let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes,rendered.reportingLabels));}
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
  const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
  closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);

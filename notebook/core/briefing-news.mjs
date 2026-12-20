@@ -7,6 +7,7 @@ import {dayOf} from './trackers.mjs';
 import {ruleRefusals} from './briefing-cut.mjs';
 import {words} from './brief-words.mjs';
 import {dayAndMonth} from './brief-language.mjs';
+import {isVerifiedDevelopment} from './brief-publication.mjs';
 
 // Missed mornings widen the news window by one day each, up to this many.
 export const MAX_GAP_DAYS=5;
@@ -104,14 +105,16 @@ export function ensureAgeLabels(text,items,voice,language='en'){
 }
 
 const NUMBERED=/^[ \t]*\d+[.)][ \t]+\S/m;
-// A brief is thin when it gives the owner nothing to decide and fewer than two fresh news items.
-export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_receipts=[],world_items=[]}){
+// Timely reporting helps fill a brief without counting as a verified new development.
+export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_receipts=[],world_items=[],verified_development_ids=[]}){
  const has_action=NUMBERED.test(text)||action_artifacts.some(a=>a.link&&text.includes(a.link));
  const world=new Map(world_items.filter(item=>item.link).map(item=>[item.link,item.freshness]));
  const watched=freshLinks({findings:watch_findings.filter(f=>!f.age_label).map(f=>({...f,state:'fresh'})),receipts:source_receipts.filter(r=>!r.age_label).map(r=>({...r,state:'fresh'}))}).filter(link=>!world.has(link));
  const fresh=[...watched,...[...world].filter(([,state])=>state==='fresh').map(([link])=>link)];
- const fresh_news=fresh.filter(link=>text.includes(link)).length;
- return {thin:!has_action&&fresh_news<2,has_action,fresh_news,missing_news:fresh.filter(link=>!text.includes(link)),missing_actions:action_artifacts.filter(a=>a.link&&!text.includes(a.link))};
+ const usable_news=fresh.filter(link=>text.includes(link)).length;
+ const verified=new Set(verified_development_ids);
+ const fresh_news=new Set(world_items.filter(item=>item.link&&verified.has(item.id)&&isVerifiedDevelopment(item)&&text.includes(item.link)).map(item=>item.link)).size;
+ return {thin:!has_action&&usable_news<2,has_action,usable_news,fresh_news,missing_news:fresh.filter(link=>!text.includes(link)),missing_actions:action_artifacts.filter(a=>a.link&&!text.includes(a.link))};
 }
 
 // The plain reasons a thin brief gives the owner. sources is how each source's collection went
@@ -121,7 +124,8 @@ export function thinCheck(text,{action_artifacts=[],watch_findings=[],source_rec
 export function thinReasons(check,pool,{fallback=false,sources=null,sourcesInClosing=false}={}){
  const reasons=[];
  if(!check.has_action)reasons.push('nothing waits for your decision');
- if(check.fresh_news<2)reasons.push(pool.fresh<2?'only '+pool.fresh+' fresh news '+(pool.fresh===1?'item':'items')+' came in since '+dayLabel(pool.search_start):'it tells only '+check.fresh_news+' of the '+pool.fresh+' fresh news items');
+ const available=pool.usable??pool.fresh,told=check.usable_news??check.fresh_news;
+ if(told<2)reasons.push(available<2?'only '+available+' recent news '+(available===1?'item':'items')+' came in since '+dayLabel(pool.search_start):'it tells only '+told+' of the '+available+' recent news items');
  // The sources that could not be read are the closing line's to say now (brief-closing.mjs, ticket 16).
  if(!sourcesInClosing)if(Array.isArray(sources))for(const source of sources.filter(s=>s.kind==='watch')){
   // Not read today at all (a collection still running past the brief's wait) is said too, when the
