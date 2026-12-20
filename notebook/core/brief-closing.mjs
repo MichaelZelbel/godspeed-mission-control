@@ -31,7 +31,7 @@ const KINDS=['mail','linkedin','calendar','feed','search','watch'];
 // The one line, or '' when there is nothing to say. sources: the enabled sources (id, label, kind);
 // status: the collection's status.json; notebook: what the brief read of the notebook ({journal:true}
 // when it read the journal too), or null.
-export function closingLine({status={},sources=[],notebook=null,language='en',now=new Date(),zone='UTC'}={}){
+export function closingLine({status={},sources=[],notebook=null,undatedAreas=[],language='en',now=new Date(),zone='UTC'}={}){
  const w=(key,values)=>words(language,key,values),today=dayOf(now,zone);
  const read=[],notRead=[],topics=[];
  const kindOf=source=>KINDS.includes(source.kind)?source.kind:'other';
@@ -58,7 +58,9 @@ export function closingLine({status={},sources=[],notebook=null,language='en',no
  const readAll=[...readParts];
  if(notebook)readAll.push(w(notebook.journal?'closing.notebook-journal':'closing.notebook'));
  const separator=w('closing.separator');
- return [readAll.length?w('closing.read',{list:readAll.join(separator)}):'',notReadParts.length?w('closing.not-read',{list:notReadParts.join(separator)}):''].filter(Boolean).join(' ');
+ return [readAll.length?w('closing.read',{list:readAll.join(separator)}):'',
+  notReadParts.length?w('closing.not-read',{list:notReadParts.join(separator)}):'',
+  undatedAreas.length?w('closing.undated-news',{list:undatedAreas.join(separator)}):''].filter(Boolean).join(' ');
 }
 
 // The observed state line as the collection kept it today, else the "not available" line; '' when the
@@ -70,16 +72,16 @@ export function observedLine({status={},on=false,now=new Date(),zone='UTC'}={}){
 }
 
 // What this brief ends with: {observed, closing, lines}.
-export function closingBlock({status={},sources=[],notebook=null,language='en',now=new Date(),zone='UTC',observed=false}={}){
- const closing=closingLine({status,sources,notebook,language,now,zone}),line=observedLine({status,on:observed,now,zone});
+export function closingBlock({status={},sources=[],notebook=null,undatedAreas=[],language='en',now=new Date(),zone='UTC',observed=false}={}){
+ const closing=closingLine({status,sources,notebook,undatedAreas,language,now,zone}),line=observedLine({status,on:observed,now,zone});
  const openings=['closing.read','closing.not-read'].map(key=>words(language,key).split('{list}')[0].trim()).filter(Boolean);
  return {observed:line,closing,lines:[line,closing].filter(Boolean),openings};
 }
 
 // The same, from the notebook's own records (what briefing.mjs calls).
 // status and sources: what the brief itself was written from (its collection), so the line never says what the brief did not see.
-export function closingFor({store,language,now,zone,notebook={journal:true},status=null,sources=null}){
- return closingBlock({status:status||readStatus(store.root),sources:sources||briefSources(store).filter(s=>s.enabled!==false),notebook,language,now,zone,observed:observedStateOn(store)});
+export function closingFor({store,language,now,zone,notebook={journal:true},status=null,sources=null,undatedAreas=[]}){
+ return closingBlock({status:status||readStatus(store.root),sources:sources||briefSources(store).filter(s=>s.enabled!==false),notebook,undatedAreas,language,now,zone,observed:observedStateOn(store)});
 }
 
 const linesOf=text=>String(text??'').split(/\r?\n/);

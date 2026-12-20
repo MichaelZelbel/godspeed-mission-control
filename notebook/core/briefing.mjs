@@ -831,7 +831,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // leaves the Sources list, and only the links still given count as told or shown below.
  let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes));}
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
- closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled});draft=applyClosing(draft,closingOn);
+ const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
+ closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
  if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
  const key='brief-'+hash([today,draft]);if(store.get('notifications',key))return {verified:true,silent:true};

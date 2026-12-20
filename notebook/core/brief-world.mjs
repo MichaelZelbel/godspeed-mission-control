@@ -599,9 +599,13 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null}
    publication_source:published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
  }
  const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
+ const datedSources=new Set(usable.map(item=>item.source));
  for(const area of result.areas){
   const names=sources.filter(s=>s.area===area.area&&unverified.has(s.id)).map(s=>s.label||s.id);
-  if(names.length){area.unverified_sources=names;area.coverage='partial';area.quiet=false;}
+  if(names.length){
+   area.unverified_sources=names;area.coverage='partial';area.quiet=false;
+   if(!sources.some(s=>s.area===area.area&&datedSources.has(s.id)))area.undated_only=true;
+  }
  }
  return result;
 }
