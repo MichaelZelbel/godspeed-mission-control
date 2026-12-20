@@ -72,10 +72,11 @@ const str=value=>typeof value==='string'?value.trim():'';
 // THE INSTRUCTION ----------------------------------------------------------------------------------
 
 const INSTRUCTION=fs.readFileSync(new URL('./brief-instruction.md',import.meta.url),'utf8').replace(/^﻿?<!--[\s\S]*?-->\s*/,'');
+export const CLAIM_SCOPE=' Keep each claim within its source’s exact scope and conditions. Use only, latest, first and similar claims about a whole set or order only when the cited evidence covers that set or order. Evidence that one check failed does not establish that it was the sole obstacle. State implications as implications.';
 // The fixed instruction with the brief's language and limits filled in: {language}, {code}, {next_label},
 // {output_tokens}, {limit}. A placeholder not given stays as written.
 export function briefInstruction(values={}){
- return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim();
+ return INSTRUCTION.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(values,name)?String(values[name]):whole).trim()+CLAIM_SCOPE;
 }
 
 // TOKENS -------------------------------------------------------------------------------------------
