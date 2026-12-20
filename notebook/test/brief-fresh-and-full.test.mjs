@@ -256,14 +256,14 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
  writeStatus(store.root,{[official.id]:status(official),[guides.id]:status(guides),[mail.id]:status(mail),linkedin:status({id:'linkedin',kind:'linkedin'})});
  const mailLink='https://mail.example.invalid/message/ref',mailLine='Fictional Anna asks you to confirm tomorrow’s delivery.';
  addItems(store.root,{source:mail,day,now,items:[{ref:'supplier',what:mailLine,from:'Fictional Anna <anna@example.invalid>',link:mailLink,at:published}]});
- if(outcome!=='is quiet')addItems(store.root,{source:official,day,now,items:[{link:release,at:published,what:'Version 1.0.8 has 416 changes.'}]});
+ if(outcome!=='is quiet')addItems(store.root,{source:official,day,now,items:[{link:release,at:published,what:'Version 1.0.8 includes desktop and mobile changes.'}]});
  if(!['has no alternative','is quiet'].includes(outcome))addItems(store.root,{source:guides,day,now,items:[
   {link:other,at:published,published_at:published,what:'Jobs retain their saved state after a reboot, so replay no longer starts a second copy.'},
  ]});
  const action=store.save('notes',{title:'Fictional supplier reply',content:'Fictional prepared reply to the supplier.'});
  store.save('work_items',{title:'Answer the fictional supplier',state:'awaiting_approval',draft_id:action.id});
  const next='Next: Read the fictional supplier reply before you allow it: /dashboard/notes/'+encodeURIComponent(action.id);
- const generic='The release has 416 changes.',useful='Saved job state survives a reboot, so you can restart the computer without replaying the job.';
+ const generic='Version 1.0.8 covers desktop and mobile, so read the release notes for details.',useful='Saved job state survives a reboot, so you can restart the computer without replaying the job.';
  const overclaim='Only Fictional Anna’s delivery needs a reply.';
  const correctsOld=outcome==='repairs one legitimate finding';
  let mailId;
@@ -275,6 +275,7 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
    assert.deepEqual(input.context.missing.action_artifacts,[]);
    assert.match(input.contract,/name its exact version/);
    assert.match(input.contract,/only, latest, first/);
+   assert.match(input.contract,/telling the reader to look up release notes does not supply that implication/);
    // The real rescue returned a useful world line plus a broken triage list and a rewritten day.
    // Neither can replace work the brief already checked, even if the model still returns them.
    return {world:[{text:useful,cites:[outcome==='declines an unauthorized source'?mailId:source.id]}],
@@ -286,7 +287,8 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
    triage:[{id:mailId,disposition:'reply',reason:'The supplier asked.',reply:'Tomorrow’s delivery works.'}]};
  },check:input=>{
   const draft=input.context.draft;
-  if(draft.includes(generic))return fail([{sentence:generic,problem:'wording',reason:'The count has no concrete implication for the reader.'}]);
+  if(draft.includes(generic))return input.check==='plain-words-and-delivery'&&input.contract.includes('only a generic summary or homework')
+   ?fail([{sentence:generic,problem:'wording',reason:'The generic list and instruction to read the notes give no supported consequence.'}]):pass;
   if(correctsOld&&draft.includes(useful)&&draft.includes(overclaim))return fail([{sentence:overclaim,problem:'wording',reason:'The one email cannot establish that it is the only one.'}]);
   if(outcome==='rejects the alternative'&&draft.includes(useful)&&input.check==='source-facts')return fail([{sentence:useful,problem:'core-unsupported',reason:'The source does not establish that consequence.'}]);
   return pass;
