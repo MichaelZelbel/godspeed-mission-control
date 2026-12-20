@@ -620,14 +620,15 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null}
  for(const item of items){
   if(roundup(item.link)){unverified.add(item.source);continue;}
   const key=addressKey(item.link),feed=feeds.get(key),pageDate=publicationTime(checked.get(key));
-  const published_at=earlier(feed?.published_at,pageDate);
+  const event_at=githubReleaseIdentity(item.link)?pageDate:null;
+  const published_at=event_at||earlier(feed?.published_at,pageDate);
   if(!published_at){unverified.add(item.source);continue;}
   const day=published_at.length===10?published_at:dayOf(new Date(published_at),zone);
   if(day>today||(published_at.length>10&&Date.parse(published_at)>instant.getTime())){unverified.add(item.source);continue;}
   if(day<since)continue;
-  usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
+  usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,event_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
    freshness:publicationFreshness(published_at,instant,today),
-   publication_source:published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
+   publication_source:!event_at&&published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
  }
  const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
  const datedSources=new Set(usable.map(item=>item.source));

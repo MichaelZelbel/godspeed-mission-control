@@ -13,10 +13,14 @@ export function publicationTime(value){
 }
 
 // A calendar date alone does not establish that the publication falls inside an elapsed-hours window.
-export function publicationFreshness(stamp,now,localDay){
- const age=now.getTime()-Date.parse(stamp);
+export function publicationFreshSince(now,localDay){
  const hours=new Date(localDay+'T00:00:00Z').getUTCDay()===1?36:24;
- return stamp?.length>10&&age>=0&&age<=hours*3600000?'fresh':'background';
+ return new Date(now.getTime()-hours*3600000);
+}
+
+export function publicationFreshness(stamp,now,localDay){
+ const at=Date.parse(stamp);
+ return stamp?.length>10&&at<=now.getTime()&&at>=publicationFreshSince(now,localDay).getTime()?'fresh':'background';
 }
 
 const attrs=markup=>Object.fromEntries([...markup.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+))/g)].map(([,name,a,b,c])=>[name.toLowerCase(),a??b??c]));

@@ -130,7 +130,7 @@ export function worldView(world,collected=[]){
     story.big?'widely reported':null,story.changed==='wider'?'reported more widely since the brief told it':story.changed==='maker'?'the maker announced it since the brief told it':null].filter(Boolean).join('; ');
    const item={id:story.key,source:'world',kind:'story',at:first?.published_at||null,
     published_at:first?.published_at||null,publication_day:first?.publication_day||null,publication_source:first?.publication_source||null,
-    found_at:first?.found_at||null,freshness:first?.freshness||'background',
+    event_at:first?.event_at||null,found_at:first?.found_at||null,freshness:first?.freshness||'background',
     from:story.from||first?.outlet||null,what:plainText(raw?.what||story.title)};
    if(first?.link)item.link=first.link;
    item.note=note;
@@ -511,7 +511,7 @@ export function checkContext({draft,cited=[],items=[],records=new Map(),calendar
  let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>byId.get(id));
  let notebook=arr(cited).map(String).filter(id=>records.has(id)).map(id=>({id,...records.get(id)}));
  const program_lines=arr(programLines).map(p=>({line:str(p?.line),from:str(p?.from)})).filter(p=>p.line);
- const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),unverified_sources:arr(a?.unverified_sources),quiet:!!a?.quiet}));
+ const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,stake:a?.stake??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),unverified_sources:arr(a?.unverified_sources),quiet:!!a?.quiet}));
  const make=()=>({draft,items:given,notebook,calendar,language,program_lines,world:areas,...extra});
  while(callTokens({kind,context:make(),contract},provider)>budget&&(given.length||notebook.length)){if(given.length)given=given.slice(0,-1);else notebook=notebook.slice(0,-1);}
  return make();

@@ -362,12 +362,14 @@ test('a search discovery is fresh only when the original publisher confirms a cu
  const {root,store}=workspace(t),calls=[];
  const original='https://publisher.invalid/',old=original+'old',fresh=original+'fresh',unknown=original+'unknown';
  const feedUrl='https://maker.invalid/feed.xml',matched='https://maker.invalid/story';
+ const release='https://github.com/Fiction/Tool/releases/tag/v2.4',releaseApi='https://api.github.com/repos/fiction/tool/releases/tags/v2.4';
  const updated='2026-12-10T02:00:00Z',oldDate='2025-11-09T18:57:37+00:00';
  const fake=fakeHermes(t,root,{
   answers:{'fictional releases':{results:[
    {title:'Fresh! Old interview',url:old,description:'Published today.'},
-   {title:'Fictional new product',url:fresh},{title:'Latest rumor',url:unknown},
+   {title:'Fictional report on an earlier product rollout',url:fresh,description:'The product rolled out last week.'},{title:'Latest rumor',url:unknown},
    {title:'Alternate copy of confirmed report',url:matched+'?utm_source=query'},
+   {title:'Astral firmware version 2.4',url:release},
   ]}},
   feeds:{[feedUrl]:{entries:[
    entry('confirmed',later(NOW,-5400000),{link:matched}),
@@ -375,6 +377,7 @@ test('a search discovery is fresh only when the original publisher confirms a cu
   ]}},
   publisher:url=>readPublisherPublication(url,{read:async input=>{
    calls.push(input);
+   if(input===releaseApi)return {url:input,content:JSON.stringify({html_url:release,draft:false,published_at:updated})};
    const published=input===old?oldDate:input===fresh?updated:null;
    return {url:input,content:'<head><meta property="article:modified_time" content="'+updated+'">'+(published?'<meta content="'+published+'" property="article:published_time">':'')+'</head>'};
   }}),
@@ -386,18 +389,25 @@ test('a search discovery is fresh only when the original publisher confirms a cu
  const items=readItems(root,{day:today()});
  const world=worldForBrief({store,items,now,since:'2026-12-09'}),view=worldView(world,items);
  assert.ok(items.some(i=>i.kind==='search'&&i.link===old&&i.at===now.toISOString()),'the old link stays available as discovery');
- assert.deepEqual(view.items.map(i=>i.link).sort(),[matched,fresh].sort());
+ assert.deepEqual(view.items.map(i=>i.link).sort(),[matched,fresh,release].sort());
  const story=view.items.find(i=>i.link===fresh);
  assert.deepEqual([story.at,story.published_at,story.found_at,story.publication_source],
   ['2026-12-10T02:00:00.000Z','2026-12-10T02:00:00.000Z',now.toISOString(),'publisher-page']);
- const checked=checkContext({draft:'A fictional product came out.',items:view.items,cited:[story.id]});
+ const official=view.items.find(i=>i.link===release);
+ assert.equal(story.event_at,null,'recent reporting only proves its own publication date');
+ assert.match(story.what,/rolled out last week/);
+ assert.equal(official.event_at,story.published_at,'the release went live at the same instant the article about an older rollout came out');
+ const checked=checkContext({draft:'A fictional product came out. Astral firmware 2.4 shipped.',items:view.items,cited:[story.id,official.id],world:view.areas});
  assert.equal(checked.items[0].published_at,story.published_at);
  assert.equal(checked.items[0].found_at,story.found_at);
+ assert.equal(checked.items[0].event_at,null);
+ assert.equal(checked.items[1].event_at,official.event_at);
+ assert.equal(checked.world[0].stake,'My kit.');
  assert.equal(view.items.find(i=>i.link===matched).publication_source,'publisher-feed');
  assert.equal(world.areas[0].coverage,'partial','unknown publication cannot be declared quiet');
- assert.deepEqual(calls.sort(),[fresh,old,unknown,'https://maker.invalid/blog/undated'].sort());
+ assert.deepEqual(calls.sort(),[fresh,old,unknown,releaseApi,'https://maker.invalid/blog/undated'].sort());
  await collectAll({root,store,now});
- assert.equal(calls.length,4,'each publisher was checked once on this day');
+ assert.equal(calls.length,5,'each publisher was checked once on this day');
  assert.equal(fake.calls.search.length,1);
 });
 
