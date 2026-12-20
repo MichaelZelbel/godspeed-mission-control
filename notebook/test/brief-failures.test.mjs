@@ -4,8 +4,8 @@
 // Hermes sent only to the computer, and a brief Telegram refused was written into jobs.json and nowhere
 // else. These tests hold the new path: the AI's own answer (a 402 "insufficient credits", a 401, a refused
 // connection, a timeout) becomes one sentence with its fix in the brief's language, kept as the day's brief
-// with failed: true; the delivery check sends a brief Telegram refused again at 10 and at 30 minutes and
-// never a third time or after Telegram took it; and the evening check tells a calendar link that answers
+// with failed: true; the checker records unconfirmed delivery without replaying the brief;
+// and the evening check tells a calendar link that answers
 // 404 that evening, in the brief's language. The wrapper and the chat's block are in brief-failures.test.py,
 // run from here. Nothing here calls a real AI, Telegram or any other service: the AI is a stand-in on this
 // computer, Telegram a function. Every name, key and address is made up.
@@ -93,7 +93,7 @@ test('each answer of the AI gives its kind and one sentence with its fix, in Eng
 });
 
 test('every failure sentence has all 13 languages, and no dash',()=>{
- const keys=[...FAILURE_KINDS.map(kind=>'failure.'+kind),'failure.ai-credit-unnamed','failure.ai-key-unnamed','failure.ai-unreachable-unnamed','failure.not-delivered',
+ const keys=[...FAILURE_KINDS.map(kind=>'failure.'+kind),'failure.ai-credit-unnamed','failure.ai-key-unnamed','failure.ai-unreachable-unnamed','failure.delivery-unconfirmed',
   'failure.checks-refused','failure.checks-refused-short','failure.rules-broke','evening.gmail','evening.calendar','evening.telegram','chat.none-today'];
  const table=JSON.parse(fs.readFileSync(path.join(here,'..','core','brief-words.json'),'utf8'));
  for(const key of keys){
@@ -198,40 +198,47 @@ const RAN='2026-12-11T04:16:30Z';
 const jobsWith=(root,fields)=>[{id:'brief-job',name:'Morning brief',script:BRIEF_SCRIPT,workdir:root,deliver:'telegram',schedule:{kind:'cron',expr:'16 5 * * *'},last_run_at:RAN,...fields}];
 const after=minutes=>new Date(Date.parse(RAN)+minutes*60000);
 
-test('the delivery check sends the brief again at 10 and at 30 minutes, never a third time',async t=>{
- const {root,store}=workspace(t,{language:'de'});
- saveSentBrief(root,{day:'2026-12-11',text:'Dein ausgedachtes Briefing.'});
- const jobs=jobsWith(root,{last_status:'delivery_failed',last_delivery_error:'Telegram send timed out'}),sent=[];
- const send=async message=>{sent.push(message);return false;};
- const look=minutes=>checkDelivery({store,jobs,now:after(minutes),send});
- assert.equal((await look(5)).action,'waiting');assert.equal(sent.length,0);
- // Said at once, before any resend: the dashboard line and the chat's note, in the brief's language.
- assert.equal(briefNotice(sentBrief(root,'2026-12-11')),words('de','failure.not-delivered'));
- assert.equal((await look(10)).action,'resend-failed');assert.deepEqual(sent,[{target:'telegram',text:'Dein ausgedachtes Briefing.'}]);
- assert.equal((await look(20)).action,'waiting');assert.equal(sent.length,1);
- assert.equal((await look(30)).action,'resend-failed');assert.equal(sent.length,2);
- for(const minutes of [40,50,60,120])assert.equal((await look(minutes)).action,'gave-up');
- assert.equal(sent.length,2,'never a third time');
- const kept=sentBrief(root,'2026-12-11');
- assert.equal(kept.resends.length,2);assert.ok(kept.resends.every(r=>r.ok===false));
- assert.equal(briefNotice(kept),words('de','failure.not-delivered'),'a brief that still did not arrive keeps its line');
+test('only Hermes sends after a refusal, a partial send or a lost confirmation',async t=>{
+ const cases=[
+  {error:'Forbidden: bot was blocked by the user',none:true,received:[]},
+  {error:'live adapter send delivered 1 of 2 chunks, then failed',received:['First chunk']},
+  {error:'Gateway exited during delivery; send outcome is unknown and was not retried.',received:['The complete brief.']}
+ ];
+ for(const {error,none,received} of cases){
+  const {root,store}=workspace(t,{language:'de'});
+  const text='The complete brief.',day='2026-12-11';
+  saveSentBrief(root,{day,text});
+  const jobs=jobsWith(root,{last_status:'delivery_failed',last_delivery_error:error,last_delivery_reached_none:none});
+  const sends=[...received],send=async message=>{sends.push(message.text);return true;};
+  const look=minutes=>checkDelivery({store,jobs,now:after(minutes),send});
+  for(const minutes of [5,10,20,30,120])await look(minutes);
+  assert.deepEqual(sends,received,error);
+  const kept=sentBrief(root,day);
+  assert.equal(kept.text,text);
+  assert.equal(kept.resends,undefined);
+  assert.equal(kept.delivery_failed,after(5).toISOString());
+  assert.equal(briefNotice(kept),words('de','failure.delivery-unconfirmed'));
+ }
 });
 
-test('a brief Telegram took is never sent again, and one resend that went out ends the tries',async t=>{
+test('an installed check still honours an earlier successful resend and does not report a queued result as confirmed',t=>{
  const {root,store}=workspace(t);
- saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief.'});
- const sent=[],send=async message=>{sent.push(message);return true;};
- for(const minutes of [10,30,60])assert.equal((await checkDelivery({store,jobs:jobsWith(root,{last_status:'ok',last_delivery_error:null}),now:after(minutes),send})).action,'delivered');
- assert.equal(sent.length,0,'delivered: never resent');
- assert.equal(briefNotice(sentBrief(root,'2026-12-11')),null);
- const failed=jobsWith(root,{last_status:'delivery_failed',last_delivery_error:'Forbidden: bot was blocked by the user'});
- assert.equal((await checkDelivery({store,jobs:failed,now:after(12),send})).action,'resent');
- assert.equal((await checkDelivery({store,jobs:failed,now:after(31),send})).action,'delivered');
- assert.equal(sent.length,1);
- assert.equal(briefNotice(sentBrief(root,'2026-12-11')),null,'the line goes once the resend went out');
- // Outside the two hours after the run it does nothing.
- const late=workspace(t);saveSentBrief(late.root,{day:'2026-12-11',text:'Late.'});
- assert.equal((await checkDelivery({store:late.store,jobs:jobsWith(late.root,{last_status:'delivery_failed',last_delivery_error:'x'}),now:after(200),send})).action,'outside-window');
+ const day='2026-12-11';
+ saveSentBrief(root,{day,text:'Your made-up brief.'});
+ const look=(fields,minutes=10)=>checkDelivery({store,jobs:jobsWith(root,fields),now:after(minutes)});
+ assert.equal(look({last_status:'ok'}).action,'reported-ok');
+ assert.equal(look({last_status:'delivery_queued'}).action,'waiting');
+ assert.equal(look({last_status:'ok',last_run_silent:true}).action,'waiting');
+ const failed={last_status:'delivery_failed',last_delivery_error:'Forbidden: bot was blocked by the user'};
+ assert.equal(look({...failed,deliver:'local'}).action,'no-target');
+ assert.equal(look(failed,200).action,'outside-window');
+ assert.equal(briefNotice(sentBrief(root,day)),null);
+ assert.equal(look({last_status:'ok',last_delivery_unverified:['telegram:123']}).action,'unconfirmed');
+ const resends=[{at:after(10).toISOString(),ok:true}];
+ updateSentBrief(root,day,{resends});
+ assert.equal(look(failed,30).action,'delivered');
+ assert.deepEqual(sentBrief(root,day).resends,resends);
+ assert.equal(briefNotice(sentBrief(root,day)),null);
 });
 
 // 19 December 2026: Telegram took the failure sentence (message 1936), the notebook's mark that it went out

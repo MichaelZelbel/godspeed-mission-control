@@ -11,10 +11,8 @@
 //                             (brief-words.json, keys failure.<kind>); no AI writes it
 //   recordFailedBrief(...)    keeps that sentence as the day's brief (brief-sent.mjs, failed: true), so
 //                             the dashboard shows it at the top and the chat tells it once
-//   checkDelivery(...)        the "Brief delivery check" routine: when Hermes recorded that the day's
-//                             brief was not delivered, it sends it again, once at least 10 minutes and
-//                             once at least 30 minutes after the run, never a third time, never after
-//                             Telegram confirmed it
+//   checkDelivery(...)        the "Brief delivery check" routine: reports uncertain delivery on
+//                             the saved brief. Hermes alone sends the brief and owns its retries.
 //
 // Nothing here calls an AI, and no sentence carries the error's own words: a provider's answer can hold
 // an address with a key in it.
@@ -131,12 +129,9 @@ export function recordFailedBrief({store,error=null,kind=null,now=new Date(),env
 
 // THE BRIEF DELIVERY CHECK.
 //
-// Hermes's record of a run (cron/jobs.py, _record_run_outcome, v1.0.0): last_run_at, and last_status
-// "ok", "error", "delivery_failed" (the send failed; last_delivery_error holds why, sanitised) or
-// "delivery_queued" (handed to the gateway, settled later to "ok" or "delivery_failed"; a send that
-// timed out or whose sender died is settled as failed). Only "delivery_failed" is a brief that did not
-// arrive. "ok" is a brief Telegram confirmed: it is never sent again.
-export const RESEND_AFTER_MINUTES=Object.freeze([10,30]);
+// Hermes can report the same delivery_failed status for a rejection before sending, a partial send,
+// and a send it could not confirm. It can also be retrying a safe rejection itself. The saved
+// brief stays available in every case; the checker must never send a second copy.
 export const WATCH_MINUTES=BRIEF_DELIVERY_MINUTES;
 const sameRoot=(a,b)=>typeof a==='string'&&typeof b==='string'&&path.resolve(a)===path.resolve(b);
 
@@ -158,9 +153,8 @@ export function deliveryTarget(job){
 // went out twice for it.
 export const deliveryFailed=job=>job?.last_status==='delivery_failed'&&!/^\s*Delivered, but\b/.test(String(job?.last_delivery_error??''));
 
-// One look, every 10 minutes for two hours after the brief. send({target, text}) sends and resolves to
-// true when the message went out. Returns what it did: {action, day?, tries?}.
-export async function checkDelivery({store,jobs,now=new Date(),send}){
+// One look, every 10 minutes for two hours after the brief. Returns {action, day?}.
+export function checkDelivery({store,jobs,now=new Date()}){
  const job=briefJob(jobs,store.root);
  if(!job)return {action:'no-brief-job'};
  const ran=Date.parse(job.last_run_at||'');
@@ -169,28 +163,20 @@ export async function checkDelivery({store,jobs,now=new Date(),send}){
  if(minutes<0||minutes>WATCH_MINUTES)return {action:'outside-window'};
  const day=dayOf(new Date(ran),zoneOf(store));
  if(!isDay(day))return {action:'no-day'};
- let record=sentBrief(store.root,day);
+ const record=sentBrief(store.root,day);
  if(!record)return {action:'nothing-saved',day};
- const tries=Array.isArray(record.resends)?record.resends:[];
- if(tries.some(t=>t.ok))return {action:'delivered',day,tries:tries.length};
- if(!deliveryFailed(job))return {action:['ok','delivery_failed'].includes(job.last_status)?'delivered':'waiting',day,tries:tries.length};
- const target=deliveryTarget(job);
- if(!target)return {action:'no-target',day};
- // The dashboard and the chat say it at once; a resend that goes out takes it back.
- if(!record.not_delivered)record=updateSentBrief(store.root,day,{delivery_failed:now.toISOString(),not_delivered:words(briefLanguage(store),'failure.not-delivered')});
- if(tries.length>=RESEND_AFTER_MINUTES.length)return {action:'gave-up',day,tries:tries.length};
- if(minutes<RESEND_AFTER_MINUTES[tries.length])return {action:'waiting',day,tries:tries.length};
- // The try is written before the send, so a check that dies while sending never sends a third.
- const attempt={at:now.toISOString(),ok:false};
- updateSentBrief(store.root,day,{resends:[...tries,attempt]});
- let ok=false;
- try{ok=(await send({target,text:record.text}))===true;}catch{ok=false;}
- if(ok)updateSentBrief(store.root,day,{resends:[...tries,{...attempt,ok:true}]});
- return {action:ok?'resent':'resend-failed',day,tries:tries.length+1};
+ if((Array.isArray(record.resends)&&record.resends.some(t=>t.ok))||(job.last_status==='delivery_failed'&&!deliveryFailed(job)))return {action:'delivered',day};
+ if(!deliveryTarget(job))return {action:'no-target',day};
+ if(job.last_run_silent===true)return {action:'waiting',day};
+ const unverified=job.last_status==='ok'&&Array.isArray(job.last_delivery_unverified)&&job.last_delivery_unverified.length>0;
+ if(!deliveryFailed(job)&&!unverified)return {action:job.last_status==='ok'?'reported-ok':'waiting',day};
+ const notice=words(briefLanguage(store),'failure.delivery-unconfirmed');
+ if(record.not_delivered!==notice)updateSentBrief(store.root,day,{delivery_failed:record.delivery_failed||now.toISOString(),not_delivered:notice});
+ return {action:'unconfirmed',day};
 }
 
 // The line the dashboard and the chat show for a day: the failure sentence of a failed brief, or the
-// not-delivered sentence of a brief no resend got through; null when there is nothing to say.
+// delivery uncertainty of a saved brief; null when there is nothing to say.
 export function briefNotice(record){
  if(!record)return null;
  if(record.failed)return record.text;
