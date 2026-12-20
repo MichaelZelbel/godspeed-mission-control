@@ -717,13 +717,15 @@ def due(c):
     return ("From your deadline reminders:\n" + "\n".join(said)) if said else ""
 
 
-# The exit status of a brief that could not be written and printed the sentence that says so
+# The exit status of a day on which not even the brief without AI could be built; it printed nothing
 # (scripts/morning-brief.mjs, BRIEF_FAILED).
 BRIEF_FAILED = 3
-# A checked fallback or a brief with incomplete news has useful text and no morning sticker.
-BRIEF_TEXT_ONLY = 4
-# The sentences of a brief whose own program could not say why (brief-words.json, failure.timeout and
-# failure.failed), in English for a words table that cannot be read.
+# The second try after a crash or a run that was stopped, and the brief built without AI after that
+# (seconds). With LIMIT they stay inside Hermes' 9000 seconds and the two hours the delivery is watched.
+BRIEF_RETRY_LIMIT = 1800
+BRIEF_WITHOUT_AI_LIMIT = 600
+# What Settings, Routines says of a day nothing went out (brief-words.json, failure.timeout and
+# failure.failed), in English for a words table that cannot be read. Never sent to the chat.
 BRIEF_FALLBACK = {
     "timeout": "This morning's brief could not be written: it took too long and was stopped. Ask me for today's brief to try again.",
     "failed": "This morning's brief could not be written. Ask me for today's brief to try again; if it fails again, look at Settings, Routines.",
@@ -747,27 +749,60 @@ def brief_words(c, key):
 def brief(c):
     """The Morning brief routine: the notebook's own briefing, its words printed for Hermes to deliver.
 
-    A brief that cannot be written says so to the person (ticket 17, #1465). Until 2.0.0-beta.44 this
-    failed the run with an English sentence, which Hermes sent only to the computer. Now the brief's
-    program prints one sentence in the brief's language with its fix and exits BRIEF_FAILED; this
-    prints that sentence for Hermes to deliver like the brief, and keeps the run as failed, so
-    Settings, Routines shows it failed (starting-routines.mjs, routineStatus). When the program itself
-    crashed or ran out of time, it is asked for the sentence of that kind alone (--failed), which
-    writes no brief; when even that fails, the sentence comes from the words table here. Said once a
-    day: a second run that fails the same way stays quiet."""
+    A BRIEF NEVER BRINGS AN ERROR MESSAGE (20 December 2026). The brief's program writes it again or
+    builds it without AI when the AI fails (scripts/morning-brief.mjs). When the program itself crashes
+    or runs out of time, it runs once more (--again: a brief that run saved before it was stopped is
+    printed), and after that the brief is built without AI (--without-ai). Only when even that cannot be
+    built does nothing go out: the run is kept as failed, so Settings, Routines shows it
+    (starting-routines.mjs, routineStatus), and the program filed a repair item for Mission Control.
+    Every text this prints is a brief, and every brief earns its morning sticker once Telegram has
+    confirmed it (remember_morning_sticker)."""
     day = today(c)
     env = environment(c, day)
+    kind, last = "failed", None
+    for limit, again in ((LIMIT, []), (BRIEF_RETRY_LIMIT, ["--again"])):
+        try:
+            r = run([c["node"], c["brief"], "--routine-status", *again], c, env, timeout=limit)
+        except subprocess.TimeoutExpired:
+            kind, last = "timeout", None
+            continue
+        if r.returncode == 0:
+            return delivered_brief(c, day, r.stdout)
+        if r.returncode == BRIEF_FAILED:
+            return brief_failed(c, day, r)
+        kind, last = "failed", r
+    log_last_line(last)
     try:
-        r = run([c["node"], c["brief"], "--routine-status"], c, env, timeout=LIMIT)
-    except subprocess.TimeoutExpired:
-        return brief_failed(c, env, day, "timeout", None)
-    if r.returncode in (0, BRIEF_TEXT_ONLY):
-        if r.returncode == 0 and r.stdout.strip():
-            remember_morning_sticker(c, day, r.stdout.strip())
-        return r.stdout.strip()
-    if r.returncode == BRIEF_FAILED and r.stdout.strip():
-        return brief_failed(c, env, day, None, r)
-    return brief_failed(c, env, day, "failed", r)
+        k = run([c["node"], c["brief"], "--routine-status", "--without-ai", kind], c, env, timeout=BRIEF_WITHOUT_AI_LIMIT)
+    except Exception:
+        return brief_failed(c, day, None, kind)
+    if k.returncode == 0:
+        return delivered_brief(c, day, k.stdout)
+    return brief_failed(c, day, k, kind)
+
+
+def delivered_brief(c, day, stdout):
+    """A run that printed a brief (or nothing, for a brief already delivered today)."""
+    text = (stdout or "").strip()
+    if text:
+        remember_morning_sticker(c, day, text)
+    return text
+
+
+def log_last_line(result):
+    """Why, for the run's own log: the program's last line on stderr, never on stdout, which is the person's."""
+    lines = [l for l in ((result.stderr if result is not None else "") or "").splitlines() if l.strip()]
+    if lines:
+        sys.stderr.write(lines[-1].strip()[:300] + "\n")
+
+
+def brief_failed(c, day, result, kind="failed"):
+    """Nothing could be built today: nothing goes to the chat, and the run is kept as failed with the
+    sentence Settings, Routines shows (once a day, like every routine's failure)."""
+    log_last_line(result)
+    sentence = brief_words(c, "failure." + kind) or BRIEF_FALLBACK.get(kind) or BRIEF_FALLBACK["failed"]
+    went_wrong(c, "brief", day, sentence)
+    return ""
 
 
 BRIEF_STICKER = "godspeed-brief-sticker.json"
@@ -966,30 +1001,6 @@ def send_morning_sticker(c, day, chat):
             sticker_note(outcome.split(":")[0], outcome)
     except Exception as error:
         sticker_note("raised", error)
-
-
-def brief_failed(c, env, day, kind, result):
-    # Why, for the run's own log: the program's last line on stderr, never on stdout, which is the person's.
-    lines = [l for l in ((result.stderr if result is not None else "") or "").splitlines() if l.strip()]
-    if lines:
-        sys.stderr.write(lines[-1].strip()[:300] + "\n")
-    if kind is None:
-        return went_wrong(c, "brief", day, result.stdout.strip())
-    sentence = ""
-    try:
-        k = run([c["node"], c["brief"], "--routine-status", "--failed", kind], c, env, timeout=120)
-        if k.returncode in (0, BRIEF_TEXT_ONLY) and k.stdout.strip():
-            # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
-            if k.returncode == 0:
-                remember_morning_sticker(c, day, k.stdout.strip())
-            return k.stdout.strip()
-        if k.returncode == BRIEF_FAILED:
-            sentence = k.stdout.strip()
-    except Exception:
-        pass
-    if not sentence:
-        sentence = brief_words(c, "failure." + kind) or BRIEF_FALLBACK[kind]
-    return went_wrong(c, "brief", day, sentence)
 
 
 def brief_delivery(c):

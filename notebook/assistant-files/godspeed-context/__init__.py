@@ -151,8 +151,10 @@ def _day_in(zone, now):
 
 
 def brief_block(root, now=None):
-    """Today's brief when it failed, or when it did not reach the owner and no resend got through: its
-    one sentence, told once. None otherwise, and when the record cannot be marked as shown."""
+    """Today's brief when it did not reach the owner and no resend got through: its one sentence, told
+    once. None otherwise, and when the record cannot be marked as shown. A day on which no brief could be
+    built is never told in the chat (20 December 2026: "don't throw error messages at me"); the
+    dashboard and Settings, Routines show it, and Mission Control has its repair item."""
     from datetime import datetime, timezone
     now = now or time.time()
     day = _day_in(str(_installation(root).get("timezone") or "UTC"), now)
@@ -167,7 +169,7 @@ def brief_block(root, now=None):
     if not isinstance(record, dict) or record.get("chat_shown_at"):
         return None
     resent = any(isinstance(t, dict) and t.get("ok") is True for t in record.get("resends") or [])
-    said = record.get("text") if record.get("failed") is True else record.get("not_delivered") if not resent else None
+    said = None if record.get("failed") is True or resent else record.get("not_delivered")
     if not isinstance(said, str) or not said.strip():
         return None
     record["chat_shown_at"] = datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z")
