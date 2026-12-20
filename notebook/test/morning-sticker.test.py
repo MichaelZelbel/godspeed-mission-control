@@ -249,6 +249,7 @@ class Preload(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="godspeed-preload-") as directory:
             root = Path(directory)
             (root / "hermes_cli").mkdir()
+            (root / "hermes_cli" / "__init__.py").touch()
             (root / "hermes_cli" / "main.py").write_text(cli, encoding="utf-8")
             (root / "hermes_bootstrap.py").write_text(boot, encoding="utf-8")
             original = root / "original.py"
