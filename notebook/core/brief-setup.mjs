@@ -27,7 +27,7 @@ import {setObservedState,observedStateOn,briefSources} from './brief-items.mjs';
 import {saveArea,briefAreas,RSS_FEEDS_SKILL,feedReaderPath} from './brief-world.mjs';
 import {addCalendarLink,calendarLink} from './brief-calendar.mjs';
 import {prepareMailSources} from './brief-mail.mjs';
-import {BRIEF_SCRIPT,BRIEF_JOB,isBriefJob,readNotebookRoutines} from './notebook-routines.mjs';
+import {BRIEF_SCRIPT,BRIEF_JOB,isBriefJob,isManagedBriefScript,preferredBriefScript,readNotebookRoutines} from './notebook-routines.mjs';
 import {cronOf,cronCalendar,calendarCron} from './routine-times.mjs';
 import {telegramInHermes,writeRoutineFiles} from './starting-routines.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
@@ -67,8 +67,9 @@ export const isServerBriefJob=(job,root)=>!!job&&job.name===SERVER_BRIEF_JOB&&!j
 const briefOfFolder=(job,root,mine)=>(job.script===BRIEF_SCRIPT&&here(job,root))||isServerBriefJob(job,root)||(isBriefJob(job)&&(mine.has(job.id)||(job.name===BRIEF_JOB&&here(job,root))));
 // The script brief of this folder: the one this machine remembers making, else the one in this folder.
 export function briefRoutineOf({store,home}){
- const jobs=jobsOf(home),mine=new Set(readNotebookRoutines(store).jobs.filter(e=>e.key==='morning-brief').map(e=>e.id));
- return jobs.find(j=>j.script===BRIEF_SCRIPT&&mine.has(j.id))||jobs.find(j=>j.script===BRIEF_SCRIPT&&here(j,store.root))||null;
+ const routines=readNotebookRoutines(store),mine=new Set(routines.jobs.filter(e=>e.key==='morning-brief').map(e=>e.id));
+ const jobs=jobsOf(home).filter(job=>isManagedBriefScript(job,here(job,store.root),mine.has(job.id)));
+ return preferredBriefScript(jobs,routines.briefSenderId);
 }
 export const hasCalendar=store=>briefSources(store).some(s=>s.kind==='calendar');
 
