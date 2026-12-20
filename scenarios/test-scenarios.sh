@@ -7790,8 +7790,8 @@ const J=n=>JSON.parse(fs.readFileSync(path.join(dir,n),"utf8"));
 const W=(n,o)=>fs.writeFileSync(path.join(dir,n),typeof o==="string"?o:JSON.stringify(o));
 const OWNER='"$BF_OWNER"';
 '
-# A folder as the acting part keeps it when every round worked: the brief of round A ends with the closing line, the
-# credit sentence is all round B's owner received, and the blocked bot is sent to three times in round C.
+# Older evidence: the brief ends with the closing line, the owner receives one credit sentence,
+# and round C records the two resends that the older delivery checker used to make.
 bf_good() { # <folder>
   rm -rf "$1"; mkdir -p "$1"
   node -e "$BF_PRELUDE"'
@@ -7844,7 +7844,29 @@ bf_case() { # <case> <words the verdict has to say> <js that spoils the folder>
 }
 BF_N=0
 bf_good "$BF-good"
-passes 'brief-failures-say-so: a folder where every round worked passes' brief-failures-say-so "$BF-good" 'the prewritten sentence'
+BF_PASS='missing sources were named, the AI failure sentence went out once, and the saved brief stayed available when Telegram refused delivery'
+passes 'brief-failures-say-so: a legacy folder with its historic resends passes' brief-failures-say-so "$BF-good" "$BF_PASS"
+
+# Current evidence: the checker has no Telegram requests and the original stays available with a notice.
+BF_CURRENT="$BF-current"
+bf_good "$BF_CURRENT"
+node -e "$BF_PRELUDE"'
+const notice="Ich konnte nicht bestätigen, dass das heutige Morgenbriefing angekommen ist. Lies es auf der Startseite deines Notizbuchs oder frag mich danach.";
+const words=J("words.json");words["failure.delivery-unconfirmed"]={de:notice};W("words.json",words);
+for(const round of ["11","31","41"])W("tg-c-"+round+".json",J("tg-c-brief.json"));
+const kept=J("kept-c-brief.json");
+W("kept-c-41.json",{...kept,notice});
+W("day-file-c-41.json",{...kept,delivery_failed:"2026-12-11T09:41:00Z",not_delivered:notice});
+' "$BF_CURRENT"
+passes 'brief-failures-say-so: the saved brief stays available after an unconfirmed delivery' brief-failures-say-so "$BF_CURRENT" "$BF_PASS"
+BF_UNEXPECTED_SEND="$BF-unexpected-send"; cp -R "$BF_CURRENT" "$BF_UNEXPECTED_SEND"
+node -e "$BF_PRELUDE"'
+const t=J("tg-c-41.json");t.requests.push({method:"sendMessage",authorized:true,chat_id:OWNER});W("tg-c-41.json",t);
+' "$BF_UNEXPECTED_SEND"
+refuses 'brief-failures-say-so: the current delivery checker must stay silent' brief-failures-say-so "$BF_UNEXPECTED_SEND" 'the delivery checker attempted to send the brief'
+BF_MISSING_NOTICE="$BF-missing-notice"; cp -R "$BF_CURRENT" "$BF_MISSING_NOTICE"
+cp "$BF_MISSING_NOTICE/kept-c-brief.json" "$BF_MISSING_NOTICE/kept-c-41.json"
+refuses 'brief-failures-say-so: the current saved brief needs its unconfirmed notice' brief-failures-say-so "$BF_MISSING_NOTICE" 'the saved brief has no notice that delivery was unconfirmed'
 bf_case 'brief-failures-say-so: a round A brief that names Gmail after the word for Read is refused' 'round A' \
   'const k=J("kept-a.json"),t=J("tg-a-brief.json");t.sent[1].text=t.sent[1].text.replace("Gelesen: dein","Gelesen: Gmail, dein");W("tg-a-brief.json",t);'
 bf_case 'brief-failures-say-so: a round A that never names Gmail among what was not read is refused' 'Gmail is missing after' \
