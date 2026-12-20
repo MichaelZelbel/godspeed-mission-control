@@ -167,11 +167,11 @@ export class NativeScheduler{
  set executor(value){if(this.records)this.records.executor=value;}
  get executor(){return this.records?.executor||null;}
  routineCommand(args){
-  if((args[0]==='tick'||args[0]==='run')&&fs.existsSync(path.join(this.home,'plugins','godspeed_notebook','__init__.py'))){
+  if((args[0]==='tick'||args[0]==='run')&&path.isAbsolute(this.executable||'')&&fs.existsSync(path.join(this.home,'plugins','godspeed_notebook','__init__.py'))){
    const {python,source}=hermesPython({executable:this.executable,home:this.home});
    if(python&&source&&fs.existsSync(path.join(source,'cron','scheduler_delivery.py'))){
     const entry=fileURLToPath(new URL('../assistant-files/preload-cron-provider.py',import.meta.url));
-    return {executable:python,args:['-I',entry,source,'cron',...args]};
+    return {executable:python,args:['-I',entry,source,this.executable,'cron',...args]};
    }
   }
   return {executable:this.executable,args:['cron',...args]};

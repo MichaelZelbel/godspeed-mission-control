@@ -6,10 +6,12 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -201,14 +203,15 @@ class Receipt(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("provider_under_test", os.path.join(NOTEBOOK, "assistant-files", "godspeed-cron-provider.py"))
         self.provider = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.provider)
-        self.job = {"script": "godspeed-morning-brief.py"}
+        self.job = {"script": "godspeed-morning-brief.py", "id": "test-day", "name": "Morning brief"}
         self.text = "The complete morning brief."
         self.targets = [{"platform": "telegram", "chat_id": "4711", "thread_id": "77"}]
 
-    def observe(self, result):
+    def observe(self, result, text=None):
         original = lambda *a: None
         record = self.provider.observe_morning_receipt(original)
-        deliver = self.provider.wrap_delivery(lambda *a, **k: record("telegram", "4711", "Hermes header\n" + self.text, result), receipts_only=True)
+        deliver = self.provider.wrap_delivery(
+            lambda *a, **k: record("telegram", "4711", self.text if text is None else text, result), receipts_only=True)
         with patch.object(self.provider.subprocess, "Popen") as launch:
             deliver(self.job, self.text)
             return launch.call_args
@@ -217,6 +220,16 @@ class Receipt(unittest.TestCase):
         launch = self.observe({"success": True, "message_id": "17"})
         self.assertEqual(launch.args[0][-2:], ["4711", hashlib.sha256(self.text.encode()).hexdigest()])
 
+    def test_receipt_must_confirm_the_exact_brief_with_or_without_the_stock_envelope(self):
+        complete = {"success": True, "message_id": "17"}
+        wrapped = ('Cronjob Response: Morning brief\n(job_id: test-day)\n-------------\n\n'
+                   + self.text + '\n\nTo stop or manage this job, send me a new message '
+                   '(e.g. "stop reminder Morning brief").')
+        self.assertIsNotNone(self.observe(complete, wrapped))
+        for wrong in ("An unrelated report.", self.text[:-8], wrapped.replace("test-day", "other-day"),
+                      wrapped.replace("complete", "broken")):
+            self.assertIsNone(self.observe(complete, wrong))
+
     def test_two_topics_in_one_chat_cannot_authorize_one_destination(self):
         self.targets.append({"platform": "telegram", "chat_id": "4711", "thread_id": "88"})
         self.assertIsNone(self.observe({"success": True, "message_id": "17"}))
@@ -224,8 +237,37 @@ class Receipt(unittest.TestCase):
     def test_no_sticker_until_telegram_confirms_the_whole_brief(self):
         for result in ({"success": True}, {"success": False, "message_id": "17", "delivery": "partial"},
                        {"success": True, "message_id": "17", "raw_response": {"partial_overflow": True}},
+                       {"success": True, "message_id": "17", "raw_response": {"delivery_uncertain": True}},
+                       {"success": True, "message_id": "17", "raw_response": {"ambiguous": True}},
                        {"error": "Lost acknowledgment", "delivery": "uncertain"}):
             self.assertIsNone(self.observe(result), result)
+
+
+class Preload(unittest.TestCase):
+    def launch(self, boot, cli):
+        with tempfile.TemporaryDirectory(prefix="godspeed-preload-") as directory:
+            root = Path(directory)
+            (root / "hermes_cli").mkdir()
+            (root / "hermes_cli" / "main.py").write_text(cli, encoding="utf-8")
+            (root / "hermes_bootstrap.py").write_text(boot, encoding="utf-8")
+            original = root / "original.py"
+            original.write_text("import sys\nprint('original ' + ' '.join(sys.argv[1:]))\n", encoding="utf-8")
+            entry = os.path.join(NOTEBOOK, "assistant-files", "preload-cron-provider.py")
+            return subprocess.run([sys.executable, "-I", entry, directory, sys.executable,
+                                   str(original), "cron", "tick"], capture_output=True, text=True, timeout=30)
+
+    def test_input_reaches_the_original_executable_once_when_the_optional_interpreter_fails(self):
+        for boot, cli in (("import missing_boot_dependency", ""), ("", "import missing_cli_dependency")):
+            result = self.launch(boot, cli)
+            self.assertEqual((result.returncode, result.stdout.strip(), result.stderr), (0, "original cron tick", ""))
+
+    def test_does_not_run_the_original_executable_once_cli_main_has_started(self):
+        result = self.launch("", "def main():\n    print('started')\n    raise SystemExit(7)\n")
+        self.assertEqual((result.returncode, result.stdout.strip()), (7, "started"))
+
+    def test_does_not_run_the_original_executable_after_bootstrap_has_relaunched(self):
+        result = self.launch("class Relaunched(SystemExit):\n    relaunched = True\nraise Relaunched(8)\n", "")
+        self.assertEqual((result.returncode, result.stdout), (8, ""))
 
 
 if __name__ == "__main__":
