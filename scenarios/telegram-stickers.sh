@@ -442,7 +442,7 @@ for(const name of ["checked-morning-brief","checked-morning-fallback"]){
  assert.equal(run.fallback,fallback,name);
  assert.ok(run.checks.some(c=>c.check==="source-facts"),name);
  assert.ok(run.checks.some(c=>c.check==="plain-words-and-delivery"),name);
- for(const check of run.checks){assert.equal(check.health,true,name);assert.deepEqual(check.numbers,[1,2],name);}
+ for(const check of run.checks){assert.equal(check.health,true,name);assert.equal(check.currentNews,true,name);assert.deepEqual(check.numbers,[1,2],name);}
  const sent=run.events.filter(e=>e.kind==="sticker"||e.kind==="text");
  assert.deepEqual(sent.map(e=>e.kind),fallback?["text"]:["sticker","text"],name);
  if(!fallback){assert.equal(sent[0].tag,"morning");assert.equal(sent[0].silent,true);assert.match(run.kept,/The fictional library opened a new reading room/);}
