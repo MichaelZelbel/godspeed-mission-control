@@ -148,6 +148,12 @@ const CHAT_CHECK_LIMIT=8*60000;
 // The notebook edits Hermes schedules; it never runs a second scheduler. The
 // notebook's own record routines that Hermes has no job for (the watch sweep,
 // radar preparation and application) run beside it in `records`.
+// The prompt the starter recipe tells the assistant to write ("Follow the morning-brief recipe for this
+// mission control."), also as the assistant may have put it: in other words or another language, without
+// its full stop. One short sentence that names the recipe; a prompt of the owner's own ("Brief me", their
+// own instructions) names no recipe or says more, and stays theirs. A brief that is not recognised would be
+// made a second time beside it (review of #1608, 20 December 2026).
+const recipePrompt=prompt=>{const said=String(prompt||'').trim();return /morning-brief/i.test(said)&&said.length<=120&&!/[.!?]\s+\S/.test(said);};
 export class NativeScheduler{
  // Until 6 October 2026 these record routines never ran with the original
  // assistant: a watch topic was never read again, and radar work stayed
@@ -679,7 +685,7 @@ export class NativeScheduler{
   if(job.script===BRIEF_SCRIPT)return isManagedBriefScript(job,here,known);
   if(job.script)return false;
   return (isServerBriefJob(job,root)&&(known||String(job.prompt||'').includes('skills/morning-brief/SKILL.md')))
-   ||(isBriefJob(job)&&(known||(here&&job.name===BRIEF_JOB&&String(job.prompt||'').trim()==='Follow the morning-brief recipe for this mission control.')));
+   ||(isBriefJob(job)&&(known||(here&&job.name===BRIEF_JOB&&recipePrompt(job.prompt))));
  }
  async pauseDuplicateBriefs(preferred){
   const routines=readNotebookRoutines(this.store),jobs=hermesJobs(this.home).filter(job=>job.script===BRIEF_SCRIPT&&this.managedBrief(job,routines));

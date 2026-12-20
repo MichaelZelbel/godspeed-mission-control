@@ -819,6 +819,18 @@ test('Settings, Notifications moves a recipe brief over before it changes it',as
  assert.equal(briefs.length,1);assert.equal(briefs[0].script,BRIEF_SCRIPT);assert.equal(briefs[0].schedule.expr,'30 7 * * *');
 });
 
+// The assistant may write the recipe's prompt in its own words or another language; such a brief is still
+// the recipe's, so Settings moves it over and never makes a second brief beside it (review of #1608).
+test('Settings moves a recipe brief whose prompt the assistant put in its own words, and makes no second brief',async t=>{
+ for(const prompt of ['Follow the morning-brief recipe for this mission control','Run the morning-brief recipe.','Folge dem morning-brief-Rezept für diese Mission Control.']){
+  const {store,hermes,scheduler}=await withGoal(t);
+  hermes.write([...hermes.jobs(),{id:'old-brief',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt,script:null,skill:'morning-brief',no_agent:false,deliver:'local',workdir:store.root,enabled:true}]);
+  await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+  const briefs=hermes.jobs().filter(j=>j.name==='Morning brief');
+  assert.deepEqual(briefs.map(j=>[j.id,j.script]),[['old-brief',BRIEF_SCRIPT]],prompt);
+ }
+});
+
 test('a move of the recipe brief resumes safely after interruption and never enables a second sender',async t=>{
  const {store,hermes,scheduler,home}=await withGoal(t);
  const recipe=over=>({id:'old-brief',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt:'Follow the morning-brief recipe for this mission control.',script:null,skill:'morning-brief',no_agent:false,deliver:'local',workdir:store.root,enabled:true,...over});
