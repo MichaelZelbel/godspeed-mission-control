@@ -212,13 +212,13 @@ class Receipt(unittest.TestCase):
         record = self.provider.observe_morning_receipt(original)
         deliver = self.provider.wrap_delivery(
             lambda *a, **k: record("telegram", "4711", self.text if text is None else text, result), receipts_only=True)
-        with patch.object(self.provider.subprocess, "Popen") as launch:
+        with patch.dict(os.environ, {}, clear=True), patch.object(self.provider.subprocess, "Popen") as launch:
             deliver(self.job, self.text)
-            return launch.call_args
+            return launch.call_args.args[0] if launch.called else None
 
     def test_exact_intent_uses_original_words_and_complete_receipt(self):
         launch = self.observe({"success": True, "message_id": "17"})
-        self.assertEqual(launch.args[0][-2:], ["4711", hashlib.sha256(self.text.encode()).hexdigest()])
+        self.assertEqual(launch[-2:], ["4711", hashlib.sha256(self.text.encode()).hexdigest()])
 
     def test_receipt_must_confirm_the_exact_brief_with_or_without_the_stock_envelope(self):
         complete = {"success": True, "message_id": "17"}
