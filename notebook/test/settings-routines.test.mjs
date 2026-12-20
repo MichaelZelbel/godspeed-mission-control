@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';import {readMachineRecord,telegramInHermes,chatAppInHermes,OWNER_CHAT_KEY,STARTING_ROUTINES} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,ROUTINES_LABEL} from '../core/connection-names.mjs';
-import {cronCalendar,calendarCron,retimeWhat} from '../core/routine-times.mjs';import {enableKinds,readNotebookRoutines,rememberNotebookRoutine,writeNotebookRoutines,JOURNAL_JOB,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_SCRIPT,deliveryFor,CONNECTION_JOB,CONNECTION_WHAT} from '../core/notebook-routines.mjs';
+import {cronCalendar,calendarCron,retimeWhat} from '../core/routine-times.mjs';import {enableKinds,readNotebookRoutines,rememberNotebookRoutine,writeNotebookRoutines,JOURNAL_JOB,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_DELIVERY_SCRIPT,deliveryFor,CONNECTION_JOB,CONNECTION_WHAT} from '../core/notebook-routines.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {readArea} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
 import {acceptUpload} from '../core/phone-health.mjs';import {readConfigValue,godspeedHermesSettings} from '../core/hermes-config.mjs';
 import {stateDir,statePaths} from '../../third-party/addons/godspeed-workouts/lib/paths.mjs';import {saveKey} from '../../third-party/addons/godspeed-workouts/lib/keys.mjs';
@@ -791,6 +791,8 @@ test('a Morning brief the notebook made as the recipe becomes the script, at its
  const next='2026-12-21T06:15:00Z',previous='2026-12-20T06:15:00Z';
  jobs.push({id:'old-brief',name:'Morning brief',schedule:{kind:'cron',expr:'15 6 * * *'},schedule_display:'15 6 * * *',prompt:'Follow the morning-brief recipe for this mission control.',script:null,skill:'morning-brief',no_agent:false,deliver:'telegram',workdir:store.root,enabled:false,next_run_at:next,last_run_at:previous,last_status:'ok'});
  jobs.push({id:'theirs',name:'My own brief',schedule:{kind:'cron',expr:'0 9 * * *'},schedule_display:'0 9 * * *',prompt:'Brief me',script:null,skill:'morning-brief',no_agent:false,deliver:'local',workdir:'/somewhere/else',enabled:true});
+ const sameName={...jobs.at(-1),id:'same-name',name:'Morning brief',workdir:store.root};
+ jobs.push(sameName);
  hermes.write(jobs);rememberNotebookRoutine(store,{id:'old-brief',key:'morning-brief',name:'Morning brief',skill:'morning-brief'});
  const moved=await scheduler.followBrief();
  assert.equal(moved.length,1);
@@ -800,6 +802,7 @@ test('a Morning brief the notebook made as the recipe becomes the script, at its
  assert.equal(made.no_agent,true);assert.equal(made.skill,null);
  assert.ok(!hermes.calls.some(call=>call[1]==='create'&&call.includes(BRIEF_SCRIPT)));
  assert.ok(now.some(j=>j.id==='theirs'),'a brief of the owner\'s own stays');
+ assert.deepEqual(now.find(j=>j.id===sameName.id),sameName,'the same name, skill and folder do not make a custom prompt managed');
  assert.deepEqual(readNotebookRoutines(store).jobs.filter(e=>e.key==='morning-brief').map(e=>e.id),[made.id]);
  assert.deepEqual(await scheduler.followBrief(),[],'once');
 });
@@ -853,6 +856,56 @@ test('Enable routine reuses a paused managed morning brief and leaves a custom s
  assert.deepEqual(hermes.jobs().find(job=>job.id===custom.id),custom);
  assert.deepEqual(hermes.jobs().filter(job=>job.script===BRIEF_SCRIPT).map(job=>[job.id,job.enabled,job.deliver,job.schedule.expr,job.last_status]),[['managed',true,'telegram','30 7 * * *','ok']]);
  assert.ok(!hermes.calls.some(call=>call[1]==='create'&&call.includes(BRIEF_SCRIPT)));
+});
+
+test('Settings never resumes a custom same-name and same-skill morning brief',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ const custom={id:'custom',name:'Morning brief',skill:'morning-brief',workdir:store.root,prompt:'My own briefing instructions.',schedule:{kind:'cron',expr:'15 6 * * *'},deliver:'telegram',enabled:false,state:'paused'};
+ hermes.write([...hermes.jobs(),custom]);
+ assert.equal(scheduler.notificationJob('morning-brief'),null);
+ await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+ assert.deepEqual(hermes.jobs().find(job=>job.id===custom.id),custom);
+ assert.equal(scheduler.notificationJob('morning-brief').script,BRIEF_SCRIPT);
+ assert.equal(hermes.jobs().filter(job=>job.script===BRIEF_SCRIPT).length,1);
+});
+
+test('parallel Enable routine and Notifications requests share one morning brief creation',async t=>{
+ const {hermes,scheduler}=await withGoal(t);
+ let confirmCreate,releaseCreate,confirmBoth;
+ const created=new Promise(resolve=>{confirmCreate=resolve;});
+ const unblocked=new Promise(resolve=>{releaseCreate=resolve;});
+ const both=new Promise(resolve=>{confirmBoth=resolve;});
+ const make=scheduler.makeBrief.bind(scheduler);let requests=0,creates=0;
+ scheduler.makeBrief=(...args)=>{if(++requests===2)confirmBoth();return make(...args);};
+ scheduler.run=async(exe,args,options)=>{
+  if(args[1]==='create'&&args.includes(BRIEF_SCRIPT)){creates++;confirmCreate();await unblocked;}
+  return hermes.run(exe,args,options);
+ };
+ const enable=scheduler.control({kind:'morning-brief',at:'07:30'},{enable:true});
+ await created;
+ const notify=scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+ await both;
+ releaseCreate();
+ await Promise.all([enable,notify]);
+ assert.equal(creates,1);
+ assert.equal(hermes.jobs().filter(job=>job.script===BRIEF_SCRIPT).length,1);
+});
+
+test('the first tick after an interrupted in-place morning brief edit restores its companion routines',async t=>{
+ const {store,home,hermes,scheduler}=await withGoal(t);
+ const job={id:'legacy',name:'Morning brief',skill:'morning-brief',workdir:store.root,prompt:'Follow the morning-brief recipe for this mission control.',schedule:{kind:'cron',expr:'15 6 * * *'},deliver:'telegram',enabled:true};
+ hermes.write([...hermes.jobs(),job]);
+ scheduler.run=async(exe,args,options)=>{
+  const result=await hermes.run(exe,args,options);
+  if(args[1]==='edit'&&args[2]===job.id&&args.includes('--no-agent'))throw Error('Interrupted after commit');
+  return result;
+ };
+ await assert.rejects(scheduler.followBrief(),/Interrupted after commit/);
+ assert.ok(readNotebookRoutines(store).jobs.some(entry=>entry.id===job.id&&entry.key==='morning-brief'));
+ const restarted=new NativeScheduler(store,{home,executable:'hermes',device:'pc',run:hermes.run});
+ await restarted.tick();
+ assert.deepEqual(hermes.jobs().filter(row=>row.script===BRIEF_SCRIPT).map(row=>row.id),[job.id]);
+ for(const script of [BRIEF_COLLECT_SCRIPT,BRIEF_DELIVERY_SCRIPT])assert.equal(hermes.jobs().filter(row=>row.script===script).length,1);
 });
 
 test('a script brief already there takes the recipe brief\'s time, delivery and on or off before the recipe brief goes',async t=>{
