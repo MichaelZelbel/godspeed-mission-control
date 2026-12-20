@@ -246,20 +246,19 @@ test('the scheduled CLI distinguishes a checked fallback from a full brief, incl
   let stdout='',stderr='';child.stdout.on('data',c=>stdout+=c);child.stderr.on('data',c=>stderr+=c);
   child.on('close',status=>resolve({status,stdout,stderr}));
  });
- const first=await run(),saved=sentBrief(root,day);
+ const first=await run('--routine-status'),saved=sentBrief(root,day);
  assert.equal(first.status,4,first.stderr);
  assert.equal(saved.fallback,true);
  assert.equal(first.stdout,saved.text+'\n');
- for(const args of [['--failed','timeout'],['--today'],[]]){
-  const expected=args[0]==='--failed'?4:0;
+ for(const [args,expected,prints] of [[['--routine-status','--failed','timeout'],4,true],[['--failed','timeout'],0,true],[['--today'],0,true],[['--routine-status'],0,false],[[],0,false]]){
   const result=await run(...args);
   assert.equal(result.status,expected,result.stderr);
-  assert.equal(result.stdout,args.length?first.stdout:'');
+  assert.equal(result.stdout,prints?first.stdout:'');
  }
  // An install updated after it saved a fallback still has the repair item that identifies it.
  const {fallback,...previousFormat}=saved;
  fs.writeFileSync(path.join(sentFolder(root),day+'.json'),JSON.stringify(previousFormat));
- const older=await run('--failed','timeout');
+ const older=await run('--routine-status','--failed','timeout');
  assert.equal(older.status,4,older.stderr);
  assert.equal(older.stdout,first.stdout);
 });

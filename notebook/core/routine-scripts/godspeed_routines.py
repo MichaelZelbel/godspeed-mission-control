@@ -701,7 +701,7 @@ def brief(c):
     day = today(c)
     env = environment(c, day)
     try:
-        r = run([c["node"], c["brief"]], c, env, timeout=LIMIT)
+        r = run([c["node"], c["brief"], "--routine-status"], c, env, timeout=LIMIT)
     except subprocess.TimeoutExpired:
         return brief_failed(c, env, day, "timeout", None)
     if r.returncode in (0, BRIEF_FALLBACK_SAVED):
@@ -878,7 +878,7 @@ def brief_failed(c, env, day, kind, result):
         return went_wrong(c, "brief", day, result.stdout.strip())
     sentence = ""
     try:
-        k = run([c["node"], c["brief"], "--failed", kind], c, env, timeout=120)
+        k = run([c["node"], c["brief"], "--routine-status", "--failed", kind], c, env, timeout=120)
         if k.returncode in (0, BRIEF_FALLBACK_SAVED) and k.stdout.strip():
             # The day holds a brief this run wrote before it was stopped: it is delivered as the brief.
             if k.returncode == 0:

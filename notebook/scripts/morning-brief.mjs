@@ -40,7 +40,8 @@
 // the chat already shows it. --failed <kind> keeps and prints the sentence of a kind without writing a
 // brief: the routine's script calls it when this script itself crashed or ran out of time. When the
 // day already holds a brief written before that, --failed prints that brief instead.
-// Exit 4 tells the scheduled wrapper to deliver a checked fallback without a morning sticker.
+// The scheduled wrapper opts into exit 4 with --routine-status so it can deliver a checked
+// fallback without a morning sticker. Other callers keep the normal exit status for a saved brief.
 //
 // The AI is the notebook's own: the one connected in Settings (.godspeed/provider.json), else the
 // assistant the notebook was wired to (assistant.json), as the notebook's server chooses it.
@@ -68,10 +69,10 @@ const BRIEF_FALLBACK_SAVED=4;
 // How long a first writing may have taken for a brief whose sources changed to be written once more.
 export const RETRY_WITHIN_MS=20*60000;
 
-function printRecoveredBrief({text,kept,fallback}){
+function printRecoveredBrief({text,kept,fallback},routineStatus){
  process.stdout.write(text+'\n');
  if(!kept)process.exit(BRIEF_FAILED);
- process.exit(fallback?BRIEF_FALLBACK_SAVED:0);
+ process.exit(routineStatus&&fallback?BRIEF_FALLBACK_SAVED:0);
 }
 
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
@@ -188,25 +189,26 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
    if(!failedToday(store,briefNow()))process.stdout.write(words(briefLanguage(store),'chat.none-today')+'\n');
    process.exit(0);
   }
+  const routineStatus=process.argv.includes('--routine-status');
   const failedAt=process.argv.indexOf('--failed');
   if(failedAt>0){
    const kind=process.argv[failedAt+1];
    // A day that already holds a written brief keeps it, as the brief's own catch below does.
-   printRecoveredBrief(recordFailedBrief({store:new Store(root,{device:machineDevice(root).id}),kind:FAILURE_KINDS.includes(kind)?kind:'failed',now:briefNow()}));
+   printRecoveredBrief(recordFailedBrief({store:new Store(root,{device:machineDevice(root).id}),kind:FAILURE_KINDS.includes(kind)?kind:'failed',now:briefNow()}),routineStatus);
   }
   const today=process.argv.includes('--today');
   try{
    const {text,existing,notices,result}=await runMorningBrief({root,late:today?null:{}});
    if(text&&(today||!existing))process.stdout.write(text+'\n');
    for(const line of notices)console.error(line);
-   process.exit(!today&&result?.fallback?BRIEF_FALLBACK_SAVED:0);
+   process.exit(routineStatus&&!today&&result?.fallback?BRIEF_FALLBACK_SAVED:0);
   }catch(error){
    // The error's first line for the routine's log; the person gets the sentence on stdout.
    console.error(String(error?.message||error).split('\n')[0].slice(0,400));
    const store=new Store(root,{device:machineDevice(root).id});
    if(today){process.stdout.write(failureSentence(failureKind(error),briefLanguage(store),{provider:providerLabel(root)})+'\n');process.exit(BRIEF_FAILED);}
    // A brief written before the error stays the day's brief, and the run delivered it.
-   printRecoveredBrief(recordFailedBrief({store,error,now:briefNow()}));
+   printRecoveredBrief(recordFailedBrief({store,error,now:briefNow()}),routineStatus);
   }
  }catch(error){
   // One plain sentence: the routine's script shows it as the run's last line in Settings > Routines.

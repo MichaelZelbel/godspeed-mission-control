@@ -832,7 +832,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // given) and every mail it sorted. The briefs of the next seven days, while its items are kept, are not given them again (brief-collect.mjs briefCollection).
  const citedItems=new Set(rendered?.cited||[]),sortedItems=new Set(rendered?.sorted||[]);
  const toldItems=context.collection.items.filter(item=>sortedItems.has(item.id)||citedItems.has(item.id)&&(!item.link||citedLinks.has(item.link)));
- const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',fallback:!!fallback,cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
+ const sentRecord={day:today,created_at:new Date().toISOString(),text:draft,delivery:'notebook',...(fallback?{fallback:true}:{}),cited:context.collection.items.map(item=>({id:item.id,source:item.source})),told:toldItems.map(item=>({id:item.id,source:item.source})),evidence:{...context},drafts:{rejected:drafts.rejected,cut:[...drafts.cut,...(drafts.changes||[])],reasons:[...new Set([...allReasons,...(fallback?.refusals||[])])]}};
  await store.waitForWriter();
  // A draft whose sources changed while it was written is not saved: a receipt says what changed, and the
  // routine writes the brief once more from fresh sources (scripts/morning-brief.mjs).
