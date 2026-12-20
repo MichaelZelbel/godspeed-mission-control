@@ -640,7 +640,15 @@ export class NativeScheduler{
  // the notebook's record of it could name the cleanup. Only this maker gives Hermes the brief's
  // script. The folder is not compared: Hermes keeps it with its links resolved (cron/jobs.py,
  // _normalize_workdir), so it can read differently from this notebook's folder.
+ briefCreation=null;
  async makeBrief(schedule,title){
+  if(this.briefCreation)return this.briefCreation;
+  const existing=this.notificationJob('morning-brief');
+  if(existing?.script===BRIEF_SCRIPT)return existing.id;
+  this.briefCreation=this.createBrief(schedule,title);
+  try{return await this.briefCreation;}finally{this.briefCreation=null;}
+ }
+ async createBrief(schedule,title){
   const root=this.store.root,installation=this.store.get('settings','installation'),timezone=installation?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone;
   writeRoutineFiles(this.home,this.workoutsFiles({root,timezone}));
   const known=enableKind('morning-brief'),name=title||known.label,delivery=deliveryFor(installation,{telegram:telegramInHermes(this.home)}),before=new Set(hermesJobs(this.home).map(j=>j.id));
@@ -671,7 +679,7 @@ export class NativeScheduler{
   if(job.script===BRIEF_SCRIPT)return known||(here&&[BRIEF_JOB,'morning-brief'].includes(job.name));
   if(job.script)return false;
   return (isServerBriefJob(job,root)&&(known||String(job.prompt||'').includes('skills/morning-brief/SKILL.md')))
-   ||(isBriefJob(job)&&(known||(here&&job.name===BRIEF_JOB)));
+   ||(isBriefJob(job)&&(known||(here&&job.name===BRIEF_JOB&&String(job.prompt||'').trim()==='Follow the morning-brief recipe for this mission control.')));
  }
  saveBriefHandoff(handoff){
   const routines=readNotebookRoutines(this.store);
@@ -729,12 +737,14 @@ export class NativeScheduler{
     await this.finishBriefHandoff(pending);
     continue;
    }
+   const known=enableKind('morning-brief');
+   // Ownership survives an interruption after Hermes commits its edit but before the notebook
+   // starts the companion routines. An owned legacy ID is safe to retry if the edit never ran.
+   rememberNotebookRoutine(this.store,{id:job.id,key:'morning-brief',name:job.name||known.label,skill:'morning-brief',what:known.what});
    writeRoutineFiles(this.home,this.workoutsFiles());
    await this.command(['edit',job.id,'--script',BRIEF_SCRIPT,'--no-agent','--clear-skills','--failure-deliver','local']);
    const made=hermesJobs(this.home).find(row=>row.id===job.id&&row.script===BRIEF_SCRIPT&&row.no_agent===true);
    if(!made)throw Error('Hermes did not convert the morning brief');
-   const known=enableKind('morning-brief');
-   rememberNotebookRoutine(this.store,{id:made.id,key:'morning-brief',name:made.name||known.label,skill:'morning-brief',what:known.what});
    this.writePromise({kind:'brief',name:made.name||known.label,what:known.what,schedule});
    existing=made.id;moved.push(made.id);
   }
@@ -773,7 +783,7 @@ export class NativeScheduler{
  async followBeside(spec,{make=false}={}){
   const root=path.resolve(this.store.root),mine=readNotebookRoutines(this.store),jobs=hermesJobs(this.home);
   const here=j=>typeof j.workdir==='string'&&path.resolve(j.workdir)===root,briefIds=new Set(mine.jobs.filter(e=>e.key==='morning-brief').map(e=>e.id));
-  const brief=jobs.find(j=>j.script===BRIEF_SCRIPT&&briefIds.has(j.id))||jobs.find(j=>j.script===BRIEF_SCRIPT&&here(j));
+  const brief=jobs.find(j=>j.script===BRIEF_SCRIPT&&briefIds.has(j.id))||jobs.find(j=>j.script===BRIEF_SCRIPT&&this.managedBrief(j,mine));
   const entry=mine.jobs.find(e=>e.key===spec.key);
   const job=(entry&&jobs.find(j=>j.id===entry.id))||jobs.find(j=>j.script===spec.script&&here(j));
   const remember=record=>{const after=readNotebookRoutines(this.store);writeNotebookRoutines(this.store,{...after,jobs:[...after.jobs.filter(e=>e.key!==spec.key),...(record?[record]:[])]});};
@@ -841,8 +851,8 @@ export class NativeScheduler{
  // resumes it at that time; off pauses it. Where they arrive is Routine delivery's.
  // {daily:{enabled,time}, weekly:{enabled,day,time}}, day 0 (Sunday) to 6.
  notificationJob(skill){
-  const mine=new Set(readNotebookRoutines(this.store).jobs.map(j=>j.id)),root=this.store.root;
-  const jobs=hermesJobs(this.home).filter(j=>skill==='morning-brief'?isBriefJob(j):[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes(skill));
+  const routines=readNotebookRoutines(this.store),mine=new Set(routines.jobs.map(j=>j.id)),root=this.store.root;
+  const jobs=hermesJobs(this.home).filter(j=>skill==='morning-brief'?this.managedBrief(j,routines):[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes(skill));
   return jobs.find(j=>mine.has(j.id))||jobs.find(j=>typeof j.workdir==='string'&&path.resolve(j.workdir)===path.resolve(root))||jobs[0]||null;
  }
  notifications(){
