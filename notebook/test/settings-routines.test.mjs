@@ -30,6 +30,7 @@ function fakeHermes(home){
    write(jobs);
   }
   if(verb==='pause'||verb==='resume'){const job=jobs.find(j=>j.id===rest[0]);job.enabled=verb==='resume';job.state=job.enabled?'scheduled':'paused';if(job.enabled)job.paused_at=null;write(jobs);}
+  if(verb==='cancel'){const job=jobs.find(j=>j.id===rest[0]);delete job.fire_claim;write(jobs);}
   if(verb==='remove')write(jobs.filter(j=>j.id!==rest[0]));
   return {stdout:''};
  };
@@ -867,6 +868,30 @@ test('Settings never resumes a custom same-name and same-skill morning brief',as
  assert.deepEqual(hermes.jobs().find(job=>job.id===custom.id),custom);
  assert.equal(scheduler.notificationJob('morning-brief').script,BRIEF_SCRIPT);
  assert.equal(hermes.jobs().filter(job=>job.script===BRIEF_SCRIPT).length,1);
+});
+
+test('Settings and Routines keep one existing managed script active without losing older run history',async t=>{
+ const {store,hermes,scheduler}=await withGoal(t);
+ const older={id:'older',name:'Morning brief',script:BRIEF_SCRIPT,workdir:store.root,schedule:{kind:'cron',expr:'15 6 * * *'},deliver:'telegram',enabled:false,state:'paused',last_status:'ok',last_run_at:'2026-12-19T06:15:00Z'};
+ const installed={...older,id:'installed',schedule:{kind:'cron',expr:'30 7 * * *'},enabled:true,state:'scheduled',last_run_at:'2026-12-20T07:30:00Z'};
+ const custom={...installed,id:'custom',name:'My own brief',script:'my-own.py'};
+ hermes.write([...hermes.jobs(),older,installed,custom]);
+ for(const job of [older,installed])rememberNotebookRoutine(store,{id:job.id,key:'morning-brief',name:job.name});
+ await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+ assert.equal(scheduler.notificationJob('morning-brief').id,installed.id);
+ assert.deepEqual(hermes.jobs().find(job=>job.id===older.id),older,'the old paused ID is left as history');
+ // A pre-upgrade race can also leave both already enabled. Pause and fence the extra claim.
+ hermes.write(hermes.jobs().map(job=>job.id===older.id?{...job,enabled:true,state:'scheduled',fire_claim:{at:'2026-12-20T06:15:01Z'}}:job));
+ await scheduler.followBrief();
+ assert.ok(hermes.calls.some(call=>call[1]==='cancel'&&call[2]===older.id));
+ assert.deepEqual(hermes.jobs().find(job=>job.id===older.id),older);
+ await assert.rejects(scheduler.control({id:older.id,paused:false}),/Use the morning brief in Settings/);
+ assert.throws(()=>scheduler.startRun(older.id),/Use the morning brief in Settings/);
+ await scheduler.setNotifications({daily:{enabled:false,time:'07:30'}});
+ assert.equal(scheduler.notificationJob('morning-brief').id,installed.id,'Settings keeps the same brief even when both are paused');
+ await scheduler.setNotifications({daily:{enabled:true,time:'07:30'}});
+ assert.deepEqual(hermes.jobs().filter(job=>job.script===BRIEF_SCRIPT&&job.enabled).map(job=>job.id),[installed.id]);
+ assert.deepEqual(hermes.jobs().find(job=>job.id===custom.id),custom);
 });
 
 test('parallel Enable routine and Notifications requests share one morning brief creation',async t=>{

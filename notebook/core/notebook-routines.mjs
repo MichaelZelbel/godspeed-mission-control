@@ -59,6 +59,11 @@ export function deliveryFor(installation,{telegram=false}={}){
 export const BRIEF_JOB='Morning brief';
 export const BRIEF_SCRIPT='godspeed-morning-brief.py';
 export const isBriefJob=j=>!!j&&(j.script===BRIEF_SCRIPT||[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes('morning-brief'));
+export const isManagedBriefScript=(job,here,remembered)=>job.script===BRIEF_SCRIPT&&(remembered||(here&&[BRIEF_JOB,'morning-brief'].includes(job.name)));
+export function preferredBriefScript(jobs,preferredId){
+ const active=jobs.filter(job=>job.enabled!==false&&job.state!=='paused'&&!job.paused_at);
+ return active.find(job=>job.id===preferredId)||active[0]||jobs.find(job=>job.id===preferredId)||jobs[0]||null;
+}
 // THE BRIEF COLLECTION (2.0.0-beta.44, #1449; scripts/brief-collect.mjs, core/brief-items.mjs). A
 // script routine made beside the script brief, half an hour before it, that reads every source of
 // the brief into the list kept on this computer, so the brief is written from what was collected and

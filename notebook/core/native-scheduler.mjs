@@ -12,7 +12,7 @@ import {starterBorn,adoptedMissionControl} from './starter-workspace.mjs';
 import {setHermesTimezone} from './hermes-config.mjs';
 import {FLAG,STARTING_ROUTINES,routineFiles,writeRoutineFiles,prepareCheckIn,saveRoutineResults,readMachineRecord,writeMachineRecord,telegramInHermes,chatAppInHermes,routineStatus,ownRoutines,metAt,noteHermesMet,cityFiledFirst,OWN_ROUTINES_RULE} from './starting-routines.mjs';
 import {cronOf,cronCalendar,calendarCron,retimeWhat,isTalkGate,isCoachTick,talkArea,moveTalk} from './routine-times.mjs';
-import {readNotebookRoutines,rememberNotebookRoutine,enableKind,deliveryFor,journalWanted,journalOnTheClock,JOURNAL_JOB,JOURNAL_SCRIPT,JOURNAL_WHAT,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,CHAT_TIDY_SCHEDULE,CHAT_TIDY_WHAT,writeNotebookRoutines,BRIEF_JOB,BRIEF_SCRIPT,isBriefJob,CONNECTION_JOB,CONNECTION_SCRIPT,CONNECTION_WHAT,MAIL_COUNT_JOB,MAIL_COUNT_SCRIPT,MAIL_COUNT_WHAT,WORKOUTS_JOB,WORKOUTS_SCRIPT,WORKOUTS_WHAT,NOTICES_JOB,NOTICES_SCRIPT,NOTICES_WHAT} from './notebook-routines.mjs';
+import {readNotebookRoutines,rememberNotebookRoutine,enableKind,deliveryFor,journalWanted,journalOnTheClock,JOURNAL_JOB,JOURNAL_SCRIPT,JOURNAL_WHAT,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,CHAT_TIDY_SCHEDULE,CHAT_TIDY_WHAT,writeNotebookRoutines,BRIEF_JOB,BRIEF_SCRIPT,isBriefJob,isManagedBriefScript,preferredBriefScript,CONNECTION_JOB,CONNECTION_SCRIPT,CONNECTION_WHAT,MAIL_COUNT_JOB,MAIL_COUNT_SCRIPT,MAIL_COUNT_WHAT,WORKOUTS_JOB,WORKOUTS_SCRIPT,WORKOUTS_WHAT,NOTICES_JOB,NOTICES_SCRIPT,NOTICES_WHAT} from './notebook-routines.mjs';
 import {BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,BRIEF_COLLECT_WHAT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,BRIEF_DELIVERY_WHAT,BRIEF_DELIVERY_MINUTES,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT,EVENING_CHECK_WHAT,EVENING_CHECK_SCHEDULE,BRIEF_MISSES_JOB,BRIEF_MISSES_SCRIPT,BRIEF_MISSES_WHAT} from './notebook-routines.mjs';
 import {holdQueuedNotices} from './notices.mjs';
 import {certifyRoutineRuns} from './background-reports.mjs';
@@ -667,11 +667,27 @@ export class NativeScheduler{
  managedBrief(job,mine=readNotebookRoutines(this.store)){
   const root=path.resolve(this.store.root),here=typeof job.workdir==='string'&&path.resolve(job.workdir)===root;
   const known=mine.jobs.some(entry=>entry.key==='morning-brief'&&entry.id===job.id);
-  if(job.script===BRIEF_SCRIPT)return known||(here&&[BRIEF_JOB,'morning-brief'].includes(job.name));
+  if(job.script===BRIEF_SCRIPT)return isManagedBriefScript(job,here,known);
   if(job.script)return false;
   return (isServerBriefJob(job,root)&&(known||String(job.prompt||'').includes('skills/morning-brief/SKILL.md')))
    ||(isBriefJob(job)&&(known||(here&&job.name===BRIEF_JOB&&String(job.prompt||'').trim()==='Follow the morning-brief recipe for this mission control.')));
  }
+ async pauseDuplicateBriefs(preferred){
+  const routines=readNotebookRoutines(this.store),jobs=hermesJobs(this.home).filter(job=>job.script===BRIEF_SCRIPT&&this.managedBrief(job,routines));
+  if(jobs.length<2)return;
+  const keep=jobs.find(job=>job.id===preferred)||preferredBriefScript(jobs,routines.briefSenderId);
+  if(routines.briefSenderId!==keep.id)writeNotebookRoutines(this.store,{...routines,briefSenderId:keep.id});
+  for(const duplicate of jobs.filter(job=>job.id!==keep.id)){
+   if(!pausedJob(duplicate))await this.command(['pause',duplicate.id]);
+   const stopped=hermesJobs(this.home).find(job=>job.id===duplicate.id);
+   if(stopped?.fire_claim||stopped?.run_claim)await this.command(['cancel',duplicate.id,'--reason','Replaced duplicate Godspeed morning brief']);
+  }
+ }
+ duplicateBrief(id){
+  const routines=readNotebookRoutines(this.store),jobs=hermesJobs(this.home).filter(job=>job.script===BRIEF_SCRIPT&&this.managedBrief(job,routines));
+  return jobs.some(job=>job.id===id)&&preferredBriefScript(jobs,routines.briefSenderId)?.id!==id;
+ }
+ requireBriefSender(id){if(id&&this.duplicateBrief(id))throw Error('Use the morning brief in Settings to resume or run it.');}
  saveBriefHandoff(handoff){
   const routines=readNotebookRoutines(this.store);
   if(handoff)routines.briefHandoff=handoff;
@@ -714,10 +730,11 @@ export class NativeScheduler{
  }
  async moveBriefJobs(){
   const handoff=readNotebookRoutines(this.store).briefHandoff;
+  await this.pauseDuplicateBriefs(handoff?.replacement);
   if(handoff)await this.finishBriefHandoff(handoff);
   const mine=readNotebookRoutines(this.store),all=hermesJobs(this.home).filter(job=>this.managedBrief(job,mine));
   const moved=[],root=path.resolve(this.store.root);
-  let existing=all.find(job=>job.script===BRIEF_SCRIPT)?.id;
+  let existing=preferredBriefScript(all.filter(job=>job.script===BRIEF_SCRIPT),mine.briefSenderId)?.id;
   for(const job of all.filter(job=>job.script!==BRIEF_SCRIPT)){
    const schedule=briefSchedule(job);
    if(!schedule)continue;
@@ -773,8 +790,8 @@ export class NativeScheduler{
  }
  async followBeside(spec,{make=false}={}){
   const root=path.resolve(this.store.root),mine=readNotebookRoutines(this.store),jobs=hermesJobs(this.home);
-  const here=j=>typeof j.workdir==='string'&&path.resolve(j.workdir)===root,briefIds=new Set(mine.jobs.filter(e=>e.key==='morning-brief').map(e=>e.id));
-  const brief=jobs.find(j=>j.script===BRIEF_SCRIPT&&briefIds.has(j.id))||jobs.find(j=>j.script===BRIEF_SCRIPT&&this.managedBrief(j,mine));
+  const here=j=>typeof j.workdir==='string'&&path.resolve(j.workdir)===root;
+  const brief=preferredBriefScript(jobs.filter(j=>j.script===BRIEF_SCRIPT&&this.managedBrief(j,mine)),mine.briefSenderId);
   const entry=mine.jobs.find(e=>e.key===spec.key);
   const job=(entry&&jobs.find(j=>j.id===entry.id))||jobs.find(j=>j.script===spec.script&&here(j));
   const remember=record=>{const after=readNotebookRoutines(this.store);writeNotebookRoutines(this.store,{...after,jobs:[...after.jobs.filter(e=>e.key!==spec.key),...(record?[record]:[])]});};
@@ -844,6 +861,7 @@ export class NativeScheduler{
  notificationJob(skill){
   const routines=readNotebookRoutines(this.store),mine=new Set(routines.jobs.map(j=>j.id)),root=this.store.root;
   const jobs=hermesJobs(this.home).filter(j=>skill==='morning-brief'?this.managedBrief(j,routines):[j.skill,...(Array.isArray(j.skills)?j.skills:[])].includes(skill));
+  if(skill==='morning-brief')return preferredBriefScript(jobs.filter(job=>job.script===BRIEF_SCRIPT),routines.briefSenderId)||jobs[0]||null;
   return jobs.find(j=>mine.has(j.id))||jobs.find(j=>typeof j.workdir==='string'&&path.resolve(j.workdir)===path.resolve(root))||jobs[0]||null;
  }
  notifications(){
@@ -1008,7 +1026,7 @@ export class NativeScheduler{
    const jobs=hermesJobs(this.home);
    for(const entry of away.jobs){
     const job=jobs.find(j=>j.id===entry?.id);
-    try{if(job&&pausedJob(job)){await this.command(['resume',job.id]);resumed.push(job.id);}away={...away,jobs:away.jobs.filter(j=>j!==entry)};}
+    try{if(job&&pausedJob(job)&&!this.duplicateBrief(job.id)){await this.command(['resume',job.id]);resumed.push(job.id);}away={...away,jobs:away.jobs.filter(j=>j!==entry)};}
     catch(error){try{this.onFailure?.(error);}catch{}}
    }
    if(away.jobs.length)writeAway(this.store,away);else fs.rmSync(awayFile(this.store),{force:true});
@@ -1086,6 +1104,7 @@ export class NativeScheduler{
  startRun(id,{by='run-now'}={}){
   this.requireOwner('Run the routine');
   if(id&&!nativeJobs(this.home,this.device).some(j=>j.id===id))throw Error('Choose an existing Hermes task');
+  this.requireBriefSender(id);
   const release=this.lifecycle.acquire('routine run');
   if(!release){try{this.saveRunDiagnostic({id:'rejected-'+randomUUID(),at:new Date(this.now()).toISOString(),admitted:false,lifecycle_owner:this.lifecycle.reason,requested_job:id||null});}catch{}throw Error('The assistant is updating or another routine is already running.');}
   const args=id?['run',id]:['tick'],diagnosticId='run-'+randomUUID(),command=this.routineCommand(args),evidencePaths=routineRunEvidencePaths({workspace:this.store.root,home:this.home});
@@ -1108,6 +1127,7 @@ export class NativeScheduler{
  recordRunDiagnostic(id,fields){if(!id)return;try{this.updateRunDiagnostic(id,fields);}catch(error){try{this.onFailure?.(error);}catch{}}}
  async runNow(id,{diagnosticId=null,command=null,evidencePaths=routineRunEvidencePaths({workspace:this.store.root,home:this.home})}={}){
   this.requireOwner('Run the routine');
+  this.requireBriefSender(id);
   const runCommand=command||this.routineCommand(id?['run',id]:['tick']),started=child=>this.recordRunDiagnostic(diagnosticId,{child:{pid:child?.pid??null,tree:child?.tree??null}});
   const work=id?(()=>{if(!nativeJobs(this.home,this.device).some(j=>j.id===id))throw Error('Choose an existing Hermes task');return this.runRoutineCommand(runCommand,{timeout:this.tickLimit,onStart:started,detail:true});})():this.runRoutineCommand(runCommand,{timeout:this.tickLimit,onStart:started,detail:true});
   let result;
@@ -1136,7 +1156,7 @@ export class NativeScheduler{
    // routine made meanwhile can be (ticket 29), and which "Run now" would then run instead of the brief.
    if(brief){
     const name=input.title||known.label,schedule=daily?daily.minute+' '+daily.hour+' * * *':Math.ceil(input.interval_ms/60000)+'m';
-    const managed=jobs.find(job=>job.script===BRIEF_SCRIPT&&this.managedBrief(job,mine));
+    const managed=preferredBriefScript(jobs.filter(job=>job.script===BRIEF_SCRIPT&&this.managedBrief(job,mine)),mine.briefSenderId);
     let id=managed?.id;
     if(managed){
      rememberNotebookRoutine(this.store,{id,key:'morning-brief',name:input.title||managed.name||known.label,skill:'morning-brief',what:known.what});
@@ -1175,6 +1195,7 @@ export class NativeScheduler{
   const timed=input?.calendar&&typeof input.id==='string'?hermesJobs(this.home).find(j=>j.id===input.id):null;
   if(timed){
    this.requireOwner('Change the routine');
+   if(input.paused===false)this.requireBriefSender(input.id);
    const row=await this.retime(timed,input.calendar);
    if(typeof input.paused==='boolean'&&input.paused!==(row?.paused===true))await this.command([input.paused?'pause':'resume',input.id]);
    await this.followCollectionQuietly();
@@ -1184,6 +1205,7 @@ export class NativeScheduler{
   // control, which keeps an uncertain delivery from being resumed.
   if(this.records&&typeof input?.id==='string'&&!nativeJobs(this.home,this.device).some(j=>j.id===input.id)&&this.store.get('jobs',input.id)){const {controlRoutine}=await import('./jobs/routine-control.mjs');return controlRoutine(this.store,{id:input.id,paused:input.paused});}
   if(typeof input.paused!=='boolean'||!nativeJobs(this.home,this.device).some(j=>j.id===input.id))throw Error('Choose whether to pause an existing Hermes task');
+  if(!input.paused)this.requireBriefSender(input.id);
   await this.command([input.paused?'pause':'resume',input.id]);await this.followCollectionQuietly();return nativeJobs(this.home,this.device).find(j=>j.id===input.id);
  }
 }
