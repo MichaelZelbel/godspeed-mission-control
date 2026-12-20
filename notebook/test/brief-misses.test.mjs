@@ -42,8 +42,8 @@ function fakeHermes(t,root,{feeds={},answers=()=>({})}={}){
  fs.mkdirSync(path.dirname(reader),{recursive:true});fs.writeFileSync(reader,'# stand-in for the rss-feeds skill\n');
  const clock={ms:NOW.getTime()},calls={feed:[],search:[]};
  const run=async(executable,args,options={})=>{
-  if(args[0]==='-I'&&args[1]===reader){
-   const [,url]=args.slice(2);calls.feed.push(url);const feed=feeds[url];
+  if(args[0]==='-I'&&String(args[1]).endsWith('brief-feed.py')&&args[2]===reader){
+   const [,url]=args.slice(3);calls.feed.push(url);const feed=feeds[url];
    return feed?{code:0,stdout:JSON.stringify({format:'rss',title:feed.title,url:feed.url,entries:[]}),stderr:''}:{code:1,stdout:'',stderr:'no feed found at '+url+'; tried 9 candidates\n'};
   }
   if(args[0]==='-I'&&String(args[1]).endsWith('web-search.py')){

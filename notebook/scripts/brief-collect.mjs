@@ -26,6 +26,7 @@ import {toldOn} from '../core/brief-sent.mjs';
 import {collectorFor,DEFAULT_TIMEOUT_MS} from '../core/brief-collectors.mjs';
 import {prepareMailSources} from '../core/brief-mail.mjs';
 import {sweepCalendars} from '../core/brief-calendar.mjs';
+import {collectPublisherDates} from '../core/brief-world.mjs';
 
 // How much longer than the longest source a caller waits for a running collection.
 export const LOCK_MARGIN_MS=5000;
@@ -109,6 +110,7 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
    latest[run.source]=entry;results.push(entry);
   }
   writeStatus(store.root,latest);
+  try{await collectPublisherDates({store,today,only});}catch(error){console.error('The brief could not keep its publisher dates: '+sentence(error));}
   return {ran:true,busy:false,results};
  }finally{lock.release();}
 }

@@ -128,12 +128,15 @@ export function worldView(world,collected=[]){
    const note=[area.name,story.independent+' independent '+(story.independent===1?'outlet':'outlets'),
     arr(story.countries).length?'countries: '+story.countries.join(', '):null,story.primary?'the maker\'s own announcement':null,
     story.big?'widely reported':null,story.changed==='wider'?'reported more widely since the brief told it':story.changed==='maker'?'the maker announced it since the brief told it':null].filter(Boolean).join('; ');
-   const item={id:story.key,source:'world',kind:'story',at:story.first_seen,from:story.from||first?.outlet||null,what:plainText(raw?.what||story.title)};
+   const item={id:story.key,source:'world',kind:'story',at:first?.published_at||null,
+    published_at:first?.published_at||null,publication_day:first?.publication_day||null,publication_source:first?.publication_source||null,
+    found_at:first?.found_at||null,freshness:first?.freshness||'background',
+    from:story.from||first?.outlet||null,what:plainText(raw?.what||story.title)};
    if(first?.link)item.link=first.link;
    item.note=note;
    items.push(item);ids.push(story.key);
   }
-  areas.push({area:area.area,name:area.name,stake:area.stake??null,coverage:area.coverage||'ok',failed_sources:arr(area.failed_sources),quiet:!!area.quiet,more:Number(area.more)||0,stories:ids});
+  areas.push({area:area.area,name:area.name,stake:area.stake??null,coverage:area.coverage||'ok',failed_sources:arr(area.failed_sources),unverified_sources:arr(area.unverified_sources),quiet:!!area.quiet,more:Number(area.more)||0,stories:ids});
  }
  return {areas,items};
 }
@@ -519,7 +522,7 @@ export function checkContext({draft,cited=[],items=[],links=[],records=new Map()
  });
  let notebook=arr(cited).map(String).filter(id=>records.has(id)).map(id=>({id,...records.get(id)}));
  const program_lines=arr(programLines).map(p=>({line:str(p?.line),from:str(p?.from)})).filter(p=>p.line);
- const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),quiet:!!a?.quiet}));
+ const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),unverified_sources:arr(a?.unverified_sources),quiet:!!a?.quiet}));
  const make=()=>({draft,items:given,notebook,calendar,language,program_lines,world:areas,...extra});
  while(callTokens({kind,context:make(),contract},provider)>budget&&(given.length||notebook.length)){if(given.length)given=given.slice(0,-1);else notebook=notebook.slice(0,-1);}
  return make();

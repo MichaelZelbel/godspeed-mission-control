@@ -4,11 +4,12 @@ import {briefCollection} from '../scripts/brief-collect.mjs';
 import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
-import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords} from './brief-language.mjs';
+import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth} from './brief-language.mjs';
 import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
+import {publicationTime} from './brief-publication.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
@@ -346,16 +347,28 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // the JSON shape of brief-shape.mjs, which the program checks and renders. A world that cannot be read costs
  // the world part, not the morning.
  let world=null;
- try{world=worldForBrief({store,items:collection.items,status:collection.sources,now});}catch(error){console.error('The world part of the brief could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
+ try{world=worldForBrief({store,items:collection.items,status:collection.sources,now,since:context.news_pool.search_start});}catch(error){console.error('The world part of the brief could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  const worldPart=worldView(world,collection.items);
+ const originalNews=new Set(news.links);
+ for(const item of worldPart.items){
+  if(item.link&&item.freshness==='fresh')originalNews.add(item.link);
+  if(item.link&&item.freshness==='background')originalNews.delete(item.link);
+ }
+ context.news_pool.fresh=originalNews.size;
  // An older watch item (#387) carries its age in its note for the writer; the program labels it as well (ensureAgeLabels below).
- const ageOf=new Map([...context.watch_findings,...context.source_receipts].filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
- const aged=item=>{const label=item.kind==='watch'&&item.link?ageOf.get(item.link):null;return label?{...item,note:[item.note,label].filter(Boolean).join('; ')}:item;};
+ const watchEvidence=[...context.source_receipts,...context.watch_findings];
+ const ageOf=new Map(watchEvidence.filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
+ const publicationOf=new Map(watchEvidence.map(record=>[newsLink(record),publicationTime(record.published||record.comparison?.published)]).filter(([link,date])=>link&&date));
+ const aged=item=>{
+  if(item.kind!=='watch')return item;
+  const published_at=publicationOf.get(item.link)||null,label=ageOf.get(item.link);
+  return {...item,observed_at:item.at,published_at,note:[item.note,label,!published_at?'Observed change or page read. Publication date is unconfirmed.':null].filter(Boolean).join('; ')||null};
+ };
  const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)).map(writerItem).map(aged),...worldPart.items];
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);
  const sentenceEnd=text=>/[.!?。！？।]$/.test(text)?text:text+w('punct.end');
- const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint'))};
+ const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)})};
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
@@ -479,7 +492,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const ownLines=context.charm_line?' The line "'+context.charm_line+'" is the person\'s own Charm Challenge count: they started it themselves, the program writes it and checks it word for word. Never fail the draft because of that line; judge the rest of the note.':'';
  // The program's own lines are named to the checks in program_lines, each with what it is written from
  // (programLinesIn below): until 13 December 2026 this sentence named due_lines, which no check was given.
- const programNote=' program_lines lists the lines of the draft the program wrote itself from the owner\'s own records, each with what it is written from: they are not the writer\'s claims, so never fail the draft because of one of them and never return a finding for one; judge the rest of the note. world gives each of the owner\'s areas as the program read it today: a world line that calls an area quiet is supported when world says that area is quiet.';
+ const programNote=' program_lines lists the lines of the draft the program wrote itself from the owner\'s own records, each with what it is written from: they are not the writer\'s claims, so never fail the draft because of one of them and never return a finding for one; judge the rest of the note. world gives each of the owner\'s areas as the program read it today: a world line that calls an area quiet is supported when world says that area is quiet. For a world story, freshness background rules out claiming that the source or its event is new. Use published_at for publication claims and found_at only for discovery. The citation\'s dated background label was supplied by the program; fail the writer claim if it contradicts that label.';
  const doneNote=(context.done_line?' The line "'+context.done_line+'" is written by the program from the work records whose recorded check passed (work); never fail the draft because of that line.':'')+(context.due_lines.length?' The date lines in program_lines are written by the program from the deadline reminders said today; never fail the draft because of them.':'')+(context.next_line?' The line "'+context.next_line+'" is written by the program from the first choice of today’s daily round (current_decision); never fail the draft because of that line.':'')+(misses.length?' The lines that begin with "'+missOpening(language)+'" are written by the program from the weekly count of missed stories; never fail the draft because of them.':'')
   // The language and the weekdays are the program's (brief-language.mjs): a model that judged a weekday itself
   // refused a correct one on a real install, and its rewrite was refused for the opposite reason.
@@ -776,7 +789,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // adds the missing decision or news must pass every check; a brief still thin says so and why,
  // where the installation had sources or decisions to fill it. A repair that passes its checks
  // but leaves the brief thin is recorded as 'still-thin', never 'passed' (#412).
- let thin=thinCheck(draft,context),thinRepair='not-applicable',thinProblem=null;
+ const checkThin=text=>thinCheck(text,{...context,world_items:worldPart.items});
+ let thin=checkThin(draft),thinRepair='not-applicable',thinProblem=null;
  if(thin.thin&&!fallback&&(thin.missing_actions.length||thin.missing_news.length)){
   thinRepair='failed';
   // The news it lacks, as the ids of the items the writer was given; never the pages' text a second time.
@@ -791,7 +805,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
     const repaired=cutProgramRefusals(doneFirst(withDates(withNext(cutUnknownHealth(rendered.text,'text',health).text)))).text;
     if(!codeGate(repaired).length){
      const facts=await verify(repaired,'source-facts'),reader=await verify(repaired,'plain-words-and-delivery');
-     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=repaired;check=facts.receipt;deliveryCheck=reader.receipt;thin=thinCheck(draft,context);thinRepair=thin.thin?'still-thin':'passed';kept=true;}
+     if(facts.verdict.passed===true&&reader.verdict.passed===true){draft=repaired;check=facts.receipt;deliveryCheck=reader.receipt;thin=checkThin(draft);thinRepair=thin.thin?'still-thin':'passed';kept=true;}
     }
     if(!kept)rendered=before;
    }
@@ -818,7 +832,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // leaves the Sources list, and only the links still given count as told or shown below.
  let given=[];if(rendered){({text:draft,links:given}=givenLinks(draft,rendered.links,shapeLabels.sources,rendered.prefixes));}
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
- closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled});draft=applyClosing(draft,closingOn);
+ const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
+ closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
  if(job.rehearsal){checkCurrentSources();return {verified:true,silent:true,rehearsal:true,source_hash:hash(context),draft_hash:hash(draft),verification_ids:[check.id,deliveryCheck.id],...(fallback?{fallback:true}:{}),...(cutReceipt&&!fallback?{cut:true}:{}),...(thinNote?{thin:thinNote}:{}),...(leftOut.length?{left_out:leftOut.map(o=>o.name)}:{})};}
  const key='brief-'+hash([today,draft]);if(store.get('notifications',key))return {verified:true,silent:true};

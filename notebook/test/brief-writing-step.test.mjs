@@ -247,8 +247,8 @@ test('after the brief is sent its options are saved and the world stories it cit
  const env=workspace(t);
  const area=saveArea(env.store,{name:'Fictional Robots',stake:'My fictional robot kit.'});
  collected(env.store,env.root,[{id:'robots-feed',kind:'feed',label:'Fictional Maker blog',fields:{area:area.id,url:'https://maker.invalid/feed.xml',site:'https://maker.invalid',maker:true},
-  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z'},
-   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z'}]}],t);
+  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z',published_at:'2026-12-08T05:00:00Z'},
+   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z',published_at:'2026-12-07T05:00:00Z'}]}],t);
  let world=null;
  const {note,result}=await run(env,{write:input=>{world=input.context.world;const story=input.context.items.find(i=>i.kind==='story'&&/Robo 3/.test(i.what));
   return draft({main:[mainItem('Fictional Robo 3 is out',[story.id])],world:[{area:'Fictional Robots',text:'The maker shipped Robo 3.',cites:[story.id]}],day:[day(HEALTH,['health'])]});}});
@@ -267,8 +267,8 @@ test('a world line the repair cut leaves no link and no told story behind, while
  const env=workspace(t);
  const area=saveArea(env.store,{name:'Fictional Robots',stake:'My fictional robot kit.'});
  collected(env.store,env.root,[{id:'robots-feed',kind:'feed',label:'Fictional Maker blog',fields:{area:area.id,url:'https://maker.invalid/feed.xml',site:'https://maker.invalid',maker:true},
-  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z'},
-   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z'}]}],t);
+  items:[{ref:'r-1',what:'Robo 3 gets a new arm ¶ The fictional kit grows.',link:'https://maker.invalid/robo-3',from:'Fictional Maker',at:'2026-12-08T05:00:00Z',published_at:'2026-12-08T05:00:00Z'},
+   {ref:'r-2',what:'A shop opens in Lyon next spring ¶ More fictional words.',link:'https://maker.invalid/lyon',from:'Fictional Maker',at:'2026-12-07T05:00:00Z',published_at:'2026-12-07T05:00:00Z'}]}],t);
  const topic=env.store.save('watch_topics',{title:'Fictional opening hours',paused:true});
  const finding=env.store.save('watch_findings',{topic_id:topic.id,what:'The fictional library changed its opening hours',link:'https://library.invalid/hours',score:80,status:'pending',expires:new Date(Date.now()+86400000).toISOString()});
  // The finding as this morning's collection left it among the watch items (brief-collectors/watch.mjs). The watch

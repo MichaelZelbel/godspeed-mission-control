@@ -22,7 +22,7 @@ export const DEFAULT_LIMIT = {words: 1200};
 export const ENGLISH_LABELS = {
   happened: 'What happened', means: 'What it means', judgment: 'judgment', options: 'Options', cost: 'Cost', risk: 'Risk',
   recommendation: 'Recommendation', option: 'option', sources: 'Sources', more: 'Not shown here: {n} more from today; ask me and I\'ll tell you.', quiet: 'Quiet',
-  reply: 'Answer an option by its number.'
+  reply: 'Answer an option by its number.', background: day => 'Background from ' + day
 };
 
 const words = s => (String(s).match(/\S+/g) || []).length;
@@ -101,7 +101,10 @@ function build(draft, items, L, drop, extra) {
       if (!url) { out += ' (' + (str(item.from) || str(item.source) || id) + ')'; continue; }
       if (!urlNumber.has(url)) { urlNumber.set(url, links.length + 1); links.push({n: links.length + 1, id, url, item}); }
       const tag = '[' + urlNumber.get(url) + ']';
-      if (!seen.has(tag) && seen.add(tag)) out += (out.endsWith(']') ? '' : ' ') + tag;
+      if (!seen.has(tag) && seen.add(tag)) {
+        out += (out.endsWith(']') ? '' : ' ') + tag;
+        if (item.freshness === 'background' && item.publication_day) out += ' (' + L.background(item.publication_day) + ')';
+      }
     }
     return out;
   };

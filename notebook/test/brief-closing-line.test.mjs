@@ -15,7 +15,8 @@ import {words,wordTable} from '../core/brief-words.mjs';
 import {closingLine,closingBlock,closingFor,applyClosing,closingBody,closingErrors,ERROR_KINDS,observedLine} from '../core/brief-closing.mjs';
 import {checkDraft,renderBrief} from '../core/brief-shape.mjs';
 import {registerCollector} from '../core/brief-collectors.mjs';
-import {saveBriefSource,setObservedState,readStatus,briefSources,WATCH_SOURCE} from '../core/brief-items.mjs';
+import {addItems,saveBriefSource,setObservedState,readStatus,writeStatus,briefSources,WATCH_SOURCE} from '../core/brief-items.mjs';
+import {saveArea,useWorldTools} from '../core/brief-world.mjs';
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {sentNote} from './sent-brief.mjs';
 import {sentFolder} from '../core/brief-sent.mjs';
@@ -173,6 +174,30 @@ test('a brief with the observed state off ends with the closing line alone, and 
  assert.equal(lines.at(-1),'Read: Your watch topics (0), your notebook.');
  assert.ok(!note.content.includes('observedstate.com'));
  assert.ok(!(result.thin?.reasons||[]).some(r=>/could not be read/.test(r)));
+});
+
+test('the closing reports undated-only news areas and keeps Observed State before the final Read line',async t=>{
+ const {root,store,query}=workspace(t),sources={};
+ t.after(useWorldTools({publisher:async()=>null}));
+ const addArea=(name,entries)=>{
+  const area=saveArea(store,{name}),id=area.id;
+  const source=saveBriefSource(store,{id,kind:'feed',label:name,area:id,url:'https://'+id+'.invalid/feed.xml'});
+  const items=entries.map((date,i)=>({what:'A fictional report '+i,link:'https://'+id+'.invalid/'+i,at:NOW.toISOString(),published_at:date}));
+  addItems(root,{source,day:NOW.toISOString().slice(0,10),items,now:NOW});
+  sources[id]=entry(id,name,{kind:'feed',count:items.length});
+ };
+ addArea('Undated category',[null]);
+ addArea('Dated category',[null,'2026-12-11T05:00:00Z']);
+ addArea('Quiet category',[]);
+ writeStatus(root,sources);
+ setObservedState(store,true);
+ await serveCopy(t,copy(2));
+ const {note}=await brief(store,query);
+ const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
+ assert.equal(lines.at(-2),LINE);
+ assert.match(lines.at(-1),/^Read:.* I left news out for Undated category because I could not verify the publication dates\.$/);
+ assert.ok(!lines.at(-1).includes('news out for Dated category')&&!lines.at(-1).includes('news out for Quiet category'));
+ assert.match(closingLine({notebook:{journal:false},undatedAreas:['Fiktive Forschung'],language:'de',now:NOW,zone:ZONE}),/Ich habe Meldungen zu Fiktive Forschung ausgelassen/);
 });
 
 test('a source whose earlier collection failed is not said to have been read on that day', () => {
