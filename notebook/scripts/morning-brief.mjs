@@ -181,8 +181,10 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
    // fourth writing would cost the AI again for the same churn, so the brief is built from the records.
    if(!PERSON_FIXABLE.has(kind)&&error?.code!==SOURCES_CHANGED&&Date.now()-started<RETRY_WITHIN_MS){
     await pause(pauseMs);
+    // A brief saved since this run began (its first writing saved it, then failed) goes out from here:
+    // none was saved when it began, so this run is the one to deliver it.
     const saved=savedBriefToday(store,now);
-    if(saved.note||saved.hidden)return {result:null,existing:true,text:saved.note?String(saved.note.content||''):'',notices};
+    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?String(saved.note.content||''):'',notices};
     query=notebookQuery(store,env);notices=[];
     try{done=await write({});kind=null;}
     catch(retry){kind=failureKind(retry);console.error('The brief could not be written with AI again ('+kind+'): '+String(retry?.message||retry).split('\n')[0].slice(0,300));}

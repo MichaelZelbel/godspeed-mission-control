@@ -769,7 +769,7 @@ def brief(c):
         if r.returncode == 0:
             return delivered_brief(c, day, r.stdout)
         if r.returncode == BRIEF_FAILED:
-            return brief_failed(c, day, r)
+            return brief_failed(c, day, r, kind)
         kind, last = "failed", r
     log_last_line(last)
     try:

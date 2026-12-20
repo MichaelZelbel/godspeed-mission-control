@@ -229,7 +229,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const rehearsals=briefRehearsals(visibleRows(query,'job_receipts'));
  const zone=installationZone(store),today=dayOf(now,zone);
  if(!job.rehearsal)pruneSentBriefs(promiseRoot,today);
- if(unread.length){const id='repair-brief-unread-'+today;if(!store.get('work_items',id))await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing of '+today+' went out without what it could not read',state:'needs_review',job_id:job.id,brief_day:today,error:unread.join('; '),check:'The next morning briefing reads the promises and the dates',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
+ if(unread.length){const id='repair-brief-unread-'+today;if(!store.get('work_items',id))await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing of '+today+' could not read the promises or the dates',state:'needs_review',job_id:job.id,brief_day:today,error:unread.join('; '),check:'The next morning briefing reads the promises and the dates',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  const previousNotes=[...visibleRows(query,'notes').filter(n=>n.source_app==='morning-brief').slice(-3),...sentAsNotes(promiseRoot,today)].sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).slice(-3);
  const dayNotes=notesAboutDay(visibleRows(query,'notes'),today,now.getTime());
  // One language for the whole note, and each date's weekday, decided here (brief-language.mjs).
@@ -791,7 +791,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const kind=job.withoutAI.kind,named=job.withoutAI.provider;
   const opening=['ai-credit','ai-key'].includes(kind)?w('without-ai.'+kind+(named?'':'-unnamed'),named?{provider:named}:{}):kind==='no-ai'?w('without-ai.no-ai'):null;
   try{draft=factualFallback(new Set(),opening);}
-  catch(error){const note=honestNote(false);if(!note)throw error;draft=opening?opening+'\n\n'+note:note;}
+  catch(error){const note=honestNote(false);if(!note)throw error;const joined=opening?opening+'\n\n'+note:note;draft=!codeGate(joined).length&&!ruleRefusals(joined,voice).length?joined:note;}
   const receipt=await store.saveAsync('job_receipts',{kind:'brief-without-ai',job_id:job.id,state:'verified',source_hash:hash(context),draft_hash:hash(draft),cause:kind||'failed',checks:['visible sources','voice','required lines','duplicate'],finished_at:new Date().toISOString()});
   check=receipt;deliveryCheck=receipt;cutReceipt=receipt;rendered=null;
   fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:!!opening};
@@ -969,17 +969,19 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const agedNews=[...context.watch_findings,...context.source_receipts].filter(item=>item.age_label);
  // The rendered brief names a link by its number on the line that cites it (renderBrief), so the age goes on that line.
  if(agedNews.length){const tagged=rendered?agedNews.flatMap(item=>{const at=rendered.links?.find(l=>l.url===newsLink(item));return at?[{...item,link:'['+at.n+']',url:'['+at.n+']'}]:[];}):agedNews;const labelled=ensureAgeLabels(draft,tagged,voice,language);if(!codeGate(labelled).length)draft=labelled;}
- const thinNote=thin.thin?{reasons:thinReasons(thin,context.news_pool,{fallback:!!fallback,sources:context.collection.sources,sourcesInClosing:true})}:null;let thinLine='not-needed';
- if(thinNote&&(watch.length||context.action_artifacts.length)){
-  // Why it is thin stays in the receipt; the brief itself never explains how it was made (20 December 2026).
-  thinLine='receipt-only';
- }
+ // Why a brief is thin stays in the receipt; the brief itself never explains how it was made (20 December 2026).
+ const thinNote=thin.thin?{reasons:thinReasons(thin,context.news_pool,{fallback:!!fallback,sources:context.collection.sources,sourcesInClosing:true})}:null;
+ const thinLine=thinNote&&(watch.length||context.action_artifacts.length)?'receipt-only':'not-needed';
  const newsMissing=missingAllNews();
  const newsOutcome=newsMissing?{news_incomplete:true}:{};
  // AN AREA WITH NOTHING THAT MATTERED TODAY SAYS SO IN ONE PLAIN LINE (20 December 2026: "If there's no news
  // that is relevant ... you say there was no news found that was relevant to you"), before the sources.
+ // Only where it is true: every source of the area was read (an area whose source failed is unknown, and the
+ // closing line names that source), and either a story of it was offered and none passed, or, in a brief
+ // built from the records, which judges no story, the area had none at all.
  const areaSaid=(area,text)=>areaGiven(area,text)||text.split(/\r?\n/).some(line=>line.startsWith(String(area.name).trim()+':'));
- for(const area of (worldPart.areas||[]).filter(area=>typeof area?.name==='string'&&area.name.trim()&&!areaSaid(area,draft))){
+ const areaKnown=area=>area.coverage==='ok'&&!(area.failed_sources||[]).length&&(rendered?true:area.quiet===true);
+ for(const area of (worldPart.areas||[]).filter(area=>typeof area?.name==='string'&&area.name.trim()&&areaKnown(area)&&!areaSaid(area,draft))){
   const line=w('news.area-nothing',{area:area.name.trim()}),lines=draft.split('\n'),at=lines.lastIndexOf(shapeLabels.sources+':');
   const told=at>0?[...lines.slice(0,at),line,'',...lines.slice(at)].join('\n').replace(/\n{3,}/g,'\n\n'):draft.trimEnd()+'\n\n'+line;
   const own=new Set(codeGate(draft));

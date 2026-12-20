@@ -373,6 +373,38 @@ test('a thin repair that puts its step under another heading still ends with one
  assert.equal(note.content.split(/\r?\n/).filter(l=>/^Next: Ask Godspeed to work on Prepare a fictional guide/.test(l)).length,1,note.content);
 });
 
+// The line that nothing new mattered in an area is said only where it is true (review, 20 December 2026): never
+// for an area whose source could not be read today, and in a brief built from the records, which judges no
+// story, only for an area that had none at all.
+test('an area says nothing new mattered only when all its sources were read and, without AI, when it had no story',async t=>{
+ const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
+ const area=(store,name)=>saveArea(store,{name,stake:'I follow it for work.'});
+ const feed=(store,id,of)=>saveBriefSource(store,{id,kind:'feed',label:'Fictional '+id,area:of.id,url:'https://'+id+'.invalid/feed'});
+ const status=(source,ok=true)=>({source:source.id,kind:'feed',ok,count:ok?1:0,collected_at:now.toISOString(),...(ok?{}:{error:'HTTP 403'})});
+ {
+  const {store,query}=workspace('area-failed');store.save('settings',{id:'installation',timezone:'Europe/Berlin'});
+  const broken=area(store,'Fictional robots'),quiet=area(store,'Fictional gardens');
+  const a=feed(store,'robots',broken),b=feed(store,'gardens',quiet);
+  writeStatus(store.root,{[a.id]:status(a,false),[b.id]:status(b)});
+  const {note}=await run(store,query,{now,write:()=>({main:[],world:[],day:[{text:HEALTH,cites:['health']}],triage:[]})});
+  assert.doesNotMatch(note.content,/Nothing new in Fictional robots/,'its source failed, so nobody knows');
+  assert.match(note.content,/Nothing new in Fictional gardens today that matters to you\./);
+ }
+ {
+  const {store,query}=workspace('area-without-ai');store.save('settings',{id:'installation',timezone:'Europe/Berlin'});
+  store.save('goals',{title:'Plant the fictional garden',status:'adopted'});
+  const busy=area(store,'Fictional robots'),quiet=area(store,'Fictional gardens');
+  const a=feed(store,'robots',busy),b=feed(store,'gardens',quiet);
+  writeStatus(store.root,{[a.id]:status(a),[b.id]:status(b)});
+  addItems(store.root,{source:a,day,now,items:[{link:'https://robots.invalid/news/1',at:published,published_at:published,what:'A fictional robot maker released a new arm.'}]});
+  const result=await briefing({kind:'morning-brief',id:'brief-without-ai',withoutAI:{kind:'failed'}},{store,query,provider:null,now});
+  const text=sentNote(store,result).content;
+  assert.doesNotMatch(text,/Nothing new in Fictional robots/,'a story was collected, and no AI judged it');
+  assert.match(text,/Nothing new in Fictional gardens today that matters to you\./);
+  assertNoErrorSentence(text);
+ }
+});
+
 // A thin brief is kept as thin on its receipt with why; the brief itself never says so (20 December 2026).
 test('a brief still thin after its repair keeps why on its receipt, and the brief does not say so',async()=>{
  const {store,query,lines}=thinFixture('thin-told');

@@ -123,6 +123,12 @@ class Wrapper(unittest.TestCase):
         self.assertEqual(self.routines.brief(c), "")
         self.assertEqual(self.stickered, [])
 
+    def test_a_run_out_of_time_whose_second_try_builds_nothing_shows_the_timeout_in_settings(self):
+        self.routines.LIMIT = 2
+        c = self.config(own="time.sleep(30)", again="sys.exit(3)")
+        self.assertEqual(self.routines.brief(c), "")
+        self.assertEqual(self.status()["failed"], TABLE["failure.timeout"]["de"], "the cause that came first")
+
     def test_a_brief_that_was_written_is_delivered_and_not_kept_failed(self):
         c = self.config(own="sys.stdout.write('Dein ausgedachtes Briefing.\\n')")
         self.assertEqual(self.routines.brief(c), "Dein ausgedachtes Briefing.")

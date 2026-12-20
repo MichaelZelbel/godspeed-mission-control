@@ -26,6 +26,7 @@ import {words} from '../core/brief-words.mjs';
 import {LANGUAGES} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief} from '../core/brief-sent.mjs';
 import {savedBriefToday,missingBriefAnswer} from '../core/briefing.mjs';
+import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {saveBriefSource} from '../core/brief-items.mjs';
 import {readNotices} from '../core/notices.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT,readNotebookRoutines} from '../core/notebook-routines.mjs';
@@ -155,6 +156,18 @@ test('an AI that does not answer is asked once more, then the brief is built wit
  assert.equal(sentBrief(root,'2026-12-11').fallback,true);
  // Mission Control is told, the person is not.
  assert.ok(new Store(root).list('work_items').some(item=>item.kind==='repair'&&item.brief_day==='2026-12-11'),'a repair item for Mission Control');
+});
+
+// A first writing that saved the day's brief and then failed: none was saved when the run began, so this
+// run delivers it, and nothing is written a second time (review, 20 December 2026).
+test('a brief this run saved before its writing failed is delivered by this run, not written again',async t=>{
+ const {root}=workspace(t);let calls=0;
+ const now=new Date('2026-12-11T05:16:00Z');
+ const provider=async()=>{calls++;saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief, saved before the failure.'});throw Object.assign(Error('The AI did not answer in time'),{aiCause:'stalled'});};
+ const outcome=await runMorningBrief({root,provider,now,pauseMs:0});
+ assert.equal(calls,1,'not asked again');
+ assert.equal(outcome.existing,false,'this run delivers it');
+ assert.equal(outcome.text,'Your made-up brief, saved before the failure.');
 });
 
 test('when not even the brief without AI can be built, nothing is printed and Mission Control gets a repair item',async t=>{
