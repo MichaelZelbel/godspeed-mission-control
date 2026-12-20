@@ -175,12 +175,17 @@ export function compactRecord(row,{text=RECORD_TEXT}={}){
 // keep every record; boundView shortens them when it must). health_freshness keeps its days and leaves
 // out its observations, which are the very rows of health.
 const RECORD_LISTS=['goals','waiting_steps','work','deadlines','health','episodes','medications','day_notes','previous','rehearsals'];
+const healthSummary=health=>{
+ if(!health||typeof health!=='object')return health;
+ const {observations,...summary}=health;
+ return summary;
+};
 export function writerRecords(view){
  const out={...view};
  for(const name of RECORD_LISTS)if(Array.isArray(out[name]))out[name]=out[name].map(row=>compactRecord(row,{text:textFor(name)}));
  if(out.current_decision&&typeof out.current_decision==='object')out.current_decision=compactRecord(out.current_decision,{text:WHOLE_TEXT});
  if(Array.isArray(out.people?.facts))out.people={...out.people,facts:out.people.facts.map(row=>compactRecord(row))};
- if(out.health_freshness&&typeof out.health_freshness==='object'&&out.health_freshness.observations===view.health){const {observations,...rest}=out.health_freshness;out.health_freshness=rest;}
+ if(out.health_freshness&&out.health_freshness.observations===view.health)out.health_freshness=healthSummary(out.health_freshness);
  return out;
 }
 
@@ -252,7 +257,9 @@ export function notebookRecords(context){
  for(const fact of arr(context.people?.facts))add(fact?.id,fact);
  // A file of the workspace the brief read (a calendar export, a note): cited as "file:" and its path.
  for(const file of arr(context.workspace_sources?.files))if(file?.path)add('file:'+file.path,file);
- records.set('health',{health_latest:context.health_latest??null,health_partial_days:context.health_partial_days??null,health_freshness:context.health_freshness??null});
+ // The dated columns are the evidence for the health sentence. The raw observations duplicate them
+ // and can fill the entire review budget, crowding out the evidence for every other sentence too.
+ records.set('health',{health_latest:context.health_latest??null,health_partial_days:context.health_partial_days??null,health_freshness:healthSummary(context.health_freshness)??null});
  return records;
 }
 
@@ -503,9 +510,13 @@ export function readAnswer(raw,field){
 // areas as the program read them today ({area, name, coverage, failed_sources, quiet}, no stories): both are
 // small and never cut. Until 13 December 2026 a check was given neither, so it called a date line, a goal's
 // "Next:" line and an area's quiet line unsupported, because nothing it was given held what they came from.
-export function checkContext({draft,cited=[],items=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,programLines=[],world=[],extra={}}){
+export function checkContext({draft,cited=[],items=[],links=[],records=new Map(),calendar=[],language=null,contract='',kind='brief-verification',provider,budget=CHECK_INPUT_TOKENS,programLines=[],world=[],extra={}}){
  const byId=new Map(arr(items).map(item=>[String(item.id),item]));
- let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>byId.get(id));
+ const numberByLink=new Map(arr(links).map(link=>[link.url,link.n]));
+ let given=arr(cited).map(String).filter(id=>byId.has(id)).map(id=>{
+  const item=byId.get(id),number=numberByLink.get(str(item.link));
+  return number===undefined?item:{...item,citation_number:number};
+ });
  let notebook=arr(cited).map(String).filter(id=>records.has(id)).map(id=>({id,...records.get(id)}));
  const program_lines=arr(programLines).map(p=>({line:str(p?.line),from:str(p?.from)})).filter(p=>p.line);
  const areas=arr(world).map(a=>({area:a?.area??null,name:a?.name??null,coverage:a?.coverage||'ok',failed_sources:arr(a?.failed_sources),quiet:!!a?.quiet}));
