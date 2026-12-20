@@ -145,7 +145,7 @@ test('each operation for the owner: the language, an area, its proposed sources,
  const searched=[],feedRead=[];
  t.after(useWorldTools({now:()=>Date.parse(NOW),sleep:async()=>{},
   feed:async args=>{feedRead.push(args);const url=args[1];
-   if(url.startsWith('https://maker.invented.test'))return {code:0,stdout:JSON.stringify({title:'Fictional maker news',url:'https://maker.invented.test/feed.xml',entries:args.includes('--since')?[{title:'A fictional robot ships',link:'https://maker.invented.test/news/1',published:'2026-12-10T10:00:00Z',summary:'It ships.'}]:[]}),stderr:''};
+   if(url.startsWith('https://maker.invented.test'))return {code:0,stdout:JSON.stringify({title:'Fictional maker news',url:'https://maker.invented.test/feed.xml',entries:args.includes('--since')?[{title:'A fictional robot ships',link:'https://maker.invented.test/news/1',published:'2026-12-10T10:00:00Z',published_at:'2026-12-10T10:00:00Z',summary:'It ships.'}]:[]}),stderr:''};
    return {code:1,stdout:'',stderr:'no feed found at '+url+'\n'};},
   search:async query=>{searched.push(query);return {backend:null,own_key:false,answer:{success:true,data:{web:[{title:'Fictional robots in the news',url:'https://paper.invented.test/robots',description:'A fictional story.'}]}}};},
  }));
@@ -175,7 +175,7 @@ test('each operation for the owner: the language, an area, its proposed sources,
  const preview=await brief({op:'preview',area:area.id,sources:ticked});
  assert.equal(preview.status,200,preview.text);
  assert.equal(preview.json.preview.day,'2026-12-10');
- assert.deepEqual(preview.json.preview.stories.map(s=>s.title).sort(),['A fictional robot ships','Fictional robots in the news']);
+ assert.deepEqual(preview.json.preview.stories.map(s=>s.title),['A fictional robot ships']);
  assert.deepEqual(searched,['fictional robots'],'only the ticked search was made');
  assert.deepEqual(briefSources(store).filter(s=>s.area===area.id),[],'a preview saves nothing');
  // Use these: saved as the brief's sources of the area.

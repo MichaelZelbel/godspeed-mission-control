@@ -155,13 +155,15 @@ function prepare(items,sourceById,areaById){
   if(!address||!Number.isFinite(at)||!title)continue;
   const host=new URL(item.link).host.replace(/^www\./i,'').toLowerCase();
   const article={id:item.id,source:source.id,area:source.area,address,at,title,from:item.from||null,link:item.link,
+   ...(item.published_at?{published_at:item.published_at,publication_source:item.publication_source,found_at:item.found_at||null}:{}),
    outlet:registeredDomain(host),country:countryOfHost(host)||(source.country?String(source.country).toUpperCase():null),
    lang:source.lang||null,maker:source.maker===true,title_key:normalTitle(title),tokens:titleTokens(title),names:distinctiveNames(title,areaById.get(source.area).name)};
   const id=address+'\n'+source.area,kept=byAddress.get(id);
   if(!kept){byAddress.set(id,article);continue;}
   const maker=kept.maker||article.maker;
-  if(at<kept.at||(at===kept.at&&String(article.id)<String(kept.id)))byAddress.set(id,{...article,maker});
-  else kept.maker=maker;
+  const pick=at<kept.at||(at===kept.at&&String(article.id)<String(kept.id))?article:kept;
+  const known=[kept.found_at,article.found_at].filter(Boolean).sort()[0];
+  byAddress.set(id,{...pick,maker,...(known?{found_at:known}:{})});
  }
  return [...byAddress.values()].sort((a,b)=>a.at-b.at||(a.address<b.address?-1:a.address>b.address?1:0));
 }
@@ -239,7 +241,7 @@ const outputLinks=story=>{
  for(const a of order){
   if(seen.has(a.outlet))continue;
   seen.add(a.outlet);
-  picked.push({link:a.link,what:a.title,outlet:a.outlet,maker:a.maker});
+  picked.push({link:a.link,what:a.title,outlet:a.outlet,maker:a.maker,...(a.published_at?{published_at:a.published_at,publication_source:a.publication_source,found_at:a.found_at||null}:{})});
   if(picked.length===MAX_LINKS)break;
  }
  return picked;

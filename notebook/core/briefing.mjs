@@ -9,6 +9,7 @@ import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
+import {publicationTime} from './brief-publication.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
@@ -346,11 +347,17 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // the JSON shape of brief-shape.mjs, which the program checks and renders. A world that cannot be read costs
  // the world part, not the morning.
  let world=null;
- try{world=worldForBrief({store,items:collection.items,status:collection.sources,now});}catch(error){console.error('The world part of the brief could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
+ try{world=worldForBrief({store,items:collection.items,status:collection.sources,now,since:context.news_pool.search_start});}catch(error){console.error('The world part of the brief could not be read: '+String(error?.message||error).split('\n')[0].slice(0,300));}
  const worldPart=worldView(world,collection.items);
  // An older watch item (#387) carries its age in its note for the writer; the program labels it as well (ensureAgeLabels below).
- const ageOf=new Map([...context.watch_findings,...context.source_receipts].filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
- const aged=item=>{const label=item.kind==='watch'&&item.link?ageOf.get(item.link):null;return label?{...item,note:[item.note,label].filter(Boolean).join('; ')}:item;};
+ const watchEvidence=[...context.source_receipts,...context.watch_findings];
+ const ageOf=new Map(watchEvidence.filter(item=>item.age_label&&newsLink(item)).map(item=>[newsLink(item),item.age_label]));
+ const publicationOf=new Map(watchEvidence.map(record=>[newsLink(record),publicationTime(record.published||record.comparison?.published)]).filter(([link,date])=>link&&date));
+ const aged=item=>{
+  if(item.kind!=='watch')return item;
+  const published_at=publicationOf.get(item.link)||null,label=ageOf.get(item.link);
+  return {...item,observed_at:item.at,published_at,note:[item.note,label,!published_at?'Observed change or page read. Publication date is unconfirmed.':null].filter(Boolean).join('; ')||null};
+ };
  const writerItems=[...collection.items.filter(item=>!['feed','search'].includes(item?.kind)).map(writerItem).map(aged),...worldPart.items];
  const records=notebookRecords(context),notebookIds=[...records.keys()];
  const likelihoods=[1,2,3,4,5].map(n=>w('likelihood.'+n)),limit=briefLimit(language);

@@ -19,7 +19,8 @@ import {briefSources,readItems,readStatus,saveBriefSource} from '../core/brief-i
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {saveArea,removeArea,briefAreas,proposeSources,confirmSources,previewArea,worldForBrief,useWorldTools,feedReaderPath,searchSource,readFeed,
  RSS_FEEDS_SKILL,SEARCH_GAP_MS,TITLE_END,PROPOSAL_TOKENS} from '../core/brief-world.mjs';
-import {CHECK_OUTPUT_TOKENS} from '../core/brief-writing.mjs';
+import {CHECK_OUTPUT_TOKENS,worldView,checkContext} from '../core/brief-writing.mjs';
+import {publisherPublication,readPublisherPublication} from '../core/brief-publication.mjs';
 import {thinkingAi,THINKING} from './thinking-ai.mjs';
 
 const NOW='2026-12-10T05:00:00Z',DAY_MS=86400000;
@@ -35,7 +36,7 @@ const workspace=(t,language)=>{
 // program that answers like the real one; the skill install; and a frozen clock that moves only when
 // the program waits. feeds: address -> {url?, title, entries} or 'none' (a site without a feed).
 // answers: query -> {results} | {refuse} | {own_key}.
-function fakeHermes(t,root,{feeds={},answers={},installed=true}={}){
+function fakeHermes(t,root,{feeds={},answers={},installed=true,publisher=async()=>null}={}){
  const home=path.join(root,'fictional-hermes'),reader=feedReaderPath(home);
  const install=()=>{fs.mkdirSync(path.dirname(reader),{recursive:true});fs.writeFileSync(reader,'# stand-in for the rss-feeds skill\n');};
  if(installed)install();
@@ -58,15 +59,15 @@ function fakeHermes(t,root,{feeds={},answers={},installed=true}={}){
  };
  const run=async(executable,args,options={})=>{
   if(args[0]==='skills'){calls.install.push(args);install();return {code:0,stdout:'Installed: research/rss-feeds\n',stderr:''};}
-  if(args[0]==='-I'&&args[1]===reader)return feedPy(args.slice(2));
+  if(args[0]==='-I'&&String(args[1]).endsWith('brief-feed.py')&&args[2]===reader)return feedPy(args.slice(3));
   if(args[0]==='-I'&&String(args[1]).endsWith('web-search.py'))return webSearch(options.input);
   throw Error('an unexpected program: '+executable+' '+args.join(' '));
  };
- t.after(useWorldTools({hermes:()=>({executable:'hermes',home,python:'python',source:null}),run,now:()=>clock.ms,sleep:async ms=>{clock.ms+=ms;}}));
+ t.after(useWorldTools({hermes:()=>({executable:'hermes',home,python:'python',source:null}),run,publisher,now:()=>clock.ms,sleep:async ms=>{clock.ms+=ms;}}));
  return {home,reader,clock,calls};
 }
 const ai=answer=>{const provider=async input=>{provider.calls.push(input);return '```json\n'+JSON.stringify(answer)+'\n```';};provider.calls=[];return provider;};
-const entry=(n,published,more={})=>({title:'Fictional robot news '+n,link:'https://maker.invalid/blog/'+n,published,author:null,summary:'What happened in fictional story '+n+'.',...more});
+const entry=(n,published,more={})=>({title:'Fictional robot news '+n,link:'https://maker.invalid/blog/'+n,published,published_at:published,author:null,summary:'What happened in fictional story '+n+'.',...more});
 const today=()=>'2026-12-10';
 
 test('a proposal keeps the site with a feed, drops a feedless site and a Google News address, keeps two of three phrasings, and saves nothing until confirmed',async t=>{
@@ -309,11 +310,10 @@ test('previewArea collects the day before once and returns the area\'s stories a
  assert.equal(preview.day,'2026-12-09');
  assert.deepEqual(fake.calls.feed.find(args=>args[1]==='https://maker.invalid/blog/feed.xml').slice(2,4),['--since','2026-12-09'],'the feed is read from the day before');
  assert.deepEqual(preview.stories.map(s=>[s.title,s.primary,s.outlets]),[
-  ['Fictional Maker launches Robo 2 kit',true,4],
-  ['A fictional garden robot wins a prize',false,1]],'the maker\'s story first, told by the maker and three outlets');
+  ['Fictional Maker launches Robo 2 kit',true,1]],'the maker\'s dated story is kept and undated results cannot count as coverage');
  assert.equal(preview.stories[0].links[0].link,'https://maker.invalid/blog/robo-2');
  assert.ok(!preview.stories.some(s=>s.title.includes(TITLE_END.trim())),'stories are grouped by title, without the summary');
- assert.deepEqual([preview.coverage,preview.quiet,preview.errors],['ok',false,[]]);
+ assert.deepEqual([preview.coverage,preview.quiet,preview.errors],['partial',false,[]]);
  assert.deepEqual(briefSources(store).map(s=>s.id),['watch'],'a preview saves no source');
  assert.deepEqual(readItems(root,{day:today()}),[],'and keeps no item in the brief');
  // The morning's collection reuses what the preview searched today.
@@ -343,7 +343,7 @@ test('removing an area removes its sources and forgets their items, and leaves t
 
 test('worldForBrief hands the collected items to the stories per area, and a refused source makes the area partly read',async t=>{
  const {root,store,query}=workspace(t);
- fakeHermes(t,root,{answers:{'robot kit':{results:[{title:'Fictional Maker ships Robo 3',url:'https://outlet.invalid/robo-3',description:'More words.'}]},'robot refused':{refuse:'Keyless search failed: HTTP 402: payment required'}}});
+ fakeHermes(t,root,{answers:{'robot kit':{results:[{title:'Fictional Maker ships Robo 3',url:'https://outlet.invalid/robo-3',description:'More words.'}]},'robot refused':{refuse:'Keyless search failed: HTTP 402: payment required'}},publisher:async()=>later(NOW,-3600000)});
  const area=saveArea(store,{name:'Fictional Robots',stake:'My kit.'});
  const [, refused]=confirmSources(store,area.id,[{kind:'search',query:'robot kit',lang:'en'},{kind:'search',query:'robot refused',lang:'en'}]);
  const {briefCollection}=await import('../scripts/brief-collect.mjs');
@@ -354,6 +354,59 @@ test('worldForBrief hands the collected items to the stories per area, and a ref
  assert.deepEqual([robots.area,robots.stake,robots.coverage,robots.failed_sources],[area.id,'My kit.','partial',[refused.label]]);
  assert.deepEqual(robots.stories.map(s=>s.title),['Fictional Maker ships Robo 3']);
  assert.deepEqual(world.memory.pending.map(p=>p.key),robots.stories.map(s=>s.key),'the brief marks what it told after it is sent');
+});
+
+test('a search discovery is fresh only when the original publisher confirms a current date',async t=>{
+ const {root,store}=workspace(t),calls=[];
+ const original='https://publisher.invalid/',old=original+'old',fresh=original+'fresh',unknown=original+'unknown';
+ const feedUrl='https://maker.invalid/feed.xml',matched='https://maker.invalid/story';
+ const updated='2026-12-10T02:00:00Z',oldDate='2025-11-09T18:57:37+00:00';
+ const fake=fakeHermes(t,root,{
+  answers:{'fictional releases':{results:[
+   {title:'Fresh! Old interview',url:old,description:'Published today.'},
+   {title:'Fictional new product',url:fresh},{title:'Latest rumor',url:unknown},
+   {title:'Alternate copy of confirmed report',url:matched+'?utm_source=query'},
+  ]}},
+  feeds:{[feedUrl]:{entries:[
+   entry('confirmed',later(NOW,-5400000),{link:matched}),
+   entry('undated',updated,{published_at:null}),
+  ]}},
+  publisher:url=>readPublisherPublication(url,{read:async input=>{
+   calls.push(input);
+   const published=input===old?oldDate:input===fresh?updated:null;
+   return {url:input,content:'<head><meta property="article:modified_time" content="'+updated+'">'+(published?'<meta content="'+published+'" property="article:published_time">':'')+'</head>'};
+  }}),
+ });
+ const area=saveArea(store,{name:'Fictional releases',stake:'My kit.'});
+ confirmSources(store,area.id,[{kind:'search',query:'fictional releases',lang:'en'},{kind:'feed',url:feedUrl}]);
+ const now=new Date(NOW);
+ await collectAll({root,store,now});
+ const items=readItems(root,{day:today()});
+ const world=worldForBrief({store,items,now,since:'2026-12-09'}),view=worldView(world,items);
+ assert.ok(items.some(i=>i.kind==='search'&&i.link===old&&i.at===now.toISOString()),'the old link stays available as discovery');
+ assert.deepEqual(view.items.map(i=>i.link).sort(),[matched,fresh].sort());
+ const story=view.items.find(i=>i.link===fresh);
+ assert.deepEqual([story.at,story.published_at,story.found_at,story.publication_source],
+  ['2026-12-10T02:00:00.000Z','2026-12-10T02:00:00.000Z',now.toISOString(),'publisher-page']);
+ const checked=checkContext({draft:'A fictional product came out.',items:view.items,cited:[story.id]});
+ assert.equal(checked.items[0].published_at,story.published_at);
+ assert.equal(checked.items[0].found_at,story.found_at);
+ assert.equal(view.items.find(i=>i.link===matched).publication_source,'publisher-feed');
+ assert.equal(world.areas[0].coverage,'partial','unknown publication cannot be declared quiet');
+ assert.deepEqual(calls.sort(),[fresh,old,unknown,'https://maker.invalid/blog/undated'].sort());
+ await collectAll({root,store,now});
+ assert.equal(calls.length,4,'each publisher was checked once on this day');
+ assert.equal(fake.calls.search.length,1);
+});
+
+test('publisher dates ignore modified metadata, body prose, fake comments and dates for a different article',()=>{
+ const url='https://publisher.invalid/article';
+ const modified='<meta property=article:modified_time content="2026-12-10T02:00:00Z">';
+ const json=entry=>'<script type="application/ld+json">'+JSON.stringify(entry)+'</script>';
+ const article=(url,datePublished)=>({'@type':'Article',url,datePublished,dateModified:'2026-12-10T02:00:00Z'});
+ const stale='2025-11-09T18:57:37+00:00';
+ assert.equal(publisherPublication('<head>'+modified+'<!--<meta property=article:published_time content="2026-12-10">-->'+json(article(url+'/other',stale))+'</head><body>Published today</body>',url),null);
+ assert.equal(publisherPublication('<head>'+modified+json({'@graph':[article(url+'/other','2026-12-10'),article(url,stale)]})+'</head>',url),'2025-11-09T18:57:37.000Z');
 });
 
 test('a Google News or Bing News address is never read or kept, as a feed saved by hand or as a search result',async t=>{
