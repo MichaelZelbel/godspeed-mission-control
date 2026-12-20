@@ -369,14 +369,14 @@ class GodspeedNotebookScheduler(_BuiltIn):
         return "godspeed_notebook"
 
 
+# GODSPEED_CRON_RECEIPTS_ONLY comes from preload-cron-provider.py, the notebook's own `hermes cron tick`
+# and `cron run`. Without it this plugin was never loaded before those commands delivered: Hermes 1.0.0
+# keeps cron providers out of its general plugin import (hermes_cli/plugins_manifest.py,
+# _detect_kind_from_source), a tick never resolves the provider (cron/scheduler_tick.py), and `cron run`
+# asks for it only after the run (tools/cronjob_tools.py, _action_run). Receipts only keeps those
+# commands' delivery exactly as it was and adds the sticker's confirmation; the gateway, which loads
+# the provider at start, keeps the whole wrapper.
 def register(ctx):
-    # GODSPEED_CRON_RECEIPTS_ONLY comes from preload-cron-provider.py, the notebook's own `hermes cron tick`
-    # and `cron run`. Without it this plugin was never loaded before those commands delivered: Hermes 1.0.0
-    # keeps cron providers out of its general plugin import (hermes_cli/plugins_manifest.py,
-    # _detect_kind_from_source), a tick never resolves the provider (cron/scheduler_tick.py), and `cron run`
-    # asks for it only after the run (tools/cronjob_tools.py, _action_run). Receipts only keeps those
-    # commands' delivery exactly as it was and adds the sticker's confirmation; the gateway, which loads
-    # the provider at start, keeps the whole wrapper.
     ctx.register_cron_scheduler(GodspeedNotebookScheduler())
     from cron import scheduler
     if not getattr(scheduler._deliver_result, "godspeed_wrapped", False):
