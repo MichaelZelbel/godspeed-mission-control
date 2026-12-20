@@ -19,7 +19,8 @@
 # program (what the notebook writes it from) is a stand-in, printing the case's text and keeping it.
 # The checked morning cases additionally run Godspeed's real writer, verifier and saved-brief path.
 # A synthetic large health history must leave room for the two sources. The full briefing arrives once
-# and the sticker follows its confirmation. If both drafts fail review, the saved fallback arrives once without a sticker.
+# and the sticker follows its confirmation. If both drafts fail review, the brief built from the records arrives once,
+# with no error sentence, and its sticker follows it the same way (20 December 2026).
 #
 # THROUGH THE INSTALLED HERMES, as telegram-language.sh does it (telegram-through-hermes.py): the
 # plugins the install wired are loaded by Hermes' own plugin manager, the incoming message is written
@@ -441,9 +442,10 @@ for(const name of ["checked-morning-brief","checked-morning-fallback","checked-m
  assert.ok(run.checks.some(c=>c.check==="plain-words-and-delivery"),name);
  for(const check of run.checks){assert.equal(check.health,true,name);assert.equal(check.currentNews,true,name);assert.deepEqual(check.numbers,[1,2],name);}
  const sent=run.events.filter(e=>["sticker","text","refused"].includes(e.kind));
- assert.deepEqual(sent.map(e=>e.kind),refused?["refused"]:fallback?["text"]:["text","sticker"],name);
+ assert.deepEqual(sent.map(e=>e.kind),refused?["refused"]:["text","sticker"],name);
  if(!fallback)assert.match(run.kept,/The fictional library opened a new reading room/);
- if(!refused&&!fallback){assert.equal(sent[1].tag,"morning");assert.equal(sent[1].silent,true);}
+ else for(const words of ["could not be written","checks","refused","repair item"])assert.ok(!run.kept.toLowerCase().includes(words),name+" says "+words);
+ if(!refused){assert.equal(sent[1].tag,"morning");assert.equal(sent[1].silent,true);}
  if(!refused)assert.ok(sent[0].text.replace(/\\(.)/g,"$1").includes(run.kept),name);
  assert.deepEqual(run.repeat,[],name);
 }' "$folder/turns.json" || fail "the real brief lost its sources, changed in delivery, or was sent twice"
@@ -481,7 +483,7 @@ const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1
   ! grep -q 'correction-failed' "$folder/godspeed-reply.log" ||
     fail "the language plugin could not translate a reply and sent it with its notice$(plugin_said "$folder")"
 
-  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a checked morning brief's words arrived once unchanged followed by its silent sticker, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question came with none"
+  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, and a checked morning brief's words arrived once unchanged followed by its silent sticker, and so did the brief built from the records when both drafts failed their checks, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question came with none"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then

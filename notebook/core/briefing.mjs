@@ -772,7 +772,9 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   if(!parsed||!rejectedIds.size||invalidReviews.length)return null;
   const clean=cites=>!list(cites).some(id=>rejectedIds.has(String(id)));
   const pruned={...parsed,main:list(parsed.main).filter(m=>clean(m?.happened?.cites)),world:list(parsed.world).filter(l=>clean(l?.cites)),day:list(parsed.day).filter(l=>clean(l?.cites)),
-   triage:list(parsed.triage).map(t=>rejectedIds.has(String(t?.id??''))?{...t,reply:''}:t)};
+   triage:list(parsed.triage).map(t=>rejectedIds.has(String(t?.id??''))&&t?.reply?{...t,reply:''}:t)};
+  // A draft that cites nothing refused was refused for something else: the same words would be refused again.
+  if(['main','world','day'].every(k=>pruned[k].length===list(parsed[k]).length)&&pruned.triage.every((t,i)=>t===list(parsed.triage)[i]))return null;
   const usable=draftRefusals(pruned,shapeOptions).length?cutDraft(pruned,shapeOptions):pruned;
   if(!usable||!(list(usable.main).length||list(usable.world).length||list(usable.day).length))return null;
   const before=rendered,render=renderDraft(usable);rendered=render;

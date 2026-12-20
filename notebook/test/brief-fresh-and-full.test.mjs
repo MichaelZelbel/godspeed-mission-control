@@ -9,6 +9,7 @@ import {WRITER_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {addItems,saveBriefSource,writeStatus} from '../core/brief-items.mjs';
 import {saveArea,useWorldTools} from '../core/brief-world.mjs';
 import {useMailApi} from '../core/brief-mail.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 // Issue #387: on 10 November 2026 the brief went out at 153 words. Repair cut both numbered items
 // over a wording nit each, week-old news counted as new without its date, a partly read pool was
 // never widened, and the thin result passed every check.
@@ -319,12 +320,16 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
   }
  }else if(outcome!=='is quiet'){
   assert.ok(!note.content.includes(other));
-  assert.match(note.content,/No recent story passed the checks for this brief\.\n\nRead:/);
+  // The area without a story that passed says so in one plain line, never that a check refused one (20 December 2026).
+  assert.match(note.content,/\n\nNothing new in [^\n]+ today that matters to you\.\n\nSources:/);
+  assertNoErrorSentence(note.content,outcome);
   assert.deepEqual([saved.state,saved.news_status],['news-incomplete','no-accepted-recent-story']);
   if(outcome==='declines an unauthorized source')assert.ok(!calls.some(call=>call.kind==='brief-verification'&&call.context.draft.includes(useful)));
  }else{
   assert.equal(saved.state,'passed');
+  // An area with nothing new at all gets the same one plain line.
   assert.doesNotMatch(note.content,/No recent story passed/);
+  assert.match(note.content,/\n\nNothing new in Personal AI today that matters to you\.\n\nSources:/);
  }
 });
 
@@ -368,14 +373,16 @@ test('a thin repair that puts its step under another heading still ends with one
  assert.equal(note.content.split(/\r?\n/).filter(l=>/^Next: Ask Godspeed to work on Prepare a fictional guide/.test(l)).length,1,note.content);
 });
 
-test('a brief still thin after its repair says so and why',async()=>{
+// A thin brief is kept as thin on its receipt with why; the brief itself never says so (20 December 2026).
+test('a brief still thin after its repair keeps why on its receipt, and the brief does not say so',async()=>{
  const {store,query,lines}=thinFixture('thin-told');
  const check=input=>input.check==='source-facts'&&/supplier/.test(input.context.draft)?{passed:false,reason:'Fictional unsupported claim.',rejection_scope:'non-source',rejected_source_ids:[]}:pass;
  const {result,note,receipt}=await run(store,query,{now:new Date(),check,write:input=>input.phase==='thin-repair'?lines(input,'The fictional supplier already agreed.'):lines(input)});
  assert.equal(result.thin.reasons[0],'nothing waits for your decision');assert.match(result.thin.reasons[1],/^only 1 recent news item came in since \d+ \w+$/);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 recent news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
+ assert.equal(receipt('brief-final-check').thin_line,'receipt-only');
+ assert.doesNotMatch(note.content,/thin today/);assertNoErrorSentence(note.content);
 });
 
 test('a repair that passes its checks but leaves the brief thin is recorded still thin, not passed',async()=>{
@@ -386,16 +393,16 @@ test('a repair that passes its checks but leaves the brief thin is recorded stil
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'still-thin');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 recent news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
+ assert.doesNotMatch(note.content,/thin today/);
 });
 
-test('a thin repair whose model call fails leaves the checked brief to go out, told thin',async()=>{
+test('a thin repair whose model call fails leaves the checked brief to go out as it was',async()=>{
  const {store,query,thinText,lines}=thinFixture('thin-repair-throws');
  const {result,note,receipt}=await run(store,query,{now:new Date(),write:input=>{if(input.phase==='thin-repair')throw Error('Fictional provider outage');return lines(input);}});
  assert.ok(note.content.startsWith(thinText));
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
- assert.match(note.content,/This brief is thin today: nothing waits for your decision/);
+ assert.doesNotMatch(note.content,/thin today/);
 });
 
 // Ticket 31 (#1517): the thin repair is asked for the writer's answer and may think on top of it; its answer is

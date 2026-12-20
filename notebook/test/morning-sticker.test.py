@@ -33,7 +33,9 @@ def send_tag(tag, **kw):
     with open(home + ".outcome", encoding="utf-8") as f:
         return f.read().strip()
 """
-BRIEF = "import sys\nif '--failed' in sys.argv:\n    %s\nelse:\n    %s\n"
+# The stand-in brief: its routine's second try (--again) and the brief without AI (--without-ai) take the
+# first branch, the ordinary run the second (godspeed_routines.py brief()).
+BRIEF = "import sys\nif '--again' in sys.argv or '--without-ai' in sys.argv:\n    %s\nelse:\n    %s\n"
 
 
 class Sticker(unittest.TestCase):
@@ -165,17 +167,21 @@ class Sticker(unittest.TestCase):
         self.confirmed_brief(own="sys.exit(0)")
         self.assertEqual(self.sent(), [])
 
-    def test_a_checked_fallback_is_delivered_without_using_the_morning_sticker(self):
-        said = self.confirmed_brief(own="sys.stdout.write('Short checked fallback.\\n'); sys.exit(4)")
-        self.assertEqual(said, "Short checked fallback.")
-        self.assertEqual(self.sent(), [])
-        self.confirmed_brief()
+    # Since 20 December 2026 every brief that goes out is a real one, also the brief built from the records
+    # without AI: it brings the sticker after its text like any other, once a day.
+    def test_a_brief_built_from_the_records_brings_the_sticker_once_its_text_was_confirmed(self):
+        said = self.routines.brief(self.config(own="sys.stdout.write('Short brief from the records.\\n')"))
+        self.assertEqual(said, "Short brief from the records.")
+        self.assertEqual(self.sent(), [], "nothing before Telegram confirmed the text")
+        self.confirm(said)
         self.assertEqual(len(self.sent()), 1)
+        self.confirmed_brief()
+        self.assertEqual(len(self.sent()), 1, "once a day")
 
-    def test_recovering_a_checked_fallback_after_an_error_does_not_send_the_sticker(self):
-        said = self.confirmed_brief(own="sys.exit(1)", failed="sys.stdout.write('Recovered fallback.\\n'); sys.exit(4)")
-        self.assertEqual(said, "Recovered fallback.")
-        self.assertEqual(self.sent(), [])
+    def test_a_brief_built_without_ai_after_an_error_brings_the_sticker_after_its_text(self):
+        said = self.confirmed_brief(own="sys.exit(1)", failed="sys.stdout.write('Brief built without AI.\\n')")
+        self.assertEqual(said, "Brief built without AI.")
+        self.assertEqual(len(self.sent()), 1)
 
     def test_a_failed_run_after_a_stickered_morning_brings_none_either(self):
         # An earlier mark must never put a sticker in front of a later failure sentence.

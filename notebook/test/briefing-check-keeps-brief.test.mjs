@@ -11,6 +11,7 @@ import {sentNote,sentNotes} from './sent-brief.mjs';
 import {hash} from '../core/records/store.mjs';
 import {sentBrief} from '../core/brief-sent.mjs';
 import {asDraft,jsonWriter} from './brief-draft.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const CALENDAR='Nothing from the calendar needs attention.';
 const REST='Next: review the fictional reading list and pick one chapter.';
@@ -86,7 +87,9 @@ test('when the source check refuses every sentence, the honest note is saved and
  const timer=setTimeout(()=>child.kill(),120000);
  const status=await new Promise(resolve=>child.on('close',resolve));clearTimeout(timer);
  assert.equal(status,0,stderr);
- assert.match(stdout,/^Your full morning briefing for \d{4}-\d{2}-\d{2} could not be written today, because the checks refused what was drafted\. A repair item has been opened for it\.\s+One of your saved goals is Read the fictional reading list\.\s+Next: open Submit the fictional reading plan and choose the first step to finish before 2027-01-15\.(\s+Read: [^\n]*)?\s*$/);
+ // The shortest brief, which never says what went wrong (20 December 2026); the repair item below does.
+ assertNoErrorSentence(stdout);
+ assert.match(stdout,/^One of your saved goals is Read the fictional reading list\.\s+Next: open Submit the fictional reading plan and choose the first step to finish before 2027-01-15\.(\s+Read: [^\n]*)?\s*$/);
  const fresh=new QueryService(new Store(root)),notes=briefs(new Store(root));
  assert.equal(notes.length,1);assert.equal(fresh.rows('job_receipts').filter(r=>r.kind==='brief-factual-fallback').length,1);assert.equal(notes[0].content.trim(),stdout.trim());
  assert.doesNotMatch(notes[0].content,/calendar|review the fictional reading list/i,'none of the refused draft claims reaches the fallback');
@@ -100,7 +103,7 @@ test('when the source check refuses every sentence, the honest note is saved and
  assert.equal(JSON.stringify(briefs(new Store(root))),before,'chat writes no second brief');
 });
 
-test('the public job API saves a factual fallback that says its checks failed',async t=>{
+test('the public job API saves a factual fallback that never says its checks failed',async t=>{
  const {root}=workspace(t),provider=async input=>input.kind==='brief-verification'
   ?{passed:false,reason:'The fictional draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}
   :asDraft(CALENDAR+'\n\n'+REST);
@@ -113,7 +116,7 @@ test('the public job API saves a factual fallback that says its checks failed',a
  const payload=await response.json();assert.equal(response.status,200,JSON.stringify(payload));
  assert.equal(payload.results.find(result=>result.id==='public-brief')?.state,'verified',JSON.stringify(payload));
  const saved=briefs(service.store).at(-1);
- assert.match(saved.content,/^Your full morning briefing for \d{4}-\d{2}-\d{2} could not be written today, because the checks refused what was drafted\./);
+ assertNoErrorSentence(saved.content);
  assert.match(saved.content,/Next: Ask Godspeed to work on Read the fictional reading list and show you one concrete result today\./);
  assert.doesNotMatch(saved.content,/Nothing from the calendar needs attention|review the fictional reading list and pick one chapter/);
  assert.equal(service.query.rows('job_receipts').filter(r=>r.kind==='brief-factual-fallback').length,1);

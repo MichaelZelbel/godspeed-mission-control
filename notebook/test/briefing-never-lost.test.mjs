@@ -3,6 +3,7 @@ import {Store} from '../core/records/store.mjs';import {QueryService} from '../c
 import {addonCommand} from '../core/native-personal.mjs';
 import {sentNote,sentNotes,sentDrafts} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 // The clock of this file: every new Date() and Date.now() starts at 8 December 2026 and then runs on, so the
 // fixed dates below (the 2027 deadlines) stay in the future whatever the real day is.
 {const Real=Date,start=Real.parse('2026-12-08T08:00:00Z'),began=Real.now(),current=()=>start+(Real.now()-began);
@@ -97,16 +98,16 @@ test('a factual fallback uses visible facts, not hidden or sensitive records',as
  assert.match(saved,/^Nothing in your health record needs you today\.$/m);assert.doesNotMatch(saved,/Hidden fictional|Sensitive fictional|Fictional visible energy/);
 });
 
-// When the factual fallback cannot keep to the rules, the short honest note goes out in a wording
-// that does, and the rejected draft stays in the receipt (#491; before, nothing was saved).
-test('an unsafe factual fallback gives way to the honest note, with its rejected draft receipt',async()=>{
+// When neither the factual fallback nor the shortest brief can keep to the rules, nothing is sent: a brief
+// never says what went wrong (20 December 2026). The failed receipt keeps why, and the routine's script
+// files the repair item and tries the brief without AI (scripts/morning-brief.mjs).
+test('a fallback that cannot keep to the rules sends nothing, and its failed receipt keeps why',async()=>{
  const {store,query}=fixture(['BANNED-WORD: Godspeed','BANNED-WORD: goal','BANNED-WORD: Tell','BANNED-WORD: one','BANNED-WORD: work','BANNED-WORD: today','BANNED-WORD: first','BANNED-WORD: concrete','BANNED-WORD: step']);
  const provider=async input=>input.kind==='brief-verification'?reviewFailure(input):'Rejected private model prose.';
- const result=await run(provider,query,store,'brief-factual-unsafe'),saved=sentNote(store,result);
- assert.equal(result.fallback,true);assert.equal(saved.content.replace(CLOSE,''),'The full note for '+saved.brief_day+' could not be written. A repair item is open.');
- const receipt=query.rows('job_receipts').find(row=>row.kind==='brief-factual-fallback');assert.equal(receipt.state,'verified');assert.equal(receipt.honest_note,true);assert.equal(receipt.fallback_error.error_kind,'fallback');
- assert.equal(receipt.rejected_draft,undefined);assert.equal(sentDrafts(store,result).rejected,'Rejected private model prose.');assert.equal(receipt.all_reasons.count,2);
- assert.equal(repairs(query).filter(row=>row.brief_day===saved.brief_day).length,1);
+ await assert.rejects(run(provider,query,store,'brief-factual-unsafe'),/Could not make a checked factual fallback/);
+ assert.equal(sentNotes(store).length,0,'nothing to send');
+ const receipt=query.rows('job_receipts').find(row=>row.kind==='brief-factual-fallback');assert.equal(receipt.state,'failed');assert.equal(receipt.fallback_error.error_kind,'fallback');
+ assert.equal(receipt.rejected_draft,undefined);assert.equal(receipt.all_reasons.count,2);
 });
 
 test('a required line with a banned word is left out and reported, and the briefing is saved',async()=>{
@@ -331,7 +332,7 @@ test('a draft where every sentence breaks a rule sends the short fallback and op
  const result=await run(provider,query,store,'brief-all-broken');
  const saved=sentNote(store,result);
  assert.equal(writes,2);assert.equal(result.fallback,true);assert.equal(saved.fallback,true);
- assert.match(saved.content,/could not be written/);assert.ok(!/realm/i.test(saved.content));
+ assertNoErrorSentence(saved.content);assert.ok(!/realm/i.test(saved.content));assert.match(saved.content,/^Next: /m);
  assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
  const items=repairs(query);assert.equal(items.length,1);assert.equal(items[0].state,'needs_review');
  assert.equal(items[0].brief_day,saved.brief_day);assert.match(items[0].title,/morning briefing/);
@@ -354,14 +355,14 @@ test('the cut fallback gives a next action for the saved goal',async()=>{
  assert.match(saved.content,/^Next: Ask Godspeed to work on Plan the fictional trip and show you one concrete result today\.$/m);
 });
 
-test('the existing cut fallback is not sent when its explanation breaks a voice rule',async()=>{
+// The cut fallback has no explanation any more (20 December 2026), so a ban on the words of the old one
+// ("briefing") no longer keeps it from going out.
+test('the cut fallback carries no explanation, so a ban on its old words does not stop it',async()=>{
  const {store,query}=fixture(['BANNED-WORD: realm','BANNED-WORD: briefing']);
  const provider=async input=>verifies(input)||'The realm is here.';
- await assert.rejects(run(provider,query,store,'brief-old-cut-voice'),/Final exact briefing check failed: voice/);
- assert.equal(sentNotes(store).length,0);
- assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,0);
- const receipt=query.rows('job_receipts').find(r=>r.kind==='brief-cut');assert.equal(receipt.state,'failed');
- assert.ok(receipt.fallback_errors.kinds.includes('voice'));
+ const result=await run(provider,query,store,'brief-old-cut-voice'),saved=sentNote(store,result);
+ assert.equal(result.fallback,true);assert.doesNotMatch(saved.content,/realm|briefing/i);assertNoErrorSentence(saved.content);
+ assert.equal(query.rows('notifications').filter(n=>n.status==='ready').length,1);
  const items=repairs(query);assert.equal(items.length,1);assert.equal(items[0].state,'needs_review');
 });
 
@@ -431,13 +432,13 @@ for(const workFirst of [true,false])test('a refused goal is still named, and the
  assert.match(content,/review the work Godspeed verified/);
 });
 
-test('a refused first draft ends as one honest fallback with a repair item and no work marked done',async()=>{
+test('a refused first draft ends as one brief built from the records, with a repair item and no work marked done',async()=>{
  const {store,query}=fixture([]),goal=store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
  const item=store.save('work_items',{kind:'draft',title:'Fictional first draft',state:'open',goal_id:goal.id});
  let drafts=0;
  const provider=async input=>{if(input.kind==='brief-verification')return readerFails(input,'The draft is not useful enough.');drafts++;return 'Rejected private model prose.';};
  const result=await run(provider,query,store,'brief-refused-first-draft'),content=sentNote(store,result).content;
- assert.equal(result.fallback,true);assert.equal(drafts,2);assert.match(content,/could not be written today/);assert.match(content,/Prepare a fictional guide/);
+ assert.equal(result.fallback,true);assert.equal(drafts,2);assertNoErrorSentence(content);assert.match(content,/Prepare a fictional guide/);
  assert.equal(repairs(query).length,1);assert.equal(store.get('work_items',item.id).state,'open');assert.doesNotMatch(content,/Fictional first draft/);
 });
 
@@ -466,19 +467,19 @@ test('a first-attempt source rejection holds after a differently rejected rewrit
 });
 
 // A malformed source-claim review leaves no safe inventory for the factual fallback: the brief is the
-// short honest note, which states nothing from the sources (#491; before, nothing was saved), and the
+// shortest brief, the program's own lines without any opening (#491; 20 December 2026), and the
 // rejected draft and reasons remain in the receipt.
 for(const [name,verdict] of [
  ['an empty id list',{passed:false,reason:'The only saved goal is no longer an active commitment.',rejection_scope:'source-claims',rejected_source_ids:[]}],
  ['no id list',{passed:false,reason:'The only saved goal is no longer an active commitment.',rejection_scope:'source-claims'}],
  ['an id list that is not a list',{passed:false,reason:'The only saved goal is no longer an active commitment.',rejection_scope:'source-claims',rejected_source_ids:'the goal'}],
  ['an id that is not one of its sources',{passed:false,reason:'The only saved goal is no longer an active commitment.',rejection_scope:'source-claims',rejected_source_ids:['fictional-unknown-id']}],
-])test('a failed fact check with '+name+' sends the honest note and keeps the evidence',async()=>{
+])test('a failed fact check with '+name+' sends the shortest brief and keeps the evidence',async()=>{
  const {store,query}=fixture([]);store.save('goals',{title:'Cancel the fictional contract',status:'adopted'});
  const provider=async input=>input.kind==='brief-verification'?(input.check==='source-facts'?verdict:{passed:false,reason:'Unclear',rejection_scope:'non-source',rejected_source_ids:[]}):'Unsupported private draft.';
  const result=await run(provider,query,store,'brief-unidentified-'+name.replaceAll(' ','-')),saved=sentNote(store,result);
- assert.equal(result.fallback,true);assert.match(saved.content,/^Your full morning briefing for \d{4}-\d{2}-\d{2} could not be written today/);
- assert.match(saved.content,/One of your saved goals is Cancel the fictional contract\./);assert.doesNotMatch(saved.content,/Unsupported private draft/);assert.match(saved.content,/^Next: Ask Godspeed to work on Cancel the fictional contract and/m);
+ assert.equal(result.fallback,true);assertNoErrorSentence(saved.content);
+ assert.match(saved.content,/^One of your saved goals is Cancel the fictional contract\./);assert.doesNotMatch(saved.content,/Unsupported private draft/);assert.match(saved.content,/^Next: Ask Godspeed to work on Cancel the fictional contract and/m);
  const receipt=query.rows('job_receipts').find(r=>r.kind==='brief-factual-fallback');
  assert.equal(receipt.state,'verified');assert.equal(receipt.honest_note,true);assert.equal(receipt.fallback_error.error_kind,'fallback');
  assert.match(sentDrafts(store,result).rejected,/^Unsupported private draft\.\nNext: /);assert.ok(sentDrafts(store,result).reasons.includes(verdict.reason));

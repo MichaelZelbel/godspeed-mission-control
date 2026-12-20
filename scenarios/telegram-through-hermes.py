@@ -413,7 +413,9 @@ def checked_brief_case(case, args, bot_api, events):
             first = len(events)
             cron("run", job, permit_refusal=refused)
             cron("tick")
-            if case["mode"] == "full":
+            # Every brief that goes out brings its sticker after the text, the brief built from the records too
+            # (20 December 2026), so every mode waits for it.
+            if case["mode"] in ("full", "fallback"):
                 end = time.monotonic() + (1 if refused else 10)
                 while not any(event["kind"] == "sticker" for event in events[first:]) and time.monotonic() < end:
                     time.sleep(0.1)

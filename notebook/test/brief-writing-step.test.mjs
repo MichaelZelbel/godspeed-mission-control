@@ -21,6 +21,7 @@ import {readOptions} from '../core/brief-options.mjs';
 import {checkDraft,ENGLISH_LABELS} from '../core/brief-shape.mjs';
 import {briefInstruction,callTokens,tokensOf,assemble,givenLinks,checkContext,notebookRecords,WRITER_INPUT_TOKENS,CHECK_INPUT_TOKENS,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
 import {sentNote} from './sent-brief.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const NOW=new Date('2026-12-08T07:00:00Z'),TODAY='2026-12-08';
 const LIKELY=['almost certainly','likely','roughly even chance','unlikely','almost no chance'];
@@ -335,8 +336,9 @@ test('with no sources the brief is still written from the notebook, also when th
   assert.equal(writes.length,2);assert.equal(checks.length,0,'no draft, so no check is asked');
   assert.ok(writes[1].context.check_feedback.some(reason=>/Answer with the one JSON object/.test(reason)));
   assert.equal(result.fallback,true);
-  assert.match(note.content,/^Your full morning briefing for 2026-12-08 could not be written today/);
-  assert.match(note.content,/One of your saved goals is Plant the fictional garden\./);
+  // The brief built from the records, which never says what went wrong (20 December 2026).
+  assert.match(note.content,/^One of your saved goals is Plant the fictional garden\./);
+  assertNoErrorSentence(note.content);
   assert.doesNotMatch(note.content,/free-text note/);
  }
 });

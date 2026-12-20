@@ -177,7 +177,9 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
   catch(error){
    kind=failureKind(error);
    console.error('The brief could not be written with AI ('+kind+'): '+String(error?.message||error).split('\n')[0].slice(0,300));
-   if(!PERSON_FIXABLE.has(kind)&&Date.now()-started<RETRY_WITHIN_MS){
+   // A brief whose sources changed during both of its writings was written twice already: a third and
+   // fourth writing would cost the AI again for the same churn, so the brief is built from the records.
+   if(!PERSON_FIXABLE.has(kind)&&error?.code!==SOURCES_CHANGED&&Date.now()-started<RETRY_WITHIN_MS){
     await pause(pauseMs);
     const saved=savedBriefToday(store,now);
     if(saved.note||saved.hidden)return {result:null,existing:true,text:saved.note?String(saved.note.content||''):'',notices};

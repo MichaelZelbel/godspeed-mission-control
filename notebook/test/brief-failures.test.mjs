@@ -1,14 +1,16 @@
-// A BRIEF THAT FAILS, OR DOES NOT ARRIVE, SAYS SO (release 2.0.0-beta.44, ticket 17, #1465).
+// EVERY WAY A BRIEF CAN FAIL STILL DELIVERS A REAL BRIEF AND NEVER AN ERROR SENTENCE (20 December 2026).
 //
-// Until this release a brief that could not be written ended its routine with one English sentence that
-// Hermes sent only to the computer, and a brief Telegram refused was written into jobs.json and nowhere
-// else. These tests hold the new path: the AI's own answer (a 402 "insufficient credits", a 401, a refused
-// connection, a timeout) becomes one sentence with its fix in the brief's language, kept as the day's brief
-// with failed: true; the checker records unconfirmed delivery without replaying the brief;
-// and the evening check tells a calendar link that answers
-// 404 that evening, in the brief's language. The wrapper and the chat's block are in brief-failures.test.py,
-// run from here. Nothing here calls a real AI, Telegram or any other service: the AI is a stand-in on this
-// computer, Telegram a function. Every name, key and address is made up.
+// Since release 2.0.0-beta.44 (ticket 17, #1465) a brief that could not be written was replaced by one
+// sentence saying so. Michael, 20 December 2026: "don't throw error messages at me ... do your job." Now
+// the AI's own answer (a 402 "insufficient credits", a 401, a refused connection, a timeout) is still read
+// for its kind, and the brief is built from the records without any AI: only a cause the person alone can
+// fix (no credit, a refused key) adds one plain sentence on what to do. When even that cannot be built,
+// nothing goes out: the day is kept as failed for the dashboard and Settings, Routines, and Mission Control
+// gets a repair item. The checker records unconfirmed delivery without replaying the brief, and the
+// evening check tells a calendar link that answers 404 that evening, in the brief's language. The wrapper
+// and the chat's block are in brief-failures.test.py, run from here. Nothing here calls a real AI, Telegram
+// or any other service: the AI is a stand-in on this computer, Telegram a function. Every name, key and
+// address is made up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,6 +34,7 @@ import {FAILURE_KINDS,failureKind,failureSentence,providerOfUrl,checkDelivery,br
 import {checkBriefSources,briefSourceProbes} from '../core/connection-check.mjs';
 import {checkRoutines} from '../core/routine-check.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
 const BRIEF=path.join(here,'..','scripts','morning-brief.mjs');
@@ -94,7 +97,11 @@ test('each answer of the AI gives its kind and one sentence with its fix, in Eng
 
 test('every failure sentence has all 13 languages, and no dash',()=>{
  const keys=[...FAILURE_KINDS.map(kind=>'failure.'+kind),'failure.ai-credit-unnamed','failure.ai-key-unnamed','failure.ai-unreachable-unnamed','failure.delivery-unconfirmed',
-  'failure.checks-refused','failure.checks-refused-short','failure.rules-broke','evening.gmail','evening.calendar','evening.telegram','chat.none-today'];
+  'without-ai.ai-credit','without-ai.ai-credit-unnamed','without-ai.ai-key','without-ai.ai-key-unnamed','without-ai.no-ai','news.area-nothing',
+  'evening.gmail','evening.calendar','evening.telegram','chat.none-today'];
+ // The retired openings of a refused brief are gone from the table.
+ const retired=JSON.parse(fs.readFileSync(path.join(here,'..','core','brief-words.json'),'utf8'));
+ for(const key of ['failure.checks-refused','failure.checks-refused-short','failure.rules-broke','news.none-checked'])assert.equal(retired[key],undefined,key);
  const table=JSON.parse(fs.readFileSync(path.join(here,'..','core','brief-words.json'),'utf8'));
  for(const key of keys){
   assert.ok(table[key],key);
@@ -111,36 +118,57 @@ function runBrief(root,env){
   child.on('close',status=>resolve({status,stdout,stderr}));
  });
 }
-test('the failed run prints its sentence for Hermes to deliver, and is kept as the day\'s brief with failed: true',async t=>{
- const {root,store}=workspace(t,{language:'de'});
+test('an AI with no credit left still brings a real brief, built without it, that says what to do',async t=>{
+ const {root}=workspace(t,{language:'de'});
  const url=await aiStandIn(t,402,{error:{code:402,message:'Insufficient credits. Add more using https://openrouter.ai/settings/credits'}});
  fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url,key:KEY,model:'made-up/model'}));
  const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z'});
- const sentence=failureSentence('ai-credit','de',{provider:'127.0.0.1'});
- assert.equal(run.status,3,'the run is a failure: '+run.stderr);
- assert.equal(run.stdout.trim(),sentence,'the German sentence is what Hermes delivers');
- assert.ok(!run.stdout.includes(KEY));
+ assert.equal(run.status,0,'a brief went out: '+run.stderr);
+ const opening=words('de','without-ai.ai-credit',{provider:'127.0.0.1'});
+ assert.ok(run.stdout.startsWith(opening),'it opens with what to do, in German: '+run.stdout);
+ assert.match(run.stdout,new RegExp('^'+words('de','next.label'),'m'),'it carries the day\'s next step');
+ assertNoErrorSentence(run.stdout,'the brief without AI');
+ assert.ok(!run.stdout.includes(KEY)&&!run.stdout.includes('Insufficient'));
  const kept=sentBrief(root,'2026-12-11');
- assert.equal(kept.failed,true);assert.equal(kept.failure.kind,'ai-credit');assert.equal(kept.text,sentence);
- assert.equal(briefNotice(kept),sentence,'the dashboard shows it');
- // It is not today's brief: asking for it writes the brief again.
- assert.equal(savedBriefToday(new Store(root),new Date('2026-12-11T09:00:00Z')).note,null);
- // The same failure again that day keeps the day as it was: the chat told it, the delivery check counted its tries.
- updateSentBrief(root,'2026-12-11',{chat_shown_at:'2026-12-11T05:40:00.000Z',resends:[{at:'2026-12-11T05:30:00.000Z',ok:false}]});
+ assert.equal(kept.failed,undefined);assert.equal(kept.fallback,true);assert.equal(kept.text.trim(),run.stdout.trim());
+ assert.equal(briefNotice(kept),null,'the dashboard has nothing to warn about');
+ // It is today's brief: the next run sends nothing, and asking for it gives it.
  const again=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:50:00Z'});
- assert.equal(again.status,3,again.stderr);assert.equal(again.stdout.trim(),sentence);
- const still=sentBrief(root,'2026-12-11');
- assert.equal(still.chat_shown_at,'2026-12-11T05:40:00.000Z','the chat does not tell it twice');
- assert.deepEqual(still.resends,[{at:'2026-12-11T05:30:00.000Z',ok:false}],'the tries are not counted again');
- // Another failure that day changes the sentence, and the day keeps its tries and the chat's mark: never
- // more than two resends of one morning.
- const other=spawnSync(process.execPath,[BRIEF,'--failed','timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T06:00:00Z'}});
- assert.equal(other.status,3,other.stderr);
- const changed=sentBrief(root,'2026-12-11');
- assert.equal(changed.text,failureSentence('timeout','de'));assert.equal(changed.failure.kind,'timeout');
- assert.equal(changed.chat_shown_at,'2026-12-11T05:40:00.000Z');assert.deepEqual(changed.resends,[{at:'2026-12-11T05:30:00.000Z',ok:false}]);
- // A brief written later replaces it.
+ assert.equal(again.status,0,again.stderr);assert.equal(again.stdout,'');
+ assert.equal(savedBriefToday(new Store(root),new Date('2026-12-11T09:00:00Z')).note.content.trim(),run.stdout.trim());
+ // Only the person can fix this: no repair item for Mission Control.
+ assert.ok(!new Store(root).list('work_items').some(item=>item.kind==='repair'),'no repair item');
+});
+
+test('an AI that does not answer is asked once more, then the brief is built without it and says nothing about it',async t=>{
+ const {root}=workspace(t,{language:'en'});
+ fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
+ fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:await closedPort(),key:KEY,model:'made-up/model'}));
+ const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z',GODSPEED_BRIEF_RETRY_PAUSE_MS:'0'});
+ assert.equal(run.status,0,run.stderr);
+ assert.match(run.stderr,/could not be written with AI \(ai-unreachable\)/);
+ assert.match(run.stderr,/could not be written with AI again \(ai-unreachable\)/,'asked once more');
+ assert.match(run.stdout,/^Next:/m);
+ for(const key of ['without-ai.ai-credit','without-ai.ai-key','without-ai.no-ai'])assert.ok(!run.stdout.includes(words('en',key,{provider:'127.0.0.1'}).slice(0,30)),key);
+ assertNoErrorSentence(run.stdout,'the brief without AI');
+ assert.equal(sentBrief(root,'2026-12-11').fallback,true);
+ // Mission Control is told, the person is not.
+ assert.ok(new Store(root).list('work_items').some(item=>item.kind==='repair'&&item.brief_day==='2026-12-11'),'a repair item for Mission Control');
+});
+
+test('when not even the brief without AI can be built, nothing is printed and Mission Control gets a repair item',async t=>{
+ const {root}=workspace(t,{language:'de'});
+ const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z',GODSPEED_ORIGINAL_RUNTIME:'on'});
+ assert.equal(run.status,3,run.stderr);
+ assert.equal(run.stdout,'','nothing for the chat');
+ const kept=sentBrief(root,'2026-12-11');
+ assert.equal(kept.failed,true,'the dashboard and Settings, Routines show the day failed');
+ assert.ok(new Store(root).list('work_items').some(item=>item.id==='repair-brief-none-2026-12-11'&&item.kind==='repair'));
+ // The chat's own call prints nothing either, and keeps nothing more.
+ const today=spawnSync(process.execPath,[BRIEF,'--today','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T06:00:00Z',GODSPEED_ORIGINAL_RUNTIME:'on'}});
+ assert.equal(today.status,3,today.stderr);assert.equal(today.stdout,'');
+ // A brief written later replaces the failed day.
  saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief.'});
  assert.equal((await runBrief(root,{GODSPEED_NOW:'2026-12-11T06:00:00Z'})).status,0,'a written brief is today\'s brief');
  assert.equal(sentBrief(root,'2026-12-11').failed,undefined);
@@ -167,17 +195,23 @@ test('with no brief saved, --none-today says so in the brief\'s language, and on
  assert.equal(missingBriefAnswer(store,'今日のブリーフィング'),null);
 });
 
-test('--failed keeps and prints the sentence of a kind without asking any AI',async t=>{
+test('--without-ai (and its older name --failed) builds the brief from the records without asking any AI',async t=>{
+ for(const flag of ['--without-ai','--failed']){
+  const {root}=workspace(t,{language:'ko'});
+  const run=spawnSync(process.execPath,[BRIEF,flag,'timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T05:16:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')}});
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stdout,new RegExp('^'+words('ko','next.label'),'m'),flag);
+  assertNoErrorSentence(run.stdout,flag);
+  assert.equal(sentBrief(root,'2026-12-11').fallback,true);
+ }
  const {root}=workspace(t,{language:'ko'});
- const run=spawnSync(process.execPath,[BRIEF,'--failed','timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T05:16:00Z'}});
- assert.equal(run.status,3,run.stderr);
- assert.equal(run.stdout.trim(),words('ko','failure.timeout'));
- assert.equal(sentBrief(root,'2026-12-11').failure.kind,'timeout');
  // A day that holds a brief written before the run was stopped keeps it, and the run delivers it.
  saveSentBrief(root,{day:'2026-12-11',text:'Your made-up brief.'});
- const written=spawnSync(process.execPath,[BRIEF,'--failed','timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T05:20:00Z'}});
+ const written=spawnSync(process.execPath,[BRIEF,'--without-ai','timeout','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T05:20:00Z'}});
  assert.equal(written.status,0,written.stderr);assert.equal(written.stdout,'Your made-up brief.\n');
- assert.equal(sentBrief(root,'2026-12-11').failed,undefined);
+ // So does the routine's second try (--again), which the ordinary run would leave silent.
+ const again=spawnSync(process.execPath,[BRIEF,'--again','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_NOW:'2026-12-11T05:21:00Z'}});
+ assert.equal(again.status,0,again.stderr);assert.equal(again.stdout,'Your made-up brief.\n');
 });
 
 // The brief tells its own failure, in its language; the daily connection check's list of routines that

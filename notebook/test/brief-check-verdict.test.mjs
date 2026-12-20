@@ -17,6 +17,7 @@ import {readAnswer,readDraft,parseDraft,ANSWER_PROBLEMS,CHECK_OUTPUT_TOKENS,CHEC
 import {asDraft} from './brief-draft.mjs';
 import {sentNote} from './sent-brief.mjs';
 import {thinkingAi,THINKING} from './thinking-ai.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const VERDICT={passed:true,reason:'Every fictional sentence is supported by the {cited} items.',rejection_scope:'non-source',rejected_source_ids:[]};
 const JSON_VERDICT=JSON.stringify(VERDICT,null,1);
@@ -149,7 +150,9 @@ for(const [problem,shape,answer] of [
 test('a check whose answer is '+shape+' has failed, its receipt says '+problem+', and the draft is rewritten once, then replaced by the fallback',async t=>{
  const {result,calls,note,checks,fallback}=await brief(t,answer);
  assert.equal(result.fallback,true);
- assert.match(note.content,/^Your full morning briefing for \d{4}-\d{2}-\d{2} could not be written today, because the checks refused what was drafted\./);
+ // The brief built from the records goes out, and it never says what went wrong (20 December 2026).
+ assertNoErrorSentence(note.content,'the brief built from the records');
+ assert.match(note.content,/^Next: /m);
  assert.equal(calls.filter(c=>c.kind==='morning-brief').length,2,'the draft and its one rewrite');
  assert.equal(checks.length,4,'two drafts, two checks each');
  for(const receipt of checks){
