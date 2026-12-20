@@ -6,6 +6,7 @@ brief-failures.test.mjs, or: python brief-failures.test.py [-v]"""
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -47,7 +48,7 @@ elif "--again" in sys.argv:
 else:
     %s
 """
-ERROR_WORDS = ("could not be written", "checks", "refused", "repair item")
+ERROR_WORDS = ("could not be written", "nicht geschrieben werden", "checks", "refused", "repair item")
 
 
 class Wrapper(unittest.TestCase):
@@ -80,10 +81,14 @@ class Wrapper(unittest.TestCase):
     def assertNoError(self, said):
         for words in ERROR_WORDS:
             self.assertNotIn(words, said.lower())
+        # Every failure sentence of the words table, in every language, by its start (as no-error-sentence.mjs
+        # does): a brief that opens with one and then carries on is refused as surely as one that is only that.
         for key, row in TABLE.items():
             if key.startswith("failure."):
                 for phrase in row.values():
-                    self.assertNotEqual(said, phrase.strip(), key)
+                    prefix = re.split(r"[{:]", phrase)[0].strip()
+                    if len(prefix) > 12:
+                        self.assertNotIn(prefix, said, key)
 
     def test_a_crash_is_tried_once_more_and_then_built_without_ai(self):
         c = self.config(own="sys.stderr.write('Made-up crash.\\n'); sys.exit(1)",

@@ -33,9 +33,9 @@ def send_tag(tag, **kw):
     with open(home + ".outcome", encoding="utf-8") as f:
         return f.read().strip()
 """
-# The stand-in brief: its routine's second try (--again) and the brief without AI (--without-ai) take the
-# first branch, the ordinary run the second (godspeed_routines.py brief()).
-BRIEF = "import sys\nif '--again' in sys.argv or '--without-ai' in sys.argv:\n    %s\nelse:\n    %s\n"
+# The stand-in brief, with one branch for each run of the routine (godspeed_routines.py brief()): the brief
+# without AI (--without-ai), the second try (--again) and the ordinary run.
+BRIEF = "import sys\nif '--without-ai' in sys.argv:\n    %s\nelif '--again' in sys.argv:\n    %s\nelse:\n    %s\n"
 
 
 class Sticker(unittest.TestCase):
@@ -81,10 +81,12 @@ class Sticker(unittest.TestCase):
                                 dict(job, enabled=True, deliver="telegram:4444:55")]}, f)
         self.assertEqual(self.routines.brief_chat({"root": self.root, "home": self.home}, {}), ("4444", "55"))
 
-    def config(self, own="sys.stdout.write('Your made-up morning brief.\\n')", failed="sys.exit(1)"):
+    def config(self, own="sys.stdout.write('Your made-up morning brief.\\n')", failed="sys.exit(1)", again=None):
+        """own is the ordinary run, again the second try (the same as own unless a test says otherwise),
+        failed the brief built without AI."""
         script = os.path.join(self.root, "stand-in-brief.py")
         with open(script, "w", encoding="utf-8") as f:
-            f.write(BRIEF % (failed, own))
+            f.write(BRIEF % (failed, again or own, own))
         return {"root": self.root, "home": self.home, "timezone": "Europe/Berlin", "node": sys.executable, "brief": script,
                 "brief_words": os.path.join(NOTEBOOK, "core", "brief-words.json"), "bin": os.path.join(self.home, "bin"),
                 "tools": self.root, "coach": "", "coach_app": ""}
@@ -179,8 +181,12 @@ class Sticker(unittest.TestCase):
         self.assertEqual(len(self.sent()), 1, "once a day")
 
     def test_a_brief_built_without_ai_after_an_error_brings_the_sticker_after_its_text(self):
-        said = self.confirmed_brief(own="sys.exit(1)", failed="sys.stdout.write('Brief built without AI.\\n')")
+        # The ordinary run and its second try both fail, so the text is the one built without AI.
+        said = self.routines.brief(self.config(own="sys.exit(1)", again="sys.exit(1)",
+                                               failed="sys.stdout.write('Brief built without AI.\\n')"))
         self.assertEqual(said, "Brief built without AI.")
+        self.assertEqual(self.sent(), [], "nothing before Telegram confirmed the text")
+        self.confirm(said)
         self.assertEqual(len(self.sent()), 1)
 
     def test_a_failed_run_after_a_stickered_morning_brings_none_either(self):
@@ -191,7 +197,7 @@ class Sticker(unittest.TestCase):
 
     def test_a_brief_written_before_its_run_was_stopped_brings_the_sticker(self):
         self.routines.LIMIT = 2
-        self.confirmed_brief(own="import time; time.sleep(30)", failed="sys.stdout.write('Rescued made-up brief.\\n')")
+        self.confirmed_brief(own="import time; time.sleep(30)", again="sys.stdout.write('Rescued made-up brief.\\n')")
         self.assertEqual(len(self.sent()), 1)
 
     def test_a_plugin_that_is_missing_or_raises_never_changes_the_brief(self):
