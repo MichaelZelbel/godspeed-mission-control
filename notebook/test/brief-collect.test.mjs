@@ -238,11 +238,11 @@ test('a watch page that could not be read is named in a thin brief, from the col
  assert.match(note.content,/\nRead: .*Not read: Fictional broken feed \(it failed\)\.$/);
  // The reasons come from the status: a whole watch source that failed is named by its label.
  const check={has_action:false,fresh_news:0},pool={fresh:0,search_start:'2026-12-08',topics:[{status:'partial',title:'Pool only'}]};
- assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:false,label:'Your watch topics'}]}),['nothing waits for your decision','only 0 fresh news items came in since 8 December','Your watch topics could not be read']);
+ assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:false,label:'Your watch topics'}]}),['nothing waits for your decision','only 0 recent news items came in since 8 December','Your watch topics could not be read']);
  // One not collected today (still collecting past the brief's wait) is named too, when the brief follows topics.
  assert.deepEqual(thinReasons(check,pool,{sources:[{kind:'watch',ok:null,error_kind:'still-collecting',label:'Your watch topics'}]}).at(-1),'Your watch topics could not be read');
  assert.equal(thinReasons(check,{...pool,topics:[]},{sources:[{kind:'watch',ok:null,label:'Your watch topics'}]}).length,2,'a brief with no watch topics says nothing about them');
- assert.deepEqual(thinReasons(check,pool),['nothing waits for your decision','only 0 fresh news items came in since 8 December','Pool only could not be read'],'without a status, as before');
+ assert.deepEqual(thinReasons(check,pool),['nothing waits for your decision','only 0 recent news items came in since 8 December','Pool only could not be read'],'without a status, as before');
 });
 
 // A Hermes stand-in that keeps its jobs the way Hermes does (cron/jobs.json).

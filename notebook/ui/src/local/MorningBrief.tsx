@@ -174,7 +174,7 @@ export function MorningBrief(){
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} aria-label={'Change the area '+area.name} onClick={()=>setChanging(c=>({...c,[area.id]:{name:area.name,stake:area.stake||''}}))}>Change</Button>
             <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} onClick={()=>propose(area)}>Find where to look</Button>
-            <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} onClick={()=>preview(area)}>What it would have found yesterday</Button>
+            <Button type="button" variant="outline" className="min-h-11" disabled={!!busy} onClick={()=>preview(area)}>Preview recent news</Button>
             <Remove name={'the area '+area.name} busy={!!busy} what={'Remove the area '+area.name+'? Its sites and searches go with it, and everything collected from them is deleted at once.'}
               onRemove={()=>act('areas',async()=>{await brief({op:'area-remove',area:area.id});return 'Removed '+area.name+' and everything collected for it.';})}/>
           </div>
@@ -196,9 +196,10 @@ export function MorningBrief(){
             <Button type="button" className="min-h-11" disabled={!!busy||!proposal.ticked.length} onClick={()=>confirm(area)}>Use these</Button>
           </div>}
           {shown&&<div className="space-y-1">
-            <p>What the brief would have found on {showDate(shown.day,'day')}:</p>
+            <p>News published since {showDate(shown.day,'day')}:</p>
             {shown.stories?.length?<ul className="list-disc ml-6">{shown.stories.map((s:any)=><li key={s.key}>{s.title}{s.links?.length?<> ({s.links.map((l:any,i:number)=><span key={l.link||i}>{i>0?', ':''}<a className="underline" href={l.link} target="_blank" rel="noreferrer">{l.outlet}</a></span>)})</>:null}</li>)}</ul>
-              :<p>Nothing new was found for {area.name} that day.</p>}
+              :<p>{shown.coverage==='partial'?'No dated news could be verified for '+area.name+'.':'No dated news was found for '+area.name+'.'}</p>}
+            {shown.unverified_sources?.length>0&&<p className="text-sm text-muted-foreground">Publication dates could not be verified for results from {shown.unverified_sources.join(', ')}.</p>}
             {shown.errors?.length>0&&<p className="text-sm text-muted-foreground">Could not be read: {shown.errors.map((e:any)=>e.label).join(', ')}.</p>}
           </div>}
           <Say said={said} part={'area:'+area.id}/>

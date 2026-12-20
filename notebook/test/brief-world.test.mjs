@@ -19,7 +19,7 @@ import {briefSources,readItems,readStatus,saveBriefSource} from '../core/brief-i
 import {collectAll} from '../scripts/brief-collect.mjs';
 import {saveArea,removeArea,briefAreas,proposeSources,confirmSources,previewArea,worldForBrief,useWorldTools,feedReaderPath,searchSource,readFeed,
  RSS_FEEDS_SKILL,SEARCH_GAP_MS,TITLE_END,PROPOSAL_TOKENS} from '../core/brief-world.mjs';
-import {CHECK_OUTPUT_TOKENS,worldView,checkContext} from '../core/brief-writing.mjs';
+import {CHECK_OUTPUT_TOKENS,worldView,checkContext,givenLinks} from '../core/brief-writing.mjs';
 import {publisherPublication,publicationFreshness,readPublisherPublication} from '../core/brief-publication.mjs';
 import {renderBrief} from '../core/brief-shape.mjs';
 import {thinCheck} from '../core/briefing-news.mjs';
@@ -324,6 +324,19 @@ test('previewArea collects the day before once and returns the area\'s stories a
  assert.equal(fake.calls.search.length,2);
 });
 
+test('a search-only preview checks original dates in one bounded batch without keeping items',async t=>{
+ const {root,store}=workspace(t),checked=[];
+ const urls=Array.from({length:8},(_,i)=>'https://publisher.invalid/story-'+i);
+ fakeHermes(t,root,{answers:{'fictional releases':{results:urls.map((url,i)=>({url,title:'Fictional subject '+i}))}},
+  publisher:async url=>{checked.push(url);return url===urls[0]?'2025-11-09T18:57:37Z':url===urls[1]?later(NOW,-3600000):null;}});
+ const area=saveArea(store,{name:'Fictional releases'});
+ const preview=await previewArea(area.id,[{kind:'search',lang:'en',query:'fictional releases'}],{store,now:new Date(NOW)});
+ assert.deepEqual(checked,urls.slice(0,5));
+ assert.deepEqual(preview.stories.map(story=>story.links[0].link),[urls[1]]);
+ assert.deepEqual([preview.coverage,preview.unverified_sources.length],['partial',1]);
+ assert.deepEqual(readItems(root,{day:today()}),[]);
+});
+
 test('removing an area removes its sources and forgets their items, and leaves the other areas alone',async t=>{
  const {root,store}=workspace(t);
  fakeHermes(t,root,{feeds:{'https://maker.invalid/blog/feed.xml':{entries:[entry(1,later(NOW,-3600000))]}},
@@ -478,15 +491,39 @@ test('publication freshness uses exact elapsed hours, the local Monday allowance
 });
 
 test('dated background stays visible as context and does not satisfy the fresh-news count',()=>{
- const fresh={id:'fresh',link:'https://publisher.invalid/current',freshness:'fresh',publication_day:'2026-12-20'};
- const older={id:'older',link:'https://publisher.invalid/older',freshness:'background',publication_day:'2026-12-19'};
- const {text}=renderBrief({world:[
+ const fresh={id:'fresh',kind:'story',link:'https://publisher.invalid/current',event_at:'2026-12-20T01:00:00Z',freshness:'fresh',publication_day:'2026-12-20'};
+ const older={id:'older',kind:'story',link:'https://publisher.invalid/older',event_at:'2026-12-19T00:00:00Z',freshness:'background',publication_day:'2026-12-19'};
+ const {text,verifiedDevelopments}=renderBrief({world:[
   {area:'Fictional releases',text:'A useful earlier item.',cites:['older']},
   {area:'Fictional releases',text:'A new item.',cites:['fresh']},
  ]},{items:[fresh,older]});
- assert.match(text,/earlier item\. \[1\] \(Background from 2026-12-19\)/);
- assert.doesNotMatch(text,/new item\. \[2\] \(Background/);
- assert.equal(thinCheck(text,{world_items:[fresh,older],watch_findings:[{link:older.link}]}).fresh_news,1);
+ assert.match(text,/earlier item\. \[2\] \(Background from 2026-12-19\)/);
+ assert.doesNotMatch(text,/new item\. \[1\] \(Background/);
+ assert.equal(thinCheck(text,{world_items:[fresh,older],verified_development_ids:verifiedDevelopments,watch_findings:[{link:older.link}]}).fresh_news,1);
+});
+
+test('recent reporting remains useful but its citation cannot count as a verified new development',()=>{
+ const publication_day='2026-12-20',freshness='fresh';
+ const item=(id,event_at=null)=>({id,kind:'story',link:'https://publisher.invalid/'+id,event_at,publication_day,freshness});
+ const official=item('official','2026-12-20T01:00:00Z'),report1=item('rollout'),report2=item('analysis');
+ const items=[official,report1,report2];
+ const make=(text,cites)=>({area:'Fictional releases',text,cites});
+ const standalone=make('The official release went live today.',[official.id]);
+ const promoted=make('A limited rollout has just begun.',[report1.id]);
+ const analysis=make('This coverage helps explain who has access.',[report2.id]);
+ const doc=renderBrief({world:[promoted,standalone,analysis]},{items});
+ assert.match(doc.text,/went live today\. \[1\]\n\n[^\n]*has just begun\. \[2\] \(Published 2026-12-20\. Event timing unverified\.\)/);
+ assert.deepEqual(doc.verifiedDevelopments,[official.id]);
+ const check=thinCheck(doc.text,{world_items:items,verified_development_ids:doc.verifiedDevelopments});
+ assert.deepEqual([check.fresh_news,check.usable_news,check.thin],[1,3,false]);
+
+ const mixed=renderBrief({world:[make('The new rollout is part of the firmware release.',[official.id,report1.id]),analysis]},{items});
+ assert.deepEqual(mixed.verifiedDevelopments,[]);
+ assert.match(mixed.text,/Published 2026-12-20\. Event timing unverified/);
+ const rewritten=mixed.text.replaceAll(' (Published 2026-12-20. Event timing unverified.)','');
+ assert.equal(givenLinks(rewritten,mixed.links,'Sources',[],mixed.reportingLabels).text,mixed.text);
+ const useful=thinCheck(mixed.text,{world_items:items,verified_development_ids:mixed.verifiedDevelopments});
+ assert.deepEqual([useful.fresh_news,useful.usable_news,useful.thin],[0,3,false]);
 });
 
 test('public GitHub release dates come from the matching published release, never its tag or page',async()=>{
@@ -542,6 +579,29 @@ test('a search carries only the source\'s phrasing',async t=>{
 // THE HELPER ITSELF, with a stand-in for Hermes's tools/web_tools.py, run by the real Python.
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
 const havePython=spawnSync(python,['--version']).status===0;
+
+test('the feed helper matches publication dates by link when the reader reverses its output',{skip:!havePython},t=>{
+ const {root}=workspace(t),reader=path.join(root,'feed.py');
+ fs.writeFileSync(reader,[
+  'import json, sys',
+  'def parse_feed(data, content_type=""):',
+  '    rows = json.loads(data)["items"]',
+  '    return {"format": "jsonfeed", "entries": [{"link": row.get("url")} for row in reversed(rows)]}',
+  'def parse_date(value): return value',
+  'def main(args): print(json.dumps(parse_feed(sys.stdin.read())))',
+ ].join('\n'));
+ const helper=fileURLToPath(new URL('../assistant-files/brief-feed.py',import.meta.url));
+ const input={items:[
+  {url:'https://publisher.invalid/first',date_published:'2026-12-09'},
+  {url:'https://publisher.invalid/second',date_modified:'2026-12-10'},
+  {url:'https://publisher.invalid/third',date_published:'2026-12-10'},
+ ]};
+ const run=spawnSync(python,['-I',helper,reader],{input:JSON.stringify(input),encoding:'utf8',timeout:10000});
+ assert.equal(run.status,0,run.stderr);
+ assert.deepEqual(JSON.parse(run.stdout).entries.map(row=>[row.link,row.published_at]),[
+  [input.items[2].url,'2026-12-10'],[input.items[1].url,null],[input.items[0].url,'2026-12-09'],
+ ]);
+});
 const helper=fileURLToPath(new URL('../assistant-files/web-search.py',import.meta.url));
 // A Hermes folder of its own, with its own hermes_bootstrap.py as a real one has: Hermes's real bootstrap
 // puts its own folder first on Python's path (harden_import_path), so on a computer whose Python can

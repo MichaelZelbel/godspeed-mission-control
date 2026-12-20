@@ -46,7 +46,7 @@ import {readAnswer,callLimit} from './brief-writing.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {assistantEnvironment} from './assistant-files.mjs';
 import {runChild} from './child-process.mjs';
-import {publicationTime,publicationFreshness,readPublisherPublication} from './brief-publication.mjs';
+import {publicationTime,publicationFreshness,readPublisherPublication,PUBLISHER_TIMEOUT_MS} from './brief-publication.mjs';
 import {githubReleaseIdentity,githubReleaseFeedRepository} from './github-release.mjs';
 
 export const WORLD_FOLDER='brief-world';
@@ -57,6 +57,7 @@ export const SEARCH_GAP_MS=20000;
 export const SEARCH_RESULTS=20;
 export const PUBLISHER_CHECKS_PER_DAY=15;
 const PUBLISHER_BATCH=5;
+export const PUBLISHER_COLLECT_TIMEOUT_MS=Math.ceil(PUBLISHER_CHECKS_PER_DAY/PUBLISHER_BATCH)*PUBLISHER_TIMEOUT_MS;
 const RELEASE_CHECKS_PER_FEED=2;
 const RELEASE_PRIORITY_LIMIT=6;
 export const FEED_DAYS=3;
@@ -330,6 +331,17 @@ const publisherDates=(root,today)=>new Map(Object.entries(readJson(publicationsF
 const earlier=(a,b)=>a&&b?(Date.parse(a)<=Date.parse(b)?a:b):a||b||null;
 // Techmeme's own article links are dated roundups, not publication evidence for the articles they cite.
 const roundup=value=>hostOf(value)==='techmeme.com';
+const publisherCandidates=items=>[...items].sort((a,b)=>(a.search_rank??SEARCH_RESULTS+1)-(b.search_rank??SEARCH_RESULTS+1));
+const eligiblePublisher=(item,key,known)=>key&&item.link.startsWith('https://')&&!roundup(item.link)&&!known.has(key);
+
+async function fetchPublisherDates(todo,checked,tools,{signal,save=()=>{}}={}){
+ for(let i=0;i<todo.length;i+=PUBLISHER_BATCH){
+  await Promise.all(todo.slice(i,i+PUBLISHER_BATCH).map(async ([key,url])=>{
+   try{checked.set(key,publicationTime(await tools.publisher(url,{signal})));}catch{}
+  }));
+  save();
+ }
+}
 
 // Only the publisher's own feed can supply a date for its article. A link from an aggregator
 // can still be checked on the actual publisher page.
@@ -355,7 +367,7 @@ export async function collectPublisherDates({store,today,only=null,tools=activeT
  if(!sources.length)return;
  const items=readItems(store.root,{day:today,sources:sources.map(s=>s.id)});
  const known=datedFeedItems(items,sources),checked=publisherDates(store.root,today),todo=[];
- const eligible=(item,key)=>key&&item.link.startsWith('https://')&&!roundup(item.link)&&!known.has(key)&&(!only||only.includes(item.source));
+ const eligible=(item,key)=>eligiblePublisher(item,key,known)&&(!only||only.includes(item.source));
  const claim=(key,item)=>{checked.set(key,null);todo.push([key,item.link]);};
 
  // The configured makers' own release feeds get a turn before search fills the shared budget.
@@ -384,8 +396,7 @@ export async function collectPublisherDates({store,today,only=null,tools=activeT
   }
  }
 
- const ranked=[...items].sort((a,b)=>(a.search_rank??SEARCH_RESULTS+1)-(b.search_rank??SEARCH_RESULTS+1));
- for(const item of ranked){
+ for(const item of publisherCandidates(items)){
   const key=addressKey(item.link);
   if(checked.size>=PUBLISHER_CHECKS_PER_DAY)break;
   if(!eligible(item,key)||checked.has(key))continue;
@@ -394,12 +405,7 @@ export async function collectPublisherDates({store,today,only=null,tools=activeT
  if(!todo.length)return;
  const save=()=>writeJson(publicationsFile(store.root,today),Object.fromEntries(checked));
  save();
- for(let i=0;i<todo.length;i+=PUBLISHER_BATCH){
-  await Promise.all(todo.slice(i,i+PUBLISHER_BATCH).map(async ([key,url])=>{
-   try{checked.set(key,publicationTime(await tools.publisher(url)));}catch{}
-  }));
-  save();
- }
+ await fetchPublisherDates(todo,checked,tools,{save});
 }
 
 // When Godspeed first saw each address (the search gives no date), for 14 days.
@@ -614,12 +620,15 @@ const toStorySource=s=>({id:s.id,name:s.label||s.id,area:s.area,lang:s.lang||nul
 // The stories are grouped by an item's title, without the summary after it.
 const titleOnly=item=>{const what=String(item?.what||''),at=what.indexOf(TITLE_END);return at>0?{...item,what:what.slice(0,at)}:item;};
 
-function publishedWorld({store,items,sources,areas,now,since,failed,memory=null}){
- const instant=new Date(now),zone=zoneOf(store),today=dayOf(instant,zone),checked=publisherDates(store.root,today);
+function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,checked=null}){
+ const instant=new Date(now),zone=zoneOf(store),today=dayOf(instant,zone);
+ checked||=publisherDates(store.root,today);
  const feeds=datedFeedItems(items,sources),unverified=new Set(),usable=[];
  for(const item of items){
+  const key=addressKey(item.link);
+  if(!key)continue;
   if(roundup(item.link)){unverified.add(item.source);continue;}
-  const key=addressKey(item.link),feed=feeds.get(key),pageDate=publicationTime(checked.get(key));
+  const feed=feeds.get(key),pageDate=publicationTime(checked.get(key));
   const event_at=githubReleaseIdentity(item.link)?pageDate:null;
   const published_at=event_at||earlier(feed?.published_at,pageDate);
   if(!published_at){unverified.add(item.source);continue;}
@@ -659,7 +668,16 @@ export async function previewArea(area,sources=null,{store,now=new Date(),signal
    for(const raw of found.items){const item=makeItem(raw,{source,now});if(item)items.push(item);}
   }catch(error){failed.push(source.id);errors.push({source:source.id,label:source.label,error_kind:error?.kind||'failed',error:shortReason(error?.message)});}
  }));
- const world=publishedWorld({store,items,sources:list,areas:[a],now,since:dayBefore,failed});
+ const known=datedFeedItems(items,list),checked=publisherDates(store.root,dayOf(new Date(now),zoneOf(store))),todo=[];
+ for(const item of publisherCandidates(items)){
+  if(todo.length>=PUBLISHER_BATCH||signal?.aborted)break;
+  const key=addressKey(item.link);
+  if(!eligiblePublisher(item,key,known)||checked.has(key))continue;
+  checked.set(key,null);
+  todo.push([key,item.link]);
+ }
+ await fetchPublisherDates(todo,checked,tools,{signal});
+ const world=publishedWorld({store,items,sources:list,areas:[a],now,since:dayBefore,failed,checked});
  return {...world.areas[0],day:dayBefore,errors};
 }
 

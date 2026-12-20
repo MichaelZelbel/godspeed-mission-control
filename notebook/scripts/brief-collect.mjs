@@ -26,7 +26,7 @@ import {toldOn} from '../core/brief-sent.mjs';
 import {collectorFor,DEFAULT_TIMEOUT_MS} from '../core/brief-collectors.mjs';
 import {prepareMailSources} from '../core/brief-mail.mjs';
 import {sweepCalendars} from '../core/brief-calendar.mjs';
-import {collectPublisherDates} from '../core/brief-world.mjs';
+import {collectPublisherDates,PUBLISHER_COLLECT_TIMEOUT_MS,WORLD_KINDS} from '../core/brief-world.mjs';
 
 // How much longer than the longest source a caller waits for a running collection.
 export const LOCK_MARGIN_MS=5000;
@@ -72,7 +72,8 @@ export async function collectAll({root,store=null,query=null,provider=null,now=n
  const collectors=new Map(await Promise.all(wanted.map(async s=>[s.id,await collectorFor(s.kind).catch(()=>null)])));
  const longest=Math.max(DEFAULT_TIMEOUT_MS,...[...collectors.values()].filter(Boolean).map(c=>c.timeoutMs));
  const before=readStatus(store.root);
- const lock=await takeCollectLock(store.root,{waitMs:waitMs??longest+LOCK_MARGIN_MS});
+ const publisherWait=briefSources(store).some(s=>s.enabled!==false&&WORLD_KINDS.includes(s.kind))?PUBLISHER_COLLECT_TIMEOUT_MS:0;
+ const lock=await takeCollectLock(store.root,{waitMs:waitMs??longest+publisherWait+LOCK_MARGIN_MS});
  if(!lock)return {ran:false,busy:true,results:[]};
  try{
   pruneItems(store.root,{today,defined:briefSources(store).map(s=>s.id)});

@@ -2,6 +2,8 @@ import {publicSource} from './public-source.mjs';
 import {addressKey} from './world-stories.mjs';
 import {githubReleaseIdentity} from './github-release.mjs';
 
+export const PUBLISHER_TIMEOUT_MS=5000;
+
 // Accept an explicit calendar date or an ISO timestamp with an offset, never search prose.
 export function publicationTime(value){
  if(typeof value!=='string')return null;
@@ -22,6 +24,7 @@ export function publicationFreshness(stamp,now,localDay){
  const at=Date.parse(stamp);
  return stamp?.length>10&&at<=now.getTime()&&at>=publicationFreshSince(now,localDay).getTime()?'fresh':'background';
 }
+export const isVerifiedDevelopment=item=>item?.kind==='story'&&Boolean(item.event_at)&&item.freshness==='fresh';
 
 const attrs=markup=>Object.fromEntries([...markup.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+))/g)].map(([,name,a,b,c])=>[name.toLowerCase(),a??b??c]));
 const firstDate=values=>values.map(publicationTime).filter(Boolean).sort()[0]||null;
@@ -57,7 +60,7 @@ export function publisherPublication(html,url){
 }
 
 export async function readPublisherPublication(url,{signal,read=publicSource}={}){
- const options={timeoutMs:5000,maxBytes:1024*1024,signal};
+ const options={timeoutMs:PUBLISHER_TIMEOUT_MS,maxBytes:1024*1024,signal};
  const releaseApi=githubReleaseApi(url);
  if(releaseApi){
   const page=await read(releaseApi,options);

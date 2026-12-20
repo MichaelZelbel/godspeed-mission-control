@@ -5,6 +5,8 @@ import {newsWindow,classify,thinCheck,MAX_GAP_DAYS} from '../core/briefing-news.
 import {sentNote,sentNotes} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
 import {WRITER_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
+import {addItems,saveBriefSource,writeStatus} from '../core/brief-items.mjs';
+import {saveArea,useWorldTools} from '../core/brief-world.mjs';
 // Issue #387: on 10 November 2026 the brief went out at 153 words. Repair cut both numbered items
 // over a wording nit each, week-old news counted as new without its date, a partly read pool was
 // never widened, and the thin result passed every check.
@@ -147,9 +149,43 @@ test('a full pool of fresh news is not widened',async()=>{
  assert.equal(receipt('brief-final-check').state,'passed');
  assert.equal(receipt('brief-final-check').thin_repair,'not-applicable');
  assert.ok(!writes.some(w=>w.phase==='thin-repair'));
- assert.equal(note.evidence.news_pool.fresh,3);
+ assert.deepEqual([note.evidence.news_pool.fresh,note.evidence.news_pool.usable],[0,3]);
  assert.equal(note.evidence.news_pool.widened,null);
  assert.equal(store.list('watch_runs').filter(r=>r.topic_id===other.id).length,0);
+});
+
+for(const mode of ['green checks','sentence repair','thin repair'])test('recent articles keep their reporting labels through '+mode,async t=>{
+ const {store,query}=workspace('dated-reporting');
+ t.after(useWorldTools({publisher:async()=>null}));
+ const area=saveArea(store,{name:'Fictional products',stake:'I test these projects.'});
+ const source=saveBriefSource(store,{id:'fictional-news',kind:'feed',label:'Fictional news',area:area.id,url:'https://publisher.invalid/feed'});
+ const at='2026-11-10T02:00:00Z',day='2026-11-10';
+ const items=[
+  {link:'https://publisher.invalid/rollout',what:'Limited access began last week.'},
+  {link:'https://publisher.invalid/report',what:'A fictional test describes which accounts have access.'},
+ ].map(item=>({...item,at,published_at:at}));
+ addItems(store.root,{source,day,items,now:NOW});
+ writeStatus(store.root,{[source.id]:{source:source.id,kind:'feed',ok:true,count:items.length,collected_at:NOW.toISOString()}});
+ const {note,result,receipt,calls}=await run(store,query,{write:input=>{
+  const story=link=>input.context.items.find(item=>item.link===link).id;
+  const world=[
+   {area:area.name,text:'Limited access has just begun.',cites:[story(items[0].link)]},
+   {area:area.name,text:'The test explains which accounts can try it.',cites:[story(items[1].link)]},
+  ];
+  return {main:[],world:mode==='thin repair'&&input.phase!=='thin-repair'?world.slice(0,1):world,day:[{text:HEALTH,cites:['health']}]};
+ },check:input=>{
+  const sentence=input.context.draft.match(/Limited access has just begun\. \[\d+\] \(Published 10 November 02:00\. Event timing unverified\.\)/)?.[0];
+  return mode==='sentence repair'&&input.check==='source-facts'&&sentence?fail([{sentence,problem:'wording',reason:'The coverage dates from today. The rollout began last week.'}]):pass;
+ },repair:()=>({sentence:'The report describes access that began last week.'})});
+ assert.equal(result.fallback,undefined);
+ const claim=mode==='sentence repair'?'The report describes access that began last week.':'Limited access has just begun.';
+ assert.ok(note.content.includes(claim));
+ assert.equal(note.content.match(/\[\d+\] \(Published 10 November 02:00\. Event timing unverified\.\)/g)?.length,2);
+ const saved=receipt('brief-final-check');
+ assert.deepEqual([saved.state,saved.fresh_news,saved.usable_news],['passed',0,2]);
+ const checks=calls.filter(call=>call.kind==='brief-verification');
+ assert.deepEqual(checks.slice(-2).map(call=>call.check),['source-facts','plain-words-and-delivery']);
+ assert.ok(checks.every(call=>/Event timing unverified/.test(call.context.draft)));
 });
 
 test('findings the writer does not get leave the pool thin, so it is widened',async()=>{
@@ -158,7 +194,7 @@ test('findings the writer does not get leave the pool thin, so it is widened',as
  for(const n of [1,2,3])store.save('watch_findings',{topic_id:topic.id,score:60+n,what:'Fictional story '+n+'.',link:'https://fictional.invalid/story-'+n,status:'pending',expires:FUTURE,created_at:now.toISOString()});
  const {note,writes}=await run(store,query,{write:()=>HEALTH,now});
  assert.equal(writes[0].context.items.filter(i=>i.kind==='watch'&&/story-/.test(i.link)).length,1);
- assert.equal(note.evidence.news_pool.fresh,1);
+ assert.deepEqual([note.evidence.news_pool.fresh,note.evidence.news_pool.usable],[0,1]);
  assert.deepEqual(note.evidence.news_pool.widened.reason,['thin']);
 });
 
@@ -196,10 +232,10 @@ test('a brief still thin after its repair says so and why',async()=>{
  const {store,query,lines}=thinFixture('thin-told');
  const check=input=>input.check==='source-facts'&&/supplier/.test(input.context.draft)?{passed:false,reason:'Fictional unsupported claim.',rejection_scope:'non-source',rejected_source_ids:[]}:pass;
  const {result,note,receipt}=await run(store,query,{now:new Date(),check,write:input=>input.phase==='thin-repair'?lines(input,'The fictional supplier already agreed.'):lines(input)});
- assert.equal(result.thin.reasons[0],'nothing waits for your decision');assert.match(result.thin.reasons[1],/^only 1 fresh news item came in since \d+ \w+$/);
+ assert.equal(result.thin.reasons[0],'nothing waits for your decision');assert.match(result.thin.reasons[1],/^only 1 recent news item came in since \d+ \w+$/);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'failed');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
+ assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 recent news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
 });
 
 test('a repair that passes its checks but leaves the brief thin is recorded still thin, not passed',async()=>{
@@ -210,7 +246,7 @@ test('a repair that passes its checks but leaves the brief thin is recorded stil
  assert.ok(result.thin);
  assert.equal(receipt('brief-final-check').state,'thin');
  assert.equal(receipt('brief-final-check').thin_repair,'still-thin');
- assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 fresh news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
+ assert.match(note.content,/\n\nThis brief is thin today: nothing waits for your decision; only 1 recent news item came in since \d+ \w+\.\n\nRead: [^\n]*$/);
 });
 
 test('a thin repair whose model call fails leaves the checked brief to go out, told thin',async()=>{
