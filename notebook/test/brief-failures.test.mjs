@@ -234,6 +234,13 @@ test('an installed check still honours an earlier successful resend and does not
  assert.equal(look(failed,200).action,'outside-window');
  assert.equal(briefNotice(sentBrief(root,day)),null);
  assert.equal(look({last_status:'ok',last_delivery_unverified:['telegram:123']}).action,'unconfirmed');
+ const notice=briefNotice(sentBrief(root,day));
+ assert.equal(look({last_status:'delivery_queued'}).action,'waiting');
+ assert.equal(look({last_status:'ok',last_run_silent:true}).action,'waiting');
+ assert.equal(look({last_status:'ok'}).action,'reported-ok');
+ assert.equal(look({last_status:'ok',last_run_at:after(2).toISOString(),canonical_completions:['another-run']}).action,'reported-ok');
+ assert.ok(notice);
+ assert.equal(briefNotice(sentBrief(root,day)),notice,'a later status without a Telegram receipt cannot erase the notice');
  const resends=[{at:after(10).toISOString(),ok:true}];
  updateSentBrief(root,day,{resends});
  assert.equal(look(failed,30).action,'delivered');
