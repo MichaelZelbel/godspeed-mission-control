@@ -614,22 +614,22 @@ test('the named Hermes probe keeps refusal priority and missing executables do n
  assert.equal(bell(store,'ai-credit').status,'pending');
 });
 
-test('a failed pending AI notification write leaves no eligible request',async t=>{
- const {store}=fixture(t),save=store.saveAsync.bind(store);
- const run=()=>checkConnections({store,day:'2026-12-11',probes:{ai:async()=>({set_up:true,ok:false,kind:'credit'})}});
- store.saveAsync=async (table,record,...args)=>{
-  if(table==='notifications'&&record.id==='connection-ai-credit')throw Error('notification storage unavailable');
-  return save(table,record,...args);
- };
- await assert.rejects(run(),/notice could not be changed for: ai/);
- assert.equal(readNotices(store).length,0);
- store.saveAsync=save;
- await run();
- assert.equal(bell(store,'ai-credit').status,'pending');
- assert.equal(readNotices(store).length,1);
-});
-
 for(const kind of ['credit','missing']){
+ test(`a failed pending ${kind} notification write leaves no eligible request`,async t=>{
+  const {store}=fixture(t),save=store.saveAsync.bind(store);
+  const run=()=>checkConnections({store,day:D1,probes:{ai:async()=>({set_up:kind==='credit',ok:false,kind})}});
+  store.saveAsync=async (table,record,...args)=>{
+   if(table==='notifications'&&record.id==='connection-ai-'+kind)throw Error('notification storage unavailable');
+   return save(table,record,...args);
+  };
+  await assert.rejects(run(),/notice could not be changed for: ai/);
+  assert.equal(readNotices(store).length,0);
+  store.saveAsync=save;
+  await run();
+  assert.equal(bell(store,'ai-'+kind).status,'pending');
+  assert.equal(readNotices(store).length,1);
+ });
+
  test(`a ${kind} spell recovers without replacing independent enqueues`,async t=>{
   const {store}=fixture(t),save=store.saveAsync.bind(store);
   const observed={set_up:kind==='credit',ok:false,kind},recovered={set_up:true,ok:true};
