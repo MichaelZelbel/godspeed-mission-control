@@ -19,9 +19,10 @@
 # (scenarios/brief-ai-fixture.mjs), started inside the server container on a loopback port and
 # connected through Settings (/api/provider); no key is needed. Each city has its own news: a small
 # feed served from inside the server (an invented story that holds [decide], with an address at
-# example.invalid), followed as an area's source through Settings (/api/brief/settings: area-save,
-# confirm), so the brief has options and a source list and the labels the program writes for them can
-# be judged. A source told once is never told again, so every city gets a feed of its own.
+# example.invalid, the feed's own site), followed as an area's source through Settings
+# (/api/brief/settings: area-save, confirm), so the brief has options and a source list and the labels
+# the program writes for them can be judged. A source told once is never told again, so every city gets
+# a feed of its own.
 #
 # ONE BRIEF A DAY. The brief as sent is one file per day and a brief already kept today is never
 # written again, so two cities that share a local day would meet it. The scenario keeps each city's
@@ -119,8 +120,11 @@ fs.writeFileSync(dir+"/"+id+".xml",xml);' || fail "the feed of $name could not b
   [ "$(server_post /api/brief/settings "$EVIDENCE/.area.json" "$EVIDENCE/.area-answer.json")" = 200 ] ||
     fail "Settings would not save the area of $name: $(tr -d '\n' <"$EVIDENCE/.area-answer.json" | cut -c1-200)"
   area=$(json_value "$EVIDENCE/.area-answer.json" area.id) && [ -n "$area" ] || fail "Settings saved the area of $name and named no id"
-  printf '{"op":"confirm","area":%s,"sources":[{"kind":"feed","url":"http://127.0.0.1:%s/%s.xml","site":"http://127.0.0.1:%s/","label":"Atlas Weekly"}]}\n' \
-    "$(quoted_json "$area")" "$FEED_PORT" "$id" "$FEED_PORT" >"$EVIDENCE/.confirm.json"
+  # Atlas Weekly publishes its stories at news.example.invalid, and its feed is served from inside the
+  # server: that site is the one confirmed for the feed. The brief takes a feed's date only for its own
+  # site's articles (#1630), as it would for a real publisher's feed at rss.<its site>.
+  printf '{"op":"confirm","area":%s,"sources":[{"kind":"feed","url":"http://127.0.0.1:%s/%s.xml","site":"https://news.example.invalid/","label":"Atlas Weekly"}]}\n' \
+    "$(quoted_json "$area")" "$FEED_PORT" "$id" >"$EVIDENCE/.confirm.json"
   answer=$(server_post /api/brief/settings "$EVIDENCE/.confirm.json" "$EVIDENCE/.confirm-answer.json")
   [ "$answer" = 200 ] || fail "Settings would not follow the feed of $name: $(tr -d '\n' <"$EVIDENCE/.confirm-answer.json" | cut -c1-200)"
 }
