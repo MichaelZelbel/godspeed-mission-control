@@ -386,7 +386,7 @@ export class SearchIndex {
       // A large first build goes in parts, so the server keeps answering.
       for (let i = 0; i < changed.length;) {
         const batch = [];
-        for (let size = 0; i < changed.length && batch.length < 200 && size < 1024 * 1024; i++) { batch.push(changed[i]); size += changed[i].body.length; }
+        for (let size = 0; i < changed.length && batch.length < 100 && size < 256 * 1024; i++) { batch.push(changed[i]); size += changed[i].body.length; }
         written += this.writeChats(batch, []);
         for (const chat of batch) owner.set(chat.uid, name);
         yield;

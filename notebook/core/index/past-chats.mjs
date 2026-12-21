@@ -37,10 +37,13 @@ export function chatOf(row) {
   const question = field(row.text).slice(0, WORD_LIMIT), answer = field(row.answer).slice(0, WORD_LIMIT);
   if (!question.trim() && !answer.trim()) return null;
   const at = field(row.at).slice(0, 19), date = /^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(0, 10) : '';
-  const start = cut(oneLine(question) || oneLine(answer), 80), title = date ? date + ': ' + start : start;
+  // Only the start is looked at: a question can be a pasted log.
+  const start = cut(oneLine(question.slice(0, 400)) || oneLine(answer.slice(0, 400)), 80), title = date ? date + ': ' + start : start;
   const body = answer ? question + '\n\n' + answer : question;
   const chat = {uid: pastChatUid(row.id), id: row.id, title, body, at, machine: field(row.machine), tool: field(row.tool), project: field(row.project), question_length: question.length, preview: cut(oneLine((answer || question).slice(0, 2000)), 240)};
-  chat.digest = createHash('sha256').update(JSON.stringify([chat.title, chat.body, chat.at, chat.machine, chat.tool, chat.project])).digest('hex');
+  const digest = createHash('sha256');
+  for (const part of [chat.title, chat.at, chat.machine, chat.tool, chat.project]) digest.update(part).update('\0');
+  chat.digest = digest.update(chat.body).digest('hex');
   return chat;
 }
 
