@@ -34,9 +34,9 @@ const status=()=>({
 
 test('three good sources and two failed ones give the line with counts and the two reasons, in English, German and Japanese',()=>{
  const base={status:status(),sources:defs,notebook:{journal:true},now:NOW,zone:ZONE};
- assert.equal(closingLine({...base,language:'en'}),'Read: Gmail (14), LinkedIn (3), calendar Work (5), your notebook and journal. Not read: VRChat searches in Japanese (the service refused), calendar Family (the link is not a calendar).');
- assert.equal(closingLine({...base,language:'de'}),'Gelesen: Gmail (14), LinkedIn (3), calendar Work (5), dein Notizbuch und Tagebuch. Nicht gelesen: VRChat searches in Japanese (der Dienst hat abgelehnt), calendar Family (der Link ist kein Kalender).');
- assert.equal(closingLine({...base,language:'ja'}),'読んだもの:Gmail (14)、LinkedIn (3)、calendar Work (5)、ノートブックとジャーナル。 読んでいないもの:VRChat searches in Japanese (サービスに断られました)、calendar Family (このリンクはカレンダーではありません)。');
+ assert.equal(closingLine({...base,language:'en'}),'Read: Gmail (14), LinkedIn (3), calendar Work (5), your notebook and journal. Not read: VRChat searches in Japanese (the service did not let me in), calendar Family (the link is not a calendar).');
+ assert.equal(closingLine({...base,language:'de'}),'Gelesen: Gmail (14), LinkedIn (3), calendar Work (5), dein Notizbuch und Tagebuch. Nicht gelesen: VRChat searches in Japanese (der Dienst hat mich nicht hereingelassen), calendar Family (der Link ist kein Kalender).');
+ assert.equal(closingLine({...base,language:'ja'}),'読んだもの:Gmail (14)、LinkedIn (3)、calendar Work (5)、ノートブックとジャーナル。 読んでいないもの:VRChat searches in Japanese (サービスに入れてもらえませんでした)、calendar Family (このリンクはカレンダーではありません)。');
  const line=closingLine({...base,language:'en'});
  assert.ok(!line.includes('abc123secret')&&!line.includes('429'),'never an error\'s own text');
 });
@@ -226,7 +226,7 @@ test('an area with 6 searches and 4 feeds is told as counts per kind, and what w
  const st={};for(const f of feeds)st[f.id]=entry(f.id,f.label,{kind:'feed',count:5});
  searches.forEach((q,i)=>{st[q.id]=i<4?entry(q.id,q.label,{kind:'search',count:3}):entry(q.id,q.label,{kind:'search',ok:false,error_kind:'refused'});});
  const base={status:st,sources:[...feeds,...searches],notebook:null,now:NOW,zone:ZONE};
- assert.equal(closingLine({...base,language:'en'}),'Read: 4 feeds (20), 4 searches (12). Not read: 2 searches (the service refused).');
+ assert.equal(closingLine({...base,language:'en'}),'Read: 4 feeds (20), 4 searches (12). Not read: 2 searches (the service did not let me in).');
  for(const code of CODES){const line=closingLine({...base,language:code});assert.ok(line.length<120,code+': '+line);assert.ok(!line.includes('{'),code);assert.ok(!line.includes('Fictional search 5'),'grouped, not one by one');}
 });
 

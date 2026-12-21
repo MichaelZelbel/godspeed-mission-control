@@ -56,9 +56,15 @@ scenario_arguments "$@"
 
 # Morning 1 is NOW on a clock that is frozen at this moment, not a made-up future day: the Telegram add-on that sends the
 # keyboard of options compares the options record with Hermes' own timestamps, which are the machine's real time. Mornings
-# 2 and later are the following days at 06:00 UTC (07:00 Berlin in winter, 08:00 in summer).
-WEEK_BASE=$(TZ=Europe/Berlin date +%F)
-WEEK_NOW0=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+# 2 and later are the following days at 06:00 UTC (07:00 Berlin in winter, 08:00 in summer). Day 1 is the frozen
+# clock's own date in the scenario's time zone, so between midnight and one in Berlin it is not a day ahead of the clock.
+week_clock() { # sets WEEK_NOW0 (this moment) and WEEK_BASE (its date in Berlin)
+  local now
+  now=$(date -u +%s)
+  WEEK_NOW0=$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%S.000Z)
+  WEEK_BASE=$(TZ=Europe/Berlin date -d "@$now" +%F)
+}
+week_clock
 WEEK_DAYS='1 2 3 4 5 6 7 9'
 WEEK_BOX=/tmp/scenario-brief
 WEEK_SOURCES_PORT=47843
@@ -77,7 +83,7 @@ WEEK_TELEGRAM=no
 WEEK_PLAN='
 const base=Date.parse(process.argv[1]+"T00:00:00Z"),days=process.argv[2].split(" ").map(Number),now0=Date.parse(process.argv[3]),mailPort=Number(process.argv[4]||0);
 const date=n=>new Date(base+(n-1)*86400000).toISOString().slice(0,10);
-process.stdout.write(JSON.stringify({base:process.argv[1],mail_port:mailPort,days:days.map(n=>({n,day:date(n),at:n===1?new Date(now0).toISOString():date(n)+"T06:00:00Z",arrived:new Date(n===1?Math.max(Date.parse(date(n)+"T00:00:00Z"),Math.min(Date.parse(date(n)+"T04:00:00Z"),now0-1800000)):Date.parse(date(n)+"T04:00:00Z")).toISOString(),event_at:new Date(n===1?now0+7200000:Date.parse(date(n)+"T09:00:00Z")).toISOString(),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
+process.stdout.write(JSON.stringify({base:process.argv[1],mail_port:mailPort,days:days.map(n=>({n,day:date(n),at:n===1?new Date(now0).toISOString():date(n)+"T06:00:00Z",arrived:new Date(n===1?Math.min(now0-1800000,Math.max(Date.parse(date(n)+"T00:00:00Z"),Math.min(Date.parse(date(n)+"T04:00:00Z"),now0-1800000))):Date.parse(date(n)+"T04:00:00Z")).toISOString(),event_at:new Date(n===1?now0+7200000:Date.parse(date(n)+"T09:00:00Z")).toISOString(),mail:"WOMMAIL"+n+"Z",event:"WOMEVENT"+n+"Z",story:"WOMSTORY"+n+"Z"}))},null,1)+"\n");
 '
 # What the sources hold on morning <n> (argv: plan file, n, sources out, inbox out, feed URL):
 # the calendar with that day's one event, the feed with story 1 and the new story of each day since, and the
@@ -277,7 +283,7 @@ week_morning() { # <n> <previous n, or none>
   local n=$1 previous=$2 day moment
   if [ "$n" = 1 ]; then
     # The clock of morning 1 is the real moment it starts, not the moment the run began (the install and the setup came between).
-    WEEK_NOW0=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+    week_clock
     "$NODE" -e "$WEEK_PLAN" "$WEEK_BASE" "$WEEK_DAYS" "$WEEK_NOW0" "$WEEK_MAIL_PORT" >"$EVIDENCE/plan.json" || fail 'the days of the week could not be planned again'
   fi
   day=$(week_day "$n")

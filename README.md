@@ -30,6 +30,11 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.0-beta.48.6
+
+- The morning sticker arrives right above your morning brief, once a day, and only with a real brief.
+- The morning brief always arrives as a real brief, never as an error message. When its AI fails, it tries once more and then writes the brief without AI, and a news area with nothing relevant gets one plain line.
+
 ## New in 2.0.0-beta.48.5
 
 - A fresh install no longer gets stuck for minutes on its first goal while the assistant's own updater runs. A Hermes installed or changed today is left alone until the next scheduled update at 04:15.
