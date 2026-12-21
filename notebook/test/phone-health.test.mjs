@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
-import {EventEmitter} from 'node:events';
-import {spawnSync} from 'node:child_process';
+import {EventEmitter,once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {Store,hash} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
@@ -14,7 +15,7 @@ import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
 import {createService,startupTrace} from '../server/main.mjs';
-import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
+import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,lastAcceptedUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
 
@@ -272,7 +273,7 @@ test('the token is random, private to its file, replaced by renew, and compared 
 
 function request(port,route,{method='GET',body,raw}={}){
  return new Promise((resolve,reject)=>{
-  const req=http.request({host:'127.0.0.1',port,path:route,method,headers:body||raw?{'Content-Type':'application/json'}:{}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text}));});
+  const req=http.request({host:'127.0.0.1',port,path:route,method,headers:body||raw?{'Content-Type':'application/json'}:{}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));});
   req.on('error',error=>error.code==='EPIPE'||error.code==='ECONNRESET'?resolve({status:413,text:''}):reject(error));
   if(body||raw)req.write(raw??JSON.stringify(body));req.end();
  });
@@ -328,6 +329,134 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
   assert.equal(leaksPrivateData(`Godspeed Mission Control: a phone upload was not kept: ${detail}`),true,`detects a logged ${field} in an ordinary diagnostic`);
  }
  assert.ok(!logged.some(leaksPrivateData),logged.join('\n'));
+});
+
+async function withOtherWriter(store,run){
+ const lock=path.join(store.state,'workspace.lock');
+ const child=spawn(process.execPath,['-e',`
+  const fs=require('node:fs'),lock=process.argv[1];
+  fs.writeFileSync(lock,JSON.stringify({pid:process.pid}),{flag:'wx'});
+  process.stdin.resume();
+  process.stdin.once('end',()=>fs.unlinkSync(lock));
+  process.stdout.write('held');
+ `,lock],{stdio:['pipe','pipe','inherit'],windowsHide:true});
+ const timeout=setTimeout(()=>child.kill('SIGKILL'),10000);
+ const closed=once(child,'close').finally(()=>clearTimeout(timeout));
+ const release=async()=>{
+  if(!child.stdin.writableEnded)child.stdin.end();
+  const [code]=await closed;
+  assert.equal(code,0,'the other writer released the lock');
+ };
+ try{
+  await Promise.race([once(child.stdout,'data'),closed.then(()=>assert.fail('the other writer exited before acquiring the lock'))]);
+  await run(release,lock,child.pid);
+ }finally{
+  await release();
+ }
+}
+
+async function contentionReceiver(t){
+ const root=serverRoot('godspeed-phone-contention-');
+ let service;
+ t.after(async()=>{
+  delete process.env.GODSPEED_NOW;
+  delete process.env.GODSPEED_WEB_ADDRESS;
+  try{await service?.close();}finally{fs.rmSync(root,{recursive:true,force:true});}
+ });
+ service=await createService({root,port:0,webPort:0,token:SETUP_CODE});
+ const store=service.store,token=fs.readFileSync(tokenFile(store.state),'utf8').trim();
+ process.env.GODSPEED_NOW=UPLOAD_NOW;
+ const post=qty=>request(service.address.port,'/ingest/'+token,{method:'POST',
+  body:{data:upload([metric('step_count','count',[D+' 08:00:00 +0100',qty])])}});
+ return {service,store,post};
+}
+
+function observeWriterWait(store,afterWait){
+ const {promise,resolve}=Promise.withResolvers(),wait=store.waitForWriter;
+ store.waitForWriter=async function(options){
+  store.waitForWriter=wait;
+  resolve();
+  const result=await wait.call(this,options);
+  await afterWait?.();
+  return result;
+ };
+ return response=>Promise.race([promise,response.then(({status})=>assert.fail('Upload answered '+status+' before waiting for the writer'))]);
+}
+
+test('the receiver waits one second for another workspace writer and then stores the upload once',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ await withOtherWriter(store,async release=>{
+  const waiting=observeWriterWait(store),response=post(123);
+  await waiting(response);
+  process.env.GODSPEED_NOW='2026-11-05T13:00:00Z';
+  await delay(1000);
+  await release();
+  assert.equal((await response).status,200);
+  assert.deepEqual(days(store),{[D+' steps']:123});
+  const lines=readRaw(store.state,'0000-00-00');
+  assert.equal(lines.length,1);
+  assert.equal(lines[0].received_at,at(UPLOAD_NOW).toISOString());
+ });
+});
+
+test('the receiver returns a retry response if the other writer keeps the lock',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ const errors=[];
+ t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+ assert.equal((await post(123)).status,200);
+ const raw=rawFolder(store.state);
+ const snapshot=()=>({
+  raw:Object.fromEntries(fs.readdirSync(raw).map(file=>[file,fs.readFileSync(path.join(raw,file))])),
+  days:store.list('health_observations'),
+  receipt:lastAcceptedUpload(store.state)
+ });
+ const before=snapshot();
+ process.env.GODSPEED_NOW='2026-11-05T13:00:00Z';
+ await withOtherWriter(store,async (_release,lock,pid)=>{
+  const response=await post(456);
+  assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).pid,pid);
+  assert.equal(response.status,503);
+  assert.equal(response.headers['retry-after'],'3');
+  assert.deepEqual(JSON.parse(response.text),{error:'The workspace is busy. Try again in 3 seconds.'});
+  assert.deepEqual(snapshot(),before);
+  assert.ok(!errors.some(line=>line.includes('phone upload was not kept')));
+ });
+});
+
+test('the receiver refuses a phone address renewed during writer acquisition',async t=>{
+ const {service,store,post}=await contentionReceiver(t);
+ process.env.GODSPEED_WEB_ADDRESS='https://notes.example.test';
+ const web=await webDoor(service);
+ await withOtherWriter(store,async release=>{
+  // Settings also waits for the writer, so renew after release and before the upload resumes acquisition.
+  const waiting=observeWriterWait(store,async()=>{
+   assert.equal((await web('/api/phone-health/renew',{method:'POST',body:{}})).status,200);
+  });
+  const response=post(123);
+  await waiting(response);
+  await release();
+  assert.equal((await response).status,404);
+  assert.deepEqual(days(store),{});
+  assert.equal(fs.existsSync(rawFolder(store.state)),false);
+  assert.equal(lastAcceptedUpload(store.state),undefined);
+ });
+});
+
+test('the receiver honors a Menerio import that starts during writer acquisition',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ await withOtherWriter(store,async release=>{
+  const waiting=observeWriterWait(store),response=post(123);
+  await waiting(response);
+  fs.writeFileSync(path.join(store.state,'menerio-import','job.json'),JSON.stringify({state:'importing'}));
+  await release();
+  const answer=await response;
+  assert.equal(answer.status,503);
+  assert.equal(answer.headers['retry-after'],undefined);
+  assert.deepEqual(JSON.parse(answer.text),{error:'Try again soon'});
+  assert.deepEqual(days(store),{});
+  assert.equal(fs.existsSync(rawFolder(store.state)),false);
+  assert.equal(lastAcceptedUpload(store.state),undefined);
+ });
 });
 
 test('the next accepted upload closes the quiet-phone deadline before another daily check',async t=>{

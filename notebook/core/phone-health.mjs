@@ -266,19 +266,22 @@ function rebuild(store,touched,{now}){
 }
 
 export function acceptUpload(store,data,{now=clockNow()}={}){
- return store.withLock(()=>{
-  const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
-  // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
-  try{
-   pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
-   try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
-   return result;
-  }catch(error){
-   if(error.retained)throw error;
-   try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
-   throw error;
-  }
- });
+ return store.withLock(()=>acceptUploadUnderLock(store,data,{now}));
+}
+
+// The caller holds the workspace writer lock through the raw append, rebuild and receipt.
+export function acceptUploadUnderLock(store,data,{now}){
+ const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
+ // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
+ try{
+  pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
+  try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
+  return result;
+ }catch(error){
+  if(error.retained)throw error;
+  try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+  throw error;
+ }
 }
 
 // One-time import of another receiver's lines: {received_at, remote, data}, one JSON per line.
