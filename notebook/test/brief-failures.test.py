@@ -1,6 +1,6 @@
 """Every way a brief can fail still delivers a real brief and never an error sentence (20 December 2026; it
 said so since release 2.0.0-beta.44, ticket 17, #1465): the routine's script (core/routine-scripts/
-godspeed_routines.py, brief) and the chat's block (assistant-files/godspeed-context, brief_block). The brief's
+godspeed_routines.py, brief) and the chat hook (assistant-files/godspeed-context). The brief's
 program is a stand-in here, the clock is the test's own, and every name and sentence is made up. Run from
 brief-failures.test.mjs, or: python brief-failures.test.py [-v]"""
 import importlib.util
@@ -147,70 +147,45 @@ class Wrapper(unittest.TestCase):
         self.assertFalse(self.routines.FAILED_THIS_RUN)
 
 
-class ChatBlock(unittest.TestCase):
-    NOW = 1765430400.0  # 2025-12-11 06:20 in Berlin
+def chat_contexts(root):
+    from datetime import datetime
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+    installation(root)
+    state = Path(root) / ".godspeed"
+    state.mkdir()
+    (state / "context-setup.json").write_text(json.dumps({
+        "state": "started", "updated_at": datetime.now().astimezone().isoformat()
+    }), encoding="utf-8")
+    context = load("godspeed_context_brief", os.path.join(NOTEBOOK, "assistant-files", "godspeed-context", "__init__.py"))
+    context._mission_control = lambda: root
+    folder = Path(root) / "assistant-state" / "briefs"
+    folder.mkdir(parents=True)
+    day = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
+    file = folder / (day + ".json")
+    notices = TABLE["failure.delivery-unconfirmed"]
+    contexts = {}
+    for language, notice in notices.items():
+        data = json.dumps({"day": day, "text": "Your made-up brief.", "not_delivered": notice}).encode()
+        file.write_bytes(data)
+        result = context.on_pre_llm_call(platform="telegram", user_message="Hello", session_id="")
+        said = result["context"]
+        assert "[godspeed-context]" in said, said
+        assert "[godspeed-brief]" not in said and notice not in said, said
+        assert file.read_bytes() == data
+        contexts[language] = said
+    return contexts
 
-    def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="godspeed-brief-block-")
-        self.addCleanup(shutil.rmtree, self.root, True)
-        installation(self.root)
-        self.context = load("godspeed_context_%d" % id(self), os.path.join(NOTEBOOK, "assistant-files", "godspeed-context", "__init__.py"))
-        self.day = time.strftime("%Y-%m-%d", time.gmtime(self.NOW + 3600))
 
-    def save(self, record):
-        folder = os.path.join(self.root, "assistant-state", "briefs")
-        os.makedirs(folder, exist_ok=True)
-        self.file = os.path.join(folder, self.day + ".json")
-        with open(self.file, "w", encoding="utf-8") as f:
-            json.dump({"day": self.day, "created_at": "2025-12-11T04:16:00Z", "delivery": "notebook", **record}, f)
-
-    def test_a_day_on_which_nothing_could_be_built_is_never_told_in_the_chat(self):
-        sentence = TABLE["failure.ai-credit"]["en"].replace("{provider}", "OpenRouter")
-        self.save({"text": sentence, "failed": True, "failure": {"kind": "ai-credit"}})
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW))
-        with open(self.file, encoding="utf-8") as f:
-            self.assertNotIn("chat_shown_at", json.load(f))
-
-    def test_the_block_comes_first_in_the_answer_once(self):
-        # The hook reads the real clock: today's record, in the installation's zone.
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-        self.day = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
-        notice = TABLE["failure.delivery-unconfirmed"]["en"]
-        self.save({"text": "Your made-up brief.", "not_delivered": notice})
-        self.context._mission_control = lambda: self.root
-        first = self.context.on_pre_llm_call(platform="telegram", user_message="Hello", session_id="")
-        self.assertTrue(first["context"].startswith("[godspeed-brief]"))
-        self.assertEqual(first["context"].count(notice), 1)
-        second = self.context.on_pre_llm_call(platform="telegram", user_message="Hello again", session_id="")
-        self.assertTrue(second is None or "[godspeed-brief]" not in second["context"])
-
-    def test_a_brief_that_did_not_arrive_is_told_until_a_resend_went_out(self):
-        notice = TABLE["failure.delivery-unconfirmed"]["en"]
-        self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": True}]})
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW), "a resend went out")
-        self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": False}]})
-        block = self.context.brief_block(self.root, self.NOW)
-        self.assertIn(notice, block)
-        self.assertNotIn("Your made-up brief.", block, "the block says it did not arrive, it does not resend the brief")
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW), "told once")
-
-    def test_a_brief_that_arrived_gives_no_block(self):
-        self.save({"text": "Your made-up brief."})
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW))
-
-    def test_a_record_that_cannot_be_marked_gives_no_block(self):
-        self.save({"text": "Your made-up brief.", "not_delivered": TABLE["failure.delivery-unconfirmed"]["en"]})
-        real = self.context.os.replace
-        def refuse(*_):
-            raise OSError("read-only, made up")
-        self.context.os.replace = refuse
-        try:
-            self.assertIsNone(self.context.brief_block(self.root, self.NOW))
-        finally:
-            self.context.os.replace = real
-        self.assertIsNotNone(self.context.brief_block(self.root, self.NOW), "told on the next answer instead")
+class ChatHook(unittest.TestCase):
+    def test_delivery_notice_stays_in_the_day_record(self):
+        with tempfile.TemporaryDirectory(prefix="godspeed-brief-chat-") as root:
+            self.assertEqual(len(chat_contexts(root)), len(TABLE["failure.delivery-unconfirmed"]))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if "--chat-contexts" in sys.argv:
+        with tempfile.TemporaryDirectory(prefix="godspeed-brief-chat-") as root:
+            print(json.dumps(chat_contexts(root)))
+    else:
+        unittest.main()

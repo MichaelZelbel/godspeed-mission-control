@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
 import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue,telegramSendProbe,EVENING_RECORD_FILE} from '../core/connection-check.mjs';
+import {writeReport} from '../core/background-reports.mjs';
 import {words} from '../core/brief-words.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
 import {runConnectionCheck} from '../scripts/connection-check.mjs';
@@ -211,7 +212,7 @@ test('each probe is set up only when its connection is, and asks only once',asyn
  assert.deepEqual(await agentmailProbe({store,godspeed:godspeed('reconnect needed')})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await agentmailProbe({store,godspeed:godspeed('not connected')})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await agentmailProbe({store,godspeed:godspeed('unreachable')})(),{set_up:true,ok:false,kind:'other'});
- assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false},'no Hermes path');
+ assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false,kind:'missing'},'neither AI route is configured');
  const imap=state=>()=>({status:()=>({state:'connected'}),check:async()=>({state})});
  assert.deepEqual(await mailProbe({imap:imap('connected')})(),{set_up:true,ok:true});
  assert.deepEqual(await mailProbe({imap:imap('disconnected')})(),{set_up:true,ok:false,kind:'sign-in'});
@@ -534,4 +535,87 @@ test('Telegram may write to the owner: one typing signal to the owner\'s chat, a
  assert.match(asked[0].url,/\/sendChatAction$/);assert.deepEqual(asked[0].body,{chat_id:'271828',action:'typing'});
  assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(403,{ok:false,error_code:403,description:'Forbidden: bot was blocked by the user'})})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(502,{ok:false})})(),{set_up:true,ok:false,kind:'other'});
+});
+
+test('the morning runner queues one plain AI request per spell and keeps it through throttling',async t=>{
+ const {root,store}=fixture(t),home=path.join(root,'hermes-home');
+ fs.mkdirSync(home);
+ store.save('settings',{id:'installation',language:'de',timezone:'UTC'});
+ let status=402,calls=0;
+ const server=http.createServer((request,response)=>{
+  calls++;request.resume();response.writeHead(status,{'content-type':'application/json'});
+  response.end(JSON.stringify(status===200?{choices:[{message:{content:'OK'}}]}:{error:{message:'private provider details'}}));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const file=path.join(store.state,'provider.json');
+ const connect=()=>fs.writeFileSync(file,JSON.stringify({url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',key:'made-up',model:'fixture'}));
+ const notices=()=>readNotices(store).filter(n=>n.id.startsWith('connection-notice-ai-'));
+ const run=async()=>{const record=await runConnectionCheck({root,home,jobs:[],env:{GODSPEED_TODAY:'2026-12-11'}});store.scan(true);return record;};
+ await run();await run();
+ assert.equal(calls,0);
+ assert.deepEqual(notices().map(n=>n.text),[words('de','connection.ai-missing')]);
+ connect();await run();await run();
+ assert.equal(bell(store,'ai-missing').status,'resolved');
+ assert.equal(bell(store,'ai-credit').status,'pending');
+ status=429;await run();
+ assert.equal(calls,3,'each probe makes a single HTTP request');
+ assert.equal(notices().length,2);
+ assert.equal(bell(store,'ai-credit').status,'pending');
+ status=200;await run();
+ assert.equal(bell(store,'ai-credit').status,'resolved');
+ status=402;await run();await run();
+ fs.rmSync(file);await run();
+ assert.equal(bell(store,'ai-credit').status,'resolved');
+ assert.equal(bell(store,'ai-missing').status,'pending');
+ assert.deepEqual(notices().map(n=>n.text),['missing','credit','credit','missing'].map(kind=>words('de','connection.ai-'+kind)));
+ assert.equal(new Set(notices().map(n=>n.id)).size,4);
+ for(const notice of notices()){
+  assert.equal(notice.written,true);
+  const report=await writeReport(notice,{provider:()=>assert.fail('the request is already written')});
+  assert.equal(report.written,'assistant');
+  assert.equal(report.reports[0].text,notice.text);
+ }
+});
+
+test('the named Hermes probe keeps refusal priority and missing executables do not imply missing AI',async t=>{
+ const {root,store}=fixture(t),home=path.join(root,'hermes-home');fs.mkdirSync(home);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ assert.equal((await aiProbe({store,home})()).kind,'other');
+ const providerFile=path.join(store.state,'provider.json');
+ fs.writeFileSync(providerFile,JSON.stringify({url:'http://not-loopback.invalid',key:'fixture',model:'x'}));
+ assert.equal((await aiProbe({store})()).kind,'other','an unreadable connection does not mean no AI');
+ const server=http.createServer((request,response)=>{request.resume();response.writeHead(402);response.end('{}');});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ fs.writeFileSync(providerFile,JSON.stringify({url:'http://127.0.0.1:'+server.address().port,key:'fixture',model:'x'}));
+ let reason='sign-in';
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async ({route})=>{
+  assert.equal(route,'main');
+  if(reason)throw Object.assign(Error('private provider details'),{reason});
+ }});
+ const run=day=>checkConnections({store,day,probes:{ai:probe}});
+ await run('2026-12-11');await run('2026-12-12');
+ assert.equal(readNotices(store).length,1);
+ assert.ok(!bell(store,'ai-credit'));
+ reason=null;
+ const record=await run('2026-12-13');
+ assert.equal(record.connections.ai.kind,'sign-in');
+ assert.equal(readNotices(store).length,2);
+ assert.equal(bell(store,'ai-credit').status,'pending');
+});
+
+test('retrying a pending AI notification write reuses the queued request',async t=>{
+ const {store}=fixture(t),save=store.saveAsync.bind(store);
+ const run=()=>checkConnections({store,day:'2026-12-11',probes:{ai:async()=>({set_up:true,ok:false,kind:'credit'})}});
+ store.saveAsync=async (table,record,...args)=>{
+  if(table==='notifications'&&record.id==='connection-ai-credit')throw Error('notification storage unavailable');
+  return save(table,record,...args);
+ };
+ await assert.rejects(run(),/notice could not be changed for: ai/);
+ assert.equal(readNotices(store).length,1);
+ store.saveAsync=save;
+ await run();
+ assert.equal(bell(store,'ai-credit').status,'pending');
+ assert.equal(readNotices(store).length,1);
 });

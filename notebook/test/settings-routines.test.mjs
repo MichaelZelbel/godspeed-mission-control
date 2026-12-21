@@ -1002,6 +1002,18 @@ test('the daily connection check the notebook paused is resumed in any of its th
  }
 });
 
+test('a morning brief on its own wakes the daily connection check',async t=>{
+ noMail(t);
+ const {root,hermes,scheduler,job}=await withGoal(t);
+ scheduler.lastTick=0;await scheduler.tick();
+ quiet(hermes);await scheduler.followConnectionCheck();
+ assert.equal(job(CONNECTION_JOB).enabled,false);
+ hermes.write([...hermes.jobs(),{id:'brief-only',name:'Morning brief',script:BRIEF_SCRIPT,workdir:root,
+  schedule:{kind:'cron',expr:'30 6 * * *'},enabled:true}]);
+ await scheduler.followConnectionCheck();
+ assert.equal(job(CONNECTION_JOB).enabled,true);
+});
+
 // AN ADOPTED MISSION CONTROL (4 November 2026, #225): the one Godspeed did not make from the starter gets
 // the notice sender, and each of its routines is a switch that is off until switched on in Settings.
 const havePython=['python','python3'].some(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});

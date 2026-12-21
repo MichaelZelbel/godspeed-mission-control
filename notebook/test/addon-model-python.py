@@ -164,6 +164,21 @@ class HermesDidNotLoadTests(unittest.TestCase):
         self.assertIsNone(answer["reason"])
         self.assertNotIn("missing", answer)
 
+    def test_billing_and_throttling_have_distinct_sanitized_reasons(self):
+        for diagnostic, expected in [
+            ("HTTP 402 secret-account", "no-credit"),
+            ("HTTP 429 insufficient_quota for secret-account", "no-credit"),
+            ("HTTP 429 usage limit for secret-account", "limit"),
+            ("HTTP 503 insufficient_quota for secret-account", None),
+        ]:
+            with self.subTest(diagnostic=diagnostic):
+                code, answer = self.run_helper({
+                    "hermes_cli/config.py": f"def load_config_readonly():\n    raise RuntimeError({diagnostic!r})\n"
+                })
+                self.assertEqual(code, 1)
+                self.assertEqual(answer["reason"], expected)
+                self.assertNotIn("secret-account", json.dumps(answer))
+
     def test_only_a_plain_module_name_leaves(self):
         try:
             try:

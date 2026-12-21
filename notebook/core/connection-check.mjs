@@ -7,6 +7,8 @@ import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX} from './connection-names.mjs'
 import {atomic} from './records/store.mjs';
 import {queueNotice} from './notices.mjs';
 import {routineAIStatus,askDirectly} from './routine-ai.mjs';
+import {readSavedProvider} from './saved-provider.mjs';
+import {modelProvider,CONNECTION_CHECK} from './runtime.mjs';
 import {FileSync,readSyncConfig} from './sync/git.mjs';
 import {telegramInHermes} from './starting-routines.mjs';
 import {isServerInstall} from './about.mjs';
@@ -31,7 +33,7 @@ import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperReco
 // once, with a deadline that the routine closes itself on the first day the call works again; a
 // quiet phone is said on its first check after 36 hours; any other failure (the network, the service
 // being down) is said only on its second failure in a row. Nothing here sends, posts or changes
-// anything, and no call costs more than one short request to the AI.
+// anything. Each AI connection gets one short request.
 //
 // Until #198 (reports in the chat's voice) and #199 (a no-sign-in Git helper) are on main, the words
 // go through the notebook's notices (tellOwner, the one place to change) and the GitHub read uses
@@ -39,8 +41,7 @@ import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperReco
 //
 // The owner's routines are a second source, read from Hermes' jobs list with no call (routine-check.mjs, #239).
 //
-// A probe answers only {set_up, ok, kind}; kind is 'sign-in' (login or key refused), 'quiet'
-// (the phone has not uploaded), or 'other'. No service text, address or key ever leaves a probe,
+// A probe reports whether its connection is set up and what happened. No service text, address or key ever leaves a probe,
 // so none can reach a record, a message or a log.
 export const CONNECTIONS={
  ai:{...CONNECTION_NAMES.ai,probe:deps=>aiProbe(deps),
@@ -76,7 +77,8 @@ export const connectionCheckWanted=(home,imap,store,legacy,server=isServerInstal
 
 export const telegramKind=(status,body)=>[401,404].includes(status)||body?.error_code===401?'sign-in':'other';
 export const gitKind=stderr=>GIT_SIGN_IN.test(String(stderr||''))?'sign-in':'other';
-export const aiKind=error=>error?.reason==='sign-in'?'sign-in':'other';
+export const aiKind=error=>error?.reason==='sign-in'||error?.aiCause==='refused'?'sign-in':
+ error?.reason==='no-credit'||error?.aiCause==='no-credit'?'credit':'other';
 export const mailKind=state=>state==='disconnected'||state==='reconnect needed'?'sign-in':'other';
 
 export {telegramAPI};
@@ -85,9 +87,24 @@ const outcome=(ok,kind)=>ok?{set_up:true,ok:true}:{set_up:true,ok:false,kind};
 const NOT_SET_UP={set_up:false};
 
 export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()=>{
- if(!hermes||!path.isAbsolute(hermes)||routineAIStatus({home,state:store.state}).source==='none')return NOT_SET_UP;
- try{await ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'});return outcome(true);}
- catch(error){return outcome(false,aiKind(error));}
+ const results=[];
+ let configured;
+ try{configured=readSavedProvider(path.join(store.state,'provider.json'));}
+ catch{results.push(outcome(false,'other'));}
+ const named=home&&routineAIStatus({home,state:store.state}).source!=='none';
+ if(!configured&&!named&&!results.length)return {...NOT_SET_UP,kind:'missing'};
+
+ const probe=async request=>{
+  try{await request();results.push(outcome(true));}
+  catch(error){results.push(outcome(false,aiKind(error)));}
+ };
+ if(named){
+  if(hermes&&path.isAbsolute(hermes))await probe(()=>ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'}));
+  else results.push(outcome(false,'other'));
+ }
+ if(configured)await probe(()=>modelProvider({...configured,retryWaits:[]})(CONNECTION_CHECK));
+
+ return results.find(r=>r.kind==='sign-in')||results.find(r=>r.kind==='credit')||results.find(r=>!r.ok)||outcome(true);
 };
 export const telegramProbe=({home,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
  let token;try{token=ENV_TOKEN.exec(fs.readFileSync(path.join(home,'.env'),'utf8'))?.[1]?.replace(/^["']|["']$/g,'');}catch{}
@@ -159,7 +176,7 @@ export function nextState(prev={},result,day){
 }
 
 // The one place the owner is told; #198's report in the chat's voice replaces this body.
-export function tellOwner(store,{id,text,about,facts}){return queueNotice(store,{id,text,about,facts});}
+export function tellOwner(store,{id,text,about,facts,written}){return queueNotice(store,{id,text,about,facts,written});}
 
 // tools/due.js as its own process, as every other deadline change is made: it takes the
 // workspace lock itself, so nothing here may hold it (addon-deadlines.mjs, due).
@@ -169,6 +186,23 @@ export function runDue(store,day,args){
  return {status:run.status,out:String(run.stdout||run.stderr||'').trim()};
 }
 const bell=async(store,record)=>{try{await store.saveAsync('notifications',record,undefined,{timeoutMs:30000});}catch{}};
+
+const AI_REQUESTS=['credit','missing'];
+async function updateAIRequests(store,result,now){
+ for(const kind of AI_REQUESTS){
+  const id='connection-ai-'+kind,previous=store.get('notifications',id);
+  if(result.kind===kind){
+   if(previous?.status==='pending')continue;
+   const body=words(briefLanguage(store),'connection.ai-'+kind);
+   // Queue first so a failed pending write can retry with the same notice ID.
+   tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}ai-${kind}-${previous?.resolved_at||'first'}`,text:body,written:true});
+   await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
+  }else if(previous?.status==='pending'&&(result.ok||result.kind==='missing'||
+    kind==='missing'&&['credit','sign-in'].includes(result.kind))){
+   await store.saveAsync('notifications',{id,status:'resolved',resolved_at:now().toISOString()});
+  }
+ }
+}
 
 // An accepted upload is the phone's successful connection check. The receiver calls this as soon as
 // it stores one, so a quiet-phone deadline does not wait for tomorrow's daily routine to close.
@@ -214,6 +248,13 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
  const before=readCheckRecord(store),connections={},failures=[];
  for(const name of NAMES.filter(n=>probes[n])){
   let result;try{result=await probes[name]();}catch{result=outcome(false,'other');}
+  if(name==='ai'){
+   try{await updateAIRequests(store,result,now);}catch{failures.push(name);}
+   if(AI_REQUESTS.includes(result.kind)){
+    connections[name]=before.connections[name]||NOT_SET_UP;
+    continue;
+   }
+  }
   const worked=path.join(store.state,WORKED_FOLDER,name+'.worked'),{entry,actions}=nextState(before.connections[name],result,day);
   connections[name]=entry;
   const label=CONNECTIONS[name].label;
@@ -234,7 +275,7 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
     await bell(store,{id:'connection-'+name,status:'pending',title:CONNECTIONS[name].attention||CONNECTIONS[name].title||`${label} needs your sign-in`,body:result.words||noticeWords(name,store,now),link:'/dashboard/settings'});
    }
    if(action.do==='notice'){
-    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${entry.failing_since}`,text:result.words||noticeWords(name,store,now)});}
+    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${entry.failing_since}`,text:result.words||noticeWords(name,store,now),written:name==='ai'});}
     catch{entry.told=false;failures.push(name);}
    }
    if(action.do==='deadline'){
@@ -245,7 +286,7 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
     // The owner is told only once the deadline exists, so a run with nothing left over from a failed delivery queues no owner notice for a connection that works again. A notice kept after a failed delivery may still be said on a later run even if its connection has recovered; queueNotice keeps a retry from telling twice.
     if(made.status!==0){failures.push(name);continue;}
     entry.deadline={slug,key};
-    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${since}`,text:result.words||noticeWords(name,store,now)});}
+    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${since}`,text:result.words||noticeWords(name,store,now),written:name==='ai'});}
     catch{entry.told=false;failures.push(name);}
    }
   }

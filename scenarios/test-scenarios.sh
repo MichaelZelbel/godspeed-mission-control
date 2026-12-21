@@ -7950,6 +7950,19 @@ bf_real_case 'brief-failures-say-so: a round B that kept the day as failed is re
   'const k=J("kept-b.json");k.failed=true;W("kept-b.json",k);'
 bf_real_case 'brief-failures-say-so: a round B chat request that carries a failure sentence is refused' 'request for "Hallo" carries an error sentence' \
   'const l=fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").split("\n").filter(Boolean).map(x=>JSON.parse(x));l[1].message="[godspeed-brief] Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei X hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.\n\nHallo";W("ai-log.jsonl",l.map(x=>JSON.stringify(x)).join("\n")+"\n");'
+BF_PLAIN="$BF-plain-brief"; cp -R "$BF_REAL" "$BF_PLAIN"
+node -e "$BF_PRELUDE"'
+const words=J("words.json");
+words["connection.ai-credit"]={de:"Lade Guthaben auf oder verbinde eine andere KI."};
+W("words.json",words);
+const kept=J("kept-b.json");
+kept.text=kept.text.split("\n\n").slice(1).join("\n\n");W("kept-b.json",kept);
+for(const name of ["tg-b-brief.json","tg-b-chat.json","tg-c-brief.json","tg-c-11.json","tg-c-31.json","tg-c-41.json"]){const t=J(name);t.sent[3].text=kept.text;W(name,t);}
+' "$BF_PLAIN"
+passes 'brief-failures-say-so: an AI out of credit brings only the brief and its next step' brief-failures-say-so "$BF_PLAIN" "$BF_PASS"
+BF_OLD_OPENING="$BF-old-opening"; cp -R "$BF_PLAIN" "$BF_OLD_OPENING"
+cp "$BF_REAL/tg-b-brief.json" "$BF_OLD_OPENING/tg-b-brief.json"
+refuses 'brief-failures-say-so: the former credit opening is refused' brief-failures-say-so "$BF_OLD_OPENING" 'carries an error sentence (without-ai.ai-credit)'
 BF_UNEXPECTED_SEND="$BF-unexpected-send"; cp -R "$BF_CURRENT" "$BF_UNEXPECTED_SEND"
 node -e "$BF_PRELUDE"'
 const t=J("tg-c-41.json");t.requests.push({method:"sendMessage",authorized:true,chat_id:OWNER});W("tg-c-41.json",t);

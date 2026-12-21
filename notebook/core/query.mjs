@@ -1,3 +1,5 @@
+import {briefJob,briefJobDay,briefNotice} from './brief-failure.mjs';
+import {sentBrief} from './brief-sent.mjs';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { slug, readableSlug, hash, identityIds, envelopeFields } from './records/store.mjs';
@@ -5,7 +7,7 @@ import {COPY_TYPES} from './copy-types.mjs';
 import {nativeRows} from './native-personal.mjs';
 import {dueRows} from './native-due.mjs';
 import {assertAssistantRecord,assertAssistantLinks} from './assistant-mutations.mjs';
-import {nativeJobs,NativeScheduler} from './native-scheduler.mjs';
+import {hermesJobs,nativeJobs,NativeScheduler} from './native-scheduler.mjs';
 import {readMachineRecord,coachRoutineTimes} from './starting-routines.mjs';
 import {readNotebookRoutines} from './notebook-routines.mjs';
 import {isTalkGate,talkArea,talkCalendar} from './routine-times.mjs';
@@ -300,7 +302,18 @@ export class QueryService {
     // routines that run beside them (NativeScheduler.recordKinds). Until 6 October 2026 only
     // Hermes' were listed, so a watch or radar routine could be neither seen nor paused.
     // The routines a first goal started say in a sentence what they do (starting-routines.mjs).
-    if(table==='jobs'&&this.nativeHermesHome){if(!this.snapshotDepth)this.store.scan();const what=new Map([...(readMachineRecord(this.store)?.jobs||[]),...readNotebookRoutines(this.store).jobs].filter(j=>j.what).map(j=>[j.id,j.what]));return [...nativeJobs(this.nativeHermesHome,this.store.device).map(j=>({...j,...(what.get(j.id)?{what:what.get(j.id)}:{}),...coachRoutineTimes(j,this.store.root),...talkRow(j,this.store.root)})),...this.store.list('jobs').filter(j=>NativeScheduler.recordKinds.includes(j.kind))];}
+    if(table==='jobs'&&this.nativeHermesHome){
+      if(!this.snapshotDepth)this.store.scan();
+      const routines=readNotebookRoutines(this.store),jobs=hermesJobs(this.nativeHermesHome);
+      const what=new Map([...(readMachineRecord(this.store)?.jobs||[]),...routines.jobs].filter(j=>j.what).map(j=>[j.id,j.what]));
+      const brief=briefJob(jobs,this.store.root,routines),day=briefJobDay(this.store,brief);
+      const saved=day?sentBrief(this.store.root,day):null;
+      const notice=saved&&!saved.failed?briefNotice(saved):null;
+      return [...nativeJobs(this.nativeHermesHome,this.store.device,jobs).map(j=>({
+        ...j,...(what.has(j.id)?{what:what.get(j.id)}:{}),...coachRoutineTimes(j,this.store.root),
+        ...talkRow(j,this.store.root),...(notice&&j.id===brief.id?{delivery_notice:notice}:{}),
+      })),...this.store.list('jobs').filter(j=>NativeScheduler.recordKinds.includes(j.kind))];
+    }
     if(this.nativeHermesHome&&['goals','forecasts','work_items'].includes(table)){
      const cards=nativeCardRows(this.store,table);
      if(table!=='work_items')return cards;

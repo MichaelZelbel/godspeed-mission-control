@@ -285,3 +285,20 @@ test('with a paused brief beside the one that runs, the late line follows the on
  assert.equal(lateness(ask([daily,interval],AT)).late,true,'the first one that is on, as before');
  assert.equal(lateness(ask([{...daily,enabled:false}],AT)).late,true,'only paused ones: the first, as before');
 });
+
+test('a late wrapper retry, forced fallback and successful AI retry add no late line',async t=>{
+ for(const options of [{again:true},{withoutAI:'timeout'},{retry:true}]){
+  const world=briefWorld(t,{at:'2026-12-10T11:00:00Z'});
+  await world.scheduler.makeBrief('0 7 * * *');
+  let first=true;
+  const provider=async input=>{
+   if(options.retry&&first){first=false;throw Error('Connection timed out');}
+   return input.kind==='brief-verification'||input.check==='source-facts'?{passed:true,reason:'ok'}:WRITER.en;
+  };
+  const at=world.clock.at;
+  const outcome=await runMorningBrief({root:world.root,provider,env:{GODSPEED_NOW:at},late:{jobs:world.hermes.jobs()},pauseMs:0,again:options.again,withoutAI:options.withoutAI});
+  world.texts.push(outcome.text);
+  noLateLine(world,'en',JSON.stringify(options));
+  if(options.retry)assert.equal(outcome.result.without_ai,undefined,'the AI retry supplied the text');
+ }
+});

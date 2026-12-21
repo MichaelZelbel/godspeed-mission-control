@@ -41,6 +41,7 @@ export function lastRunWords(job,options={}){
  if(job.native){
   if(!job.last_run_at)return 'It has not run yet.';
   const when=whenWords(job.last_run_at,options),status=String(job.last_status||'');
+  if(job.delivery_notice)return 'Last ran '+when+'. '+job.delivery_notice;
   if(status==='ok')return 'Last ran '+when+', and it worked.';
   if(status==='delivery_failed')return 'Last ran '+when+'. It worked, but its message could not be sent.';
   if(status==='error')return 'Last ran '+when+', and it failed'+(job.last_error?': '+errorWords(job.last_error).slice(0,200):'.');

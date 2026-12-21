@@ -10,7 +10,7 @@
 //   failureSentence(kind)     the one sentence that says so, with its one fix, in the brief's language
 //                             (brief-words.json, keys failure.<kind>); no AI writes it
 //   recordFailedBrief(...)    keeps that sentence as the day's brief (brief-sent.mjs, failed: true), so
-//                             the dashboard shows it at the top and the chat tells it once
+//                             the dashboard shows it at the top
 //   checkDelivery(...)        the "Brief delivery check" routine: reports uncertain delivery on
 //                             the saved brief. Hermes alone sends the brief and owns its retries.
 //
@@ -161,6 +161,11 @@ export function deliveryTarget(job){
 // went out twice for it.
 export const deliveryFailed=job=>job?.last_status==='delivery_failed'&&!/^\s*Delivered, but\b/.test(String(job?.last_delivery_error??''));
 
+export function briefJobDay(store,job){
+ const ran=Date.parse(job?.last_run_at||'');
+ return Number.isFinite(ran)?dayOf(new Date(ran),zoneOf(store)):null;
+}
+
 // One look, every 10 minutes for two hours after the brief. Returns {action, day?}.
 export function checkDelivery({store,jobs,now=new Date()}){
  const job=briefJob(jobs,store.root,readNotebookRoutines(store));
@@ -169,7 +174,7 @@ export function checkDelivery({store,jobs,now=new Date()}){
  if(!Number.isFinite(ran))return {action:'not-run'};
  const minutes=(now.getTime()-ran)/60000;
  if(minutes<0||minutes>WATCH_MINUTES)return {action:'outside-window'};
- const day=dayOf(new Date(ran),zoneOf(store));
+ const day=briefJobDay(store,job);
  if(!isDay(day))return {action:'no-day'};
  const record=sentBrief(store.root,day);
  if(!record)return {action:'nothing-saved',day};
@@ -187,7 +192,7 @@ export function checkDelivery({store,jobs,now=new Date()}){
  return {action:'unconfirmed',day};
 }
 
-// The line the dashboard and the chat show for a day: the failure sentence of a failed brief, or the
+// The line the dashboard shows for a day: the failure sentence of a failed brief, or the
 // delivery uncertainty of a saved brief; null when there is nothing to say.
 export function briefNotice(record){
  if(!record)return null;

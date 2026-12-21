@@ -72,12 +72,11 @@ test('the routine\'s entry cuts a sentence that breaks a writing rule and delive
  assert.doesNotMatch(text,/realm/i);assert.match(text,/Review the fictional list today\./);
 });
 
-// Without an AI the brief is built from the records, and only then does it say, in one plain sentence, what to do.
-test('without an AI the routine\'s entry builds the brief from the records and says in one sentence how to connect one',async t=>{
+test('without an AI the routine\'s entry builds the brief from the records without a setup notice',async t=>{
  const {root}=workspace(t);
  const {text,result}=await runMorningBrief({root,env:{GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')}});
  assert.equal(result.without_ai,'no-ai');
- assert.ok(text.startsWith('No AI is connected, so I put this brief together without one. Connect one in Settings, Your AI.\n\n'),text);
+ assertNoErrorSentence(text);
  assert.match(text,/^Next: /m);
 });
 

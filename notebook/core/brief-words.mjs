@@ -12,6 +12,26 @@ delete TABLE._about;
 export const WORD_KEYS=Object.freeze(Object.keys(TABLE));
 export const wordTable=TABLE;
 
+// A rendered phrase fills each placeholder on the same line.
+export function phrasePattern(phrase){
+ return phrase.split(/\{\w+\}/).map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('[^\\r\\n]*?');
+}
+
+const legacyOpenings=Object.entries(TABLE).filter(([key])=>key.startsWith('without-ai.'))
+ .flatMap(([,row])=>Object.values(row).map(phrase=>new RegExp('^'+phrasePattern(phrase)+'$','u')));
+
+export function briefTextForDelivery(text){
+ const delivered=text.split(/(\r?\n(?:[ \t]*\r?\n)+)/);
+ for(let i=0;i<delivered.length;i+=2){
+  if(legacyOpenings.some(pattern=>pattern.test(delivered[i].trim()))){
+   delivered.splice(i,delivered.length>i+1?2:1);
+   i-=2;
+  }
+ }
+ const filtered=delivered.join('');
+ return filtered===text?text:filtered.trim();
+}
+
 // A title the program puts inside one of its own sentences, without the title's own closing sentence
 // mark (#1533). People often type a goal as a sentence, "Follow the news about personal AI.", and the
 // brief then read "One of your saved goals is Follow the news about personal AI.." and "Next: Ask
