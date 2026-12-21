@@ -90,10 +90,13 @@ export function parseRawLine(text){
  if(!Number.isFinite(instantOf(line?.received_at))||!isUploadShape(line.data))return null;
  return {received_at:line.received_at,data:line.data};
 }
-export function appendRaw(state,upload){
+export function appendRaw(state,upload){return appendRawShard(state,upload).undo;}
+function appendRawShard(state,upload){
  const folder=rawFolder(state),file=rawFile(state,utcDay(new Date(instantOf(upload.received_at))));
  fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
- const size=fs.statSync(file,{throwIfNoEntry:false})?.size;
+ const stat=fs.statSync(file,{throwIfNoEntry:false}),size=stat?.size;
+ // Older shards could be owner-write-only. Repair them before reading their tail.
+ if(stat&&(stat.mode&0o400)===0&&(stat.mode&0o200)!==0)fs.chmodSync(file,0o600);
  // Only the writer holding the lock can undo its append without losing another writer's data.
  const undo=()=>{if(size===undefined)fs.rmSync(file,{force:true});else fs.truncateSync(file,size);};
  const fd=fs.openSync(file,'a+',0o600);
@@ -119,7 +122,7 @@ export function appendRaw(state,upload){
   if(written||size===undefined)undoRaw(undo,error,written>0&&written>=line.length-1);
   throw error;
  }
- return undo;
+ return {file,undo};
 }
 function undoRaw(undo,error,retained=true){
  try{undo();}catch(rollback){
@@ -335,13 +338,19 @@ export function importFolder(store,folder,{now=clockNow()}={}){
   try{
    for(const line of lines){
     const key=JSON.stringify(line);if(pool.has(key))continue;
-    pool.set(key,line);if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRaw(store.state,line));
+    pool.set(key,line);if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRawShard(store.state,line));
    }
    const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder([...pool.values()]));
    for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
    return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now})};
   }catch(error){
-   try{for(const undo of undos.reverse())undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+   const failed=new Map();
+   for(const {file,undo} of undos.reverse()){
+    // Older undos for this shard depend on the newer undo having succeeded.
+    if(failed.has(file))continue;
+    try{undo();}catch(rollback){failed.set(file,rollback.message);}
+   }
+   if(failed.size)throw Object.assign(error,{retained:true,rollbackMessage:[...failed.values()].join('; ')});
    throw error;
   }
  });

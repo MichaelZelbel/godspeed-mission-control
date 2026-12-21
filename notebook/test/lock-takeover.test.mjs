@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawn,spawnSync} from 'node:child_process';
-import {Store} from '../core/records/store.mjs';
+import {Store,withFileLockAsync} from '../core/records/store.mjs';
 
 // Reviewed on 6 October 2026: two programs that both found a dead writer's
 // lock each removed "its" lock, the second removing the first's fresh one, so
@@ -225,3 +225,77 @@ for(const phase of ['initial inspection','takeover recheck','writer poll']){
     }
   });
 }
+
+
+for(const caller of ['workspace','standalone']){
+  test(caller+' acquisition drops a superseded denial before the stale takeover pause',async t=>{
+    const {store,lock,stale}=inspectionFixture(t),read=fs.readFileSync;
+    const platform=Object.getOwnPropertyDescriptor(process,'platform');
+    const controller=new AbortController(),expired=Error('Acquisition expired');
+    stale();
+    let reads=0;
+    t.mock.method(fs,'readFileSync',(file,...args)=>{
+      if(file===lock){
+        if(++reads===1)throw Object.assign(Error('Temporary denial'),{code:'EACCES'});
+        if(reads===2)queueMicrotask(()=>controller.abort(expired));
+      }
+      return read(file,...args);
+    });
+    Object.defineProperty(process,'platform',{...platform,value:'win32'});
+    try{
+      const options={signal:controller.signal,timeoutMs:1000};
+      const fail=()=>assert.fail('Acquired after expiry');
+      const pending=caller==='workspace'?store.withLockAsync(fail,options):withFileLockAsync(lock,fail,options);
+      await assert.rejects(pending,error=>error===expired);
+      assert.equal(reads,2);
+    }finally{Object.defineProperty(process,'platform',platform);}
+  });
+}
+
+test('writer polling keeps confirmed ownership through late sharing faults and a recovered read',async t=>{
+  const {store,lock}=inspectionFixture(t),read=fs.readFileSync;
+  const platform=Object.getOwnPropertyDescriptor(process,'platform');
+  const controller=new AbortController(),expired=Error('Acquisition expired');
+  let reads=0;
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try{
+    await withFileLockAsync(lock,async()=>{
+      const fault=t.mock.method(fs,'readFileSync',(file,...args)=>{
+        if(file===lock){
+          reads++;
+          if(reads===4)controller.abort(expired);
+          if(reads===2||reads===4)throw Object.assign(Error('Temporary denial'),{code:'EBUSY'});
+        }
+        return read(file,...args);
+      });
+      try{await assert.rejects(store.waitForWriter({signal:controller.signal,timeoutMs:1000}),error=>error===expired);}
+      finally{fault.mock.restore();}
+      assert.equal(reads,4);
+    });
+  }finally{Object.defineProperty(process,'platform',platform);}
+});
+
+test('standalone acquisition of an absent lock yields and preserves a persistent creation error',async t=>{
+  const {lock}=inspectionFixture(t),open=fs.openSync;
+  const platform=Object.getOwnPropertyDescriptor(process,'platform');
+  const denied=Object.assign(Error('Cannot create the lock'),{code:'EACCES'});
+  let attempts=0,yielded=false;
+  t.mock.method(fs,'openSync',(file,flags,...args)=>{
+    if(file===lock&&flags==='wx'){
+      if(++attempts>100)throw Error('Acquisition spun without waiting');
+      throw denied;
+    }
+    return open(file,flags,...args);
+  });
+  const timer=setTimeout(()=>{yielded=true;},0);
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try{
+    await assert.rejects(withFileLockAsync(lock,()=>assert.fail('Acquired a denied lock'),{timeoutMs:100}),
+      error=>error===denied);
+    assert.ok(yielded);
+    assert.ok(attempts>1);
+  }finally{
+    clearTimeout(timer);
+    Object.defineProperty(process,'platform',platform);
+  }
+});

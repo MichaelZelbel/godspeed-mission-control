@@ -117,12 +117,15 @@ function lockIsStale(text,stat){
   try{process.kill(owner.pid,0);return false;}catch(error){return error.code==='ESRCH';}
 }
 // The lock as it is now, read so that a file replaced while it was read is never taken for the one found.
+const sameLock=(a,b)=>a&&b&&a.ino===b.ino&&a.mtimeNs===b.mtimeNs&&a.size===b.size;
 function lookAt(lock){
+  let before;
   try{
-    const before=fs.statSync(lock,{bigint:true}),text=fs.readFileSync(lock,'utf8'),after=fs.statSync(lock,{bigint:true});
-    if(before.ino!==after.ino||before.mtimeNs!==after.mtimeNs||before.size!==after.size)return null;
-    return {text,ino:after.ino,mtimeMs:Number(after.mtimeMs)};
-  }catch(error){if(sharingError(error))throw busy(error);if(error.code!=='ENOENT')throw error;}
+    before=fs.statSync(lock,{bigint:true});
+    const text=fs.readFileSync(lock,'utf8'),after=fs.statSync(lock,{bigint:true});
+    if(!sameLock(before,after))return null;
+    return {text,ino:after.ino,mtimeNs:after.mtimeNs,size:after.size,mtimeMs:Number(after.mtimeMs)};
+  }catch(error){if(sharingError(error))throw Object.assign(busy(error),{inspected:before});if(error.code!=='ENOENT')throw error;}
 }
 // Takes over a lock its writer left behind, one program at a time. Until 6
 // October 2026 two programs that both found the same dead writer each removed
@@ -146,7 +149,9 @@ function takeOver(lock){
   try{
     fs.writeFileSync(fd,mine);
     named=true;
-    const again=lookAt(lock);
+    let again;
+    try{again=lookAt(lock);}
+    catch(error){if(error.code==='WRITER_BUSY')error.rechecking=seen;throw error;}
     if(again===undefined)return true;
     if(!again||again.ino!==seen.ino||again.text!==seen.text||!lockIsStale(again.text,again))return false;
     try{fs.unlinkSync(lock);}catch(error){return error.code==='ENOENT';}
@@ -167,7 +172,7 @@ function acquireLock(lock){
   const token=randomUUID();let fd;
   for(let tries=0;;tries++){
     try{fd=fs.openSync(lock,'wx');break;}catch(error){
-      if(sharingError(error))throw busy();
+      if(sharingError(error))throw Object.assign(busy(error),{creating:true});
       if(error.code!=='EEXIST')throw error;
       if(tries||!takeOver(lock))throw busy();
     }
@@ -193,39 +198,49 @@ export function withFileLockSoon(lock,fn,{timeoutMs=30000}={}){
   finally{heldLocks.delete(held.token);release(lock,held.token,held.ino);}
 }
 const writerTimeout=()=>Error('Workspace is still being written. Your request has not been repeated.');
-async function waitForLock(lock,{signal,timeoutMs=30000}={}){
-  const until=Date.now()+timeoutMs;
-  let denied;
+function checkLockDeadline(signal,deadline,denied){
+  if(signal?.aborted)throw denied??signal.reason;
+  if(performance.now()>=deadline)throw denied??writerTimeout();
+}
+async function waitForLock(lock,{signal,timeoutMs=30000,deadline=performance.now()+timeoutMs,attempt}={}){
+  let denied=attempt?.cause,live;
   for(;;){
-    if(signal?.aborted)throw denied??signal.reason;
+    checkLockDeadline(signal,deadline,denied);
     let seen=null;
-    try{seen=lookAt(lock);denied=undefined;}
-    catch(error){
+    try{
+      seen=lookAt(lock);
+      if(!seen)live=undefined;
+      denied=seen===undefined&&attempt?.creating?attempt.cause:undefined;
+    }catch(error){
       if(error.code!=='WRITER_BUSY')throw error;
-      denied=error.cause;
+      // A sharing fault reading the same file does not erase confirmed ownership.
+      if(!sameLock(live,error.inspected))live=undefined;
+      denied=live?undefined:error.cause;
     }
-    if(seen===undefined){signal?.throwIfAborted();return;}
-    if(seen&&lockIsStale(seen.text,seen))return 'stale';
-    if(Date.now()>=until)throw denied??writerTimeout();
+    const stale=seen&&lockIsStale(seen.text,seen);
+    // Reading the stale file does not retry the protected check that failed.
+    if(stale&&sameLock(seen,attempt?.rechecking))denied=attempt.cause;
+    if(seen)live=stale?undefined:seen;
+    if(seen===undefined||stale){
+      // A contested open can look absent at the next read. Yield before retrying,
+      // just as when another process might be taking over a stale lock.
+      if(attempt)await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
+      checkLockDeadline(signal,deadline,denied);
+      return stale?'stale':undefined;
+    }
+    checkLockDeadline(signal,deadline,denied);
     await new Promise(resolve=>setTimeout(resolve,25));
   }
-}
-async function pauseBeforeTakeover(signal,deadline,denied){
-  await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
-  if(signal?.aborted)throw denied??signal.reason;
-  if(Date.now()>=deadline)throw denied??writerTimeout();
 }
 // A durable operation outside the notebook records can use the same stale-safe
 // lock protocol as the workspace writer. Its caller chooses the lock's scope.
 export async function withFileLockAsync(lock,fn,{signal,timeoutMs=30000}={}){
-  const deadline=timeoutMs===Infinity?Infinity:Date.now()+timeoutMs;
+  const deadline=performance.now()+timeoutMs;
   for(;;){
     signal?.throwIfAborted();let held;
     try{held=acquireLock(lock);}catch(error){
       if(error.code!=='WRITER_BUSY')throw error;
-      const remaining=deadline===Infinity?Infinity:deadline-Date.now();
-      if(remaining<=0)throw error.cause??writerTimeout();
-      if(await waitForLock(lock,{signal,timeoutMs:remaining})==='stale')await pauseBeforeTakeover(signal,deadline,error.cause);
+      await waitForLock(lock,{signal,deadline,attempt:error});
       continue;
     }
     try{return await fn();}finally{heldLocks.delete(held.token);release(lock,held.token,held.ino);}
@@ -338,11 +353,11 @@ export class Store {
   }
   // Waits until the writer lock is free, or its writer gone ('stale': the next
   // acquisition takes it over).
-  async waitForWriter({signal,timeoutMs=30000}={}) {
-    return waitForLock(path.join(this.state,'workspace.lock'),{signal,timeoutMs});
+  async waitForWriter(options) {
+    return waitForLock(path.join(this.state,'workspace.lock'),options);
   }
   async withLockAsync(fn,{signal,timeoutMs=30000}={}) {
-    const deadline=Date.now()+timeoutMs;
+    const deadline=performance.now()+timeoutMs;
     for(;;){
       signal?.throwIfAborted();let entered=false;
       try{return this.withLock(()=>{entered=true;return fn();});}
@@ -350,9 +365,7 @@ export class Store {
         // Retry only acquisition. Once a transaction callback has started, its
         // failure is uncertain and must never replay its work automatically.
         if(entered||error.code!=='WRITER_BUSY')throw error;
-        const remaining=deadline-Date.now();if(remaining<=0)throw error.cause??writerTimeout();
-        // A stale lock another program is taking over this very moment: a short pause, not a busy loop.
-        if(await this.waitForWriter({signal,timeoutMs:remaining})==='stale')await pauseBeforeTakeover(signal,deadline,error.cause);
+        await this.waitForWriter({signal,deadline,attempt:error});
       }
     }
   }

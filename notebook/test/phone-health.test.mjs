@@ -482,10 +482,7 @@ for(const scenario of ['holds the lock','releases late','releases during a serve
  });
 }
 
-for(const denied of [false,true])test('the receiver reports '+(denied?'persistent Windows inspection denial':'an unreadable writer lock')+' as a storage failure',async t=>{
- const {store,post}=await contentionReceiver(t);
- const errors=[];
- t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+function writerLockPath(t,store){
  const open=fs.openSync;
  let lock;
  const opening=t.mock.method(fs,'openSync',(file,flags,...rest)=>{
@@ -494,6 +491,76 @@ for(const denied of [false,true])test('the receiver reports '+(denied?'persisten
  });
  try{store.withLock(()=>{});}finally{opening.mock.restore();}
  assert.ok(lock);
+ return lock;
+}
+
+test('the receiver returns a retry through late Windows sharing denial on a live lock',async t=>{
+ const {store,post}=await contentionReceiver(t),lock=writerLockPath(t,store);
+ assert.equal((await post(123)).status,200);
+ const before=uploadSnapshot(store),errors=[],read=fs.readFileSync;
+ t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+ await withOtherWriter(store,async()=>{
+  const platform=Object.getOwnPropertyDescriptor(process,'platform');
+  let reads=0;
+  const fault=t.mock.method(fs,'readFileSync',(file,...args)=>{
+   if(file===lock&&++reads>2)throw Object.assign(Error('fictional lock read denial'),{code:'EBUSY'});
+   return read(file,...args);
+  });
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+  try{
+   const answer=await post(456);
+   assert.equal(answer.status,503);
+   assert.equal(answer.headers['retry-after'],'3');
+   assert.ok(reads>2);
+   assert.deepEqual(uploadSnapshot(store),before);
+   assert.ok(!errors.some(line=>line.includes('phone upload was not kept')));
+  }finally{
+   Object.defineProperty(process,'platform',platform);
+   fault.mock.restore();
+  }
+ });
+});
+
+test('Windows denial creating an absent writer lock yields to health requests and expires',async t=>{
+ const {store,service,post}=await contentionReceiver(t),lock=writerLockPath(t,store);
+ const errors=[],first=Promise.withResolvers(),open=fs.openSync;
+ t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+ const platform=Object.getOwnPropertyDescriptor(process,'platform');
+ let attempts=0,finished=false;
+ const fault=t.mock.method(fs,'openSync',(file,flags,...rest)=>{
+  if(file===lock&&flags==='wx'){
+   first.resolve();
+   if(++attempts>600)throw Error('Acquisition spun without waiting');
+   throw Object.assign(Error('fictional lock creation denial'),{code:'EACCES'});
+  }
+  return open(file,flags,...rest);
+ });
+ Object.defineProperty(process,'platform',{...platform,value:'win32'});
+ try{
+  const response=post(123).finally(()=>{finished=true;});
+  await Promise.race([first.promise,response]);
+  assert.equal((await request(service.address.port,'/health')).status,200);
+  assert.equal(finished,false);
+  const answer=await response;
+  assert.equal(answer.status,500);
+  assert.equal(answer.headers['retry-after'],undefined);
+  assert.ok(attempts>1);
+  assert.ok(errors.some(line=>line.includes('fictional lock creation denial')));
+  assert.equal(fs.existsSync(lock),false);
+  assert.equal(fs.existsSync(rawFolder(store.state)),false);
+  assert.deepEqual(days(store),{});
+  assert.equal(lastAcceptedUpload(store.state),undefined);
+ }finally{
+  Object.defineProperty(process,'platform',platform);
+  fault.mock.restore();
+ }
+});
+
+for(const denied of [false,true])test('the receiver reports '+(denied?'persistent Windows inspection denial':'an unreadable writer lock')+' as a storage failure',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ const errors=[];
+ t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+ const lock=writerLockPath(t,store);
  const platform=Object.getOwnPropertyDescriptor(process,'platform');
  const read=fs.readFileSync;
  const fault=t.mock.method(fs,'readFileSync',(file,...args)=>{
@@ -541,14 +608,34 @@ test('an unreadable receipt leaves the newer arrival intact',async t=>{
  assert.ok(errors.some(line=>line.includes('could not update its connection receipt')),errors.join('\n'));
 });
 
-for(const phase of ['before opening the shard','during a partial write','before writing the newline','after writing the line']){
+test('an uncontended upload repairs an owner-write-only shard before replay',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ assert.equal((await post(123)).status,200);
+ const raw=rawFolder(store.state),[shard]=fs.readdirSync(raw),file=path.join(raw,shard);
+ fs.chmodSync(file,0o200);
+ const open=fs.openSync;
+ const fault=t.mock.method(fs,'openSync',(name,flags,...args)=>{
+  if(name===file&&flags==='a+'&&!(fs.statSync(file).mode&0o400)){
+   throw Object.assign(Error('The shard cannot be opened for reading'),{code:'EACCES'});
+  }
+  return open(name,flags,...args);
+ });
+ try{assert.equal((await post(789)).status,200);}
+ finally{fault.mock.restore();}
+ assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.data.metrics[0].data[0].qty),[123,789]);
+ assert.deepEqual(days(store),{[D+' steps']:789});
+});
+
+for(const phase of ['before opening the shard','during a partial write','one JSON byte short after a separator','before writing the newline','after writing the line']){
  test('append failure '+phase+' reports whether the upload survived rollback',async t=>{
   const {store,post}=await contentionReceiver(t);
   assert.equal((await post(123)).status,200);
-  const before=uploadSnapshot(store),raw=rawFolder(store.state),[shard]=Object.keys(before.raw);
-  const file=path.join(raw,shard),errors=[];
+  const raw=rawFolder(store.state),[shard]=fs.readdirSync(raw),file=path.join(raw,shard),errors=[];
+  const afterSeparator=phase==='one JSON byte short after a separator';
+  if(afterSeparator)fs.truncateSync(file,fs.statSync(file).size-1);
+  const before=uploadSnapshot(store);
   t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
-  const beforeOpen=phase==='before opening the shard',partial=phase==='during a partial write';
+  const beforeOpen=phase==='before opening the shard',partial=phase==='during a partial write'||afterSeparator;
   const missingNewline=phase==='before writing the newline';
   const open=fs.openSync,chmod=fs.chmodSync,truncate=fs.truncateSync,write=fs.writeSync;
   let shardFd;
@@ -565,6 +652,10 @@ for(const phase of ['before opening the shard','during a partial write','before 
   const failure=partial||missingNewline?t.mock.method(fs,'writeSync',(fd,buffer,offset,length,...rest)=>{
    if(fd!==shardFd)return write(fd,buffer,offset,length,...rest);
    if(offset>0)throw Error('fictional append failure');
+   if(afterSeparator){
+    assert.equal(buffer[0],10);
+    return write(fd,buffer,offset,length-2,...rest);
+   }
    return write(fd,buffer,offset,partial?1:length-1,...rest);
   }):t.mock.method(fs,'chmodSync',(name,...args)=>{
    if(name===file)throw Error('fictional append failure');
@@ -581,7 +672,8 @@ for(const phase of ['before opening the shard','during a partial write','before 
    const lines=readRaw(store.state,'0000-00-00');
    if(partial){
     assert.equal(lines.length,1);
-    assert.equal(fs.statSync(file).size,before.raw[shard].length+1);
+    if(!afterSeparator)assert.equal(fs.statSync(file).size,before.raw[shard].length+1);
+    assert.equal(lines[0].data.metrics[0].data[0].qty,123);
    }else{
     assert.deepEqual(JSON.parse(answer.text),{ok:true,pending:true});
     assert.equal(lines.length,2);
@@ -693,6 +785,48 @@ test('raw permission failure rolls back the receiver append and an entire import
  assert.throws(()=>importFolder(store,importSource,{now:at(UPLOAD_NOW)}),/fictional raw permission failure/);
  assert.deepEqual(uploadSnapshot(store),before);
  failure.mock.restore();
+});
+
+test('import tail-read failure rolls back independent shards after one undo fails',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ for(const [date,qty] of [['03',100],['04',200],['05',900]]){
+  process.env.GODSPEED_NOW=`2026-11-${date}T12:00:00Z`;
+  assert.equal((await post(qty)).status,200);
+ }
+ const before=uploadSnapshot(store),raw=rawFolder(store.state);
+ const [first,blocked,last]=Object.keys(before.raw).sort();
+ const source=fs.mkdtempSync(path.join(store.root,'fictional-import-'));
+ const line=(date,qty)=>encodeRawLine({received_at:`2026-11-${date}T13:00:00Z`,
+  data:upload([metric('step_count','count',[D+' 08:00:00 +0100',qty])])});
+ fs.writeFileSync(path.join(source,'uploads.jsonl'),
+  [line('03',300),line('04',400),line('04',401),line('05',500)].join('\n'));
+ const open=fs.openSync,read=fs.readSync,truncate=fs.truncateSync;
+ let tailFd;
+ const opening=t.mock.method(fs,'openSync',(file,flags,...args)=>{
+  const fd=open(file,flags,...args);
+  if(file===path.join(raw,last)&&flags==='a+')tailFd=fd;
+  return fd;
+ });
+ const reading=t.mock.method(fs,'readSync',(fd,...args)=>{
+  if(fd===tailFd)throw Error('fictional tail read failure');
+  return read(fd,...args);
+ });
+ let blockedUndos=0;
+ const rollback=t.mock.method(fs,'truncateSync',(file,...args)=>{
+  if(file===path.join(raw,blocked)&&++blockedUndos===1)throw Error('fictional shard undo failure');
+  return truncate(file,...args);
+ });
+ try{
+  assert.throws(()=>importFolder(store,source,{now:at(UPLOAD_NOW)}),
+   {message:'fictional tail read failure',retained:true,rollbackMessage:'fictional shard undo failure'});
+ }finally{opening.mock.restore();reading.mock.restore();rollback.mock.restore();}
+ const after=uploadSnapshot(store);
+ assert.equal(blockedUndos,1);
+ assert.deepEqual(after.raw[first],before.raw[first]);
+ assert.deepEqual(after.raw[last],before.raw[last]);
+ assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.data.metrics[0].data[0].qty),[100,200,400,401,900]);
+ assert.deepEqual(after.days,before.days);
+ assert.equal(after.receipt,before.receipt);
 });
 
 test('the receiver refuses a phone address renewed during writer acquisition',async t=>{
