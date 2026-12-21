@@ -6582,8 +6582,9 @@ telegram_stickers_good() { # <folder>
  "checked-morning-refused": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
-   {"kind": "refused", "chat_id": "31415"}]},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true, "message_id": 7},
+   {"kind": "refused", "chat_id": "31415"},
+   {"kind": "deleted", "chat_id": "31415", "message_id": 7}]},
  "recipe-brief": {"kind": "skill-brief", "declares": true, "delivered": true, "runs": [
    {"run": "exit:1", "events": [{"kind": "text", "chat_id": "31415", "text": "Cronjob failed: Morning brief \\(recipe\\)"}]},
    {"run": "[SILENT]", "events": []},
@@ -6746,6 +6747,18 @@ node -e '
   t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[0]);
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/refused-sticker-twice/turns.json"
 refuses "a refused full brief that brought a second sticker" telegram-stickers "$TS/refused-sticker-twice" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/refused-sticker-alone"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-refused"].events = t["checked-morning-refused"].events.filter(e => e.kind !== "deleted");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/refused-sticker-alone/turns.json"
+refuses "a refused brief whose sticker was left standing alone" telegram-stickers "$TS/refused-sticker-alone" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/delivered-sticker-deleted"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-brief"].events.push({kind: "deleted", chat_id: "31415", message_id: 1});
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/delivered-sticker-deleted/turns.json"
+refuses "a delivered brief whose sticker was taken back" telegram-stickers "$TS/delivered-sticker-deleted" "the real brief lost its sources, changed in delivery, or was sent twice"
 # A job whose skill declares that it carries the brief (the skill-brief cases).
 recipe_case() { # <folder> <what it refuses> <the problem it names> <node statements on t>
   copy "$TS/good" "$TS/$1"

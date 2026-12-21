@@ -132,11 +132,14 @@ def start_bot_api(set_file, events, reject_text=False, reject_sticker=False):
                 tag = file_id[len("FILE-"):] if file_id.startswith("FILE-") else None
                 events.append({"kind": "sticker", "chat_id": body.get("chat_id"), "tag": tag,
                                "emoji": spec["stickers"].get(tag), "set": spec["set"],
-                               "silent": bool(body.get("disable_notification"))})
+                               "silent": bool(body.get("disable_notification")), "message_id": len(events) + 1})
                 if tag not in spec["stickers"]:
                     return self.answer(400, {"ok": False, "error_code": 400,
                                              "description": "Bad Request: wrong file identifier"})
                 return self.answer(200, {"ok": True, "result": {"message_id": len(events)}})
+            if method == "deleteMessage":
+                events.append({"kind": "deleted", "chat_id": body.get("chat_id"), "message_id": body.get("message_id")})
+                return self.answer(200, {"ok": True, "result": True})
             return self.answer(404, {"ok": False, "error_code": 404, "description": "Not Found"})
 
         def answer(self, status, body):

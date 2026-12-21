@@ -261,7 +261,36 @@ def _silent(content):
     return content.strip().upper().startswith("[SILENT]")
 
 
-def morning_sticker(job, content, for_failure):
+def _routine(flag, request):
+    """One short run of the routine script Godspeed installed (HERMES_HOME/scripts/godspeed_routines.py) with
+    `request` on its input and this home's bot token: what it printed. It never takes longer than STICKER_SECONDS."""
+    from agent.secret_scope import get_secret
+    from cron import scheduler
+    from hermes_constants import get_hermes_home
+    home = str(get_hermes_home())
+    env = {**os.environ, "HERMES_HOME": home}
+    env.pop("TELEGRAM_BOT_TOKEN", None)
+    if token := get_secret("TELEGRAM_BOT_TOKEN"):
+        env["TELEGRAM_BOT_TOKEN"] = token
+    # The Hermes source folder: a managed store Python has no Hermes package on its own path.
+    source = os.path.dirname(os.path.dirname(os.path.abspath(scheduler.__file__)))
+    os.makedirs(os.path.join(home, "logs"), exist_ok=True)
+    with open(os.path.join(home, "logs", "godspeed-morning-sticker.log"), "ab") as log:
+        return subprocess.run([sys.executable, "-I", os.path.join(home, "scripts", "godspeed_routines.py"), flag, source],
+                              input=json.dumps(request).encode("utf-8"), env=env, stdout=subprocess.PIPE, stderr=log,
+                              timeout=STICKER_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+
+
+def _handed_to_gateway(job, args, kwargs):
+    """Whether Hermes' restart-safe worker only hands this send to the gateway's delivery queue
+    (cron/scheduler_delivery.py, _deliver_result): the gateway's own delivery of it comes through this
+    wrapper again, and the sticker goes with that one, right before the text."""
+    external = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER", "")
+    adapters = kwargs.get("adapters", args[0] if args else None)
+    return bool(external) and adapters is None and external == str(job.get("execution_id") or "")
+
+
+def morning_sticker(job, content, for_failure, args=(), kwargs=None):
     """THE MORNING STICKER COMES RIGHT ABOVE THE BRIEF (21 December 2026). It is sent, silently, just
     before Hermes delivers a morning brief's text, to the same Telegram chats, so that it is the
     message right above the brief, as #1565 meant it (from #1597 to #1613 it came after the brief,
@@ -270,12 +299,16 @@ def morning_sticker(job, content, for_failure):
     brief, or a job whose skill declares that it carries the brief (brief-carries: dates, next,
     going-out); godspeed_routines.py decides that, and that the sticker comes once a day. A failure,
     an empty or [SILENT] run gets none. A sticker that fails or takes longer than STICKER_SECONDS is
-    said once in Hermes' log and never holds the brief back."""
+    said once in Hermes' log and never holds the brief back.
+    What morning_sticker_after needs once the text went out or did not: {"stickers": [[chat, message id], ...]}
+    when a sticker was tried, else None."""
     try:
         if for_failure or not isinstance(content, str) or not content.strip() or _silent(content):
-            return
+            return None
         if os.path.basename(str(job.get("script") or "")) != BRIEF_SCRIPT and not (job.get("skill") or job.get("skills")):
-            return
+            return None
+        if _handed_to_gateway(job, args, kwargs or {}):
+            return None
         from cron import scheduler
         chats = []
         for target in scheduler._resolve_delivery_targets(job, for_failure=False):
@@ -285,41 +318,50 @@ def morning_sticker(job, content, for_failure):
             if chat not in chats:
                 chats.append(chat)
         if not chats:
-            return
-        from agent.secret_scope import get_secret
-        from hermes_constants import get_hermes_home
-        home = str(get_hermes_home())
-        request = {"job": {k: job.get(k) for k in ("id", "name", "script", "skill", "skills")},
-                   "digest": sha256(content.strip().encode("utf-8")).hexdigest(), "chats": chats}
-        env = {**os.environ, "HERMES_HOME": home}
-        env.pop("TELEGRAM_BOT_TOKEN", None)
-        if token := get_secret("TELEGRAM_BOT_TOKEN"):
-            env["TELEGRAM_BOT_TOKEN"] = token
-        # The Hermes source folder: a managed store Python has no Hermes package on its own path.
-        source = os.path.dirname(os.path.dirname(os.path.abspath(scheduler.__file__)))
-        os.makedirs(os.path.join(home, "logs"), exist_ok=True)
-        with open(os.path.join(home, "logs", "godspeed-morning-sticker.log"), "ab") as log:
-            subprocess.run([sys.executable, "-I", os.path.join(home, "scripts", "godspeed_routines.py"), "--morning-sticker", source],
-                           input=json.dumps(request).encode("utf-8"), env=env, stdout=subprocess.DEVNULL, stderr=log,
-                           timeout=STICKER_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return None
+        said = _routine("--morning-sticker", {"job": {k: job.get(k) for k in ("id", "name", "script", "skill", "skills")},
+                                              "digest": sha256(content.strip().encode("utf-8")).hexdigest(), "chats": chats})
+        tried = json.loads(said.decode("utf-8")) if (said or b"").strip() else None
+        return tried if isinstance(tried, dict) else None
     except subprocess.TimeoutExpired:
         _log.warning("The morning sticker took longer than %d seconds, so the brief went without it.", STICKER_SECONDS)
+        return {"stickers": []}
     except Exception as error:
         _log.warning("The morning sticker could not be sent, so the brief went without it: %s", error)
+        return None
+
+
+def morning_sticker_after(tried, delivered):
+    """The text went out: the day's sticker is used up. It did not: a sticker that would stand alone is taken
+    back and the day is left open, so the brief's next run comes with its sticker right above it again."""
+    try:
+        _routine("--morning-sticker-after", {"delivered": bool(delivered), "stickers": tried.get("stickers") or []})
+    except Exception as error:
+        _log.warning("The morning sticker could not be settled after the brief: %s", error)
+
+
+def deliver_with_sticker(deliver, job, content, args, kwargs, for_failure):
+    tried = morning_sticker(job, content, for_failure, args, kwargs)
+    delivered = False
+    try:
+        failed = deliver(job, content, *args, for_failure=for_failure, **kwargs)
+        delivered = not failed
+        return failed
+    finally:
+        if tried is not None:
+            morning_sticker_after(tried, delivered)
 
 
 def wrap_delivery(deliver, receipts_only=False):
     def deliver_recorded(job, content, *args, for_failure=False, **kwargs):
         if receipts_only:
-            morning_sticker(job, content, for_failure)
-            return deliver(job, content, *args, for_failure=for_failure, **kwargs)
+            return deliver_with_sticker(deliver, job, content, args, kwargs, for_failure)
         if for_failure and _owner_failure(job):
             return handle_failure(job, content)
         refused, receipts = record_result(job, content, for_failure)
         if refused:
             return refused
-        morning_sticker(job, content, for_failure)
-        failed = deliver(job, content, *args, for_failure=for_failure, **kwargs)
+        failed = deliver_with_sticker(deliver, job, content, args, kwargs, for_failure)
         if failed:
             return failed
         unmarked = mark_delivered(job, content, receipts, for_failure)

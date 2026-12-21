@@ -20,21 +20,31 @@ NOTEBOOK = os.path.join(HERE, "..")
 ROUTINES = os.path.join(NOTEBOOK, "core", "routine-scripts", "godspeed_routines.py")
 PROVIDER = os.path.join(NOTEBOOK, "assistant-files", "godspeed-cron-provider.py")
 
-# The plugin as the routine loads it: its sender takes a config reader, send_tag answers in outcome words.
+# The plugin as the routine loads it: its sender takes a config reader and calls the Bot API through _call,
+# send_tag answers in outcome words. Every send_tag and every Bot API call is kept in order.
 PLUGIN = """NAME = "hermes-telegram-stickers"
 import json, os
+def keep(entry):
+    with open(os.environ["PLUGIN_RECORD"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\\n")
 class sender:
     reader = None
     @staticmethod
     def use_config(get):
         sender.reader = get
+    @staticmethod
+    def _call(token, method, payload, timeout=5):
+        keep({"call": method, "payload": payload, "token": token})
+        with open(os.environ["PLUGIN_RECORD"], encoding="utf-8") as f:
+            return {"ok": True, "result": {"message_id": 100 + len(f.readlines())}}
 def send_tag(tag, **kw):
-    home = os.environ["PLUGIN_RECORD"]
-    with open(home, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"tag": tag, "kw": kw, "set": sender.reader("set", "default") if sender.reader else None,
-                            "token": os.environ.get("TELEGRAM_BOT_TOKEN")}) + "\\n")
-    with open(home + ".outcome", encoding="utf-8") as f:
-        return f.read().strip()
+    keep({"tag": tag, "kw": kw, "set": sender.reader("set", "default") if sender.reader else None,
+          "token": os.environ.get("TELEGRAM_BOT_TOKEN")})
+    with open(os.environ["PLUGIN_RECORD"] + ".outcome", encoding="utf-8") as f:
+        outcome = f.read().strip()
+    if outcome == "sent":
+        sender._call(os.environ.get("TELEGRAM_BOT_TOKEN"), "sendSticker", {"chat_id": kw["chat_id"], "sticker": "FILE-morning"})
+    return outcome
 """
 # The stand-in brief, with one branch for each run of the routine (godspeed_routines.py brief()): the brief
 # without AI (--without-ai), the second try (--again) and the ordinary run.
@@ -73,11 +83,26 @@ class Stand(unittest.TestCase):
         with open(self.record + ".outcome", "w", encoding="utf-8") as f:
             f.write(words)
 
-    def sent(self):
+    def kept(self):
         if not os.path.exists(self.record):
             return []
         with open(self.record, encoding="utf-8") as f:
             return [json.loads(line) for line in f if line.strip()]
+
+    def sent(self):
+        """Each sticker the plugin was asked for."""
+        return [entry for entry in self.kept() if "tag" in entry]
+
+    def calls(self):
+        """Each Bot API call, as (method, chat)."""
+        return [(entry["call"], entry["payload"].get("chat_id")) for entry in self.kept() if "call" in entry]
+
+    def marker(self):
+        try:
+            with open(os.path.join(self.home, "godspeed-brief-sticker.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except OSError:
+            return None
 
     def skill(self, name, text, folder=None):
         """A skill where Hermes finds it: HERMES_HOME/skills by default, or the mission control's own folder."""
@@ -107,9 +132,12 @@ class Sticker(Stand):
                 "brief_words": os.path.join(NOTEBOOK, "core", "brief-words.json"), "bin": os.path.join(self.home, "bin"),
                 "tools": self.root, "coach": "", "coach_app": ""}
 
-    def before(self, text, job=BRIEF_JOB, chats=(("4711", None),)):
-        """What the cron provider asks for right before Hermes delivers `text`."""
-        self.routines.morning_sticker(self.config(), {"job": job, "digest": digest(text), "chats": [list(c) for c in chats]})
+    def before(self, text, job=BRIEF_JOB, chats=(("4711", None),), delivered=True):
+        """What the cron provider asks for right before Hermes delivers `text`, and after it delivered it (or not)."""
+        tried = self.routines.morning_sticker(self.config(), {"job": job, "digest": digest(text), "chats": [list(c) for c in chats]})
+        if tried is not None:
+            self.routines.morning_sticker_after(self.config(), json.loads(json.dumps(dict(tried, delivered=delivered))))
+        return tried
 
     def brief_then_before(self, **kwargs):
         said = self.routines.brief(self.config(**kwargs))
@@ -177,7 +205,7 @@ class Sticker(Stand):
         self.before(self.routines.brief(self.config()), chats=[("4711", None), ("-100200", "77")])
         self.assertEqual([(c["kw"]["chat_id"], c["kw"]["thread_id"]) for c in self.sent()], [("4711", None), ("-100200", "77")])
 
-    def test_a_failed_sticker_send_is_not_tried_again_and_is_said_once(self):
+    def test_a_failed_sticker_send_above_a_delivered_brief_is_not_tried_again_and_is_said_once(self):
         self.outcome("failed: timed out")
         errors = []
         self.routines.sys = type("S", (), {"stderr": type("E", (), {"write": staticmethod(errors.append)})(), "executable": sys.executable,
@@ -190,15 +218,34 @@ class Sticker(Stand):
         self.brief_then_before()
         self.assertEqual(len(self.sent()), 1, "even a new brief must not retry an uncertain sticker")
 
-    def test_off_and_an_unknown_tag_use_the_day_up_so_nothing_is_tried_again(self):
+    def test_off_and_an_unknown_tag_use_the_day_up_at_once_so_nothing_is_tried_again(self):
         for words in ("off: platforms setting", "unknown-tag"):
             self.setUp()
             self.outcome(words)
-            self.brief_then_before()
+            said = self.routines.brief(self.config())
+            self.assertIsNone(self.routines.morning_sticker(self.config(), {"job": BRIEF_JOB, "digest": digest(said), "chats": [["4711", None]]}))
+            self.assertEqual(self.marker(), {"stickered": self.routines.today(self.config())}, words)
             self.brief_then_before()
             self.assertEqual(len(self.sent()), 1, words)
-            with open(os.path.join(self.home, "godspeed-brief-sticker.json"), encoding="utf-8") as f:
-                self.assertEqual(json.load(f), {"stickered": self.routines.today(self.config())})
+
+    def test_a_brief_whose_text_did_not_arrive_has_its_sticker_taken_back_and_the_next_run_brings_it_again(self):
+        said = self.routines.brief(self.config())
+        self.assertEqual(self.before(said, delivered=False), {"stickers": [["4711", 102]]})
+        self.assertEqual(self.calls(), [("sendSticker", "4711"), ("deleteMessage", "4711")])
+        delete = [entry for entry in self.kept() if entry.get("call") == "deleteMessage"][0]
+        self.assertEqual((delete["payload"]["message_id"], delete["token"]), (102, "123:made-up"))
+        self.assertIsNone(self.marker(), "the day stays open for the brief's next run")
+        self.before(said)
+        self.assertEqual(self.calls(), [("sendSticker", "4711"), ("deleteMessage", "4711"), ("sendSticker", "4711")])
+        self.assertEqual(self.marker(), {"stickered": self.routines.today(self.config())})
+
+    def test_the_day_is_used_up_only_once_the_text_went_out(self):
+        said = self.routines.brief(self.config())
+        tried = self.routines.morning_sticker(self.config(), {"job": BRIEF_JOB, "digest": digest(said), "chats": [["4711", None]]})
+        self.assertIsNone(self.marker(), "nothing is used up before Hermes delivered the text")
+        self.routines.morning_sticker_after(self.config(), dict(tried, delivered=True))
+        self.assertEqual(self.marker(), {"stickered": self.routines.today(self.config())})
+        self.assertEqual(self.calls(), [("sendSticker", "4711")], "a delivered brief keeps its sticker")
 
     def test_a_failure_sentence_and_an_empty_run_bring_no_sticker(self):
         self.assertEqual(self.brief_then_before(own="sys.stderr.write('no AI\\n'); sys.exit(1)"), "")
@@ -257,18 +304,23 @@ class Delivery(Stand):
         self.order.append(("text", content, [c["tag"] for c in self.sent()]))
         return None
 
-    def deliver(self, job, content, for_failure=False, receipts_only=False, launch=None):
-        """One delivery through the wrapper; the routine's process is `launch` (a stand-in by default)."""
+    def deliver(self, job, content, for_failure=False, receipts_only=False, launch=None, send=None, *args, **kwargs):
+        """One delivery through the wrapper; the routine's process is `launch` (a stand-in by default, which says
+        it sent sticker 17 to chat 4711), Hermes' own delivery `send` (hermes_send by default)."""
         def stand_in(argv, **kw):
-            self.order.append(("sticker", argv, json.loads(kw["input"].decode("utf-8")), kw["timeout"]))
-            return subprocess.CompletedProcess(argv, 0)
-        wrapped = self.provider.wrap_delivery(self.hermes_send, receipts_only=receipts_only)
+            asked = json.loads(kw["input"].decode("utf-8"))
+            if argv[3] == "--morning-sticker-after":
+                self.order.append(("after", asked))
+                return subprocess.CompletedProcess(argv, 0, stdout=b"")
+            self.order.append(("sticker", argv, asked, kw["timeout"]))
+            return subprocess.CompletedProcess(argv, 0, stdout=b'{"stickers": [["4711", 17]]}\n')
+        wrapped = self.provider.wrap_delivery(send or self.hermes_send, receipts_only=receipts_only)
         with patch.object(self.provider, "record_result", lambda *a: (self.refusal, ["r1"])), \
                 patch.object(self.provider, "mark_delivered", lambda *a: None), \
                 patch.object(self.provider, "handle_failure", lambda *a: "kept as a failure"), \
                 patch.object(self.provider, "_owner_failure", lambda job: True), \
                 patch.object(self.provider.subprocess, "run", launch or stand_in):
-            return wrapped(job, content, for_failure=for_failure)
+            return wrapped(job, content, *args, for_failure=for_failure, **kwargs)
 
     def asked(self):
         return [entry for entry in self.order if entry[0] == "sticker"]
@@ -277,7 +329,8 @@ class Delivery(Stand):
         for receipts_only in (False, True):
             self.order = []
             self.assertIsNone(self.deliver(BRIEF_JOB, "  The complete morning brief.\n", receipts_only=receipts_only))
-            self.assertEqual([entry[0] for entry in self.order], ["sticker", "text"], receipts_only)
+            self.assertEqual([entry[0] for entry in self.order], ["sticker", "text", "after"], receipts_only)
+            self.assertEqual(self.order[2][1], {"delivered": True, "stickers": [["4711", 17]]})
             _, argv, request, timeout = self.order[0]
             self.assertEqual(argv[1:3], ["-I", os.path.join(self.home, "scripts", "godspeed_routines.py")])
             self.assertEqual(argv[3:], ["--morning-sticker", os.path.join(self.home, "hermes-agent")])
@@ -291,7 +344,7 @@ class Delivery(Stand):
         self.deliver({"id": "j", "script": "godspeed-journal-checkins.py"}, "A journal check-in.")
         self.deliver({"id": "p", "name": "Morning brief", "prompt": "a morning brief"}, "A made-up text.")
         self.assertEqual([entry[2]["job"]["id"] for entry in self.asked()], ["c953"])
-        self.assertEqual([entry[0] for entry in self.order], ["sticker", "text", "text", "text"])
+        self.assertEqual([entry[0] for entry in self.order], ["sticker", "text", "after", "text", "text"])
 
     def test_a_failure_an_empty_or_silent_run_and_a_refused_record_ask_for_none(self):
         self.assertEqual(self.deliver(BRIEF_JOB, "Something went wrong.", for_failure=True), "kept as a failure")
@@ -311,17 +364,46 @@ class Delivery(Stand):
 
     def test_a_sticker_that_fails_or_times_out_still_lets_the_brief_through_and_is_logged_once(self):
         def slow(argv, **kw):
+            if argv[3] == "--morning-sticker-after":
+                self.order.append(("after", json.loads(kw["input"].decode("utf-8"))))
+                return subprocess.CompletedProcess(argv, 0, stdout=b"")
             raise subprocess.TimeoutExpired(argv, kw["timeout"])
 
         def broken(argv, **kw):
             raise OSError("no such interpreter")
-        for launch, words in ((slow, "longer than"), (broken, "no such interpreter")):
+        for launch, words, after in ((slow, "longer than", [("after", {"delivered": True, "stickers": []})]),
+                                     (broken, "no such interpreter", [])):
             self.order = []
             with self.assertLogs("godspeed_notebook", logging.WARNING) as said:
                 self.assertIsNone(self.deliver(BRIEF_JOB, "The complete morning brief.", launch=launch))
-            self.assertEqual([entry[:2] for entry in self.order], [("text", "The complete morning brief.")])
+            self.assertEqual([entry[:2] for entry in self.order], [("text", "The complete morning brief.")] + after,
+                             "a sticker that may have gone out still uses the day up once the brief went out")
             self.assertEqual(len(said.output), 1)
             self.assertIn(words, said.output[0])
+
+    def test_a_text_telegram_refuses_or_that_raises_has_its_sticker_taken_back(self):
+        refused = lambda job, content, *a, **k: self.order.append(("text", content)) or "Telegram refused the text"
+        self.assertEqual(self.deliver(BRIEF_JOB, "The complete morning brief.", send=refused), "Telegram refused the text")
+        self.assertEqual(self.order[1:], [("text", "The complete morning brief."), ("after", {"delivered": False, "stickers": [["4711", 17]]})])
+
+        def raises(job, content, *a, **k):
+            raise ConnectionError("Telegram could not be reached")
+        self.order = []
+        with self.assertRaises(ConnectionError):
+            self.deliver(BRIEF_JOB, "The complete morning brief.", True, True, send=raises)
+        self.assertEqual(self.order, [], "a failure is never stickered")
+        with self.assertRaises(ConnectionError):
+            self.deliver(BRIEF_JOB, "The complete morning brief.", send=raises)
+        self.assertEqual(self.order[-1], ("after", {"delivered": False, "stickers": [["4711", 17]]}))
+
+    def test_a_send_the_worker_only_hands_to_the_gateway_waits_for_the_gateways_own_delivery(self):
+        job = dict(BRIEF_JOB, execution_id="run-1")
+        with patch.dict(os.environ, {"_HERMES_CRON_EXTERNAL_WORKER": "run-1"}):
+            self.deliver(job, "The complete morning brief.")
+            self.assertEqual([entry[0] for entry in self.order], ["text"], "the worker's hand-off asks for no sticker")
+            self.order = []
+            self.deliver(job, "The complete morning brief.", False, False, None, None, {"telegram": object()})
+        self.assertEqual([entry[0] for entry in self.order], ["sticker", "text", "after"], "the gateway's own delivery does")
 
     def test_through_the_routine_the_sticker_reaches_telegram_before_the_text(self):
         # The real routine script in its own process, as Hermes installs it into HERMES_HOME/scripts.
@@ -333,18 +415,24 @@ class Delivery(Stand):
         os.environ.pop("TELEGRAM_BOT_TOKEN", None)
         self.skill("morning-brief-hermes", DECLARED % "morning-brief-hermes", os.path.join(self.root, "skills"))
         job = {"id": "c953", "skill": "morning-brief-hermes", "skills": ["morning-brief-hermes"], "script": "mc-resend-brief.py"}
+        # Telegram refuses the first text: its sticker is taken back, and the next run brings it again.
+        refused = lambda job, content, *a, **k: self.order.append(("refused", content)) or "Telegram refused the text"
+        self.assertEqual(self.deliver(job, "Good morning, the made-up brief.", launch=subprocess.run, send=refused),
+                         "Telegram refused the text")
         self.assertIsNone(self.deliver(job, "Good morning, the made-up brief.", launch=subprocess.run))
         self.assertIsNone(self.deliver(job, "A second made-up brief the same day.", launch=subprocess.run))
-        self.assertEqual(self.order, [("text", "Good morning, the made-up brief.", ["morning"]),
-                                      ("text", "A second made-up brief the same day.", ["morning"])])
-        (call,) = self.sent()
+        self.assertEqual(self.order, [("refused", "Good morning, the made-up brief."),
+                                      ("text", "Good morning, the made-up brief.", ["morning", "morning"]),
+                                      ("text", "A second made-up brief the same day.", ["morning", "morning"])])
+        self.assertEqual(self.calls(), [("sendSticker", "4711"), ("deleteMessage", "4711"), ("sendSticker", "4711")])
+        first, call = self.sent()
         self.assertEqual((call["kw"]["chat_id"], call["kw"]["thread_id"], call["kw"]["silent"], call["token"]),
                          ("4711", "77", True, "123:made-up"))
         # A job without the declaration: Hermes delivers its words and no sticker comes.
         os.remove(os.path.join(self.home, "godspeed-brief-sticker.json"))
         self.skill("weekly-notes", "---\nname: weekly-notes\n---\n")
         self.deliver({"id": "w", "skill": "weekly-notes"}, "Made-up weekly notes.", launch=subprocess.run)
-        self.assertEqual(len(self.sent()), 1)
+        self.assertEqual(len(self.sent()), 2)
 
     def test_the_receipt_hook_is_gone(self):
         self.assertFalse(hasattr(self.provider, "observe_morning_receipt"))

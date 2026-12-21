@@ -917,7 +917,8 @@ def morning_sticker(c, request):
     sticker goes to the chats in the request when the text is a morning brief, so that it sits right
     above it. The notebook's own briefing counts only with the very text its routine marked today
     (remember_morning_sticker); any other job only when one of its skills declares that it carries
-    the brief (carries_brief), the way the brief that runs on its owner's server does."""
+    the brief (carries_brief), the way the brief that runs on its owner's server does. What it tried,
+    for morning_sticker_after, or None when nothing waits for the brief's delivery."""
     day = today(c)
     job = request.get("job") or {}
     if os.path.basename(str(job.get("script") or "")) == BRIEF_SCRIPT:
@@ -925,47 +926,96 @@ def morning_sticker(c, request):
             with open(os.path.join(c["home"], BRIEF_STICKER_INTENT), encoding="utf-8") as f:
                 mark = json.load(f) or {}
         except (OSError, ValueError):
-            return
+            return None
         if mark.get("day") != day or mark.get("hash") != request.get("digest"):
-            return
+            return None
     elif not carries_brief(c, job):
-        return
-    send_morning_sticker(c, day, [tuple(chat) for chat in request.get("chats") or []])
+        return None
+    return send_morning_sticker(c, day, [tuple(chat) for chat in request.get("chats") or []])
+
+
+def stickered(c, day):
+    try:
+        with open(os.path.join(c["home"], BRIEF_STICKER), encoding="utf-8") as f:
+            return (json.load(f) or {}).get("stickered") == day
+    except Exception:
+        return False
+
+
+def use_up_the_day(c, day):
+    """The day's morning sticker is done (HERMES_HOME/godspeed-brief-sticker.json, which outside scripts read too)."""
+    path = os.path.join(c["home"], BRIEF_STICKER)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"stickered": day}, f)
+    os.replace(path + ".tmp", path)
+
+
+def sticker_plugin(c):
+    """The sticker plugin with this home's bot token and settings, as Hermes would give them to it."""
+    env = dict(os.environ)
+    for key, value in dotenv(c).items():
+        env.setdefault(key, value)
+    for key in ("TELEGRAM_BOT_TOKEN", "STICKERS_SET", "STICKERS_TAGS", "STICKERS_PLATFORMS", "STICKERS_CHAT", "STICKERS_API_BASE"):
+        if env.get(key):
+            os.environ.setdefault(key, env[key])
+    plugin = sticker_module(c)
+    try:
+        plugin.sender.use_config(sticker_config(c))
+    except Exception as error:
+        sticker_note("settings", error)
+    return plugin
 
 
 def send_morning_sticker(c, day, chats):
-    """Silently send the current set's morning sticker to each (chat, topic), once a day."""
+    """Silently send the current set's morning sticker to each (chat, topic), once a day. The day is used up
+    only once the brief's text went out (morning_sticker_after), or at once when stickers are off or the set
+    has no morning sticker. Returns {"stickers": [[chat, message id], ...]} for a sticker that was tried, so a
+    lone one can be taken back, or None when nothing was tried."""
+    if not chats or stickered(c, day):
+        return None
+    sent = []
     try:
-        if not chats:
-            return
-        path = os.path.join(c["home"], BRIEF_STICKER)
-        try:
-            with open(path, encoding="utf-8") as f:
-                if (json.load(f) or {}).get("stickered") == day:
-                    return
-        except Exception:
-            pass
-        # Record the attempt before calling Telegram. A lost sticker receipt cannot safely be retried.
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"stickered": day}, f)
-        os.replace(path + ".tmp", path)
-        env = dict(os.environ)
-        for key, value in dotenv(c).items():
-            env.setdefault(key, value)
-        for key in ("TELEGRAM_BOT_TOKEN", "STICKERS_SET", "STICKERS_TAGS", "STICKERS_PLATFORMS", "STICKERS_CHAT", "STICKERS_API_BASE"):
-            if env.get(key):
-                os.environ.setdefault(key, env[key])
-        plugin = sticker_module(c)
-        try:
-            plugin.sender.use_config(sticker_config(c))
-        except Exception as error:
-            sticker_note("settings", error)
+        plugin = sticker_plugin(c)
+        # The plugin says only "sent"; the message ids come from its own Bot API answers.
+        call = getattr(plugin.sender, "_call", None)
+        if callable(call):
+            def kept(token, method, payload, *args, **kwargs):
+                answer = call(token, method, payload, *args, **kwargs)
+                if method == "sendSticker" and isinstance(answer, dict) and answer.get("ok"):
+                    sent.append([str(payload.get("chat_id")), (answer.get("result") or {}).get("message_id")])
+                return answer
+            plugin.sender._call = kept
         for chat, thread in chats:
             outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat, thread_id=thread, silent=True))
-            if outcome != "sent" and not outcome.startswith("off") and outcome != "unknown-tag":
+            if outcome.startswith("off") or outcome == "unknown-tag":
+                use_up_the_day(c, day)
+                return None
+            if outcome != "sent":
                 sticker_note(outcome.split(":")[0], outcome)
     except Exception as error:
         sticker_note("raised", error)
+    return {"stickers": sent}
+
+
+def morning_sticker_after(c, request):
+    """After Hermes delivered the brief's text, or could not: a delivered brief uses the day up. The sticker of a
+    brief that did not arrive is taken back (Telegram's deleteMessage; a failed delete is only noted) and the day
+    stays open, so the brief's next run brings its sticker right above it again."""
+    try:
+        if request.get("delivered"):
+            use_up_the_day(c, today(c))
+            return
+        stickers = [s for s in request.get("stickers") or [] if isinstance(s, list) and len(s) == 2 and s[1]]
+        if not stickers:
+            return
+        plugin = sticker_plugin(c)
+        for chat, message in stickers:
+            answer = plugin.sender._call(os.environ.get("TELEGRAM_BOT_TOKEN", ""), "deleteMessage",
+                                         {"chat_id": chat, "message_id": message})
+            if not (isinstance(answer, dict) and answer.get("ok")):
+                sticker_note("not-taken-back", answer)
+    except Exception as error:
+        sticker_note("not-taken-back", error)
 
 
 def brief_delivery(c):
@@ -1787,7 +1837,13 @@ def main(kind):
         sys.stdout.flush()
 
 
-if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--morning-sticker":
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] in ("--morning-sticker", "--morning-sticker-after"):
     # Managed store Python has no Hermes package on its cold subprocess path.
     sys.path.insert(0, sys.argv[2])
-    morning_sticker(config(), json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}"))
+    asked = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+    if sys.argv[1] == "--morning-sticker":
+        tried = morning_sticker(config(), asked)
+        if tried is not None:
+            sys.stdout.write(json.dumps(tried) + "\n")
+    else:
+        morning_sticker_after(config(), asked)

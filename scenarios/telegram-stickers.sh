@@ -24,6 +24,7 @@
 # A job whose skill declares that it carries the brief (brief-carries, as the brief on its owner's server runs) brings
 # the sticker right above its brief too; a job whose skill does not, a failure, an empty or [SILENT] run and a second
 # brief the same day bring none; and a sticker Telegram refuses never holds the brief back (the skill-brief cases).
+# A brief whose text Telegram refuses has its sticker taken back (checked-morning-refused).
 #
 # THROUGH THE INSTALLED HERMES, as telegram-language.sh does it (telegram-through-hermes.py): the
 # plugins the install wired are loaded by Hermes' own plugin manager, the incoming message is written
@@ -446,8 +447,11 @@ for(const name of ["checked-morning-brief","checked-morning-fallback","checked-m
  for(const check of run.checks){assert.equal(check.health,true,name);assert.equal(check.currentNews,true,name);assert.deepEqual(check.numbers,[1,2],name);}
  const sent=run.events.filter(e=>["sticker","text","refused"].includes(e.kind));
  // The sticker is sent right before the text, so it sits right above the brief; a text Telegram then refuses
- // has had its sticker sent all the same.
+ // has its sticker taken back, so no sticker stands alone, and the day stays open for the next run of the brief.
  assert.deepEqual(sent.map(e=>e.kind),refused?["sticker","refused"]:["sticker","text"],name);
+ const deleted=run.events.filter(e=>e.kind==="deleted");
+ if(refused)assert.ok(deleted.length===1&&deleted[0].message_id===sent[0].message_id&&String(deleted[0].chat_id)===String(sent[0].chat_id),name+": the lone sticker was not taken back");
+ else assert.equal(deleted.length,0,name+": the sticker of a delivered brief was taken back");
  if(!fallback)assert.match(run.kept,/The fictional library opened a new reading room/);
  else for(const words of ["could not be written","checks","refused","repair item"])assert.ok(!run.kept.toLowerCase().includes(words),name+" says "+words);
  assert.equal(sent[0].tag,"morning",name);assert.equal(sent[0].silent,true,name);
@@ -518,7 +522,7 @@ const s=t.events.filter(e=>e.kind==="sticker");process.stdout.write(s.length===1
   ! grep -q 'correction-failed' "$folder/godspeed-reply.log" ||
     fail "the language plugin could not translate a reply and sent it with its notice$(plugin_said "$folder")"
 
-  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, a checked morning brief's words arrived once unchanged right under its silent morning sticker, and so did the brief built from the records when both drafts failed their checks and a brief whose skill declares it, with no sticker beside a failure, an empty or [SILENT] run, a second brief, a job whose skill declares nothing, and the brief arriving when Telegram refused its sticker, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question came with none"
+  pass "through the installed Hermes hook and its Telegram send path (AI: $(cat "$folder/ai.txt")), an English reply ending in [[sticker:done]] reached Telegram as the Speedy done sticker and then the words without the tag, a German draft to an English message reached it in English with the sticker and no tag, a reply without a tag sent no sticker, a reply whose steps ran twice sent one sticker, a waiting step's yes/no question came with the silent copy sticker and its buttons and a second one within ten minutes with none, a checked morning brief's words arrived once unchanged right under its silent morning sticker, and so did the brief built from the records when both drafts failed their checks and a brief whose skill declares it, with no sticker beside a failure, an empty or [SILENT] run, a second brief, a job whose skill declares nothing, and the brief arriving when Telegram refused its sticker, a sticker taken back when Telegram refused its brief, and with Stickers set to Off in Settings a reply ending in [[sticker:done]] reached Telegram as its words without the tag, with no sticker, and a question came with none"
 }
 
 if [ "$CHECK_ONLY" = yes ]; then
