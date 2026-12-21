@@ -88,3 +88,20 @@ test('a lock is only ever removed by the writer that took it',()=>{
   assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).token,'someone-else','releasing left the other writer\'s lock alone');
   fs.unlinkSync(lock);
 });
+
+for(const phase of ['takeover recheck','writer poll']){
+  test('a permanent inspection error during '+phase+' reaches the caller',async t=>{
+    const root=temp(),store=new Store(root),lock=path.join(store.state,'workspace.lock');
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    if(phase==='takeover recheck')deadLock(root);
+    else fs.writeFileSync(lock,JSON.stringify({pid:process.pid}));
+    const read=fs.readFileSync,error=Object.assign(new Error('Cannot read the writer lock'),{code:'EIO'});
+    let reads=0;
+    t.mock.method(fs,'readFileSync',(file,...rest)=>{
+      if(file===lock&&++reads===2)throw error;
+      return read(file,...rest);
+    });
+    await assert.rejects(store.withLockAsync(()=>assert.fail('Acquired an unreadable lock'),{timeoutMs:100}),got=>got===error);
+    assert.equal(fs.existsSync(lock+'.break'),false);
+  });
+}

@@ -14,6 +14,7 @@ import {QueryService} from '../core/query.mjs';
 import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
+import {MenerioImport} from '../server/menerio-import.mjs';
 import {createService,startupTrace} from '../server/main.mjs';
 import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,lastAcceptedUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
@@ -331,15 +332,19 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  assert.ok(!logged.some(leaksPrivateData),logged.join('\n'));
 });
 
-async function withOtherWriter(store,run){
- const lock=path.join(store.state,'workspace.lock');
- const child=spawn(process.execPath,['-e',`
-  const fs=require('node:fs'),lock=process.argv[1];
-  fs.writeFileSync(lock,JSON.stringify({pid:process.pid}),{flag:'wx'});
-  process.stdin.resume();
-  process.stdin.once('end',()=>fs.unlinkSync(lock));
-  process.stdout.write('held');
- `,lock],{stdio:['pipe','pipe','inherit'],windowsHide:true});
+const stall=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
+
+async function withOtherWriter(store,run,{releaseDelay=0}={}){
+ const child=spawn(process.execPath,['--input-type=module','-e',`
+  import fs from 'node:fs';
+  import {Store} from ${JSON.stringify(new URL('../core/records/store.mjs',import.meta.url).href)};
+  const [root,delay]=process.argv.slice(1);
+  new Store(root).withLock(()=>{
+   fs.writeSync(1,'held');
+   fs.readSync(0,Buffer.alloc(1));
+   (${stall})(Number(delay));
+  });
+ `,store.root,String(releaseDelay)],{stdio:['pipe','pipe','inherit'],windowsHide:true});
  const timeout=setTimeout(()=>child.kill('SIGKILL'),10000);
  const closed=once(child,'close').finally(()=>clearTimeout(timeout));
  const release=async()=>{
@@ -349,7 +354,7 @@ async function withOtherWriter(store,run){
  };
  try{
   await Promise.race([once(child.stdout,'data'),closed.then(()=>assert.fail('the other writer exited before acquiring the lock'))]);
-  await run(release,lock,child.pid);
+  await run(release,child);
  }finally{
   await release();
  }
@@ -385,13 +390,21 @@ function observeWriterWait(store,afterWait){
 
 test('the receiver waits one second for another workspace writer and then stores the upload once',async t=>{
  const {store,post}=await contentionReceiver(t);
+ acceptUpload(store,upload(),{now:at('2026-10-06T12:00:00Z')});
  await withOtherWriter(store,async release=>{
-  const waiting=observeWriterWait(store),response=post(123);
+  let handoff;
+  const secondWriter=Promise.withResolvers();
+  const waiting=observeWriterWait(store,async()=>{
+   handoff=withOtherWriter(store,async()=>{secondWriter.resolve();await delay(100);});
+   await Promise.race([secondWriter.promise,handoff]);
+  });
+  const response=post(123);
   await waiting(response);
-  process.env.GODSPEED_NOW='2026-11-05T13:00:00Z';
+  process.env.GODSPEED_NOW='2026-11-06T00:00:00Z';
   await delay(1000);
   await release();
-  assert.equal((await response).status,200);
+  try{assert.equal((await response).status,200);}
+  finally{await handoff;}
   assert.deepEqual(days(store),{[D+' steps']:123});
   const lines=readRaw(store.state,'0000-00-00');
   assert.equal(lines.length,1);
@@ -399,28 +412,111 @@ test('the receiver waits one second for another workspace writer and then stores
  });
 });
 
-test('the receiver returns a retry response if the other writer keeps the lock',async t=>{
+test('a queued upload respects the retention cutoff and the latest accepted receipt',async t=>{
  const {store,post}=await contentionReceiver(t);
- const errors=[];
- t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
- assert.equal((await post(123)).status,200);
+ acceptUpload(store,upload([metric('step_count','count',[D+' 08:00:00 +0100',900])]),{now:at('2026-11-03T23:00:00Z')});
+ await withOtherWriter(store,async release=>{
+  const waiting=observeWriterWait(store,async()=>{
+   process.env.GODSPEED_NOW='2026-12-04T00:00:00Z';
+   assert.equal((await post(100)).status,200);
+   assert.equal(fs.existsSync(path.join(rawFolder(store.state),'2026-11-03.jsonl')),false);
+  });
+  process.env.GODSPEED_NOW='2026-12-03T23:59:59Z';
+  const queued=post(123);
+  await waiting(queued);
+  await release();
+  assert.equal((await queued).status,200);
+ });
+ assert.deepEqual(days(store),{[D+' steps']:900});
+ assert.equal(lastAcceptedUpload(store.state),'2026-12-04T00:00:00.000Z');
+ assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.received_at),[
+  '2026-12-03T23:59:59.000Z','2026-12-04T00:00:00.000Z'
+ ]);
+});
+
+function uploadSnapshot(store){
  const raw=rawFolder(store.state);
- const snapshot=()=>({
+ return {
   raw:Object.fromEntries(fs.readdirSync(raw).map(file=>[file,fs.readFileSync(path.join(raw,file))])),
   days:store.list('health_observations'),
   receipt:lastAcceptedUpload(store.state)
+ };
+}
+
+for(const scenario of ['holds the lock','releases late','releases during a server stall']){
+ test('the receiver returns a retry response when the other writer '+scenario,async t=>{
+  const {store,post}=await contentionReceiver(t);
+  const errors=[];
+  t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+  assert.equal((await post(123)).status,200);
+  const before=uploadSnapshot(store);
+  process.env.GODSPEED_NOW='2026-11-05T13:00:00Z';
+  await withOtherWriter(store,async (_release,child)=>{
+   if(scenario==='releases during a server stall'){
+    const wait=store.waitForWriter;
+    store.waitForWriter=async function(options){
+     child.stdin.write('x');
+     stall(3300);
+     const result=await wait.call(this,options);
+     assert.equal(options.signal.aborted,false,'the overdue abort timer has not run');
+     return result;
+    };
+   }
+   const waiting=scenario==='releases late'?observeWriterWait(store):null;
+   const response=post(456);
+   if(waiting){
+    await waiting(response);
+    child.stdin.end();
+   }
+   const answer=await response;
+   if(scenario!=='releases during a server stall')assert.equal(child.exitCode,null);
+   assert.equal(answer.status,503);
+   const retry=answer.headers['retry-after'];
+   assert.equal(retry,'3');
+   assert.deepEqual(JSON.parse(answer.text),{error:`The workspace is busy. Try again in ${retry} seconds.`});
+   assert.deepEqual(uploadSnapshot(store),before);
+   assert.ok(!errors.some(line=>line.includes('phone upload was not kept')));
+  },{releaseDelay:scenario==='holds the lock'?0:2700});
  });
- const before=snapshot();
- process.env.GODSPEED_NOW='2026-11-05T13:00:00Z';
- await withOtherWriter(store,async (_release,lock,pid)=>{
-  const response=await post(456);
-  assert.equal(JSON.parse(fs.readFileSync(lock,'utf8')).pid,pid);
-  assert.equal(response.status,503);
-  assert.equal(response.headers['retry-after'],'3');
-  assert.deepEqual(JSON.parse(response.text),{error:'The workspace is busy. Try again in 3 seconds.'});
-  assert.deepEqual(snapshot(),before);
-  assert.ok(!errors.some(line=>line.includes('phone upload was not kept')));
+}
+
+test('the receiver reports an unreadable writer lock as a storage failure',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ const errors=[];
+ t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+ const lock=path.join(store.state,'workspace.lock');
+ fs.mkdirSync(lock);
+ try{
+  const answer=await post(123);
+  assert.equal(answer.status,500);
+  assert.equal(answer.headers['retry-after'],undefined);
+  assert.ok(errors.some(line=>line.includes('phone upload was not kept')&&line.includes('EISDIR')));
+  assert.equal(fs.existsSync(rawFolder(store.state)),false);
+ }finally{fs.rmdirSync(lock);}
+});
+
+test('raw permission failure rolls back the receiver append and an entire import',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ t.mock.method(console,'error',()=>{});
+ assert.equal((await post(123)).status,200);
+ const before=uploadSnapshot(store);
+ const raw=rawFolder(store.state),file=path.join(raw,fs.readdirSync(raw)[0]),chmod=fs.chmodSync;
+ process.env.GODSPEED_NOW='2026-11-06T13:00:00Z';
+ const importSource=fs.mkdtempSync(path.join(store.root,'fictional-import-'));
+ const line=(received_at,value)=>encodeRawLine({received_at,data:upload([metric('step_count','count',[D+' 08:00:00 +0100',value])])});
+ fs.writeFileSync(path.join(importSource,'uploads.jsonl'),
+  line('2026-11-03T23:00:00Z',300)+'\n'+line('2026-11-05T23:00:00Z',456)+'\n');
+ const failure=t.mock.method(fs,'chmodSync',(name,mode)=>{
+  if(name===file||name===path.join(raw,'2026-11-06.jsonl'))throw Error('fictional raw permission failure');
+  return chmod(name,mode);
  });
+ assert.equal((await post(456)).status,500);
+ assert.deepEqual(uploadSnapshot(store),before);
+ assert.throws(()=>acceptUpload(store,upload(),{now:at(UPLOAD_NOW)}),/fictional raw permission failure/);
+ assert.deepEqual(uploadSnapshot(store),before);
+ assert.throws(()=>importFolder(store,importSource,{now:at(UPLOAD_NOW)}),/fictional raw permission failure/);
+ assert.deepEqual(uploadSnapshot(store),before);
+ failure.mock.restore();
 });
 
 test('the receiver refuses a phone address renewed during writer acquisition',async t=>{
@@ -447,15 +543,22 @@ test('the receiver honors a Menerio import that starts during writer acquisition
  await withOtherWriter(store,async release=>{
   const waiting=observeWriterWait(store),response=post(123);
   await waiting(response);
-  fs.writeFileSync(path.join(store.state,'menerio-import','job.json'),JSON.stringify({state:'importing'}));
-  await release();
-  const answer=await response;
-  assert.equal(answer.status,503);
-  assert.equal(answer.headers['retry-after'],undefined);
-  assert.deepEqual(JSON.parse(answer.text),{error:'Try again soon'});
-  assert.deepEqual(days(store),{});
-  assert.equal(fs.existsSync(rawFolder(store.state)),false);
-  assert.equal(lastAcceptedUpload(store.state),undefined);
+  class Worker extends EventEmitter{
+   terminate(){this.emit('exit',0);return Promise.resolve();}
+  }
+  const job=new MenerioImport(store,path.join(store.root,'media'),()=>{},{Worker});
+  job.save({id:'fictional-copy',state:'ready',startedAt:new Date().toISOString()});
+  await job.start({action:'apply',id:'fictional-copy'});
+  try{
+   await release();
+   const answer=await response;
+   assert.equal(answer.status,503);
+   assert.equal(answer.headers['retry-after'],undefined);
+   assert.deepEqual(JSON.parse(answer.text),{error:'Try again soon'});
+   assert.deepEqual(days(store),{});
+   assert.equal(fs.existsSync(rawFolder(store.state)),false);
+   assert.equal(lastAcceptedUpload(store.state),undefined);
+  }finally{await job.close();}
  });
 });
 

@@ -117,9 +117,11 @@ function lockIsStale(text,stat){
 }
 // The lock as it is now, read so that a file replaced while it was read is never taken for the one found.
 function lookAt(lock){
-  const before=fs.statSync(lock,{bigint:true}),text=fs.readFileSync(lock,'utf8'),after=fs.statSync(lock,{bigint:true});
-  if(before.ino!==after.ino||before.mtimeNs!==after.mtimeNs||before.size!==after.size)return null;
-  return {text,ino:after.ino,mtimeMs:Number(after.mtimeMs)};
+  try{
+    const before=fs.statSync(lock,{bigint:true}),text=fs.readFileSync(lock,'utf8'),after=fs.statSync(lock,{bigint:true});
+    if(before.ino!==after.ino||before.mtimeNs!==after.mtimeNs||before.size!==after.size)return null;
+    return {text,ino:after.ino,mtimeMs:Number(after.mtimeMs)};
+  }catch(error){if(error.code!=='ENOENT')throw error;}
 }
 // Takes over a lock its writer left behind, one program at a time. Until 6
 // October 2026 two programs that both found the same dead writer each removed
@@ -129,7 +131,8 @@ function lookAt(lock){
 // Whatever races here reads as busy, which withLockAsync retries: true means
 // the lock is gone and acquisition may be tried once more.
 function takeOver(lock){
-  let seen;try{seen=lookAt(lock);}catch(error){return error.code==='ENOENT';}
+  const seen=lookAt(lock);
+  if(seen===undefined)return true;
   if(!seen||!lockIsStale(seen.text,seen))return false;
   const breaker=lock+'.break',mine=randomUUID();let fd;
   try{fd=fs.openSync(breaker,'wx');}catch(error){
@@ -139,13 +142,13 @@ function takeOver(lock){
     return false;
   }
   try{
-    fs.writeFileSync(fd,mine);
-    let again;try{again=lookAt(lock);}catch(error){return error.code==='ENOENT';}
+    try{fs.writeFileSync(fd,mine);}catch{return false;}
+    const again=lookAt(lock);
+    if(again===undefined)return true;
     if(!again||again.ino!==seen.ino||again.text!==seen.text||!lockIsStale(again.text,again))return false;
     try{fs.unlinkSync(lock);}catch(error){return error.code==='ENOENT';}
     return true;
-  }catch{return false;}
-  finally{try{fs.closeSync(fd);}catch{}try{if(fs.readFileSync(breaker,'utf8')===mine)fs.unlinkSync(breaker);}catch{}}
+  }finally{try{fs.closeSync(fd);}catch{}try{if(fs.readFileSync(breaker,'utf8')===mine)fs.unlinkSync(breaker);}catch{}}
 }
 // Releasing the lock must not fail on a scanner's brief hold: a lock left
 // behind names this process, which is alive, so every later write elsewhere
@@ -188,7 +191,9 @@ export function withFileLockSoon(lock,fn,{timeoutMs=30000}={}){
 async function waitForLock(lock,{signal,timeoutMs=30000}={}){
   const until=timeoutMs===Infinity?Infinity:Date.now()+timeoutMs;
   for(;;){
-    signal?.throwIfAborted();let seen=null;try{seen=lookAt(lock);}catch(error){if(error.code==='ENOENT'){signal?.throwIfAborted();return;}}
+    signal?.throwIfAborted();
+    const seen=lookAt(lock);
+    if(seen===undefined){signal?.throwIfAborted();return;}
     if(seen&&lockIsStale(seen.text,seen))return 'stale';
     if(Date.now()>=until)throw Error('Workspace is still being written. Your request has not been repeated.');
     await new Promise(resolve=>setTimeout(resolve,25));

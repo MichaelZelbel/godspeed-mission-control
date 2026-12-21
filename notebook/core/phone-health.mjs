@@ -93,10 +93,15 @@ export function parseRawLine(text){
 export function appendRaw(state,upload){
  const folder=rawFolder(state),file=rawFile(state,utcDay(new Date(instantOf(upload.received_at))));
  fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
- const size=fs.existsSync(file)?fs.statSync(file).size:0;
- fs.appendFileSync(file,encodeRawLine(upload)+'\n',{mode:0o600});fs.chmodSync(file,0o600);
- // Takes this line back out of the file: only valid while nothing else has appended (under the store lock).
- return ()=>{if(size)fs.truncateSync(file,size);else fs.rmSync(file,{force:true});};
+ const size=fs.statSync(file,{throwIfNoEntry:false})?.size,line=encodeRawLine(upload)+'\n';
+ // Only the writer holding the lock can undo its append without losing another writer's data.
+ const undo=()=>{if(size===undefined)fs.rmSync(file,{force:true});else fs.truncateSync(file,size);};
+ try{fs.appendFileSync(file,line,{mode:0o600});fs.chmodSync(file,0o600);}
+ catch(error){undoRaw(undo,error);throw error;}
+ return undo;
+}
+function undoRaw(undo,error){
+ try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
 }
 const rawDays=state=>{try{return fs.readdirSync(rawFolder(state)).map(name=>/^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name)?.[1]).filter(Boolean);}catch(error){if(error.code==='ENOENT')return [];throw error;}};
 export function pruneRaw(state,now=clockNow()){
@@ -122,6 +127,7 @@ export function lastAcceptedUpload(state){
  return Number.isFinite(instantOf(received))?received:undefined;
 }
 function rememberAcceptedUpload(state,received){
+ if(when(received)<=when(lastAcceptedUpload(state)))return;
  atomic(lastUploadFile(state),received+'\n');fs.chmodSync(lastUploadFile(state),0o600);
 }
 
@@ -266,20 +272,20 @@ function rebuild(store,touched,{now}){
 }
 
 export function acceptUpload(store,data,{now=clockNow()}={}){
- return store.withLock(()=>acceptUploadUnderLock(store,data,{now}));
+ return store.withLock(()=>acceptUploadUnderLock(store,data,{receivedAt:now,now}));
 }
 
 // The caller holds the workspace writer lock through the raw append, rebuild and receipt.
-export function acceptUploadUnderLock(store,data,{now}){
- const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
+export function acceptUploadUnderLock(store,data,{receivedAt,now=clockNow()}){
+ const received=receivedAt.toISOString(),undo=appendRaw(store.state,{received_at:received,data});
  // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
  try{
   pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
-  try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
+  try{rememberAcceptedUpload(store.state,received);}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
   return result;
  }catch(error){
   if(error.retained)throw error;
-  try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+  undoRaw(undo,error);
   throw error;
  }
 }

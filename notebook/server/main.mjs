@@ -594,18 +594,25 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
           const data=upload?.data;
           if(!isUploadShape(data))return send(res,400,{error:'Not a Health Auto Export upload'});
-          const received=clockNow(),wait=AbortSignal.timeout(2500);
+          const receivedAt=clockNow(),waitMs=2500,deadline=performance.now()+waitMs;
+          const wait=AbortSignal.timeout(waitMs),expired=Symbol();
           let status;
           try{
             status=await store.withLockAsync(()=>{
+              // A delayed poll can acquire the writer before the overdue abort timer runs.
+              if(performance.now()>=deadline)return expired;
               if(menerioImport.mutating)return 503;
               if(!tokenMatches(store.state,route.slice(8)))return 404;
-              acceptUploadUnderLock(store,data,{now:received});
+              acceptUploadUnderLock(store,data,{receivedAt});
               return 200;
             },{signal:wait,timeoutMs:Infinity});
           }catch(error){
-            if(wait.aborted&&error===wait.reason)return send(res,503,{error:'The workspace is busy. Try again in 3 seconds.'},{'Retry-After':'3'});
-            throw error;
+            if(!wait.aborted||error!==wait.reason)throw error;
+            status=expired;
+          }
+          if(status===expired){
+            const retryAfter=String(Math.ceil(waitMs/1000));
+            return send(res,503,{error:`The workspace is busy. Try again in ${retryAfter} seconds.`},{'Retry-After':retryAfter});
           }
           if(status===503)return send(res,503,{error:'Try again soon'});
           if(status===404)return send(res,404,{error:'Not found'});
