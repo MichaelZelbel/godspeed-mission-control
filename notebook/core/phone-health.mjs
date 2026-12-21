@@ -148,10 +148,10 @@ function kilometresOf(distance){
 // their metric-payload boundary so summed metrics can choose one coherent samples window.
 function pointsOf(uploads){
  const seen=new Map();let at=0,payload=0;
- for(const {data} of uploads)for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){const payloadAt=payload++;for(const point of Array.isArray(metric?.data)?metric.data:[]){
+ for(const [upload,{data}] of uploads.entries())for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){const payloadAt=payload++;for(const point of Array.isArray(metric?.data)?metric.data:[]){
   const timestamp=timestampOf(point?.date);if(!timestamp)continue;
   const sample=timestamp.hms.slice(6)!=='00';
-  seen.set(JSON.stringify([metric.name,point.date,point.source,sample?payloadAt:null]),{name:metric.name,units:metric.units,point,day:timestamp.day,instant:timestamp.instant,hms:timestamp.hms,at:at++,payload:payloadAt});
+  seen.set(JSON.stringify([metric.name,point.date,point.source,sample?payloadAt:null]),{name:metric.name,units:metric.units,point,day:timestamp.day,instant:timestamp.instant,hms:timestamp.hms,at:at++,payload:payloadAt,upload});
  }}
  return [...seen.values()];
 }
@@ -173,12 +173,14 @@ function summedMetric(group){
  const byMinute=new Map();
  for(const p of minute.flat()){
   if(sumQuantity(p)===null)continue;
-  const key=p.hms.slice(0,5),kept=byMinute.get(key)||[];
+  const key=Math.floor(p.instant/60000),previous=byMinute.get(key);
+  if(previous&&previous.upload>p.upload)continue;
+  const kept=previous?.upload===p.upload?previous.points:[];
   const source=String(p.point.source||'');
-  if(source)byMinute.set(key,[...kept.filter(old=>String(old.point.source||'')),p]);
-  else if(!kept.some(old=>old.point.source))byMinute.set(key,[p]);
+  if(source)byMinute.set(key,{upload:p.upload,points:[...kept.filter(old=>String(old.point.source||'')),p]});
+  else if(!kept.some(old=>old.point.source))byMinute.set(key,{upload:p.upload,points:[p]});
  }
- const kept=[...byMinute.values()].flat(),perMinute=kept.reduce((sum,p)=>sum+sumQuantity(p),0);
+ const kept=[...byMinute.values()].flatMap(({points})=>points),perMinute=kept.reduce((sum,p)=>sum+sumQuantity(p),0);
  if(!samples.length)return kept.length?perMinute:null;
  const lastMinute=kept.length?Math.max(...kept.map(p=>p.instant)):-Infinity;
  const candidates=samples.map(points=>{
