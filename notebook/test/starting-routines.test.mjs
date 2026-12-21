@@ -468,11 +468,14 @@ test('an upgraded failed work sidecar reaches the routine-health notice on its n
 test('a failed daily connection check leaves what it queued unsaid, and a timeout is a failure too',{skip:!havePython&&'no Python here'},t=>{
  const {root,home}=scriptFixture(t),queued=path.join(root,'queued-notices.json'),said=path.join(home,'godspeed-notices-said.json');
  fs.writeFileSync(queued,JSON.stringify({notices:[{id:'connection-notice-telegram-key',text:'Telegram refused your bot\'s key.'}]}));
- const attempt=result=>{
+ const reports=path.join(root,'report-fixture.mjs');
+ const attempt=(result,report)=>{
+  if(report)fs.writeFileSync(reports,report);
   const code=`import sys,types,subprocess;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
 import godspeed_routines as g
 ${result}
 c=g.config();c["connection_check"]="x";c["notices"]=${JSON.stringify(queued)}
+${report?'c["reports"]='+JSON.stringify(reports):''}
 print(g.connection_check(c)[0])`;
   return spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  };
@@ -486,20 +489,20 @@ print(g.connection_check(c)[0])`;
  assert.deepEqual(JSON.parse(fs.readFileSync(said,'utf8')).ids,['connection-notice-telegram-key']);
  // A report provider that splits every notice in two must not extend the run: the split-off notice waits for the notice routine.
  fs.rmSync(said,{force:true});fs.writeFileSync(queued,JSON.stringify({notices:[{id:'connection-notice-seed',text:'First.'}]}));
- const split=attempt(okRun+`
-def say(c,env,n):
-    import json
-    q=json.load(open(c["notices"]));q["notices"].append({"id":n["id"]+"~2","text":"Split off."});json.dump(q,open(c["notices"],"w"));return n["text"]
-g.say=say`);
+ const split=attempt(okRun,`
+import fs from 'node:fs';
+const file=${JSON.stringify(queued)},queue=JSON.parse(fs.readFileSync(file,'utf8'));
+const notice=JSON.parse(fs.readFileSync(0,'utf8'));
+queue.notices.push({id:notice.id+'~2',text:'Split off.'});
+fs.writeFileSync(file,JSON.stringify(queue));
+process.stdout.write(notice.text);`);
  assert.equal(split.status,0,split.stderr);assert.equal(split.stdout.trim(),'First.');
+ assert.equal(JSON.parse(fs.readFileSync(queued,'utf8')).notices.at(-1).text,'Split off.');
  assert.deepEqual(JSON.parse(fs.readFileSync(said,'utf8')).ids,['connection-notice-seed']);
  // A report that cannot be said fails the run and says nothing; the notices it never attempted are released, not left claimed.
  fs.rmSync(said,{force:true});fs.writeFileSync(queued,JSON.stringify({notices:[{id:'connection-notice-one',text:'First.'},{id:'connection-notice-two',text:'Second.'}]}));
  const claims=()=>fs.readdirSync(home).filter(f=>f.endsWith('.claim'));
- const broken=attempt(okRun+`
-def say(c,env,n):
-    raise RuntimeError("provider down")
-g.say=say`);
+ const broken=attempt(okRun,'console.error("provider down");process.exit(1);');
  assert.notEqual(broken.status,0);assert.equal(broken.stdout,'');assert.match(broken.stderr,/provider down/);
  assert.equal(fs.existsSync(said)&&JSON.parse(fs.readFileSync(said,'utf8')).ids.length>0,false,'no id is said');
  assert.deepEqual(claims(),[],'no claim file remains');

@@ -1503,6 +1503,11 @@ with patch.object(g,"run",probe):
     with patch.object(g.os,"rename",side_effect=PermissionError()):
         g.connection_check(c)
     assert not calls and g.FAILED_THIS_RUN
+    with patch.object(g.os,"remove",side_effect=PermissionError()):
+        g.connection_check(c)
+    assert not calls and not os.path.exists(held)
+    assert g.claim(said,"connection-check") == held
+    age()
     def vanish(source,dest):
         os.unlink(source)
         raise FileNotFoundError()

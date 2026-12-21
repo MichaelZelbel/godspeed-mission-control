@@ -1712,14 +1712,19 @@ def check_and_say_connections(c, evening):
              'const {withAIRequestLock}=await import(process.argv[1]); '
              'process.exitCode=await withAIRequestLock({state:process.argv[2]},()=>'
              'spawnSync(process.argv[3],[process.argv[4],"--drain-connection-notices"],'
-             '{input:fs.readFileSync(0),stdio:["pipe","inherit","inherit"],timeout:1800000}).status??2);',
+             '{input:fs.readFileSync(0),stdio:["pipe","inherit","inherit"],timeout:1800000}).status??2).catch(()=>2);',
              c["notices_module"], os.path.dirname(c["notices"]), sys.executable, __file__],
             input=json.dumps(c).encode("utf-8"), cwd=c["root"], env=env, timeout=1840)
     except (OSError, subprocess.TimeoutExpired):
         drained = None
-    if drained is None or drained.returncode not in (0, 1):
-        remember(c, "connection-check", "The daily connection check could not hand off its notices.")
-    elif drained.returncode == 1:
+    if drained is None or drained.returncode not in (0, 1, 3):
+        sentence = "The daily connection check could not hand off its notices."
+        remember(c, "connection-check", sentence)
+        fail(sentence)
+    if drained.returncode == 1:
+        sys.exit(1)
+    if drained.returncode == 3:
+        # Keep valid stdout deliverable while routine status retains the independent failure.
         FAILED_THIS_RUN = True
     return "", True
 
@@ -1736,10 +1741,7 @@ def drain_connection_notices(c, env, evening=False):
     except Exception:
         for _, _, held in waiting:
             release(held)
-        if evening:
-            fail("The daily connection check could not run.")
-        remember(c, "connection-check", "The daily connection check could not read its queued notices.")
-        return "", True
+        fail("The daily connection check could not run.")
     said = []
     def deliver(words):
         sys.stdout.buffer.write((("\n" if said else "") + words + "\n").encode("utf-8"))
@@ -1925,8 +1927,8 @@ def main(kind):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--drain-connection-notices"]:
-    drain_connection_notices(json.load(sys.stdin), os.environ)
-    sys.exit(int(FAILED_THIS_RUN))
+    output, _ = drain_connection_notices(json.load(sys.stdin), os.environ)
+    sys.exit((3 if output else 1) if FAILED_THIS_RUN else 0)
 
 
 if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--confirmed-morning-sticker":
