@@ -14,6 +14,18 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
+if sys.argv[1:] == ["--classify-responses"]:
+    results = []
+    for case in json.load(sys.stdin):
+        error = RuntimeError(case["diagnostic"])
+        if case["body"] is not None:
+            error.status_code = case["status"]
+            error.body = case["body"]
+        results.append(module.failure(error)["reason"])
+    print(json.dumps(results))
+    sys.exit(0)
+
+
 class HostModelTests(unittest.TestCase):
     def test_package_manager_dependencies_are_loaded_through_its_own_bootstrap(self):
         with tempfile.TemporaryDirectory() as folder:

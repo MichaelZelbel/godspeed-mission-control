@@ -292,9 +292,9 @@ export function modelProvider({ url, key, model, maxTokens = 4096, retryWaits = 
       }
       // The cause is decided here, where the status and the answer's structured fields are in hand;
       // the message stays the provider's raw words for the log (ai-outcome.mjs).
-      if(!response.ok){let body=null;try{body=await response.json();}catch{}
+      if(!response.ok){const responseText=await response.text().catch(()=>'');let body=null;try{body=JSON.parse(responseText);}catch{}
         const reason=String(body?.error?.message||body?.message||'').replace(/\s+/g,' ').slice(0,200);
-        throw aiFailed(answerCause(response.status,body),'Model provider failed with HTTP '+response.status+(reason?': '+reason:''),{status:response.status});}
+        throw aiFailed(answerCause(response.status,body,responseText),'Model provider failed with HTTP '+response.status+(reason?': '+reason:''),{status:response.status});}
       let result;try{result=await response.json();}catch(error){throw aiFailed('unusable','Model provider answered with something that is not JSON',{detail:error});}
       const text=result.choices?.[0]?.message?.content;if(typeof text!=='string')throw aiFailed('unusable','Model provider returned no text');
       chatFailed=false;chatPassedAt=Date.now();
