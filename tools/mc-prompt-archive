@@ -1533,10 +1533,129 @@ def all_rows(godspeed):
             continue
 
 
+def notebook_runs_here(godspeed):
+    """The same test tools/search.js uses: a notebook runs for THIS mission control when its
+    folder sync is set up (.godspeed/sync-config.json in the mission control folder)."""
+    return os.path.exists(os.path.join(godspeed, ".godspeed", "sync-config.json"))
+
+
+def ask_notebook(query, limit):
+    """Ask the notebook on this computer for past chats, by words and meaning.
+
+    Returns (rows, mode), or None when it does not answer within 8 seconds or answers badly.
+    Standard library only; any failure means the caller searches the files instead."""
+    import urllib.parse
+    import urllib.request
+    base = re.sub(r"/mcp/?$", "", os.environ.get("GODSPEED_NOTEBOOK_URL")
+                  or "http://127.0.0.1:47831/mcp")
+    url = "%s/api/search?types=past_chats&limit=%d&q=%s" % (
+        base, max(limit * 2, 20), urllib.parse.quote(query))
+    try:
+        with urllib.request.urlopen(url, timeout=8) as resp:
+            if resp.status != 200:
+                return None
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data = body.get("data")
+        if not isinstance(data, list):
+            return None
+        rows = [d for d in data if isinstance(d, dict) and d.get("type") == "past_chats"]
+        mode = body.get("mode") if body.get("mode") in ("words", "words and meaning") else "words"
+        return rows, mode
+    except Exception:
+        return None
+
+
+def library_hits(godspeed, low):
+    lib = []
+    for f in library_files(godspeed):
+        body = io.open(f, encoding="utf-8", errors="replace").read()
+        if all(x in body.lower() for x in low):
+            lib.append((os.path.basename(f)[:-3], body))
+    return lib
+
+
+def print_library(lib, limit):
+    print("SAVED PROMPTS (%d):" % len(lib))
+    for name, body in lib[:limit]:
+        purpose = re.search(r"^purpose:\s*\"?(.+?)\"?$", body, re.M)
+        print("  %s%s" % (name, " - " + purpose.group(1) if purpose else ""))
+        print("     read it: mc-prompt-archive get %s" % name)
+    print("")
+
+
+def print_notebook_hits(godspeed, rows, limit):
+    """Today's format. The question and answer snippet come from the local archive row (found
+    by id); a row that is not here is shown with the notebook's title and snippet."""
+    wanted = set(r.get("id") for r in rows[:limit] if r.get("id"))
+    local = {}
+    if wanted:
+        for r in all_rows(godspeed):
+            if r.get("id") in wanted:
+                local[r["id"]] = r
+    for nb in rows[:limit]:
+        r = local.get(nb.get("id"))
+        src = r if r else nb
+        when = (src.get("at") or "")[:10] or "undated"
+        where = "%s/%s" % (src.get("machine", "?"), src.get("tool", "?"))
+        proj = src.get("project")
+        print("\n  %s  %s%s" % (when, where, "  [%s]" % proj if proj else ""))
+        if r:
+            txt = " ".join(r.get("text", "").split())
+            if len(txt) > 240:
+                txt = txt[:237] + "..."
+            print("  Q: %s" % txt)
+            ans = " ".join(r.get("answer", "").split())
+            snip = " ".join(str(nb.get("snippet") or "").replace("[", "").replace("]", "").split())
+            if snip:
+                print("  A: %s" % snip)
+            elif ans:
+                print("  A: %s%s" % (ans[:240], "..." if len(ans) > 240 else ""))
+        else:
+            print("  Q: %s" % " ".join(str(nb.get("title") or "").split())[:240])
+            snip = " ".join(str(nb.get("snippet") or "").replace("[", "").replace("]", "").split())
+            if snip and snip != nb.get("title"):
+                print("  A: %s" % snip)
+    if len(rows) > limit:
+        print("\n(%d more; add --limit N)" % (len(rows) - limit))
+
+
 def cmd_search(godspeed, terms, limit):
     if not terms:
         sys.stderr.write("usage: mc-prompt-archive search <term> [<term>...]\n"); return 1
-    low = [t.lower() for t in terms]
+    # A quoted phrase is several words: split every argument, so "Impressum Adresse" finds a
+    # row that holds both words, even apart.
+    words = []
+    for t in terms:
+        for w in t.lower().split():
+            if w not in words:
+                words.append(w)
+    low = words or [t.lower() for t in terms]
+    lib = library_hits(godspeed, [t.lower() for t in terms])
+
+    how = "files"
+    note = ""
+    if notebook_runs_here(godspeed):
+        ans = ask_notebook(" ".join(low), limit)
+        if ans is None:
+            note = "the notebook did not answer, so this searched the files"
+        elif ans[0]:
+            rows, mode = ans
+            if mode == "words and meaning":
+                print("Searched by words and meaning.")
+            else:
+                print("Searched by words only (meaning search is not connected).")
+            if lib:
+                print("")
+                print_library(lib, limit)
+            print("THINGS YOU TYPED (%d match, showing %d):" % (len(rows), min(limit, len(rows))))
+            print_notebook_hits(godspeed, rows, limit)
+            return 0
+        else:
+            how = "notebook"
+            note = "the notebook found nothing; the files were searched as well"
+            if ans[1] == "words and meaning":
+                how = "notebook-meaning"
+
     hits, total = [], 0
     for r in all_rows(godspeed):
         total += 1
@@ -1545,26 +1664,24 @@ def cmd_search(godspeed, terms, limit):
         if n:
             hits.append((n, hay.count(low[0]), r))
 
-    lib = []
-    for f in library_files(godspeed):
-        body = io.open(f, encoding="utf-8", errors="replace").read()
-        if all(x in body.lower() for x in low):
-            lib.append((os.path.basename(f)[:-3], body))
-
+    if how.startswith("notebook"):
+        searched = "by words and meaning" if how == "notebook-meaning" else "by words only"
+    else:
+        searched = "by words only"
     if not hits and not lib:
-        print("nothing you have typed to any AI matches %s." % " + ".join(terms))
-        print("That is a checked absence, not an error. The archive covers what has been")
-        print("saved so far, in %s. On a computer whose chats are missing, run" % godspeed)
+        print("Searched %s: nothing you have typed to any AI matches %s." % (searched, " + ".join(low)))
+        if note:
+            print("(%s.)" % note)
+        print("That only means these words are not in what has been saved so far, in %s." % godspeed)
+        print("It does not show it was never said. Try other words for the same thing, or a")
+        print("single distinctive word. On a computer whose chats are missing, run")
         print("`mc-prompt-archive archive` there.")
         return 0
 
+    print("Searched the files %s%s." % (searched if how != "files" else "by words only",
+                                         " (" + note + ")" if note else ""))
     if lib:
-        print("SAVED PROMPTS (%d):" % len(lib))
-        for name, body in lib[:limit]:
-            purpose = re.search(r"^purpose:\s*\"?(.+?)\"?$", body, re.M)
-            print("  %s%s" % (name, " - " + purpose.group(1) if purpose else ""))
-            print("     read it: mc-prompt-archive get %s" % name)
-        print("")
+        print_library(lib, limit)
 
     hits.sort(key=lambda h: (-h[0], -h[1], h[2].get("at", "")))
     print("THINGS YOU TYPED (%d of %d match, showing %d):"
