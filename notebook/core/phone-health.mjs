@@ -68,7 +68,7 @@ function timestampOf(text){
  }
  const date=new Date(0);date.setUTCFullYear(y,mo-1,d);date.setUTCHours(h,mi,s,Math.floor(Number(fraction||0)*1000));
  if(date.getUTCFullYear()!==y||date.getUTCMonth()!==mo-1||date.getUTCDate()!==d)return null;
- return {day:year+'-'+month+'-'+day,hms:hour+':'+minute+':'+second,instant:date.getTime()-offset*60000};
+ return {day:year+'-'+month+'-'+day,hms:hour+':'+minute+':'+second,instant:date.getTime()-offset*60000,minuteAligned:s===0&&!/[1-9]/.test(fraction)};
 }
 export function instantOf(text){
  return timestampOf(text)?.instant??NaN;
@@ -144,15 +144,25 @@ function kilometresOf(distance){
  return String(distance.units||'km').toLowerCase()==='m'?qty/1000:qty;
 }
 
-// Whole-minute points keep the latest copy per metric, date and source. Sub-minute points retain
-// their metric-payload boundary so summed metrics can choose one coherent samples window.
 function pointsOf(uploads){
  const seen=new Map();let at=0,payload=0;
- for(const [upload,{data}] of uploads.entries())for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){const payloadAt=payload++;for(const point of Array.isArray(metric?.data)?metric.data:[]){
-  const timestamp=timestampOf(point?.date);if(!timestamp)continue;
-  const sample=timestamp.hms.slice(6)!=='00';
-  seen.set(JSON.stringify([metric.name,point.date,point.source,sample?payloadAt:null]),{name:metric.name,units:metric.units,point,day:timestamp.day,instant:timestamp.instant,hms:timestamp.hms,at:at++,payload:payloadAt,upload});
- }}
+ for(const [upload,{data}] of uploads.entries())for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){
+  const payloadAt=payload++,points=[],sampleDays=new Set(),summed=Object.hasOwn(PHONE_SUM_METRICS,metric?.name);
+  for(const point of Array.isArray(metric?.data)?metric.data:[]){
+   const timestamp=timestampOf(point?.date);if(!timestamp)continue;
+   if(summed&&!timestamp.minuteAligned)sampleDays.add(timestamp.day);
+   points.push({name:metric.name,units:metric.units,point,...timestamp,at:at++,upload});
+  }
+  for(const p of points){
+   // A sample window keeps its aligned points as well as its off-minute points.
+   const sampleWindow=sampleDays.has(p.day);
+   const payload=sampleWindow||!summed&&p.hms.slice(6)!=='00'?payloadAt:null;
+   const key=JSON.stringify([p.name,p.point.date,p.point.source,payload]);
+   // A replacement takes the position of its newest occurrence.
+   if(summed)seen.delete(key);
+   seen.set(key,{...p,sampleWindow,payload});
+  }
+ }
  return [...seen.values()];
 }
 // A workout sent again (same id or same start) counts once, as the copy received last.
@@ -167,23 +177,24 @@ function workoutsOf(uploads){
 const later=(a,b)=>b.instant>a.instant||b.instant===a.instant&&b.at>a.at?b:a;
 const sumQuantity=p=>{const qty=number(p.point.qty);return qty===null?null:String(p.units).toLowerCase()==='kj'?qty/4.184:qty;};
 function summedMetric(group){
- const payloads=new Map(),minute=[],samples=[];
- for(const point of group)(payloads.get(point.payload)||payloads.set(point.payload,[]).get(point.payload)).push(point);
- for(const points of payloads.values())(points.some(p=>p.hms.slice(6)!=='00')?samples:minute).push(points);
- const byMinute=new Map();
- for(const p of minute.flat()){
+ const samples=new Map(),byMinute=new Map();
+ for(const p of group){
+  if(p.sampleWindow){
+   if(!samples.has(p.payload))samples.set(p.payload,[]);
+   samples.get(p.payload).push(p);
+   continue;
+  }
   if(sumQuantity(p)===null)continue;
   const key=Math.floor(p.instant/60000),previous=byMinute.get(key);
-  if(previous&&previous.upload>p.upload)continue;
   const kept=previous?.upload===p.upload?previous.points:[];
   const source=String(p.point.source||'');
   if(source)byMinute.set(key,{upload:p.upload,points:[...kept.filter(old=>String(old.point.source||'')),p]});
   else if(!kept.some(old=>old.point.source))byMinute.set(key,{upload:p.upload,points:[p]});
  }
  const kept=[...byMinute.values()].flatMap(({points})=>points),perMinute=kept.reduce((sum,p)=>sum+sumQuantity(p),0);
- if(!samples.length)return kept.length?perMinute:null;
+ if(!samples.size)return kept.length?perMinute:null;
  const lastMinute=kept.length?Math.max(...kept.map(p=>p.instant)):-Infinity;
- const candidates=samples.map(points=>{
+ const candidates=[...samples.values()].map(points=>{
   const usable=points.map(p=>[p,sumQuantity(p)]).filter(([,qty])=>qty!==null);
   const total=usable.reduce((sum,[,qty])=>sum+qty,0),trailing=usable.filter(([p])=>p.instant>lastMinute).reduce((sum,[,qty])=>sum+qty,0);
   return usable.length?Math.max(total,perMinute+trailing):null;
@@ -201,7 +212,7 @@ export function buildDays(uploads){
  }
  for(const group of groups.values()){
   const {name,day}=group[0];
-  if(PHONE_SUM_METRICS[name]){
+  if(Object.hasOwn(PHONE_SUM_METRICS,name)){
    const sum=summedMetric(group);if(sum!==null)put(day,PHONE_SUM_METRICS[name],sum);
   }else if(LAST[name]){
    const winner=group.filter(p=>number(p.point.qty)!==null).reduce((a,b)=>a?later(a,b):b,null);
@@ -294,15 +305,26 @@ export function importFolder(store,folder,{now=clockNow()}={}){
   lines.push(line);
  }
  return store.withLock(()=>{
-  const oldest=addDays(utcDay(now),-KEEP_DAYS),pool=new Map(readRaw(store.state,'0000-00-00').map(l=>[JSON.stringify(l),l])),undos=[];
+  const oldest=addDays(utcDay(now),-KEEP_DAYS),pool=readRaw(store.state,'0000-00-00'),undos=[];
+  // Match existing occurrences one at a time: an identical line can follow another tied upload.
+  const existing=new Map();
+  for(const line of pool){
+   const key=encodeRawLine(line);
+   existing.set(key,(existing.get(key)??0)+1);
+  }
   // Like the live receiver: an import that could not become day records keeps none of its lines, so
   // a later upload cannot publish what the command reported as failed. Taken back newest first.
   try{
    for(const line of lines){
-    const key=JSON.stringify(line);if(pool.has(key))continue;
-    pool.set(key,line);if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRaw(store.state,line));
+    const key=encodeRawLine(line),copies=existing.get(key);
+    if(copies){
+     existing.set(key,copies-1);
+     continue;
+    }
+    pool.push(line);
+    if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRaw(store.state,line));
    }
-   const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder([...pool.values()]));
+   const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder(pool));
    for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
    return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now})};
   }catch(error){

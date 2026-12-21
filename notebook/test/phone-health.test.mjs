@@ -11,6 +11,7 @@ import {fileURLToPath} from 'node:url';
 import {Store,hash} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {currentHealth} from '../core/health-inputs.mjs';
+import {PHONE_SUM_METRICS} from '../core/phone-health-columns.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
 import {createService,startupTrace} from '../server/main.mjs';
@@ -464,6 +465,64 @@ test('a later full phone upload replaces overlapping minutes even when the sourc
  importFolder(imported,folder,{now:at(full.received_at)});
  assert.deepEqual(days(live),{[day+' active_kcal']:20});
  assert.deepEqual(days(imported),days(live));
+});
+
+const summedUpload=(...points)=>upload(Object.keys(PHONE_SUM_METRICS).map(name=>metric(name,'count',...points)));
+function assertSummedDay(built,qty){
+ const day=built.get(D);
+ for(const column of Object.values(PHONE_SUM_METRICS))assert.equal(day.get(column),qty,column);
+}
+
+test('tied upload occurrences survive import, reimport and receiver rebuild',()=>{
+ const now=at('2026-11-04T10:00:00Z'),received_at=now.toISOString();
+ const first={received_at,data:summedUpload([D+' 08:00:00 +0100',10])};
+ const second={received_at,data:summedUpload([D+' 08:00:00 +0100',15])};
+ const lines=[first,second,first],live=setup(),imported=setup(),folder=tmp('godspeed-phone-tied-');
+ for(const line of lines)acceptUpload(live,line.data,{now});
+ fs.writeFileSync(path.join(folder,'tied.jsonl'),lines.map(encodeRawLine).join('\n')+'\n');
+ const expected=Object.fromEntries(Object.values(PHONE_SUM_METRICS).map(column=>[D+' '+column,10]));
+ assert.deepEqual(days(live),expected);
+ importFolder(imported,folder,{now});
+ assert.deepEqual(days(imported),expected);
+ assert.equal(importFolder(imported,folder,{now}).written,0);
+ assert.deepEqual(readRaw(imported.state,D),lines);
+ for(const store of [live,imported]){
+  acceptUpload(store,upload([metric('weight_body_mass','kg',[D+' 09:00:00 +0100',80])]),{now});
+ }
+ assert.deepEqual(days(imported),days(live));
+});
+
+test('fractional samples at second zero stay separate from whole minutes',()=>{
+ const minute=summedUpload([D+' 08:00:00 +0100',15]);
+ assertSummedDay(build(minute,summedUpload([D+' 08:00:00.000 +0100',10,{source:''}])),10);
+ for(const fraction of ['.250','.0001']){
+  const sample=summedUpload([D+' 08:01:00'+fraction+' +0100',10],[D+' 08:01:00 +0100',2]);
+  assertSummedDay(build(minute,sample),27);
+ }
+ const sample=summedUpload([D+' 08:00:00.250 +0100',10]);
+ assertSummedDay(build(minute,sample),25);
+});
+
+test('a full day uses its own last unlabeled reading across equivalent timestamps',()=>{
+ const points=Array.from({length:1440},(_,i)=>{
+  const time=[Math.floor(i/60),i%60].map(n=>String(n).padStart(2,'0')).join(':');
+  return [D+' '+time+':00 +01:00',i===0?15:0,{source:''}];
+ });
+ const last=[D+' 00:00:00 +0100',20,{source:''}];
+ const full=summedUpload(...points,last);
+ assertSummedDay(build(full),20);
+ assertSummedDay(build(summedUpload([last[0],10,last[2]]),full),20);
+});
+
+test('a later whole-minute payload leaves the aligned member of a sample window intact',()=>{
+ const window=summedUpload([D+' 08:00:00 +0100',12],[D+' 08:00:30 +0100',8]);
+ const minute=summedUpload([D+' 08:00:00 +0100',10]);
+ assertSummedDay(build(window,minute),20);
+});
+
+test('a newer unlabeled minute replaces an older named minute',()=>{
+ const date=D+' 08:00:00 +0100';
+ assertSummedDay(build(summedUpload([date,10]),summedUpload([date,15,{source:''}])),15);
 });
 
 test('a summed minute uses the timestamp offset to distinguish the repeated hour',()=>{
