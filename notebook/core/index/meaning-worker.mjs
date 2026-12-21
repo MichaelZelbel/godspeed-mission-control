@@ -1,6 +1,6 @@
 import {parentPort, workerData} from 'node:worker_threads';
 import {DatabaseSync} from 'node:sqlite';
-import {PAST_CHATS} from './past-chats.mjs';
+import {textTables} from './past-chats.mjs';
 
 // This connection never writes. Loading and comparing the large vector set
 // belongs to this thread, so even its first disk read cannot stop the browser.
@@ -41,14 +41,15 @@ function search({space, vector, limit, allowed, skip}) {
   }
   return best.sort((a, b) => b.similarity - a.similarity).slice(0, limit);
 }
-// The type is looked at before the text (CROSS JOIN keeps that order), so the
-// text of a kind not searched for is never read. Without types every kind but
-// past chats (search.mjs, typeClause).
+// Past chats have a full-text table of their own, read only when their type
+// is asked for (past-chats.mjs, textTables).
 function insideWords({words, types, limit}) {
-  const filter = types?.length ? ' AND d.type IN (' + types.map(() => '?').join(',') + ')' : ' AND d.type <> ?', args = types?.length ? types : [PAST_CHATS];
-  const like = words.map(() => "(docs_fts.title || ' ' || docs_fts.body) LIKE ? ESCAPE '\\'").join(' AND ');
-  return db.prepare(`SELECT d.uid, d.type, d.id, d.title, 0 AS rank FROM docs d CROSS JOIN docs_fts ON docs_fts.rowid=d.rowid WHERE ${like}${filter} LIMIT ?`)
-    .all(...words.map(word => '%' + word.replace(/[\\%_]/g, '\\$&') + '%'), ...args, limit);
+  const filter = types?.length ? ' AND d.type IN (' + types.map(() => '?').join(',') + ')' : '';
+  return textTables(types).flatMap(table => {
+    const like = words.map(() => `(${table}.title || ' ' || ${table}.body) LIKE ? ESCAPE '\\'`).join(' AND ');
+    return db.prepare(`SELECT d.uid, d.type, d.id, d.title, 0 AS rank FROM ${table} JOIN docs d ON d.rowid=${table}.rowid WHERE ${like}${filter} LIMIT ?`)
+      .all(...words.map(word => '%' + word.replace(/[\\%_]/g, '\\$&') + '%'), ...(types || []), limit);
+  }).slice(0, limit);
 }
 parentPort.on('message', message => {
   const {id, kind} = message;

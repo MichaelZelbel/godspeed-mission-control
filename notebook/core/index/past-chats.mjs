@@ -10,6 +10,9 @@ import {createHash} from 'node:crypto';
 // They are found only when this type is asked for (types=past_chats); the
 // default search never lists them.
 export const PAST_CHATS = 'past_chats';
+// Their text has a full-text table of its own in the search file, beside the
+// one every other kind shares (search.mjs).
+export const CHATS_FTS = 'chats_fts';
 export const ARCHIVE = 'prompts/archive';
 export const PAST_CHAT_PREFIX = 'chat-';
 export const isPastChat = uid => typeof uid === 'string' && uid.startsWith(PAST_CHAT_PREFIX);
@@ -26,6 +29,11 @@ const ID = /^[\w-]{1,64}$/;
 const oneLine = text => text.replace(/\s+/g, ' ').trim();
 const cut = (text, length) => text.length > length ? text.slice(0, length).trimEnd() + '…' : text;
 const field = value => typeof value === 'string' ? value : '';
+// The full-text tables a search reads: past chats' own only when they are asked for.
+export function textTables(types) {
+  if (!types?.length || !types.includes(PAST_CHATS)) return ['docs_fts'];
+  return types.every(type => type === PAST_CHATS) ? [CHATS_FTS] : ['docs_fts', CHATS_FTS];
+}
 // Rows that are not the owner's own chats stay out: the memory benchmark's
 // questions, and a row with neither a question nor an answer.
 export const benchmark = project => /memory-bench/i.test(field(project));
@@ -52,7 +60,8 @@ export function chatOf(row) {
 // between parts of a large file (it yields after about a megabyte of lines).
 export function* chatsOf(text, into = new Map()) {
   let since = 0;
-  for (const line of String(text).split('\n')) {
+  // A file saved with a byte order mark keeps its first row.
+  for (const line of String(text).replace(/^\uFEFF/, '').split('\n')) {
     since += line.length;
     if (since > 1024 * 1024) { since = 0; yield; }
     if (!line.trim()) continue;

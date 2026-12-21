@@ -7,7 +7,7 @@ import {candidate} from '../records/layout.mjs';
 import {mergeRanked} from './meaning.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
 import {STOPWORDS} from './stopwords.mjs';
-import {PAST_CHATS,ARCHIVE,isPastChat,archiveFile,chatsOf} from './past-chats.mjs';
+import {PAST_CHATS,CHATS_FTS,ARCHIVE,isPastChat,archiveFile,chatsOf,textTables} from './past-chats.mjs';
 
 export const isUnreadable = error => error?.code === 'EACCES' || error?.code === 'EPERM';
 
@@ -66,7 +66,9 @@ function searchTerms(query) {
 }
 // The types a search covers, as SQL on the docs table `d`. Past chats are found
 // only when their type is asked for (past-chats.mjs): a search without types
-// lists every other kind, as before they were indexed.
+// lists every other kind, as before they were indexed. Their text is in a
+// full-text table of its own (textTables), so a search that does not ask for
+// them never reads it, and they do not change how anything else ranks.
 export function typeClause(types) {
   return types?.length ? {sql: ' AND d.type IN (' + types.map(() => '?').join(',') + ')', args: types} : {sql: ' AND d.type <> ?', args: [PAST_CHATS]};
 }
@@ -74,6 +76,8 @@ export function typeClause(types) {
 export class SearchIndex {
   constructor(store, { background = false } = {}) {
     this.store = store; this.file = path.join(store.state, 'search.sqlite'); this.background = background;
+    // How long the rows of a missing archive file are kept (chatPass).
+    this.chatGrace = 60 * 1000;
     const open = () => {
       this.db = new DatabaseSync(this.file);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
@@ -81,18 +85,25 @@ export class SearchIndex {
       if (format !== FORMAT) {
         // An index of an earlier form is rebuilt, never migrated: it holds
         // nothing the notebook does not.
-        this.db.exec('DROP TABLE IF EXISTS documents; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS docs_fts; DROP TABLE IF EXISTS chat_rows; DROP TABLE IF EXISTS chat_files;');
+        this.db.exec('DROP TABLE IF EXISTS documents; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS docs_fts; DROP TABLE IF EXISTS chat_rows; DROP TABLE IF EXISTS chat_files; DROP TABLE IF EXISTS ' + CHATS_FTS + ';');
         this.db.exec(`CREATE TABLE docs (rowid INTEGER PRIMARY KEY, uid TEXT UNIQUE NOT NULL, type TEXT, id TEXT, title TEXT, digest TEXT);
           CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, tokenize='unicode61 remove_diacritics 2', prefix='2 3');`);
         this.db.prepare("INSERT OR REPLACE INTO meta VALUES('format',?)").run(FORMAT);
         this.fresh = true;
         if (format) try { this.db.exec('VACUUM'); } catch {}
       }
-      // Past chats (past-chats.mjs): what each item shows besides its words, the
-      // archive file it came from, and each file's size and time when it was
-      // read, so an unchanged file is never read again.
+      // Past chats (past-chats.mjs): their text, what each item shows besides
+      // its words, the archive file it came from, and each file's size and time
+      // when it was read (so an unchanged file is never read again) or since
+      // when it is missing.
       this.db.exec(`CREATE TABLE IF NOT EXISTS chat_rows (uid TEXT PRIMARY KEY, file TEXT NOT NULL, at TEXT, machine TEXT, tool TEXT, project TEXT, question_length INTEGER, preview TEXT);
-        CREATE TABLE IF NOT EXISTS chat_files (name TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS chat_files (name TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL, missing_since REAL);
+        CREATE VIRTUAL TABLE IF NOT EXISTS ${CHATS_FTS} USING fts5(title, body, tokenize='unicode61 remove_diacritics 2', prefix='2 3');`);
+      if (!this.db.prepare('PRAGMA table_info(chat_files)').all().some(column => column.name === 'missing_since')) this.db.exec('ALTER TABLE chat_files ADD COLUMN missing_since REAL');
+      // The exact-title check of every word search looks a title up instead of
+      // reading every row: with an archive's past chats the table holds many
+      // thousand rows more than the notebook.
+      this.db.exec('CREATE INDEX IF NOT EXISTS docs_title ON docs(title COLLATE NOCASE)');
     };
     // The index holds nothing the notebook does not, so one that cannot be
     // opened or read is set aside and built again. Until 7 October 2026 only
@@ -120,27 +131,31 @@ export class SearchIndex {
     else this.rebuild();
   }
   statements() {
-    this.find = this.db.prepare('SELECT rowid FROM docs WHERE uid=?');
+    this.find = this.db.prepare('SELECT rowid, type FROM docs WHERE uid=?');
     this.insertDoc = this.db.prepare('INSERT INTO docs(uid,type,id,title,digest) VALUES(?,?,?,?,?)');
     this.insertText = this.db.prepare('INSERT INTO docs_fts(rowid,title,body) VALUES(?,?,?)');
     this.deleteDoc = this.db.prepare('DELETE FROM docs WHERE rowid=?');
     this.deleteText = this.db.prepare('DELETE FROM docs_fts WHERE rowid=?');
+    this.insertChatText = this.db.prepare(`INSERT INTO ${CHATS_FTS}(rowid,title,body) VALUES(?,?,?)`);
+    this.deleteChatText = this.db.prepare(`DELETE FROM ${CHATS_FTS} WHERE rowid=?`);
     this.keepChat = this.db.prepare('INSERT OR REPLACE INTO chat_rows VALUES(?,?,?,?,?,?,?,?)');
     this.forgetChat = this.db.prepare('DELETE FROM chat_rows WHERE uid=?');
-    this.keepFile = this.db.prepare('INSERT OR REPLACE INTO chat_files VALUES(?,?,?)');
+    this.keepFile = this.db.prepare('INSERT OR REPLACE INTO chat_files VALUES(?,?,?,?)');
     this.forgetFile = this.db.prepare('DELETE FROM chat_files WHERE name=?');
+    this.foundFile = this.db.prepare('UPDATE chat_files SET missing_since=NULL WHERE name=?');
   }
-  // One document in, replacing what the index held under its uid.
+  // One document in, replacing what the index held under its uid. A past
+  // chat's text goes into its own full-text table.
   put(document) {
     const [uid, type, id, title, body, digest] = document;
     this.drop(uid);
     const { lastInsertRowid } = this.insertDoc.run(uid, type, id, title, digest);
-    this.insertText.run(lastInsertRowid, title, body);
+    (type === PAST_CHATS ? this.insertChatText : this.insertText).run(lastInsertRowid, title, body);
     this.indexed.set(uid, digest);
   }
   drop(uid) {
     const row = this.find.get(uid);
-    if (row) { this.deleteText.run(row.rowid); this.deleteDoc.run(row.rowid); }
+    if (row) { (row.type === PAST_CHATS ? this.deleteChatText : this.deleteText).run(row.rowid); this.deleteDoc.run(row.rowid); }
     this.indexed.delete(uid);
   }
   // Records straight from the store's view: no file is read.
@@ -339,9 +354,15 @@ export class SearchIndex {
   }
   // Past chats (past-chats.mjs). An archive file is read again only when its
   // size or time changed, and of its rows only those whose digest changed are
-  // written, so a new row is indexed, and embedded, on its own. A generator:
-  // the foreground rebuild runs it straight through, the background refresh
-  // pauses wherever it yields. It returns the number of rows written.
+  // written, so a new row is indexed, and embedded, on its own. A row never
+  // leaves the index while it may still be in the archive: a meaning round
+  // (meaning.mjs) drops the vectors of whatever left, and they would be made
+  // again. So a row that moved to another file keeps its text and vectors, and
+  // the rows of a missing file stay until it has been missing for chatGrace and
+  // a later pass still finds it missing: a renamed file, or a folder deleted and
+  // put back, costs nothing. A generator: the foreground rebuild runs it
+  // straight through, the background refresh pauses wherever it yields. It
+  // returns the number of rows written.
   *chatPass() {
     const folder = path.join(this.store.root, ...ARCHIVE.split('/'));
     let entries;
@@ -353,50 +374,75 @@ export class SearchIndex {
     let indexed = 0; for (const uid of this.indexed.keys()) if (isPastChat(uid)) indexed++;
     // Rows dropped another way (an older version of the notebook kept only what
     // it knew): every file is read again, and only what is missing is written.
-    if (indexed !== owner.size) this.db.exec('DELETE FROM chat_files');
-    const known = new Map(this.db.prepare('SELECT name, size, mtime FROM chat_files').all().map(row => [row.name, row]));
+    if (indexed !== owner.size) {
+      this.db.exec('DELETE FROM chat_files');
+      this.db.prepare(`DELETE FROM ${CHATS_FTS} WHERE rowid NOT IN (SELECT rowid FROM docs WHERE type=?)`).run(PAST_CHATS);
+    }
+    const known = new Map(this.db.prepare('SELECT name, size, mtime, missing_since FROM chat_files').all().map(row => [row.name, row]));
+    // Before the rows of a file that stayed missing go, every file is read
+    // again, so one that holds the same rows (a copy made before the file was
+    // deleted) keeps them.
+    const now = Date.now(), expired = new Set([...known].filter(([name, row]) => !present.has(name) && row.missing_since != null && now - row.missing_since >= this.chatGrace).map(([name]) => name));
+    // dropped: rows a file read in this pass no longer holds (uid -> file).
+    // claims: rows a file holds while another file keeps them (uid -> item).
+    const read = [], dropped = new Map(), claims = new Map();
     let written = 0;
-    // A file that is gone takes its rows with it.
-    const gone = [...owner].filter(([, file]) => !present.has(file)).map(([uid]) => uid);
-    for (const name of known.keys()) if (!present.has(name)) this.forgetFile.run(name);
-    if (gone.length) { written += this.writeChats([], gone); for (const uid of gone) owner.delete(uid); }
     for (const name of names) {
       const file = path.join(this.store.root, ...name.split('/'));
       let stat; try { stat = fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT' || isUnreadable(error)) continue; throw error; }
       if (!stat.isFile()) continue;
       const before = known.get(name);
-      if (before && before.size === stat.size && before.mtime === stat.mtimeMs) continue;
+      if (!expired.size && before && before.size === stat.size && before.mtime === stat.mtimeMs) { if (before.missing_since != null) this.foundFile.run(name); continue; }
       // An archive file the notebook may not read keeps what was found in it.
-      let read; try { read = this.readArchive(file); } catch (error) { if (isUnreadable(error)) continue; throw error; }
-      if (!read) continue;
+      let content; try { content = this.readArchive(file); } catch (error) { if (isUnreadable(error)) continue; throw error; }
+      if (!content) continue;
       yield;
       const chats = new Map();
-      yield* chatsOf(read.text, chats);
-      read.text = null;
-      const changed = [], fresh = new Set();
+      yield* chatsOf(content.text, chats);
+      content.text = null;
+      const put = [], own = [], fresh = new Set();
       for (const chat of chats.values()) {
+        chat.file = name;
         const held = owner.get(chat.uid);
         // The same exchange in two files (two machines archived it before they
-        // synced): the file that holds it already keeps it.
-        if (held && held !== name && present.has(held)) continue;
-        fresh.add(chat.uid); chat.file = name;
-        if (held !== name || this.indexed.get(chat.uid) !== chat.digest) changed.push(chat);
+        // synced), or moved from one file to another: the file that holds it
+        // keeps it, unless that file was read in this pass and no longer has it.
+        if (held && held !== name && present.has(held)) {
+          if (dropped.get(chat.uid) !== held) { if (!claims.has(chat.uid)) claims.set(chat.uid, chat); continue; }
+          dropped.delete(chat.uid);
+        }
+        fresh.add(chat.uid);
+        if (this.indexed.get(chat.uid) !== chat.digest) put.push(chat); else if (held !== name) own.push(chat);
       }
-      const removed = [...owner].filter(([uid, held]) => held === name && !fresh.has(uid)).map(([uid]) => uid);
+      for (const [uid, held] of owner) if (held === name && !fresh.has(uid)) dropped.set(uid, name);
+      // A row that only moved keeps its text: only its file is written down.
+      if (own.length) { this.writeChats({ own }); for (const chat of own) owner.set(chat.uid, name); }
       // A large first build goes in parts, so the server keeps answering.
-      for (let i = 0; i < changed.length;) {
+      for (let i = 0; i < put.length;) {
         const batch = [];
-        for (let size = 0; i < changed.length && batch.length < 100 && size < 256 * 1024; i++) { batch.push(changed[i]); size += changed[i].body.length; }
-        written += this.writeChats(batch, []);
+        for (let size = 0; i < put.length && batch.length < 100 && size < 256 * 1024; i++) { batch.push(put[i]); size += put[i].body.length; }
+        written += this.writeChats({ put: batch });
         for (const chat of batch) owner.set(chat.uid, name);
         yield;
       }
-      // The file counts as read only once every row of it is written.
-      written += this.writeChats([], removed, { name, size: read.size, mtime: read.mtime });
-      for (const uid of removed) owner.delete(uid);
+      read.push({ name, size: content.size, mtime: content.mtime });
     }
-    const orphans = [...this.indexed.keys()].filter(uid => isPastChat(uid) && !owner.has(uid));
-    if (orphans.length) written += this.writeChats([], orphans);
+    // What a file read in this pass no longer holds is taken over by another
+    // file read in this pass that holds it; the rest goes.
+    const take = [], remove = new Set();
+    for (const uid of dropped.keys()) { const claim = claims.get(uid); if (claim) { take.push(claim); owner.set(uid, claim.file); } else { remove.add(uid); owner.delete(uid); } }
+    const files = [...read], forget = [], missing = new Map();
+    for (const [uid, file] of owner) if (!present.has(file)) { if (!missing.has(file)) missing.set(file, []); missing.get(file).push(uid); }
+    for (const name of known.keys()) if (!present.has(name) && !missing.has(name)) forget.push(name);
+    for (const [name, uids] of missing) {
+      const before = known.get(name), since = before?.missing_since;
+      if (since == null) files.push({ name, size: before?.size ?? -1, mtime: before?.mtime ?? -1, missing_since: now });
+      else if (expired.has(name)) { forget.push(name); for (const uid of uids) { remove.add(uid); owner.delete(uid); } }
+    }
+    for (const uid of this.indexed.keys()) if (isPastChat(uid) && !owner.has(uid)) remove.add(uid);
+    // The files read count as read only now, with what they no longer hold, so
+    // a pass cut short reads them again.
+    written += this.writeChats({ put: take.filter(chat => this.indexed.get(chat.uid) !== chat.digest), own: take.filter(chat => this.indexed.get(chat.uid) === chat.digest), remove: [...remove], files, forget });
     return written;
   }
   // The archive file in one step, with the size and time of what was read.
@@ -405,21 +451,23 @@ export class SearchIndex {
     try { const stat = fs.fstatSync(fd); return { text: fs.readFileSync(fd, 'utf8'), size: stat.size, mtime: stat.mtimeMs }; }
     finally { fs.closeSync(fd); }
   }
-  // Past chats in and out, with what they show besides their words, in one
-  // transaction; `file` records an archive file as read.
-  writeChats(changed, removed, file = null) {
-    if (!changed.length && !removed.length && !file) return 0;
+  // Past chats in and out in one transaction: `put` written with their text,
+  // `own` only with their file (their text is unchanged), `remove` by uid;
+  // `files` are archive files read (or found missing), `forget` files no longer
+  // looked at. Returns the number of rows whose text was written or removed.
+  writeChats({ put = [], own = [], remove = [], files = [], forget = [] } = {}) {
+    if (!put.length && !own.length && !remove.length && !files.length && !forget.length) return 0;
+    const keep = chat => this.keepChat.run(chat.uid, chat.file, chat.at, chat.machine, chat.tool, chat.project, chat.question_length, chat.preview);
     this.db.exec('BEGIN');
     try {
-      for (const uid of removed) { this.drop(uid); this.forgetChat.run(uid); }
-      for (const chat of changed) {
-        this.put([chat.uid, PAST_CHATS, chat.id, chat.title, chat.body, chat.digest]);
-        this.keepChat.run(chat.uid, chat.file, chat.at, chat.machine, chat.tool, chat.project, chat.question_length, chat.preview);
-      }
-      if (file) this.keepFile.run(file.name, file.size, file.mtime);
+      for (const uid of remove) { this.drop(uid); this.forgetChat.run(uid); }
+      for (const chat of put) { this.put([chat.uid, PAST_CHATS, chat.id, chat.title, chat.body, chat.digest]); keep(chat); }
+      for (const chat of own) keep(chat);
+      for (const file of files) this.keepFile.run(file.name, file.size, file.mtime, file.missing_since ?? null);
+      for (const name of forget) this.forgetFile.run(name);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); this.indexed = new Map(this.db.prepare('SELECT uid, digest FROM docs').all().map(row => [row.uid, row.digest])); throw error; }
-    return changed.length + removed.length;
+    return put.length + remove.length;
   }
   // The foreground pass: every changed archive file, read and written now.
   syncPastChats() {
@@ -474,9 +522,12 @@ export class SearchIndex {
     // Common words go, unless the query is nothing but common words.
     const terms = searchTerms(query), words = terms.flat();
     if (!words.length) return [];
-    const { sql: typeFilter, args: typeArgs } = typeClause(types);
-    const run = match => this.db.prepare(`SELECT d.uid, d.type, d.id, d.title, snippet(docs_fts, 1, '[', ']', '…', 14) AS snippet, bm25(docs_fts, 4.0, 1.0) AS rank
-      FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid WHERE docs_fts MATCH ?${typeFilter} ORDER BY rank LIMIT ?`).all(match, ...typeArgs, limit);
+    const { sql: typeFilter, args: typeArgs } = typeClause(types), tables = textTables(types);
+    // Each full-text table is ranked on its own; past chats asked for beside
+    // other kinds are put together with them by rank.
+    const ranked = lists => lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => a.rank - b.rank).slice(0, limit);
+    const run = match => ranked(tables.map(table => this.db.prepare(`SELECT d.uid, d.type, d.id, d.title, snippet(${table}, 1, '[', ']', '…', 14) AS snippet, bm25(${table}, 4.0, 1.0) AS rank
+      FROM ${table} JOIN docs d ON d.rowid = ${table}.rowid WHERE ${table} MATCH ?${typeFilter} ORDER BY rank LIMIT ?`).all(match, ...typeArgs, limit)));
     const quote = w => '"' + w.replaceAll('"', '""') + '"';
     const quoted = terms.map(t => t.length === 1 ? quote(t[0]) + '*' : quote(t.join(' ')));
     let rows = run(quoted.join(any ? ' OR ' : ' AND '));
@@ -488,11 +539,9 @@ export class SearchIndex {
     const titleSeen = new Set(); rows = [...exact, ...titles, ...rows].filter(row => !titleSeen.has(row.uid) && titleSeen.add(row.uid)).slice(0, limit);
     if (insideWords && rows.length < Math.min(limit, 20) && terms.every(t => t.length === 1) && words.every(w => w.length >= 3)) {
       // Inside longer words (German compounds): slower, so only when needed.
-      // The type is looked at first (CROSS JOIN keeps that order), so the text
-      // of a kind not searched for, such as past chats, is never read.
-      const seen = new Set(rows.map(r => r.uid)), like = words.map(() => "(docs_fts.title || ' ' || docs_fts.body) LIKE ? ESCAPE '\\'").join(' AND ');
-      const extra = this.db.prepare(`SELECT d.uid, d.type, d.id, d.title, NULL AS snippet, 0 AS rank FROM docs d CROSS JOIN docs_fts ON docs_fts.rowid = d.rowid WHERE ${like}${typeFilter} LIMIT ?`)
-        .all(...words.map(w => '%' + w.replace(/[\\%_]/g, '\\$&') + '%'), ...typeArgs, limit);
+      const seen = new Set(rows.map(r => r.uid)), like = table => words.map(() => `(${table}.title || ' ' || ${table}.body) LIKE ? ESCAPE '\\'`).join(' AND ');
+      const extra = tables.flatMap(table => this.db.prepare(`SELECT d.uid, d.type, d.id, d.title, NULL AS snippet, 0 AS rank FROM ${table} JOIN docs d ON d.rowid = ${table}.rowid WHERE ${like(table)}${typeFilter} LIMIT ?`)
+        .all(...words.map(w => '%' + w.replace(/[\\%_]/g, '\\$&') + '%'), ...typeArgs, limit));
       rows = [...rows, ...extra.filter(r => !seen.has(r.uid))].slice(0, limit);
     }
     let loose = false;
@@ -504,9 +553,10 @@ export class SearchIndex {
   searchAny(words, { types = null, limit = 20 } = {}) {
     const terms = words.flatMap(w => queryWords(w)).slice(0, 24);
     if (!terms.length) return [];
-    const { sql: typeFilter, args: typeArgs } = typeClause(types);
-    return this.db.prepare(`SELECT d.uid, d.type, d.id, d.title, snippet(docs_fts, 1, '[', ']', '…', 14) AS snippet, bm25(docs_fts, 4.0, 1.0) AS rank
-      FROM docs_fts JOIN docs d ON d.rowid = docs_fts.rowid WHERE docs_fts MATCH ?${typeFilter} ORDER BY rank LIMIT ?`).all(terms.map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR '), ...typeArgs, limit);
+    const { sql: typeFilter, args: typeArgs } = typeClause(types), match = terms.map(t => '"' + t.replaceAll('"', '""') + '"').join(' OR ');
+    const lists = textTables(types).map(table => this.db.prepare(`SELECT d.uid, d.type, d.id, d.title, snippet(${table}, 1, '[', ']', '…', 14) AS snippet, bm25(${table}, 4.0, 1.0) AS rank
+      FROM ${table} JOIN docs d ON d.rowid = ${table}.rowid WHERE ${table} MATCH ?${typeFilter} ORDER BY rank LIMIT ?`).all(match, ...typeArgs, limit));
+    return lists.length === 1 ? lists[0] : lists.flat().sort((a, b) => a.rank - b.rank).slice(0, limit);
   }
   // Words and, when a meaning service is connected (this.meaning, meaning.mjs),
   // meaning: one ranked list. Says which it used.

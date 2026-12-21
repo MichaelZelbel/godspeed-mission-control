@@ -57,6 +57,11 @@ function fixture(){
 const pastChats=rows=>rows.filter(r=>r.type===PAST_CHATS);
 const count=index=>index.db.prepare('SELECT COUNT(*) AS n FROM docs WHERE type=?').get(PAST_CHATS).n;
 const IMPRINT='a service that gives me an address for my imprint';
+// The ids of the rows whose text a pass writes.
+const spyWrites=index=>{const written=[],writeChats=index.writeChats.bind(index);index.writeChats=work=>{written.push(...(work?.put||[]).map(c=>c.id));return writeChats(work);};return written;};
+const vectorCount=index=>index.db.prepare("SELECT COUNT(*) AS n FROM vectors WHERE uid LIKE 'chat-%'").get().n;
+const owners=index=>index.db.prepare('SELECT DISTINCT file FROM chat_rows ORDER BY file').all().map(r=>r.file);
+const laptopRows=root=>fs.readFileSync(path.join(archive(root),'laptop-2026-11.jsonl'),'utf8').trim().split('\n').map(line=>{try{return JSON.parse(line);}catch{return line;}});
 
 test('a question in other words finds the stored exchange first by meaning',async()=>{
   const store=fixture(),index=new SearchIndex(store);
@@ -105,7 +110,7 @@ test('adding one row to an archive file indexes that row and embeds only it',asy
   const store=fixture(),index=new SearchIndex(store);
   try{
     const sent=fakeMeaning(index);await index.meaning.step();
-    const written=[],writeChats=index.writeChats.bind(index);index.writeChats=(changed,removed,file)=>{written.push(...changed.map(c=>c.id));return writeChats(changed,removed,file);};
+    const written=spyWrites(index);
     const reads=[],readArchive=index.readArchive.bind(index);index.readArchive=file=>{reads.push(path.basename(file));return readArchive(file);};
     // An unchanged archive is not read again.
     index.rebuild();assert.deepEqual(reads,[]);assert.deepEqual(written,[]);
@@ -125,8 +130,7 @@ test('adding one row to an archive file indexes that row and embeds only it',asy
     // An answer attached later to a stored row (the archive tool does that) is
     // that row changed, and only it.
     written.length=0;
-    const rows=fs.readFileSync(path.join(archive(store.root),'laptop-2026-11.jsonl'),'utf8').trim().split('\n').map(line=>{try{return JSON.parse(line);}catch{return line;}});
-    writeArchive(store.root,'laptop-2026-11.jsonl',rows.map(r=>r.id===GUITAR?{...r,answer:r.answer+' A metronome helps.'}:r));
+    writeArchive(store.root,'laptop-2026-11.jsonl',laptopRows(store.root).map(r=>r.id===GUITAR?{...r,answer:r.answer+' A metronome helps.'}:r));
     index.syncPastChats();assert.deepEqual(written,[GUITAR]);
   }finally{await index.close();}
 });
@@ -143,6 +147,12 @@ test('past chats are listed only when their type is asked for',async()=>{
     assert.deepEqual(pastChats(index.search('ostbox')),[],'nor does the search inside longer words');
     assert.ok(index.search('ostbox').some(r=>r.type==='notes'));
     assert.deepEqual(pastChats(index.searchAny(['postbox','chords'])),[]);
+    // Their text is in a table of its own, which no other search reads.
+    assert.equal(index.db.prepare("SELECT COUNT(*) AS n FROM docs_fts JOIN docs d ON d.rowid=docs_fts.rowid WHERE d.type=?").get(PAST_CHATS).n,0);
+    assert.equal(index.db.prepare('SELECT COUNT(*) AS n FROM chats_fts').get().n,3);
+    // Asked for beside another kind, both are listed.
+    const both=index.search('postbox',{types:['notes',PAST_CHATS]});
+    assert.ok(both.some(r=>r.type==='notes')&&both.some(r=>r.type===PAST_CHATS));
     fakeMeaning(index);await index.meaning.step();
     assert.deepEqual(pastChats((await index.searchHybrid(IMPRINT)).rows),[],'nor does meaning');
     assert.deepEqual(pastChats((await index.searchHybrid(IMPRINT,{types:['notes']})).rows),[]);
@@ -151,7 +161,7 @@ test('past chats are listed only when their type is asked for',async()=>{
   }finally{await index.close();}
 });
 
-test('the items are derived: rebuilt when the search file is deleted, gone when their file is',async()=>{
+test('the items are derived: rebuilt when the search file is deleted, gone a while after their file is',async()=>{
   const store=fixture();let index=new SearchIndex(store);
   try{
     assert.equal(count(index),3);await index.close();
@@ -160,10 +170,107 @@ test('the items are derived: rebuilt when the search file is deleted, gone when 
     assert.deepEqual(index.search('scanning',{types:[PAST_CHATS]}).map(r=>r.id),[TARGET]);
     const sent=fakeMeaning(index);await index.meaning.step();assert.ok(sent.length>0);
     fs.rmSync(path.join(archive(store.root),'laptop-2026-11.jsonl'));
-    index.rebuild();
+    // A missing file's rows stay for a while, in case it comes back.
+    index.rebuild();index.rebuild();assert.equal(count(index),3);
+    // Once it has been missing for longer, the next pass removes them.
+    index.chatGrace=0;index.rebuild();
     assert.equal(count(index),0);assert.deepEqual(index.search('scanning',{types:[PAST_CHATS]}),[]);
+    assert.deepEqual(owners(index),[]);assert.equal(index.db.prepare('SELECT COUNT(*) AS n FROM chat_files').get().n,0);
     await index.meaning.step();
-    assert.equal(index.db.prepare("SELECT COUNT(*) AS n FROM vectors WHERE uid LIKE 'chat-%'").get().n,0,'the vectors of the removed chats went too');
+    assert.equal(vectorCount(index),0,'the vectors of the removed chats went too');
+  }finally{await index.close();}
+});
+
+test('a renamed archive file keeps its rows and their vectors, even with meaning rounds during the pass',async()=>{
+  const store=fixture(),index=new SearchIndex(store);
+  try{
+    const sent=fakeMeaning(index);await index.meaning.step();const embedded=sent.length,vectors=vectorCount(index);
+    const written=spyWrites(index);
+    fs.renameSync(path.join(archive(store.root),'laptop-2026-11.jsonl'),path.join(archive(store.root),'laptop-2026-11-moved.jsonl'));
+    // A meaning round between every step of the pass: none finds a row gone.
+    await index.meaning.step();
+    const steps=index.chatPass();
+    for(let step=steps.next();!step.done;step=steps.next())await index.meaning.step();
+    await index.meaning.step();
+    assert.deepEqual(written,[],'no text was written again');
+    assert.equal(sent.length,embedded,'nothing was embedded again');assert.equal(vectorCount(index),vectors);
+    assert.equal(count(index),3);assert.deepEqual(owners(index),['prompts/archive/laptop-2026-11-moved.jsonl']);
+    assert.deepEqual(index.search('scanning',{types:[PAST_CHATS]}).map(r=>r.id),[TARGET]);
+    // A later pass, after any wait, removes nothing.
+    index.chatGrace=0;index.rebuild();assert.equal(count(index),3);
+  }finally{await index.close();}
+});
+
+test('a file copied under a new name before the old one is deleted keeps its rows',async()=>{
+  const store=fixture(),index=new SearchIndex(store);
+  try{
+    const sent=fakeMeaning(index);await index.meaning.step();const embedded=sent.length;
+    const written=spyWrites(index),old=path.join(archive(store.root),'laptop-2026-11.jsonl');
+    fs.copyFileSync(old,path.join(archive(store.root),'laptop-2026-11-copy.jsonl'));index.rebuild();
+    fs.rmSync(old);index.rebuild();
+    index.chatGrace=0;index.rebuild();await index.meaning.step();
+    assert.equal(count(index),3);assert.deepEqual(owners(index),['prompts/archive/laptop-2026-11-copy.jsonl']);
+    assert.deepEqual(written,[]);assert.equal(sent.length,embedded,'nothing was embedded again');
+  }finally{await index.close();}
+});
+
+test('an archive deleted and put back costs nothing',async()=>{
+  const store=fixture(),index=new SearchIndex(store);
+  try{
+    const sent=fakeMeaning(index);await index.meaning.step();const embedded=sent.length,vectors=vectorCount(index);
+    const written=spyWrites(index),saved=fs.readFileSync(path.join(archive(store.root),'laptop-2026-11.jsonl'));
+    // The whole folder goes, as a deletion reverted a few seconds later.
+    fs.rmSync(archive(store.root),{recursive:true});
+    index.rebuild();await index.meaning.step();index.rebuild();await index.meaning.step();
+    assert.equal(count(index),3,'the rows stay while their file is missing');assert.equal(vectorCount(index),vectors);
+    fs.mkdirSync(archive(store.root),{recursive:true});fs.writeFileSync(path.join(archive(store.root),'laptop-2026-11.jsonl'),saved);
+    index.rebuild();await index.meaning.step();
+    assert.deepEqual(written,[]);assert.equal(sent.length,embedded,'nothing was embedded again');assert.equal(vectorCount(index),vectors);
+    assert.equal(index.db.prepare('SELECT COUNT(*) AS n FROM chat_files WHERE missing_since IS NOT NULL').get().n,0,'the file is no longer counted as missing');
+    // Back for good: a later pass long after removes nothing.
+    index.chatGrace=0;index.rebuild();assert.equal(count(index),3);
+  }finally{await index.close();}
+});
+
+test('a row moved to another file stays found, whichever file sorts first',async()=>{
+  const store=fixture(),index=new SearchIndex(store);
+  try{
+    const sent=fakeMeaning(index);await index.meaning.step();const embedded=sent.length;
+    const written=spyWrites(index),rows=laptopRows(store.root);
+    // Into a file that is read before the one it left, and into one read after it.
+    writeArchive(store.root,'laptop-2026-10.jsonl',rows.filter(r=>r.id===GUITAR));
+    writeArchive(store.root,'laptop-2026-12.jsonl',rows.filter(r=>r.id===ROUTER));
+    writeArchive(store.root,'laptop-2026-11.jsonl',rows.filter(r=>r.id!==GUITAR&&r.id!==ROUTER));
+    index.rebuild();await index.meaning.step();
+    assert.deepEqual(index.search('capo',{types:[PAST_CHATS]}).map(r=>r.id),[GUITAR]);
+    assert.deepEqual(index.search('dhcp',{types:[PAST_CHATS]}).map(r=>r.id),[ROUTER]);
+    assert.equal(index.db.prepare('SELECT file FROM chat_rows WHERE uid=?').get('chat-'+GUITAR).file,'prompts/archive/laptop-2026-10.jsonl');
+    assert.equal(index.db.prepare('SELECT file FROM chat_rows WHERE uid=?').get('chat-'+ROUTER).file,'prompts/archive/laptop-2026-12.jsonl');
+    assert.deepEqual(written,[]);assert.equal(sent.length,embedded,'a moved row is not embedded again');
+  }finally{await index.close();}
+});
+
+test('an archive file that starts with a byte order mark keeps its first row',()=>{
+  const store=fixture();
+  fs.writeFileSync(path.join(archive(store.root),'laptop-2026-12.jsonl'),'\uFEFF'+JSON.stringify(row('a900000000000009','2026-12-02T09:00:00','Where is the spare tyre?','Under the boot floor.'))+'\n');
+  const index=new SearchIndex(store);
+  try{assert.deepEqual(index.search('tyre',{types:[PAST_CHATS]}).map(r=>r.id),['a900000000000009']);}
+  finally{index.close();}
+});
+
+test('the background pass after an append writes and embeds exactly one row',async()=>{
+  const store=fixture(),index=new SearchIndex(store,{background:true});
+  try{
+    await index.initialPublication;await index.refreshPastChats();
+    assert.equal(count(index),3);
+    const sent=fakeMeaning(index);await index.meaning.step();const embedded=sent.length;
+    const written=spyWrites(index);
+    appendArchive(store.root,'laptop-2026-11.jsonl',[row(BREAD,'2026-11-20T08:00:00','Which bread is best for sandwiches?','A sourdough loaf from the bakery keeps for days.')]);
+    assert.equal(await index.refreshPastChats(),1);
+    assert.deepEqual(written,[BREAD]);
+    await index.meaning.step();
+    assert.equal(sent.length,embedded+1);assert.match(sent.at(-1),/sourdough/);
+    assert.equal(await index.refreshPastChats(),0,'a pass with nothing new writes nothing');
   }finally{await index.close();}
 });
 

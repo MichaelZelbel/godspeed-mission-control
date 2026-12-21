@@ -4,7 +4,7 @@ import {hash} from '../records/store.mjs';
 import {QueryService} from '../query.mjs';
 import {visibleRows} from '../visibility.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
-import {PAST_CHATS,PAST_CHAT_PREFIX,meaningText} from './past-chats.mjs';
+import {PAST_CHATS,PAST_CHAT_PREFIX,CHATS_FTS,meaningText} from './past-chats.mjs';
 
 // Search by meaning, as an optional plug. Any service that answers the
 // OpenAI-style POST <address>/embeddings works: OpenRouter, OpenAI, a local
@@ -182,7 +182,7 @@ export class MeaningIndex {
     return this.index.db.prepare(`SELECT d.rowid, d.uid, d.type, d.digest FROM docs d WHERE d.type IN (${[...MEANING_TYPES].map(() => '?').join(',')}) OR d.type=? OR (d.type='workspace_file' AND d.id NOT LIKE 'prompts/%' AND d.id NOT LIKE 'assistant-state/%')`).all(...MEANING_TYPES, PAST_CHATS).filter(d => d.type === 'workspace_file' || d.type === PAST_CHATS || shared.has(d.uid));
   }
   text(doc) {
-    const text = this.index.db.prepare('SELECT title, body FROM docs_fts WHERE rowid=?').get(doc.rowid) || {};
+    const text = this.index.db.prepare(`SELECT title, body FROM ${doc.type === PAST_CHATS ? CHATS_FTS : 'docs_fts'} WHERE rowid=?`).get(doc.rowid) || {};
     if (doc.type !== PAST_CHATS || !text.body) return text;
     const row = this.index.db.prepare('SELECT question_length FROM chat_rows WHERE uid=?').get(doc.uid);
     return {title: text.title, body: meaningText(text.body, row?.question_length)};
