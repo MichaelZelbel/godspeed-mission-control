@@ -10,7 +10,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {visibleRows} from '../core/visibility.mjs';
-import {briefingRead} from '../core/briefing.mjs';
+import {briefing,briefingRead} from '../core/briefing.mjs';
 import {recordFailedBrief} from '../core/brief-failure.mjs';
 import {sentBrief} from '../core/brief-sent.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
@@ -105,4 +105,55 @@ test('what the brief read of a note is its words and what it is, of a watch topi
  const goal=store.save('goals',{title:'Fictional goal',status:'adopted'}),resaved=store.save('goals',{id:goal.id,status:'adopted'});
  assert.deepEqual(briefingRead('goals',resaved),briefingRead('goals',goal),'a save that changes nothing the brief reads');
  assert.notDeepEqual(briefingRead('goals',store.save('goals',{id:goal.id,tags:['fictional']})),briefingRead('goals',goal),'a goal reaches the writer whole, its tags too');
+});
+
+test('the routine drops a draft whose dates cannot be rechecked and writes once more without them',async t=>{
+ const {root,store}=workspace(t),date=store.save('deadlines',{title:'Fictional unverified date',status:'open',due_at:'2099-01-01T12:00:00Z'});
+ const cause='Fictional date read failed at publication',writes=[];
+ let failedReads=0,beganWriting=false;
+ const rows=QueryService.prototype.rows;
+ t.mock.method(QueryService.prototype,'rows',function(table,...rest){
+  if(table==='deadlines'&&this.store.root===root&&this.snapshotDepth&&beganWriting){
+   failedReads++;
+   throw Error(cause);
+  }
+  return rows.call(this,table,...rest);
+ });
+ const provider=jsonWriter(async input=>{
+  if(input.kind==='brief-verification')return {passed:true};
+  if(input.kind==='morning-brief'){
+   beganWriting=true;
+   writes.push(input.context.deadlines.map(row=>row.id));
+   return writes.length===1?'Review the fictional date today.':OK;
+  }
+  return {passed:true};
+ });
+ const outcome=await runMorningBrief({root,provider,pauseMs:0});
+ assert.deepEqual(writes,[[date.id],[]]);
+ assert.equal(failedReads,1);
+ assert.match(outcome.text,/^Your dates could not be checked today\.\n\n/);
+ assert.match(outcome.text,/Review the fictional list today\./);
+ assert.doesNotMatch(outcome.text,/Review the fictional date today|Fictional date read failed/);
+ assert.equal(sentNotes(store).length,1);
+ const [dropped]=receipts(root,'brief-sources-changed');
+ assert.deepEqual(dropped.changed,['deadlines']);
+ assert.match(dropped.error,new RegExp(cause));
+ assert.ok(new Store(root).list('work_items').some(item=>item.id.startsWith('repair-brief-unread-')&&item.error.includes(cause)));
+});
+
+test('rehearsal rejects an unreadable deadline snapshot with the cause intact',async t=>{
+ const {root,store}=workspace(t),query=new QueryService(store),cause='Fictional rehearsal date read failure';
+ const rows=QueryService.prototype.rows;
+ let checking=false;
+ t.mock.method(QueryService.prototype,'rows',function(table,...rest){
+  if(table==='deadlines'&&this.store.root!==root&&this.snapshotDepth&&checking)throw Error(cause);
+  return rows.call(this,table,...rest);
+ });
+ const provider=jsonWriter(async input=>{
+  if(input.kind==='brief-verification'){checking=true;return {passed:true};}
+  return OK;
+ });
+ await assert.rejects(briefing({id:'rehearsal-date-read',rehearsal:true},{store,query,provider}),
+  error=>error.unavailableDates===cause&&error.message.includes(cause));
+ assert.equal(sentNotes(store).length,0);
 });

@@ -47,7 +47,7 @@ test('a due file without readable dates needs a look and is never closed',()=>{
  assert.equal(row.status,'needs-a-look');assert.notEqual(row.status,'closed');
  assert.match(row.problem,/no STRIP line/);assert.equal(row.native_file,'due/present.md');
  assert.match(row.sentence,/^due\/present\.md \(Fictional present, bought and wrapped\): it has no STRIP line/);
- const reminded=remind({}, {store,query});assert.equal(reminded.silent,false);
+ const reminded=remind({}, {store,query});assert.equal(reminded.silent,false);assert.equal(reminded.checkFailure,undefined);
  assert.match(store.get('notes',reminded.record_id).content,/due\/present\.md/);
  assert.equal(fs.readFileSync(file,'utf8'),text,'the hand-written file is left as it was');
 });

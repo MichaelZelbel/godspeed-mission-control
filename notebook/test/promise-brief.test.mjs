@@ -113,3 +113,29 @@ test('a permission error reading promises is reported in the saved brief',async 
  const repair=store.list('work_items').find(item=>item.id.startsWith('repair-brief-unread-'));
  assert.match(repair.error,/EACCES/);
 });
+
+for(const check of ['promises','dates']){
+ test('a failed repair for the omitted '+check+' coverage line still saves the brief',async t=>{
+  const word=check==='promises'?'promises':'dates';
+  const {store,query}=fixture(null,{voice:'BANNED-WORD: '+word});
+  t.after(()=>fs.rmSync(store.root,{recursive:true,force:true,maxRetries:5}));
+  if(check==='promises'){
+   fs.mkdirSync(path.join(store.root,'work'),{recursive:true});fs.writeFileSync(path.join(store.root,'work','promises'),'not a directory');
+  }else{
+   const rows=query.rows;
+   t.mock.method(query,'rows',function(table,...args){
+    if(table==='deadlines')throw Error('Fictional unreadable dates');
+    return rows.call(this,table,...args);
+   });
+  }
+  const save=store.saveAsync;
+  t.mock.method(store,'saveAsync',async function(table,record){
+   if(table==='work_items'&&record.line_name==='a check coverage line')throw Error('Fictional repair write failure');
+   return save.apply(this,arguments);
+  });
+  const errors=t.mock.method(console,'error',()=>{});
+  assert.equal(await brief(store,query,'brief-omission-repair-failed'),OK);
+  assert.ok(store.list('work_items').some(item=>item.id.startsWith('repair-brief-unread-')));
+  assert.ok(errors.mock.calls.some(({arguments:[message]})=>message.includes('Your '+check+' could not be checked today.')&&message.includes('Configured voice check failed: '+word)&&message.includes('Fictional repair write failure')));
+ });
+}

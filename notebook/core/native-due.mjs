@@ -48,7 +48,13 @@ export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  const run=spawnSync(process.execPath,[script,...args,'--godspeed',store.root],{cwd:store.root,encoding:'utf8',timeout:15000,windowsHide:true,shell:false,env:{...process.env,GODSPEED_TODAY:day}});
  // What the child wrote, for the reader that is about to ask this store for it.
  store.scan(true);
- if(run.status!==0)throw Object.assign(Error(String(run.stderr||run.stdout||'Obligation command failed').slice(0,500)),{status:run.status,stdout:run.stdout});
+ if(run.error||run.status!==0){
+  const checkCompleted=args[0]==='check'&&!run.error&&[1,3].includes(run.status)&&/^Looked at \d+ things? with a last day\. \d+ closed (?:itself|themselves), \d+ need a look\.$/.test(run.stdout?.trimEnd().split(/\r?\n/).at(-1));
+  const stopped=run.error?.code==='ETIMEDOUT'?'the check ran out of time':run.error?.message||(run.signal?'the check was stopped ('+run.signal+')':null);
+  const reason=stopped||run.stderr||run.stdout||'Obligation command failed';
+  const checkInterruption=args[0]==='check'&&!checkCompleted?(stopped||run.stderr||'the check stopped before finishing (exit '+run.status+')'):undefined;
+  throw Object.assign(Error(String(reason).slice(0,500)),{status:run.status,stdout:run.stdout,checkCompleted,checkInterruption});
+ }
  return {result:run.stdout.trim()};
 }
 // A moment as the person's own day, on the installation's clock: "2026-12-19T00:00+01:00" is the

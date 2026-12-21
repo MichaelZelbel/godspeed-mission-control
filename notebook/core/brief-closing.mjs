@@ -110,6 +110,9 @@ export function closingErrors(text,block){
 const OPENINGS=(()=>{const out=new Set();for(const code of Object.keys(wordTable.late||{})){for(const [key,mark] of [['closing.read','{list}'],['closing.not-read','{list}'],['late','{due}']]){const t=wordTable[key]?.[code];if(t){const o=t.split(mark)[0].trim();if(o)out.add(o);}}}return [...out];})();
 export const COVERAGE_KEYS=Object.freeze({promises:'coverage.promises',dates:'coverage.dates'});
 const COVERAGE_LINES=new Set(Object.values(COVERAGE_KEYS).flatMap(key=>Object.values(wordTable[key])));
+export const isCoverageLine=line=>COVERAGE_LINES.has(line.trim());
 export function withoutProgramLines(text){
- return linesOf(text).filter(line=>{const t=line.trim();return !(COVERAGE_LINES.has(t)||t.startsWith(PREFIX)||OPENINGS.some(o=>t.startsWith(o)));}).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+ const paragraphs=linesOf(text).filter(line=>{const t=line.trim();return !(t.startsWith(PREFIX)||OPENINGS.some(o=>t.startsWith(o)));}).join('\n').trim().split(/\n{2,}/);
+ const body=paragraphs.findIndex(paragraph=>!isCoverageLine(paragraph));
+ return body<0?'':paragraphs.slice(body).join('\n\n');
 }

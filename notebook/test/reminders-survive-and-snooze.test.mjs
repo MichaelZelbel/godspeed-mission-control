@@ -10,6 +10,7 @@ import {createRequire} from 'node:module';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {dueCommand,dueRows,localDay} from '../core/native-due.mjs';
 import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing,SOURCES_CHANGED} from '../core/briefing.mjs';
+import {words} from '../core/brief-words.mjs';
 import {asDraft} from './brief-draft.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
 const {createDueCommands}=createRequire(import.meta.url)('../../tools/due.js');
@@ -165,15 +166,9 @@ for(const check of ['promises','dates']){
  test('an exact '+check+' coverage line in the draft is reused, and recovery does not repeat the brief',async t=>{
   const {store,query}=berlin(t),now=new Date(),failing=Object.create(query);
   const dir=path.join(store.root,'work','promises');
-  const notice='Your '+check+' could not be checked today.';
-  if(check==='promises'){
-   fs.mkdirSync(path.dirname(dir),{recursive:true});fs.writeFileSync(dir,'a file where the folder should be');
-  }else{
-   failing.rows=function(table,...rest){
-    if(table==='deadlines')throw Error('Fictional date outage');
-    return query.rows(table,...rest);
-   };
-  }
+  store.save('settings',{...store.get('settings','installation'),language:'de'});
+  const notice=words('de','coverage.'+check);
+  failCoverage(check,{store,query:failing},t);
   const writer=async input=>input.kind==='brief-verification'?provider(input):asDraft('One fictional step is ready for you today.\n\n'+notice+'\n\nNext: walk 20 minutes after lunch.');
   const result=await briefing({id:'brief-check-outage'},{store,query:failing,provider:writer,now});
   const content=sentNote(store,result).content;
@@ -206,7 +201,95 @@ for(const change of ['edit','closure','addition','read failure']){
    return provider(input);
   };
   await assert.rejects(briefing({id:'brief-date-snapshot'},{store,query:current,provider:writer,now}),
-   error=>error.code===SOURCES_CHANGED&&error.changed.includes(change==='edit'?'deadlines:'+original.id:'deadlines'));
+   error=>error.code===SOURCES_CHANGED&&error.changed.includes(change==='edit'?'deadlines:'+original.id:'deadlines')&&
+    (change==='read failure'?error.unavailableDates==='Fictional deadline read failure after drafting':error.unavailableDates===undefined));
   assert.equal(sentNotes(store).length,0);
+ });
+}
+
+for(const status of [1,2,null]){
+ test('a native check interrupted after a page diagnostic discloses the date outage ('+(status??'signal')+')',async t=>{
+  const {root,store,query,domains}=berlin(t),day=today();
+  twoReminders(domains,day);breakRepeats(store,'water-the-fictional-plants');
+  const hook=path.join(root,'interrupt-check.cjs');
+  fs.writeFileSync(hook,`
+   if(process.argv[2]==='check'){
+    const {writeSync}=require('node:fs'),log=console.log;
+    console.log=function(first,...rest){
+     if(String(first).includes('says it repeats')){
+      writeSync(1,first+'\\n');
+      ${status===null?"process.kill(process.pid,'SIGTERM')":"process.exit("+status+")"};
+     }else log(first,...rest);
+    };
+   }
+  `);
+  const previous=process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS=[previous,'--require='+JSON.stringify(hook)].filter(Boolean).join(' ');
+  t.after(()=>{if(previous===undefined)delete process.env.NODE_OPTIONS;else process.env.NODE_OPTIONS=previous;});
+  const notices=[],result=await briefing({id:'brief-interrupted-date-check'},{store,query,provider,notices});
+  const content=sentNote(store,result).content;
+  assert.equal(content.split('\n')[0],'Your dates could not be checked today.');
+  assert.match(content,/^Next: walk/m);
+  assert.doesNotMatch(content,/SIGTERM|stopped before finishing/);
+  assert.match(notices[0],/could not be checked today: .*Water the fictional plants/);
+  assert.doesNotMatch(notices[0],/other reminders are said as usual/);
+ });
+}
+
+function failCoverage(check,{store,query},t){
+ if(check==='promises'){
+  const dir=path.join(store.root,'work','promises');
+  fs.mkdirSync(path.dirname(dir),{recursive:true});fs.writeFileSync(dir,'a file where the folder should be');
+ }else{
+  const rows=query.rows;
+  t.mock.method(query,'rows',function(table,...rest){
+   if(table==='deadlines')throw Error('Fictional date outage');
+   return rows.call(this,table,...rest);
+  });
+ }
+}
+
+for(const outage of [null,'promises','dates']){
+ test('writer coverage lines follow the actual check outcomes with '+(outage??'neither check')+' unavailable',async t=>{
+  const fixture=berlin(t),{store,query}=fixture;
+  if(outage)failCoverage(outage,fixture,t);
+  const claims=['promises','dates'].map(check=>words('en','coverage.'+check));
+  const writer=async input=>input.kind==='brief-verification'?provider(input):
+   asDraft(['One fictional step is ready for you today.',...claims,'Next: walk 20 minutes after lunch.'].join('\n\n'));
+  const result=await briefing({id:'brief-writer-coverage'},{store,query,provider:writer});
+  const content=sentNote(store,result).content;
+  assert.deepEqual(content.split('\n').filter(line=>claims.includes(line)),outage?[words('en','coverage.'+outage)]:[]);
+  assert.match(content,/^Next: walk/m);
+ });
+}
+
+for(const check of ['promises','dates']){
+ const notice=words('en','coverage.'+check);
+ const before='Fictional text prepared for your review.';
+ const after=before+'\n\n'+notice+'\n\nA fictional closing sentence.';
+ function ready(store,content,entry){
+  const note=store.save('notes',{...(entry?{id:entry.note_id}:{}),title:'Fictional contribution',content});
+  return store.save('lead_entries',{...(entry?{id:entry.id}:{}),title:note.title,content,note_id:note.id,status:'ready',delivery_day:today()});
+ }
+ test('a protected '+check+' coverage line supplies the disclosure in place',async t=>{
+  const fixture=berlin(t),{store,query}=fixture;failCoverage(check,fixture,t);
+  const entry=ready(store,after);
+  const writer=async input=>input.kind==='brief-verification'?provider(input):
+   asDraft('One fictional step is ready for you today.\n\n'+notice+'\n\nNext: walk 20 minutes after lunch.');
+  const result=await briefing({id:'brief-coverage-contribution'},{store,query,provider:writer});
+  const content=sentNote(store,result).content;
+  assert.ok(content.includes(after));
+  assert.equal(content.split('\n').filter(line=>line===notice).length,1);
+  assert.equal(store.get('lead_entries',entry.id).status,'queued');
+ });
+ test('adding a '+check+' notice inside a checked contribution is a substantive revision',async t=>{
+  const {store,query}=berlin(t),now=new Date();
+  const tail='\n\nA fictional closing sentence.';
+  const entry=ready(store,before+tail);
+  const first=await briefing({id:'brief-contribution-original'},{store,query,provider,now});
+  assert.ok(sentNote(store,first).content.includes(before+tail));
+  ready(store,after,entry);
+  const revision=await briefing({id:'brief-contribution-revised'},{store,query,provider,now});
+  assert.ok(sentNote(store,revision).content.includes(after));
  });
 }

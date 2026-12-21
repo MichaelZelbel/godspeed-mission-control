@@ -148,7 +148,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
  let query=notebookQuery(store,env);
  const ai=withoutAI?null:provider||notebookProvider(store,env);
- let notices=[],result;
+ let notices=[],result,unavailableDates;
  const job={id:'morning-brief',kind:'morning-brief'};
  const write=async options=>{
  // A SOURCE THAT CHANGED WHILE THE BRIEF WAS WRITTEN (19 December 2026): the brief is written once more,
@@ -158,10 +158,11 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  // the routine stops a run after 55 minutes (godspeed_routines.py, LIMIT), and a brief takes a few.
  for(let attempt=0;;attempt++){
   const started=Date.now();
-  try{result=await briefing({...job,...options},{store,query,provider:options.withoutAI?null:ai,now,notices});return null;}
+  try{result=await briefing({...job,...options},{store,query,provider:options.withoutAI?null:ai,now,notices,unavailableDates});return null;}
   catch(error){
+   if(error?.unavailableDates!==undefined){unavailableDates=error.unavailableDates;console.error(error.message);}
    if(attempt||error?.code!==SOURCES_CHANGED||Date.now()-started>RETRY_WITHIN_MS)throw error;
-   console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
+   if(error.unavailableDates===undefined)console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
    // A brief another run saved meanwhile is the day's, and that run delivered it.
    const meanwhile=savedBriefToday(store,now);
    if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?String(meanwhile.note.content||''):'',notices};
