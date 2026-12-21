@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
 import {atomic} from './records/store.mjs';
 
 // WHAT THE NOTEBOOK MUST TELL THE PERSON AND CANNOT SEND ITSELF (18 October 2026), such as a nightly
@@ -33,13 +34,14 @@ export function queueNotice(store,{id,text,at=new Date().toISOString(),about,fac
 }
 // Marks every notice not yet marked as not sent, and returns how many it marked. A missing file has
 // nothing to mark; a file that exists and cannot be read throws, since writing it back would erase it.
-export function holdQueuedNotices(store,{reason=NOT_SENT_BEFORE_SENDER,at=new Date().toISOString()}={}){
+const ownedByConnectionCheck=id=>typeof id==='string'&&['credit','missing'].some(kind=>id.startsWith(CONNECTION_NOTICE_PREFIX+'ai-'+kind+'-'));
+export function holdQueuedNotices(store,{reason=NOT_SENT_BEFORE_SENDER,at=new Date().toISOString(),select=n=>!ownedByConnectionCheck(n.id)}={}){
  const file=path.join(store.state,NOTICES_FILE);
  if(!fs.existsSync(file))return 0;
  const data=JSON.parse(fs.readFileSync(file,'utf8'));
  if(!Array.isArray(data?.notices))throw Error('The queued notices cannot be read');
  let marked=0;
- const notices=data.notices.map(n=>{if(!n||typeof n!=='object'||n.not_sent)return n;marked++;return {...n,not_sent:{reason,at}};});
+ const notices=data.notices.map(n=>{if(!n||typeof n!=='object'||n.not_sent||!select(n))return n;marked++;return {...n,not_sent:{reason,at}};});
  if(marked)atomic(file,JSON.stringify({...data,notices},null,2)+'\n');
  return marked;
 }

@@ -1,7 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
+import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
 import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue,telegramSendProbe,EVENING_RECORD_FILE} from '../core/connection-check.mjs';
+import {spawnSync} from 'node:child_process';
 import {writeReport} from '../core/background-reports.mjs';
 import {words} from '../core/brief-words.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
@@ -564,6 +566,7 @@ test('the morning runner queues one plain AI request per spell and keeps it thro
  assert.equal(bell(store,'ai-credit').status,'pending');
  status=200;await run();
  assert.equal(bell(store,'ai-credit').status,'resolved');
+ assert.ok(notices().every(n=>n.not_sent),'recovery retires the two unsent requests');
  status=402;await run();await run();
  fs.rmSync(file);await run();
  assert.equal(bell(store,'ai-credit').status,'resolved');
@@ -596,8 +599,8 @@ test('the named Hermes probe keeps refusal priority and missing executables do n
  }});
  const run=day=>checkConnections({store,day,probes:{ai:probe}});
  await run('2026-12-11');await run('2026-12-12');
- assert.equal(readNotices(store).length,1);
- assert.ok(!bell(store,'ai-credit'));
+ assert.equal(readNotices(store).length,2);
+ assert.equal(bell(store,'ai-credit').status,'pending');
  reason=null;
  const record=await run('2026-12-13');
  assert.equal(record.connections.ai.kind,'sign-in');
@@ -618,4 +621,44 @@ test('retrying a pending AI notification write reuses the queued request',async 
  await run();
  assert.equal(bell(store,'ai-credit').status,'pending');
  assert.equal(readNotices(store).length,1);
+});
+
+test('credit and missing observations cannot close an AI deadline from yesterday’s success',async t=>{
+ const {store}=fixture(t),day='2026-12-12';
+ const run=(day,result)=>checkConnections({store,day,probes:{ai:async()=>result}});
+ await run('2026-12-11',{set_up:true,ok:true});
+ for(const result of [{set_up:true,ok:false,kind:'credit'},{set_up:false,kind:'missing'}]){
+  await run('2026-12-11',{set_up:true,ok:true});
+  const slug='ai-'+result.kind;
+  assert.equal(runDue(store,day,['add',slug,'--title','AI works','--target',day,'--to','2026-12-15',
+   '--done-when','AI connects','--cost','Cannot use AI','--self-check','connection-ok','--self-check-arg','your AI']).status,0);
+  const record=await run(day,result);
+  assert.notEqual(record.connections.ai.ok,true);
+  runDue(store,day,['check',slug]);
+  const deadline=new QueryService(store).rows('deadlines').find(d=>d.native_slug===slug);
+  assert.ok(deadline);assert.notEqual(deadline.status,'closed');
+ }
+});
+
+test('a Hermes-only billing result queues one localized request through the real adapter',async t=>{
+ const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
+ const executable=spawnSync(python,['-c','import sys; print(sys.executable)'],{encoding:'utf8'});
+ if(executable.status!==0)return t.skip('needs Python');
+ const {root,store}=fixture(t),home=path.join(root,'hermes-home'),source=path.join(root,'hermes-source');
+ fs.mkdirSync(home);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: anthropic\n  default: x\n');
+ const modules={
+  'hermes_cli/__init__.py':'',
+  'hermes_cli/config.py':'def load_config_readonly():\n    raise RuntimeError("HTTP 400 Your credit balance is too low to access the Anthropic API.")\n',
+  'hermes_cli/runtime_provider.py':'resolve_runtime_provider = _get_named_custom_provider = expand_direct_api_alias = None',
+  'agent/__init__.py':'',
+  'agent/auxiliary_client.py':'resolve_provider_client = _normalize_aux_provider = None',
+ };
+ for(const [name,content] of Object.entries(modules)){
+  const file=path.join(source,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,content);
+ }
+ store.save('settings',{id:'installation',language:'de'});
+ const probes={ai:aiProbe({store,home,hermes:executable.stdout.trim(),hermesSource:source})};
+ for(const day of [D1,D2])await checkConnections({store,day,probes});
+ assert.deepEqual(readNotices(store).map(n=>n.text),[words('de','connection.ai-credit')]);
 });

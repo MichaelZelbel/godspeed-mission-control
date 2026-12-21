@@ -611,3 +611,28 @@ print(g.connection_check(c)[0])`;
  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,words);
  assert.deepEqual(JSON.parse(fs.readFileSync(said,'utf8')).ids,[id]);
 });
+
+test('credit and setup requests belong to the daily check, which skips retired requests',{skip:!havePython&&'no Python here'},async t=>{
+ const {root,home}=scriptFixture(t),store=new Store(root,{device:'pc'});
+ const queued=path.join(store.state,'notices.json');
+ const attempt=(entry)=>spawnSync(python,['-c',`import sys,types
+sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
+import godspeed_routines as g
+g.run=lambda *args,**kwargs:types.SimpleNamespace(returncode=0,stdout="",stderr="")
+c=g.config();c["connection_check"]="x";c["notices"]=${JSON.stringify(queued)}
+c["adopted"]=False;c["reports"]=None
+print(${entry}[0])`],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
+ const speak=entry=>{const run=attempt(entry);assert.equal(run.status,0,run.stderr);return run.stdout.trim();};
+ const probe=result=>checkConnections({store,day:'2026-12-11',probes:{ai:async()=>result}});
+ await probe({set_up:false,kind:'missing'});
+ await probe({set_up:true,ok:false,kind:'credit'});
+ assert.equal(speak('g.notices(c)'),'');
+ assert.equal(speak('g.tick(c, {}, "coach", None)'),'');
+ assert.equal(speak('g.connection_check(c)'),store.get('notifications','connection-ai-credit').body);
+ assert.equal(speak('g.connection_check(c)'),'');
+ await probe({set_up:true,ok:true});
+ await probe({set_up:false,kind:'missing'});
+ assert.equal(speak('g.notices(c)'),'');
+ assert.equal(speak('g.tick(c, {}, "journal", None)'),'');
+ assert.equal(speak('g.connection_check(c)'),store.get('notifications','connection-ai-missing').body);
+});

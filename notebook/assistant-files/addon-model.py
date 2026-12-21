@@ -259,6 +259,10 @@ def reason(error):
         return None
     if status in (401, 403):
         return "sign-in"
+    if status == 429:
+        return "no-credit" if re.search(r"\binsufficient_quota\b", text, re.I) else "limit"
+    if status == 400 and re.search(r"Your credit balance is too low to access the Anthropic API\.", text, re.I):
+        return "no-credit"
     if status == 402 or re.search(
         r"insufficient[ _-]?(?:quota|credits?|funds|balance)|(?:no|out of) credits?|billing[ _-]hard[ _-]limit|payment required", text, re.I
     ):

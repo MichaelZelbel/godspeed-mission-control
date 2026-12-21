@@ -159,12 +159,15 @@ Linux; not yet watched on a real server.
 ### Daily connection check
 
 Does: early every morning it makes one harmless call to each network connection you set up: the AI
-your routines and chat use, Telegram, the GitHub sync, Gmail, and the mission control's own mailbox
-when a tracker rule uses it. An AI you connected for the notebook alone, with "Use it for the daily
-routines and the chat too" unticked, is not called. After Health Auto Export has sent its first
+your routines and chat use, any AI connected separately in the notebook's Your AI settings,
+Telegram, GitHub sync, Gmail, and the mission control's own mailbox when a tracker rule uses it.
+The notebook AI gets one short test request even when "Use it for the daily routines and the chat
+too" is unticked. After Health Auto Export has sent its first
 accepted upload, it also reads that local receipt; it does not call your phone. When a sign-in or
 key is refused, it tells you once and sets a deadline, and that deadline closes itself the first
-morning the connection works again. If the phone has sent no health data for 36 hours, it tells you
+morning the connection works again. The check asks you once when it first finds no AI connected
+or finds that an AI needs credit. If both a refused key and a credit problem are found, the key
+request comes first. If the phone has sent no health data for 36 hours, it tells you
 once and sets a deadline; the next accepted upload closes it. Any other failure is reported only
 when it happens two mornings in a row. It also reads Hermes' local jobs list and tells you once
 when an enabled routine on an interval or a cron schedule Godspeed creates missed its time, or

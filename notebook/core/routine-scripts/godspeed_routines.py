@@ -1082,6 +1082,11 @@ def release(path):
         pass
 
 
+def connection_ai_request(c, notice_id):
+    prefix = c.get("connection_notice_prefix", "connection-notice-")
+    return notice_id.startswith((prefix + "ai-credit-", prefix + "ai-missing-"))
+
+
 def notice(c, only=""):
     """The oldest thing the notebook queued for the person (core/notices.mjs) that this machine has
     not said and no other run is saying, claimed, as (notice, said file, claim); or None. One a run:
@@ -1112,7 +1117,7 @@ def notice(c, only=""):
     waiting = [n for n in waiting if isinstance(n.get("text"), str) and n["text"].strip()]
     said_file = os.path.join(c["home"], NOTICES_SAID)
     for n in waiting:
-        if not n["id"].startswith(only) or n["id"] in said_ids(said_file):
+        if (not only and connection_ai_request(c, n["id"])) or n["id"] in said_ids(said_file):
             continue
         held = claim(said_file, n["id"])
         if not held:
@@ -1192,6 +1197,11 @@ def say_claimed(c, env, found):
     n, said_file, held = found
     try:
         with one_at_a_time(said_file + ".lock"):  # the notebook has one writer at a time
+            if connection_ai_request(c, n["id"]):
+                with open(c["notices"], encoding="utf-8") as f:
+                    if not any(isinstance(item, dict) and item.get("id") == n["id"] and not item.get("not_sent")
+                               for item in json.load(f).get("notices", [])):
+                        return ""
             words = say(c, env, n)
             mark_said(n, said_file)
     finally:
@@ -1250,8 +1260,8 @@ def held_ids(c):
             if data is not None:
                 if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
                     raise ValueError("the queued notices cannot be read")
-                ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str)]
-                held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and not n.get("not_sent") else n for n in data["notices"]]
+                ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str) and not connection_ai_request(c, n["id"])]
+                held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and n.get("id") in ids and not n.get("not_sent") else n for n in data["notices"]]
                 if held != data["notices"]:
                     tmp = "%s.%d.tmp" % (queued, os.getpid())
                     with open(tmp, "w", encoding="utf-8") as f:
@@ -1659,7 +1669,7 @@ def connection_check(c, evening=False):
     finally:
         for _, _, held in waiting:
             release(held)
-    return "\n\n".join(said), True
+    return "\n\n".join(filter(None, said)), True
 
 
 def cleanup(c):

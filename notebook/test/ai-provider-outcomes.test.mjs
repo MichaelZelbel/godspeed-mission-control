@@ -373,3 +373,14 @@ test('Test and connect gives up on an AI that never answers within its short bud
     assert.equal(JSON.parse(answer.text).error,AI_STALLED,route);
   }
 });
+
+test('credit classification distinguishes a low Anthropic balance from transient limits',()=>{
+ const message='Your credit balance is too low to access the Anthropic API. Please add credits.';
+ const body={error:{type:'invalid_request_error',message}};
+ assert.equal(answerCause(400,body),'no-credit');
+ assert.equal(answerCause(429,body),'busy');
+ assert.equal(answerCause(400,{error:{message}}),'unavailable');
+ assert.equal(answerCause(503,body),'unavailable');
+ assert.equal(diagnosticCause('HTTP 400 '+message),'no-credit');
+ assert.equal(diagnosticCause('HTTP 429 '+message),'busy');
+});

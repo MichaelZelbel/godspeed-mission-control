@@ -5,7 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
 import {atomic} from './records/store.mjs';
-import {queueNotice} from './notices.mjs';
+import {queueNotice,holdQueuedNotices,readNotices} from './notices.mjs';
 import {routineAIStatus,askDirectly} from './routine-ai.mjs';
 import {readSavedProvider} from './saved-provider.mjs';
 import {modelProvider,CONNECTION_CHECK} from './runtime.mjs';
@@ -104,7 +104,8 @@ export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()
  }
  if(configured)await probe(()=>modelProvider({...configured,retryWaits:[]})(CONNECTION_CHECK));
 
- return results.find(r=>r.kind==='sign-in')||results.find(r=>r.kind==='credit')||results.find(r=>!r.ok)||outcome(true);
+ const primary=results.find(r=>r.kind==='sign-in')||results.find(r=>r.kind==='credit')||results.find(r=>!r.ok)||outcome(true);
+ return primary.kind==='sign-in'?{...primary,credit:results.some(r=>r.kind==='credit'),transient:results.some(r=>r.kind==='other')}:primary;
 };
 export const telegramProbe=({home,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
  let token;try{token=ENV_TOKEN.exec(fs.readFileSync(path.join(home,'.env'),'utf8'))?.[1]?.replace(/^["']|["']$/g,'');}catch{}
@@ -188,18 +189,26 @@ export function runDue(store,day,args){
 const bell=async(store,record)=>{try{await store.saveAsync('notifications',record,undefined,{timeoutMs:30000});}catch{}};
 
 const AI_REQUESTS=['credit','missing'];
-async function updateAIRequests(store,result,now){
+const AI_REQUEST_ENDED='The AI request is no longer needed.';
+async function updateAIRequests(store,result,previousAI,now){
  for(const kind of AI_REQUESTS){
   const id='connection-ai-'+kind,previous=store.get('notifications',id);
-  if(result.kind===kind){
+  const noticeId=`${CONNECTION_NOTICE_PREFIX}ai-${kind}-${previous?.resolved_at||'first'}`;
+  const observed=result.kind===kind||kind==='credit'&&result.credit;
+  if(observed){
    if(previous?.status==='pending')continue;
+   if(result.credit&&(!previousAI?.deadline||!previousAI.told))continue;
    const body=words(briefLanguage(store),'connection.ai-'+kind);
    // Queue first so a failed pending write can retry with the same notice ID.
-   tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}ai-${kind}-${previous?.resolved_at||'first'}`,text:body,written:true});
+   tellOwner(store,{id:noticeId,text:body,written:true});
    await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
-  }else if(previous?.status==='pending'&&(result.ok||result.kind==='missing'||
-    kind==='missing'&&['credit','sign-in'].includes(result.kind))){
-   await store.saveAsync('notifications',{id,status:'resolved',resolved_at:now().toISOString()});
+  }else if(result.ok||result.kind==='missing'||kind==='missing'&&['credit','sign-in'].includes(result.kind)||
+    kind==='credit'&&result.kind==='sign-in'&&result.credit===false&&!result.transient){
+   const queued=readNotices(store).some(n=>n?.id===noticeId);
+   if(previous?.status!=='pending'&&!queued)continue;
+   const at=now().toISOString();
+   holdQueuedNotices(store,{select:n=>n.id===noticeId,reason:AI_REQUEST_ENDED,at});
+   await store.saveAsync('notifications',{id,status:'resolved',resolved_at:at});
   }
  }
 }
@@ -249,9 +258,10 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
  for(const name of NAMES.filter(n=>probes[n])){
   let result;try{result=await probes[name]();}catch{result=outcome(false,'other');}
   if(name==='ai'){
-   try{await updateAIRequests(store,result,now);}catch{failures.push(name);}
+   try{await updateAIRequests(store,result,before.connections[name],now);}catch{failures.push(name);}
    if(AI_REQUESTS.includes(result.kind)){
-    connections[name]=before.connections[name]||NOT_SET_UP;
+    const previous=before.connections[name];
+    connections[name]=previous&&!previous.ok?previous:NOT_SET_UP;
     continue;
    }
   }

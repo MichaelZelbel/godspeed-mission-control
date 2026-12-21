@@ -188,7 +188,7 @@ export function ConnectAI(){
         <Input id={id+'model'} required spellCheck={false} placeholder={service==='openrouter'?'vendor/model-name':''} value={model} onChange={e=>setModel(e.target.value)}/></div>
       <div><label className="block" htmlFor={id+'key'}>{canRetainKey?'Key (leave it empty to keep the saved one)':'Key'}</label>
         <Input id={id+'key'} required={!canRetainKey} type="password" autoComplete="off" spellCheck={false} value={key} onChange={e=>setKey(e.target.value)}/></div>
-      {data?.available&&<div className="flex gap-2 items-start"><input id={id+'routines'} type="checkbox" className="mt-1" checked={useForRoutines} onChange={e=>setRoutines(e.target.checked)}/><label htmlFor={id+'routines'}>Use it for the daily routines and the chat too{data.source==='hermes'?'. Unticked, they keep the account you signed in to in Hermes.':'.'}</label></div>}
+      {data?.available&&<div className="flex gap-2 items-start"><input id={id+'routines'} aria-describedby={id+'probe'} type="checkbox" className="mt-1" checked={useForRoutines} onChange={e=>setRoutines(e.target.checked)}/><div><label htmlFor={id+'routines'}>Use it for the daily routines and the chat too{data.source==='hermes'?'. Unticked, they keep the account you signed in to in Hermes.':'.'}</label><p id={id+'probe'} className="text-sm text-muted-foreground">The daily connection check sends this AI one short test request even when unticked.</p></div></div>}
       <Button className="min-h-11" disabled={busy}>{busy?<><Loader2 className="h-4 w-4 animate-spin mr-2" aria-hidden="true"/>Testing…</>:'Test and connect'}</Button></>}
       {saved.data?.configured&&removeControl}
       {done&&<p role="status">{done}</p>}

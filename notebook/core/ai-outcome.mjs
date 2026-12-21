@@ -38,6 +38,7 @@ export const STATUS_LINE=/\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)
 // never from its message prose: prose matching is what read a 500 that mentions invalid_api_key as
 // a refusal (#833).
 const REFUSED_CODES=/^(?:invalid_api_key|authentication_error|invalid_authentication|unauthorized)$/;
+const LOW_CREDIT_BALANCE=/Your credit balance is too low to access the Anthropic API\./i;
 const NO_CREDIT_CODES=/^(?:insufficient_quota)$/;
 
 // THE CAUSE OF AN HTTP ANSWER, from the status first, the body's structured fields second.
@@ -46,6 +47,7 @@ export function answerCause(status,body){
   const code=String(body?.error?.code||body?.error?.type||'');
   if(status===401||status===403)return 'refused';
   if(status===402)return 'no-credit';
+  if(status===400&&body?.error?.type==='invalid_request_error'&&LOW_CREDIT_BALANCE.test(body?.error?.message))return 'no-credit';
   if(status===429)return NO_CREDIT_CODES.test(code)?'no-credit':'busy';
   // A 5xx is an outage whatever its body says: a body that names a refused key during an outage is
   // not a refusal, or a person with a working key would be told to replace it (#861 review).
@@ -70,6 +72,7 @@ export function diagnosticCause(text){
     if(status===401||status===403)return 'refused';
     if(status===402)return 'no-credit';
     if(status===429)return /insufficient_quota/i.test(diagnostic)?'no-credit':'busy';
+    if(status===400&&LOW_CREDIT_BALANCE.test(line))return 'no-credit';
     if(status<500&&/invalid_api_key|incorrect api key|authentication|unauthorized/i.test(diagnostic))return 'refused';
     if(status<500&&/insufficient_quota/i.test(diagnostic))return 'no-credit';
     return 'unavailable';
