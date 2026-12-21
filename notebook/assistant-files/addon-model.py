@@ -252,20 +252,46 @@ def reason(error):
         return "runtime"
     text = "%s %s" % (type(error).__name__, error)
     status = getattr(error, "status_code", None)
+    matches = [(line, match) for line in text.splitlines()
+               if (match := re.search(r"\b(?:HTTP|error code:?|status(?:_code)?[=:]?)\s*([45]\d\d)\b", line, re.I))]
+    line, match = matches[-1] if matches else (text, None)
     if not isinstance(status, int):
-        match = re.search(r"\b(?:HTTP|error code:?|status(?:_code)?[=:]?)\s*([45]\d\d)\b", text, re.I)
         status = int(match[1]) if match else None
+    elif match and int(match[1]) != status:
+        line = ""
     if status is not None and status >= 500:
         return None
     if status in (401, 403):
         return "sign-in"
-    if status == 429:
-        return "no-credit" if re.search(r"\binsufficient_quota\b", text, re.I) else "limit"
-    if status == 400 and re.search(r"Your credit balance is too low to access the Anthropic API\.", text, re.I):
+    if status == 402:
         return "no-credit"
-    if status == 402 or re.search(
-        r"insufficient[ _-]?(?:quota|credits?|funds|balance)|(?:no|out of) credits?|billing[ _-]hard[ _-]limit|payment required", text, re.I
+    body = getattr(error, "body", None)
+    fields = body.get("error", body) if isinstance(body, dict) else None
+    if isinstance(fields, dict):
+        kind, code, message = fields.get("type"), fields.get("code"), fields.get("message", "")
+    else:
+        def field(name):
+            found = re.search(r"""["']%s["']\s*:\s*["']([a-z0-9_]+)["']""" % name, line, re.I)
+            return found[1] if found else None
+        typed = re.search(r"\b([a-z_]+_error)\b", line, re.I)
+        kind = field("type") or (typed[1] if typed else None)
+        code = field("code") or ("insufficient_quota" if not kind and re.search(r"(?<![\w-])insufficient_quota(?![\w-])", line, re.I) else None)
+        message = line
+    if status == 429:
+        return "no-credit" if (code or kind) == "insufficient_quota" else "limit"
+    if status == 400 and (kind == "invalid_request_error" or not kind and not isinstance(fields, dict)) and re.search(
+        r"Your credit balance is too low to access the Anthropic API\b", str(message), re.I
     ):
+        return "no-credit"
+    if (code or kind) == "insufficient_quota":
+        return "no-credit"
+    if status is not None:
+        if (code or kind) in ("invalid_api_key", "authentication_error", "invalid_authentication", "unauthorized"):
+            return "sign-in"
+        if not (code or kind) and re.search(r"incorrect api key|authentication|unauthorized", line, re.I):
+            return "sign-in"
+        return None
+    if re.search(r"insufficient[ _-]?(?:credits?|funds|balance)|(?:no|out of) credits?|billing[ _-]hard[ _-]limit|payment required", text, re.I):
         return "no-credit"
     if re.search(r"rate.?limit|too many requests|usage limit|quota|\b429\b", text, re.I):
         return "limit"

@@ -41,7 +41,7 @@ const REFUSED_CODES=/^(?:invalid_api_key|authentication_error|invalid_authentica
 const NO_CREDIT_CODES=/^(?:insufficient_quota)$/;
 
 // Anthropic returns this billing response as a 400 invalid_request_error without a billing code.
-const LOW_CREDIT_BALANCE=/Your credit balance is too low to access the Anthropic API\./i;
+const LOW_CREDIT_BALANCE=/Your credit balance is too low to access the Anthropic API\b/i;
 
 // THE CAUSE OF AN HTTP ANSWER, from the status first, then the provider's error.
 // body is the parsed JSON object, or null when the body was not JSON.
@@ -66,20 +66,18 @@ export function answerCause(status,body){
 // hermesFailureMessage itself: null, so the cause is left off the error.
 export function diagnosticCause(text){
   const diagnostic=String(text||'');
-  if(/context length exceeded|context_length_exceeded|maximum context length|cannot compress further|(?:model )?input exceeds (?:the )?context (?:window|limit)/i.test(diagnostic))return null;
   const line=diagnostic.replace(/\x1b\[[0-9;]*m/g,'').split(/\r?\n/).map(l=>l.trim()).filter(l=>STATUS_LINE.test(l)).at(-1);
+  if(/context length exceeded|context_length_exceeded|maximum context length|cannot compress further|(?:model )?input exceeds (?:the )?context (?:window|limit)/i.test(line||diagnostic))return null;
   if(line){
     const status=Number(/\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)([45]\d\d)\b/i.exec(line)?.[1]);
-    // The line's own words stand in for the answer's body, which Hermes does not keep.
-    if(status===401||status===403)return 'refused';
-    if(status===402)return 'no-credit';
-    if(status===429)return /insufficient_quota/i.test(diagnostic)?'no-credit':'busy';
-    if(status===400&&LOW_CREDIT_BALANCE.test(line))return 'no-credit';
-    if(status<500&&/invalid_api_key|incorrect api key|authentication|unauthorized/i.test(diagnostic))return 'refused';
-    if(status<500&&/insufficient_quota/i.test(diagnostic))return 'no-credit';
-    return 'unavailable';
+    const field=name=>new RegExp(`["']${name}["']\\s*:\\s*["']([a-z0-9_]+)["']`,'i').exec(line)?.[1];
+    const type=field('type')||/\b([a-z_]+_error)\b/i.exec(line)?.[1];
+    const code=field('code')||(!type&&/(?<![\w-])insufficient_quota(?![\w-])/i.test(line)?'insufficient_quota':undefined);
+    const cause=answerCause(status,{error:{type:type||(status===400&&LOW_CREDIT_BALANCE.test(line)?'invalid_request_error':undefined),code,message:line}});
+    if(cause==='unavailable'&&status<500&&!type&&!code&&/incorrect api key|authentication|unauthorized/i.test(line))return 'refused';
+    return cause;
   }
-  if(/insufficient_quota|insufficient credits/i.test(diagnostic))return 'no-credit';
+  if(/\binsufficient_quota\b|insufficient credits/i.test(diagnostic))return 'no-credit';
   if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
   if(/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i.test(diagnostic))return 'refused';
   return 'unavailable';

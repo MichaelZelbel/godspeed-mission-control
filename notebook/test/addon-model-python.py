@@ -170,7 +170,10 @@ class HermesDidNotLoadTests(unittest.TestCase):
             ("HTTP 429 insufficient_quota for secret-account", "no-credit"),
             ("HTTP 429 usage limit for secret-account", "limit"),
             ("HTTP 429 insufficient credits for secret-account", "limit"),
-            ("HTTP 400 Your credit balance is too low to access the Anthropic API. secret-account", "no-credit"),
+            ("HTTP 400 Your credit balance is too low to access the Anthropic API secret-account", "no-credit"),
+            ("HTTP 400 different_error Your credit balance is too low to access the Anthropic API", None),
+            ("HTTP 429 insufficient_quota\nHTTP 429 rate_limit_exceeded", "limit"),
+            ("HTTP 429 insufficient_quota_override", "limit"),
             ("HTTP 503 insufficient_quota for secret-account", None),
         ]:
             with self.subTest(diagnostic=diagnostic):
