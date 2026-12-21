@@ -139,3 +139,21 @@ for(const check of ['promises','dates']){
   assert.ok(errors.mock.calls.some(({arguments:[message]})=>message.includes('Your '+check+' could not be checked today.')&&message.includes('Configured voice check failed: '+word)&&message.includes('Fictional repair write failure')));
  });
 }
+
+for(const operation of ['lookup','write']){
+ test('a failed unread-promises repair '+operation+' still saves the brief',async t=>{
+  const {store,query}=fixture(null);
+  t.after(()=>fs.rmSync(store.root,{recursive:true,force:true,maxRetries:5}));
+  fs.mkdirSync(path.join(store.root,'work'),{recursive:true});
+  fs.writeFileSync(path.join(store.root,'work','promises'),'not a directory');
+  const method=operation==='lookup'?'get':'saveAsync',original=store[method];
+  t.mock.method(store,method,function(table,value,...rest){
+   const id=operation==='lookup'?value:value?.id;
+   if(table==='work_items'&&id?.startsWith('repair-brief-unread-'))throw Error('Fictional repair '+operation+' failed');
+   return original.call(this,table,value,...rest);
+  });
+  const errors=t.mock.method(console,'error',()=>{});
+  assert.equal(await brief(store,query,'brief-unread-repair-failed'),'Your promises could not be checked today.\n\n'+OK);
+  assert.ok(errors.mock.calls.some(({arguments:[message]})=>message.includes('ENOTDIR')&&message.includes('Fictional repair '+operation+' failed')));
+ });
+}

@@ -10,6 +10,8 @@ import {createRequire} from 'node:module';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {dueCommand,dueRows,localDay} from '../core/native-due.mjs';
 import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing,SOURCES_CHANGED} from '../core/briefing.mjs';
+import {useMailApi} from '../core/brief-mail.mjs';
+import {addItems,saveBriefSource,writeStatus} from '../core/brief-items.mjs';
 import {words} from '../core/brief-words.mjs';
 import {asDraft} from './brief-draft.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
@@ -202,7 +204,7 @@ for(const change of ['edit','closure','addition','read failure']){
   };
   await assert.rejects(briefing({id:'brief-date-snapshot'},{store,query:current,provider:writer,now}),
    error=>error.code===SOURCES_CHANGED&&error.changed.includes(change==='edit'?'deadlines:'+original.id:'deadlines')&&
-    (change==='read failure'?error.unavailableDates==='Fictional deadline read failure after drafting':error.unavailableDates===undefined));
+    (change==='read failure'?error.dateReadError==='Fictional deadline read failure after drafting':error.dateReadError===undefined));
   assert.equal(sentNotes(store).length,0);
  });
 }
@@ -253,12 +255,30 @@ for(const outage of [null,'promises','dates']){
  test('writer coverage lines follow the actual check outcomes with '+(outage??'neither check')+' unavailable',async t=>{
   const fixture=berlin(t),{store,query}=fixture;
   if(outage)failCoverage(outage,fixture,t);
+  const now=new Date(),day=today();
+  const source=saveBriefSource(store,{id:'gmail',kind:'mail',label:'Gmail'});
+  t.after(useMailApi({gmailState:()=>({connected:true,kind:'gmail',address:'me@example.invalid'})}));
+  const status=(source,kind)=>({source,kind,ok:true,count:1,collected_at:now.toISOString()});
+  writeStatus(store.root,{gmail:status('gmail','mail'),linkedin:status('linkedin','linkedin')});
+  const link='https://coverage.invalid/story';
+  addItems(store.root,{source,day,now,items:[{link,what:'A fictional request.',at:now.toISOString()},{ref:'unlinked',from:'Fictional sender',what:'Another fictional request.',at:now.toISOString()}]});
   const claims=['promises','dates'].map(check=>words('en','coverage.'+check));
-  const writer=async input=>input.kind==='brief-verification'?provider(input):
-   asDraft(['One fictional step is ready for you today.',...claims,'Next: walk 20 minutes after lunch.'].join('\n\n'));
-  const result=await briefing({id:'brief-writer-coverage'},{store,query,provider:writer});
+  const writer=async input=>{
+   if(input.kind==='brief-verification')return provider(input);
+   const item=input.context.items.find(item=>item.link===link);
+   const unlinked=input.context.items.find(item=>item.from==='Fictional sender');
+   assert.ok(item&&unlinked);
+   return {main:[],world:[],triage:[item,unlinked].map(({id},index)=>({
+    id,disposition:'reply',reason:'A fictional request.',reply:claims[index],
+   })),day:[
+    {text:'One fictional step is ready for you today.\nNext: walk 20 minutes after lunch.',cites:[]},
+    ...claims.flatMap(text=>[{text,cites:[item.id]},{text,cites:[unlinked.id]}]),
+   ]};
+  };
+  const result=await briefing({id:'brief-writer-coverage'},{store,query,provider:writer,now});
   const content=sentNote(store,result).content;
-  assert.deepEqual(content.split('\n').filter(line=>claims.includes(line)),outage?[words('en','coverage.'+outage)]:[]);
+  for(const claim of claims)assert.equal(content.split(claim).length-1,claim===words('en','coverage.'+outage)?1:0);
+  assert.ok(!content.includes(link));
   assert.match(content,/^Next: walk/m);
  });
 }

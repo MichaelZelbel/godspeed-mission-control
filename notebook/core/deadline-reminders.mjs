@@ -1,5 +1,5 @@
 import {hash} from './records/store.mjs';
-import {dueCommand,dueDelivered,skippedSelfChecks} from './native-due.mjs';
+import {dueCommand,dueDelivered,skippedSelfChecks,CHECK_NEEDS_LOOK} from './native-due.mjs';
 import {personalOperation} from './personal-operations.mjs';
 import {visibleRows} from './visibility.mjs';
 import {briefLanguage,dayInWords} from './brief-language.mjs';
@@ -27,7 +27,7 @@ export function remind(job,{store,query,notices},now=Date.now()){
  let checkFailure;
  if(query.rows('deadlines').some(d=>d.native_file)){
   let output;
-  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==3||!error.checkCompleted)checkFailure=reportCheckFailure(store,error,notices,now);}
+  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==CHECK_NEEDS_LOOK||!error.checkCompleted)checkFailure=reportCheckFailure(store,error,notices,now);}
   if(Array.isArray(notices))notices.push(...skippedSelfChecks(output));
  }
  for(const d of query.rows('deadlines').filter(d=>d.status==='open'&&!d.native_file&&d.completion_check?.type==='note-contains')){

@@ -15,7 +15,7 @@
 // never writes them and the renderer never cuts them; the gate (briefing.mjs codeGate) requires them
 // word for word, as the last lines, and judges the rest of the note without them.
 import {createRequire} from 'node:module';
-import {words,wordTable} from './brief-words.mjs';
+import {words,wordTable,isCoverageLine} from './brief-words.mjs';
 import {dayAndMonth} from './brief-language.mjs';
 import {dayOf} from './trackers.mjs';
 import {readStatus,briefSources,observedStateOn,collectedOn,WATCH_SOURCE} from './brief-items.mjs';
@@ -108,9 +108,6 @@ export function closingErrors(text,block){
 
 // Ignore the program's coverage, closing, observed-state and late lines when comparing two notes.
 const OPENINGS=(()=>{const out=new Set();for(const code of Object.keys(wordTable.late||{})){for(const [key,mark] of [['closing.read','{list}'],['closing.not-read','{list}'],['late','{due}']]){const t=wordTable[key]?.[code];if(t){const o=t.split(mark)[0].trim();if(o)out.add(o);}}}return [...out];})();
-export const COVERAGE_KEYS=Object.freeze({promises:'coverage.promises',dates:'coverage.dates'});
-const COVERAGE_LINES=new Set(Object.values(COVERAGE_KEYS).flatMap(key=>Object.values(wordTable[key])));
-export const isCoverageLine=line=>COVERAGE_LINES.has(line.trim());
 export function withoutProgramLines(text){
  const paragraphs=linesOf(text).filter(line=>{const t=line.trim();return !(t.startsWith(PREFIX)||OPENINGS.some(o=>t.startsWith(o)));}).join('\n').trim().split(/\n{2,}/);
  const body=paragraphs.findIndex(paragraph=>!isCoverageLine(paragraph));

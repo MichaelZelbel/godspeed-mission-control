@@ -47,6 +47,7 @@ function textOf(error){
 // 5xx no answer), then the cause the AI's boundary set (ai-outcome.mjs), then the words. nothingRead:
 // none of the brief's sources could be read today, the kind when the error itself says nothing more.
 export function failureKind(error,{nothingRead=false}={}){
+ if(error?.dateReadError!==undefined)return 'failed';
  const status=Number(error?.aiStatus??error?.status);
  if(status===402)return 'ai-credit';
  if(status===401||status===403)return 'ai-key';

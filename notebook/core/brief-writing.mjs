@@ -26,6 +26,7 @@
 // Pure: no AI, no files but the instruction, no clock. briefing.mjs calls these in its writer loop.
 import fs from 'node:fs';
 import {withoutReleaseDateField} from './brief-language.mjs';
+import {hasCoverageLine,isCoverageLine} from './brief-words.mjs';
 import {checkDraft,MAX_MAIN} from './brief-shape.mjs';
 import {plainText} from './brief-items.mjs';
 import {RELEASE_EXCERPT_LIMIT} from './brief-publication.mjs';
@@ -348,7 +349,7 @@ export function triageOf(draft,items=[]){
 export function suggestedReplies(triage,items=[]){
  const byId=new Map(arr(items).map(item=>[String(item.id),item]));
  const sender=item=>{const from=String(item?.from||'').replace(/\s*<[^>]*>\s*/g,' ').replace(/["']/g,'').trim();return from||String(item?.from||item?.source||'');};
- return [...triage.entries.values()].filter(entry=>entry.reply&&REPLY_DISPOSITIONS.includes(entry.disposition))
+ return [...triage.entries.values()].filter(entry=>entry.reply&&!hasCoverageLine(entry.reply)&&REPLY_DISPOSITIONS.includes(entry.disposition))
   .sort((a,b)=>REPLY_DISPOSITIONS.indexOf(a.disposition)-REPLY_DISPOSITIONS.indexOf(b.disposition))
   .slice(0,MAX_REPLIES).map(entry=>({id:entry.id,reply:entry.reply,from:sender(byId.get(entry.id))||entry.id}));
 }
@@ -384,9 +385,13 @@ export function cutDraft(draft,{items=[],notebookIds=[],labels,limit,likelihoods
  const keep=cites=>arr(cites).map(String).filter(id=>ids.has(id));
  const main=arr(draft.main).filter(m=>m&&typeof m==='object'&&!noisy(m.happened?.cites))
   .map(m=>({...m,happened:{...(m.happened||{}),cites:keep(m.happened?.cites)}})).filter(m=>ok({main:[m]})).slice(0,MAX_MAIN);
- const world=arr(draft.world).filter(l=>l&&typeof l==='object'&&!noisy(l.cites))
+ const readable=l=>l&&typeof l==='object'&&!noisy(l.cites);
+ const withoutCoverage=l=>hasCoverageLine(l.text)?
+  {...l,quiet:false,text:l.text.split(/\r?\n/).filter(text=>!isCoverageLine(text)).join('\n').trim()}:l;
+ const world=arr(draft.world).filter(readable).map(withoutCoverage)
   .map(l=>({...l,cites:keep(l.cites),quiet:!!l.quiet&&!partialArea(areas,l.area)})).filter(l=>(str(l.text)||l.quiet)&&ok({world:[l]}));
- const day=arr(draft.day).filter(l=>l&&typeof l==='object'&&!noisy(l.cites)).map(l=>({...l,cites:keep(l.cites)})).filter(l=>str(l.text)&&ok({day:[l]}));
+ const day=arr(draft.day).filter(readable).map(withoutCoverage)
+  .map(l=>({...l,cites:keep(l.cites)})).filter(l=>str(l.text)&&ok({day:[l]}));
  const cut={main,world,day,more:draft.more,triage:arr(draft.triage)};
  while(cut.main.length&&checkDraft(cut,opts).length)cut.main.pop();
  return cut.main.length||cut.world.length||cut.day.length?cut:null;

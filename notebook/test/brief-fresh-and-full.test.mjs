@@ -3,6 +3,7 @@ import {Store} from '../core/records/store.mjs';import {QueryService} from '../c
 import {hash} from '../core/records/store.mjs';
 import {newsWindow,classify,thinCheck,MAX_GAP_DAYS} from '../core/briefing-news.mjs';import {draftItems,applyFindings} from '../core/briefing-cut.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
+import {words} from '../core/brief-words.mjs';
 import {sentBrief} from '../core/brief-sent.mjs';
 import {jsonWriter} from './brief-draft.mjs';
 import {WRITER_OUTPUT_TOKENS,THINKING_TOKENS} from '../core/brief-writing.mjs';
@@ -73,6 +74,17 @@ test('a flagged sentence with no usable rewrite is dropped alone, never its item
  assert.match(note.content,/^1\. Your 10:00 call clashes with the fictional dentist visit\.$/m);
  assert.match(note.content,/^2\. The fictional sales pause needs your decision by Friday\. Say whether the pause goes ahead\.$/m);
  assert.deepEqual(receipt('brief-repair').changes.map(c=>c.action),['drop-sentence','rewrite']);
+});
+
+test('sentence repair cannot insert either check coverage notice inside a numbered item',async()=>{
+ const {store,query}=workspace('repair-coverage');
+ const {note,calls,receipt}=await run(store,query,{write:()=>TENTH,check:readerNits,repair:input=>({
+  sentence:words('en',input.context.sentence.startsWith('He')?'coverage.promises':'coverage.dates'),
+ })});
+ assert.equal(calls.filter(call=>call.kind==='brief-sentence-repair').length,2);
+ assert.deepEqual(receipt('brief-repair').changes.map(change=>change.action),['drop-sentence','drop-sentence']);
+ assert.match(note.content,/fictional dentist visit/);
+ assert.doesNotMatch(note.content,/could not be checked today/);
 });
 
 test('a rewritten sentence the recheck still flags is dropped, and its item stays',async()=>{
@@ -242,7 +254,7 @@ for(const mode of ['green checks','date-only finding','sentence repair'])test('t
  assert.deepEqual(calls.filter(call=>call.kind==='brief-verification').slice(-2).map(call=>call.check),['source-facts','plain-words-and-delivery']);
 });
 
-for(const outcome of ['recovers','repairs one legitimate finding','rejects the alternative','declines an unauthorized source','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
+for(const outcome of ['recovers','repairs one legitimate finding','rejects the alternative','declines an unauthorized source','declines a coverage claim','has no alternative','is quiet'])test('a brief with a checked next step '+outcome+' when its recent news is missing',async t=>{
  const {store,query}=workspace('news-with-actions');
  const now=new Date('2026-12-20T08:30:00Z'),published='2026-12-20T08:07:16Z',day='2026-12-20';
  const release='https://github.com/Fiction/Tool/releases/tag/v1.0.8',other='https://maker.invalid/guides/persistent-jobs';
@@ -279,7 +291,7 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
    assert.match(input.contract,/telling the reader to look up release notes does not supply that implication/);
    // The real rescue returned a useful world line plus a broken triage list and a rewritten day.
    // Neither can replace work the brief already checked, even if the model still returns them.
-   return {world:[{text:useful,cites:[outcome==='declines an unauthorized source'?mailId:source.id]}],
+   return {world:[{text:outcome==='declines a coverage claim'?words('en','coverage.dates'):useful,cites:[outcome==='declines an unauthorized source'?mailId:source.id]}],
     day:[{text:'Next: Rewrite the schedule.',cites:[]}],triage:[{id:'unknown-mail',disposition:'reply'}]};
   }
   mailId=input.context.items.find(item=>item.link===mailLink).id;
@@ -296,7 +308,7 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
  },repair:input=>({sentence:correctsOld&&input.context.sentence===overclaim?mailLine:''})});
  const saved=receipt('brief-final-check');
  assert.equal(result.fallback,undefined);
- const incomplete=['rejects the alternative','declines an unauthorized source','has no alternative'].includes(outcome)?true:undefined;
+ const incomplete=['rejects the alternative','declines an unauthorized source','declines a coverage claim','has no alternative'].includes(outcome)?true:undefined;
  assert.equal(result.news_incomplete,incomplete);
  assert.equal(sentBrief(store.root,day).news_incomplete,incomplete);
  assert.ok(note.content.includes(next));
@@ -306,7 +318,7 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
  assert.equal(saved.has_action,true);
  assert.ok(!note.content.includes(release));
  const attempts=writes.filter(call=>call.phase==='thin-repair');
- assert.equal(attempts.length,['recovers','repairs one legitimate finding','rejects the alternative','declines an unauthorized source'].includes(outcome)?1:0);
+ assert.equal(attempts.length,['recovers','repairs one legitimate finding','rejects the alternative','declines an unauthorized source','declines a coverage claim'].includes(outcome)?1:0);
  if(outcome==='recovers'||correctsOld){
   assert.ok(note.content.includes(useful)&&note.content.includes(other));
   assert.match(note.content,/Published 20 December 09:07\. Event timing unverified\./);
@@ -320,6 +332,7 @@ for(const outcome of ['recovers','repairs one legitimate finding','rejects the a
   }
  }else if(outcome!=='is quiet'){
   assert.ok(!note.content.includes(other));
+  assert.doesNotMatch(note.content,/could not be checked today/);
   // The area without a story that passed says so in one plain line, never that a check refused one (20 December 2026).
   assert.match(note.content,/\n\nNothing new in [^\n]+ today that matters to you\.\n\nSources:/);
   assertNoErrorSentence(note.content,outcome);

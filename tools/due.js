@@ -138,6 +138,23 @@ function skippedSelfChecks(text) {
   return [...new Set(lines.filter((line) => /^due\/[^\s:]+\.md: /.test(line) && line.includes(SKIPPED)))];
 }
 
+const CHECK_PROBLEMS = 1, CHECK_NEEDS_LOOK = 3;
+const CHECK_SUMMARY = "Looked at {things} with a last day. {closed}, {problems} need a look.";
+const THINGS = [" thing", " things"], CLOSED = [" closed itself", " closed themselves"];
+const checkSummary = (things, closed, problems) => CHECK_SUMMARY
+  .replace("{things}", things + THINGS[Number(things !== 1)])
+  .replace("{closed}", closed + CLOSED[Number(closed !== 1)])
+  .replace("{problems}", problems);
+const escapePattern = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const counted = forms => "\\d+(?:" + forms.map(escapePattern).join("|") + ")";
+const CHECK_FIELDS = {"{things}": counted(THINGS), "{closed}": counted(CLOSED), "{problems}": "\\d+"};
+const checkSummaryPattern = new RegExp("^" + CHECK_SUMMARY.split(/(\{\w+\})/)
+  .map(part => CHECK_FIELDS[part] ?? escapePattern(part)).join("") + "$");
+function completedCheck(status, stdout) {
+  return [CHECK_PROBLEMS, CHECK_NEEDS_LOOK].includes(status) &&
+    checkSummaryPattern.test(stdout?.trimEnd().split(/\r?\n/).at(-1));
+}
+
 // `store` is the notebook of this mission control when the caller has one open already (the
 // notebook runs every obligation command inside its workspace lock); `files: true` asks for the
 // old files as the storage instead of the notebook's records, which is what ticket 02's own check
@@ -1163,11 +1180,10 @@ function cmdCheck(day) {
   }
   if (!only) for (const f of keep.unproven) { console.log("  " + f + " says it closes something but not what shows it, so it closes nothing."); problems++; }
   const n = only ? 1 : slugs().length;
-  console.log("Looked at " + n + " thing" + (n === 1 ? "" : "s") + " with a last day. " +
-    closed + " closed " + (closed === 1 ? "itself" : "themselves") + ", " + (problems + looks) + " need a look.");
+  console.log(checkSummary(n, closed, problems + looks));
   // 3 when the only thing wrong is files that need a look: they are said in the list, the morning
   // and the notebook, so whatever runs the check before its reminders carries on and says them.
-  return problems ? 1 : looks ? 3 : 0;
+  return problems ? CHECK_PROBLEMS : looks ? CHECK_NEEDS_LOOK : 0;
 }
 
 function stateRows(day=today(),mutate=false) {
@@ -1342,5 +1358,5 @@ return {
   recordCarried: (...a) => { let done; through(() => { done = recordCarried(...a); }, true); return done; },
 };
 }
-module.exports={createDueCommands,skippedSelfChecks};
+module.exports={createDueCommands,skippedSelfChecks,completedCheck,CHECK_NEEDS_LOOK};
 if(require.main===module)process.exit(createDueCommands().run());

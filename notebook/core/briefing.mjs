@@ -5,7 +5,7 @@ import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth,withoutReleaseTiming} from './brief-language.mjs';
-import {words,briefLimit,titleInSentence} from './brief-words.mjs';
+import {COVERAGE_KEYS,hasCoverageLine,words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {appendWorldStory,checkDraft,renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
@@ -15,7 +15,7 @@ import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,CLAIM_SCOPE,NEWS_VALUE,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest,fallbackRepairId} from './brief-sent.mjs';
-import {closingFor,closingBody,closingErrors,applyClosing,COVERAGE_KEYS,isCoverageLine,withoutProgramLines} from './brief-closing.mjs';
+import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
@@ -164,7 +164,7 @@ export function failedToday(store,now=new Date()){return sentBrief(store.root,da
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
 export function savedBriefAnswer(store,message){return asksForTodaysBrief(message)?savedBriefToday(store).note:null;}
 
-export async function briefing(job,{store,query,provider,now=new Date(),notices,unavailableDates}){
+export async function briefing(job,{store,query,provider,now=new Date(),notices,dateReadError}){
  if(job.rehearsal){
   const copy=path.join(store.state,'brief-rehearsals',randomUUID());fs.mkdirSync(copy,{recursive:true,mode:0o700});
   await store.waitForWriter();await store.withLockAsync(()=>{
@@ -205,9 +205,9 @@ export async function briefing(job,{store,query,provider,now=new Date(),notices,
   const rehearsalStore=new Store(copy,{device:store.device}),rehearsalQuery=new QueryService(rehearsalStore);
   return {...await runBriefing(job,{store:rehearsalStore,query:rehearsalQuery,provider,now,notices,promiseRoot:store.root}),rehearsal_workspace:copy};
  }
- return runBriefing(job,{store,query,provider,now,notices,unavailableDates});
+ return runBriefing(job,{store,query,provider,now,notices,dateReadError});
 }
-async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=store.root,unavailableDates}){
+async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=store.root,dateReadError}){
  // withoutAI: {kind, provider}, a brief built from the records alone because no AI answered (scripts/morning-brief.mjs).
  if(!provider&&!job.withoutAI)throw Error('Connect an assistant before writing a briefing');
  if(job.withoutAI)provider=null;
@@ -221,8 +221,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  }
  const openDeadlines=rows=>rows.filter(d=>d.status!=='closed'&&!(d.snoozed_until&&Date.parse(d.snoozed_until)>now.getTime()));
  // An empty snapshot can still gain a deadline while the writer works. A failed read has no snapshot to recheck.
- let deadlineSnapshot=null,dateFailure=unavailableDates;
- if(unavailableDates===undefined)try{
+ let deadlineSnapshot=null,dateFailure=dateReadError;
+ if(dateReadError===undefined)try{
   ({checkFailure:dateFailure}=remind({},{store,query,notices},now.getTime()));
   deadlineSnapshot=openDeadlines(visibleRows(query,'deadlines'));
  }catch(error){
@@ -246,7 +246,11 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const rehearsals=briefRehearsals(visibleRows(query,'job_receipts'));
  const zone=installationZone(store),today=dayOf(now,zone);
  if(!job.rehearsal)pruneSentBriefs(promiseRoot,today);
- if(unread.length){const id='repair-brief-unread-'+today;if(!store.get('work_items',id))await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing of '+today+' could not read the promises or the dates',state:'needs_review',job_id:job.id,brief_day:today,error:unread.join('; '),check:'The next morning briefing reads the promises and the dates',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
+ if(unread.length){
+  const id='repair-brief-unread-'+today;
+  try{if(!store.get('work_items',id))await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing of '+today+' could not read the promises or the dates',state:'needs_review',job_id:job.id,brief_day:today,error:unread.join('; '),check:'The next morning briefing reads the promises and the dates',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
+  catch(error){console.error('Could not keep a repair for unread brief sources: '+unread.join('; ')+'. '+diagnosticReason(error));}
+ }
  const previousNotes=[...visibleRows(query,'notes').filter(n=>n.source_app==='morning-brief').slice(-3),...sentAsNotes(promiseRoot,today)].sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).slice(-3);
  const dayNotes=notesAboutDay(visibleRows(query,'notes'),today,now.getTime());
  // One language for the whole note, and each date's weekday, decided here (brief-language.mjs).
@@ -359,8 +363,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
     if(deadlineSnapshot===null)continue;
     try{rows=visibleRows(query,type);}
     catch(error){
-     const unavailableDates=diagnosticReason(error);
-     throw Object.assign(sourcesChanged([type],'Could not recheck dates before saving the brief: '+unavailableDates),{unavailableDates});
+     const dateReadError=diagnosticReason(error);
+     throw Object.assign(sourcesChanged([type],'Could not recheck dates before saving the brief'),{dateReadError});
     }
     if(hash(ids(selected))!==hash(ids(openDeadlines(rows))))changed.push(type);
    }else rows=visibleRows(query,type);
@@ -691,14 +695,6 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const missing=context.due_lines.filter(line=>!text.split(/\r?\n/).some(l=>l.trim()===line));
   return missing.length?text.trimEnd()+'\n\n'+missing.join('\n'):text;
  };
- const cleanWriterCoverage=text=>{
-  if(!text.split(/\r?\n/).some(isCoverageLine))return text;
-  const strip=part=>part.split('\n').filter(line=>!isCoverageLine(line)).join('\n').replace(/\n{3,}/g,'\n\n');
-  // The checked contribution sits before its notebook link and must stay verbatim.
-  const c=context.contribution,linkAt=c?text.lastIndexOf(c.link):-1;
-  const at=linkAt<0?-1:text.lastIndexOf(c.content,linkAt);
-  return (at<0?strip(text):strip(text.slice(0,at))+c.content+strip(text.slice(at+c.content.length))).trim();
- };
  // The writer's own lines: a "Next:" line the program put there is not the writer's, and no verb
  // request is ever about it.
  const ownNext=text=>String(text||'').split(/\r?\n/).filter(l=>![decisionNext(),goalNext()].includes(l.trim())).join('\n');
@@ -736,13 +732,13 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
    // read as a check's is (readAnswer): an answer with no {sentence} drops the sentence, as an empty one does.
    try{
     const value=readAnswer(raw,'sentence').value;
-    if(typeof value?.sentence!=='string'||!value.sentence.trim())return '';
+    if(typeof value?.sentence!=='string'||!value.sentence.trim()||hasCoverageLine(value.sentence))return '';
     const lines=text.split(/\r?\n/),line=lines.findIndex(row=>row.includes(sentence));
     const after=lines[line+1]?.startsWith(shapeLabels.happened+'. ')?lines[line+1]:'';
     const isRelease=[...((lines[line]||'')+after).matchAll(/\[(\d+)\]/g)].some(([,n])=>rendered?.releaseLabels?.[n]);
     const prose=isRelease?releaseText(value.sentence):value.sentence;
     const replacement=cutUnknownHealth(prose,'sentence',health).text;
-    if(!replacement.trim())return '';
+    if(!replacement.trim()||hasCoverageLine(replacement))return '';
     const labels=timingLabels(rendered);
     const tags=[...sentence.matchAll(/\[(\d+)\]/g)].filter(([,n])=>labels[n]).map(([tag])=>tag);
     return [replacement,...new Set(tags.filter(tag=>!replacement.includes(tag)))].join(' ');
@@ -750,7 +746,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   };
   const settle=async(source,list,rewrite)=>{
    const applied=await applyFindings(source,list,{protectedLines:protectedLines(),voice,rewrite});changes.push(...applied.changes);
-   const cut=cutRefused(cleanWriterCoverage(applied.text),voice,protectedLines());changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
+   const cut=cutRefused(applied.text,voice,protectedLines());changes.push(...cut.cut.map(c=>({action:'cut-rule',sentence:c.sentence,refusals:c.refusals})));
    const program=cutProgramRefusals(restoreRequired(cut.text).text);changes.push(...program.cut.map(sentence=>({action:'cut-program',sentence})));
    const next=restoreNext(program.text);
    const restored=rendered?givenLinks(next,rendered.links,shapeLabels.sources,rendered.prefixes,timingLabels(rendered)).text:next;
@@ -791,7 +787,6 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const c=context.contribution,contributionLines=c?[{text:c.content,cites:[String(c.id)]},c.link]:[];
   const full=assemble(parsed,{before:[agenda.line,context.done_line],after:[context.cycle_heads_up,context.charm_line,next,...context.due_lines,...misses.map(m=>m.line),...contributionLines],replies,replyLine,noise:triage.noise,leftOut:bounded.left_out});
   const out=renderBrief(full,{items:renderItems,labels:shapeLabels,limit});
-  out.text=cleanWriterCoverage(out.text);
   const lines=out.text.split('\n'),at=lines.indexOf(shapeLabels.sources+':'),said=replies.map(replyLine),more=shapeLabels.more.replace('{n}',String(full.more+out.dropped));
   const exempt=lines.filter((line,i)=>(at>=0&&i>=at)||line===shapeLabels.reply||line===more||said.some(start=>line.startsWith(start)));
   // prefixes: the labels the program writes before a line's own words, which a repair can leave alone with its tags.
@@ -1078,7 +1073,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  await store.waitForWriter();
  // A draft whose sources changed while it was written is not saved: a receipt says what changed, and the
  // routine writes the brief once more from fresh sources (scripts/morning-brief.mjs).
- const dropped=error=>store.saveAsync('job_receipts',{kind:'brief-sources-changed',job_id:job.id,state:'dropped',changed:(error.changed||[]).slice(0,20),...(error.unavailableDates!==undefined?{error:error.message}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()}).catch(()=>{});
+ const dropped=error=>store.saveAsync('job_receipts',{kind:'brief-sources-changed',job_id:job.id,state:'dropped',changed:(error.changed||[]).slice(0,20),...(error.dateReadError!==undefined?{error:error.message+': '+error.dateReadError}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()}).catch(()=>{});
  let suppressed=false;try{await store.withLockAsync(()=>{if(store.get('notifications',key)){suppressed=true;return;}checkCurrentSources();const findings=context.watch_findings.filter(f=>f.link&&citedLinks.has(f.link)).map(f=>store.get('watch_findings',f.id)).filter(f=>f?.status==='pending'),entry=context.contribution?store.get('lead_entries',context.contribution.id):null;if(entry&&(readChanged('lead_entries',contribution,entry)||entry.status!=='ready'||!visibleRows(query,'notes').some(n=>n.id===entry.note_id&&n.content===entry.content)))throw sourcesChanged(['lead_entries:'+entry.id],'The contribution changed during briefing checks; preserve it and retry later');saveSentBrief(store.root,sentRecord);try{store.commit([...(fallback&&!fallback.person_fixable?[store.prepare('work_items',{id:fallbackRepairId(job.id,fallback.day),kind:'repair',title:'Repair the morning briefing of '+fallback.day+': only the short fallback went out',state:'needs_review',job_id:job.id,brief_day:today,refusals:digest(fallback.refusals),cut:sentenceDigest(fallback.cut),draft_hash:fallback.draft_hash,error:digest(fallback.refusals).kinds.join('; '),check:'The next morning briefing is written in full',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3})]:[]),store.prepare('notifications',{id:key,brief_day:today,verification_id:check.id,status:'ready'}),...findings.map(f=>store.prepare('watch_findings',{status:'shown',shown_at:new Date().toISOString(),channel:'brief',delivery_brief_day:today},f)),...(entry?[store.prepare('lead_entries',{status:'queued',brief_queued_at:new Date().toISOString(),delivery_brief_day:today},entry)]:[])]);}catch(error){forgetSentBrief(store.root,today);throw error;}});}catch(error){if(error?.code===SOURCES_CHANGED)await dropped(error);throw error;}
  if(suppressed)return {verified:true,silent:true};
  // After it is sent: its options are kept for the person's answer (brief-options.mjs), and the world stories

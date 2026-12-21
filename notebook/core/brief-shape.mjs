@@ -15,6 +15,7 @@
 // Labels come from the brief's language table, given as an object. Keys: happened, means, judgment,
 // options, cost, risk, recommendation, option, sources, more (with {n}), quiet, reply. The module
 // adds the punctuation around them (a full stop after "What happened"), so a label is a bare word.
+import {hasCoverageLine} from './brief-words.mjs';
 import {isVerifiedDevelopment} from './brief-publication.mjs';
 import {withoutReleaseTiming} from './brief-language.mjs';
 
@@ -80,6 +81,7 @@ export function checkDraft(draft, {items = [], labels, limit, likelihoods} = {})
   world.forEach((w, k) => { texts.push(w?.area, w?.text); checkCites('World line ' + (k + 1), w?.cites); });
   day.forEach((d, k) => { texts.push(d?.text); checkCites('Day line ' + (k + 1), d?.cites); });
   if (typeof draft.more === 'string') texts.push(draft.more);
+  if (texts.some(hasCoverageLine)) errors.push('Leave check coverage notices to the program.');
   if (texts.some(t => ADDRESS.test(String(t ?? '')))) errors.push('Write no web address (http or www) anywhere; the program adds every link from the cited items.');
   if (texts.some(t => String(t ?? '').includes('\u2014'))) errors.push('Write no em dash; use a comma, a colon or a full stop.');
   const max = cap(limit ?? DEFAULT_LIMIT);

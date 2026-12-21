@@ -12,6 +12,11 @@ delete TABLE._about;
 export const WORD_KEYS=Object.freeze(Object.keys(TABLE));
 export const wordTable=TABLE;
 
+export const COVERAGE_KEYS=Object.freeze({promises:'coverage.promises',dates:'coverage.dates'});
+const COVERAGE_LINES=new Set(Object.values(COVERAGE_KEYS).flatMap(key=>Object.values(wordTable[key])));
+export const isCoverageLine=line=>COVERAGE_LINES.has(line.trim());
+export const hasCoverageLine=text=>typeof text==='string'&&text.split(/\r?\n/).some(isCoverageLine);
+
 // A title the program puts inside one of its own sentences, without the title's own closing sentence
 // mark (#1533). People often type a goal as a sentence, "Follow the news about personal AI.", and the
 // brief then read "One of your saved goals is Follow the news about personal AI.." and "Next: Ask

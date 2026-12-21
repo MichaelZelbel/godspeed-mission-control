@@ -2,8 +2,8 @@ import {createRequire} from 'node:module';import {spawnSync} from 'node:child_pr
 import {localPath} from './local-path.mjs';
 import {copyOldReminders,writable} from './due-copy.mjs';
 import {zonedToUtc,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
-const {createDueCommands,skippedSelfChecks}=createRequire(import.meta.url)('../../tools/due.js');
-export {skippedSelfChecks};
+const {createDueCommands,skippedSelfChecks,completedCheck,CHECK_NEEDS_LOOK}=createRequire(import.meta.url)('../../tools/due.js');
+export {skippedSelfChecks,CHECK_NEEDS_LOOK};
 // Every reminder with a day attached, as a row of the notebook: out of the records, through the
 // program that owns them (tools/due.js on the notebook's store, #90). A file an older version left
 // in due/ that that program cannot read is 'needs-a-look', never closed (9 October 2026: an
@@ -49,7 +49,7 @@ export function dueCommand(store,args,{copy:alsoCopy=true}={}){
  // What the child wrote, for the reader that is about to ask this store for it.
  store.scan(true);
  if(run.error||run.status!==0){
-  const checkCompleted=args[0]==='check'&&!run.error&&[1,3].includes(run.status)&&/^Looked at \d+ things? with a last day\. \d+ closed (?:itself|themselves), \d+ need a look\.$/.test(run.stdout?.trimEnd().split(/\r?\n/).at(-1));
+  const checkCompleted=args[0]==='check'&&!run.error&&completedCheck(run.status,run.stdout);
   const stopped=run.error?.code==='ETIMEDOUT'?'the check ran out of time':run.error?.message||(run.signal?'the check was stopped ('+run.signal+')':null);
   const reason=stopped||run.stderr||run.stdout||'Obligation command failed';
   const checkInterruption=args[0]==='check'&&!checkCompleted?(stopped||run.stderr||'the check stopped before finishing (exit '+run.status+')'):undefined;

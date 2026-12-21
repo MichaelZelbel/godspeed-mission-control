@@ -148,21 +148,25 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
  let query=notebookQuery(store,env);
  const ai=withoutAI?null:provider||notebookProvider(store,env);
- let notices=[],result,unavailableDates;
+ let notices=[],result;
  const job={id:'morning-brief',kind:'morning-brief'};
  const write=async options=>{
- // A SOURCE THAT CHANGED WHILE THE BRIEF WAS WRITTEN (19 December 2026): the brief is written once more,
- // from fresh sources, and only a second such failure is the day's failure. Nothing of the first draft was
- // saved or sent (core/briefing.mjs saves it only after its sources are checked, under the writer lock),
- // and a receipt says what changed. A first writing that took longer than RETRY_WITHIN_MS is not repeated:
- // the routine stops a run after 55 minutes (godspeed_routines.py, LIMIT), and a brief takes a few.
+ // The writer lock keeps a draft with changed sources from being sent. Retry with fresh sources
+ // within the routine's time budget. If the factual retry also loses its deadline snapshot,
+ // build one last factual brief without dates so an intermittent read cannot keep it from going out.
+ let dateReadError;
  for(let attempt=0;;attempt++){
   const started=Date.now();
-  try{result=await briefing({...job,...options},{store,query,provider:options.withoutAI?null:ai,now,notices,unavailableDates});return null;}
+  try{result=await briefing({...job,...options},{store,query,provider:options.withoutAI?null:ai,now,notices,dateReadError});return null;}
   catch(error){
-   if(error?.unavailableDates!==undefined){unavailableDates=error.unavailableDates;console.error(error.message);}
-   if(attempt||error?.code!==SOURCES_CHANGED||Date.now()-started>RETRY_WITHIN_MS)throw error;
-   if(error.unavailableDates===undefined)console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
+   const failedDates=error?.dateReadError;
+   if(failedDates!==undefined)console.error(error.message+': '+failedDates);
+   if(error?.code!==SOURCES_CHANGED||Date.now()-started>RETRY_WITHIN_MS)throw error;
+   if(attempt){
+    if(attempt!==1||!options.withoutAI||failedDates===undefined)throw error;
+    dateReadError=failedDates;
+   }
+   if(failedDates===undefined)console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
    // A brief another run saved meanwhile is the day's, and that run delivered it.
    const meanwhile=savedBriefToday(store,now);
    if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?String(meanwhile.note.content||''):'',notices};
@@ -194,12 +198,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  }
  if(kind&&!done&&!result){
   query=notebookQuery(store,env);notices=[];
-  try{done=await write({withoutAI:{kind,provider:PERSON_FIXABLE.has(kind)?providerLabel(store.root,env):null}});}
-  catch(error){
-   if(unavailableDates===undefined||error?.unavailableDates!==undefined)throw error;
-   const reason=String(error?.message||error).split(/\r?\n/)[0].slice(0,140);
-   throw Error('The brief could not be saved after a date read failure: '+unavailableDates.slice(0,140)+'. '+reason,{cause:error});
-  }
+  done=await write({withoutAI:{kind,provider:PERSON_FIXABLE.has(kind)?providerLabel(store.root,env):null}});
   if(result)result={...result,without_ai:kind};
  }
  if(done)return done;

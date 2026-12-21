@@ -93,6 +93,26 @@ test('each refusal comes back for its own bad draft', () => {
   assert.match(check(null)[0], /JSON object/);
 });
 
+test('coverage notices are refused in fields that receive labels or citations', () => {
+  const fields = [
+    d => [d.main[0], 'headline'],
+    d => [d.main[0].happened, 'text'],
+    d => [d.main[0].means, 'text'],
+    d => [d.main[0].means, 'likelihood'],
+    ...['text', 'cost', 'risk'].map(key => d => [d.main[0].options[0], key]),
+    ...['why', 'when'].map(key => d => [d.main[0].recommend, key]),
+    d => [d.world[0], 'area'],
+    d => [d.world[1], 'text'],
+    d => [d.day[0], 'text'],
+  ];
+  for (const field of fields) {
+    const draft = sample();
+    const [row, key] = field(draft);
+    row[key] = 'Your promises could not be checked today.';
+    assert.ok(check(draft).includes('Leave check coverage notices to the program.'), key);
+  }
+});
+
 test('main items alone over the limit are refused', () => {
   const d = sample();
   d.main[0].happened.text = 'word '.repeat(1300);
