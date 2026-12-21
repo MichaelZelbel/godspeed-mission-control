@@ -1327,12 +1327,22 @@ class H(BaseHTTPRequestHandler):
         if MODE == "html":
             b = b"<html>not json</html>"
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(b); return
+        if MODE == "trickle":
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", "100000"); self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b" "); self.wfile.flush(); time.sleep(1)
+            except Exception:
+                pass
+            return
         if MODE == "hang":
             time.sleep(40); return
         if MODE == "malformed":
             rows = [{"type": "past_chats", "id": ["x"], "title": "bad id"},
                     {"type": "past_chats", "id": "row-aaa", "title": 7, "snippet": None, "at": 20261219, "machine": None, "tool": ["t"], "project": None},
                     {"type": "other", "id": "row-bbb"}, "junk"]
+        elif MODE == "full":
+            rows = [{"type": "past_chats", "id": "far-%d" % i, "title": "neighbour %d" % i, "snippet": "something unrelated %d" % i, "at": "2026-11-01T10:00:00", "machine": "other", "tool": "codex", "project": ""} for i in range(24)]
         elif MODE == "lettermint":
             rows = [{"type": "past_chats", "id": "row-lm", "title": "imprint", "snippet": "Should I use Lettermint for my imprint address? No", "at": "2026-12-17T09:00:00", "machine": "testbox", "tool": "claude-code", "project": ""}]
         else:
@@ -1460,6 +1470,27 @@ S107="$(nbsearch "$STUB_URL" Impressum)"
 stop_stub
 echo "$S107" | grep -q "footer is broken" && echo "$S107" | grep -q "legal notice" && echo "$S107" | grep -q "found, showing" \
   && ok "107 a row the notebook did not return is added from the files" || bad "107 unindexed row missing" "$S107"
+
+# 107b. With a full list of 24 weak neighbours, the unindexed exact row still shows in the default output.
+cat >> "$G90/prompts/archive/2026-12.jsonl" <<'EOF'
+{"id": "row-new", "at": "2026-12-21T09:00:00", "machine": "testbox", "tool": "claude-code", "text": "which delivery service should I take", "answer": "I recommended Clevvermail for the Zustelladresse."}
+EOF
+start_stub full
+S107b="$(nbsearch "$STUB_URL" Zustelladresse)"
+stop_stub
+echo "$S107b" | grep -q "Clevvermail" && echo "$S107b" | grep -q "neighbour 0" \
+  && ok "107b an exchange the notebook has not indexed is shown even when the notebook returns 24 other rows" \
+  || bad "107b the unindexed exact row fell below the cut" "$S107b"
+
+# 104b. A server that trickles one byte a second is still given up on after 8 seconds in total.
+start_stub trickle
+T0=$(date +%s)
+S104b="$(nbsearch "$STUB_URL" Impressum)"
+T1=$(date +%s)
+stop_stub
+echo "$S104b" | head -1 | grep -qi "did not answer" && [ $((T1-T0)) -le 12 ] && [ $((T1-T0)) -ge 7 ] \
+  && ok "104b a trickling notebook is cut off by the total 8 second deadline" \
+  || bad "104b trickle not cut off in time ($((T1-T0)) s)" "$S104b"
 
 # 108. No stand-in notebook is left running.
 [ -z "$STUB_LEAK" ] && ok "108 no stand-in notebook was left running" || bad "108 stand-in notebook still ran:$STUB_LEAK"

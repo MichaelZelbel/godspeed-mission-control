@@ -1721,12 +1721,27 @@ def cmd_search(godspeed, terms, limit):
         print_library(lib, limit)
 
     local = {}
-    wanted = set(r["id"] for r in nb_rows[:limit])
+    wanted = set(r["id"] for r in nb_rows)
     if wanted:
         for r in all_rows(godspeed):
             if r.get("id") in wanted:
                 local[r["id"]] = r
-    shown = [(local.get(r["id"]), r) for r in nb_rows] + [(h[2], None) for h in extra]
+
+    def nb_has_words(nb):
+        lr = local.get(nb["id"])
+        hay = ((lr.get("text", "") + "\n" + lr.get("answer", "")) if lr
+               else nb["title"] + "\n" + nb["snippet"]).lower()
+        return any(x in hay for x in low)
+
+    # Meaning search always fills its list with weaker neighbours, so an exchange saved a few
+    # minutes ago that the notebook has not indexed yet would fall below the cut. Order: the
+    # notebook's rows that hold the words, then local rows holding EVERY word that the notebook
+    # did not return, then the notebook's other rows, then the remaining local word matches.
+    with_words = [(local.get(r["id"]), r) for r in nb_rows if nb_has_words(r)]
+    without = [(local.get(r["id"]), r) for r in nb_rows if not nb_has_words(r)]
+    exact_extra = [(h[2], None) for h in extra if h[0] == len(low)]
+    other_extra = [(h[2], None) for h in extra if h[0] != len(low)]
+    shown = with_words + exact_extra + without + other_extra
     print("THINGS YOU TYPED (%d found, showing %d):" % (len(shown), min(limit, len(shown))))
     for r, nb in shown[:limit]:
         print_hit(r, low, nb)
