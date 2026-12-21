@@ -1,5 +1,6 @@
 import {parentPort, workerData} from 'node:worker_threads';
 import {DatabaseSync} from 'node:sqlite';
+import {textTables} from './past-chats.mjs';
 
 // This connection never writes. Loading and comparing the large vector set
 // belongs to this thread, so even its first disk read cannot stop the browser.
@@ -24,11 +25,12 @@ function load(space) {
   }
   documents = next; model = space; loads++;
 }
-function search({space, vector, limit, allowed}) {
+// skip: a uid prefix left out (past chats, when their type was not asked for).
+function search({space, vector, limit, allowed, skip}) {
   load(space);
   const permitted = allowed ? new Set(allowed) : null, best = [];
   for (const [uid, passages] of documents) {
-    if (permitted && !permitted.has(uid)) continue;
+    if (permitted && !permitted.has(uid) || skip && uid.startsWith(skip)) continue;
     let score = -Infinity;
     for (const passage of passages) {
       if (passage.length !== vector.length) continue;
@@ -39,11 +41,15 @@ function search({space, vector, limit, allowed}) {
   }
   return best.sort((a, b) => b.similarity - a.similarity).slice(0, limit);
 }
+// Past chats have a full-text table of their own, read only when their type
+// is asked for (past-chats.mjs, textTables).
 function insideWords({words, types, limit}) {
   const filter = types?.length ? ' AND d.type IN (' + types.map(() => '?').join(',') + ')' : '';
-  const like = words.map(() => "(docs_fts.title || ' ' || docs_fts.body) LIKE ? ESCAPE '\\'").join(' AND ');
-  return db.prepare(`SELECT d.uid, d.type, d.id, d.title, 0 AS rank FROM docs_fts JOIN docs d ON d.rowid=docs_fts.rowid WHERE ${like}${filter} LIMIT ?`)
-    .all(...words.map(word => '%' + word.replace(/[\\%_]/g, '\\$&') + '%'), ...(types || []), limit);
+  return textTables(types).flatMap(table => {
+    const like = words.map(() => `(${table}.title || ' ' || ${table}.body) LIKE ? ESCAPE '\\'`).join(' AND ');
+    return db.prepare(`SELECT d.uid, d.type, d.id, d.title, 0 AS rank FROM ${table} JOIN docs d ON d.rowid=${table}.rowid WHERE ${like}${filter} LIMIT ?`)
+      .all(...words.map(word => '%' + word.replace(/[\\%_]/g, '\\$&') + '%'), ...(types || []), limit);
+  }).slice(0, limit);
 }
 parentPort.on('message', message => {
   const {id, kind} = message;
