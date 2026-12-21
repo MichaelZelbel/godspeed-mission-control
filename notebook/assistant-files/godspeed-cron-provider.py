@@ -36,6 +36,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -299,9 +300,10 @@ def morning_sticker(job, content, for_failure, args=(), kwargs=None):
     brief, or a job whose skill declares that it carries the brief (brief-carries: dates, next,
     going-out); godspeed_routines.py decides that, and that the sticker comes once a day. A failure,
     an empty or [SILENT] run gets none. A sticker that fails or takes longer than STICKER_SECONDS is
-    said once in Hermes' log and never holds the brief back.
-    What morning_sticker_after needs once the text went out or did not: {"stickers": [[chat, message id], ...]}
-    when a sticker was tried, else None."""
+    said once in Hermes' log and never holds the brief back; after a timeout nothing is known about the job,
+    so the day is left as it was.
+    What morning_sticker_after needs once the text went out or did not: {"stickers": [[chat, message id], ...],
+    "chats": [[chat, topic], ...]} when a sticker was tried, else None."""
     try:
         if for_failure or not isinstance(content, str) or not content.strip() or _silent(content):
             return None
@@ -322,34 +324,58 @@ def morning_sticker(job, content, for_failure, args=(), kwargs=None):
         said = _routine("--morning-sticker", {"job": {k: job.get(k) for k in ("id", "name", "script", "skill", "skills")},
                                               "digest": sha256(content.strip().encode("utf-8")).hexdigest(), "chats": chats})
         tried = json.loads(said.decode("utf-8")) if (said or b"").strip() else None
-        return tried if isinstance(tried, dict) else None
+        return dict(tried, chats=chats) if isinstance(tried, dict) else None
     except subprocess.TimeoutExpired:
-        _log.warning("The morning sticker took longer than %d seconds, so the brief went without it.", STICKER_SECONDS)
-        return {"stickers": []}
+        _log.warning("The morning sticker took longer than %d seconds, so the brief did not wait for it.", STICKER_SECONDS)
+        return None
     except Exception as error:
         _log.warning("The morning sticker could not be sent, so the brief went without it: %s", error)
         return None
 
 
-def morning_sticker_after(tried, delivered):
-    """The text went out: the day's sticker is used up. It did not: a sticker that would stand alone is taken
-    back and the day is left open, so the brief's next run comes with its sticker right above it again."""
+RAISED = object()  # Hermes' delivery raised instead of answering
+
+
+def _text_missed(job, outcome, chat):
+    """Whether Hermes' delivery says the brief's text did not reach this Telegram chat. Hermes answers with one
+    error for all of a job's targets (cron/scheduler_delivery.py, _deliver_result): a second target that failed,
+    a home channel whose platform is not loaded or a dropped attachment come back as an error too, while the
+    text did reach the chat the sticker went to. The text missed the chat when the delivery raised, when Hermes
+    marked that the text reached no target at all (last_delivery_reached_none, which _deliver_result sets on
+    the job), or when the error names the chat in Hermes' words for a text that did not go there ("delivery to
+    telegram:<chat> failed", "relay delivery to ... failed", "delivery error: ... (target telegram:<chat>)")."""
+    if outcome is RAISED:
+        return True
+    if not outcome:
+        return False
+    if not isinstance(outcome, str) or job.get("last_delivery_reached_none"):
+        return True
+    where = r"telegram:%s(?::[^\s;)]+)?" % re.escape(str(chat))
+    return bool(re.search(r"delivery to %s failed|delivery error: (?:(?!delivery (?:error|warning): ).)*?\(target %s\)"
+                          % (where, where), outcome, re.IGNORECASE | re.DOTALL))
+
+
+def morning_sticker_after(job, tried, outcome):
+    """Once Hermes delivered the text, or could not: when it reached a chat a sticker went to, the day's sticker is
+    used up; a sticker whose chat it did not reach is taken back, so it never stands alone; and when it reached
+    none of them the day is left open, so the brief's next run comes with its sticker right above it again."""
     try:
-        _routine("--morning-sticker-after", {"delivered": bool(delivered), "stickers": tried.get("stickers") or []})
+        reached = [chat for chat, _ in tried.get("chats") or [] if not _text_missed(job, outcome, chat)]
+        alone = [sticker for sticker in tried.get("stickers") or [] if _text_missed(job, outcome, sticker[0])]
+        _routine("--morning-sticker-after", {"delivered": bool(reached), "stickers": alone})
     except Exception as error:
         _log.warning("The morning sticker could not be settled after the brief: %s", error)
 
 
 def deliver_with_sticker(deliver, job, content, args, kwargs, for_failure):
     tried = morning_sticker(job, content, for_failure, args, kwargs)
-    delivered = False
+    outcome = RAISED
     try:
-        failed = deliver(job, content, *args, for_failure=for_failure, **kwargs)
-        delivered = not failed
-        return failed
+        outcome = deliver(job, content, *args, for_failure=for_failure, **kwargs)
+        return outcome
     finally:
         if tried is not None:
-            morning_sticker_after(tried, delivered)
+            morning_sticker_after(job, tried, outcome)
 
 
 def wrap_delivery(deliver, receipts_only=False):

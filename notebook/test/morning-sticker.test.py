@@ -39,7 +39,7 @@ class sender:
             return {"ok": True, "result": {"message_id": 100 + len(f.readlines())}}
 def send_tag(tag, **kw):
     keep({"tag": tag, "kw": kw, "set": sender.reader("set", "default") if sender.reader else None,
-          "token": os.environ.get("TELEGRAM_BOT_TOKEN")})
+          "token": os.environ.get("TELEGRAM_BOT_TOKEN"), "budget": getattr(sender, "BUDGET", None)})
     with open(os.environ["PLUGIN_RECORD"] + ".outcome", encoding="utf-8") as f:
         outcome = f.read().strip()
     if outcome == "sent":
@@ -136,7 +136,9 @@ class Sticker(Stand):
         """What the cron provider asks for right before Hermes delivers `text`, and after it delivered it (or not)."""
         tried = self.routines.morning_sticker(self.config(), {"job": job, "digest": digest(text), "chats": [list(c) for c in chats]})
         if tried is not None:
-            self.routines.morning_sticker_after(self.config(), json.loads(json.dumps(dict(tried, delivered=delivered))))
+            # What the cron provider hands on: the stickers whose chat the text did not reach.
+            alone = [] if delivered else tried["stickers"]
+            self.routines.morning_sticker_after(self.config(), json.loads(json.dumps({"delivered": delivered, "stickers": alone})))
         return tried
 
     def brief_then_before(self, **kwargs):
@@ -243,9 +245,34 @@ class Sticker(Stand):
         said = self.routines.brief(self.config())
         tried = self.routines.morning_sticker(self.config(), {"job": BRIEF_JOB, "digest": digest(said), "chats": [["4711", None]]})
         self.assertIsNone(self.marker(), "nothing is used up before Hermes delivered the text")
-        self.routines.morning_sticker_after(self.config(), dict(tried, delivered=True))
+        self.assertEqual(tried, {"stickers": [["4711", 102]]})
+        self.routines.morning_sticker_after(self.config(), {"delivered": True, "stickers": []})
         self.assertEqual(self.marker(), {"stickered": self.routines.today(self.config())})
         self.assertEqual(self.calls(), [("sendSticker", "4711")], "a delivered brief keeps its sticker")
+
+    def test_a_brief_that_reached_one_of_two_chats_uses_the_day_up_and_takes_back_only_the_other_sticker(self):
+        said = self.routines.brief(self.config())
+        tried = self.routines.morning_sticker(self.config(), {"job": BRIEF_JOB, "digest": digest(said),
+                                                              "chats": [["4711", None], ["-100200", "77"]]})
+        self.assertEqual(tried, {"stickers": [["4711", 102], ["-100200", 104]]})
+        self.routines.morning_sticker_after(self.config(), {"delivered": True, "stickers": [["-100200", 104]]})
+        self.assertEqual(self.calls(), [("sendSticker", "4711"), ("sendSticker", "-100200"), ("deleteMessage", "-100200")])
+        self.assertEqual(self.marker(), {"stickered": self.routines.today(self.config())})
+
+    def test_all_of_a_briefs_stickers_stay_inside_the_time_the_provider_waits(self):
+        self.before(self.routines.brief(self.config()), chats=[("4711", None), ("-100200", "77")])
+        budgets = [call["budget"] for call in self.sent()]
+        self.assertEqual(len(budgets), 2)
+        self.assertTrue(all(0 < b <= self.routines.MORNING_STICKER_SECONDS for b in budgets), budgets)
+        self.assertLess(self.routines.MORNING_STICKER_SECONDS, 10, "the cron provider stops waiting at 10 seconds")
+        self.setUp()
+        errors = []
+        self.routines.sys = type("S", (), {"stderr": type("E", (), {"write": staticmethod(errors.append)})(), "executable": sys.executable,
+                                           "modules": sys.modules, "argv": sys.argv})
+        with patch.object(self.routines, "MORNING_STICKER_SECONDS", 0.5):
+            self.assertEqual(self.before(self.routines.brief(self.config())), {"stickers": []})
+        self.assertEqual(self.sent(), [], "no time left: no sticker is started that the provider would cut off")
+        self.assertEqual(len([e for e in errors if "no-time" in e]), 1)
 
     def test_a_failure_sentence_and_an_empty_run_bring_no_sticker(self):
         self.assertEqual(self.brief_then_before(own="sys.stderr.write('no AI\\n'); sys.exit(1)"), "")
@@ -325,12 +352,22 @@ class Delivery(Stand):
     def asked(self):
         return [entry for entry in self.order if entry[0] == "sticker"]
 
+    def refusing(self, error, reached_none=False, kind="text"):
+        """Hermes' delivery answering with `error` (its own words), marking the job the way _deliver_result does
+        when the text reached no target at all."""
+        def send(job, content, *args, **kwargs):
+            self.order.append((kind, content))
+            if reached_none:
+                job["last_delivery_reached_none"] = True
+            return error
+        return send
+
     def test_the_sticker_is_asked_for_right_before_the_text_in_both_lanes(self):
         for receipts_only in (False, True):
             self.order = []
             self.assertIsNone(self.deliver(BRIEF_JOB, "  The complete morning brief.\n", receipts_only=receipts_only))
             self.assertEqual([entry[0] for entry in self.order], ["sticker", "text", "after"], receipts_only)
-            self.assertEqual(self.order[2][1], {"delivered": True, "stickers": [["4711", 17]]})
+            self.assertEqual(self.order[2][1], {"delivered": True, "stickers": []}, "a delivered brief keeps its sticker")
             _, argv, request, timeout = self.order[0]
             self.assertEqual(argv[1:3], ["-I", os.path.join(self.home, "scripts", "godspeed_routines.py")])
             self.assertEqual(argv[3:], ["--morning-sticker", os.path.join(self.home, "hermes-agent")])
@@ -371,20 +408,27 @@ class Delivery(Stand):
 
         def broken(argv, **kw):
             raise OSError("no such interpreter")
-        for launch, words, after in ((slow, "longer than", [("after", {"delivered": True, "stickers": []})]),
-                                     (broken, "no such interpreter", [])):
-            self.order = []
-            with self.assertLogs("godspeed_notebook", logging.WARNING) as said:
-                self.assertIsNone(self.deliver(BRIEF_JOB, "The complete morning brief.", launch=launch))
-            self.assertEqual([entry[:2] for entry in self.order], [("text", "The complete morning brief.")] + after,
-                             "a sticker that may have gone out still uses the day up once the brief went out")
-            self.assertEqual(len(said.output), 1)
-            self.assertIn(words, said.output[0])
+        for job in (BRIEF_JOB, {"id": "w", "skill": "weekly-notes"}):
+            for launch, words in ((slow, "longer than"), (broken, "no such interpreter")):
+                self.order = []
+                with self.assertLogs("godspeed_notebook", logging.WARNING) as said:
+                    self.assertIsNone(self.deliver(job, "The complete morning brief.", launch=launch))
+                self.assertEqual([entry[:2] for entry in self.order], [("text", "The complete morning brief.")],
+                                 "nothing is known about a job whose sticker timed out, so its day is left as it was")
+                self.assertEqual(len(said.output), 1)
+                self.assertIn(words, said.output[0])
 
     def test_a_text_telegram_refuses_or_that_raises_has_its_sticker_taken_back(self):
-        refused = lambda job, content, *a, **k: self.order.append(("text", content)) or "Telegram refused the text"
-        self.assertEqual(self.deliver(BRIEF_JOB, "The complete morning brief.", send=refused), "Telegram refused the text")
-        self.assertEqual(self.order[1:], [("text", "The complete morning brief."), ("after", {"delivered": False, "stickers": [["4711", 17]]})])
+        # Hermes' words for a text that did not reach the chat (cron/scheduler_delivery.py), each on its own.
+        for error, reached_none in (("delivery error: Forbidden: bot was blocked by the user (target telegram:4711:77)", False),
+                                    ("delivery to telegram:4711:77 failed: Telegram could not be reached", False),
+                                    ("relay delivery to telegram:4711:77 failed", False),
+                                    ("Telegram refused the text", True)):
+            self.order = []
+            job = dict(BRIEF_JOB)
+            self.assertEqual(self.deliver(job, "The complete morning brief.", send=self.refusing(error, reached_none)), error)
+            self.assertEqual(self.order[1:], [("text", "The complete morning brief."),
+                                              ("after", {"delivered": False, "stickers": [["4711", 17]]})], error)
 
         def raises(job, content, *a, **k):
             raise ConnectionError("Telegram could not be reached")
@@ -395,6 +439,34 @@ class Delivery(Stand):
         with self.assertRaises(ConnectionError):
             self.deliver(BRIEF_JOB, "The complete morning brief.", send=raises)
         self.assertEqual(self.order[-1], ("after", {"delivered": False, "stickers": [["4711", 17]]}))
+
+    def test_an_error_about_something_else_than_the_stickers_chat_keeps_the_sticker_and_uses_the_day_up(self):
+        # Hermes answers with one error for all targets: another target, a home channel whose platform is not
+        # loaded, a dropped attachment or a warning about the brief's chat leave its text delivered there.
+        for error in ("delivery target 'all' skipped: no loaded plugin provides it",
+                      "delivery to discord:99 failed: Discord could not be reached",
+                      "1 media attachment(s) dropped by media path policy (missing file, denied prefix, or strict-mode miss)",
+                      "delivery warning: a file was too big (target telegram:4711:77)",
+                      "delivery error: Forbidden (target telegram:47110:77)"):
+            self.order = []
+            self.assertEqual(self.deliver(dict(BRIEF_JOB), "The complete morning brief.", send=self.refusing(error)), error)
+            self.assertEqual(self.order[-1], ("after", {"delivered": True, "stickers": []}), error)
+
+    def test_a_brief_that_reached_one_of_two_chats_takes_back_only_the_other_sticker(self):
+        self.targets = [{"platform": "telegram", "chat_id": "4711", "thread_id": "77"},
+                        {"platform": "telegram", "chat_id": "-100200", "thread_id": None}]
+
+        def two(argv, **kw):
+            asked = json.loads(kw["input"].decode("utf-8"))
+            if argv[3] == "--morning-sticker-after":
+                self.order.append(("after", asked))
+                return subprocess.CompletedProcess(argv, 0, stdout=b"")
+            self.order.append(("sticker", argv, asked, kw["timeout"]))
+            return subprocess.CompletedProcess(argv, 0, stdout=b'{"stickers": [["4711", 17], ["-100200", 18]]}')
+        error = "delivery to telegram:-100200 failed: Telegram could not be reached"
+        self.deliver(dict(BRIEF_JOB), "The complete morning brief.", launch=two, send=self.refusing(error))
+        self.assertEqual(self.asked()[0][2]["chats"], [["4711", "77"], ["-100200", None]])
+        self.assertEqual(self.order[-1], ("after", {"delivered": True, "stickers": [["-100200", 18]]}))
 
     def test_a_send_the_worker_only_hands_to_the_gateway_waits_for_the_gateways_own_delivery(self):
         job = dict(BRIEF_JOB, execution_id="run-1")
@@ -416,9 +488,9 @@ class Delivery(Stand):
         self.skill("morning-brief-hermes", DECLARED % "morning-brief-hermes", os.path.join(self.root, "skills"))
         job = {"id": "c953", "skill": "morning-brief-hermes", "skills": ["morning-brief-hermes"], "script": "mc-resend-brief.py"}
         # Telegram refuses the first text: its sticker is taken back, and the next run brings it again.
-        refused = lambda job, content, *a, **k: self.order.append(("refused", content)) or "Telegram refused the text"
-        self.assertEqual(self.deliver(job, "Good morning, the made-up brief.", launch=subprocess.run, send=refused),
-                         "Telegram refused the text")
+        refused = self.refusing("delivery error: Forbidden (target telegram:4711:77)", kind="refused")
+        self.assertEqual(self.deliver(dict(job), "Good morning, the made-up brief.", launch=subprocess.run, send=refused),
+                         "delivery error: Forbidden (target telegram:4711:77)")
         self.assertIsNone(self.deliver(job, "Good morning, the made-up brief.", launch=subprocess.run))
         self.assertIsNone(self.deliver(job, "A second made-up brief the same day.", launch=subprocess.run))
         self.assertEqual(self.order, [("refused", "Good morning, the made-up brief."),

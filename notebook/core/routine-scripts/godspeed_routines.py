@@ -807,6 +807,9 @@ def brief_failed(c, day, result, kind="failed"):
 
 BRIEF_STICKER = "godspeed-brief-sticker.json"
 BRIEF_STICKER_INTENT = "godspeed-brief-sticker-intent.json"
+# All of one brief's morning stickers, so that this process ends well inside the 10 seconds the cron provider
+# waits for it (godspeed-cron-provider.py, STICKER_SECONDS): the sticker plugin alone would take up to 12.
+MORNING_STICKER_SECONDS = 7
 STICKERS = "hermes-telegram-stickers"
 _sticker_logged = set()
 
@@ -969,11 +972,12 @@ def sticker_plugin(c):
 def send_morning_sticker(c, day, chats):
     """Silently send the current set's morning sticker to each (chat, topic), once a day. The day is used up
     only once the brief's text went out (morning_sticker_after), or at once when stickers are off or the set
-    has no morning sticker. Returns {"stickers": [[chat, message id], ...]} for a sticker that was tried, so a
-    lone one can be taken back, or None when nothing was tried."""
+    has no morning sticker. All of them stay within MORNING_STICKER_SECONDS. Returns {"stickers": [[chat,
+    message id], ...]} for a sticker that was tried, so a lone one can be taken back, or None when nothing was tried."""
     if not chats or stickered(c, day):
         return None
     sent = []
+    started = time.monotonic()
     try:
         plugin = sticker_plugin(c)
         # The plugin says only "sent"; the message ids come from its own Bot API answers.
@@ -986,6 +990,12 @@ def send_morning_sticker(c, day, chats):
                 return answer
             plugin.sender._call = kept
         for chat, thread in chats:
+            left = MORNING_STICKER_SECONDS - (time.monotonic() - started)
+            if left < 1:
+                sticker_note("no-time", "after %d seconds" % MORNING_STICKER_SECONDS)
+                break
+            # The plugin keeps one send within its BUDGET, read at every send.
+            plugin.sender.BUDGET = min(getattr(plugin.sender, "BUDGET", left), left)
             outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat, thread_id=thread, silent=True))
             if outcome.startswith("off") or outcome == "unknown-tag":
                 use_up_the_day(c, day)
@@ -998,13 +1008,17 @@ def send_morning_sticker(c, day, chats):
 
 
 def morning_sticker_after(c, request):
-    """After Hermes delivered the brief's text, or could not: a delivered brief uses the day up. The sticker of a
-    brief that did not arrive is taken back (Telegram's deleteMessage; a failed delete is only noted) and the day
-    stays open, so the brief's next run brings its sticker right above it again."""
-    try:
-        if request.get("delivered"):
+    """After Hermes delivered the brief's text, or could not (godspeed-cron-provider.py, morning_sticker_after):
+    a brief that reached a chat its sticker went to uses the day up. The stickers in the request are those whose
+    chat the text did not reach: each is taken back (Telegram's deleteMessage; a failed delete is only noted), so it
+    never stands alone, and when the text reached none of them the day stays open, so the brief's next run brings
+    its sticker right above it again."""
+    if request.get("delivered"):
+        try:
             use_up_the_day(c, today(c))
-            return
+        except Exception as error:
+            sticker_note("day", error)
+    try:
         stickers = [s for s in request.get("stickers") or [] if isinstance(s, list) and len(s) == 2 and s[1]]
         if not stickers:
             return
