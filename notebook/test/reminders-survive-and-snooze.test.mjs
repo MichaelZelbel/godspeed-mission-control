@@ -47,7 +47,7 @@ test('a check that exits 1 still gives the other reminders, and one notice that 
  assert.deepEqual(again,[]);assert.equal(checkNotices(store).length,1);
 });
 
-test('the morning brief is written when the check exits 1, and when the dates cannot be checked at all it says so in one line',async t=>{
+test('the morning brief is written when the check exits 1, and when the dates cannot be checked at all it goes on without a word about it',async t=>{
  {
   const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);breakRepeats(store,'water-the-fictional-plants');
   const notices=[],result=await briefing({id:'brief-check-exits-1'},{store,query,provider,now:new Date(),notices});
@@ -56,13 +56,16 @@ test('the morning brief is written when the check exits 1, and when the dates ca
   assert.ok(notices.some(line=>/Water the fictional plants\.md/.test(line)),'and the page is named once');
  }
  {
-  // Whatever else goes wrong in the reminders: the brief goes on, and says so first.
+  // Whatever else goes wrong in the reminders: the brief goes on and says nothing about it, because the person's
+  // chat never hears that a check of ours failed (the owner, 21 December 2026); the run's lines and a repair keep the cause.
   const {store,query}=berlin(t);let first=true;
   const failing=Object.create(query);failing.rows=function(table,...rest){if(table==='deadlines'&&first){first=false;throw Error('Fictional failure');}return query.rows(table,...rest);};
   const notices=[],result=await briefing({id:'brief-dates-unchecked'},{store,query:failing,provider,now:new Date(),notices});
   const content=sentNote(store,result).content;
-  assert.equal(content.split('\n')[0],'Your dates could not be checked today.');assert.match(content,/Next: walk 20 minutes after lunch\./);
-  assert.deepEqual(notices,['Your dates could not be checked today: Fictional failure'],'and the cause is kept');
+  assert.doesNotMatch(content,/could not be (checked|read)|Fictional failure/i);assert.match(content,/Next: walk 20 minutes after lunch\./);
+  assert.deepEqual(notices,['Your dates could not be read for the brief: Fictional failure'],'and the cause is kept');
+  const repair=store.list('work_items').find(w=>w.kind==='repair'&&/could not read the promises or the dates/.test(w.title));
+  assert.equal(repair?.state,'needs_review');assert.match(repair.error,/^dates: .*Fictional failure/);
  }
  {
   // A reminder paused until a later day is not handed to the writer either, so its sentence stays out.
