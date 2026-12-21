@@ -14,7 +14,11 @@ export const wordTable=TABLE;
 
 // A rendered phrase fills each placeholder on the same line.
 export function phrasePattern(phrase){
- return phrase.split(/\{\w+\}/).map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('[^\\r\\n]*?');
+ const sameLine='[^\\r\\n]*?';
+ const parts=phrase.split(/\{\w+\}/).map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+ // A provider label at the start of an embedded phrase must not swallow a preceding sentence.
+ const leadingProvider='(?=\\S)(?:(?![.!?؟][ \\t])[^\\r\\n。！？।])*?';
+ return parts[0]===''?leadingProvider+parts.slice(1).join(sameLine):parts.join(sameLine);
 }
 
 const diagnosticPhrases=Object.entries(TABLE).filter(([key])=>/^(failure|without-ai)\./.test(key))

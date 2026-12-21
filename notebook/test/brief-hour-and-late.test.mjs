@@ -125,7 +125,7 @@ test('the brief script takes GODSPEED_NOW as now and writes the brief of that da
  assert.equal(briefNow({GODSPEED_NOW:'2026-12-10T05:00:00Z'}).toISOString(),'2026-12-10T05:00:00.000Z');
  assert.ok(Math.abs(briefNow({}).getTime()-Date.now())<5000);assert.ok(Math.abs(briefNow({GODSPEED_NOW:'not a time'}).getTime()-Date.now())<5000);
  const OK='Nothing needs you today. Review the fictional list today.';
- const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK;
+ const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK);
  const env={GODSPEED_NOW:'2026-12-10T05:00:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')};
  const {result}=await runMorningBrief({root,provider,env});
  const note=sentNote(new Store(root),result);
@@ -139,7 +139,7 @@ test('a brief written late begins with the program\'s line and the line is saved
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-late-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
  const store=new Store(root);store.save('settings',{id:'installation',timezone:'America/Sao_Paulo',language:'pt'});
  const OK='Nada precisa de voce hoje. Review the fictional list today.';
- const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK;
+ const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK);
  const jobs=[{id:'b',script:BRIEF_SCRIPT,workdir:root,schedule:{kind:'cron',expr:'0 6 * * *'},timezone:'America/Sao_Paulo'}];
  const env={GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')};
  const {text,result}=await runMorningBrief({root,provider,env:{...env,GODSPEED_NOW:'2026-12-10T12:12:00Z'},late:{jobs}});
@@ -147,7 +147,7 @@ test('a brief written late begins with the program\'s line and the line is saved
  assert.equal(first,words('pt','late',{due:'06:00',written:'09:12'}));
  assert.equal(sentNote(new Store(root),result).content.split(/\r?\n/)[0],first,'saved with the note, so the chat shows it too');
  // The next day, on time: no line.
- const onTime=await runMorningBrief({root,provider:async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK+' Another fictional line.',env:{...env,GODSPEED_NOW:'2026-12-11T09:05:00Z'},late:{jobs}});
+ const onTime=await runMorningBrief({root,provider:jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK+' Another fictional line.'),env:{...env,GODSPEED_NOW:'2026-12-11T09:05:00Z'},late:{jobs}});
  assert.doesNotMatch(onTime.text,/atrasado/);
 });
 
@@ -168,7 +168,7 @@ function briefWorld(t,{language='en',at=AT}={}){
  fs.mkdirSync(home,{recursive:true});fs.mkdirSync(path.join(root,'profile'),{recursive:true});
  fs.writeFileSync(path.join(root,'profile','voice.md'),'# Voice\n\n```voice-rules\n\n```\n');
  const store=new Store(root,{device:'pc'});store.save('settings',{id:'installation',owner:'pc',timezone:'America/Sao_Paulo',delivery:'notebook',language});
- const clock={at},provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:WRITER[language];
+ const clock={at},provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:WRITER[language]);
  const hermes=fakeHermes(home),texts=[];
  // The brief's program, run the way Hermes runs the brief's script: as the routine's run (late), at the clock.
  const script=async()=>{const {text,existing}=await runMorningBrief({root,provider,env:{GODSPEED_NOW:clock.at,GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')},late:{jobs:hermes.jobs()},startedAt:Date.parse(clock.at)});texts.push(existing?null:text);return text;};
@@ -296,15 +296,18 @@ test('a late wrapper retry, forced fallback and successful AI retry add no late 
   const world=briefWorld(t,{at:'2026-12-10T11:00:00Z'});
   await world.scheduler.makeBrief('0 7 * * *');
   let first=true;
-  const provider=async input=>{
+  const provider=jsonWriter(async input=>{
    if(options.retry&&first){first=false;throw Error('Connection timed out');}
    return input.kind==='brief-verification'||input.check==='source-facts'?{passed:true,reason:'ok'}:WRITER.en;
-  };
+  });
   const at=world.clock.at;
   const outcome=await runMorningBrief({root:world.root,provider,env:{GODSPEED_NOW:at},late:{jobs:world.hermes.jobs()},pauseMs:0,again:options.again,withoutAI:options.withoutAI});
   world.texts.push(outcome.text);
   noLateLine(world,'en',JSON.stringify(options));
-  if(options.retry)assert.equal(outcome.result.without_ai,undefined,'the AI retry supplied the text');
+  if(options.retry){
+   assert.equal(outcome.result.without_ai,undefined,'the AI retry supplied the text');
+   assert.equal(outcome.result.fallback,undefined);
+  }
  }
 });
 

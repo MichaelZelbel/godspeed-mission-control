@@ -105,7 +105,9 @@ export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()
  if(configured)await probe(()=>modelProvider({...configured,retryWaits:[]})(CONNECTION_CHECK));
 
  const primary=results.find(r=>r.kind==='sign-in')||results.find(r=>r.kind==='credit')||results.find(r=>!r.ok)||outcome(true);
- return primary.kind==='sign-in'?{...primary,credit:results.some(r=>r.kind==='credit'),transient:results.some(r=>r.kind==='other')}:primary;
+ if(primary.kind!=='sign-in')return primary;
+ return {...primary,...(results.some(r=>r.kind==='credit')?{credit:true}:{}),
+  ...(results.some(r=>r.kind==='other')?{transient:true}:{})};
 };
 export const telegramProbe=({home,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
  let token;try{token=ENV_TOKEN.exec(fs.readFileSync(path.join(home,'.env'),'utf8'))?.[1]?.replace(/^["']|["']$/g,'');}catch{}
@@ -203,7 +205,7 @@ async function updateAIRequests(store,result,previousAI,now){
    tellOwner(store,{id:noticeId,text:body,written:true});
    await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
   }else if(result.ok||result.kind==='missing'||kind==='missing'&&['credit','sign-in'].includes(result.kind)||
-    kind==='credit'&&result.kind==='sign-in'&&result.credit===false&&!result.transient){
+    kind==='credit'&&result.kind==='sign-in'&&!result.credit&&!result.transient){
    const queued=readNotices(store).some(n=>n?.id===noticeId);
    if(previous?.status!=='pending'&&!queued)continue;
    const at=now().toISOString();
