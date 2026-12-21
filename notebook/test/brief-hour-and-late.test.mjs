@@ -8,11 +8,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
 import {NativeScheduler} from '../core/native-scheduler.mjs';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_SCRIPT,BRIEF_MISSES_SCRIPT} from '../core/notebook-routines.mjs';
 import {lateness,lateLine,markAsked,takeAsked,dropAsked,ASKED_FILE,ASKED_WAIT_MINUTES} from '../core/brief-late.mjs';
+import {asDraft,jsonWriter} from './brief-draft.mjs';
 import {words} from '../core/brief-words.mjs';
 import {runMorningBrief,briefNow} from '../scripts/morning-brief.mjs';
 import {setUpBrief,startDetached} from '../core/brief-setup.mjs';
@@ -301,4 +306,42 @@ test('a late wrapper retry, forced fallback and successful AI retry add no late 
   noLateLine(world,'en',JSON.stringify(options));
   if(options.retry)assert.equal(outcome.result.without_ai,undefined,'the AI retry supplied the text');
  }
+});
+
+test('a fresh CLI retry one hour after the scheduled time omits the late line',async t=>{
+ const server=http.createServer(async (request,response)=>{
+  let body='';for await(const chunk of request)body+=chunk;
+  const input=JSON.parse(JSON.parse(body).messages.at(-1).content);
+  const content=input.kind==='brief-verification'||input.check==='source-facts'?
+   JSON.stringify({passed:true,reason:'ok'}):asDraft(WRITER.en);
+  response.setHeader('content-type','application/json');
+  response.end(JSON.stringify({choices:[{message:{content}}]}));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const cli=fileURLToPath(new URL('../scripts/morning-brief.mjs',import.meta.url));
+ for(const again of [true,false]){
+  const world=briefWorld(t);
+  await world.scheduler.makeBrief('0 7 * * *');
+  fs.writeFileSync(path.join(world.store.state,'provider.json'),JSON.stringify({
+   url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',key:'fixture',model:'fixture',
+  }));
+  const {stdout}=await promisify(execFile)(process.execPath,[cli,'--godspeed',world.root,...(again?['--again']:[])],{
+   timeout:15000,env:{...process.env,HERMES_HOME:world.home,GODSPEED_ASSISTANT_CONFIG:path.join(world.root,'none.json'),GODSPEED_NOW:'2026-12-10T11:00:00Z'},
+  });
+  assert.match(stdout,/Review the fictional list today/);
+  assert.equal(stdout.includes(lateStart('en')),!again,stdout);
+ }
+});
+
+test('a late scheduled run that builds a factual fallback after checks omits the late line',async t=>{
+ const world=briefWorld(t,{at:'2026-12-10T11:00:00Z'});
+ await world.scheduler.makeBrief('0 7 * * *');
+ const provider=jsonWriter(async input=>input.kind==='brief-verification'?
+  {passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}:WRITER.en);
+ const {text,result}=await runMorningBrief({root:world.root,provider,env:{GODSPEED_NOW:world.clock.at},late:{jobs:world.hermes.jobs()}});
+ assert.equal(result.fallback,true);
+ assert.equal(result.without_ai,undefined);
+ world.texts.push(text);
+ noLateLine(world,'en','checked factual fallback');
 });

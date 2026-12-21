@@ -20,12 +20,13 @@ import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {QueryService} from '../core/query.mjs';
 import {lastRunWords} from '../ui/src/local/routine-row.mjs';
+import {Telegram} from '../core/telegram.mjs';
 import {Store} from '../core/records/store.mjs';
 import {modelProvider,providerTimeoutMessage} from '../core/runtime.mjs';
 import {aiFailed} from '../core/ai-outcome.mjs';
-import {words,wordTable} from '../core/brief-words.mjs';
+import {words,wordTable,briefTextForDelivery} from '../core/brief-words.mjs';
 import {LANGUAGES} from '../core/brief-language.mjs';
-import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief} from '../core/brief-sent.mjs';
+import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief,sentFolder} from '../core/brief-sent.mjs';
 import {savedBriefToday,savedBriefAnswer,missingBriefAnswer} from '../core/briefing.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {saveBriefSource} from '../core/brief-items.mjs';
@@ -36,6 +37,7 @@ import {FAILURE_KINDS,failureKind,failureSentence,providerOfUrl,checkDelivery,br
 import {checkBriefSources,briefSourceProbes} from '../core/connection-check.mjs';
 import {checkRoutines} from '../core/routine-check.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
+import {jsonWriter} from './brief-draft.mjs';
 import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -385,6 +387,7 @@ test('every localized failure or fallback phrase is rejected with sample substit
   for(const [language,phrase] of Object.entries(row)){
    const rendered=phrase.replace(/\{\w+\}/g,'Example (AI) + 1');
    assert.throws(()=>assertNoErrorSentence('Before\n'+rendered+'\nAfter'),/carries (?:failure|without-ai)\./,key+' '+language);
+   assert.equal(briefTextForDelivery('Before. '+rendered+' After.'),'Before.  After.',key+' '+language);
   }
  }
 });
@@ -414,14 +417,15 @@ test('no AI and a refused key both deliver a next step without a failure notice'
 test('legacy openings disappear from reused brief output while saved text stays intact',async t=>{
  const {root,store}=workspace(t);
  const opening=words('fr','without-ai.ai-credit',{provider:'Example (AI)'});
- const kept='Release news.\n\n'+opening+'\n\nNext: Review your list.\n\nA quotation: '+opening;
+ const kept='Release news.\n\n'+opening+'\n\nNext: Review your list.\n\nBetween sentences. '+opening+' Keep this.';
  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin'}).format(new Date());
  saveSentBrief(root,{day,text:kept});
- const expected='Release news.\n\nNext: Review your list.\n\nA quotation: '+opening;
+ const expected='Release news.\n\nNext: Review your list.\n\nBetween sentences.  Keep this.';
  assert.equal(savedBriefAnswer(store,"Today's brief").content,expected);
  for(const flags of [['--saved'],['--today'],['--again'],['--without-ai','failed']]){
   const run=await runBrief(root,{},flags);
   assert.equal(run.status,0,run.stderr);
+  assertNoErrorSentence(run.stdout);
   assert.equal(run.stdout,expected+'\n');
   assert.equal(sentBrief(root,day).text,kept);
  }
@@ -442,8 +446,37 @@ test('Settings shows the saved delivery notice for the brief job until a resend 
   assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
   assert.equal(row().delivery_notice,notice);
   assert.ok(lastRunWords(row()).endsWith(notice));
+  const file=path.join(sentFolder(root),day+'.json'),saved=sentBrief(root,day);
+  for(const resends of [{ok:true},[null,{ok:true},{at:'2026-12-10T23:31:00Z',ok:'true'}]]){
+   fs.writeFileSync(file,JSON.stringify({...saved,resends}));
+   assert.equal(row().delivery_notice,notice);
+   assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
+  }
   updateSentBrief(root,day,{resends:[{at:'2026-12-10T23:31:00Z',ok:true}]});
   assert.equal(row().delivery_notice,undefined);
   assert.ok(lastRunWords(row()).endsWith(metadata.last_status==='ok'?'and it worked.':'its message could not be sent.'));
  }
+});
+
+test('a checked draft delivers its next step without the delivery diagnostic',async t=>{
+ const {root,store}=workspace(t);
+ const phrase=words('en','failure.delivery-unconfirmed');
+ const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:
+  'Review the fictional list today. '+phrase+' Keep the list nearby.');
+ const {text,result}=await runMorningBrief({root,provider});
+ assert.equal(result.fallback,undefined);
+ assertNoErrorSentence(text);
+ assert.match(text,/Review the fictional list today/);
+ assert.match(text,/Keep the list nearby/);
+ assert.ok(sentBrief(root,result.brief_day).text.includes(phrase));
+ assertNoErrorSentence(savedBriefAnswer(store,"Today's brief").content);
+ const sent=[];
+ const telegram=new Telegram({store,token:'fixture',owner:1,transport:async(_url,request)=>{
+  sent.push(JSON.parse(request.body).text);
+  return new Response(JSON.stringify({ok:true,result:{message_id:1}}));
+ }});
+ await telegram.deliver('first',result);
+ await telegram.deliver('repeat',result);
+ assert.deepEqual(sent,[text]);
+ assertNoErrorSentence(sent[0]);
 });

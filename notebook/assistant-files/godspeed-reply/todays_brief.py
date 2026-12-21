@@ -3,8 +3,8 @@
 WHY (9 November 2026, #336): asked "today's brief" in Telegram, the model wrote a briefing of its own
 instead of the one the notebook saved, although its recipe says to show `godspeed-brief`'s text word
 for word. A message that only asks for today's brief, in any of the 13 brief languages, is now answered here,
-before the gateway hands it to the model (Hermes' pre_gateway_dispatch hook): with the briefing saved
-today, word for word, or with one sentence that none is saved. Nothing is written: `godspeed-brief
+before the gateway hands it to the model (Hermes' pre_gateway_dispatch hook): with the output
+of the saved-brief command, which omits internal diagnostics, or with one sentence that none is saved. Nothing is written: `godspeed-brief
 --saved` only reads. Anything else, a message from anyone but the one owner, or a read that fails,
 goes to the model as before. The sentence that none is saved is the brief's own, in the brief's
 language (`godspeed-brief --none-today`, brief-words.json chat.none-today; ticket 17, #1465): until

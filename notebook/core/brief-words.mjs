@@ -17,13 +17,15 @@ export function phrasePattern(phrase){
  return phrase.split(/\{\w+\}/).map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('[^\\r\\n]*?');
 }
 
-const legacyOpenings=Object.entries(TABLE).filter(([key])=>key.startsWith('without-ai.'))
- .flatMap(([,row])=>Object.values(row).map(phrase=>new RegExp('^'+phrasePattern(phrase)+'$','u')));
+const diagnosticPhrases=Object.entries(TABLE).filter(([key])=>/^(failure|without-ai)\./.test(key))
+ .flatMap(([,row])=>Object.values(row).map(phrase=>new RegExp(phrasePattern(phrase),'gu')));
 
 export function briefTextForDelivery(text){
  const delivered=text.split(/(\r?\n(?:[ \t]*\r?\n)+)/);
  for(let i=0;i<delivered.length;i+=2){
-  if(legacyOpenings.some(pattern=>pattern.test(delivered[i].trim()))){
+  const original=delivered[i];
+  for(const pattern of diagnosticPhrases)delivered[i]=delivered[i].replace(pattern,'');
+  if(delivered[i]!==original&&!delivered[i].trim()){
    delivered.splice(i,delivered.length>i+1?2:1);
    i-=2;
   }

@@ -166,6 +166,9 @@ export function briefJobDay(store,job){
  return Number.isFinite(ran)?dayOf(new Date(ran),zoneOf(store)):null;
 }
 
+const confirmedResend=record=>Array.isArray(record.resends)&&record.resends.some(r=>
+ r?.ok===true&&typeof r.at==='string'&&Number.isFinite(Date.parse(r.at)));
+
 // One look, every 10 minutes for two hours after the brief. Returns {action, day?}.
 export function checkDelivery({store,jobs,now=new Date()}){
  const job=briefJob(jobs,store.root,readNotebookRoutines(store));
@@ -178,7 +181,7 @@ export function checkDelivery({store,jobs,now=new Date()}){
  if(!isDay(day))return {action:'no-day'};
  const record=sentBrief(store.root,day);
  if(!record)return {action:'nothing-saved',day};
- if((Array.isArray(record.resends)&&record.resends.some(t=>t.ok))||(job.last_status==='delivery_failed'&&!deliveryFailed(job)))return {action:'delivered',day};
+ if(confirmedResend(record)||(job.last_status==='delivery_failed'&&!deliveryFailed(job)))return {action:'delivered',day};
  if(!deliveryTarget(job))return {action:'no-target',day};
  if(job.last_run_silent===true)return {action:'waiting',day};
  const unverified=job.last_status==='ok'&&Array.isArray(job.last_delivery_unverified)&&job.last_delivery_unverified.length>0;
@@ -197,6 +200,6 @@ export function checkDelivery({store,jobs,now=new Date()}){
 export function briefNotice(record){
  if(!record)return null;
  if(record.failed)return record.text;
- if(record.not_delivered&&!(record.resends||[]).some(t=>t.ok))return record.not_delivered;
+ if(record.not_delivered&&!confirmedResend(record))return record.not_delivered;
  return null;
 }

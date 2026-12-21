@@ -148,11 +148,11 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  const store=new Store(root,{device:machineDevice(root).id});
  const asked=late?takeAsked(store.root,{now:startedAt}):null;
  const {note:saved,hidden}=savedBriefToday(store,now);
- if(saved)return {result:null,existing:true,text:String(saved.content||''),notices:[]};
+ if(saved)return {result:null,existing:true,text:briefTextForDelivery(String(saved.content||'')),notices:[]};
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
  let query=notebookQuery(store,env);
  const ai=withoutAI?null:provider||notebookProvider(store,env);
- let notices=[],result;
+ let notices=[],result,retried=false;
  const job={id:'morning-brief',kind:'morning-brief'};
  const write=async options=>{
  // A SOURCE THAT CHANGED WHILE THE BRIEF WAS WRITTEN (19 December 2026): the brief is written once more,
@@ -161,6 +161,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  // and a receipt says what changed. A first writing that took longer than RETRY_WITHIN_MS is not repeated:
  // the routine stops a run after 55 minutes (godspeed_routines.py, LIMIT), and a brief takes a few.
  for(let attempt=0;;attempt++){
+  if(attempt)retried=true;
   const started=Date.now();
   try{result=await briefing({...job,...options},{store,query,provider:options.withoutAI?null:ai,now,notices});return null;}
   catch(error){
@@ -168,14 +169,14 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
    console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
    // A brief another run saved meanwhile is the day's, and that run delivered it.
    const meanwhile=savedBriefToday(store,now);
-   if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?String(meanwhile.note.content||''):'',notices};
+   if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?briefTextForDelivery(String(meanwhile.note.content||'')):'',notices};
    query=notebookQuery(store,env);notices=[];
   }
  }
  };
  // The AI failed: once more after a pause, unless only the person can fix it; then without AI.
  const started=Date.now();
- let retried=false,done=null,kind=withoutAI||(ai?null:'no-ai');
+ let done=null,kind=withoutAI||(ai?null:'no-ai');
  if(!kind){
   try{done=await write({});}
   catch(error){
@@ -188,7 +189,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
     // A brief saved since this run began (its first writing saved it, then failed) goes out from here:
     // none was saved when it began, so this run is the one to deliver it.
     const saved=savedBriefToday(store,now);
-    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?String(saved.note.content||''):'',notices};
+    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?briefTextForDelivery(String(saved.note.content||'')):'',notices};
     query=notebookQuery(store,env);notices=[];
     retried=true;
     try{done=await write({});kind=null;}
@@ -205,7 +206,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  // The brief as sent is kept on this computer (core/brief-sent.mjs), not as a note.
  const note=result.brief_day?sentBrief(store.root,result.brief_day):null;
  let text=note?String(note.text||'').trim():'';
- if(note&&late&&!asked&&!again&&!retried&&!kind){
+ if(note&&late&&!asked&&!again&&!retried&&!result.fallback){
   const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json')),home=descriptor?.home||env.HERMES_HOME;
   let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
@@ -218,7 +219,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
   const news=newsLine(store,{link:web?web+'/settings#morning-brief':null,now});
   if(news){text=news+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
- return {result,existing:false,text,notices};
+ return {result,existing:false,text:briefTextForDelivery(text),notices};
 }
 
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
