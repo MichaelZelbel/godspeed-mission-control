@@ -126,8 +126,19 @@ FAIL voice: ELEVENLABS_TEST_KEY_STT is not in this job's environment, so ...
 
 Exit 0 or 1, and the line is appended to the run's summary as well. Everything else it says goes to
 the error stream, which is the step's log. **A scenario that cannot run fails**: a download that
-failed, a secret that is not set, a routine that was never made. It never skips, because a run that
-did not fail is read as "the candidate is proved".
+failed, a secret that is not set, a routine that was never made. The workflow verdict covers the
+jobs selected for that dispatch.
+
+Once per release, dispatch the Hermes rollback scenario with the release candidate tag as both the
+workflow ref and the stage. The default candidate dispatch leaves out this weekly job.
+
+```bash
+gh workflow run scenarios.yml --ref "$candidate" -f stage="$candidate" -f only=hermes-update-rollback
+```
+
+Set `candidate` to the release candidate tag, such as `candidate/2.0.0-beta.48.7`. Keep the scenario
+verdict and its evidence for the kept good release, the exact restored checkout, working chat, and
+the single pending bell.
 
 ## The two parts, and why
 

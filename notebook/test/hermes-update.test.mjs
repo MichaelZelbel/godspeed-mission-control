@@ -20,17 +20,18 @@ const jobsWait='A scheduled job runs soon; the update waits for tomorrow at 04:1
 const unreadableWait='The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.';
 const writeJobs=(home,jobs)=>fs.writeFileSync(path.join(home,'cron','jobs.json'),JSON.stringify(jobs));
 const ledgerFile=home=>path.join(home,'cron','executions.db');
+const producerLedger=fs.readFileSync(new URL('../../scenarios/hermes-executions-fixture.sql',import.meta.url),'utf8');
 function idleScheduler(home){
  fs.mkdirSync(path.join(home,'cron'),{recursive:true});
  writeJobs(home,{jobs:[]});
  const db=new DatabaseSync(ledgerFile(home));
- try{db.exec('CREATE TABLE executions(job_id TEXT NOT NULL, status TEXT NOT NULL, claimed_at TEXT NOT NULL)');}
+ try{db.exec(producerLedger+'DELETE FROM executions;');}
  finally{db.close();}
 }
 function writeExecutions(home,rows){
  const db=new DatabaseSync(ledgerFile(home));
  try{
-  const insert=db.prepare('INSERT INTO executions VALUES (?,?,?)');
+  const insert=db.prepare("INSERT INTO executions(id,source,process_id,pid,job_id,status,claimed_at) VALUES (lower(hex(randomblob(16))),'scheduler','fixture',1,?,?,?)");
   for(const row of rows)insert.run(...row);
  }finally{db.close();}
 }
@@ -206,6 +207,14 @@ test('the final scheduler check protects due agent jobs and active executions',a
   ],[['paused','running',recentClaim],['pause-marker','claimed',recentClaim],['script','running',recentClaim],
      ['disabled','claimed',recentClaim],['missing','running',recentClaim],['gated','completed',recentClaim]]],
   ['a recurring job in error can be rearmed',[{id:'brief',state:'error',schedule:{kind:'cron'}}],[],unreadableWait],
+  ...['cron','interval'].flatMap(kind=>[
+   [`a ${kind} pending occurrence before its advanced next run`,[{id:'brief',schedule:{kind},next_run_at:later,pending_slot:{scheduled_at:'2026-11-06T04:14:00Z',at:'2026-11-06T04:14:00Z',by:'previous-owner'}}],[],jobsWait],
+   [`a stale ${kind} error can rearm a later run`,[{id:'brief',state:'scheduled',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',schedule:{kind,...(kind==='cron'?{expr:'0 5 * * *'}:{minutes:60})},next_run_at:later}],[],unreadableWait],
+  ]),
+  ['a missing terminal schedule kind',[{id:'brief',state:'error',next_run_at:due}],[],unreadableWait],
+  ['an unreadable terminal schedule kind',[{id:'brief',state:'error',schedule:{kind:17},next_run_at:due}],[],unreadableWait],
+  ['an impossible calendar date',[{id:'brief',next_run_at:'2026-11-31T04:45:00Z'}],[],unreadableWait],
+  ...['claimed','running'].map(status=>[`an unreadable ${status} job identity`,[{id:'gated',script:'gate.py'}],[[Buffer.from('gated'),status,recentClaim]],unreadableWait]),
   ['a job with an ambiguous next run',[{id:'brief',next_run_at:'2026-11-06T04:45:00'}],[],unreadableWait],
   ['a gated job with an unreadable active claim',[{id:'gated',script:'gate.py'}],[['gated','running','invalid']],unreadableWait],
  ])await t.test(name,async t=>{
@@ -214,6 +223,27 @@ test('the final scheduler check protects due agent jobs and active executions',a
   writeExecutions(home,rows);
   const result=await f.updater.runNow();
   if(reason)assertDeferred(result,f.calls,reason);
+  else assert.equal(result.result,'updated');
+ });
+});
+
+test('the updater reads the pinned Hermes ledger after the release preview',async t=>{
+ for(const [job,expected] of [
+  ['claimed-job',jobsWait],['running-job',jobsWait],['completed-job',null],
+  ['expired-job',null],['unrelated-job',null]
+ ])await t.test(job,async t=>{
+  const f=fixture(t),home=f.updater.descriptor.home,run=f.updater.run;
+  writeJobs(home,{jobs:{[job]:{script:'gate.py'}}});
+  f.updater.run=async(executable,args,options)=>{
+   if(args.join(' ')==='update --check'){
+    const db=new DatabaseSync(ledgerFile(home));
+    t.after(()=>db.close());
+    db.exec('PRAGMA journal_mode=WAL; DROP TABLE executions;'+producerLedger);
+   }
+   return run(executable,args,options);
+  };
+  const result=await f.updater.runNow();
+  if(expected)assertDeferred(result,f.calls,expected);
   else assert.equal(result.result,'updated');
  });
 });
@@ -227,6 +257,15 @@ test('the final scheduler check defers when either input is unreadable',async t=
  ])await t.test(name,async t=>{
   const f=fixture(t);
   damage(f.updater.descriptor.home);
+  assertDeferred(await f.updater.runNow(),f.calls,unreadableWait);
+ });
+});
+
+test('the final scheduler check defers on named pipes in scheduler inputs',{skip:process.platform==='win32'},async t=>{
+ for(const name of ['jobs.json','executions.db','executions.db-journal','executions.db-wal','executions.db-shm'])await t.test(name,async t=>{
+  const f=fixture(t),file=path.join(f.updater.descriptor.home,'cron',name);
+  fs.rmSync(file,{force:true});
+  execFileSync('mkfifo',[file]);
   assertDeferred(await f.updater.runNow(),f.calls,unreadableWait);
  });
 });
@@ -251,6 +290,60 @@ test('a second rollback of the same version preserves the edited repair and bell
  assertSilentRollback(f.store,'Hermes cron');
  assert.equal(f.store.get('notifications',bell.id).uid,bell.uid);
  assert.deepEqual(f.store.get('work_items',repair.id),repair);
+});
+
+test('a removed rollback repair is replaced without reviving its tombstone',async t=>{
+ for(const identity of ['exact','former','alias'])await t.test(identity,async t=>{
+  const f=fixture(t,{breaks:'cron list'}),id='repair-hermes-update-1.1.0';
+  assert.equal((await f.updater.runNow()).result,'rolled-back');
+  let repairId=id;
+  if(identity!=='exact'){
+   repairId='my-update-repair';
+   f.store.structural('work_items',id,'rename',{id:repairId});
+   if(identity==='alias')f.store.save('work_items',{id:repairId,former_ids:[],aliases:[id]});
+  }
+  f.store.structural('work_items',repairId,'remove');
+  const removed=f.store.get('work_items',id);
+  assert.equal(removed.id,repairId);
+  for(const day of ['2026-12-07','2027-01-07']){
+   assert.equal((await f.updater.runNow()).result,'checked');
+   f.setClock(day+'T04:15:00Z');
+   assert.equal((await f.updater.runNow()).result,'rolled-back');
+   const [repair]=f.store.list('work_items');
+   assert.equal(f.store.list('work_items').length,1);
+   assert.equal(repair.id,id+'-2');
+   assert.notEqual(repair.uid,removed.uid);
+   assert.deepEqual(f.store.get('work_items',id),removed);
+   assert.deepEqual(readNotices(f.store),[]);
+  }
+ });
+});
+
+test('a refused repair write leaves no partial attention records and preserves the rollback hold',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),checkTargets=f.store.checkTargets.bind(f.store);
+ f.store.checkTargets=items=>{
+  const repair=items.find(item=>item.text?.includes('repair-hermes-update-1.1.0'));
+  if(repair){
+   const folder=path.dirname(path.join(f.store.root,repair.file));
+   fs.mkdirSync(path.dirname(folder),{recursive:true});
+   fs.writeFileSync(folder,'occupied repair folder');
+  }
+  return checkTargets(items);
+ };
+ const result=await f.updater.runNow(),state=readHermesUpdate(f.store);
+ assert.equal(result.result,'rolled-back');
+ assert.equal(result.version,'1.0.0');
+ assert.match(result.reason,/Hermes cron.*could not save/i);
+ assert.deepEqual(state.last,result);
+ assert.match(result.output,/Invalid transaction target/);
+ assert.equal(state.failed['1.1.0'],new Date(at).toISOString());
+ assert.ok(fs.existsSync(state.backup));
+ assert.deepEqual(f.store.list('notifications'),[]);
+ assert.deepEqual(f.store.list('work_items'),[]);
+ assert.deepEqual(readNotices(f.store),[]);
+ f.setClock('2026-11-07T04:15:00Z');
+ f.calls.length=0;
+ assertDeferred(await f.updater.runNow(),f.calls,'Hermes 1.1.0 did not work here; it is tried again in about 29 days.');
 });
 
 test('a plugin the installer keeps disabled is not required after an update',async t=>{

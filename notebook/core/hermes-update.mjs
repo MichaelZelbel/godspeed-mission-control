@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {atomic} from './records/store.mjs';
+import {answersTo,atomic} from './records/store.mjs';
 import {runChild} from './child-process.mjs';
 import {assistantEnvironment,scrubGitEnvironment} from './assistant-files.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
@@ -107,11 +107,17 @@ function schedulerInstant(value){
 }
 
 function scheduledAgents(file){
- const data=JSON.parse(fs.readFileSync(file,'utf8'));
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NONBLOCK);
+ let data;
+ try{
+  if(!fs.fstatSync(fd).isFile())throw Error('Jobs list is not a regular file');
+  data=JSON.parse(fs.readFileSync(fd,'utf8'));
+ }finally{fs.closeSync(fd);}
  const jobs=Array.isArray(data)?data:data?.jobs;
  if(!Array.isArray(jobs)&&!objectRecord(jobs))throw Error('Invalid jobs list');
  const entries=Array.isArray(jobs)?jobs.map(job=>[null,job]):Object.entries(jobs);
  const active=new Set(),upcoming=[];
+ let recoveryUncertain=false;
  for(const [key,job] of entries){
   if(!objectRecord(job))throw Error('Invalid job');
   const {enabled,no_agent,state,paused_at,script}=job;
@@ -122,24 +128,40 @@ function scheduledAgents(file){
   if(enabled===false||no_agent===true||state?.trim()==='paused'||paused_at)continue;
   active.add(id);
   if(script||state==='completed')continue;
-  if(state==='error'&&!['cron','interval'].includes(job.schedule?.kind))continue;
+  const kind=job.schedule?.kind,recurring=kind==='cron'||kind==='interval';
+  if(!recurring&&kind!=='once'&&(job.schedule!=null||state==='error'||job.pending_slot!=null)){
+   throw Error('Invalid job schedule kind');
+  }
+  if(state==='error'&&kind==='once')continue;
   upcoming.push(schedulerInstant(job.next_run_at));
+  if(recurring&&job.pending_slot!=null)upcoming.push(schedulerInstant(job.pending_slot.scheduled_at));
+  // Hermes can rearm a failed recurring job earlier than its stored next run.
+  if(recurring&&(state==='error'||job.last_status==='error'))recoveryUncertain=true;
  }
- return {active,upcoming};
+ return {active,upcoming,recoveryUncertain};
 }
 
 function scheduledUpdateReason(home,now){
  try{
   const cron=path.join(home,'cron');
-  const {active,upcoming}=scheduledAgents(path.join(cron,'jobs.json'));
-  const db=new DatabaseSync(path.join(cron,'executions.db'),{readOnly:true});
+  const {active,upcoming,recoveryUncertain}=scheduledAgents(path.join(cron,'jobs.json'));
+  const ledger=path.join(cron,'executions.db');
+  if(!fs.statSync(ledger).isFile())throw Error('Execution ledger is not a regular file');
+  // SQLite also opens the journal and WAL sidecars itself.
+  for(const suffix of ['-journal','-wal','-shm']){
+   const sidecar=fs.statSync(ledger+suffix,{throwIfNoEntry:false});
+   if(sidecar&&!sidecar.isFile())throw Error('Execution ledger sidecar is not a regular file');
+  }
+  const db=new DatabaseSync(ledger,{readOnly:true});
   try{
    const claims=db.prepare("SELECT job_id, claimed_at FROM executions WHERE status IN ('claimed', 'running')").all();
+   if(claims.some(row=>typeof row.job_id!=='string'||!row.job_id.trim()))throw Error('Invalid execution job ID');
    const claimed=claims.filter(row=>active.has(row.job_id)).map(row=>schedulerInstant(row.claimed_at));
    const at=now().getTime();
    if(upcoming.some(due=>due<=at+HOUR)||claimed.some(claim=>claim>at-4*HOUR)){
     return 'A scheduled job runs soon; the update waits for tomorrow at 04:15.';
    }
+   if(recoveryUncertain)throw Error('Next run after scheduler recovery is uncertain');
   }finally{db.close();}
  }catch{return 'The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.';}
  return null;
@@ -197,8 +219,15 @@ export class HermesUpdate{
   const id='hermes-update-'+version;
   if(rollback)this.store.transaction(store=>{
    store.save('notifications',{id,status:'pending',kind:'hermes-update-rolled-back',title:'A Hermes update was undone',body:`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`,link:'/dashboard/settings#assistant-update'});
-   const repairId='repair-'+id;
-   if(!store.get('work_items',repairId))store.save('work_items',{
+   const baseId='repair-'+id,repairs=store.list('work_items',{removed:true});
+   let repairId=baseId;
+   for(let suffix=2;;suffix++){
+    const matches=repairs.filter(repair=>answersTo(repair,repairId));
+    if(matches.some(repair=>!repair.removed_at))return;
+    if(!matches.length)break;
+    repairId=baseId+'-'+suffix;
+   }
+   store.save('work_items',{
     id:repairId,kind:'repair',state:'needs_review',title:`Review the failed Hermes ${version} update`,
     error:`Hermes ${version} did not pass its ${step} check.`,check:'A later Hermes update passes validation.',
     allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3
@@ -289,7 +318,19 @@ export class HermesUpdate{
   if(!checked){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:target.version}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
   if(checked.ok){this.removeOlderBackup(this.state().backup,backup.file);this.settleRestoredUpdates();return this.record({result:'updated',version:target.version,backup:backup.file});}
   const rolledBack=await this.rollback(eligible,eligible.head,backup.file);
-  if(rolledBack){const restored=await this.validate({expect:installed,ai:checked.step!=='AI probe'});if(restored.ok){this.removeOlderBackup(this.state().backup,backup.file);this.notice({version:target.version,step:checked.step,rollback:true});return this.record({result:'rolled-back',version:installed,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});}}
+  if(rolledBack){
+   const restored=await this.validate({expect:installed,ai:checked.step!=='AI probe'});
+   if(restored.ok){
+    this.removeOlderBackup(this.state().backup,backup.file);
+    let reason=checked.step,detail=checked.output;
+    try{this.notice({version:target.version,step:checked.step,rollback:true});}
+    catch(error){
+     reason=checked.step+' failed. Godspeed could not save the dashboard bell and repair item.';
+     detail=[detail,failure({step:'rollback records',result:{error}}).output].filter(Boolean).join('\n').slice(-2000);
+    }
+    return this.record({result:'rolled-back',version:installed,failed:target.version,reason,detail,backup:backup.file});
+   }
+  }
   this.removeOlderBackup(this.state().backup,backup.file);this.notice({version:target.version,step:checked.step,rollback:false});return this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
  }
  record({result,version,failed,reason,detail,backup}){const at=this.now().toISOString(),next=this.commit(state=>({...state,...(backup?{backup}:{}),last:{at,result,version,reason:reason||null,output:detail||null},...(failed?{failed:{...(state.failed||{}),[failed]:at}}:{})}));return next.last;}
