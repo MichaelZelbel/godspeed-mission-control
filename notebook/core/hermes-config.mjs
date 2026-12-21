@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {atomic,withFileLockSoon} from './records/store.mjs';
 import {Document,isAlias,isMap,isScalar,parseDocument,visit} from '../vendor/yaml/index.mjs';
 
@@ -119,40 +120,72 @@ export function quietTelegramGateway(text,botToken){
  const {doc}=pluginDocument(text);
  const keys=['platforms','telegram','gateway_restart_notification'];
  const eol=text.includes('\r\n')?'\r\n':'\n';
- const insert=(start,end,value)=>text.slice(0,start)+value+text.slice(end);
- const flowValue=keys=>keys.reduceRight((value,key)=>'{'+key+': '+value+'}','false');
+ const unsafe=()=>Error('Could not safely set the Telegram restart preference.');
+ const mapping=value=>Boolean(value)&&Object.getPrototypeOf(value)===Object.prototype;
+ const settings=doc.toJS()??{};
+ const platforms=settings.platforms??{};
+ if(!mapping(platforms))throw unsafe();
+ const telegram=platforms.telegram??{};
+ if(!mapping(telegram))throw unsafe();
+ if(Object.hasOwn(telegram,keys[2]))return text;
+ if(doc.warnings.length)throw unsafe();
+
+ const expected={...settings,platforms:{...platforms,telegram:{...telegram,[keys[2]]:false}}};
+ const checked=(start,end,replacement)=>{
+  const next=text.slice(0,start)+replacement+text.slice(end);
+  if(!isDeepStrictEqual(pluginDocument(next).doc.toJS(),expected))throw unsafe();
+  return next;
+ };
+ const hasMerge=map=>map.items.some(({key})=>typeof key?.value==='symbol'&&key.value.description==='<<');
  let map=doc.contents;
  if(!isMap(map)){
   const [start,end]=map?.range??[doc.range[1],doc.range[1]];
-  const block=keys.map((key,i)=>'  '.repeat(i)+key+':'+(i===2?' false':'')).join(eol);
   const prefix=start&&text[start-1]!=='\n'&&text[start-1]!=='\uFEFF'?eol:'';
-  return insert(start,end,prefix+block+eol);
+  return checked(start,end,prefix+'platforms:'+eol+'  telegram:'+eol+'    '+keys[2]+': false'+eol);
  }
+ let desired=expected;
  for(const [depth,key] of keys.entries()){
+  desired=desired[key];
   const pair=map.items.find(({key:node})=>node?.value===key);
-  const rest=keys.slice(depth+1);
+  const value=pair?.value;
+  if(value?.tag)throw unsafe();
+  const replace=depth<2&&(isAlias(value)||value?.anchor||(depth===1&&isMap(value)&&hasMerge(value)));
+  if(isMap(value)&&!replace){map=value;continue;}
+  const rendered=inlineYaml(desired);
   if(!pair){
-   // A YAML merge can supply this key without a local entry.
-   if(map.items.some(({key})=>key?.source==='<<')&&Object.hasOwn(map.toJS(doc),key))return text;
    if(map.flow){
     const end=map.range[1]-1;
-    return insert(end,end,flowSeparator(map)+key+': '+flowValue(rest));
+    return checked(end,end,flowSeparator(map)+key+': '+rendered);
    }
-   const end=map.range[2],indent=map.srcToken.indent;
-   const block=[key,...rest].map((name,i)=>' '.repeat(indent+2*i)+name+':'+(i===rest.length?' false':'')).join(eol);
-   return insert(end,end,(text[end-1]==='\n'?'':eol)+block+eol);
+   const end=map.range[2],indent=' '.repeat(map.srcToken.indent);
+   // Keep the usual block layout for newly created mappings.
+   const block=key==='platforms'?'platforms:'+eol+indent+'  telegram:'+eol+indent+'    '+keys[2]+': false'
+    :key==='telegram'&&!Object.hasOwn(platforms,'telegram')?'telegram:'+eol+indent+'  '+keys[2]+': false'
+    :key+': '+rendered;
+   const entry=key==='platforms'&&Object.hasOwn(settings,'platforms')?key+': '+rendered:block;
+   return checked(end,end,(text[end-1]==='\n'?'':eol)+indent+entry+eol);
   }
-  if(!rest.length)return text;
-  const value=pair.value;
-  if(isScalar(value)&&value.value===null&&!value.anchor&&!value.tag){
-   const [start,end]=value.range;
-   return insert(start,end,(text[start-1]===':'?' ':'')+flowValue(rest)+(text[end]==='#'?' ':''));
+  if(!replace&&!(isScalar(value)&&value.value===null))throw unsafe();
+
+  const colon=pair.srcToken.sep.find(token=>token.type==='map-value-ind').offset;
+  // Retain an anchored source under a merge whose key the new local entry overrides.
+  // This keeps later aliases pointing at the old settings without adding an effective key.
+  let anchored=false;
+  if(!isAlias(value))visit(value,{Node(_,node){if(node.anchor)anchored=true;}});
+  if(anchored){
+   if(hasMerge(map))throw unsafe();
+   const start=pair.key.range[0],end=value.range[map.flow?1:2];
+   if(map.flow)return checked(start,end,'<<: {'+text.slice(start,end)+'}, '+key+': '+rendered);
+   const indent=' '.repeat(map.srcToken.indent);
+   const original=text.slice(start,end).replace(/\r?\n(?!$)/g,line=>line+'  ');
+   return checked(start,end,'<<:'+eol+indent+'  '+original+(text[end-1]==='\n'?'':eol)+indent+key+': '+rendered+eol);
   }
-  // An alias or a non-mapping value belongs to the owner.
-  if(!isMap(value))return text;
-  map=value;
+  const block=isMap(value)&&!value.flow;
+  const end=value.range[block?2:1];
+  const comments=block?yamlComments(pair.srcToken,colon+1,end):[];
+  return checked(colon+1,end,' '+rendered+(block?(comments.length?' '+comments.join(' '):'')+eol:text[end]==='#'?' ':''));
  }
- return text;
+ throw unsafe();
 }
 
 // A list setting as Hermes reads it (agent.skill_utils.parse_config_string_list): a YAML list, a

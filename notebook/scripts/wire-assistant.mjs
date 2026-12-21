@@ -201,7 +201,12 @@ fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-tidy'),path.
 // and is saved under the mission control.
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-guard'),path.join(home,'plugins','godspeed-chat-guard'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
 atomic(path.join(home,'plugins','godspeed-chat-guard','mission-control.txt'),root+'\n');
-const {selection,text}=withHermesConfigLock(file,()=>{
+// Native setup and update use the bot from this Hermes profile, or the launch environment.
+let botToken=process.env.TELEGRAM_BOT_TOKEN,tokenReadError;
+try{botToken=parseEnv(fs.readFileSync(path.join(home,'.env'),'utf8')).TELEGRAM_BOT_TOKEN??botToken;}
+catch(error){if(error.code!=='ENOENT')tokenReadError=error;}
+
+const wireConfig=()=>withHermesConfigLock(file,()=>{
  let original=null;
  try{original=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
  let text=original!==null?new TextDecoder('utf-8',{fatal:true}).decode(original):`terminal:\n  cwd: ${JSON.stringify(root)}\nskills:\n  external_dirs: [${JSON.stringify(path.join(root,'skills'))}]\nmemory:\n  memory_enabled: false\n`;
@@ -217,10 +222,8 @@ const {selection,text}=withHermesConfigLock(file,()=>{
  // Keep the optional end marker after the wiring settings appended below.
  const endMarker=text.match(/^\.\.\.[ \t]*(?:#[^\r\n]*)?(?:\r?\n[ \t]*(?:#[^\r\n]*)?)*$/m);
  if(endMarker)text=text.slice(0,endMarker.index);
- // Native setup and update use the bot from this Hermes profile, or the launch environment.
- let dotenv='';
- try{dotenv=fs.readFileSync(path.join(home,'.env'),'utf8');}catch{}
- text=quietTelegramGateway(text,parseEnv(dotenv??'').TELEGRAM_BOT_TOKEN??process.env.TELEGRAM_BOT_TOKEN);
+ if(tokenReadError)throw tokenReadError;
+ text=quietTelegramGateway(text,botToken);
  text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
  const notebookTool=()=>{
    let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
@@ -315,6 +318,22 @@ const {selection,text}=withHermesConfigLock(file,()=>{
  else if(process.platform!=='win32')fs.chmodSync(file,0o600);
  return {selection:edited,text};
 });
+
+let selection,text;
+try{({selection,text}=wireConfig());}
+catch(error){
+ if(!botToken?.trim()&&!tokenReadError)throw error;
+ const repair='repair-telegram-restart-preference';
+ const title='Telegram restart notices could not be configured';
+ console.error(title+'. Check the Hermes configuration and run setup again.');
+ try{
+  const records=notebook(),old=records.get('work_items',repair);
+  if(!old||old.state==='verified'||old.removed_at)records.save('work_items',{
+   id:repair,kind:'repair',title,state:'needs_review',allowed_action:'inspect-and-retry',
+   check:'Check that Hermes config.yaml is readable and writable, then run setup again to apply the Telegram restart preference.',
+  },old?._hash);
+ }catch{console.error('The Telegram restart preference repair item could not be saved.');}
+}
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,
@@ -328,13 +347,13 @@ try{
   try{for(const entry of fs.readdirSync(dir,{withFileTypes:true}))if(entry.isFile()&&entry.name.endsWith('.py'))files.push(path.join(dir,entry.name));}catch{return false;}
   return files.some(f=>/register_hook\(\s*["']transform_llm_output["']/.test(fs.readFileSync(f,'utf8')));
  };
- const others=selection.names.filter(n=>n&&!composing.includes(n)&&registers(n));
+ const others=(selection?.names??[]).filter(n=>n&&!composing.includes(n)&&registers(n));
  if(others.length)console.error('Other plugins register their own transform_llm_output, so only one of them can change a reply and Godspeed\'s language check (godspeed-reply) can be cancelled: '+others.join(', ')+'. Each should add a step to godspeed-reply instead (godspeed_reply_steps_v1).');
 }catch(error){console.error('The enabled plugins were not checked for a second reply transformer: '+error.message);}
 // A voice note in the owner's Telegram chat is answered with a voice note and the text, by default and
 // only there (core/voice-replies.mjs says why not through voice.auto_tts); a chat's own choice stays.
 // The gateway reads it when it starts next.
-if(starterBorn(root))try{chatVoiceDefaults({home,chats:ownerChats({home}),config:text});}catch(error){console.error('Voice replies were not switched on for the Telegram chat: '+error.message);}
+if(text!==undefined&&starterBorn(root))try{chatVoiceDefaults({home,chats:ownerChats({home}),config:text});}catch(error){console.error('Voice replies were not switched on for the Telegram chat: '+error.message);}
 // Hermes reads its own SOUL.md before AGENTS.md, as the assistant's identity, and seeds it with
 // "You are Hermes Agent, built by Nous Research ..." (core/assistant-soul.mjs says why and how).
 // It is written from the persona paragraph of AGENTS.md, the one place the name and character are
