@@ -210,14 +210,22 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  // withoutAI: {kind, provider}, a brief built from the records alone because no AI answered (scripts/morning-brief.mjs).
  if(!provider&&!job.withoutAI)throw Error('Connect an assistant before writing a briefing');
  if(job.withoutAI)provider=null;
- // A promise list or a date list that cannot be read is left out of the brief, never said in it (20 December
- // 2026): the cause goes to the run's own lines and a repair item below.
- const unread=[];
- let promises;try{promises=promiseSayings(checkPromises(promiseRoot,{now}));}catch(error){promises=[];unread.push('promises: '+String(error?.message||error).split('\n')[0].slice(0,300));console.error('Your promises could not be read for the brief: '+unread.at(-1));}
- // The dates go the same way (9 December 2026): a failure there was the end of the brief, every day
- // until the page behind it was fixed. Now it is one plain line at the top, the brief goes on, and
- // the cause is kept where the run's own lines go (review of #1442).
- try{remind({},{store,query,notices},now.getTime());}catch(error){const cause='Your dates could not be read for the brief: '+String(error?.message||error).split('\n')[0].slice(0,300);console.error(cause);if(Array.isArray(notices))notices.push(cause);unread.push('dates: '+cause);}
+ const unread=[],coverage=[];
+ let promises=[];
+ try{promises=promiseSayings(checkPromises(promiseRoot,{now}));}
+ catch(error){
+  coverage.push('coverage.promises');
+  unread.push('promises: '+String(error?.message||error).split('\n')[0].slice(0,300));
+  console.error('Your promises could not be read for the brief: '+unread.at(-1));
+ }
+ try{remind({},{store,query,notices},now.getTime());}
+ catch(error){
+  coverage.push('coverage.dates');
+  const cause='Your dates could not be checked today: '+String(error?.message||error).split('\n')[0].slice(0,300);
+  console.error(cause);
+  if(Array.isArray(notices))notices.push(cause);
+  unread.push('dates: '+cause);
+ }
  const voiceFile=path.join(store.root,'profile','voice.md'),voice=fs.existsSync(voiceFile)?fs.readFileSync(voiceFile,'utf8'):null;
  // A line Godspeed requires word for word that breaks those same rules is left out and reported (issue #117).
  const leftOut=[];
@@ -994,6 +1002,11 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const lines=promises.map(p=>added([p.line,draft].join('\n\n')).length?p.fallback:p.line),told=[...lines,draft].join('\n\n'),errors=added(told);
   if(!errors.length)draft=told;
   else{const id='repair-brief-line-'+hash(['the promise lines',lines]),old=store.get('work_items',id);if(!old||old.state==='verified')await store.saveAsync('work_items',{id,kind:'repair',title:'The morning briefing left out a promise that was not kept, because it breaks your writing rules',state:'needs_review',job_id:job.id,line_name:'the promise lines',line:lines.join('\n'),error:errors.join('; '),check:'The line passes the writing rules in profile/voice.md, or the rule is changed',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
+ }
+ // Check coverage lines separately so a writing rule can leave out one while the other still goes out.
+ for(const key of coverage.reverse()){
+  const own=new Set(codeGate(draft)),told=w(key)+'\n\n'+draft;
+  if(!codeGate(told).some(error=>!own.has(error)))draft=told;
  }
  await store.saveAsync('job_receipts',{kind:'brief-final-check',job_id:job.id,state:newsMissing?'news-incomplete':thin.thin?'thin':'passed',has_action:thin.has_action,fresh_news:thin.fresh_news,usable_news:thin.usable_news,thin_repair:thinRepair,...(newsMissing?{news_status:'no-accepted-recent-story'}:{}),...(thinProblem?{thin_repair_problem:thinProblem}:{}),...(thinNote?{reasons:thinNote.reasons,thin_line:thinLine}:{}),draft_hash:hash(draft),finished_at:new Date().toISOString()});
  // The links the note as it stands still gives (ticket 14): a source whose line a cut or a repair took out

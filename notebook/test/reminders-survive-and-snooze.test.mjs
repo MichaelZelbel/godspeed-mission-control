@@ -53,6 +53,7 @@ test('the morning brief is written when the check exits 1, and when the dates ca
   const notices=[],result=await briefing({id:'brief-check-exits-1'},{store,query,provider,now:new Date(),notices});
   const content=sentNote(store,result).content;
   assert.match(content,/^Renew the fictional passport: /m,'the other date is in the brief: '+content);
+  assert.doesNotMatch(content,/Your dates could not be checked today/);
   assert.ok(notices.some(line=>/Water the fictional plants\.md/.test(line)),'and the page is named once');
  }
  {
@@ -62,7 +63,11 @@ test('the morning brief is written when the check exits 1, and when the dates ca
   const notices=[],result=await briefing({id:'brief-dates-unchecked'},{store,query:failing,provider,now:new Date(),notices});
   const content=sentNote(store,result).content;
   assert.equal(content.split('\n')[0],'Your dates could not be checked today.');assert.match(content,/Next: walk 20 minutes after lunch\./);
+  assert.equal(content.split('\n').filter(line=>line==='Your dates could not be checked today.').length,1);
+  assert.doesNotMatch(content,/Fictional failure/);
   assert.deepEqual(notices,['Your dates could not be checked today: Fictional failure'],'and the cause is kept');
+  const repair=store.list('work_items').find(item=>item.id.startsWith('repair-brief-unread-'));
+  assert.equal(repair?.state,'needs_review');assert.match(repair.error,/dates: .*Fictional failure/);
  }
  {
   // A reminder paused until a later day is not handed to the writer either, so its sentence stays out.

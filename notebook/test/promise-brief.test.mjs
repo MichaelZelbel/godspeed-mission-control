@@ -1,7 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {jobExecutor} from '../core/runtime.mjs';
+import {briefing} from '../core/briefing.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
 import {jsonWriter} from './brief-draft.mjs';
+import {assertNoErrorSentence} from './no-error-sentence.mjs';
 const CLOSE=/\n\nRead: [^\n]*$/;
 
 // A promise of the mission control's that was missed, never kept or cannot be read opens the
@@ -48,8 +50,42 @@ test('a promise whose own words break the writing rules is told without them',as
 test('promises that cannot be checked are said, and never stop the brief',async()=>{
  const {store,query}=fixture(null);
  fs.mkdirSync(path.join(store.root,'work'),{recursive:true});fs.writeFileSync(path.join(store.root,'work','promises'),'a file where the folder should be\n');
- assert.equal(await brief(store,query,'brief-cannot'),'Your promises could not be checked today.\n\n'+OK);
+ const content=await brief(store,query,'brief-cannot');
+ assert.equal(content,'Your promises could not be checked today.\n\n'+OK);
+ assertNoErrorSentence(content);
+ const repair=store.list('work_items').find(item=>item.id.startsWith('repair-brief-unread-'));
+ assert.equal(repair?.state,'needs_review');assert.match(repair.error,/promises: .*ENOTDIR/);
 });
+
+for(const banned of [null,'Versprechen','Termine']){
+ test('a brief without AI says the missing checks in German'+(banned?' with '+banned+' banned':''),async t=>{
+  const {store,query}=fixture(null,{voice:banned?'BANNED-WORD: '+banned:undefined});
+  t.after(()=>fs.rmSync(store.root,{recursive:true,force:true,maxRetries:5}));
+  store.save('settings',{...store.get('settings','installation'),language:'de'});
+  fs.mkdirSync(path.join(store.root,'work'),{recursive:true});
+  fs.writeFileSync(path.join(store.root,'work','promises'),'a file where the folder should be\n');
+  let first=true;
+  const failing=Object.create(query);
+  failing.rows=function(table,...rest){
+   if(table==='deadlines'&&first){first=false;throw Error('Fictional date failure');}
+   return query.rows(table,...rest);
+  };
+  const result=await briefing({id:'brief-unchecked-without-ai',withoutAI:{kind:'timeout'}},{store,query:failing,now:new Date('2026-12-11T07:00:00Z')});
+  const content=sentNote(store,result).content;
+  const openers=[
+   'Deine Versprechen konnten heute nicht geprüft werden.',
+   'Deine Termine konnten heute nicht geprüft werden.',
+  ];
+  const expected=openers.filter(line=>!banned||!line.includes(banned));
+  const paragraphs=content.split('\n\n');
+  assert.equal(result.fallback,true);
+  assert.deepEqual(paragraphs.slice(0,expected.length),expected);
+  assert.deepEqual(paragraphs.filter(line=>openers.includes(line)),expected);
+  assert.match(content,/^Als Nächstes:/m);
+  assert.doesNotMatch(content,/ENOTDIR|Fictional date failure/);
+  assertNoErrorSentence(content);
+ });
+}
 
 test('a promise line the writing rules refuse even without its words is left out, and a repair is filed',async()=>{
  const {store,query}=fixture({'letter.md':promise('a weekly letter')},{voice:'BANNED-WORD: promise'});
