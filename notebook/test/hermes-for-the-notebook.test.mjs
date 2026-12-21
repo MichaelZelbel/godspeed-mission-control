@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {fileURLToPath} from 'node:url';import {execFileSync,spawnSync} from 'node:child_process';
+import {parseDocument} from '../vendor/yaml/index.mjs';
 import {Store} from '../core/records/store.mjs';import {NativeScheduler,routineRunEvidencePaths} from '../core/native-scheduler.mjs';import {runChild} from '../core/child-process.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {SCRIPT_TIMEOUT_SECONDS,COMPRESSION_THRESHOLD_TOKENS,godspeedHermesSettings,quietTelegramGateway,setConfigValue,readConfigValue,configList,CRON_PROVIDER} from '../core/hermes-config.mjs';
 
@@ -123,6 +124,33 @@ test('native wiring quiets Telegram restarts only for a configured bot and a mis
   const wired=fs.readFileSync(file,'utf8');
   assert.equal(readConfigValue(wired,key),after,name);
   if(after===null)assert.equal(readConfigValue(wired,['platforms','telegram']),null,name);
+ }
+});
+
+test('native wiring preserves Telegram settings in four-space block and populated inline mappings',async t=>{
+ const base=temporary(t,'wire-telegram-yaml'),root=path.join(base,'workspace');installStarter(root);
+ const cases=[
+  ['four-space-preference','    telegram:\n        enabled: true\n        gateway_restart_notification: true\n',true],
+  ['four-space-missing','    telegram:\n        enabled: true\n',false],
+  ['inline-missing','  telegram: {enabled: true} # Keep this comment\n',false],
+  ['inline-preference','  telegram: {enabled: true, gateway_restart_notification: true}\n',true],
+ ];
+ for(const [name,telegram,restart] of cases){
+  await t.test(name,()=>{
+   const home=path.join(base,name),file=path.join(home,'config.yaml');
+   fs.mkdirSync(home);
+   fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+   const indent=telegram.match(/^ +/)[0];
+   fs.writeFileSync(file,'platforms:\n'+telegram+indent+'discord: {enabled: false}\n');
+   wire(root,home);
+   const text=fs.readFileSync(file,'utf8'),doc=parseDocument(text);
+   assert.deepEqual(doc.errors,[]);
+   assert.deepEqual(doc.toJS().platforms,{
+    telegram:{enabled:true,gateway_restart_notification:restart},
+    discord:{enabled:false},
+   });
+   if(telegram.includes('#'))assert.match(text,/# Keep this comment/);
+  });
  }
 });
 

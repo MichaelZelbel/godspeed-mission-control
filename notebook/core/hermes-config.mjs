@@ -116,8 +116,43 @@ export function readConfigValue(text,keys){
 // presence of a Telegram section as a connected chat, so leave botless profiles alone.
 export function quietTelegramGateway(text,botToken){
  if(!botToken?.trim())return text;
- const key=['platforms','telegram','gateway_restart_notification'];
- return readConfigValue(text,key)===null?setConfigValue(text,key,'false'):text;
+ const {doc}=pluginDocument(text);
+ const keys=['platforms','telegram','gateway_restart_notification'];
+ const eol=text.includes('\r\n')?'\r\n':'\n';
+ const insert=(start,end,value)=>text.slice(0,start)+value+text.slice(end);
+ const flowValue=keys=>keys.reduceRight((value,key)=>'{'+key+': '+value+'}','false');
+ let map=doc.contents;
+ if(!isMap(map)){
+  const [start,end]=map?.range??[doc.range[1],doc.range[1]];
+  const block=keys.map((key,i)=>'  '.repeat(i)+key+':'+(i===2?' false':'')).join(eol);
+  const prefix=start&&text[start-1]!=='\n'&&text[start-1]!=='\uFEFF'?eol:'';
+  return insert(start,end,prefix+block+eol);
+ }
+ for(const [depth,key] of keys.entries()){
+  const pair=map.items.find(({key:node})=>node?.value===key);
+  const rest=keys.slice(depth+1);
+  if(!pair){
+   // A YAML merge can supply this key without a local entry.
+   if(map.items.some(({key})=>key?.source==='<<')&&Object.hasOwn(map.toJS(doc),key))return text;
+   if(map.flow){
+    const end=map.range[1]-1;
+    return insert(end,end,flowSeparator(map)+key+': '+flowValue(rest));
+   }
+   const end=map.range[2],indent=map.srcToken.indent;
+   const block=[key,...rest].map((name,i)=>' '.repeat(indent+2*i)+name+':'+(i===rest.length?' false':'')).join(eol);
+   return insert(end,end,(text[end-1]==='\n'?'':eol)+block+eol);
+  }
+  if(!rest.length)return text;
+  const value=pair.value;
+  if(isScalar(value)&&value.value===null&&!value.anchor&&!value.tag){
+   const [start,end]=value.range;
+   return insert(start,end,(text[start-1]===':'?' ':'')+flowValue(rest)+(text[end]==='#'?' ':''));
+  }
+  // An alias or a non-mapping value belongs to the owner.
+  if(!isMap(value))return text;
+  map=value;
+ }
+ return text;
 }
 
 // A list setting as Hermes reads it (agent.skill_utils.parse_config_string_list): a YAML list, a
