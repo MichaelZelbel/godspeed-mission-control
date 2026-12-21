@@ -327,21 +327,28 @@ test('a fresh CLI retry one hour after the scheduled time omits the late line',a
    url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',key:'fixture',model:'fixture',
   }));
   const {stdout}=await promisify(execFile)(process.execPath,[cli,'--godspeed',world.root,...(again?['--again']:[])],{
-   timeout:15000,env:{...process.env,HERMES_HOME:world.home,GODSPEED_ASSISTANT_CONFIG:path.join(world.root,'none.json'),GODSPEED_NOW:'2026-12-10T11:00:00Z'},
+   timeout:15000,env:{...process.env,HERMES_HOME:world.home,GODSPEED_ASSISTANT_CONFIG:path.join(world.root,'none.json'),GODSPEED_NOW:again?'2026-12-10T11:00:00Z':'2026-12-11T11:00:00Z'},
   });
   assert.match(stdout,/Review the fictional list today/);
   assert.equal(stdout.includes(lateStart('en')),!again,stdout);
  }
 });
 
-test('a late scheduled run that builds a factual fallback after checks omits the late line',async t=>{
+for(const rejectedBy of ['review','writing rules'])test(`a late scheduled run that falls back after ${rejectedBy} omits the late line`,async t=>{
  const world=briefWorld(t,{at:'2026-12-10T11:00:00Z'});
  await world.scheduler.makeBrief('0 7 * * *');
+ if(rejectedBy==='writing rules'){
+  fs.writeFileSync(path.join(world.root,'profile','voice.md'),'# Voice\n\n```voice-rules\nBANNED-WORD: realm\n```\n');
+ }
  const provider=jsonWriter(async input=>input.kind==='brief-verification'?
-  {passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}:WRITER.en);
+  rejectedBy==='review'?{passed:false,reason:'The draft is not useful enough.',rejection_scope:'non-source',rejected_source_ids:[]}:
+   {passed:true,reason:'ok'}:'Your realm is open today. The realm of your list waits.');
  const {text,result}=await runMorningBrief({root:world.root,provider,env:{GODSPEED_NOW:world.clock.at},late:{jobs:world.hermes.jobs()}});
  assert.equal(result.fallback,true);
  assert.equal(result.without_ai,undefined);
+ const receipt=world.store.list('job_receipts').find(r=>rejectedBy==='review'?
+  r.kind==='brief-factual-fallback'&&r.state==='verified':r.kind==='brief-cut'&&r.state==='fallback');
+ assert.ok(receipt);
  world.texts.push(text);
  noLateLine(world,'en','checked factual fallback');
 });
