@@ -45,10 +45,14 @@ test('a promise whose own words break the writing rules is told without them',as
  assert.equal(await brief(store,query,'brief-voice'),'A promise has never been kept. It was first due 2020-01-06.\n\n'+OK);
 });
 
-test('promises that cannot be checked are said, and never stop the brief',async()=>{
+// The person's chat never hears that a check of ours failed (the owner, 21 December 2026): promises that
+// cannot be checked are left out of the brief, which goes on, and a repair item keeps the cause.
+test('promises that cannot be checked are not said, never stop the brief, and a repair item keeps the cause',async()=>{
  const {store,query}=fixture(null);
  fs.mkdirSync(path.join(store.root,'work'),{recursive:true});fs.writeFileSync(path.join(store.root,'work','promises'),'a file where the folder should be\n');
- assert.equal(await brief(store,query,'brief-cannot'),'Your promises could not be checked today.\n\n'+OK);
+ assert.equal(await brief(store,query,'brief-cannot'),OK);
+ const repair=store.list('work_items').find(w=>w.kind==='repair'&&/could not read the promises or the dates/.test(w.title));
+ assert.equal(repair?.state,'needs_review');assert.match(repair.error,/^promises: /);
 });
 
 test('a promise line the writing rules refuse even without its words is left out, and a repair is filed',async()=>{

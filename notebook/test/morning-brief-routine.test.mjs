@@ -233,7 +233,7 @@ test('asking in chat returns the saved factual fallback exactly once',async t=>{
 });
 
 // Every brief that goes out is a real one (20 December 2026), so the brief built from the records is printed
-// with exit 0 like any other, and the routine's sticker follows it (morning-sticker.test.py).
+// with exit 0 like any other, and its morning sticker comes right above it (morning-sticker.test.py).
 test('the scheduled CLI prints the brief built from the records, and only a second try or the chat prints it again',async t=>{
  const {root,store}=workspace(t),day='2026-12-20';
  store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});
