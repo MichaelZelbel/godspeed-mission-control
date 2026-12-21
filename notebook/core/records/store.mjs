@@ -54,19 +54,26 @@ export function retrying(work,ms=1500){
 // A rename is on disk only once the folder that names the file is: Linux keeps
 // it in memory until that folder is synced (until 6 October 2026 only the file
 // itself was). Windows cannot open a folder for this, and NTFS needs it not.
-export function syncFolder(dir){
+export function syncFolder(dir,{strict=false}={}){
   if(process.platform==='win32')return;
-  let fd;try{fd=fs.openSync(dir,'r');fs.fsyncSync(fd);}catch{}finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}
+  let fd;
+  try{fd=fs.openSync(dir,'r');fs.fsyncSync(fd);}
+  catch(error){if(strict)throw error;}
+  finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}
 }
 // `sync: false` leaves the folder to the caller, who syncs each folder once
 // after many writes (a transaction) instead of once per file. `expected` checks for
 // changes after staging, within each rename attempt. The check and rename are separate syscalls.
-export function atomic(file, text, { sync = true, mode = 0o666, expected } = {}) {
+export function atomic(file, text, { sync = true, mode = 0o666, exactMode = false, expected } = {}) {
   const dir = path.dirname(file); fs.mkdirSync(dir, { recursive: true });
   const tmp = file + '.' + randomUUID() + '.tmp';
   const fd = fs.openSync(tmp, 'wx', mode);
   try {
-    try { fs.writeFileSync(fd, text); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try {
+      if (exactMode && process.platform !== 'win32') fs.fchmodSync(fd, mode);
+      fs.writeFileSync(fd, text);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
     retrying(()=>{
       if(expected!==undefined){
         let current=null;
