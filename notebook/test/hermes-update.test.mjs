@@ -20,7 +20,7 @@ const jobsWait='A scheduled job runs soon; the update waits for tomorrow at 04:1
 const unreadableWait='The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.';
 const writeJobs=(home,jobs)=>fs.writeFileSync(path.join(home,'cron','jobs.json'),JSON.stringify(jobs));
 const ledgerFile=home=>path.join(home,'cron','executions.db');
-const producerLedger=fs.readFileSync(new URL('../../scenarios/hermes-executions-fixture.sql',import.meta.url),'utf8');
+const producerLedger=fs.readFileSync(new URL('../../scenarios/hermes-update-rollback-executions.sql',import.meta.url),'utf8');
 function idleScheduler(home){
  fs.mkdirSync(path.join(home,'cron'),{recursive:true});
  writeJobs(home,{jobs:[]});
@@ -209,8 +209,15 @@ test('the final scheduler check protects due agent jobs and active executions',a
   ['a recurring job in error can be rearmed',[{id:'brief',state:'error',schedule:{kind:'cron'}}],[],unreadableWait],
   ...['cron','interval'].flatMap(kind=>[
    [`a ${kind} pending occurrence before its advanced next run`,[{id:'brief',schedule:{kind},next_run_at:later,pending_slot:{scheduled_at:'2026-11-06T04:14:00Z',at:'2026-11-06T04:14:00Z',by:'previous-owner'}}],[],jobsWait],
+   [`a ${kind} pending occurrence without its timestamp`,[{id:'brief',schedule:{kind},next_run_at:later,pending_slot:{by:'previous-owner'}}],[],unreadableWait],
+   [`a fresh ${kind} failure leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:recentClaim,schedule:{kind},next_run_at:later}],[]],
+   [`an unreadable ${kind} failure timestamp leaves recovery uncertain`,[{id:'brief',last_status:'error',last_run_at:'invalid',schedule:{kind},next_run_at:later}],[],unreadableWait],
+   [`a freshly resumed ${kind} job leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',skip_missed_resumed_at:recentClaim,schedule:{kind},next_run_at:later}],[]],
+   [`an active quota hold prevents ${kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:later,schedule:{kind},next_run_at:later}],[]],
+   [`an expired quota hold allows ${kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:at,schedule:{kind},next_run_at:later}],[],unreadableWait],
    [`a stale ${kind} error can rearm a later run`,[{id:'brief',state:'scheduled',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',schedule:{kind,...(kind==='cron'?{expr:'0 5 * * *'}:{minutes:60})},next_run_at:later}],[],unreadableWait],
   ]),
+  ['a failed interval still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',schedule:{kind:'interval',minutes:60},next_run_at:later}],[]],
   ['a missing terminal schedule kind',[{id:'brief',state:'error',next_run_at:due}],[],unreadableWait],
   ['an unreadable terminal schedule kind',[{id:'brief',state:'error',schedule:{kind:17},next_run_at:due}],[],unreadableWait],
   ['an impossible calendar date',[{id:'brief',next_run_at:'2026-11-31T04:45:00Z'}],[],unreadableWait],
@@ -292,40 +299,72 @@ test('a second rollback of the same version preserves the edited repair and bell
  assert.deepEqual(f.store.get('work_items',repair.id),repair);
 });
 
-test('a removed rollback repair is replaced without reviving its tombstone',async t=>{
+test('occupied base identities do not stand in for rollback attention records',async t=>{
  for(const identity of ['exact','former','alias'])await t.test(identity,async t=>{
-  const f=fixture(t,{breaks:'cron list'}),id='repair-hermes-update-1.1.0';
+  const f=fixture(t,{breaks:'cron list'});
+  const records=[['notifications','hermes-update-1.1.0'],['work_items','repair-hermes-update-1.1.0']];
+  for(const [type,id] of records)f.store.save(type,{
+   id:identity==='exact'?id:'unrelated-'+id,title:'Unrelated',...(type==='notifications'?{status:'pending',kind:'routine-setup'}:{}),
+   former_ids:identity==='former'?[id]:[],aliases:identity==='alias'?[id]:[]
+  });
   assert.equal((await f.updater.runNow()).result,'rolled-back');
-  let repairId=id;
-  if(identity!=='exact'){
-   repairId='my-update-repair';
-   f.store.structural('work_items',id,'rename',{id:repairId});
-   if(identity==='alias')f.store.save('work_items',{id:repairId,former_ids:[],aliases:[id]});
+  for(const [type,id] of records)assert.equal(f.store.get(type,id).title,'Unrelated');
+  assert.equal(f.store.get('notifications','hermes-update-1.1.0-2').status,'pending');
+  assert.equal(f.store.get('work_items','repair-hermes-update-1.1.0-2').kind,'repair');
+  assert.deepEqual(readNotices(f.store),[]);
+ });
+});
+
+test('rollback attention records replace tombstones, skip unrelated identities and preserve edits',async t=>{
+ for(const identity of ['exact','former','alias'])await t.test(identity,async t=>{
+  const f=fixture(t,{breaks:'cron list'});
+  assert.equal((await f.updater.runNow()).result,'rolled-back');
+  const records=[['notifications','hermes-update-1.1.0'],['work_items','repair-hermes-update-1.1.0']];
+  for(const [type,id] of records){
+   let removedId=id;
+   if(identity!=='exact'){
+    removedId='old-'+id;
+    f.store.structural(type,id,'rename',{id:removedId});
+    if(identity==='alias')f.store.save(type,{id:removedId,former_ids:[],aliases:[id]});
+   }
+   f.store.structural(type,removedId,'remove');
+   const occupied=id+'-2';
+   f.store.save(type,{id:identity==='exact'?occupied:'unrelated-'+id,title:'Unrelated',...(type==='notifications'?{status:'pending',kind:'routine-setup'}:{}),
+    former_ids:identity==='former'?[occupied]:[],aliases:identity==='alias'?[occupied]:[]});
   }
-  f.store.structural('work_items',repairId,'remove');
-  const removed=f.store.get('work_items',id);
-  assert.equal(removed.id,repairId);
-  for(const day of ['2026-12-07','2027-01-07']){
-   assert.equal((await f.updater.runNow()).result,'checked');
-   f.setClock(day+'T04:15:00Z');
-   assert.equal((await f.updater.runNow()).result,'rolled-back');
-   const [repair]=f.store.list('work_items');
-   assert.equal(f.store.list('work_items').length,1);
-   assert.equal(repair.id,id+'-2');
-   assert.notEqual(repair.uid,removed.uid);
-   assert.deepEqual(f.store.get('work_items',id),removed);
-   assert.deepEqual(readNotices(f.store),[]);
+  f.setClock('2026-12-07T04:15:00Z');
+  assert.equal((await f.updater.runNow()).result,'rolled-back');
+  const bell=f.store.get('notifications','hermes-update-1.1.0-3');
+  assert.equal(bell.status,'pending');
+  assert.equal(bell.kind,'hermes-update-rolled-back');
+  const repairId='repair-hermes-update-1.1.0-3';
+  f.store.save('work_items',{id:repairId,title:'My replacement repair notes',error:'My diagnosis'});
+  const repair=f.store.get('work_items',repairId);
+  assert.equal(repair.kind,'repair');
+  assert.equal((await f.updater.runNow()).result,'checked');
+  f.setClock('2027-01-07T04:15:00Z');
+  assert.equal((await f.updater.runNow()).result,'rolled-back');
+  assert.equal(f.store.get('notifications',bell.id).uid,bell.uid);
+  assert.equal(f.store.get('notifications',bell.id).status,'pending');
+  assert.deepEqual(f.store.get('work_items',repairId),repair);
+  for(const [type,id] of records){
+   assert.ok(f.store.get(type,id).removed_at);
+   assert.equal(f.store.get(type,id+'-2').title,'Unrelated');
+   assert.equal(f.store.list(type).length,2);
   }
+  assert.deepEqual(readNotices(f.store),[]);
  });
 });
 
 test('a refused repair write leaves no partial attention records and preserves the rollback hold',async t=>{
  const f=fixture(t,{breaks:'cron list'}),checkTargets=f.store.checkTargets.bind(f.store);
+ let blockedFolder;
  f.store.checkTargets=items=>{
   const repair=items.find(item=>item.text?.includes('repair-hermes-update-1.1.0'));
   if(repair){
    const folder=path.dirname(path.join(f.store.root,repair.file));
    fs.mkdirSync(path.dirname(folder),{recursive:true});
+   blockedFolder=folder;
    fs.writeFileSync(folder,'occupied repair folder');
   }
   return checkTargets(items);
@@ -343,7 +382,21 @@ test('a refused repair write leaves no partial attention records and preserves t
  assert.deepEqual(readNotices(f.store),[]);
  f.setClock('2026-11-07T04:15:00Z');
  f.calls.length=0;
- assertDeferred(await f.updater.runNow(),f.calls,'Hermes 1.1.0 did not work here; it is tried again in about 29 days.');
+ assert.match((await f.updater.tick('UTC')).reason,/could not save/);
+ assert.equal(readHermesUpdate(f.store).last.day,'2026-11-07');
+ assert.deepEqual(f.store.list('notifications'),[]);
+ assert.deepEqual(f.store.list('work_items'),[]);
+ assert.deepEqual(f.calls,[]);
+ fs.unlinkSync(blockedFolder);
+ f.store.checkTargets=checkTargets;
+ const reopened=new HermesUpdate({...f.updater});
+ f.setClock('2026-11-08T04:15:00Z');
+ assert.equal((await reopened.tick('UTC')).result,'rolled-back');
+ assertSilentRollback(f.store,'Hermes cron');
+ assert.equal(readHermesUpdate(f.store).last.reason,'Hermes cron');
+ assert.deepEqual(readHermesUpdate(f.store).failed,state.failed);
+ assert.deepEqual(f.calls,[]);
+ assert.equal((await reopened.runNow()).result,'checked');
 });
 
 test('a plugin the installer keeps disabled is not required after an update',async t=>{
