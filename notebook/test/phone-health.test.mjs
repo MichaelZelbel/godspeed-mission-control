@@ -14,7 +14,7 @@ import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
 import {createService,startupTrace} from '../server/main.mjs';
-import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
+import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE,BODY_LIMIT} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
 
@@ -31,6 +31,7 @@ const D='2026-11-04';
 // The receiver stamps an upload with the time it arrives. These uploads are dated D, so the server's clock is
 // frozen the day after, as the quiet-phone test below does; on the real date D falls out of the 30-day raw window.
 const UPLOAD_NOW='2026-11-05T12:00:00Z';
+const oversizedMessage='This upload is larger than 20 MB, so it was not kept. In Health Auto Export, turn on Summarize Data for this automation, or choose a shorter Date Range.';
 
 test('overlapping windows count each point once, and kJ becomes kcal',()=>{
  const store=setup(),steps=[[D+' 08:00:00 +0100',100],[D+' 09:00:00 +0100',200],[D+' 10:00:00 +0100',300]];
@@ -307,6 +308,7 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  const body={data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',stepCount])])};
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',body})).status,200);
  assert.equal(days(service.store)['2026-11-04 steps'],stepCount);
+ assert.deepEqual(readRaw(service.store.state,D).map(entry=>entry.data),[body.data]);
  if(process.platform!=='win32'){
   assert.equal(fs.statSync(raw).mode&0o777,0o700);
   for(const file of fs.readdirSync(raw))assert.equal(fs.statSync(path.join(raw,file)).mode&0o777,0o600);
@@ -708,7 +710,33 @@ test('against a real local peer that stops reading and then closes, a writer tha
  assert.equal(blocked,true,'it really did backpressure first');
 });
 
-test('an oversized upload whose body never ends gets a real 413 with Connection: close, the peer is closed, and the service shuts down',async t=>{
+test('an oversized declared length is refused with no body sent, and a wrong token still gets 404',async t=>{
+ const root=serverRoot('godspeed-phone-length-'),service=await createService({root,port:0,webPort:0});
+ t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim();
+ const headOnly=address=>new Promise((resolve,reject)=>{
+  const req=http.request({host:'127.0.0.1',port:service.address.port,path:'/ingest/'+address,method:'POST',
+   headers:{'Content-Length':BODY_LIMIT+1}},res=>{
+   let text='';
+   res.setEncoding('utf8');
+   res.on('data',chunk=>{text+=chunk;});
+   res.on('error',reject);
+   res.on('end',()=>{req.destroy();resolve({status:res.statusCode,connection:res.headers.connection,text});});
+  });
+  const timer=setTimeout(()=>req.destroy(new Error('No response to the request headers alone')),2000);
+  req.once('close',()=>clearTimeout(timer));
+  req.on('error',reject);
+  req.flushHeaders();
+ });
+ const oversized=await headOnly(token);
+ assert.equal(oversized.status,413);
+ assert.equal(oversized.connection,'close');
+ assert.deepEqual(JSON.parse(oversized.text),{error:oversizedMessage});
+ assert.equal((await headOnly(token.slice(1))).status,404);
+ assert.equal(fs.existsSync(rawFolder(service.store.state)),false,'nothing was kept');
+});
+
+test('an oversized chunked upload whose body never ends gets a real 413 with Connection: close, the peer is closed, and the service shuts down',async t=>{
  const root=serverRoot('godspeed-phone-oversize-'),service=await createService({root,port:0,webPort:0});
  const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),socket=net.connect(service.address.port,'127.0.0.1');
  let received='',closed=false,closedService=false;
@@ -716,20 +744,21 @@ test('an oversized upload whose body never ends gets a real 413 with Connection:
  const until=async(condition,what,ms=15000)=>{const end=Date.now()+ms;while(!condition()){if(Date.now()>end)throw new Error('timed out waiting for '+what);await new Promise(r=>setTimeout(r,20));}};
  try{
   await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
-  // Valid headers that promise more than the limit, then a little over the limit, and never the rest.
-  socket.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: '+(40*1024*1024)+'\r\n\r\n');
-  const chunk=Buffer.alloc(64*1024,'x');
+  // Send a little over the limit without declaring a length or finishing the chunked body.
+  socket.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n');
+  const payloadSize=64*1024;
+  const chunk=Buffer.from(payloadSize.toString(16)+'\r\n'+'x'.repeat(payloadSize)+'\r\n');
   let sent=0;
   while(!received.includes('\r\n\r\n')&&sent<22*1024*1024&&!closed){
    await writeOrClose(socket,chunk);
-   sent+=chunk.length;
+   sent+=payloadSize;
   }
   await until(()=>received.includes('\r\n\r\n'),'the answer to the oversized upload');
   const [head]=received.split('\r\n\r\n');
   assert.match(head,/^HTTP\/1\.1 413 /,'a real 413 answer, not a reset');
   assert.match(head,/^connection: close$/mi,'the answer says the connection ends');
-  await until(()=>/"error":"Too large"/.test(received),'the answer body');
-  assert.ok(sent>=20*1024*1024&&sent<40*1024*1024,'it answered after the limit and before the body was complete');
+  await until(()=>received.includes(JSON.stringify({error:oversizedMessage})),'the answer body');
+  assert.ok(sent>BODY_LIMIT,'it answered after the limit and before the body was complete');
   await until(()=>closed,'the server to close its side');
   assert.equal(service.store.list('health_observations').length,0);
   assert.equal(fs.existsSync(rawFolder(service.store.state)),false,'nothing was kept');
