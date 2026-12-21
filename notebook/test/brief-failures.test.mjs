@@ -388,8 +388,7 @@ test('every localized failure or fallback phrase is rejected with sample substit
    for(const name of ['Example (AI) + 1','Claude。']){
     const rendered=phrase.replace(/\{\w+\}/g,name);
     assert.throws(()=>assertNoErrorSentence('Before\n'+rendered+'\nAfter'),/carries (?:failure|without-ai)\./,key+' '+language);
-    const delivered=briefTextForDelivery('Before。 '+rendered+' After.');
-    assert.ok(!delivered.includes(rendered),key+' '+language);
+    const delivered=briefTextForDelivery('Before。 '+rendered+' After.',name);
     assert.equal(delivered,'Before。  After.',key+' '+language);
    }
   }
@@ -425,11 +424,14 @@ test('no AI and a refused key both deliver a next step without a failure notice'
 
 test('legacy openings disappear from reused brief output while saved text stays intact',async t=>{
  const {root,store}=workspace(t);
- const opening=words('fr','without-ai.ai-credit',{provider:'Example (AI)'});
- const kept='Release news.\n\n'+opening+'\n\nNext: Review your list.\n\nBetween sentences. '+opening+' Keep this.';
+ const opening=words('fr','without-ai.ai-credit',{provider:'backup.ai.example'});
+ fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:'https://ai.example',key:KEY,model:'fixture'}));
+ const variants=['ai-credit','ai-key'].flatMap(kind=>Object.keys(wordTable['without-ai.'+kind]).flatMap(language=>
+  ['backup.ai.example','ai.example','Google AI Studio'].map(provider=>words(language,'without-ai.'+kind,{provider}))));
+ const kept='Release news.\n\n'+opening+'\n\n'+variants.map(text=>'Next: Review your list '+text+' before lunch.').join('\n');
  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin'}).format(new Date());
  saveSentBrief(root,{day,text:kept});
- const expected='Release news.\n\nNext: Review your list.\n\nBetween sentences.  Keep this.';
+ const expected='Release news.\n\n'+variants.map(()=> 'Next: Review your list  before lunch.').join('\n');
  assert.equal(savedBriefAnswer(store,"Today's brief").content,expected);
  for(const flags of [['--saved'],['--today'],['--again'],['--without-ai','failed']]){
   const run=await runBrief(root,{},flags);
@@ -476,7 +478,7 @@ test('Settings shows the saved delivery notice for the brief job until a resend 
 
 test('a checked draft delivers its next step without the delivery diagnostic',async t=>{
  const {root,store}=workspace(t);
- const phrase=words('ja','without-ai.ai-credit',{provider:'Claude。'});
+ const phrase=words('ja','without-ai.ai-credit',{provider:'backup.ai.example'});
  const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:
   'Review the fictional list today. '+phrase+' Keep the list nearby.');
  const {text,result}=await runMorningBrief({root,provider});

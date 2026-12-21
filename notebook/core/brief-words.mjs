@@ -6,6 +6,7 @@
 // words(language, key, values); notebook/test/brief-words.test.mjs refuses a key that lacks a language
 // or changes a {placeholder}. A {title} inside a phrase loses its own closing sentence mark (titleInSentence below).
 import fs from 'node:fs';
+import {providerBrands,providerHostnamePattern} from './brief-provider-label.mjs';
 
 const TABLE=JSON.parse(fs.readFileSync(new URL('./brief-words.json',import.meta.url),'utf8'));
 delete TABLE._about;
@@ -14,36 +15,25 @@ export const wordTable=TABLE;
 
 // A rendered phrase fills each placeholder on the same line.
 const escapePhrase=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-function phrasePattern(phrase){
- const sameLine='[^\\r\\n]*?';
- const parts=phrase.split(/\{\w+\}/).map(escapePhrase);
- return parts[0]===''?'([^\\r\\n]+?)'+parts.slice(1).join(sameLine):parts.join(sameLine);
-}
-
 const diagnostics=Object.entries(TABLE).filter(([key])=>/^(failure|without-ai)\./.test(key))
  .flatMap(([,row])=>Object.values(row));
-const diagnosticPhrases=diagnostics.map(phrase=>new RegExp(phrasePattern(phrase),'gu'));
+function diagnosticPattern(phrase,label){
+ const parts=phrase.split('{provider}').map(escapePhrase);
+ if(parts.length===1)return new RegExp(parts[0],'gu');
+ const provider='(?:'+label+')';
+ // A hostname must be consumed whole, even if the configured provider is one of its suffixes.
+ return new RegExp(parts[0]+(parts[0]?'':'(?<![a-zA-Z0-9.-])')+provider+parts[1],'gu');
+}
+const historicalLabels=[...providerBrands.map(escapePhrase),providerHostnamePattern].join('|');
+const diagnosticPhrases=diagnostics.map(phrase=>diagnosticPattern(phrase,historicalLabels));
 
 export function briefTextForDelivery(text,providerLabel){
- if(providerLabel){
-  const rendered=diagnostics.filter(phrase=>phrase.includes('{provider}'))
-   .map(phrase=>escapePhrase(phrase.replace('{provider}',()=>providerLabel)));
-  const exact=new RegExp(rendered.join('|'),'gu');
-  return filterDeliveryText(text,[exact,...diagnosticPhrases]);
- }
- return filterDeliveryText(text,diagnosticPhrases);
-}
-
-function filterDeliveryText(text,patterns){
+ const exact=providerLabel?diagnostics.filter(phrase=>phrase.includes('{provider}'))
+  .map(phrase=>diagnosticPattern(phrase,escapePhrase(providerLabel))):[];
  const delivered=text.split(/(\r?\n(?:[ \t]*\r?\n)+)/);
  for(let i=0;i<delivered.length;i+=2){
   const original=delivered[i];
-  for(const pattern of patterns)delivered[i]=delivered[i].replace(pattern,(_match,provider)=>{
-   if(typeof provider!=='string')return '';
-   // Find boundaries inside the captured prefix. Punctuation ending the provider name
-   // belongs to the name because the following space is part of the template.
-   return /^.*(?:[.!?।؟][ \t]+|[。！？][ \t]*)(?=\S)/u.exec(provider)?.[0]||'';
-  });
+  for(const pattern of [...exact,...diagnosticPhrases])delivered[i]=delivered[i].replace(pattern,'');
   if(delivered[i]!==original&&!delivered[i].trim()){
    delivered.splice(i,delivered.length>i+1?2:1);
    i-=2;

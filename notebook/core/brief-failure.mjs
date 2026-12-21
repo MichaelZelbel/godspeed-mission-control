@@ -1,3 +1,4 @@
+import {providerLabel} from './brief-provider-label.mjs';
 // A BRIEF THAT FAILS, OR DOES NOT ARRIVE, SAYS SO (release 2.0.0-beta.44, ticket 17, #1465).
 //
 // Until this release a brief that could not be written ended the routine with one English sentence on
@@ -16,7 +17,6 @@
 //
 // Nothing here calls an AI, and no sentence carries the error's own words: a provider's answer can hold
 // an address with a key in it.
-import fs from 'node:fs';
 import path from 'node:path';
 import {words} from './brief-words.mjs';
 import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId,confirmedResend} from './brief-sent.mjs';
@@ -71,34 +71,7 @@ export function failureSentence(kind,language='en',{provider=null}={}){
  return words(language,'failure.'+known);
 }
 
-// THE AI'S NAME, as the person knows it: from the address connected in Settings (.godspeed/provider.json),
-// else from the assistant's own settings (Hermes config.yaml, model.provider). Only a host name or a
-// known service name, never a path or a key. null when neither says.
-const BRANDS={'openrouter.ai':'OpenRouter','api.openai.com':'OpenAI','api.anthropic.com':'Anthropic','generativelanguage.googleapis.com':'Google AI Studio',
- 'api.mistral.ai':'Mistral','api.groq.com':'Groq','api.deepseek.com':'DeepSeek','api.together.xyz':'Together AI','api.x.ai':'xAI','api.fireworks.ai':'Fireworks',
- 'inference-api.nousresearch.com':'Nous Portal'};
-const SERVICES={openrouter:'OpenRouter',openai:'OpenAI','openai-codex':'OpenAI',anthropic:'Anthropic',gemini:'Google AI Studio',google:'Google AI Studio',mistral:'Mistral',
- groq:'Groq',deepseek:'DeepSeek',together:'Together AI',xai:'xAI',nous:'Nous Portal',fireworks:'Fireworks',copilot:'GitHub Copilot'};
-const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
-export function providerOfUrl(url){
- let host;try{host=new URL(String(url||'').trim()).hostname.toLowerCase();}catch{return null;}
- if(!host)return null;
- for(const [known,name] of Object.entries(BRANDS))if(host===known||host.endsWith('.'+known))return name;
- return /^[a-z0-9.-]{1,80}$/.test(host)?host:null;
-}
-export function providerOfHermes(home){
- if(!home)return null;
- let text;try{text=fs.readFileSync(path.join(home,'config.yaml'),'utf8');}catch{return null;}
- const block=/^model:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m.exec(text)?.[1]||'';
- const name=/^[ \t]+provider:[ \t]*["']?([A-Za-z0-9_.-]+)/m.exec(block)?.[1]?.toLowerCase();
- return name&&Object.hasOwn(SERVICES,name)?SERVICES[name]:null;
-}
-export function providerLabel(root,env=process.env){
- const saved=readJson(path.join(root,'.godspeed','provider.json'));
- if(saved?.url&&saved?.key&&saved?.model)return providerOfUrl(saved.url);
- const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(root,'.godspeed','assistant.json'));
- return providerOfHermes(descriptor?.home||env.HERMES_HOME);
-}
+export {providerOfUrl,providerOfHermes,providerLabel} from './brief-provider-label.mjs';
 
 // Whether every source the brief reads from outside (mail, calendars, feeds, searches) failed today
 // and at least one was tried: then "none of its sources could be read" is what went wrong.
