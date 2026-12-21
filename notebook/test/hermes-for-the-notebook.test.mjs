@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {fileURLToPath} from 'node:url';import {execFileSync,spawnSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';import {NativeScheduler,routineRunEvidencePaths} from '../core/native-scheduler.mjs';import {runChild} from '../core/child-process.mjs';import {installStarter} from '../core/starter-workspace.mjs';
-import {SCRIPT_TIMEOUT_SECONDS,COMPRESSION_THRESHOLD_TOKENS,godspeedHermesSettings,setConfigValue,readConfigValue,configList,CRON_PROVIDER} from '../core/hermes-config.mjs';
+import {SCRIPT_TIMEOUT_SECONDS,COMPRESSION_THRESHOLD_TOKENS,godspeedHermesSettings,quietTelegramGateway,setConfigValue,readConfigValue,configList,CRON_PROVIDER} from '../core/hermes-config.mjs';
 
 // What a live run of the book's prompts found on 9 October 2026 (a scratch Windows install, free
 // models, the notebook's own chat), each a thing any model would hit:
@@ -91,6 +91,40 @@ test('a value the owner set themselves stays',()=>{
 
 const wireScript=fileURLToPath(new URL('../scripts/wire-assistant.mjs',import.meta.url));
 const wire=(root,home)=>execFileSync(process.execPath,[wireScript,home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',GODSPEED_ORIGINAL_RUNTIME:'on'},windowsHide:true});
+
+test('the shared Telegram restart default leaves botless configs and explicit choices alone',()=>{
+ const key=['platforms','telegram','gateway_restart_notification'];
+ const plain='model:\n  provider: openrouter\n';
+ assert.equal(quietTelegramGateway(plain,''),plain);
+ assert.equal(quietTelegramGateway(plain,'fixture-bot-token'),setConfigValue(plain,key,'false'));
+ for(const value of ['true','false']){
+  const chosen=setConfigValue(plain,key,value);
+  assert.equal(quietTelegramGateway(chosen,'fixture-bot-token'),chosen);
+ }
+});
+
+test('native wiring quiets Telegram restarts only for a configured bot and a missing setting',t=>{
+ const base=temporary(t,'wire-quiet-telegram'),root=path.join(base,'workspace');installStarter(root);
+ const key=['platforms','telegram','gateway_restart_notification'];
+ const cases=[
+  ['configured','TELEGRAM_BOT_TOKEN="fixture-bot-token"\n',null,'false'],
+  ['enabled','TELEGRAM_BOT_TOKEN=fixture-bot-token\n','true','true'],
+  ['disabled','TELEGRAM_BOT_TOKEN=fixture-bot-token\n','false','false'],
+  ['no-env',null,null,null],
+  ['blank-token','TELEGRAM_BOT_TOKEN= # No bot yet\nTELEGRAM_ALLOWED_USERS=123\n',null,null],
+ ];
+ for(const [name,dotenv,before,after] of cases){
+  const home=path.join(base,name),file=path.join(home,'config.yaml');
+  fs.mkdirSync(home);
+  if(dotenv!==null)fs.writeFileSync(path.join(home,'.env'),dotenv);
+  const config='model:\n  provider: openrouter\n';
+  fs.writeFileSync(file,before===null?config:setConfigValue(config,key,before));
+  execFileSync(process.execPath,[wireScript,home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',TELEGRAM_BOT_TOKEN:''},windowsHide:true});
+  const wired=fs.readFileSync(file,'utf8');
+  assert.equal(readConfigValue(wired,key),after,name);
+  if(after===null)assert.equal(readConfigValue(wired,['platforms','telegram']),null,name);
+ }
+});
 
 test('every wiring of a mission control made from the starter gives its Hermes those settings and the scheduler plugin',t=>{
  const base=temporary(t,'wire-hermes'),root=path.join(base,'workspace'),home=path.join(base,'assistant');installStarter(root);

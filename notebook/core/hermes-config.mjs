@@ -111,6 +111,15 @@ export function readConfigValue(text,keys){
  }
  return null;
 }
+// Hermes sends shutdown and online notices to Telegram by default. Give bot installs a
+// quiet restart unless the owner already set a preference. Some add-ons treat the mere
+// presence of a Telegram section as a connected chat, so leave botless profiles alone.
+export function quietTelegramGateway(text,botToken){
+ if(!botToken?.trim())return text;
+ const key=['platforms','telegram','gateway_restart_notification'];
+ return readConfigValue(text,key)===null?setConfigValue(text,key,'false'):text;
+}
+
 // A list setting as Hermes reads it (agent.skill_utils.parse_config_string_list): a YAML list, a
 // flow list, a JSON-array string ("hermes config set" stores one) or one name.
 export function configList(value){

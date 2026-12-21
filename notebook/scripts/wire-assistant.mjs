@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {parseEnv} from 'node:util';
 import {Store,atomic} from '../core/records/store.mjs';
 import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
-import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,withHermesConfigLock,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
+import {quietTelegramGateway,withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,withHermesConfigLock,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
 import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
@@ -216,6 +217,10 @@ const {selection,text}=withHermesConfigLock(file,()=>{
  // Keep the optional end marker after the wiring settings appended below.
  const endMarker=text.match(/^\.\.\.[ \t]*(?:#[^\r\n]*)?(?:\r?\n[ \t]*(?:#[^\r\n]*)?)*$/m);
  if(endMarker)text=text.slice(0,endMarker.index);
+ // Native setup and update use the bot from this Hermes profile, or the launch environment.
+ let dotenv='';
+ try{dotenv=fs.readFileSync(path.join(home,'.env'),'utf8');}catch{}
+ text=quietTelegramGateway(text,parseEnv(dotenv??'').TELEGRAM_BOT_TOKEN??process.env.TELEGRAM_BOT_TOKEN);
  text=setConfigValue(text,['skills','create_dir'],JSON.stringify(path.join(root,'skills')));
  const notebookTool=()=>{
    let headers='';if(process.env.GODSPEED_DEVICE==='vps'){
