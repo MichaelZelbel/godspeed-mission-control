@@ -166,15 +166,17 @@ for(const [phase,faultAt] of [['initial inspection',1],['takeover recheck',2],['
 }
 
 for(const replaced of [false,true]){
-  test('a failed breaker token write '+(replaced?'leaves a replacement alone':'removes its own breaker'),t=>{
+  test('a failed breaker token write '+(replaced?'leaves a replacement alone':'leaves cleanup to breaker expiry'),t=>{
     const {store,lock,stale,created}=inspectionFixture(t);
     stale();
     const write=fs.writeFileSync,error=Object.assign(Error('Cannot write the breaker token'),{code:'ENOSPC'});
-    let breaker;
+    let breaker,token;
     const fault=t.mock.method(fs,'writeFileSync',(file,...rest)=>{
       const entry=[...created].find(([,fd])=>fd===file);
       if(!entry)return write(file,...rest);
       [breaker]=entry;
+      [token]=rest;
+      write(file,...rest);
       if(replaced){
         fs.renameSync(breaker,breaker+'.moved');
         write(breaker,'replacement');
@@ -187,8 +189,39 @@ for(const replaced of [false,true]){
     assert.equal(fs.readFileSync(lock,'utf8'),'');
     if(replaced)assert.equal(fs.readFileSync(breaker,'utf8'),'replacement');
     else{
+      assert.equal(fs.readFileSync(breaker,'utf8'),token);
+      assert.throws(()=>store.withLock(()=>assert.fail('Acquired before breaker expiry')),{code:'WRITER_BUSY'});
+      const old=new Date(Date.now()-60000);
+      fs.utimesSync(breaker,old,old);
+      assert.throws(()=>store.withLock(()=>assert.fail('Acquired during breaker expiry')),{code:'WRITER_BUSY'});
       assert.equal(fs.existsSync(breaker),false);
       assert.equal(store.withLock(()=>'written'),'written');
+    }
+  });
+}
+
+for(const phase of ['initial inspection','takeover recheck','writer poll']){
+  test('persistent Windows denial during '+phase+' reaches the caller at expiry',async t=>{
+    const {store,lock,stale,created}=inspectionFixture(t),read=fs.readFileSync;
+    const platform=Object.getOwnPropertyDescriptor(process,'platform');
+    const denied=Object.assign(Error('Cannot inspect the writer lock'),{code:'EACCES'});
+    let faults=0;
+    t.mock.method(fs,'readFileSync',(file,...rest)=>{
+      if(file===lock&&(phase==='initial inspection'||phase==='takeover recheck'&&[...created.keys()].some(file=>fs.existsSync(file))||phase==='writer poll')){
+        faults++;
+        throw denied;
+      }
+      return read(file,...rest);
+    });
+    Object.defineProperty(process,'platform',{...platform,value:'win32'});
+    try{
+      const acquire=()=>store.withLockAsync(()=>assert.fail('Acquired an unreadable lock'),{timeoutMs:100});
+      stale();
+      const pending=phase==='writer poll'?store.waitForWriter({timeoutMs:100}):acquire();
+      await assert.rejects(pending,error=>error===denied);
+      assert.ok(faults>1);
+    }finally{
+      Object.defineProperty(process,'platform',platform);
     }
   });
 }

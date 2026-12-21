@@ -89,7 +89,7 @@ export function atomic(file, text, { sync = true, mode = 0o666, expected } = {})
 // One writer at a time, across every program that opens the workspace: the
 // server, the sync worker, the command line, the backup thread. The lock file
 // names its writer by process, thread and a token of this one acquisition.
-const busy=()=>Object.assign(new Error('Workspace is being written by another process'),{code:'WRITER_BUSY'});
+const busy=cause=>Object.assign(new Error('Workspace is being written by another process',{cause}),{code:'WRITER_BUSY'});
 const heldLocks=new Set();
 const sharingError=error=>process.platform==='win32'&&['EPERM','EACCES','EBUSY'].includes(error.code);
 // Whether the writer a lock names is gone. Until 6 October 2026 only a process
@@ -122,7 +122,7 @@ function lookAt(lock){
     const before=fs.statSync(lock,{bigint:true}),text=fs.readFileSync(lock,'utf8'),after=fs.statSync(lock,{bigint:true});
     if(before.ino!==after.ino||before.mtimeNs!==after.mtimeNs||before.size!==after.size)return null;
     return {text,ino:after.ino,mtimeMs:Number(after.mtimeMs)};
-  }catch(error){if(sharingError(error))return null;if(error.code!=='ENOENT')throw error;}
+  }catch(error){if(sharingError(error))throw busy(error);if(error.code!=='ENOENT')throw error;}
 }
 // Takes over a lock its writer left behind, one program at a time. Until 6
 // October 2026 two programs that both found the same dead writer each removed
@@ -142,20 +142,16 @@ function takeOver(lock){
     if(error.code==='EEXIST')try{if(Date.now()-fs.statSync(breaker).mtimeMs>10000)fs.unlinkSync(breaker);}catch{}
     return false;
   }
+  let named=false;
   try{
-    try{fs.writeFileSync(fd,mine);}catch(error){
-      try{
-        const opened=fs.fstatSync(fd,{bigint:true}),current=fs.lstatSync(breaker,{bigint:true});
-        if(current.dev===opened.dev&&current.ino===opened.ino)fs.unlinkSync(breaker);
-      }catch{}
-      throw error;
-    }
+    fs.writeFileSync(fd,mine);
+    named=true;
     const again=lookAt(lock);
     if(again===undefined)return true;
     if(!again||again.ino!==seen.ino||again.text!==seen.text||!lockIsStale(again.text,again))return false;
     try{fs.unlinkSync(lock);}catch(error){return error.code==='ENOENT';}
     return true;
-  }finally{try{fs.closeSync(fd);}catch{}try{if(fs.readFileSync(breaker,'utf8')===mine)fs.unlinkSync(breaker);}catch{}}
+  }finally{try{fs.closeSync(fd);}catch{}try{if(named&&fs.readFileSync(breaker,'utf8')===mine)fs.unlinkSync(breaker);}catch{}}
 }
 // Releasing the lock must not fail on a scanner's brief hold: a lock left
 // behind names this process, which is alive, so every later write elsewhere
@@ -188,23 +184,36 @@ export function withFileLockSoon(lock,fn,{timeoutMs=30000}={}){
   for(;;){
     try{held=acquireLock(lock);break;}
     catch(error){
-      if(error.code!=='WRITER_BUSY'||Date.now()>=deadline)throw error;
+      if(error.code!=='WRITER_BUSY')throw error;
+      if(Date.now()>=deadline)throw error.cause??error;
       sleep(25+Math.floor(Math.random()*25));
     }
   }
   try{return fn();}
   finally{heldLocks.delete(held.token);release(lock,held.token,held.ino);}
 }
+const writerTimeout=()=>Error('Workspace is still being written. Your request has not been repeated.');
 async function waitForLock(lock,{signal,timeoutMs=30000}={}){
-  const until=timeoutMs===Infinity?Infinity:Date.now()+timeoutMs;
+  const until=Date.now()+timeoutMs;
+  let denied;
   for(;;){
-    signal?.throwIfAborted();
-    const seen=lookAt(lock);
+    if(signal?.aborted)throw denied??signal.reason;
+    let seen=null;
+    try{seen=lookAt(lock);denied=undefined;}
+    catch(error){
+      if(error.code!=='WRITER_BUSY')throw error;
+      denied=error.cause;
+    }
     if(seen===undefined){signal?.throwIfAborted();return;}
     if(seen&&lockIsStale(seen.text,seen))return 'stale';
-    if(Date.now()>=until)throw Error('Workspace is still being written. Your request has not been repeated.');
+    if(Date.now()>=until)throw denied??writerTimeout();
     await new Promise(resolve=>setTimeout(resolve,25));
   }
+}
+async function pauseBeforeTakeover(signal,deadline,denied){
+  await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
+  if(signal?.aborted)throw denied??signal.reason;
+  if(Date.now()>=deadline)throw denied??writerTimeout();
 }
 // A durable operation outside the notebook records can use the same stale-safe
 // lock protocol as the workspace writer. Its caller chooses the lock's scope.
@@ -215,8 +224,8 @@ export async function withFileLockAsync(lock,fn,{signal,timeoutMs=30000}={}){
     try{held=acquireLock(lock);}catch(error){
       if(error.code!=='WRITER_BUSY')throw error;
       const remaining=deadline===Infinity?Infinity:deadline-Date.now();
-      if(remaining<=0)throw Error('Workspace is still being written. Your request has not been repeated.');
-      if(await waitForLock(lock,{signal,timeoutMs:remaining})==='stale')await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
+      if(remaining<=0)throw error.cause??writerTimeout();
+      if(await waitForLock(lock,{signal,timeoutMs:remaining})==='stale')await pauseBeforeTakeover(signal,deadline,error.cause);
       continue;
     }
     try{return await fn();}finally{heldLocks.delete(held.token);release(lock,held.token,held.ino);}
@@ -341,9 +350,9 @@ export class Store {
         // Retry only acquisition. Once a transaction callback has started, its
         // failure is uncertain and must never replay its work automatically.
         if(entered||error.code!=='WRITER_BUSY')throw error;
-        const remaining=deadline-Date.now();if(remaining<=0)throw Error('Workspace is still being written. Your request has not been repeated.');
+        const remaining=deadline-Date.now();if(remaining<=0)throw error.cause??writerTimeout();
         // A stale lock another program is taking over this very moment: a short pause, not a busy loop.
-        if(await this.waitForWriter({signal,timeoutMs:remaining})==='stale')await new Promise(resolve=>setTimeout(resolve,5+Math.random()*20));
+        if(await this.waitForWriter({signal,timeoutMs:remaining})==='stale')await pauseBeforeTakeover(signal,deadline,error.cause);
       }
     }
   }

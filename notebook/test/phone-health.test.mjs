@@ -482,7 +482,7 @@ for(const scenario of ['holds the lock','releases late','releases during a serve
  });
 }
 
-test('the receiver reports an unreadable writer lock as a storage failure',async t=>{
+for(const denied of [false,true])test('the receiver reports '+(denied?'persistent Windows inspection denial':'an unreadable writer lock')+' as a storage failure',async t=>{
  const {store,post}=await contentionReceiver(t);
  const errors=[];
  t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
@@ -494,14 +494,29 @@ test('the receiver reports an unreadable writer lock as a storage failure',async
  });
  try{store.withLock(()=>{});}finally{opening.mock.restore();}
  assert.ok(lock);
- fs.mkdirSync(lock);
+ const platform=Object.getOwnPropertyDescriptor(process,'platform');
+ const read=fs.readFileSync;
+ const fault=t.mock.method(fs,'readFileSync',(file,...args)=>{
+  if(denied&&file===lock)throw Object.assign(Error('fictional lock read denial'),{code:'EACCES'});
+  return read(file,...args);
+ });
+ if(denied){
+  fs.writeFileSync(lock,'');
+  const old=new Date(Date.now()-60000);
+  fs.utimesSync(lock,old,old);
+  Object.defineProperty(process,'platform',{...platform,value:'win32'});
+ }else fs.mkdirSync(lock);
  try{
   const answer=await post(123);
   assert.equal(answer.status,500);
   assert.equal(answer.headers['retry-after'],undefined);
-  assert.ok(errors.some(line=>line.includes('phone upload was not kept')&&line.includes('EISDIR')));
+  assert.ok(errors.some(line=>line.includes('phone upload was not kept')&&line.includes(denied?'fictional lock read denial':'EISDIR')));
   assert.equal(fs.existsSync(rawFolder(store.state)),false);
- }finally{fs.rmdirSync(lock);}
+ }finally{
+  Object.defineProperty(process,'platform',platform);
+  fault.mock.restore();
+  fs.rmSync(lock,{recursive:true});
+ }
 });
 
 test('an unreadable receipt leaves the newer arrival intact',async t=>{
@@ -526,7 +541,7 @@ test('an unreadable receipt leaves the newer arrival intact',async t=>{
  assert.ok(errors.some(line=>line.includes('could not update its connection receipt')),errors.join('\n'));
 });
 
-for(const phase of ['before opening the shard','during a partial write','after writing the line']){
+for(const phase of ['before opening the shard','during a partial write','before writing the newline','after writing the line']){
  test('append failure '+phase+' reports whether the upload survived rollback',async t=>{
   const {store,post}=await contentionReceiver(t);
   assert.equal((await post(123)).status,200);
@@ -534,6 +549,7 @@ for(const phase of ['before opening the shard','during a partial write','after w
   const file=path.join(raw,shard),errors=[];
   t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
   const beforeOpen=phase==='before opening the shard',partial=phase==='during a partial write';
+  const missingNewline=phase==='before writing the newline';
   const open=fs.openSync,chmod=fs.chmodSync,truncate=fs.truncateSync,write=fs.writeSync;
   let shardFd;
   const rollback=t.mock.method(fs,'truncateSync',(name,...args)=>{
@@ -541,15 +557,15 @@ for(const phase of ['before opening the shard','during a partial write','after w
    return truncate(name,...args);
   });
   const opening=t.mock.method(fs,'openSync',(name,flags,...args)=>{
-   if(name!==file||flags!=='a')return open(name,flags,...args);
+   if(name!==file||!['a','a+'].includes(flags))return open(name,flags,...args);
    if(beforeOpen)throw Error('fictional append failure');
    shardFd=open(name,flags,...args);
    return shardFd;
   });
-  const failure=partial?t.mock.method(fs,'writeSync',(fd,buffer,offset,length,...rest)=>{
+  const failure=partial||missingNewline?t.mock.method(fs,'writeSync',(fd,buffer,offset,length,...rest)=>{
    if(fd!==shardFd)return write(fd,buffer,offset,length,...rest);
    if(offset>0)throw Error('fictional append failure');
-   return write(fd,buffer,offset,1,...rest);
+   return write(fd,buffer,offset,partial?1:length-1,...rest);
   }):t.mock.method(fs,'chmodSync',(name,...args)=>{
    if(name===file)throw Error('fictional append failure');
    return chmod(name,...args);
@@ -575,9 +591,83 @@ for(const phase of ['before opening the shard','during a partial write','after w
    assert.deepEqual(after.days,before.days);
    assert.equal(after.receipt,before.receipt);
    assert.ok(errors.some(line=>line.includes('fictional append failure')&&line.includes('fictional rollback failure')),errors.join('\n'));
+   rollback.mock.restore();
+   process.env.GODSPEED_NOW='2026-11-05T14:00:00Z';
+   assert.equal((await post(789)).status,200);
+   assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.data.metrics[0].data[0].qty),
+    partial?[123,789]:[123,456,789]);
+   assert.equal(days(store)[D+' steps'],789);
   }
  });
 }
+
+for(const missingNewline of [false,true])test('a retry starts a new record after a failed first append to a shard ('+(missingNewline?'missing newline':'fragment')+')',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ t.mock.method(console,'error',()=>{});
+ const raw=rawFolder(store.state),open=fs.openSync,write=fs.writeSync,remove=fs.rmSync;
+ let file,shardFd;
+ const opening=t.mock.method(fs,'openSync',(name,flags,...rest)=>{
+  const fd=open(name,flags,...rest);
+  if(['a','a+'].includes(flags)&&path.dirname(name)===raw){file=name;shardFd=fd;}
+  return fd;
+ });
+ const writing=t.mock.method(fs,'writeSync',(fd,buffer,offset,length,...rest)=>{
+  if(fd!==shardFd)return write(fd,buffer,offset,length,...rest);
+  if(offset>0)throw Error('fictional append failure');
+  return write(fd,buffer,offset,missingNewline?length-1:1,...rest);
+ });
+ const removal=t.mock.method(fs,'rmSync',(name,...rest)=>{
+  if(name===file)throw Error('fictional rollback failure');
+  return remove(name,...rest);
+ });
+ try{
+  assert.equal((await post(123)).status,missingNewline?202:500);
+  assert.equal(readRaw(store.state,'0000-00-00').length,missingNewline?1:0);
+  assert.deepEqual(days(store),{});
+  assert.equal(lastAcceptedUpload(store.state),undefined);
+ }finally{opening.mock.restore();writing.mock.restore();removal.mock.restore();}
+ process.env.GODSPEED_NOW='2026-11-05T14:00:00Z';
+ assert.equal((await post(789)).status,200);
+ assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.data.metrics[0].data[0].qty),
+  missingNewline?[123,789]:[789]);
+ assert.equal(days(store)[D+' steps'],789);
+});
+
+test('a short append completes the raw line and saves the day',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ const open=fs.openSync,write=fs.writeSync;
+ let shardFd,short=false;
+ const opening=t.mock.method(fs,'openSync',(file,flags,...rest)=>{
+  const fd=open(file,flags,...rest);
+  if(['a','a+'].includes(flags)&&path.dirname(file)===rawFolder(store.state))shardFd=fd;
+  return fd;
+ });
+ const writing=t.mock.method(fs,'writeSync',(fd,buffer,offset,length,...rest)=>{
+  if(fd===shardFd&&!short){short=true;return write(fd,buffer,offset,1,...rest);}
+  return write(fd,buffer,offset,length,...rest);
+ });
+ try{assert.equal((await post(123)).status,200);}
+ finally{opening.mock.restore();writing.mock.restore();}
+ assert.equal(short,true);
+ assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.data.metrics[0].data[0].qty),[123]);
+ assert.equal(days(store)[D+' steps'],123);
+});
+
+for(const suffix of ['fragment','complete JSON'])test('folder import appends after an unterminated '+suffix,t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'phone-import-')),store=new Store(root);
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const source=fs.mkdtempSync(path.join(root,'import-'));
+ const line=(received_at,value)=>encodeRawLine({received_at,data:upload([metric('step_count','count',[D+' 08:00:00 +0100',value])])});
+ const data=upload([metric('step_count','count',[D+' 08:00:00 +0100',123])]);
+ acceptUpload(store,data,{now:at(UPLOAD_NOW)});
+ const raw=rawFolder(store.state),file=path.join(raw,fs.readdirSync(raw)[0]);
+ if(suffix==='fragment')fs.appendFileSync(file,'{');
+ else fs.truncateSync(file,fs.statSync(file).size-1);
+ fs.writeFileSync(path.join(source,'uploads.jsonl'),line('2026-11-05T14:00:00Z',789)+'\n');
+ importFolder(store,source,{now:at(UPLOAD_NOW)});
+ assert.deepEqual(readRaw(store.state,'0000-00-00').map(line=>line.data.metrics[0].data[0].qty),[123,789]);
+ assert.equal(days(store)[D+' steps'],789);
+});
 
 test('raw permission failure rolls back the receiver append and an entire import',async t=>{
  const {store,post}=await contentionReceiver(t);

@@ -93,13 +93,21 @@ export function parseRawLine(text){
 export function appendRaw(state,upload){
  const folder=rawFolder(state),file=rawFile(state,utcDay(new Date(instantOf(upload.received_at))));
  fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
- const size=fs.statSync(file,{throwIfNoEntry:false})?.size,line=Buffer.from(encodeRawLine(upload)+'\n');
+ const size=fs.statSync(file,{throwIfNoEntry:false})?.size;
  // Only the writer holding the lock can undo its append without losing another writer's data.
  const undo=()=>{if(size===undefined)fs.rmSync(file,{force:true});else fs.truncateSync(file,size);};
- const fd=fs.openSync(file,'a',0o600);
- let written=0;
+ const fd=fs.openSync(file,'a+',0o600);
+ let written=0,line;
  try{
   try{
+   let separator='';
+   if(size){
+    const tail=Buffer.alloc(1);
+    if(fs.readSync(fd,tail,0,1,size-1)!==1)throw Error('Could not read the end of the raw upload file');
+    // Replay accepts a final JSON record without a newline and skips malformed lines.
+    if(tail[0]!==10)separator='\n';
+   }
+   line=Buffer.from(separator+encodeRawLine(upload)+'\n');
    while(written<line.length){
     const count=fs.writeSync(fd,line,written,line.length-written);
     if(!count)throw Error('Could not write the raw upload');
@@ -108,7 +116,7 @@ export function appendRaw(state,upload){
   }finally{fs.closeSync(fd);}
   fs.chmodSync(file,0o600);
  }catch(error){
-  if(written||size===undefined)undoRaw(undo,error,written===line.length);
+  if(written||size===undefined)undoRaw(undo,error,written>0&&written>=line.length-1);
   throw error;
  }
  return undo;
