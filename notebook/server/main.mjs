@@ -386,6 +386,13 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // A file is opened before the reply starts, so a missing one is a 404, and a
   // read that fails halfway ends that one reply. Until 6 October 2026 either
   // stopped the whole server (an 'error' nobody listened for).
+  function rejectOversizedPhoneUpload(req, res) {
+    // Close after sending the answer so the unfinished upload cannot hold the server open.
+    res.once('finish', () => req.socket?.destroy());
+    return send(res, 413, {
+      error: 'This upload is larger than 20 MB, so it was not kept. In Health Auto Export, turn on Summarize Data for this automation, or choose a shorter Date Range.',
+    }, {Connection: 'close'});
+  }
   async function sendFile(res, req, file, headers, missing, authorize) {
     let handle; try { handle = typeof file==='string'?await fs.promises.open(file, 'r'):file; } catch { return missing ? missing() : send(res, 404, { error: 'This file is missing.' }); }
     let size;
@@ -585,11 +592,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(route==='/ingest/health'&&req.method==='GET')return send(res,200,{ok:true});
         if(req.method!=='POST'||route.slice(8).includes('/')||!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
         try{
+          if(Number(req.headers['content-length'])>UPLOAD_LIMIT)return rejectOversizedPhoneUpload(req,res);
           if(menerioImport.mutating)return send(res,503,{error:'Try again soon'});
-          let upload;try{upload=JSON.parse(await body(req,UPLOAD_LIMIT));}catch(error){const tooLarge=error.message==='Request is too large';
-            // The rest of an oversized body is never read, so the connection is closed once the answer is out; left open it would stay for good (and hold the server open at shutdown).
-            if(tooLarge){res.setHeader('Connection','close');res.once('finish',()=>req.socket?.destroy());}
-            return send(res,tooLarge?413:400,{error:tooLarge?'Too large':'Not JSON'});}
+          let upload;
+          try{upload=JSON.parse(await body(req,UPLOAD_LIMIT));}
+          catch(error){
+            if(error.message==='Request is too large')return rejectOversizedPhoneUpload(req,res);
+            return send(res,400,{error:'Not JSON'});
+          }
           // A renewal while the body was on its way revokes this address at once, so the token is checked again before anything is stored.
           if(!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
           const data=upload?.data;
