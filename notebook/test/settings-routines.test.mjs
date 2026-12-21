@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {isolatedEnv} from './isolated-env.mjs';import {execFileSync,execFile,spawnSync,spawn} from 'node:child_process';
 import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';import {readMachineRecord,telegramInHermes,chatAppInHermes,OWNER_CHAT_KEY,STARTING_ROUTINES} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
-import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,ROUTINES_LABEL} from '../core/connection-names.mjs';
+import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,AI_REQUEST_PREFIXES,ROUTINES_LABEL} from '../core/connection-names.mjs';
 import {cronCalendar,calendarCron,retimeWhat} from '../core/routine-times.mjs';import {enableKinds,readNotebookRoutines,rememberNotebookRoutine,writeNotebookRoutines,JOURNAL_JOB,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_SCRIPT,BRIEF_COLLECT_SCRIPT,BRIEF_DELIVERY_SCRIPT,deliveryFor,CONNECTION_JOB,CONNECTION_WHAT} from '../core/notebook-routines.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {readArea} from '../../third-party/addons/godspeed-coach/lib/areas.mjs';
 import {briefJob} from '../core/brief-failure.mjs';
@@ -1027,25 +1027,41 @@ async function adoptedFixture(t,{device='pc'}={}){
  const job=name=>hermes.jobs().find(j=>j.name===name);
  const python=['python3','python'].find(p=>{try{execFileSync(p,['--version'],{stdio:'ignore'});return true;}catch{return false;}});
  const runScript=name=>execFileSync(python,[path.join(home,'scripts',name)],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home),windowsHide:true}).trim();
- return {root,home,store,hermes,scheduler,tick,job,runScript};
+ return {root,home,store,hermes,scheduler,tick,job,runScript,python};
 }
 
 test('an adopted mission control gets the notice sender, keeps the notices queued before it, and says only later ones',{skip:!havePython&&'needs Python'},async t=>{
- const {root,home,store,hermes,tick,job,runScript}=await adoptedFixture(t),{queueNotice,readNotices}=await import('../core/notices.mjs');
+ const {root,home,store,hermes,tick,job,runScript,python}=await adoptedFixture(t),{queueNotice,readNotices}=await import('../core/notices.mjs');
+ const credit=AI_REQUEST_PREFIXES['connection-ai-credit']+'first';
+ const missing=AI_REQUEST_PREFIXES['connection-ai-missing']+'first';
  queueNotice(store,{id:'before-1',text:'An old notice.'});
+ store.save('notifications',{id:'connection-ai-credit',status:'pending',body:'Add credit.'});
+ queueNotice(store,{id:credit,text:'Add credit.'});
  await tick();
+ assert.equal(readNotices(store).find(n=>n.id===credit).not_sent,undefined);
  assert.deepEqual(hermes.calls.filter(c=>c[1]==='create').map(c=>c[c.indexOf('--name')+1]),['Nightly cleanup','Godspeed notices'],'the cleanup and sender');
  const sender=job('Godspeed notices');assert.equal(sender.schedule.expr,'*/15 * * * *');assert.equal(sender.no_agent,true);assert.equal(sender.script,'godspeed-notices.py');assert.equal(sender.workdir,root);assert.equal(sender.enabled,true);
  assert.ok(!store.get('settings','starting-routines'));assert.equal(fs.existsSync(path.join(root,'coach','weekly-check-in')),false);
  const old=readNotices(store).find(n=>n.id==='before-1');assert.match(old.not_sent.reason,/before Godspeed began sending/);
  await tick();assert.equal(hermes.calls.filter(c=>c[1]==='create').length,2,'made once');
  queueNotice(store,{id:'between-1',text:'Queued after the job was made, before it first ran.'});
+ store.save('notifications',{id:'connection-ai-missing',status:'pending',body:'Connect AI.'});
+ queueNotice(store,{id:missing,text:'Connect AI.'});
  assert.equal(runScript('godspeed-notices.py'),'','the first run says nothing that was queued before it');
  assert.match(readNotices(store).find(n=>n.id==='between-1').not_sent.reason,/before Godspeed began sending/);
+ for(const id of [credit,missing])assert.equal(readNotices(store).find(n=>n.id===id).not_sent,undefined);
+ const daily=execFileSync(python,['-c',`import types
+import godspeed_routines as g
+c = g.config()
+assert c["adopted"]
+c["reports"] = None
+g.run = lambda *args, **kw: types.SimpleNamespace(returncode=0, stdout="", stderr="")
+print(g.connection_check(c)[0])`],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
+ assert.equal(daily.trim(),'Add credit.\n\nConnect AI.');
  queueNotice(store,{id:'after-1',text:'A new notice.'});
  assert.equal(runScript('godspeed-notices.py'),'A new notice.');
  assert.equal(runScript('godspeed-notices.py'),'','the old ones are never said');
- assert.equal(readNotices(store).length,3,'and are kept');
+ assert.equal(readNotices(store).length,5,'and are kept');
  // A producer that read the queue before the first start and wrote it back after brings the old notice back unmarked.
  const file=path.join(store.state,'notices.json'),queued=JSON.parse(fs.readFileSync(file,'utf8'));
  queued.notices=queued.notices.map(({not_sent,...n})=>n.id==='before-1'?{...n,at:new Date(Date.now()+60000).toISOString()}:n).filter(n=>n.id==='before-1'||n.id==='after-1');
@@ -1201,17 +1217,16 @@ test('the first enabled connection check says the failure notice it queued itsel
 
 // Two languages share these: the wrapper files the notebook writes name a routine that the Python
 // runner must dispatch, and both write the same reason into the queue the sender reads.
-test('every routine wrapper names a routine the Python runner dispatches, and both languages write the same not-sent reason',async t=>{
- const {routineFiles}=await import('../core/starting-routines.mjs'),{NOT_SENT_BEFORE_SENDER}=await import('../core/notices.mjs');
+test('every routine wrapper names a routine the Python runner dispatches',async t=>{
+ const {routineFiles}=await import('../core/starting-routines.mjs');
  const runner=fs.readFileSync(fileURLToPath(new URL('../core/routine-scripts/godspeed_routines.py',import.meta.url)),'utf8');
  const table=runner.match(/^ROUTINES = \{([\s\S]*?)\}$/m)[1],dispatched=[...table.matchAll(/"([a-z-]+)":/g)].map(m=>m[1]).sort();
  const root=temporary(t),files=routineFiles({root,home:path.join(root,'.hermes-home'),state:path.join(root,'.godspeed')});
  const emitted=Object.entries(files).filter(([name])=>name!=='godspeed_routines.py'&&name.endsWith('.py')).map(([,text])=>text.match(/^main\("([a-z-]+)"\)$/m)[1]).sort();
  assert.deepEqual([...new Set(emitted)],dispatched);
- assert.equal(runner.match(/^NOT_SENT_BEFORE_SENDER = "(.*)"$/m)[1],NOT_SENT_BEFORE_SENDER);
 });
 
-test('both languages write the same not_sent object: exactly a reason and an ISO time',{skip:!havePython&&'needs Python'},async t=>{
+test('both startup holds write the same not_sent object: exactly a reason and an ISO time',{skip:!havePython&&'needs Python'},async t=>{
  const {store,tick,runScript}=await adoptedFixture(t),{queueNotice,readNotices,holdQueuedNotices}=await import('../core/notices.mjs');
  const shape=n=>{assert.deepEqual(Object.keys(n.not_sent).sort(),['at','reason']);assert.equal(typeof n.not_sent.reason,'string');assert.match(n.not_sent.at,/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);};
  await tick();

@@ -3,9 +3,9 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
+import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX,AI_REQUESTS,AI_REQUEST_PREFIXES} from './connection-names.mjs';
 import {atomic} from './records/store.mjs';
-import {queueNotice,holdQueuedNotices,readNotices} from './notices.mjs';
+import {queueNotice} from './notices.mjs';
 import {routineAIStatus,askDirectly} from './routine-ai.mjs';
 import {readSavedProvider} from './saved-provider.mjs';
 import {modelProvider,CONNECTION_CHECK} from './runtime.mjs';
@@ -105,6 +105,9 @@ export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()
  if(configured)await probe(()=>modelProvider({...configured,retryWaits:[]})(CONNECTION_CHECK));
 
  const primary=results.find(r=>r.kind==='sign-in')||results.find(r=>r.kind==='credit')||results.find(r=>!r.ok)||outcome(true);
+ if(primary.kind==='credit'&&results.some(r=>r.ok)&&!results.some(r=>r.kind==='other')){
+  return {...primary,signInRecovered:true};
+ }
  if(primary.kind!=='sign-in')return primary;
  return {...primary,...(results.some(r=>r.kind==='credit')?{credit:true}:{}),
   ...(results.some(r=>r.kind==='other')?{transient:true}:{})};
@@ -190,31 +193,20 @@ export function runDue(store,day,args){
 }
 const bell=async(store,record)=>{try{await store.saveAsync('notifications',record,undefined,{timeoutMs:30000});}catch{}};
 
-const AI_REQUESTS=['credit','missing'];
-const AI_REQUEST_ENDED='The AI request is no longer needed.';
 async function updateAIRequests(store,result,previousAI,now){
  for(const kind of AI_REQUESTS){
-  const id='connection-ai-'+kind,prefix=`${CONNECTION_NOTICE_PREFIX}ai-${kind}-`;
-  let previous=store.get('notifications',id),noticeId=prefix+(previous?.resolved_at||'first');
-  const queued=readNotices(store).find(n=>n?.id===noticeId);
-  if(queued?.not_sent?.reason===AI_REQUEST_ENDED){
-   previous=await store.saveAsync('notifications',{id,status:'resolved',resolved_at:queued.not_sent.at});
-   noticeId=prefix+previous.resolved_at;
-  }
+  const id='connection-ai-'+kind;
+  const previous=store.get('notifications',id);
   const observed=result.kind===kind||kind==='credit'&&result.credit;
   if(observed){
-   if(previous?.status==='pending')continue;
    if(result.credit&&(!previousAI?.deadline||!previousAI.told))continue;
    const body=words(briefLanguage(store),'connection.ai-'+kind);
-   // Queue first so a failed pending write can retry with the same notice ID.
-   tellOwner(store,{id:noticeId,text:body,written:true});
-   await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
-  }else if(result.ok||result.kind==='missing'||kind==='missing'&&['credit','sign-in'].includes(result.kind)||
-    kind==='credit'&&result.kind==='sign-in'&&!result.credit&&!result.transient){
-   if(previous?.status!=='pending'&&queued?.id!==noticeId)continue;
-   const at=now().toISOString();
-   holdQueuedNotices(store,{select:n=>n.id===noticeId,reason:AI_REQUEST_ENDED,at});
-   await store.saveAsync('notifications',{id,status:'resolved',resolved_at:at});
+   const request=previous?.status==='pending'?previous:await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
+   // Pending is authoritative, so a failed queue write can retry without reviving an ended spell.
+   tellOwner(store,{id:AI_REQUEST_PREFIXES[id]+(request.resolved_at||'first'),text:request.body,written:true});
+  }else if(previous?.status==='pending'&&(result.ok||result.kind==='missing'||kind==='missing'&&['credit','sign-in'].includes(result.kind)||
+    kind==='credit'&&result.kind==='sign-in'&&!result.credit&&!result.transient)){
+   await store.saveAsync('notifications',{id,status:'resolved',resolved_at:now().toISOString()});
   }
  }
 }
@@ -263,16 +255,17 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
  const before=readCheckRecord(store),connections={},failures=[];
  for(const name of NAMES.filter(n=>probes[n])){
   let result;try{result=await probes[name]();}catch{result=outcome(false,'other');}
+  const previous=before.connections[name];
+  const recoveredWithCredit=name==='ai'&&result.signInRecovered&&previous?.kind==='sign-in';
   if(name==='ai'){
    try{await updateAIRequests(store,result,before.connections[name],now);}catch{failures.push(name);}
-   if(AI_REQUESTS.includes(result.kind)){
-    const previous=before.connections[name];
+   if(AI_REQUESTS.includes(result.kind)&&!recoveredWithCredit){
     connections[name]=previous&&!previous.ok?previous:NOT_SET_UP;
     continue;
    }
   }
-  const worked=path.join(store.state,WORKED_FOLDER,name+'.worked'),{entry,actions}=nextState(before.connections[name],result,day);
-  connections[name]=entry;
+  const worked=path.join(store.state,WORKED_FOLDER,name+'.worked'),{entry,actions}=nextState(previous,recoveredWithCredit?outcome(true):result,day);
+  connections[name]=recoveredWithCredit?NOT_SET_UP:entry;
   const label=CONNECTIONS[name].label;
   for(const action of actions){
    if(action.do==='recover'){

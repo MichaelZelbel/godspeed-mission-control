@@ -1056,7 +1056,7 @@ def said_ids(said_file):
         return []
 
 
-def claim(said_file, notice_id):
+def claim(said_file, notice_id, stale_after=CLAIM_STALE):
     """Take the right to say one notice, or None. The two 15-minute routines can run at once; the
     claim (an exclusive file per notice) covers selection through marking, so only one says it."""
     path = "%s.%s.claim" % (said_file, hashlib.sha256(notice_id.encode("utf-8")).hexdigest()[:16])
@@ -1066,7 +1066,7 @@ def claim(said_file, notice_id):
             return path
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(path) < CLAIM_STALE:
+                if time.time() - os.path.getmtime(path) < stale_after:
                     return None
                 os.rename(path, "%s.stale-%d" % (path, os.getpid()))
                 os.remove("%s.stale-%d" % (path, os.getpid()))
@@ -1083,11 +1083,25 @@ def release(path):
 
 
 def connection_ai_request(c, notice_id):
-    prefix = c.get("connection_notice_prefix", "connection-notice-")
-    return notice_id.startswith((prefix + "ai-credit-", prefix + "ai-missing-"))
+    if not isinstance(notice_id, str):
+        return None
+    return next(((record, prefix) for record, prefix in c.get("connection_ai_requests", {}).items()
+                 if notice_id.startswith(prefix)), None)
 
 
-def notice(c, only=""):
+def active_ai_request(c, notice_id, request):
+    record, prefix = request
+    try:
+        with open(os.path.join(c["root"], "notebook", "_system", "notifications", record + ".json"),
+                  encoding="utf-8") as f:
+            state = json.load(f)
+        return (state.get("id") == record and state.get("status") == "pending" and not state.get("removed_at")
+                and notice_id == prefix + (state.get("resolved_at") or "first"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def notice(c, only="", daily=False):
     """The oldest thing the notebook queued for the person (core/notices.mjs) that this machine has
     not said and no other run is saying, claimed, as (notice, said file, claim); or None. One a run:
     a message is about one thing. Whoever gets it releases the claim (tick).
@@ -1112,12 +1126,19 @@ def notice(c, only=""):
         if only:
             raise
         return None
-    if only and any(not isinstance(n.get("text"), str) or not n["text"].strip() for n in waiting):
-        raise ValueError("a queued notice has no text")
-    waiting = [n for n in waiting if isinstance(n.get("text"), str) and n["text"].strip()]
     said_file = os.path.join(c["home"], NOTICES_SAID)
+    eligible = []
     for n in waiting:
-        if (not only and connection_ai_request(c, n["id"])) or n["id"] in said_ids(said_file):
+        request = connection_ai_request(c, n["id"])
+        if request and (not daily or not active_ai_request(c, n["id"], request)):
+            continue
+        if not isinstance(n.get("text"), str) or not n["text"].strip():
+            if only and not request:
+                raise ValueError("a queued notice has no text")
+            continue
+        eligible.append(n)
+    for n in eligible:
+        if n["id"] in said_ids(said_file):
             continue
         held = claim(said_file, n["id"])
         if not held:
@@ -1154,10 +1175,19 @@ def one_at_a_time(path):
                 msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def mark_said(n, said_file):
+def mark_said(c, n, said_file):
     """Adds the notice to what this machine has said, on top of what is there now (the caller holds
     the notices lock, since runs saying different notices all write this one file)."""
-    keep = (said_ids(said_file) + [n["id"]])[-200:]
+    history = said_ids(said_file) + [n["id"]]
+    latest_ai = {}
+    ordinary = []
+    for notice_id in history:
+        request = connection_ai_request(c, notice_id)
+        if request:
+            latest_ai[request[0]] = notice_id
+        else:
+            ordinary.append(notice_id)
+    keep = ordinary[-200:] + list(latest_ai.values())
     tmp = "%s.%d.tmp" % (said_file, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"ids": keep}, f)
@@ -1197,13 +1227,11 @@ def say_claimed(c, env, found):
     n, said_file, held = found
     try:
         with one_at_a_time(said_file + ".lock"):  # the notebook has one writer at a time
-            if connection_ai_request(c, n["id"]):
-                with open(c["notices"], encoding="utf-8") as f:
-                    if not any(isinstance(item, dict) and item.get("id") == n["id"] and not item.get("not_sent")
-                               for item in json.load(f).get("notices", [])):
-                        return ""
+            request = connection_ai_request(c, n["id"])
+            if request and not active_ai_request(c, n["id"], request):
+                return ""
             words = say(c, env, n)
-            mark_said(n, said_file)
+            mark_said(c, n, said_file)
     finally:
         release(held)
     return words
@@ -1228,7 +1256,6 @@ def tick(c, env, kind, r):
 
 
 NOTICES_STARTED = "godspeed-notices-started"
-NOT_SENT_BEFORE_SENDER = "Queued before Godspeed began sending notices on this machine, so it was kept and not sent."
 
 
 def now_ms():
@@ -1251,22 +1278,13 @@ def held_ids(c):
     with one_at_a_time(said_file + ".lock"):
         if not os.path.exists(marker):
             at = now_ms()
-            ids = []
-            try:
-                with open(queued, encoding="utf-8") as f:
-                    data = json.loads(f.read())
-            except FileNotFoundError:
-                data = None
-            if data is not None:
-                if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
-                    raise ValueError("the queued notices cannot be read")
-                ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str) and not connection_ai_request(c, n["id"])]
-                held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and n.get("id") in ids and not n.get("not_sent") else n for n in data["notices"]]
-                if held != data["notices"]:
-                    tmp = "%s.%d.tmp" % (queued, os.getpid())
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        f.write(json.dumps(dict(data, notices=held), indent=2) + "\n")
-                    os.replace(tmp, queued)
+            hold = subprocess.run(
+                [c["node"], "--input-type=module", "-e",
+                 'const {holdQueuedNotices}=await import(process.argv[1]); '
+                 'process.stdout.write(JSON.stringify(holdQueuedNotices({state:process.argv[2]})));',
+                 c["notices_module"], os.path.dirname(queued)],
+                capture_output=True, text=True, encoding="utf-8", timeout=40, check=True)
+            ids = json.loads(hold.stdout)
             tmp = "%s.%d.tmp" % (marker, os.getpid())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"at": at, "ids": ids}, f)
@@ -1628,6 +1646,19 @@ NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", 
 
 
 def connection_check(c, evening=False):
+    if evening:
+        return check_and_say_connections(c, evening=True)
+    # Keep a second daily run from changing spell state while this one hands off its output.
+    held = claim(os.path.join(c["home"], NOTICES_SAID), "connection-check", stale_after=9000)
+    if not held:
+        return "", True
+    try:
+        return check_and_say_connections(c, evening=False)
+    finally:
+        release(held)
+
+
+def check_and_say_connections(c, evening):
     """The Daily connection check (core/connection-check.mjs): it makes its calls and queues what the
     person must be told as notices. They are said in this same run only when the check succeeded; after a failure they wait
     for the next successful run. evening: the Evening connection check (ticket 17), which checks only
@@ -1654,10 +1685,10 @@ def connection_check(c, evening=False):
     # those wait for the notice routine rather than extending this run.
     waiting = []
     try:
-        found = notice(c, only=c["connection_notice_prefix"])
+        found = notice(c, only=c["connection_notice_prefix"], daily=not evening)
         while found:
             waiting.append(found)
-            found = notice(c, only=c["connection_notice_prefix"])
+            found = notice(c, only=c["connection_notice_prefix"], daily=not evening)
     except Exception:
         for _, _, held in waiting:
             release(held)

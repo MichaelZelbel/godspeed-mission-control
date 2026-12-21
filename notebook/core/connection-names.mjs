@@ -3,6 +3,8 @@
 // (notebook-routines.mjs). It imports nothing, so both can read it without an import cycle.
 // Every notice the check queues for the owner starts with this; the routine runner says only notices that do (it is written into godspeed-routines.json).
 export const CONNECTION_NOTICE_PREFIX='connection-notice-';
+export const AI_REQUESTS=['credit','missing'];
+export const AI_REQUEST_PREFIXES=Object.fromEntries(AI_REQUESTS.map(kind=>['connection-ai-'+kind,CONNECTION_NOTICE_PREFIX+'ai-'+kind+'-']));
 export const CONNECTION_NAMES={
  ai:{label:'your AI',stops:'your routines and your chat cannot think'},
  telegram:{label:'Telegram',stops:'nothing from your mission control reaches you on Telegram and your messages there go unanswered'},

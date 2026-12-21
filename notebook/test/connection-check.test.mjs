@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
 import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
-import {readNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
+import {readNotices,queueNotice,holdQueuedNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
 import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue,telegramSendProbe,EVENING_RECORD_FILE} from '../core/connection-check.mjs';
 import {spawnSync} from 'node:child_process';
 import {writeReport} from '../core/background-reports.mjs';
@@ -566,7 +566,7 @@ test('the morning runner queues one plain AI request per spell and keeps it thro
  assert.equal(bell(store,'ai-credit').status,'pending');
  status=200;await run();
  assert.equal(bell(store,'ai-credit').status,'resolved');
- assert.ok(notices().every(n=>n.not_sent),'recovery retires the two unsent requests');
+ assert.ok(notices().every(n=>!n.not_sent),'recovery leaves the shared queue alone');
  status=402;await run();await run();
  fs.rmSync(file);await run();
  assert.equal(bell(store,'ai-credit').status,'resolved');
@@ -598,17 +598,23 @@ test('the named Hermes probe keeps refusal priority and missing executables do n
   if(reason)throw Object.assign(Error('private provider details'),{reason});
  }});
  const run=day=>checkConnections({store,day,probes:{ai:probe}});
- await run('2026-12-11');await run('2026-12-12');
- assert.equal(readNotices(store).length,2);
+ await run('2026-12-11');
+ const refusal=readNotices(store)[0];
+ assert.match(refusal.id,/^connection-notice-ai-2026-12-11$/);
+ assert.equal(refusal.text,bell(store,'ai').body);
+ assert.deepEqual(readNotices(store),[refusal]);
+ await run('2026-12-12');
+ assert.deepEqual(readNotices(store).map(n=>n.text),[refusal.text,words('en','connection.ai-credit')]);
  assert.equal(bell(store,'ai-credit').status,'pending');
  reason=null;
  const record=await run('2026-12-13');
- assert.equal(record.connections.ai.kind,'sign-in');
+ assert.equal(record.connections.ai.kind,undefined);
+ assert.equal(bell(store,'ai').status,'resolved');
  assert.equal(readNotices(store).length,2);
  assert.equal(bell(store,'ai-credit').status,'pending');
 });
 
-test('retrying a pending AI notification write reuses the queued request',async t=>{
+test('a failed pending AI notification write leaves no eligible request',async t=>{
  const {store}=fixture(t),save=store.saveAsync.bind(store);
  const run=()=>checkConnections({store,day:'2026-12-11',probes:{ai:async()=>({set_up:true,ok:false,kind:'credit'})}});
  store.saveAsync=async (table,record,...args)=>{
@@ -616,32 +622,59 @@ test('retrying a pending AI notification write reuses the queued request',async 
   return save(table,record,...args);
  };
  await assert.rejects(run(),/notice could not be changed for: ai/);
- assert.equal(readNotices(store).length,1);
+ assert.equal(readNotices(store).length,0);
  store.saveAsync=save;
  await run();
  assert.equal(bell(store,'ai-credit').status,'pending');
  assert.equal(readNotices(store).length,1);
 });
 
-test('a failed recovery write can retire an old request and queue the next spell',async t=>{
- const {store}=fixture(t),save=store.saveAsync.bind(store);
- const credit={set_up:true,ok:false,kind:'credit'};
- const run=(day,result)=>checkConnections({store,day,now:()=>new Date(day+'T08:00:00Z'),probes:{ai:async()=>result}});
- await run(D1,credit);
- store.saveAsync=async (table,record,...args)=>{
-  if(table==='notifications'&&record.id==='connection-ai-credit'&&record.status==='resolved')throw Error('notification storage unavailable');
-  return save(table,record,...args);
- };
- await assert.rejects(run(D2,{set_up:true,ok:true}),/notice could not be changed for: ai/);
- assert.ok(readNotices(store)[0].not_sent);
- store.saveAsync=save;
- await run(D3,credit);
- await run(D3,credit);
- assert.deepEqual(readNotices(store).map(n=>n.id),[
-  'connection-notice-ai-credit-first','connection-notice-ai-credit-'+D2+'T08:00:00.000Z',
- ]);
- assert.equal(bell(store,'ai-credit').status,'pending');
-});
+for(const kind of ['credit','missing']){
+ test(`a ${kind} spell recovers without replacing independent enqueues`,async t=>{
+  const {store}=fixture(t),save=store.saveAsync.bind(store);
+  const observed={set_up:kind==='credit',ok:false,kind},recovered={set_up:true,ok:true};
+  const run=(day,result)=>checkConnections({store,day,now:()=>new Date(day+'T08:00:00Z'),probes:{ai:async()=>result}});
+  await run(D1,observed);
+  store.saveAsync=async (table,record,...args)=>{
+   if(table==='notifications'&&record.id==='connection-ai-'+kind&&record.status==='resolved')throw Error('notification storage unavailable');
+   return save(table,record,...args);
+  };
+  await assert.rejects(run(D2,recovered),/notice could not be changed for: ai/);
+  assert.equal(bell(store,'ai-'+kind).status,'pending');
+  store.saveAsync=async (table,record,...args)=>{
+   if(table!=='notifications'||record.id!=='connection-ai-'+kind||record.status!=='resolved')return save(table,record,...args);
+   queueNotice(store,{id:'mail-before',text:'Mail before recovery'});
+   const saved=await save(table,record,...args);
+   queueNotice(store,{id:'mail-after',text:'Mail after recovery'});
+   return saved;
+  };
+  await run(D2,recovered);
+  await run(D3,observed);
+  await run(D3,observed);
+  assert.deepEqual(readNotices(store).map(n=>n.id),[
+   'connection-notice-ai-'+kind+'-first','mail-before','mail-after','connection-notice-ai-'+kind+'-'+D2+'T08:00:00.000Z',
+  ]);
+  assert.equal(bell(store,'ai-'+kind).status,'pending');
+ });
+
+ test(`an unreadable queue leaves a ${kind} spell recoverable and preserves the queue bytes`,async t=>{
+  const {store}=fixture(t),file=path.join(store.state,'notices.json');
+  fs.writeFileSync(file,'incomplete');
+  const observed={set_up:kind==='credit',ok:false,kind};
+  const run=(day,result)=>checkConnections({store,day,now:()=>new Date(day+'T08:00:00Z'),probes:{ai:async()=>result}});
+  await assert.rejects(run(D1,observed),/notice could not be changed for: ai/);
+  assert.throws(()=>queueNotice(store,{id:'independent',text:'Do not overwrite the queue'}));
+  assert.throws(()=>holdQueuedNotices(store));
+  assert.equal(fs.readFileSync(file,'utf8'),'incomplete');
+  assert.equal(bell(store,'ai-'+kind).status,'pending');
+  await run(D2,{set_up:true,ok:true});
+  assert.equal(bell(store,'ai-'+kind).status,'resolved');
+  assert.equal(fs.readFileSync(file,'utf8'),'incomplete');
+  fs.unlinkSync(file);
+  await run(D3,observed);
+  assert.deepEqual(readNotices(store).map(n=>n.id),['connection-notice-ai-'+kind+'-'+D2+'T08:00:00.000Z']);
+ });
+}
 
 test('credit and missing observations cannot close an AI deadline from yesterday’s success',async t=>{
  const {store}=fixture(t),day='2026-12-12';

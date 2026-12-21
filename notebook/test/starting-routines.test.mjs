@@ -621,35 +621,39 @@ import godspeed_routines as g
 g.run=lambda *args,**kwargs:types.SimpleNamespace(returncode=0,stdout="",stderr="")
 c=g.config();c["connection_check"]="x";c["notices"]=${JSON.stringify(queued)}
 c["adopted"]=False;c["reports"]=None
-def retire_after_claim():
-    found=g.notice(c, only=c["connection_notice_prefix"])
+def retire_after_claim(kind, unreadable):
+    found=g.notice(c, only=c["connection_notice_prefix"], daily=True)
     assert found
-    with open(c["notices"], encoding="utf-8") as f:
-        queue=json.load(f)
-    for n in queue["notices"]:
-        if n["id"] == found[0]["id"]:
-            n["not_sent"]={"reason":"recovered"}
-    with open(c["notices"], "w", encoding="utf-8") as f:
-        json.dump(queue,f)
-    return g.say_claimed(c, {}, found), True
+    state = g.Path(c["root"]) / "notebook" / "_system" / "notifications" / ("connection-ai-" + kind + ".json")
+    record = json.loads(state.read_text(encoding="utf-8"))
+    record["status"] = "resolved"
+    state.write_text("invalid json" if unreadable else json.dumps(record), encoding="utf-8")
+    independent=g.notice(c, only=c["connection_notice_prefix"], daily=True)
+    assert independent
+    return (g.say_claimed(c, {}, found) + g.say_claimed(c, {}, independent)), True
 print(${entry}[0])`],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  const speak=entry=>{const run=attempt(entry);assert.equal(run.status,0,run.stderr);return run.stdout.trim();};
  const probe=result=>checkConnections({store,day:'2026-12-11',probes:{ai:async()=>result}});
  await probe({set_up:false,kind:'missing'});
  await probe({set_up:true,ok:false,kind:'credit'});
  assert.equal(speak('g.notices(c)'),'');
+ assert.equal(speak('g.connection_check(c, evening=True)'),'');
  assert.equal(speak('g.tick(c, {}, "coach", None)'),'');
  assert.equal(speak('g.connection_check(c)'),store.get('notifications','connection-ai-credit').body);
  assert.equal(speak('g.connection_check(c)'),'');
  await probe({set_up:true,ok:true});
  await probe({set_up:false,kind:'missing'});
  assert.equal(speak('g.notices(c)'),'');
+ assert.equal(speak('g.connection_check(c, evening=True)'),'');
  assert.equal(speak('g.tick(c, {}, "journal", None)'),'');
  assert.equal(speak('g.connection_check(c)'),store.get('notifications','connection-ai-missing').body);
  for(const result of [{set_up:true,ok:false,kind:'credit'},{set_up:false,kind:'missing'}]){
   await probe({set_up:true,ok:true});
   await probe(result);
-  assert.equal(speak('retire_after_claim()'),'');
+  const {queueNotice}=await import('../core/notices.mjs');
+  queueNotice(store,{id:'connection-notice-mail-'+result.kind,text:'Mail still needs attention'});
+  assert.equal(speak(`retire_after_claim("${result.kind}", ${result.kind==='credit'?'True':'False'})`),'Mail still needs attention');
+  if(result.kind==='credit')fs.rmSync(path.join(root,'notebook','_system','notifications','connection-ai-credit.json'));
   assert.equal(speak('g.connection_check(c)'),'');
  }
 });
