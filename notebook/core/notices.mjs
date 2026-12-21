@@ -32,7 +32,8 @@ export function queueNotice(store,{id,text,at=new Date().toISOString(),about,fac
  atomic(path.join(store.state,NOTICES_FILE),JSON.stringify({notices:[...notices,entry].slice(-KEEP)},null,2)+'\n');
  return true;
 }
-// Marks every notice not yet marked as not sent, and returns how many it marked. A missing file has
+// Marks selected notices as not sent. By default this holds older notices for the general sender.
+// It returns how many it marked. A missing file has
 // nothing to mark; a file that exists and cannot be read throws, since writing it back would erase it.
 const ownedByConnectionCheck=id=>typeof id==='string'&&['credit','missing'].some(kind=>id.startsWith(CONNECTION_NOTICE_PREFIX+'ai-'+kind+'-'));
 export function holdQueuedNotices(store,{reason=NOT_SENT_BEFORE_SENDER,at=new Date().toISOString(),select=n=>!ownedByConnectionCheck(n.id)}={}){
