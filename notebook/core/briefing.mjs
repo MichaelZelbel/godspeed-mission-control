@@ -1001,8 +1001,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const finalLinks=linksStillGiven(draft),given=finalLinks.links;
  draft=finalLinks.text;
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
- const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
- closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);
+ closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
  // Twice is a fault; missing (the fallback could not fit it) still lets the brief go out.
  if(agenda.line&&draft.split(/\r?\n/).filter(line=>line.trim()===agenda.line).length>1)throw Error('The saved calendar line must appear at most once');
