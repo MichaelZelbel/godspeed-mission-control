@@ -1743,6 +1743,8 @@ def drain_connection_notices(c, env, evening=False):
             release(held)
         fail("The daily connection check could not run.")
     said = []
+    report_failed = False
+
     def deliver(words):
         sys.stdout.buffer.write((("\n" if said else "") + words + "\n").encode("utf-8"))
         sys.stdout.flush()
@@ -1758,11 +1760,14 @@ def drain_connection_notices(c, env, evening=False):
             except (SystemExit, OSError):
                 if evening:
                     raise
+                report_failed = True
                 if not FAILED_THIS_RUN:
                     remember(c, "connection-check", "A daily connection notice could not be recorded.")
     finally:
         for _, _, held in waiting:
             release(held)
+    if report_failed and not said:
+        sys.exit(1)
     return "\n\n".join(filter(None, said)), True
 
 
@@ -1927,8 +1932,8 @@ def main(kind):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--drain-connection-notices"]:
-    output, _ = drain_connection_notices(json.load(sys.stdin), os.environ)
-    sys.exit((3 if output else 1) if FAILED_THIS_RUN else 0)
+    drain_connection_notices(json.load(sys.stdin), os.environ)
+    sys.exit(3 if FAILED_THIS_RUN else 0)
 
 
 if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--confirmed-morning-sticker":
