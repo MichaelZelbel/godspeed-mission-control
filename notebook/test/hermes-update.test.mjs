@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {EventEmitter} from 'node:events';import {PassThrough} from 'node:stream';
+import {DatabaseSync} from 'node:sqlite';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';
 import {HERMES_RELEASES_URL,HermesUpdate,eligibleRelease,readHermesUpdate,readTestedTag,releaseDecision,scenarioHermesReleaseUrl} from '../core/hermes-update.mjs';
@@ -15,8 +16,47 @@ const releases=versions=>versions.map(tag=>({tag_name:'v'+tag,published_at:tag.i
 const ago=(days,tag)=>({tag_name:'v'+tag,published_at:new Date(Date.parse(at)-days*24*60*60*1000).toISOString(),prerelease:tag.includes('-')});
 const isUpdate=call=>call.join(' ')==='hermes update --no-backup --yes';
 const applied=calls=>calls.some(isUpdate);
+const jobsWait='A scheduled job runs soon; the update waits for tomorrow at 04:15.';
+const unreadableWait='The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.';
+const writeJobs=(home,jobs)=>fs.writeFileSync(path.join(home,'cron','jobs.json'),JSON.stringify(jobs));
+const ledgerFile=home=>path.join(home,'cron','executions.db');
+function idleScheduler(home){
+ fs.mkdirSync(path.join(home,'cron'),{recursive:true});
+ writeJobs(home,{jobs:[]});
+ const db=new DatabaseSync(ledgerFile(home));
+ try{db.exec('CREATE TABLE executions(job_id TEXT NOT NULL, status TEXT NOT NULL, claimed_at TEXT NOT NULL)');}
+ finally{db.close();}
+}
+function writeExecutions(home,rows){
+ const db=new DatabaseSync(ledgerFile(home));
+ try{
+  const insert=db.prepare('INSERT INTO executions VALUES (?,?,?)');
+  for(const row of rows)insert.run(...row);
+ }finally{db.close();}
+}
+function assertDeferred(result,calls,reason){
+ assert.equal(result.result,'skipped');
+ assert.equal(result.reason,reason);
+ assert.equal(calls.some(call=>call.join(' ')==='hermes gateway stop'||call[1]==='backup'||isUpdate(call)),false);
+}
+function assertSilentRollback(store,step){
+ const bells=store.list('notifications');
+ assert.equal(bells.length,1);
+ const [bell]=bells;
+ assert.equal(bell.id,'hermes-update-1.1.0');
+ assert.equal(bell.status,'pending');
+ assert.equal(bell.kind,'hermes-update-rolled-back');
+ const repairs=store.list('work_items');
+ assert.equal(repairs.length,1);
+ const [repair]=repairs;
+ assert.equal(repair.id,'repair-hermes-update-1.1.0');
+ assert.equal(repair.kind,'repair');
+ assert.equal(repair.state,'needs_review');
+ assert.ok(repair.error.includes(step));
+ assert.deepEqual(readNotices(store),[]);
+}
 function fixture(t,{breaks,rejects,isDocker=false,aiFails=false,releaseLimit,releaseUrl,moved}={}){
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-update-')),source=path.join(root,'hermes-agent'),home=path.join(root,'.hermes'),executable=path.join(root,'bin','hermes');fs.mkdirSync(path.join(source,'hermes_cli'),{recursive:true});fs.mkdirSync(path.join(source,'venv','bin'),{recursive:true});fs.mkdirSync(path.dirname(executable),{recursive:true});fs.writeFileSync(path.join(source,'hermes_cli','__init__.py'),'');fs.writeFileSync(path.join(source,'venv','bin','python3'),'');fs.writeFileSync(executable,'');fs.mkdirSync(home,{recursive:true});fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: test\n  default: test\n');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-update-')),source=path.join(root,'hermes-agent'),home=path.join(root,'.hermes'),executable=path.join(root,'bin','hermes');fs.mkdirSync(path.join(source,'hermes_cli'),{recursive:true});fs.mkdirSync(path.join(source,'venv','bin'),{recursive:true});fs.mkdirSync(path.dirname(executable),{recursive:true});fs.writeFileSync(path.join(source,'hermes_cli','__init__.py'),'');fs.writeFileSync(path.join(source,'venv','bin','python3'),'');fs.writeFileSync(executable,'');idleScheduler(home);fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: test\n  default: test\n');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  let version='1.0.0',offer='1.1.0',updated=false,asked=0,clock=new Date(at);const calls=[],callOptions=[],releaseUrls=[];
  const run=async(exe,args,options)=>{calls.push([path.basename(exe),...args]);callOptions.push(options);if(exe==='git'){
   if(args[0]==='rev-parse')return {code:0,stdout:args[1]==='--is-inside-work-tree'?'true\n':'old-commit\n',stderr:''};
@@ -42,7 +82,7 @@ function fixture(t,{breaks,rejects,isDocker=false,aiFails=false,releaseLimit,rel
 }
 
 function taggedFixture(t){
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-update-tagged-')),source=path.join(root,'hermes-agent'),home=path.join(root,'.hermes'),executable=path.join(root,'bin','hermes'),git=args=>execFileSync('git',['-C',source,...args],{encoding:'utf8',env:scrubGitEnvironment(process.env)}).trim();fs.mkdirSync(path.join(source,'hermes_cli'),{recursive:true});fs.mkdirSync(path.dirname(executable),{recursive:true});fs.mkdirSync(home,{recursive:true});fs.writeFileSync(path.join(source,'hermes_cli','__init__.py'),'');git(['init','-q']);git(['config','user.email','test@example.com']);git(['config','user.name','Test']);
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hermes-update-tagged-')),source=path.join(root,'hermes-agent'),home=path.join(root,'.hermes'),executable=path.join(root,'bin','hermes'),git=args=>execFileSync('git',['-C',source,...args],{encoding:'utf8',env:scrubGitEnvironment(process.env)}).trim();fs.mkdirSync(path.join(source,'hermes_cli'),{recursive:true});fs.mkdirSync(path.dirname(executable),{recursive:true});idleScheduler(home);fs.writeFileSync(path.join(source,'hermes_cli','__init__.py'),'');git(['init','-q']);git(['config','user.email','test@example.com']);git(['config','user.name','Test']);
  for(const version of ['1.0.0','1.1.0','1.2.0']){fs.writeFileSync(path.join(source,'VERSION'),version+'\n');git(['add','.']);git(['commit','-qm','release '+version]);git(['tag','v'+version]);}git(['reset','--hard','v1.0.0']);git(['remote','add','origin','https://github.com/NousResearch/hermes-agent.git']);
  fs.writeFileSync(executable,[
   '#!/usr/bin/env node',"import fs from 'node:fs';","import path from 'node:path';","import {execFileSync} from 'node:child_process';",`import {scrubGitEnvironment} from ${JSON.stringify(new URL('../core/assistant-files.mjs',import.meta.url).href)};`,
@@ -127,6 +167,92 @@ test('a passing published release is backed up, updated, restarted, checked, and
  const f=fixture(t),result=await f.updater.runNow(),state=readHermesUpdate(f.store),stop=f.calls.findIndex(call=>call.join(' ')==='hermes gateway stop'),backup=f.calls.findIndex(call=>call[1]==='backup'),update=f.calls.findIndex(isUpdate);assert.equal(result.result,'updated');assert.equal(result.version,'1.1.0');assert.equal(f.asked(),1);assert.ok(update>=0);assert.equal(f.callOptions[update].timeoutMs,40*60*1000);assert.ok(f.calls.some(call=>call.join(' ')==='hermes gateway restart'));assert.ok(stop>=0&&stop<backup,'the gateway is paused before the restorable snapshot');for(const name of GODSPEED_PLUGINS)assert.ok(f.calls.some(call=>call.join(' ').includes('plugins doctor')&&call.join(' ').includes(name)));assert.ok(fs.existsSync(state.backup));assert.deepEqual(f.store.list('notifications'),[]);
 });
 
+test('a job due in 30 minutes at the final pre-stop check spends the daily attempt',async t=>{
+ const f=fixture(t),home=f.updater.descriptor.home,run=f.updater.run;
+ let previews=0;
+ f.updater.run=async(executable,args,options)=>{
+  if(args.join(' ')==='update --check'&&++previews===1){
+   writeJobs(home,{jobs:[{id:'brief',next_run_at:'2026-11-06T04:45:00Z'}]});
+  }
+  return run(executable,args,options);
+ };
+ assertDeferred(await f.updater.tick('UTC'),f.calls,jobsWait);
+ assert.equal(readHermesUpdate(f.store).last.day,'2026-11-06');
+ writeJobs(home,{jobs:[]});
+ assert.equal(await f.updater.tick('UTC'),null);
+ assert.equal(previews,1);
+ f.setClock('2026-11-07T04:15:00Z');
+ assert.equal((await f.updater.tick('UTC')).result,'updated');
+ assert.equal(previews,2);
+});
+
+test('the final scheduler check protects due agent jobs and active executions',async t=>{
+ const due='2026-11-06T05:15:00Z',later='2026-11-06T05:15:01Z',recentClaim='2026-11-06T05:14:00.123456+01:00';
+ for(const [name,jobs,rows,reason] of [
+  ['an offset-aware job due at the one-hour boundary',{jobs:{brief:{next_run_at:'2026-11-06T06:15:00+01:00'}}},[],jobsWait],
+  ['an overdue job',[{id:'brief',next_run_at:'2026-11-06T04:14:00Z'}],[],jobsWait],
+  ['a recently claimed job',[{id:'brief',next_run_at:later}],[['brief','claimed',recentClaim]],jobsWait],
+  ['a running gated job',{jobs:{key:{id:'gated',script:'gate.py',next_run_at:due}}},[['gated','running',recentClaim]],jobsWait],
+  ['a future claim under clock skew',[{id:'brief',next_run_at:later}],[['brief','claimed',later]],jobsWait],
+  ['a later job and a claim exactly four hours old',[{id:'brief',next_run_at:later}],[['brief','claimed','2026-11-06T00:15:00Z']]],
+  ['excluded jobs and unrelated or completed executions',[
+   {id:'gated',script:'gate.py',next_run_at:'2026-11-06T04:30:00Z'},
+   {id:'paused',state:'paused',next_run_at:due},
+   {id:'pause-marker',paused_at:recentClaim,next_run_at:due},
+   {id:'script',no_agent:true,script:'report.py',next_run_at:due},
+   {id:'disabled',enabled:false,next_run_at:due},
+   {id:'finished',state:'completed'},
+   {id:'failed-once',state:'error',schedule:{kind:'once'}},
+  ],[['paused','running',recentClaim],['pause-marker','claimed',recentClaim],['script','running',recentClaim],
+     ['disabled','claimed',recentClaim],['missing','running',recentClaim],['gated','completed',recentClaim]]],
+  ['a recurring job in error can be rearmed',[{id:'brief',state:'error',schedule:{kind:'cron'}}],[],unreadableWait],
+  ['a job with an ambiguous next run',[{id:'brief',next_run_at:'2026-11-06T04:45:00'}],[],unreadableWait],
+  ['a gated job with an unreadable active claim',[{id:'gated',script:'gate.py'}],[['gated','running','invalid']],unreadableWait],
+ ])await t.test(name,async t=>{
+  const f=fixture(t),home=f.updater.descriptor.home;
+  writeJobs(home,jobs);
+  writeExecutions(home,rows);
+  const result=await f.updater.runNow();
+  if(reason)assertDeferred(result,f.calls,reason);
+  else assert.equal(result.result,'updated');
+ });
+});
+
+test('the final scheduler check defers when either input is unreadable',async t=>{
+ for(const [name,damage] of [
+  ['malformed JSON',home=>fs.writeFileSync(path.join(home,'cron','jobs.json'),'{')],
+  ['a damaged job list',home=>writeJobs(home,{jobs:{brief:null}})],
+  ['a missing ledger',home=>fs.unlinkSync(ledgerFile(home))],
+  ['an incompatible ledger',home=>fs.writeFileSync(ledgerFile(home),'')],
+ ])await t.test(name,async t=>{
+  const f=fixture(t);
+  damage(f.updater.descriptor.home);
+  assertDeferred(await f.updater.runNow(),f.calls,unreadableWait);
+ });
+});
+
+test('a locked run history defers the update before the gateway stops',async t=>{
+ const f=fixture(t),db=new DatabaseSync(ledgerFile(f.updater.descriptor.home));
+ try{
+  db.exec('BEGIN EXCLUSIVE');
+  assertDeferred(await f.updater.runNow(),f.calls,unreadableWait);
+ }finally{db.close();}
+});
+
+test('a second rollback of the same version preserves the edited repair and bell identity',async t=>{
+ const f=fixture(t,{breaks:'cron list'});
+ assert.equal((await f.updater.runNow()).result,'rolled-back');
+ const bell=f.store.get('notifications','hermes-update-1.1.0');
+ f.store.save('work_items',{id:'repair-hermes-update-1.1.0',title:'My repair notes'});
+ const repair=f.store.get('work_items','repair-hermes-update-1.1.0');
+ assert.equal((await f.updater.runNow()).result,'checked');
+ f.setClock('2026-12-07T04:15:00Z');
+ assert.equal((await f.updater.runNow()).result,'rolled-back');
+ assertSilentRollback(f.store,'Hermes cron');
+ assert.equal(f.store.get('notifications',bell.id).uid,bell.uid);
+ assert.deepEqual(f.store.get('work_items',repair.id),repair);
+});
+
 test('a plugin the installer keeps disabled is not required after an update',async t=>{
  const f=fixture(t),command=f.updater.command.bind(f.updater);let checked=false;fs.writeFileSync(path.join(f.updater.descriptor.home,'config.yaml'),'plugins:\n  disabled: ["godspeed-coach"]\n');f.updater.command=async(executable,args,options)=>args[0]==='plugins'&&args[2].endsWith('godspeed-coach')?(checked=true,{code:1,stdout:'',stderr:'disabled plugin'}):command(executable,args,options);assert.equal((await f.updater.runNow()).result,'updated');assert.equal(checked,false);
 });
@@ -155,8 +281,8 @@ test('a gateway-stop failure records the pause failure without backing up or cha
 test('a tagged checkout and fake Hermes executable cover the update acceptance cases',async t=>{
  await t.test('keeps an eligible stable release after installing its dependencies',async t=>{const f=taggedFixture(t);f.setAvailable('1.1.0');f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});assert.equal((await f.updater.runNow()).result,'updated');assert.equal(f.head(),'v1.1.0');assert.ok(fs.existsSync(path.join(f.root,'dependencies-installed')));assert.ok(fs.existsSync(readHermesUpdate(f.store).backup));assert.deepEqual(f.store.list('notifications'),[]);});
  await t.test('leaves young, prerelease, and major releases alone',async t=>{const cases=[['young',[{tag_name:'v1.1.0',published_at:recent,prerelease:false}]],['pre-release',[{tag_name:'v1.1.0-rc.1',published_at:old,prerelease:true}]],['major',[{tag_name:'v1.1.0',published_at:old,prerelease:false},{tag_name:'v2.0.0',published_at:old,prerelease:false}]]];for(const [name,releases] of cases){const f=taggedFixture(t);f.setAvailable('1.1.0');f.updater.fetcher=async()=>({ok:true,json:async()=>releases});assert.equal((await f.updater.runNow()).result,'skipped',name);assert.equal(f.head(),'v1.0.0',name);}});
- await t.test('rolls back each failed Godspeed plugin import and queues one notice',async t=>{for(const plugin of GODSPEED_PLUGINS){const f=taggedFixture(t);f.setAvailable('1.1.0');fs.writeFileSync(path.join(f.root,'fail-plugin'),plugin);f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});assert.equal((await f.updater.runNow()).result,'rolled-back',plugin);assert.equal(f.head(),'v1.0.0',plugin);assert.equal(fs.readFileSync(path.join(f.root,'dependencies-installed'),'utf8'),'1.0.0',plugin);assert.equal(f.store.list('notifications').length,1,plugin);assert.equal(readNotices(f.store).length,1,plugin);}});
- await t.test('rolls back a cron failure, reports it once, and closes the bell after the next passing check',async t=>{const f=taggedFixture(t);f.setAvailable('1.1.0');fs.writeFileSync(path.join(f.root,'fail-cron'),'');f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});assert.equal((await f.updater.runNow()).result,'rolled-back');assert.equal(f.head(),'v1.0.0');assert.equal(fs.readFileSync(path.join(f.root,'dependencies-installed'),'utf8'),'1.0.0');assert.equal(f.store.list('notifications').length,1);assert.equal(readNotices(f.store).length,1);assert.equal((await f.updater.runNow()).result,'checked');assert.equal(f.store.list('notifications')[0].status,'resolved');});
+ await t.test('rolls back each failed Godspeed plugin import and records a silent repair',async t=>{for(const plugin of GODSPEED_PLUGINS){const f=taggedFixture(t);f.setAvailable('1.1.0');fs.writeFileSync(path.join(f.root,'fail-plugin'),plugin);f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});assert.equal((await f.updater.runNow()).result,'rolled-back',plugin);assert.equal(f.head(),'v1.0.0',plugin);assert.equal(fs.readFileSync(path.join(f.root,'dependencies-installed'),'utf8'),'1.0.0',plugin);assertSilentRollback(f.store,'Godspeed plugin '+plugin);}});
+ await t.test('rolls back a cron failure, reports it once, and closes the bell after the next passing check',async t=>{const f=taggedFixture(t);f.setAvailable('1.1.0');fs.writeFileSync(path.join(f.root,'fail-cron'),'');f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});assert.equal((await f.updater.runNow()).result,'rolled-back');assert.equal(f.head(),'v1.0.0');assert.equal(fs.readFileSync(path.join(f.root,'dependencies-installed'),'utf8'),'1.0.0');assertSilentRollback(f.store,'Hermes cron');assert.equal((await f.updater.runNow()).result,'checked');assert.equal(f.store.list('notifications')[0].status,'resolved');});
  await t.test('reports only the installer bell when rollback cannot restart',async t=>{const f=taggedFixture(t);f.setAvailable('1.1.0');fs.writeFileSync(path.join(f.root,'fail-plugin'),'godspeed-coach');fs.writeFileSync(path.join(f.root,'fail-restored-restart'),'');f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});assert.equal((await f.updater.runNow()).result,'rollback-failed');assert.equal(f.head(),'v1.0.0');assert.equal(f.store.list('notifications').length,1);assert.equal(readNotices(f.store).length,0);});
  await t.test('refuses dirty, foreign, and Docker installations',async t=>{const dirty=taggedFixture(t);fs.writeFileSync(path.join(dirty.source,'local-change'),'x');dirty.updater.fetcher=async()=>({ok:true,json:async()=>dirty.rows(['1.1.0'])});assert.match((await dirty.updater.runNow()).reason,/uncommitted changes/);assert.equal(dirty.head(),'v1.0.0');const foreign=taggedFixture(t);foreign.updater.getuid=()=>-1;assert.match((await foreign.updater.runNow()).reason,/another user/);const docker=taggedFixture(t);docker.updater.isDocker=()=>true;assert.match((await docker.updater.runNow()).reason,/Docker/);});
  await t.test('retains one backup after two updates and scrubs a failed command',async t=>{const f=taggedFixture(t);f.setAvailable('1.1.0');f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.1.0'])});await f.updater.runNow();const first=readHermesUpdate(f.store).backup;f.setAvailable('1.2.0');f.updater.fetcher=async()=>({ok:true,json:async()=>f.rows(['1.2.0'])});await f.updater.runNow();const second=readHermesUpdate(f.store).backup;assert.equal(f.head(),'v1.2.0');assert.notEqual(first,second);assert.equal(fs.existsSync(first),false);assert.equal(fs.existsSync(second),true);const failed=taggedFixture(t);failed.setAvailable('1.1.0');fs.writeFileSync(path.join(failed.root,'fail-update'),'');failed.updater.fetcher=async()=>({ok:true,json:async()=>failed.rows(['1.1.0'])});await failed.updater.runNow();assert.doesNotMatch(JSON.stringify(readHermesUpdate(failed.store)),/sk-secret-token/);});
@@ -177,7 +303,7 @@ test('every validation veto rolls back, restores the backup, restarts, and never
   const f=fixture(t,{breaks:breaks==='plugins doctor '+path.join(os.tmpdir(),'unused')?'plugins doctor '+path.join(fixture.name,'unused'):breaks});
   if(breaks.startsWith('plugins')){const base=f.updater.command.bind(f.updater);f.updater.command=async(executable,args,options)=>args[0]==='plugins'&&args[1]==='doctor'&&args[2].endsWith('godspeed-context')&&applied(f.calls)&&!f.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'plugin import failed'}:base(executable,args,options);}
   if(breaks==='--version'){const base=f.updater.command.bind(f.updater);f.updater.command=async(executable,args,options)=>args[0]==='--version'&&applied(f.calls)&&!f.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'wrong version'}:base(executable,args,options);}
-  const result=await f.updater.runNow();assert.equal(result.result,'rolled-back',breaks);assert.equal(f.asked(),1,breaks);assert.ok(f.calls.some(call=>call.join(' ')==='git reset --hard old-commit'),breaks);assert.ok(f.calls.some(call=>call[1]==='import'&&call.at(-1)==='--force'),breaks);assert.equal(readNotices(f.store).length,1,breaks);
+  const result=await f.updater.runNow();assert.equal(result.result,'rolled-back',breaks);assert.equal(f.asked(),1,breaks);assert.ok(f.calls.some(call=>call.join(' ')==='git reset --hard old-commit'),breaks);assert.ok(f.calls.some(call=>call[1]==='import'&&call.at(-1)==='--force'),breaks);assertSilentRollback(f.store,result.reason);
  }
 });
 
@@ -226,11 +352,11 @@ test('an updater lock held by a live process still defers the update',async t=>{
 });
 
 test('a failed Hermes update restores the earlier checkout and scrubs its failure output',async t=>{
- const f=fixture(t,{rejects:'update'}),result=await f.updater.runNow();assert.equal(result.result,'rolled-back');assert.equal(result.reason,'Hermes update');assert.ok(f.calls.some(call=>call.join(' ')==='git reset --hard old-commit'));assert.equal(readNotices(f.store).length,1);assert.doesNotMatch(JSON.stringify(readHermesUpdate(f.store)),/sk-secret-token/);
+ const f=fixture(t,{rejects:'update'}),result=await f.updater.runNow();assert.equal(result.result,'rolled-back');assert.equal(result.reason,'Hermes update');assert.ok(f.calls.some(call=>call.join(' ')==='git reset --hard old-commit'));assertSilentRollback(f.store,result.reason);assert.doesNotMatch(JSON.stringify(readHermesUpdate(f.store)),/sk-secret-token/);
 });
 
 test('a non-sign-in AI failure rolls back and does not ask a second question',async t=>{
- const f=fixture(t,{aiFails:true}),result=await f.updater.runNow();assert.equal(result.result,'rolled-back');assert.equal(result.reason,'AI probe');assert.equal(f.asked(),1);assert.equal(readNotices(f.store).length,1);
+ const f=fixture(t,{aiFails:true}),result=await f.updater.runNow();assert.equal(result.result,'rolled-back');assert.equal(result.reason,'AI probe');assert.equal(f.asked(),1);assertSilentRollback(f.store,result.reason);
 });
 
 test('a rollback failure leaves only the installer bell',async t=>{

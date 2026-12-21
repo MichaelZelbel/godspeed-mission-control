@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {atomic} from './records/store.mjs';
 import {runChild} from './child-process.mjs';
 import {assistantEnvironment,scrubGitEnvironment} from './assistant-files.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {aiProbe} from './connection-check.mjs';
-import {queueNotice} from './notices.mjs';
 import {GODSPEED_PLUGINS,enabledGodspeedPlugins} from './godspeed-plugins.mjs';
 import {configList,readConfigValue} from './hermes-config.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
@@ -93,6 +93,58 @@ export const updateLockLive=(lock,now=Date.now())=>{
 
 export const eligibleRelease=(releases,installed,now,failed,tested)=>releaseDecision(releases,installed,now,failed,tested).target||null;
 
+const HOUR=60*60*1000;
+const objectRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+function schedulerInstant(value){
+ const match=typeof value==='string'&&/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d{1,6})?(Z|[+-]\d{2}:[0-5]\d)$/.exec(value);
+ if(!match)throw Error('Missing or invalid scheduler timestamp');
+ const [,date,hour,minute,second,fraction,offset]=match;
+ const midnight=new Date(date);
+ const whole=Date.parse(`${date}T${hour}:${minute}:${second}${offset}`);
+ if(!Number.isFinite(whole)||midnight.toISOString().slice(0,10)!==date)throw Error('Invalid scheduler timestamp');
+ // Hermes writes microseconds, which Date.parse truncates at the cutoff.
+ return whole+Number(fraction||0)*1000;
+}
+
+function scheduledAgents(file){
+ const data=JSON.parse(fs.readFileSync(file,'utf8'));
+ const jobs=Array.isArray(data)?data:data?.jobs;
+ if(!Array.isArray(jobs)&&!objectRecord(jobs))throw Error('Invalid jobs list');
+ const entries=Array.isArray(jobs)?jobs.map(job=>[null,job]):Object.entries(jobs);
+ const active=new Set(),upcoming=[];
+ for(const [key,job] of entries){
+  if(!objectRecord(job))throw Error('Invalid job');
+  const {enabled,no_agent,state,paused_at,script}=job;
+  const id=job.id==null||job.id===''?key:job.id;
+  if(typeof id!=='string'||!id.trim()||
+    [enabled,no_agent].some(value=>value!==undefined&&typeof value!=='boolean')||
+    [state,paused_at,script].some(value=>value!=null&&typeof value!=='string'))throw Error('Invalid job fields');
+  if(enabled===false||no_agent===true||state?.trim()==='paused'||paused_at)continue;
+  active.add(id);
+  if(script||state==='completed')continue;
+  if(state==='error'&&!['cron','interval'].includes(job.schedule?.kind))continue;
+  upcoming.push(schedulerInstant(job.next_run_at));
+ }
+ return {active,upcoming};
+}
+
+function scheduledUpdateReason(home,now){
+ try{
+  const cron=path.join(home,'cron');
+  const {active,upcoming}=scheduledAgents(path.join(cron,'jobs.json'));
+  const db=new DatabaseSync(path.join(cron,'executions.db'),{readOnly:true});
+  try{
+   const claims=db.prepare("SELECT job_id, claimed_at FROM executions WHERE status IN ('claimed', 'running')").all();
+   const claimed=claims.filter(row=>active.has(row.job_id)).map(row=>schedulerInstant(row.claimed_at));
+   const at=now().getTime();
+   if(upcoming.some(due=>due<=at+HOUR)||claimed.some(claim=>claim>at-4*HOUR)){
+    return 'A scheduled job runs soon; the update waits for tomorrow at 04:15.';
+   }
+  }finally{db.close();}
+ }catch{return 'The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.';}
+ return null;
+}
+
 export class HermesUpdate{
  constructor({store,descriptor,ask,run=runChild,now=clockNow,platform=process.platform,getuid=()=>process.getuid?.(),isDocker=()=>false,fetcher=globalThis.fetch,lifecycle=null,releaseLimit=RELEASE_LIMIT,releaseUrl=HERMES_RELEASES_URL,tested=readTestedTag}={}){Object.assign(this,{store,descriptor,ask,run,now,platform,getuid,isDocker,fetcher,lifecycle,releaseLimit,releaseUrl,tested});this.running=null;}
  state(){return readHermesUpdate(this.store);}
@@ -143,7 +195,15 @@ export class HermesUpdate{
  }
  notice({version,step,rollback}){
   const id='hermes-update-'+version;
-  if(rollback){this.store.save('notifications',{id,status:'pending',kind:'hermes-update-rolled-back',title:'A Hermes update was undone',body:`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`,link:'/dashboard/settings#assistant-update'});queueNotice(this.store,{id,text:`Hermes ${version} did not pass its ${step} check, so Godspeed put the earlier version back. It is running again.`});}
+  if(rollback)this.store.transaction(store=>{
+   store.save('notifications',{id,status:'pending',kind:'hermes-update-rolled-back',title:'A Hermes update was undone',body:`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`,link:'/dashboard/settings#assistant-update'});
+   const repairId='repair-'+id;
+   if(!store.get('work_items',repairId))store.save('work_items',{
+    id:repairId,kind:'repair',state:'needs_review',title:`Review the failed Hermes ${version} update`,
+    error:`Hermes ${version} did not pass its ${step} check.`,check:'A later Hermes update passes validation.',
+    allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3
+   });
+  });
   else this.store.save('notifications',{id,status:'pending',kind:'hermes-update-reinstall',title:'A Hermes update may not have recovered',body:`Hermes ${version} did not pass its ${step} check and could not be put back. Run the Hermes installer again.`,link:'/dashboard/settings#assistant-update'});
  }
  settleRestoredUpdates(){for(const bell of this.store.list('notifications').filter(entry=>entry.kind==='hermes-update-rolled-back'&&entry.status==='pending'))this.store.save('notifications',{id:bell.id,status:'resolved',resolved_at:this.now().toISOString()});}
@@ -216,7 +276,10 @@ export class HermesUpdate{
   if(!target)return this.record({result:'skipped',version:installed,reason:decision.reason||'No eligible stable Hermes release is ready.'});
   const preview=await this.command(eligible.executable,['update','--check'],{cwd:eligible.source});if(preview.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not check its stable release.',detail:failure({step:'update check',result:preview}).output});
   if(versionOf(preview.stdout)!==target.version)return this.record({result:'skipped',version:installed,reason:'Hermes did not offer the eligible stable release.'});
-  const stopped=await this.command(eligible.executable,['gateway','stop'],{cwd:eligible.source});if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});
+  const stopOptions={cwd:eligible.source,env:this.environment()};
+  const scheduleReason=scheduledUpdateReason(this.descriptor.home,()=>this.now());
+  if(scheduleReason)return this.record({result:'skipped',version:installed,reason:scheduleReason});
+  const stopped=await this.command(eligible.executable,['gateway','stop'],stopOptions);if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});
   const backup=await this.backup();if(backup.error){
    const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});
    return this.record(restart.code===0?{result:'failed',version:installed,reason:'Hermes could not make its pre-update backup.',detail:backup.error.output}:{result:'failed',version:installed,reason:'Hermes could not restart its chat gateway.',detail:failure({step:'chat gateway restart',result:restart}).output});
