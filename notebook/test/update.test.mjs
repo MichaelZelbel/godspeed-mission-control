@@ -43,7 +43,7 @@ const installer=new URL('../scripts/install-native-notebook.sh',import.meta.url)
 const nextVersion=`${Number(VERSION.split('.')[0])+1}.0.0`;
 
 test('versions are ordered the way semantic versioning orders them',()=>{
-  const order=['2.0.0-alpha.1','2.0.0-beta.9','2.0.0-beta.10','2.0.0-beta.20','2.0.0-beta.20.commit.abc1234','2.0.0-rc.1','2.0.0','2.0.1','2.1.0','10.0.0'];
+  const order=['2.0.0-alpha.1','2.0.0-beta.9','2.0.0-beta.10','2.0.0-beta.20','2.0.0-beta.20.commit.abc1234','2.0.0-beta.48.6','2.0.0-beta.48.6.1','2.0.0-beta.48.9','2.0.0-rc.1','2.0.0','2.0.1','2.1.0','10.0.0'];
   for(let i=0;i<order.length;i++)for(let j=0;j<order.length;j++)assert.equal(compareVersions(order[i],order[j]),Math.sign(i-j),order[i]+' against '+order[j]);
   assert.equal(compareVersions('2.0.0-beta.20+build.5','2.0.0-beta.20'),0);
   for(const bad of ['','2.0','v2.0.0','2.0.0-','2.0.0-beta..1',null])assert.throws(()=>compareVersions(bad,'2.0.0'),/is not a version number Godspeed can compare/);
