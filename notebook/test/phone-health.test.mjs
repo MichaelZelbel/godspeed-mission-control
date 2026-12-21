@@ -442,12 +442,38 @@ test('a day of raw uploads is kept for 30 UTC calendar days after receipt and re
  assert.equal(files().length,0);
 });
 
-test('equal metric and date points from two sources are both counted in a summed metric',()=>{
+test('a summed minute adds sources from the same upload and replaces them together on the next upload',()=>{
  const point=(qty,source)=>({date:D+' 08:00:00 +0100',qty,source});
  const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone'),point(200,'Fictional Watch')]}])}]);
  assert.equal(built.get(D).get('steps'),300);
- const again=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone'),point(200,'Fictional Watch')]}])},{received_at:'2026-11-04T10:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone')]}])}]);
- assert.equal(again.get(D).get('steps'),300,'a re-sent point of one source still counts once');
+ const again=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone'),point(200,'Fictional Watch')]}])},{received_at:'2026-11-04T10:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(125,'Fictional Phone')]}])}]);
+ assert.equal(again.get(D).get('steps'),125);
+});
+
+test('a later full phone upload replaces overlapping minutes even when the source label changes',()=>{
+ const day='2026-12-19',energy=(...points)=>upload([metric('active_energy','kcal',...points)]);
+ const point=(time,qty,source)=>[day+' '+time+':00 +0100',qty,{source}];
+ const early={received_at:day+'T03:17:00Z',data:energy(point('00:47',10,'iPhone'))};
+ const later={received_at:day+'T22:19:00Z',data:energy(point('00:47',15,'iPhone|Watch'))};
+ assert.equal(buildDays([early,later]).get(day).get('active_kcal'),15);
+
+ const full={...later,data:energy(point('00:47',15,'iPhone|Watch'),point('00:48',3,'Watch'),point('00:48',2,'iPhone'))};
+ const expected=buildDays([full]).get(day);
+ assert.deepEqual(buildDays([early,full]).get(day),expected);
+ const live=setup(),imported=setup(),folder=tmp('godspeed-phone-overlap-');
+ for(const line of [early,full])acceptUpload(live,line.data,{now:at(line.received_at)});
+ fs.writeFileSync(path.join(folder,'overlap.jsonl'),[full,early].map(line=>JSON.stringify(line)).join('\n')+'\n');
+ importFolder(imported,folder,{now:at(full.received_at)});
+ assert.deepEqual(days(live),{[day+' active_kcal']:20});
+ assert.deepEqual(days(imported),days(live));
+});
+
+test('a summed minute uses the timestamp offset to distinguish the repeated hour',()=>{
+ const day='2026-10-25';
+ const first=upload([metric('step_count','count',[day+' 02:30:00 +0200',10])]);
+ const second=upload([metric('step_count','count',[day+' 02:30:00 +0100',20])]);
+ const correction=upload([metric('step_count','count',[day+' 01:30:00Z',25,{source:'Watch'}])]);
+ assert.equal(build(first,second,correction).get(day).get('steps'),35);
 });
 
 test('an import whose records cannot be written keeps none of its raw lines, and leaves the lines it found alone',()=>{
@@ -867,4 +893,16 @@ test('every summed and last-value metric is either converted by the unit table o
   const converted=name in probes;assert.ok(converted||UNITLESS_METRICS.includes(name),name+' has no unit rule');
   if(converted){const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric(name,probes[name],[D+' 08:00:00 +0100',100])])}]).get(D),value=[...built.values()][0];assert.notEqual(value,100,name+' in '+probes[name]+' was converted');}
  }
+});
+
+test('the newest upload decides a minute even when an older source label comes back in it (#1612)',()=>{
+ const day='2026-12-19',energy=(...points)=>upload([metric('active_energy','kcal',...points)]),point=(qty,source)=>[day+' 00:47:00 +0100',qty,{source}];
+ const line=(n,data)=>({received_at:day+'T0'+n+':00:00Z',data});
+ // iPhone, then iPhone|Watch, then iPhone again with a new value: the third upload alone is the answer.
+ assert.equal(buildDays([line(1,energy(point(10,'iPhone'))),line(2,energy(point(15,'iPhone|Watch'))),line(3,energy(point(12,'iPhone')))]).get(day).get('active_kcal'),12);
+ // Two minutes in different uploads are both kept; a later upload only replaces the minutes it carries.
+ const second=[day+' 00:48:00 +0100',4,{source:'iPhone'}];
+ assert.equal(buildDays([line(1,energy(point(10,'iPhone'),second)),line(2,energy(point(15,'iPhone|Watch')))]).get(day).get('active_kcal'),19);
+ // A later upload that carries no usable number for the minute does not erase the earlier one.
+ assert.equal(buildDays([line(1,energy(point(10,'iPhone'))),line(2,energy(point('not a number','iPhone|Watch')))]).get(day).get('active_kcal'),10);
 });
