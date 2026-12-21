@@ -66,9 +66,10 @@ function timestampOf(text){
   if(offsetHours>23||offsetMinutes>59)return null;
   offset=(zone[0]==='-'?-1:1)*(offsetHours*60+offsetMinutes);
  }
- const date=new Date(0);date.setUTCFullYear(y,mo-1,d);date.setUTCHours(h,mi,s,Math.floor(Number(fraction||0)*1000));
+ const digits=fraction.slice(1),millis=Number(digits.slice(0,3).padEnd(3,'0'));
+ const date=new Date(0);date.setUTCFullYear(y,mo-1,d);date.setUTCHours(h,mi,s,millis);
  if(date.getUTCFullYear()!==y||date.getUTCMonth()!==mo-1||date.getUTCDate()!==d)return null;
- return {day:year+'-'+month+'-'+day,hms:hour+':'+minute+':'+second,instant:date.getTime()-offset*60000,minuteAligned:s===0&&!/[1-9]/.test(fraction)};
+ return {day:year+'-'+month+'-'+day,hms:hour+':'+minute+':'+second,instant:date.getTime()-offset*60000,minuteAligned:s===0&&millis===0&&!/[1-9]/.test(digits.slice(3))};
 }
 export function instantOf(text){
  return timestampOf(text)?.instant??NaN;
@@ -150,14 +151,19 @@ function pointsOf(uploads){
   const payloadAt=payload++,points=[],sampleDays=new Set(),summed=Object.hasOwn(PHONE_SUM_METRICS,metric?.name);
   for(const point of Array.isArray(metric?.data)?metric.data:[]){
    const timestamp=timestampOf(point?.date);if(!timestamp)continue;
-   if(summed&&!timestamp.minuteAligned)sampleDays.add(timestamp.day);
+   if(summed){
+    if(number(point.qty)===null)continue;
+    if(!timestamp.minuteAligned)sampleDays.add(timestamp.day);
+   }
    points.push({name:metric.name,units:metric.units,point,...timestamp,at:at++,upload});
   }
   for(const p of points){
-   // A sample window keeps its aligned points as well as its off-minute points.
    const sampleWindow=sampleDays.has(p.day);
    const payload=sampleWindow||!summed&&p.hms.slice(6)!=='00'?payloadAt:null;
-   const key=JSON.stringify([p.name,p.point.date,p.point.source,payload]);
+   const identity=[p.name,p.point.date,p.point.source];
+   // A standalone minute leaves aligned window members intact. A newer window supersedes both copies.
+   if(sampleWindow&&p.minuteAligned)seen.delete(JSON.stringify([...identity,null]));
+   const key=JSON.stringify([...identity,sampleWindow&&p.minuteAligned?'window':payload]);
    // A replacement takes the position of its newest occurrence.
    if(summed)seen.delete(key);
    seen.set(key,{...p,sampleWindow,payload});
@@ -184,7 +190,6 @@ function summedMetric(group){
    samples.get(p.payload).push(p);
    continue;
   }
-  if(sumQuantity(p)===null)continue;
   const key=Math.floor(p.instant/60000),previous=byMinute.get(key);
   const kept=previous?.upload===p.upload?previous.points:[];
   const source=String(p.point.source||'');
@@ -195,11 +200,16 @@ function summedMetric(group){
  if(!samples.size)return kept.length?perMinute:null;
  const lastMinute=kept.length?Math.max(...kept.map(p=>p.instant)):-Infinity;
  const candidates=[...samples.values()].map(points=>{
-  const usable=points.map(p=>[p,sumQuantity(p)]).filter(([,qty])=>qty!==null);
-  const total=usable.reduce((sum,[,qty])=>sum+qty,0),trailing=usable.filter(([p])=>p.instant>lastMinute).reduce((sum,[,qty])=>sum+qty,0);
-  return usable.length?Math.max(total,perMinute+trailing):null;
- }).filter(value=>value!==null);
- return candidates.length?Math.max(...candidates):kept.length?perMinute:null;
+  let total=0,trailing=0;
+  for(const p of points){
+   const qty=sumQuantity(p);
+   total+=qty;
+   // The cutoff is a whole minute. An off-minute tie is a fraction below millisecond precision.
+   if(p.instant>lastMinute||p.instant===lastMinute&&!p.minuteAligned)trailing+=qty;
+  }
+  return Math.max(total,perMinute+trailing);
+ });
+ return Math.max(...candidates);
 }
 
 // uploads: [{received_at,data}] in receive order. Returns Map(day -> Map(metric -> value)).
@@ -294,6 +304,33 @@ export function acceptUpload(store,data,{now=clockNow()}={}){
  });
 }
 
+// A complete tied sequence can fill gaps in the store's sequence. When the archive
+// cannot account for the stored order, preserve it and append only unmatched occurrences.
+function mergeTiedReceipts(stored,incoming){
+ const keys=stored.map(encodeRawLine),archive=incoming.map(encodeRawLine);
+ let matched=0;
+ for(const key of archive)if(key===keys[matched])matched++;
+ if(matched===keys.length)return incoming.length===stored.length?stored:incoming;
+ const copies=new Map();
+ for(const key of keys)copies.set(key,(copies.get(key)??0)+1);
+ const extra=incoming.filter((_,i)=>{
+  const key=archive[i],count=copies.get(key);
+  if(!count)return true;
+  copies.set(key,count-1);
+  return false;
+ });
+ return extra.length?[...stored,...extra]:stored;
+}
+
+function replaceRawDay(state,day,lines){
+ const folder=rawFolder(state),file=rawFile(state,day);
+ let previous;
+ try{previous=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
+ fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
+ atomic(file,lines.map(encodeRawLine).join('\n')+'\n',{mode:0o600});
+ return ()=>{if(previous)atomic(file,previous,{mode:0o600});else fs.rmSync(file,{force:true});};
+}
+
 // One-time import of another receiver's lines: {received_at, remote, data}, one JSON per line.
 // `remote` is dropped here and never stored. Lines within the window join the raw files, so the
 // next phone upload for the same day rebuilds it with them.
@@ -305,25 +342,25 @@ export function importFolder(store,folder,{now=clockNow()}={}){
   lines.push(line);
  }
  return store.withLock(()=>{
-  const oldest=addDays(utcDay(now),-KEEP_DAYS),pool=readRaw(store.state,'0000-00-00'),undos=[];
-  // Match existing occurrences one at a time: an identical line can follow another tied upload.
-  const existing=new Map();
-  for(const line of pool){
-   const key=encodeRawLine(line);
-   existing.set(key,(existing.get(key)??0)+1);
+  const oldest=addDays(utcDay(now),-KEEP_DAYS),undos=[],receipts=new Map();
+  for(const [side,uploads] of [['stored',readRaw(store.state,'0000-00-00')],['incoming',lines]])for(const line of uploads){
+   const time=instantOf(line.received_at);
+   if(!receipts.has(time))receipts.set(time,{stored:[],incoming:[]});
+   receipts.get(time)[side].push(line);
   }
-  // Like the live receiver: an import that could not become day records keeps none of its lines, so
-  // a later upload cannot publish what the command reported as failed. Taken back newest first.
+  const pool=[],byDay=new Map(),changed=new Set();
+  for(const [time,{stored,incoming}] of receipts){
+   const merged=incoming.length?mergeTiedReceipts(stored,incoming):stored;
+   const day=utcDay(new Date(time));
+   for(const line of merged)pool.push(line);
+   if(day<oldest)continue;
+   if(!byDay.has(day))byDay.set(day,[]);
+   for(const line of merged)byDay.get(day).push(line);
+   if(merged!==stored)changed.add(day);
+  }
+  // Restore the original raw files if the day records cannot be written.
   try{
-   for(const line of lines){
-    const key=encodeRawLine(line),copies=existing.get(key);
-    if(copies){
-     existing.set(key,copies-1);
-     continue;
-    }
-    pool.push(line);
-    if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRaw(store.state,line));
-   }
+   for(const day of changed)undos.push(replaceRawDay(store.state,day,byDay.get(day)));
    const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder(pool));
    for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
    return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now})};

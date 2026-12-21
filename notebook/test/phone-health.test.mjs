@@ -468,8 +468,8 @@ test('a later full phone upload replaces overlapping minutes even when the sourc
 });
 
 const summedUpload=(...points)=>upload(Object.keys(PHONE_SUM_METRICS).map(name=>metric(name,'count',...points)));
-function assertSummedDay(built,qty){
- const day=built.get(D);
+function assertSummedDay(built,qty,date=D){
+ const day=built.get(date);
  for(const column of Object.values(PHONE_SUM_METRICS))assert.equal(day.get(column),qty,column);
 }
 
@@ -477,19 +477,29 @@ test('tied upload occurrences survive import, reimport and receiver rebuild',()=
  const now=at('2026-11-04T10:00:00Z'),received_at=now.toISOString();
  const first={received_at,data:summedUpload([D+' 08:00:00 +0100',10])};
  const second={received_at,data:summedUpload([D+' 08:00:00 +0100',15])};
- const lines=[first,second,first],live=setup(),imported=setup(),folder=tmp('godspeed-phone-tied-');
- for(const line of lines)acceptUpload(live,line.data,{now});
- fs.writeFileSync(path.join(folder,'tied.jsonl'),lines.map(encodeRawLine).join('\n')+'\n');
- const expected=Object.fromEntries(Object.values(PHONE_SUM_METRICS).map(column=>[D+' '+column,10]));
- assert.deepEqual(days(live),expected);
- importFolder(imported,folder,{now});
- assert.deepEqual(days(imported),expected);
- assert.equal(importFolder(imported,folder,{now}).written,0);
- assert.deepEqual(readRaw(imported.state,D),lines);
- for(const store of [live,imported]){
-  acceptUpload(store,upload([metric('weight_body_mass','kg',[D+' 09:00:00 +0100',80])]),{now});
+ const folder=tmp('godspeed-phone-tied-'),archive=path.join(folder,'tied.jsonl');
+ for(const [prior,lines,qty] of [
+  [[],[first,second,first],10],
+  [[second],[first,second],15],
+  [[first,first],[first,second,first],10],
+  [[first,second],[first,second,first],10],
+ ]){
+  const live=setup(),imported=setup();
+  for(const line of lines)acceptUpload(live,line.data,{now});
+  for(const line of prior)acceptUpload(imported,line.data,{now});
+  fs.writeFileSync(archive,lines.map(encodeRawLine).join('\n')+'\n');
+  const expected=Object.fromEntries(Object.values(PHONE_SUM_METRICS).map(column=>[D+' '+column,qty]));
+  assert.deepEqual(days(live),expected);
+  importFolder(imported,folder,{now});
+  assert.deepEqual(readRaw(imported.state,D),lines);
+  assert.deepEqual(days(imported),expected);
+  assert.equal(importFolder(imported,folder,{now}).written,0);
+  assert.deepEqual(readRaw(imported.state,D),lines);
+  for(const store of [live,imported]){
+   acceptUpload(store,upload([metric('weight_body_mass','kg',[D+' 09:00:00 +0100',80])]),{now});
+  }
+  assert.deepEqual(days(imported),days(live));
  }
- assert.deepEqual(days(imported),days(live));
 });
 
 test('fractional samples at second zero stay separate from whole minutes',()=>{
@@ -499,8 +509,10 @@ test('fractional samples at second zero stay separate from whole minutes',()=>{
   const sample=summedUpload([D+' 08:01:00'+fraction+' +0100',10],[D+' 08:01:00 +0100',2]);
   assertSummedDay(build(minute,sample),27);
  }
- const sample=summedUpload([D+' 08:00:00.250 +0100',10]);
- assertSummedDay(build(minute,sample),25);
+ for(const fraction of ['.250','.0001']){
+  const sample=summedUpload([D+' 08:00:00'+fraction+' +0100',10]);
+  assertSummedDay(build(minute,sample),25);
+ }
 });
 
 test('a full day uses its own last unlabeled reading across equivalent timestamps',()=>{
@@ -512,12 +524,29 @@ test('a full day uses its own last unlabeled reading across equivalent timestamp
  const full=summedUpload(...points,last);
  assertSummedDay(build(full),20);
  assertSummedDay(build(summedUpload([last[0],10,last[2]]),full),20);
+ const withUnusableSample=summedUpload(...points,last,[D+' 00:00:00.250 +0100',null]);
+ assertSummedDay(build(withUnusableSample),20);
+ assertSummedDay(build(summedUpload([last[0],100,last[2]]),withUnusableSample),20);
 });
 
 test('a later whole-minute payload leaves the aligned member of a sample window intact',()=>{
  const window=summedUpload([D+' 08:00:00 +0100',12],[D+' 08:00:30 +0100',8]);
  const minute=summedUpload([D+' 08:00:00 +0100',10]);
  assertSummedDay(build(window,minute),20);
+});
+
+test('a newer sample window replaces matching aligned readings from either kind of payload',()=>{
+ const date=D+' 08:00:00 +0100',sample=D+' 08:00:30 +0100';
+ const window=summedUpload([date,10],[sample,8]);
+ assertSummedDay(build(summedUpload([date,12],[sample,8]),window),18);
+ assertSummedDay(build(summedUpload([date,15]),window),18);
+});
+
+test('a sample window affects only its own day in a metric payload',()=>{
+ const next='2026-11-05',date=D+' 08:00:00 +0100';
+ const built=build(summedUpload([date,20,{source:'Watch'}]),summedUpload([date,10],[next+' 08:00:30 +0100',3]));
+ assertSummedDay(built,10);
+ assertSummedDay(built,3,next);
 });
 
 test('a newer unlabeled minute replaces an older named minute',()=>{
@@ -538,11 +567,11 @@ test('an import whose records cannot be written keeps none of its raw lines, and
  acceptUpload(store,line('2026-11-04T08:00:00Z',1).data,{now:at('2026-11-04T08:00:00Z')});
  const files=()=>Object.fromEntries(fs.readdirSync(rawFolder(store.state)).map(f=>[f,fs.readFileSync(path.join(rawFolder(store.state),f),'utf8')]));
  const before=files();
- fs.writeFileSync(path.join(folder,'old.jsonl'),[line('2026-11-04T09:00:00Z',2),line('2026-11-05T09:00:00Z',3)].map(l=>JSON.stringify(l)).join('\n')+'\n');
+ fs.writeFileSync(path.join(folder,'old.jsonl'),[line('2026-11-04T08:00:00.000Z',2),line('2026-11-04T08:00:00.000Z',1),line('2026-11-05T09:00:00Z',3)].map(l=>JSON.stringify(l)).join('\n')+'\n');
  const commit=store.commit;store.commit=()=>{throw new Error('disk full');};
  try{assert.throws(()=>importFolder(store,folder,{now:at('2026-11-05T10:00:00Z')}),/disk full/);}finally{store.commit=commit;}
  assert.deepEqual(files(),before,'the raw folder is exactly as it was');
- assert.equal(importFolder(store,folder,{now:at('2026-11-05T10:00:00Z')}).lines,2,'the same folder imports once the failure is gone');
+ assert.equal(importFolder(store,folder,{now:at('2026-11-05T10:00:00Z')}).lines,3,'the same folder imports once the failure is gone');
 });
 
 test('an address renewed while its upload is still arriving stores nothing',async t=>{
