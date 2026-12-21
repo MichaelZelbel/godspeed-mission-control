@@ -9,5 +9,8 @@
  {"name": "morning-brief-again", "kind": "brief", "brief": "Good morning. A second brief on the same day, which brings no second sticker."},
  {"name": "checked-morning-brief", "kind": "checked-brief", "mode": "full"},
  {"name": "checked-morning-fallback", "kind": "checked-brief", "mode": "fallback"},
- {"name": "checked-morning-refused", "kind": "checked-brief", "mode": "full", "reject_text": true}
+ {"name": "checked-morning-refused", "kind": "checked-brief", "mode": "full", "reject_text": true},
+ {"name": "recipe-brief", "kind": "skill-brief", "declares": true, "runs": ["exit:1", "[SILENT]", "", "Good morning. The made-up recipe brief carries the dates and one step for today.", "Good morning. A second recipe brief on the same day, which brings no second sticker."]},
+ {"name": "plain-skill-job", "kind": "skill-brief", "declares": false, "runs": ["Your made-up weekly notes, from a job whose skill carries no brief."]},
+ {"name": "sticker-refused-brief", "kind": "skill-brief", "declares": true, "reject_sticker": true, "runs": ["Good morning. Telegram refused the sticker, and this brief arrives all the same."]}
 ]

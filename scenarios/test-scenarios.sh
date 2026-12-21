@@ -6572,17 +6572,34 @@ telegram_stickers_good() { # <folder>
  "checked-morning-brief": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
-   {"kind": "text", "chat_id": "31415", "text": "The fictional library opened a new reading room\\."},
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+   {"kind": "text", "chat_id": "31415", "text": "The fictional library opened a new reading room\\."}]},
  "checked-morning-fallback": {"fallback": true, "kept": "There are no fresh health observations to report.\n\nNext: Tell Godspeed one goal to work on today.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
-   {"kind": "text", "chat_id": "31415", "text": "There are no fresh health observations to report\\.\n\nNext: Tell Godspeed one goal to work on today\\."},
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+   {"kind": "text", "chat_id": "31415", "text": "There are no fresh health observations to report\\.\n\nNext: Tell Godspeed one goal to work on today\\."}]},
  "checked-morning-refused": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
    {"kind": "refused", "chat_id": "31415"}]},
+ "recipe-brief": {"kind": "skill-brief", "declares": true, "delivered": true, "runs": [
+   {"run": "exit:1", "events": [{"kind": "text", "chat_id": "31415", "text": "Cronjob failed: Morning brief \\(recipe\\)"}]},
+   {"run": "[SILENT]", "events": []},
+   {"run": "", "events": []},
+   {"run": "Good morning. The made-up recipe brief carries the dates and one step for today.", "events": [
+     {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+     {"kind": "text", "chat_id": "31415", "text": "Good morning\\. The made\\-up recipe brief carries the dates and one step for today\\."}]},
+   {"run": "Good morning. A second recipe brief on the same day, which brings no second sticker.", "events": [
+     {"kind": "text", "chat_id": "31415", "text": "Good morning\\. A second recipe brief on the same day, which brings no second sticker\\."}]}]},
+ "plain-skill-job": {"kind": "skill-brief", "declares": false, "delivered": true, "runs": [
+   {"run": "Your made-up weekly notes, from a job whose skill carries no brief.", "events": [
+     {"kind": "text", "chat_id": "31415", "text": "Your made\\-up weekly notes, from a job whose skill carries no brief\\."}]}]},
+ "sticker-refused-brief": {"kind": "skill-brief", "declares": true, "delivered": true, "runs": [
+   {"run": "Good morning. Telegram refused the sticker, and this brief arrives all the same.", "events": [
+     {"kind": "sticker-refused", "chat_id": "31415"},
+     {"kind": "text", "chat_id": "31415", "text": "Good morning\\. Telegram refused the sticker, and this brief arrives all the same\\."}]}]},
  "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
 }
 JSON
@@ -6708,7 +6725,7 @@ refuses "a morning brief whose words were changed" telegram-stickers "$TS/brief-
 copy "$TS/good" "$TS/brief-sticker-twice"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief-again"].events.unshift(t["checked-morning-brief"].events[1]);
+  t["morning-brief-again"].events.unshift(t["checked-morning-brief"].events[0]);
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-twice/turns.json"
 refuses "a second brief the same day that brought a second sticker" telegram-stickers "$TS/brief-sticker-twice" "a second brief the same day brought a second morning sticker"
 copy "$TS/good" "$TS/brief-other-words"
@@ -6717,12 +6734,45 @@ node -e '
   t["morning-brief"].kept = "Another text than the brief.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-other-words/turns.json"
 refuses "a routine that kept other words than the case's brief" telegram-stickers "$TS/brief-other-words" "the morning brief's words were changed"
-copy "$TS/good" "$TS/brief-refused-sticker"
+copy "$TS/good" "$TS/brief-sticker-below"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[1]);
-  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-refused-sticker/turns.json"
-refuses "a refused full brief that brought a sticker" telegram-stickers "$TS/brief-refused-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
+  t["checked-morning-brief"].events.reverse();
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-below/turns.json"
+refuses "a full brief whose sticker came below it" telegram-stickers "$TS/brief-sticker-below" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/refused-sticker-twice"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[0]);
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/refused-sticker-twice/turns.json"
+refuses "a refused full brief that brought a second sticker" telegram-stickers "$TS/refused-sticker-twice" "the real brief lost its sources, changed in delivery, or was sent twice"
+# A job whose skill declares that it carries the brief (the skill-brief cases).
+recipe_case() { # <folder> <what it refuses> <the problem it names> <node statements on t>
+  copy "$TS/good" "$TS/$1"
+  node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  '"$4"'
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/$1/turns.json"
+  refuses "$2" telegram-stickers "$TS/$1" "$3"
+}
+recipe_case recipe-sticker-below "a recipe brief whose sticker came below it" "the brief did not come right under its morning sticker" \
+  't["recipe-brief"].runs[3].events.reverse();'
+recipe_case recipe-no-sticker "a recipe brief that came without its sticker" "the brief did not come right under its morning sticker" \
+  't["recipe-brief"].runs[3].events.shift();'
+recipe_case recipe-loud-sticker "a recipe brief whose sticker was not silent" "was not the silent morning sticker" \
+  't["recipe-brief"].runs[3].events[0].silent = false;'
+recipe_case recipe-failure-sticker "a failed run that brought a sticker" "a failure, an empty or a [SILENT] run brought a sticker" \
+  't["recipe-brief"].runs[0].events.unshift(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-silent-sticker "a [SILENT] run that brought a sticker" "a failure, an empty or a [SILENT] run brought a sticker" \
+  't["recipe-brief"].runs[1].events.push(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-second-sticker "a second recipe brief the same day that brought a second sticker" "a second brief the same day brought a second sticker" \
+  't["recipe-brief"].runs[4].events.unshift(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-undeclared-sticker "a job whose skill declares no brief that brought a sticker" "a job whose skill does not declare the brief brought a sticker" \
+  't["plain-skill-job"].runs[0].events.unshift(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-refused-held "a refused sticker that held the brief back" "the brief did not arrive once with its words" \
+  't["sticker-refused-brief"].runs[0].events.pop();'
+recipe_case recipe-runs-lost "evidence of a recipe brief that kept no runs" "kept no runs" \
+  'delete t["plain-skill-job"].runs;'
 copy "$TS/good" "$TS/fallback-no-sticker"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
