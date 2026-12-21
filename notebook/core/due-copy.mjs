@@ -38,6 +38,7 @@ import { createRequire } from 'node:module';
 import { Store, hash, readableSlug } from './records/store.mjs';
 import { deadlineUid, closingUid, closingMoment, closingMomentRatings, CLOSING_KINDS } from './deadline-records.mjs';
 import { DUE_COPY_TYPE } from './copy-types.mjs';
+import { canonical } from './canonical-json.mjs';
 
 const require_ = createRequire(import.meta.url);
 const { createDueFiles } = require_('../../tools/due-files.js');
@@ -54,9 +55,7 @@ export const BOTH_CHANGED = 'deadline_both_changed';
 const COPIED = ['title', 'done_when', 'cost_if_missed', 'self_check', 'self_check_arg', 'repeats', 'link',
   'source', 'addon', 'addon_key', 'addon_state', 'calendar_marker', 'head_lines', 'native_slug',
   'native_file', 'windows', 'log'];
-// Keys sorted, so the same value compares equal however it was read back.
-export const canonical = value => JSON.stringify(value, (key, v) => v && typeof v === 'object' && !Array.isArray(v)
-  ? Object.fromEntries(Object.keys(v).sort().map(name => [name, v[name]])) : v);
+export { canonical };
 const digestOf = record => hash(canonical(COPIED.map(field => record?.[field] ?? null)));
 // What a bookkeeping record says, without the housekeeping the store adds.
 const BOOK = ['file', 'kind', 'file_hash', 'record_type', 'record_uid', 'record_id', 'record_digest', 'names', 'review_item'];

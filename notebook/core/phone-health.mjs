@@ -1,6 +1,7 @@
 import fs from 'node:fs';import path from 'node:path';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
-import {hash,atomic} from './records/store.mjs';
+import {hash,atomic,syncFolder} from './records/store.mjs';
+import {canonical} from './canonical-json.mjs';
 import {phoneFeedId} from './health-feed-id.mjs';
 import {PHONE_SOURCE,PHONE_VIA} from './health-inputs.mjs';
 import {PHONE_SUM_METRICS} from './phone-health-columns.mjs';
@@ -130,7 +131,11 @@ const LAST={weight_body_mass:'weight_kg',body_fat_percentage:'body_fat_pct',lean
 const RUNS=new Set(['running','outdoor running','indoor running','run','outdoor run','indoor run']);
 const WALK_PACE=9;
 const round=n=>Math.round(n*100)/100;
-const number=value=>{const n=value===null||typeof value==='boolean'||typeof value==='string'&&value.trim()===''?NaN:Number(value);return Number.isFinite(n)?n:null;};
+function number(value){
+ if(value===null||typeof value==='boolean'||typeof value==='string'&&value.trim()==='')return null;
+ let n;try{n=Number(value);}catch{return null;}
+ return Number.isFinite(n)?n:null;
+}
 const hhmm=text=>/^\d{2}:\d{2}$/.test(String(text).slice(11,16))?String(text).slice(11,16):null;
 
 function minutesOf(duration){
@@ -148,24 +153,34 @@ function kilometresOf(distance){
 function pointsOf(uploads){
  const seen=new Map();let at=0,payload=0;
  for(const [upload,{data}] of uploads.entries())for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){
-  const payloadAt=payload++,points=[],sampleDays=new Set(),summed=Object.hasOwn(PHONE_SUM_METRICS,metric?.name);
+  const payloadAt=payload++,points=new Map(),sampleDays=new Set(),summed=Object.hasOwn(PHONE_SUM_METRICS,metric?.name);
   for(const point of Array.isArray(metric?.data)?metric.data:[]){
    const timestamp=timestampOf(point?.date);if(!timestamp)continue;
+   const p={name:metric.name,units:metric.units,point,...timestamp,at:at++,upload};
    if(summed){
-    if(number(point.qty)===null)continue;
-    if(!timestamp.minuteAligned)sampleDays.add(timestamp.day);
+    const key=JSON.stringify([point.date,point.source]);
+    points.delete(key);
+    points.set(key,p);
+   }else{
+    const payload=p.hms.slice(6)!=='00'?payloadAt:null;
+    seen.set(JSON.stringify([p.name,point.date,point.source,payload]),p);
    }
-   points.push({name:metric.name,units:metric.units,point,...timestamp,at:at++,upload});
   }
-  for(const p of points){
+  for(const [key,p] of points){
+   const qty=number(p.point.qty);
+   if(qty===null){points.delete(key);continue;}
+   p.qty=qty;
+   if(!p.minuteAligned)sampleDays.add(p.day);
+  }
+  for(const p of points.values()){
    const sampleWindow=sampleDays.has(p.day);
-   const payload=sampleWindow||!summed&&p.hms.slice(6)!=='00'?payloadAt:null;
+   const payload=sampleWindow?payloadAt:null;
    const identity=[p.name,p.point.date,p.point.source];
    // A standalone minute leaves aligned window members intact. A newer window supersedes both copies.
    if(sampleWindow&&p.minuteAligned)seen.delete(JSON.stringify([...identity,null]));
    const key=JSON.stringify([...identity,sampleWindow&&p.minuteAligned?'window':payload]);
    // A replacement takes the position of its newest occurrence.
-   if(summed)seen.delete(key);
+   seen.delete(key);
    seen.set(key,{...p,sampleWindow,payload});
   }
  }
@@ -181,7 +196,7 @@ function workoutsOf(uploads){
  return kept;
 }
 const later=(a,b)=>b.instant>a.instant||b.instant===a.instant&&b.at>a.at?b:a;
-const sumQuantity=p=>{const qty=number(p.point.qty);return qty===null?null:String(p.units).toLowerCase()==='kj'?qty/4.184:qty;};
+const sumQuantity=p=>String(p.units).toLowerCase()==='kj'?p.qty/4.184:p.qty;
 function summedMetric(group){
  const samples=new Map(),byMinute=new Map();
  for(const p of group){
@@ -217,7 +232,7 @@ export function buildDays(uploads){
  const days=new Map(),dataUntil=new Map(),put=(day,metric,value)=>{if(!days.has(day))days.set(day,new Map());days.get(day).set(metric,typeof value==='number'?round(value):value);};
  const groups=new Map(),points=pointsOf(uploads);
  for(const p of points){const key=p.name+'\n'+p.day;(groups.get(key)||groups.set(key,[]).get(key)).push(p);}
- for(const point of points)if(point.name!=='sleep_analysis'&&number(point.point.qty)!==null&&Number.isFinite(point.instant)){
+ for(const point of points)if(point.name!=='sleep_analysis'&&(point.qty??number(point.point.qty))!==null&&Number.isFinite(point.instant)){
   const previous=dataUntil.get(point.day);if(!previous||later(previous,point)===point)dataUntil.set(point.day,point);
  }
  for(const group of groups.values()){
@@ -307,7 +322,9 @@ export function acceptUpload(store,data,{now=clockNow()}={}){
 // A complete tied sequence can fill gaps in the store's sequence. When the archive
 // cannot account for the stored order, preserve it and append only unmatched occurrences.
 function mergeTiedReceipts(stored,incoming){
- const keys=stored.map(encodeRawLine),archive=incoming.map(encodeRawLine);
+ if(!stored.length)return incoming;
+ const keyOf=({data})=>canonical(data);
+ const keys=stored.map(keyOf),archive=incoming.map(keyOf);
  let matched=0;
  for(const key of archive)if(key===keys[matched])matched++;
  if(matched===keys.length)return incoming.length===stored.length?stored:incoming;
@@ -322,13 +339,20 @@ function mergeTiedReceipts(stored,incoming){
  return extra.length?[...stored,...extra]:stored;
 }
 
-function replaceRawDay(state,day,lines){
+const writeRawFile=(file,bytes)=>atomic(file,bytes,{mode:0o600,exactMode:true,sync:false});
+const syncRawFolder=folder=>syncFolder(folder,{strict:true});
+
+function replaceRawDay(state,day,lines,undos){
  const folder=rawFolder(state),file=rawFile(state,day);
  let previous;
  try{previous=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
  fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
- atomic(file,lines.map(encodeRawLine).join('\n')+'\n',{mode:0o600});
- return ()=>{if(previous)atomic(file,previous,{mode:0o600});else fs.rmSync(file,{force:true});};
+ writeRawFile(file,lines.map(encodeRawLine).join('\n')+'\n');
+ undos.push({file,restore(){
+  if(previous)writeRawFile(file,previous);else fs.rmSync(file,{force:true});
+  syncRawFolder(folder);
+ }});
+ syncRawFolder(folder);
 }
 
 // One-time import of another receiver's lines: {received_at, remote, data}, one JSON per line.
@@ -360,12 +384,16 @@ export function importFolder(store,folder,{now=clockNow()}={}){
   }
   // Restore the original raw files if the day records cannot be written.
   try{
-   for(const day of changed)undos.push(replaceRawDay(store.state,day,byDay.get(day)));
+   for(const day of changed)replaceRawDay(store.state,day,byDay.get(day),undos);
    const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder(pool));
    for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
    return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now})};
   }catch(error){
-   try{for(const undo of undos.reverse())undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+   const failed=[];
+   for(const {file,restore} of undos.reverse()){
+    try{restore();}catch(cause){failed.push(new Error(path.basename(file)+': '+cause.message,{cause}));}
+   }
+   if(failed.length)throw new AggregateError(failed,[error.message,'Could not restore raw uploads',...failed.map(failure=>failure.message)].join('. '),{cause:error});
    throw error;
   }
  });
