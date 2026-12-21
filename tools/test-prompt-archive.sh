@@ -1341,7 +1341,7 @@ start_stub() {  # mode -> sets STUB_PID and STUB_URL; requests are logged to $G9
 }
 nbsearch() { ( export HOME="$G90/home" GODSPEED_HOME="$G90/home" GODSPEED_NOTEBOOK_URL="$1"; shift; "$PY" "$ARC" --godspeed "$G90" search "$@" 2>&1 ); }
 
-# 90. No sync config in this mission control: the notebook is never asked, the files are searched by words.
+# 96. No sync config in this mission control: the notebook is never asked, the files are searched by words.
 start_stub meaning
 S90="$(nbsearch "$STUB_URL" Impressum)"
 kill $STUB_PID 2>/dev/null
@@ -1349,14 +1349,14 @@ kill $STUB_PID 2>/dev/null
   && ok "96 with no notebook set up for this mission control the files are searched by words" \
   || bad "96 the notebook was asked without a sync config, or the files were not searched" "$S90"
 
-# 91. A quoted phrase is split into words: both words are in the row, apart.
+# 97. A quoted phrase is split into words: both words are in the row, apart.
 S91="$(nbsearch "http://127.0.0.1:1/mcp" "Impressum Adresse")"
 echo "$S91" | grep -q "legal notice" && ok "97 a quoted two-word phrase finds a row holding both words apart" \
   || bad "97 the quoted phrase was searched as one string" "$S91"
 
 echo '{}' > "$G90/.godspeed/sync-config.json"
 
-# 92. With a notebook: its hits, first line says words and meaning, the question comes from the local row.
+# 98. With a notebook: its hits, first line says words and meaning, the question comes from the local row.
 start_stub meaning
 S92="$(nbsearch "$STUB_URL" Impressum Adresse)"
 kill $STUB_PID 2>/dev/null
@@ -1366,14 +1366,14 @@ echo "$S92" | head -1 | grep -q "by words and meaning" && echo "$S92" | grep -q 
   && ok "98 a running notebook is asked first and its hits are printed in the usual format" \
   || bad "98 the notebook hits were not printed as expected" "$S92 | $(cat "$G90/req.log")"
 
-# 93. Words only mode says so.
+# 99. Words only mode says so.
 start_stub wordsonly
 S93="$(nbsearch "$STUB_URL" Impressum)"
 kill $STUB_PID 2>/dev/null
 echo "$S93" | head -1 | grep -q "by words only (meaning search is not connected)" \
   && ok "99 the first line says when meaning search is not connected" || bad "99 wrong first line" "$S93"
 
-# 94. A notebook that errors, or is not there: file search, and the output says so.
+# 100. A notebook that errors, or is not there: file search, and the output says so.
 start_stub error
 S94="$(nbsearch "$STUB_URL" Impressum)"
 kill $STUB_PID 2>/dev/null
@@ -1383,7 +1383,7 @@ echo "$S94" | head -1 | grep -qi "files" && echo "$S94" | head -1 | grep -qi "di
   && ok "100 a notebook that errors or is not reachable falls back to the files and says so" \
   || bad "100 the fallback did not happen or was silent" "$S94 | $S94b"
 
-# 95. A notebook with no hit: what was searched is named, never a checked absence.
+# 101. A notebook with no hit: what was searched is named, never a checked absence.
 start_stub empty
 S95="$(nbsearch "$STUB_URL" zzzznotpresent)"
 kill $STUB_PID 2>/dev/null
