@@ -29,7 +29,7 @@ export async function runConnectionCheck({root,home=process.env.HERMES_HOME,herm
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=dayIn(timezone,env);
  if(evening)return checkBriefSources({store,day,probes:sourceProbes||briefSourceProbes({store,home,env,api:env.GODSPEED_TELEGRAM_API||undefined})});
  const failures=[],server=isServerInstall({env});let record;
- try{record=await checkConnections({store,day,probes:probes||defaultProbes({store,home,hermes,hermesSource,api:env.GODSPEED_TELEGRAM_API||undefined})});}catch(error){failures.push(error);}
+ try{record=await checkConnections({store,day,home,probes:probes||defaultProbes({store,home,hermes,hermesSource,api:env.GODSPEED_TELEGRAM_API||undefined})});}catch(error){failures.push(error);}
  try{checkRoutines({store,home,day,timezone,...(jobs?{jobs}:{})});}catch(error){failures.push(error);}
  if(server)try{record={...record,disk:await checkDisk({store,home,day,...disk})};}catch(error){failures.push(error);}
  if(failures.length)throw failures[0];

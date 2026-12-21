@@ -1056,7 +1056,7 @@ def said_ids(said_file):
         return []
 
 
-def claim(said_file, notice_id, stale_after=CLAIM_STALE):
+def claim(said_file, notice_id, stale_after=CLAIM_STALE, strict=False):
     """Take the right to say one notice, or None. The two 15-minute routines can run at once; the
     claim (an exclusive file per notice) covers selection through marking, so only one says it."""
     path = "%s.%s.claim" % (said_file, hashlib.sha256(notice_id.encode("utf-8")).hexdigest()[:16])
@@ -1070,8 +1070,16 @@ def claim(said_file, notice_id, stale_after=CLAIM_STALE):
                     return None
                 os.rename(path, "%s.stale-%d" % (path, os.getpid()))
                 os.remove("%s.stale-%d" % (path, os.getpid()))
-            except OSError:
+            except FileNotFoundError:
+                if strict:
+                    continue
                 return None
+            except OSError:
+                if strict:
+                    raise
+                return None
+    if strict:
+        raise OSError("The stale daily claim could not be taken over.")
     return None
 
 
@@ -1089,16 +1097,21 @@ def connection_ai_request(c, notice_id):
                  if notice_id.startswith(prefix)), None)
 
 
-def active_ai_request(c, notice_id, request):
-    record, prefix = request
+def active_ai_request(c, notice_id):
     try:
-        with open(os.path.join(c["root"], "notebook", "_system", "notifications", record + ".json"),
-                  encoding="utf-8") as f:
-            state = json.load(f)
-        return (state.get("id") == record and state.get("status") == "pending" and not state.get("removed_at")
-                and notice_id == prefix + (state.get("resolved_at") or "first"))
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
+        result = subprocess.run(
+            [c["node"], "--input-type=module", "-e",
+             'const {activeAIRequest}=await import(process.argv[1]); '
+             'if(!activeAIRequest(process.argv[2],process.argv[3]))process.exitCode=3;',
+             c["notices_module"], c["root"], notice_id],
+            capture_output=True, timeout=40)
+        if result.returncode in (0, 3):
+            return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if not FAILED_THIS_RUN:
+        remember(c, "connection-check", "The saved AI request could not be read.")
+    return False
 
 
 def notice(c, only="", daily=False):
@@ -1130,7 +1143,7 @@ def notice(c, only="", daily=False):
     eligible = []
     for n in waiting:
         request = connection_ai_request(c, n["id"])
-        if request and (not daily or not active_ai_request(c, n["id"], request)):
+        if request and (not daily or not active_ai_request(c, n["id"])):
             continue
         if not isinstance(n.get("text"), str) or not n["text"].strip():
             if only and not request:
@@ -1222,15 +1235,17 @@ def record(c, env, kind, text):
     reports(c, env, ["record", "--routine", kind], text, 120)
 
 
-def say_claimed(c, env, found):
+def say_claimed(c, env, found, deliver=None):
     """Says a claimed notice and marks it said, then releases the claim."""
     n, said_file, held = found
     try:
         with one_at_a_time(said_file + ".lock"):  # the notebook has one writer at a time
             request = connection_ai_request(c, n["id"])
-            if request and not active_ai_request(c, n["id"], request):
+            if request and not active_ai_request(c, n["id"]):
                 return ""
             words = say(c, env, n)
+            if deliver:
+                deliver(words)
             mark_said(c, n, said_file)
     finally:
         release(held)
@@ -1649,7 +1664,11 @@ def connection_check(c, evening=False):
     if evening:
         return check_and_say_connections(c, evening=True)
     # Keep a second daily run from changing spell state while this one hands off its output.
-    held = claim(os.path.join(c["home"], NOTICES_SAID), "connection-check", stale_after=9000)
+    try:
+        held = claim(os.path.join(c["home"], NOTICES_SAID), "connection-check", stale_after=9000, strict=True)
+    except OSError:
+        remember(c, "connection-check", "The daily connection check could not take over its previous run.")
+        return "", True
     if not held:
         return "", True
     try:
@@ -1681,6 +1700,31 @@ def check_and_say_connections(c, evening):
     if r is None or r.returncode != 0:
         # A failed run's result is not shown to the person, so what was queued stays unsaid for the next run that succeeds.
         fail("The daily connection check could not run.", r)
+    if evening:
+        return drain_connection_notices(c, env, evening=True)
+
+    # The Node spell writer and the installed sender share authorization until stdout is flushed.
+    global FAILED_THIS_RUN
+    try:
+        drained = subprocess.run(
+            [c["node"], "--input-type=module", "-e",
+             'import {spawnSync} from "node:child_process"; import fs from "node:fs"; '
+             'const {withAIRequestLock}=await import(process.argv[1]); '
+             'process.exitCode=await withAIRequestLock({state:process.argv[2]},()=>'
+             'spawnSync(process.argv[3],[process.argv[4],"--drain-connection-notices"],'
+             '{input:fs.readFileSync(0),stdio:["pipe","inherit","inherit"],timeout:1800000}).status??2);',
+             c["notices_module"], os.path.dirname(c["notices"]), sys.executable, __file__],
+            input=json.dumps(c).encode("utf-8"), cwd=c["root"], env=env, timeout=1840)
+    except (OSError, subprocess.TimeoutExpired):
+        drained = None
+    if drained is None or drained.returncode not in (0, 1):
+        remember(c, "connection-check", "The daily connection check could not hand off its notices.")
+    elif drained.returncode == 1:
+        FAILED_THIS_RUN = True
+    return "", True
+
+
+def drain_connection_notices(c, env, evening=False):
     # Claim everything queued now before saying any: saying may split a report into new notices, and
     # those wait for the notice routine rather than extending this run.
     waiting = []
@@ -1692,11 +1736,28 @@ def check_and_say_connections(c, evening):
     except Exception:
         for _, _, held in waiting:
             release(held)
-        fail("The daily connection check could not run.")
+        if evening:
+            fail("The daily connection check could not run.")
+        remember(c, "connection-check", "The daily connection check could not read its queued notices.")
+        return "", True
     said = []
+    def deliver(words):
+        sys.stdout.buffer.write((("\n" if said else "") + words + "\n").encode("utf-8"))
+        sys.stdout.flush()
+        said.append(words)
+
     try:
         while waiting:
-            said.append(say_claimed(c, env, waiting.pop(0)))
+            found = waiting.pop(0)
+            try:
+                words = say_claimed(c, env, found, deliver=None if evening else deliver)
+                if evening:
+                    said.append(words)
+            except (SystemExit, OSError):
+                if evening:
+                    raise
+                if not FAILED_THIS_RUN:
+                    remember(c, "connection-check", "A daily connection notice could not be recorded.")
     finally:
         for _, _, held in waiting:
             release(held)
@@ -1861,6 +1922,11 @@ def main(kind):
         # UTF-8 whatever the console's code page: a curly quote must not end the run on Windows.
         sys.stdout.buffer.write((out + "\n").encode("utf-8"))
         sys.stdout.flush()
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--drain-connection-notices"]:
+    drain_connection_notices(json.load(sys.stdin), os.environ)
+    sys.exit(int(FAILED_THIS_RUN))
 
 
 if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--confirmed-morning-sticker":

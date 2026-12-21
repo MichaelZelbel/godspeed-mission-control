@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {AI_REQUEST_PREFIXES} from './connection-names.mjs';
-import {atomic,withFileLockSoon} from './records/store.mjs';
+import {atomic,Store,withFileLockAsync,withFileLockSoon} from './records/store.mjs';
 
 // WHAT THE NOTEBOOK MUST TELL THE PERSON AND CANNOT SEND ITSELF (18 October 2026), such as a nightly
 // backup that failed. With the original assistant only Hermes sends anything, so the notebook queues
@@ -61,4 +61,29 @@ export function holdQueuedNotices(store,{at=new Date().toISOString()}={}){
   if(changed)atomic(file,JSON.stringify({...data,notices},null,2)+'\n');
   return ids;
  });
+}
+
+export const aiRequestNoticeId=(record)=>AI_REQUEST_PREFIXES[record.id]+(record.resolved_at||'first');
+
+export function activeAIRequest(root,id){
+ const recordId=Object.keys(AI_REQUEST_PREFIXES).find(key=>id.startsWith(AI_REQUEST_PREFIXES[key]));
+ if(!recordId)return false;
+ const store=new Store(root);
+ const record=store.get('notifications',recordId);
+ if(record?.removed_at)return false;
+ if(record?.id!==recordId||!['pending','resolved'].includes(record.status)||
+   (record.resolved_at!=null&&typeof record.resolved_at!=='string'))throw new Error('The saved AI request could not be read.');
+ return record.status==='pending'&&aiRequestNoticeId(record)===id;
+}
+
+export function withAIRequestLock(store,fn){
+ fs.mkdirSync(store.state,{recursive:true});
+ return withFileLockAsync(path.join(store.state,'connection-ai.lock'),fn);
+}
+
+export function aiRequestWasSaid(home,id){
+ if(!home)return false;
+ try{
+  return JSON.parse(fs.readFileSync(path.join(home,'godspeed-notices-said.json'),'utf8')).ids.includes(id);
+ }catch(error){if(error.code==='ENOENT')return false;throw error;}
 }

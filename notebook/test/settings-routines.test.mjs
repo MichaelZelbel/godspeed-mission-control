@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {isolatedEnv} from './isolated-env.mjs';import {execFileSync,execFile,spawnSync,spawn} from 'node:child_process';
+import http from 'node:http';import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {isolatedEnv} from './isolated-env.mjs';import {execFileSync,execFile,spawnSync,spawn} from 'node:child_process';
 import {NativeScheduler,nativeJobs,routinesOnId} from '../core/native-scheduler.mjs';import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {installStarter} from '../core/starter-workspace.mjs';import {readMachineRecord,telegramInHermes,chatAppInHermes,OWNER_CHAT_KEY,STARTING_ROUTINES} from '../core/starting-routines.mjs';import {runCommand} from '../core/child-process.mjs';
 import {DatabaseSync} from 'node:sqlite';import {CONNECTION_NOTICE_PREFIX,AI_REQUEST_PREFIXES,ROUTINES_LABEL} from '../core/connection-names.mjs';
@@ -1404,4 +1404,191 @@ test('a pause Hermes made before its command failed is marked for the resume, an
  await scheduler.transfer('pc');scheduler.lastTick=0;hermes.calls.length=0;await scheduler.tick();
  assert.deepEqual(hermes.calls.filter(a=>a[1]==='resume').map(a=>a[2]).sort(),[due,decide,work].sort());
  assert.equal(fs.existsSync(away),false);
+});
+
+async function dailyRequestFixture(t){
+ const fixture=await adoptedFixture(t);
+ const {root,home,store,tick}=fixture;
+ await tick();
+ fixture.runScript('godspeed-notices.py');
+ const scripts=path.join(home,'scripts'),file=path.join(scripts,'godspeed-routines.json');
+ const check=path.join(root,'check.mjs'),reports=path.join(root,'reports.mjs');
+ fs.writeFileSync(check,'');
+ const configure=values=>fs.writeFileSync(file,JSON.stringify({...JSON.parse(fs.readFileSync(file,'utf8')),connection_check:check,reports,...values}));
+ configure({});
+ const env={...isolatedEnv(home),GODSPEED_WORKSPACE:root,HERMES_HOME:home};
+ const args=[path.join(scripts,'godspeed-connection-check.py')];
+ const run=()=>execFileSync(fixture.python,args,{env,cwd:scripts,encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();
+ const status=()=>JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8'))['connection-check'];
+ const {queueNotice}=await import('../core/notices.mjs');
+ const recordFiles={};
+ const notice=(id,text)=>queueNotice(store,{id,text,written:true});
+ const request=(kind,{legacy=false}={})=>{
+  const id='connection-ai-'+kind;
+  store.save('notifications',{id,status:'pending',body:kind});
+  const canonical=path.join(root,'notebook','_system','notifications',id+'.json');
+  const older=path.join(root,'notebook','notifications',id+'.json');
+  if(legacy){fs.mkdirSync(path.dirname(older),{recursive:true});fs.renameSync(canonical,older);}
+  recordFiles[kind]=legacy?older:canonical;
+  notice(AI_REQUEST_PREFIXES[id]+'first',kind);
+ };
+ return {...fixture,scripts,env,args,run,status,notice,request,recordFiles,configure,check,reports};
+}
+
+test('daily AI handoff survives later report failure and ordinary sent history turnover',{skip:!havePython&&'needs Python'},async t=>{
+ const f=await dailyRequestFixture(t),sent=path.join(f.home,'godspeed-notices-said.json');
+ f.notice(AI_REQUEST_PREFIXES['connection-ai-credit']+'retired','old credit');
+ f.request('credit',{legacy:true});f.request('missing',{legacy:true});
+ f.notice(CONNECTION_NOTICE_PREFIX+'mail-error','mail error');
+ f.notice(CONNECTION_NOTICE_PREFIX+'mail-ok','mail ok');
+ fs.writeFileSync(f.reports,`
+  import fs from 'node:fs';
+  const notice=JSON.parse(fs.readFileSync(0,'utf8'));
+  if(notice.text==='mail error')process.exit(1);
+  process.stdout.write(notice.text);
+ `);
+ assert.equal(f.run(),'credit\n\nmissing\n\nmail ok');
+ assert.match(f.status().failed,/daily connection notice could not be recorded/);
+ const remembered=JSON.parse(fs.readFileSync(sent,'utf8')).ids;
+ assert.deepEqual(remembered.filter(id=>id.startsWith(CONNECTION_NOTICE_PREFIX+'ai-')),
+  Object.values(AI_REQUEST_PREFIXES).map(prefix=>prefix+'first'));
+ execFileSync(f.python,['-c',`import sys
+import godspeed_routines as g
+for i in range(201):
+    g.mark_said(g.config(), {"id":"ordinary-" + str(i)}, sys.argv[1])`,sent],{cwd:f.scripts,timeout:10000});
+ fs.writeFileSync(f.reports,'');
+ assert.equal(f.run(),'mail error\n\nmail ok','AI history survives ordinary history turnover');
+ assert.equal(f.run(),'');
+});
+
+for(const kind of ['credit','missing']){
+ test(`unreadable ${kind} state leaves mail eligible at claim and handoff`,{skip:!havePython&&'needs Python'},async t=>{
+  const f=await dailyRequestFixture(t);
+  const other=kind==='credit'?'missing':'credit';
+  f.notice(CONNECTION_NOTICE_PREFIX+'mail-before','before');
+  f.request(kind,{legacy:true});f.request(other);
+  fs.writeFileSync(f.recordFiles[kind],'damaged before claim');
+  f.notice(CONNECTION_NOTICE_PREFIX+'mail-after','after');
+  fs.writeFileSync(f.reports,`
+   import fs from 'node:fs';
+   const notice=JSON.parse(fs.readFileSync(0,'utf8'));
+   if(notice.text==='before')fs.writeFileSync(${JSON.stringify(f.recordFiles[other])},'damaged before handoff');
+   process.stdout.write(notice.text);
+  `);
+  assert.equal(f.run(),'before\n\nafter');
+  assert.match(f.status().failed,/saved AI request could not be read/);
+ });
+}
+
+test('daily claim distinguishes a live holder, failed takeover, vanished claim and successful takeover',{skip:!havePython&&'needs Python'},async t=>{
+ const f=await dailyRequestFixture(t);
+ const output=execFileSync(f.python,['-c',`import os, time
+from types import SimpleNamespace
+from unittest.mock import patch
+import godspeed_routines as g
+c = g.config()
+c["reports"] = None
+said = os.path.join(c["home"],g.NOTICES_SAID)
+held = g.claim(said,"connection-check")
+calls = []
+def probe(*args, **kwargs):
+    calls.append(True)
+    return SimpleNamespace(returncode=0)
+with patch.object(g,"run",probe):
+    g.connection_check(c)
+    assert not calls and not g.FAILED_THIS_RUN
+    def age():
+        os.utime(held, (time.time() - 10000,) * 2)
+    age()
+    with patch.object(g.os,"rename",side_effect=PermissionError()):
+        g.connection_check(c)
+    assert not calls and g.FAILED_THIS_RUN
+    def vanish(source,dest):
+        os.unlink(source)
+        raise FileNotFoundError()
+    with patch.object(g.os,"rename",side_effect=vanish):
+        g.connection_check(c)
+    assert len(calls) == 1 and not os.path.exists(held)
+    assert g.claim(said,"connection-check") == held
+    age()
+    g.connection_check(c)
+    assert len(calls) == 2 and not os.path.exists(held)
+print("checked")`],{env:f.env,cwd:f.scripts,encoding:'utf8',timeout:15000});
+ assert.equal(output.trim(),'checked');
+ assert.match(f.status().failed,/could not take over/);
+});
+
+test('direct daily recovery waits for installed handoff, and another installed run skips the live holder',{skip:!havePython&&'needs Python'},async t=>{
+ const f=await dailyRequestFixture(t);
+ f.request('credit',{legacy:true});f.request('missing',{legacy:true});
+ const entered=path.join(f.root,'report-entered'),allow=path.join(f.root,'allow-handoff');
+ const attempted=path.join(f.root,'recovery-attempted'),probes=path.join(f.root,'installed-probes');
+ fs.writeFileSync(f.check,`import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(probes)},'probe\\n');`);
+ fs.writeFileSync(f.reports,`
+  import fs from 'node:fs';
+  const notice=JSON.parse(fs.readFileSync(0,'utf8'));
+  if(notice.text==='credit'){
+   fs.writeFileSync(${JSON.stringify(entered)},'');
+   const end=Date.now()+10000;
+   while(!fs.existsSync(${JSON.stringify(allow)})&&Date.now()<end)await new Promise(r=>setTimeout(r,10));
+   if(!fs.existsSync(${JSON.stringify(allow)}))process.exit(1);
+  }
+  process.stdout.write(notice.text);
+ `);
+ const server=http.createServer((request,response)=>{
+  request.resume();
+  response.end(JSON.stringify({choices:[{message:{content:'ok'}}]}));
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ t.after(()=>new Promise(resolve=>server.close(resolve)));
+ fs.writeFileSync(path.join(f.store.state,'provider.json'),JSON.stringify({
+  url:'http://127.0.0.1:'+server.address().port+'/v1/chat/completions',key:'fixture',model:'fixture',
+ }));
+ const preload=path.join(f.root,'observe-lock.mjs');
+ fs.writeFileSync(preload,`
+  import fs from 'node:fs';
+  const open=fs.openSync;
+  fs.openSync=(name,...args)=>{
+   try{return open(name,...args);}
+   catch(error){
+    if(error.code==='EEXIST'&&String(name).endsWith('connection-ai.lock'))fs.writeFileSync(${JSON.stringify(attempted)},'');
+    throw error;
+   }
+  };
+ `);
+ const launch=(exe,args,env)=>{
+  const child=execFile(exe,args,{cwd:f.scripts,env,timeout:15000});
+  const result=new Promise(resolve=>{
+   let stdout='',stderr='';
+   child.stdout.on('data',data=>{stdout+=data;});
+   child.stderr.on('data',data=>{stderr+=data;});
+   child.on('close',code=>resolve({code,stdout,stderr}));
+  });
+  return result;
+ };
+ const waitFor=async file=>{
+  const end=Date.now()+7000;
+  while(!fs.existsSync(file)&&Date.now()<end)await new Promise(r=>setTimeout(r,10));
+  assert.ok(fs.existsSync(file),file);
+ };
+ const installed=launch(f.python,f.args,f.env);
+ let direct;
+ try{
+  await waitFor(entered);
+  assert.equal(f.run(),'','a live installed runner owns its probe and handoff');
+  assert.equal(fs.readFileSync(probes,'utf8'),'probe\n');
+  direct=launch(process.execPath,['--import',preload,fileURLToPath(new URL('../scripts/connection-check.mjs',import.meta.url))],f.env);
+  await waitFor(attempted);
+  for(const kind of ['credit','missing'])assert.equal(f.store.get('notifications','connection-ai-'+kind).status,'pending');
+ }finally{
+  fs.writeFileSync(allow,'');
+  await Promise.all([installed,direct]);
+ }
+ const sent=await installed,recovered=await direct;
+ assert.equal(sent.code,0,sent.stderr);
+ assert.equal(sent.stdout.trim(),'credit\n\nmissing');
+ assert.equal(recovered.code,0,recovered.stderr);
+ for(const kind of ['credit','missing'])assert.equal(f.store.get('notifications','connection-ai-'+kind).status,'resolved');
+ fs.unlinkSync(path.join(f.home,'godspeed-notices-said.json'));
+ assert.equal(f.run(),'','resolved requests stay quiet even without sent history');
 });

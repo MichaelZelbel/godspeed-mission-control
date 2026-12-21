@@ -3,9 +3,9 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX,AI_REQUESTS,AI_REQUEST_PREFIXES} from './connection-names.mjs';
+import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX,AI_REQUESTS} from './connection-names.mjs';
 import {atomic} from './records/store.mjs';
-import {queueNotice} from './notices.mjs';
+import {queueNotice,aiRequestNoticeId,aiRequestWasSaid,withAIRequestLock} from './notices.mjs';
 import {routineAIStatus,askDirectly} from './routine-ai.mjs';
 import {readSavedProvider} from './saved-provider.mjs';
 import {modelProvider,CONNECTION_CHECK} from './runtime.mjs';
@@ -193,7 +193,7 @@ export function runDue(store,day,args){
 }
 const bell=async(store,record)=>{try{await store.saveAsync('notifications',record,undefined,{timeoutMs:30000});}catch{}};
 
-async function updateAIRequests(store,result,previousAI,now){
+async function updateAIRequests(store,result,previousAI,now,home){
  for(const kind of AI_REQUESTS){
   const id='connection-ai-'+kind;
   const previous=store.get('notifications',id);
@@ -203,7 +203,8 @@ async function updateAIRequests(store,result,previousAI,now){
    const body=words(briefLanguage(store),'connection.ai-'+kind);
    const request=previous?.status==='pending'?previous:await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
    // Pending is authoritative, so a failed queue write can retry without reviving an ended spell.
-   tellOwner(store,{id:AI_REQUEST_PREFIXES[id]+(request.resolved_at||'first'),text:request.body,written:true});
+   const noticeId=aiRequestNoticeId(request);
+   if(!aiRequestWasSaid(home,noticeId))tellOwner(store,{id:noticeId,text:request.body,written:true});
   }else if(previous?.status==='pending'&&(result.ok||result.kind==='missing'||kind==='missing'&&['credit','sign-in'].includes(result.kind)||
     kind==='credit'&&result.kind==='sign-in'&&!result.credit&&!result.transient)){
    await store.saveAsync('notifications',{id,status:'resolved',resolved_at:now().toISOString()});
@@ -251,14 +252,17 @@ export function readCheckRecord(store){
 
 // Runs every probe once, in turn, and does what each result calls for. A probe that throws counts
 // as a failure that needs no sign-in. Keeps its record in .godspeed/connection-check.json and, when a deadline could not be made or closed, throws after writing it so the next run retries and the routine reports the failure.
-export async function checkConnections({store,day,probes,due=runDue,now=()=>new Date()}){
+export async function checkConnections({store,day,probes,due=runDue,now=()=>new Date(),home}){
  const before=readCheckRecord(store),connections={},failures=[];
  for(const name of NAMES.filter(n=>probes[n])){
   let result;try{result=await probes[name]();}catch{result=outcome(false,'other');}
   const previous=before.connections[name];
   const recoveredWithCredit=name==='ai'&&result.signInRecovered&&previous?.kind==='sign-in';
   if(name==='ai'){
-   try{await updateAIRequests(store,result,before.connections[name],now);}catch{failures.push(name);}
+   try{await withAIRequestLock(store,()=>{
+    store.scan(true);
+    return updateAIRequests(store,result,previous,now,home);
+   });}catch{failures.push(name);}
    if(AI_REQUESTS.includes(result.kind)&&!recoveredWithCredit){
     connections[name]=previous&&!previous.ok?previous:NOT_SET_UP;
     continue;

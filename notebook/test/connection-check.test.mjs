@@ -3,7 +3,8 @@ import {QueryService} from '../core/query.mjs';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices,queueNotice,holdQueuedNotices} from '../core/notices.mjs';import {addonDeadlines} from '../core/addon-deadlines.mjs';
 import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTIONS,defaultProbes,checkConnections,nextState,recoverPhoneConnection,telegramProbe,telegramAPI,githubProbe,mailProbe,agentmailProbe,aiProbe,phoneProbe,gitKind,aiKind,telegramKind,mailKind,connectionCheckWanted,checkDisk,RECORD_FILE,runDue,telegramSendProbe,EVENING_RECORD_FILE} from '../core/connection-check.mjs';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
+import {once} from 'node:events';
 import {writeReport} from '../core/background-reports.mjs';
 import {words} from '../core/brief-words.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
@@ -714,4 +715,52 @@ test('a Hermes-only billing result queues one localized request through the real
  const probes={ai:aiProbe({store,home,hermes:executable.stdout.trim(),hermesSource:source})};
  for(const day of [D1,D2])await checkConnections({store,day,probes});
  assert.deepEqual(readNotices(store).map(n=>n.text),[words('de','connection.ai-credit')]);
+});
+
+for(const kind of ['credit','missing']){
+ test(`queue turnover does not re-enqueue a handed-off ${kind} request`,async t=>{
+  const {root,store}=fixture(t),home=path.join(root,'home');
+  fs.mkdirSync(home);
+  const run=()=>checkConnections({store,home,day:D1,probes:{ai:async()=>({set_up:kind==='credit',ok:false,kind})}});
+  await run();
+  const [{id}]=readNotices(store);
+  fs.writeFileSync(path.join(home,'godspeed-notices-said.json'),JSON.stringify({ids:[id]}));
+  for(let i=0;i<50;i++)queueNotice(store,{id:'ordinary-'+i,text:'An independent notice.'});
+  await run();
+  assert.deepEqual(readNotices(store).map(n=>n.id),Array.from({length:50},(_,i)=>'ordinary-'+i));
+ });
+}
+
+test('startup hold preserves an append that attempts to write after its queue read',async t=>{
+ const {store}=fixture(t),file=path.join(store.state,'notices.json'),barrier=path.join(store.state,'append-attempt');
+ queueNotice(store,{id:'older',text:'An older notice.'});
+ const child=spawn(process.execPath,['--input-type=module','-e',`
+  import fs from 'node:fs';
+  import {queueNotice} from ${JSON.stringify(new URL('../core/notices.mjs',import.meta.url).href)};
+  const [state,file,barrier]=process.argv.slice(1),open=fs.openSync;
+  fs.openSync=(name,...args)=>{
+   try{return open(name,...args);}
+   catch(error){
+    if(name===file+'.lock'&&error.code==='EEXIST')fs.writeFileSync(barrier,'blocked');
+    throw error;
+   }
+  };
+  queueNotice({state},{id:'newer',text:'A newer notice.'});
+  fs.writeFileSync(barrier,'committed');
+ `,store.state,file,barrier],{stdio:'inherit',timeout:10000});
+ const closed=once(child,'exit');
+ const read=fs.readFileSync;
+ fs.readFileSync=(name,...args)=>{
+  const data=read(name,...args);
+  if(name===file){
+   const until=Date.now()+5000;
+   while(!fs.existsSync(barrier)&&Date.now()<until)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+   assert.ok(fs.existsSync(barrier),'the append reached the writer');
+  }
+  return data;
+ };
+ try{assert.deepEqual(holdQueuedNotices(store),['older']);}
+ finally{fs.readFileSync=read;}
+ assert.deepEqual(await closed,[0,null]);
+ assert.deepEqual(readNotices(store).map(n=>[n.id,Boolean(n.not_sent)]),[['older',true],['newer',false]]);
 });
