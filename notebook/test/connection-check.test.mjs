@@ -623,6 +623,26 @@ test('retrying a pending AI notification write reuses the queued request',async 
  assert.equal(readNotices(store).length,1);
 });
 
+test('a failed recovery write can retire an old request and queue the next spell',async t=>{
+ const {store}=fixture(t),save=store.saveAsync.bind(store);
+ const credit={set_up:true,ok:false,kind:'credit'};
+ const run=(day,result)=>checkConnections({store,day,now:()=>new Date(day+'T08:00:00Z'),probes:{ai:async()=>result}});
+ await run(D1,credit);
+ store.saveAsync=async (table,record,...args)=>{
+  if(table==='notifications'&&record.id==='connection-ai-credit'&&record.status==='resolved')throw Error('notification storage unavailable');
+  return save(table,record,...args);
+ };
+ await assert.rejects(run(D2,{set_up:true,ok:true}),/notice could not be changed for: ai/);
+ assert.ok(readNotices(store)[0].not_sent);
+ store.saveAsync=save;
+ await run(D3,credit);
+ await run(D3,credit);
+ assert.deepEqual(readNotices(store).map(n=>n.id),[
+  'connection-notice-ai-credit-first','connection-notice-ai-credit-'+D2+'T08:00:00.000Z',
+ ]);
+ assert.equal(bell(store,'ai-credit').status,'pending');
+});
+
 test('credit and missing observations cannot close an AI deadline from yesterday’s success',async t=>{
  const {store}=fixture(t),day='2026-12-12';
  const run=(day,result)=>checkConnections({store,day,probes:{ai:async()=>result}});

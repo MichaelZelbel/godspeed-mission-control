@@ -194,8 +194,13 @@ const AI_REQUESTS=['credit','missing'];
 const AI_REQUEST_ENDED='The AI request is no longer needed.';
 async function updateAIRequests(store,result,previousAI,now){
  for(const kind of AI_REQUESTS){
-  const id='connection-ai-'+kind,previous=store.get('notifications',id);
-  const noticeId=`${CONNECTION_NOTICE_PREFIX}ai-${kind}-${previous?.resolved_at||'first'}`;
+  const id='connection-ai-'+kind,prefix=`${CONNECTION_NOTICE_PREFIX}ai-${kind}-`;
+  let previous=store.get('notifications',id),noticeId=prefix+(previous?.resolved_at||'first');
+  const queued=readNotices(store).find(n=>n?.id===noticeId);
+  if(queued?.not_sent?.reason===AI_REQUEST_ENDED){
+   previous=await store.saveAsync('notifications',{id,status:'resolved',resolved_at:queued.not_sent.at});
+   noticeId=prefix+previous.resolved_at;
+  }
   const observed=result.kind===kind||kind==='credit'&&result.credit;
   if(observed){
    if(previous?.status==='pending')continue;
@@ -206,8 +211,7 @@ async function updateAIRequests(store,result,previousAI,now){
    await store.saveAsync('notifications',{id,status:'pending',body,link:'/dashboard/settings'});
   }else if(result.ok||result.kind==='missing'||kind==='missing'&&['credit','sign-in'].includes(result.kind)||
     kind==='credit'&&result.kind==='sign-in'&&!result.credit&&!result.transient){
-   const queued=readNotices(store).some(n=>n?.id===noticeId);
-   if(previous?.status!=='pending'&&!queued)continue;
+   if(previous?.status!=='pending'&&queued?.id!==noticeId)continue;
    const at=now().toISOString();
    holdQueuedNotices(store,{select:n=>n.id===noticeId,reason:AI_REQUEST_ENDED,at});
    await store.saveAsync('notifications',{id,status:'resolved',resolved_at:at});

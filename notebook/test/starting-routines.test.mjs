@@ -615,12 +615,23 @@ print(g.connection_check(c)[0])`;
 test('credit and setup requests belong to the daily check, which skips retired requests',{skip:!havePython&&'no Python here'},async t=>{
  const {root,home}=scriptFixture(t),store=new Store(root,{device:'pc'});
  const queued=path.join(store.state,'notices.json');
- const attempt=(entry)=>spawnSync(python,['-c',`import sys,types
+ const attempt=(entry)=>spawnSync(python,['-c',`import json,sys,types
 sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
 import godspeed_routines as g
 g.run=lambda *args,**kwargs:types.SimpleNamespace(returncode=0,stdout="",stderr="")
 c=g.config();c["connection_check"]="x";c["notices"]=${JSON.stringify(queued)}
 c["adopted"]=False;c["reports"]=None
+def retire_after_claim():
+    found=g.notice(c, only=c["connection_notice_prefix"])
+    assert found
+    with open(c["notices"], encoding="utf-8") as f:
+        queue=json.load(f)
+    for n in queue["notices"]:
+        if n["id"] == found[0]["id"]:
+            n["not_sent"]={"reason":"recovered"}
+    with open(c["notices"], "w", encoding="utf-8") as f:
+        json.dump(queue,f)
+    return g.say_claimed(c, {}, found), True
 print(${entry}[0])`],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  const speak=entry=>{const run=attempt(entry);assert.equal(run.status,0,run.stderr);return run.stdout.trim();};
  const probe=result=>checkConnections({store,day:'2026-12-11',probes:{ai:async()=>result}});
@@ -635,4 +646,10 @@ print(${entry}[0])`],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolated
  assert.equal(speak('g.notices(c)'),'');
  assert.equal(speak('g.tick(c, {}, "journal", None)'),'');
  assert.equal(speak('g.connection_check(c)'),store.get('notifications','connection-ai-missing').body);
+ for(const result of [{set_up:true,ok:false,kind:'credit'},{set_up:false,kind:'missing'}]){
+  await probe({set_up:true,ok:true});
+  await probe(result);
+  assert.equal(speak('retire_after_claim()'),'');
+  assert.equal(speak('g.connection_check(c)'),'');
+ }
 });
