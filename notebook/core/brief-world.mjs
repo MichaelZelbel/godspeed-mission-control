@@ -645,20 +645,23 @@ function publishedBy(stamp,instant,zone){
  return at<=instant.getTime()?stamp:at<=limit.getTime()?instant.toISOString():null;
 }
 
-// An article without a publication date the brief can trust is not news, and it is left out without a word:
-// its area is as quiet as one with nothing new (20 December 2026: "don't throw error messages at me", #1630).
+// An article without a publication date the brief can trust is not news, and the brief leaves it out without a
+// word: its area is as quiet as one with nothing new (20 December 2026: "don't throw error messages at me",
+// #1630). Which sources' results were left out so (unverified_sources) is said only in Settings' preview of an
+// area, where the person chooses its sources; the writer is never given it.
 function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,checked=null}){
  const instant=new Date(now),zone=zoneOf(store),today=dayOf(instant,zone);
  checked||=publisherDates(store.root,today);
- const feeds=datedFeedItems(items,sources),usable=[];
+ const feeds=datedFeedItems(items,sources),unverified=new Set(),usable=[];
  for(const item of items){
   const key=addressKey(item.link);
-  if(!key||roundup(item.link))continue;
+  if(!key)continue;
+  if(roundup(item.link)){unverified.add(item.source);continue;}
   const feed=feeds.get(key),page=checked.get(key),pageDate=publisherDate(page);
   const release=githubReleaseIdentity(item.link)?pageDate:null;
   const stated=release||earlier(feed?.published_at,pageDate);
   const published_at=stated?publishedBy(stated,instant,zone):null;
-  if(!published_at)continue;
+  if(!published_at){unverified.add(item.source);continue;}
   const event_at=release?published_at:null;
   const day=published_at.length===10?published_at:dayOf(new Date(published_at),zone);
   if(day<since)continue;
@@ -667,7 +670,12 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,
    freshness:publicationFreshness(published_at,instant,today),
    publication_source:!release&&stated===feed?.published_at?'publisher-feed':'publisher-page'}));
  }
- return worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
+ const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
+ for(const area of result.areas){
+  const names=sources.filter(s=>s.area===area.area&&unverified.has(s.id)).map(s=>s.label||s.id);
+  if(names.length)area.unverified_sources=names;
+ }
+ return result;
 }
 
 // "What it would have found yesterday": the area's sources (the proposal's, before they are confirmed,

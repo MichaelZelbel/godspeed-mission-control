@@ -334,7 +334,7 @@ test('a search-only preview checks original dates in one bounded batch without k
  const preview=await previewArea(area.id,[{kind:'search',lang:'en',query:'fictional releases'}],{store,now:new Date(NOW)});
  assert.deepEqual(checked,urls.slice(0,5));
  assert.deepEqual(preview.stories.map(story=>story.links[0].link),[urls[1]]);
- assert.deepEqual([preview.coverage,preview.quiet],['ok',false],'the undated results are left out, never a gap to tell (#1630)');
+ assert.deepEqual([preview.coverage,preview.quiet,preview.unverified_sources.length],['ok',false,1],'the undated results are left out, never a gap to tell (#1630), and Settings\' preview names their source');
  assert.deepEqual(readItems(root,{day:today()}),[]);
 });
 
@@ -553,7 +553,7 @@ test('a publisher page dated a little ahead counts as published now, and a modif
  const world=worldForBrief({store,items,now});
  assert.deepEqual(worldView(world,items).items.map(i=>[i.link,i.published_at,i.publication_day,i.freshness,i.publication_source]),
   [[ahead,now.toISOString(),'2026-12-10','fresh','publisher-page']]);
- assert.deepEqual([world.areas[0].coverage,world.areas[0].unverified_sources],['ok',undefined],'the page known only by its modified time is left out, not said');
+ assert.deepEqual([world.areas[0].coverage,world.areas[0].unverified_sources],['ok',['fictional robots']],'the page known only by its modified time is left out, and named only for Settings\' preview');
 });
 
 test('publication freshness uses exact elapsed hours, the local Monday allowance and a known time',()=>{
