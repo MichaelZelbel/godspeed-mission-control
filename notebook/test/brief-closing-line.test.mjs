@@ -11,6 +11,7 @@ import http from 'node:http';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {briefing} from '../core/briefing.mjs';
+import {setBriefLanguage} from '../core/brief-language.mjs';
 import {words,wordTable} from '../core/brief-words.mjs';
 import {closingLine,closingBlock,closingFor,applyClosing,closingBody,closingErrors,ERROR_KINDS,observedLine} from '../core/brief-closing.mjs';
 import {checkDraft,renderBrief} from '../core/brief-shape.mjs';
@@ -176,28 +177,34 @@ test('a brief with the observed state off ends with the closing line alone, and 
  assert.ok(!(result.thin?.reasons||[]).some(r=>/could not be read/.test(r)));
 });
 
-test('the closing reports undated-only news areas and keeps Observed State before the final Read line',async t=>{
- const {root,store,query}=workspace(t),sources={};
- t.after(useWorldTools({publisher:async()=>null}));
- const addArea=(name,entries)=>{
-  const area=saveArea(store,{name}),id=area.id;
-  const source=saveBriefSource(store,{id,kind:'feed',label:name,area:id,url:'https://'+id+'.invalid/feed.xml'});
-  const items=entries.map((date,i)=>({what:'A fictional report '+i,link:'https://'+id+'.invalid/'+i,at:NOW.toISOString(),published_at:date}));
-  addItems(root,{source,day:NOW.toISOString().slice(0,10),items,now:NOW});
-  sources[id]=entry(id,name,{kind:'feed',count:items.length});
- };
- addArea('Undated category',[null]);
- addArea('Dated category',[null,'2026-12-11T05:00:00Z']);
- addArea('Quiet category',[]);
- writeStatus(root,sources);
- setObservedState(store,true);
- await serveCopy(t,copy(2));
- const {note}=await brief(store,query);
- const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
- assert.equal(lines.at(-2),LINE);
- assert.match(lines.at(-1),/^Read:.* I left news out for Undated category because I could not verify the publication dates\.$/);
- assert.ok(!lines.at(-1).includes('news out for Dated category')&&!lines.at(-1).includes('news out for Quiet category'));
- assert.match(closingLine({notebook:{journal:false},undatedAreas:['Fiktive Forschung'],language:'de',now:NOW,zone:ZONE}),/Ich habe Meldungen zu Fiktive Forschung ausgelassen/);
+test('the delivered brief uses the same localized line for quiet and undated-only areas',async t=>{
+ for(const language of ['en','de','ja'])await t.test(language,async t=>{
+  const {root,store,query}=workspace(t),sources={};
+  setBriefLanguage(store,language);
+  const addArea=(name,dates,ok=true)=>{
+   const area=saveArea(store,{name}),id=area.id;
+   const source=saveBriefSource(store,{id,kind:'feed',label:name,area:id,url:'https://'+id+'.invalid/feed.xml'});
+   const items=dates.map((date,i)=>({what:'A fictional report '+i,link:'https://'+id+'.invalid/'+i,at:NOW.toISOString(),published_at:date}));
+   addItems(root,{source,day:NOW.toISOString().slice(0,10),items,now:NOW});
+   sources[id]=entry(id,name,{kind:'feed',count:items.length,ok,error_kind:ok?null:'refused'});
+  };
+  addArea('Undated category',[null]);
+  addArea('Quiet category',[]);
+  addArea('Mixed category',[null,'2026-12-11T05:00:00Z']);
+  addArea('Failed category',[null],false);
+  writeStatus(root,sources);
+  setObservedState(store,true);
+  await serveCopy(t,copy(2));
+  const {note}=await brief(store,query);
+  const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
+  for(const area of ['Quiet category','Undated category'])assert.ok(lines.includes(words(language,'news.area-nothing',{area})),note.content);
+  for(const area of ['Failed category','Mixed category'])assert.ok(!lines.includes(words(language,'news.area-nothing',{area})),note.content);
+  assert.equal(lines.at(-2),LINE);
+  const closing=closingFor({store,language,now:NOW,zone:ZONE,notebook:{journal:false}});
+  assert.equal(lines.at(-1),closing.closing);
+  assert.ok(lines.at(-1).includes(words(language,'closing.reason.refused')));
+ });
+ assert.equal(wordTable['closing.undated-news'],undefined);
 });
 
 test('a source whose earlier collection failed is not said to have been read on that day', () => {

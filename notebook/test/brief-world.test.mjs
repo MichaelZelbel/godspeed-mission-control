@@ -372,6 +372,26 @@ test('worldForBrief hands the collected items to the stories per area, and a ref
  assert.deepEqual(world.memory.pending.map(p=>p.key),robots.stories.map(s=>s.key),'the brief marks what it told after it is sent');
 });
 
+test('publisher clock leads up to 24 hours count as fresh at the brief time',t=>{
+ const {store}=workspace(t),now=new Date(NOW);
+ const offsets=[1000,DAY_MS,DAY_MS+1];
+ const titles=['Aurora robotics exhibition','Saffron market opens','Granite museum reopens'];
+ const items=offsets.map((offset,i)=>{
+  const area=saveArea(store,{name:'Category '+i});
+  const [source]=confirmSources(store,area.id,[{kind:'feed',url:'https://maker.invalid/feed.xml'}]);
+  return {id:'item-'+i,kind:'feed',source:source.id,what:titles[i],link:'https://maker.invalid/story-'+i,published_at:later(NOW,offset)};
+ });
+ const status=items.map(item=>({source:item.source,ok:true}));
+ const world=worldForBrief({store,items,status,now}),view=worldView(world,items);
+ assert.deepEqual(view.items.map(item=>[item.what,item.published_at,item.publication_day,item.freshness,item.publication_source]),[
+  [titles[0],now.toISOString(),today(),'fresh','publisher-feed'],
+  [titles[1],now.toISOString(),today(),'fresh','publisher-feed'],
+ ]);
+ assert.deepEqual(world.areas.map(area=>[area.coverage,!!area.undated_only]),[
+  ['ok',false],['ok',false],['partial',true],
+ ]);
+});
+
 test('a search discovery is fresh only when the original publisher confirms a current date',async t=>{
  const {root,store}=workspace(t),calls=[];
  const original='https://publisher.invalid/',old=original+'old',fresh=original+'fresh',unknown=original+'unknown';

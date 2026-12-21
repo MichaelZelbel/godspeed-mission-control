@@ -636,16 +636,21 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,
   if(!key)continue;
   if(roundup(item.link)){unverified.add(item.source);continue;}
   const feed=feeds.get(key),page=checked.get(key),pageDate=publisherDate(page);
-  const event_at=githubReleaseIdentity(item.link)?pageDate:null;
-  const published_at=event_at||earlier(feed?.published_at,pageDate);
-  if(!published_at){unverified.add(item.source);continue;}
-  const day=published_at.length===10?published_at:dayOf(new Date(published_at),zone);
-  if(day>today||(published_at.length>10&&Date.parse(published_at)>instant.getTime())){unverified.add(item.source);continue;}
+  const releaseDate=githubReleaseIdentity(item.link)?pageDate:null;
+  const sourceDate=releaseDate||earlier(feed?.published_at,pageDate);
+  if(!sourceDate){unverified.add(item.source);continue;}
+  const dateOnly=sourceDate.length===10,stamp=Date.parse(sourceDate),ahead=stamp-instant.getTime();
+  if(dateOnly?sourceDate>today:ahead>DAY_MS){unverified.add(item.source);continue;}
+  // A publisher's clock can run ahead. Use the brief's instant for a small lead so the story
+  // is fresh and its displayed date does not put the reporting in the future.
+  const published_at=!dateOnly&&ahead>0?instant.toISOString():sourceDate;
+  const event_at=releaseDate?published_at:null;
+  const day=dateOnly?published_at:dayOf(new Date(published_at),zone);
   if(day<since)continue;
   usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,event_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
    ...(event_at&&page?.release_excerpt?{release_excerpt:page.release_excerpt}:{}),
    freshness:publicationFreshness(published_at,instant,today),
-   publication_source:!event_at&&published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
+   publication_source:!event_at&&sourceDate===feed?.published_at?'publisher-feed':'publisher-page'}));
  }
  const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
  const datedSources=new Set(usable.map(item=>item.source));
