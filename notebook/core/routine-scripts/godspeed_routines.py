@@ -755,8 +755,8 @@ def brief(c):
     printed), and after that the brief is built without AI (--without-ai). Only when even that cannot be
     built does nothing go out: the run is kept as failed, so Settings, Routines shows it
     (starting-routines.mjs, routineStatus), and the program filed a repair item for Mission Control.
-    Every text this prints is a brief, and every brief earns its morning sticker once Telegram has
-    confirmed it (remember_morning_sticker)."""
+    Every text this prints is a brief, and every brief earns its morning sticker, which the cron
+    provider sends right above it (remember_morning_sticker, morning_sticker)."""
     day = today(c)
     env = environment(c, day)
     kind, last = "failed", None
@@ -808,7 +808,6 @@ def brief_failed(c, day, result, kind="failed"):
 BRIEF_STICKER = "godspeed-brief-sticker.json"
 BRIEF_STICKER_INTENT = "godspeed-brief-sticker-intent.json"
 STICKERS = "hermes-telegram-stickers"
-BRIEF_SCRIPT_NAME = "godspeed-morning-brief.py"
 _sticker_logged = set()
 
 
@@ -835,47 +834,6 @@ def dotenv(c):
     except Exception:
         pass
     return found
-
-
-def brief_chat(c, env):
-    """The Telegram chat the morning brief job delivers to, as (chat id, topic or None): the job in
-    HERMES_HOME/cron/jobs.json that runs this brief script, its deliver value "telegram:<chat>[:<topic>]"
-    or "telegram" (the home channel, TELEGRAM_HOME_CHANNEL and, for a topic, TELEGRAM_HOME_CHANNEL_THREAD_ID).
-    The first Telegram target only; None when the job goes elsewhere or cannot be read."""
-    try:
-        with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
-            data = json.load(f)
-        jobs = data.get("jobs") if isinstance(data, dict) else data
-        scripts = [j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME]
-        root = os.path.normcase(os.path.realpath(c["root"]))
-        here = [j for j in scripts if j.get("workdir") and os.path.normcase(os.path.realpath(j["workdir"])) == root]
-        try:
-            routines = json.loads((Path(c["root"]) / ".godspeed" / "notebook-routines.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            routines = {}
-        remembered = {j.get("id") for j in routines.get("jobs", []) if j.get("key") == "morning-brief"}
-        managed = [j for j in scripts if j.get("id") in remembered or (j in here and j.get("name") in ("Morning brief", "morning-brief"))]
-        if not managed:
-            managed = here if len(here) == 1 else scripts if len(scripts) == 1 and not scripts[0].get("workdir") else []
-        active = [j for j in managed if j.get("enabled") is not False and j.get("state") != "paused" and not j.get("paused_at")]
-        job = next((j for j in active if j.get("id") == routines.get("briefSenderId")), active[0] if active else None)
-        if job is None:
-            return None
-    except Exception:
-        return None
-    for part in str(job.get("deliver") or "").split(","):
-        part = part.strip()
-        if part.lower() == "telegram":
-            chat = (env.get("TELEGRAM_HOME_CHANNEL") or "").strip()
-            thread = (env.get("TELEGRAM_HOME_CHANNEL_THREAD_ID") or "").strip()
-        elif part.lower().startswith("telegram:"):
-            pieces = part.split(":")[1:]
-            chat, thread = pieces[0].strip(), (pieces[1].strip() if len(pieces) > 1 else "")
-        else:
-            continue
-        if chat:
-            return chat, thread or None
-    return None
 
 
 def sticker_module(c):
@@ -937,14 +895,11 @@ def sticker_config(c):
 
 
 def remember_morning_sticker(c, day, text):
-    """Only a full brief may earn a sticker. Keep its hash, never its words, until Telegram receives it."""
-    env = {**dotenv(c), **os.environ}
-    chat = brief_chat(c, env)
-    if not chat:
-        return
+    """Only a full brief may earn a sticker: the hash of the text this run printed, never its words,
+    which morning_sticker compares with the text Hermes is about to deliver."""
     temp = None
     try:
-        record = {"day": day, "chat": chat[0], "thread": chat[1], "hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+        record = {"day": day, "hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=c["home"], delete=False) as f:
             temp = f.name
             json.dump(record, f)
@@ -957,23 +912,32 @@ def remember_morning_sticker(c, day, text):
                 os.unlink(temp)
 
 
-def confirmed_morning_sticker(c, chat, digest):
-    """Receipt-only entry point: both the original chat and the exact brief must match."""
-    path = Path(c["home"]) / BRIEF_STICKER_INTENT
+def morning_sticker(c, request):
+    """Right before Hermes delivers a job's text (godspeed-cron-provider.py, morning_sticker): the morning
+    sticker goes to the chats in the request when the text is a morning brief, so that it sits right
+    above it. The notebook's own briefing counts only with the very text its routine marked today
+    (remember_morning_sticker); any other job only when one of its skills declares that it carries
+    the brief (carries_brief), the way the brief that runs on its owner's server does."""
     day = today(c)
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-        if record.get("day") != day or record.get("chat") != chat or record.get("hash") != digest:
+    job = request.get("job") or {}
+    if os.path.basename(str(job.get("script") or "")) == BRIEF_SCRIPT:
+        try:
+            with open(os.path.join(c["home"], BRIEF_STICKER_INTENT), encoding="utf-8") as f:
+                mark = json.load(f) or {}
+        except (OSError, ValueError):
             return
-        path.unlink()  # One caller takes the matching intent. An uncertain sticker send is never retried.
-    except (OSError, ValueError, AttributeError):
+        if mark.get("day") != day or mark.get("hash") != request.get("digest"):
+            return
+    elif not carries_brief(c, job):
         return
-    send_morning_sticker(c, day, (chat, record.get("thread")))
+    send_morning_sticker(c, day, [tuple(chat) for chat in request.get("chats") or []])
 
 
-def send_morning_sticker(c, day, chat):
-    """Silently send the current set's morning sticker after the whole brief reaches Telegram."""
+def send_morning_sticker(c, day, chats):
+    """Silently send the current set's morning sticker to each (chat, topic), once a day."""
     try:
+        if not chats:
+            return
         path = os.path.join(c["home"], BRIEF_STICKER)
         try:
             with open(path, encoding="utf-8") as f:
@@ -996,9 +960,10 @@ def send_morning_sticker(c, day, chat):
             plugin.sender.use_config(sticker_config(c))
         except Exception as error:
             sticker_note("settings", error)
-        outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat[0], thread_id=chat[1], silent=True))
-        if outcome != "sent" and not outcome.startswith("off") and outcome != "unknown-tag":
-            sticker_note(outcome.split(":")[0], outcome)
+        for chat, thread in chats:
+            outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat, thread_id=thread, silent=True))
+            if outcome != "sent" and not outcome.startswith("off") and outcome != "unknown-tag":
+                sticker_note(outcome.split(":")[0], outcome)
     except Exception as error:
         sticker_note("raised", error)
 
@@ -1822,7 +1787,7 @@ def main(kind):
         sys.stdout.flush()
 
 
-if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--confirmed-morning-sticker":
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--morning-sticker":
     # Managed store Python has no Hermes package on its cold subprocess path.
     sys.path.insert(0, sys.argv[2])
-    confirmed_morning_sticker(config(), sys.argv[3], sys.argv[4])
+    morning_sticker(config(), json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}"))
