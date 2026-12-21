@@ -16,7 +16,7 @@ import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
 import {MenerioImport} from '../server/menerio-import.mjs';
 import {createService,startupTrace} from '../server/main.mjs';
-import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,lastAcceptedUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
+import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,lastAcceptedUpload,lastUploadFile,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
 
@@ -415,11 +415,13 @@ test('the receiver waits one second for another workspace writer and then stores
 test('a queued upload respects the retention cutoff and the latest accepted receipt',async t=>{
  const {store,post}=await contentionReceiver(t);
  acceptUpload(store,upload([metric('step_count','count',[D+' 08:00:00 +0100',900])]),{now:at('2026-11-03T23:00:00Z')});
+ const raw=rawFolder(store.state),[oldShard]=fs.readdirSync(raw);
+ assert.ok(oldShard);
  await withOtherWriter(store,async release=>{
   const waiting=observeWriterWait(store,async()=>{
    process.env.GODSPEED_NOW='2026-12-04T00:00:00Z';
    assert.equal((await post(100)).status,200);
-   assert.equal(fs.existsSync(path.join(rawFolder(store.state),'2026-11-03.jsonl')),false);
+   assert.equal(fs.existsSync(path.join(raw,oldShard)),false);
   });
   process.env.GODSPEED_NOW='2026-12-03T23:59:59Z';
   const queued=post(123);
@@ -484,7 +486,14 @@ test('the receiver reports an unreadable writer lock as a storage failure',async
  const {store,post}=await contentionReceiver(t);
  const errors=[];
  t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
- const lock=path.join(store.state,'workspace.lock');
+ const open=fs.openSync;
+ let lock;
+ const opening=t.mock.method(fs,'openSync',(file,flags,...rest)=>{
+  if(flags==='wx')lock=file;
+  return open(file,flags,...rest);
+ });
+ try{store.withLock(()=>{});}finally{opening.mock.restore();}
+ assert.ok(lock);
  fs.mkdirSync(lock);
  try{
   const answer=await post(123);
@@ -494,6 +503,81 @@ test('the receiver reports an unreadable writer lock as a storage failure',async
   assert.equal(fs.existsSync(rawFolder(store.state)),false);
  }finally{fs.rmdirSync(lock);}
 });
+
+test('an unreadable receipt leaves the newer arrival intact',async t=>{
+ const {store,post}=await contentionReceiver(t);
+ process.env.GODSPEED_NOW='2026-11-05T13:00:00Z';
+ assert.equal((await post(123)).status,200);
+ const previous=lastAcceptedUpload(store.state),read=fs.readFileSync,receipt=lastUploadFile(store.state),errors=[];
+ t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+ const failure=t.mock.method(fs,'readFileSync',(file,...args)=>{
+  if(file===receipt)throw Object.assign(Error('fictional receipt read failure'),{code:'EIO'});
+  return read(file,...args);
+ });
+ process.env.GODSPEED_NOW='2026-11-05T12:00:00Z';
+ try{
+  assert.equal(lastAcceptedUpload(store.state),undefined);
+  const answer=await post(456);
+  assert.equal(answer.status,202);
+  assert.deepEqual(JSON.parse(answer.text),{ok:true,pending:true});
+ }finally{failure.mock.restore();}
+ assert.equal(lastAcceptedUpload(store.state),previous);
+ assert.equal(readRaw(store.state,'0000-00-00').length,2);
+ assert.ok(errors.some(line=>line.includes('could not update its connection receipt')),errors.join('\n'));
+});
+
+for(const phase of ['before opening the shard','during a partial write','after writing the line']){
+ test('append failure '+phase+' reports whether the upload survived rollback',async t=>{
+  const {store,post}=await contentionReceiver(t);
+  assert.equal((await post(123)).status,200);
+  const before=uploadSnapshot(store),raw=rawFolder(store.state),[shard]=Object.keys(before.raw);
+  const file=path.join(raw,shard),errors=[];
+  t.mock.method(console,'error',(...args)=>errors.push(args.join(' ')));
+  const beforeOpen=phase==='before opening the shard',partial=phase==='during a partial write';
+  const open=fs.openSync,chmod=fs.chmodSync,truncate=fs.truncateSync,write=fs.writeSync;
+  let shardFd;
+  const rollback=t.mock.method(fs,'truncateSync',(name,...args)=>{
+   if(name===file)throw Error('fictional rollback failure');
+   return truncate(name,...args);
+  });
+  const opening=t.mock.method(fs,'openSync',(name,flags,...args)=>{
+   if(name!==file||flags!=='a')return open(name,flags,...args);
+   if(beforeOpen)throw Error('fictional append failure');
+   shardFd=open(name,flags,...args);
+   return shardFd;
+  });
+  const failure=partial?t.mock.method(fs,'writeSync',(fd,buffer,offset,length,...rest)=>{
+   if(fd!==shardFd)return write(fd,buffer,offset,length,...rest);
+   if(offset>0)throw Error('fictional append failure');
+   return write(fd,buffer,offset,1,...rest);
+  }):t.mock.method(fs,'chmodSync',(name,...args)=>{
+   if(name===file)throw Error('fictional append failure');
+   return chmod(name,...args);
+  });
+  const answer=await post(456);
+  opening.mock.restore();
+  failure.mock.restore();
+  assert.equal(answer.status,beforeOpen||partial?500:202);
+  assert.equal(rollback.mock.callCount(),beforeOpen?0:1);
+  assert.ok(errors.some(line=>line.includes('fictional append failure')),errors.join('\n'));
+  if(beforeOpen)assert.deepEqual(uploadSnapshot(store),before);
+  else{
+   const lines=readRaw(store.state,'0000-00-00');
+   if(partial){
+    assert.equal(lines.length,1);
+    assert.equal(fs.statSync(file).size,before.raw[shard].length+1);
+   }else{
+    assert.deepEqual(JSON.parse(answer.text),{ok:true,pending:true});
+    assert.equal(lines.length,2);
+    assert.equal(lines[1].data.metrics[0].data[0].qty,456);
+   }
+   const after=uploadSnapshot(store);
+   assert.deepEqual(after.days,before.days);
+   assert.equal(after.receipt,before.receipt);
+   assert.ok(errors.some(line=>line.includes('fictional append failure')&&line.includes('fictional rollback failure')),errors.join('\n'));
+  }
+ });
+}
 
 test('raw permission failure rolls back the receiver append and an entire import',async t=>{
  const {store,post}=await contentionReceiver(t);
@@ -506,11 +590,13 @@ test('raw permission failure rolls back the receiver append and an entire import
  const line=(received_at,value)=>encodeRawLine({received_at,data:upload([metric('step_count','count',[D+' 08:00:00 +0100',value])])});
  fs.writeFileSync(path.join(importSource,'uploads.jsonl'),
   line('2026-11-03T23:00:00Z',300)+'\n'+line('2026-11-05T23:00:00Z',456)+'\n');
+ let receivingNewShard=true;
  const failure=t.mock.method(fs,'chmodSync',(name,mode)=>{
-  if(name===file||name===path.join(raw,'2026-11-06.jsonl'))throw Error('fictional raw permission failure');
+  if(name===file||(receivingNewShard&&path.dirname(name)===raw))throw Error('fictional raw permission failure');
   return chmod(name,mode);
  });
  assert.equal((await post(456)).status,500);
+ receivingNewShard=false;
  assert.deepEqual(uploadSnapshot(store),before);
  assert.throws(()=>acceptUpload(store,upload(),{now:at(UPLOAD_NOW)}),/fictional raw permission failure/);
  assert.deepEqual(uploadSnapshot(store),before);
@@ -547,9 +633,15 @@ test('the receiver honors a Menerio import that starts during writer acquisition
    terminate(){this.emit('exit',0);return Promise.resolve();}
   }
   const job=new MenerioImport(store,path.join(store.root,'media'),()=>{},{Worker});
-  job.save({id:'fictional-copy',state:'ready',startedAt:new Date().toISOString()});
-  await job.start({action:'apply',id:'fictional-copy'});
   try{
+   const bundle=path.join(store.root,'fictional-bundle.json');
+   fs.writeFileSync(bundle,'{}');
+   t.mock.method(job,'config',()=>({bundle}));
+   const {id}=await job.start({action:'preview',source:'prepared'});
+   job.worker.emit('message',{ready:true,summary:{}});
+   job.worker.emit('exit',0);
+   assert.equal(job.status().job.state,'ready');
+   await job.start({action:'apply',id});
    await release();
    const answer=await response;
    assert.equal(answer.status,503);

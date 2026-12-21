@@ -89,19 +89,106 @@ test('a lock is only ever removed by the writer that took it',()=>{
   fs.unlinkSync(lock);
 });
 
+
+function inspectionFixture(t){
+  const root=temp(),store=new Store(root);
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const open=fs.openSync,created=new Map();
+  const opening=t.mock.method(fs,'openSync',(file,flags,...rest)=>{
+    const fd=open(file,flags,...rest);
+    if(flags==='wx')created.set(file,fd);
+    return fd;
+  });
+  store.withLock(()=>{});
+  const [lock]=created.keys();
+  assert.ok(lock);
+  created.clear();
+  const stale=()=>{
+    fs.writeFileSync(lock,'');
+    const old=new Date(Date.now()-60000);
+    fs.utimesSync(lock,old,old);
+  };
+  return {store,lock,stale,created,opening};
+}
+
 for(const phase of ['takeover recheck','writer poll']){
   test('a permanent inspection error during '+phase+' reaches the caller',async t=>{
-    const root=temp(),store=new Store(root),lock=path.join(store.state,'workspace.lock');
-    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-    if(phase==='takeover recheck')deadLock(root);
-    else fs.writeFileSync(lock,JSON.stringify({pid:process.pid}));
+    const {store,lock,stale,created,opening}=inspectionFixture(t);
     const read=fs.readFileSync,error=Object.assign(new Error('Cannot read the writer lock'),{code:'EIO'});
     let reads=0;
-    t.mock.method(fs,'readFileSync',(file,...rest)=>{
+    const fault=t.mock.method(fs,'readFileSync',(file,...rest)=>{
       if(file===lock&&++reads===2)throw error;
       return read(file,...rest);
     });
-    await assert.rejects(store.withLockAsync(()=>assert.fail('Acquired an unreadable lock'),{timeoutMs:100}),got=>got===error);
-    assert.equal(fs.existsSync(lock+'.break'),false);
+    const acquire=()=>store.withLockAsync(()=>assert.fail('Acquired an unreadable lock'),{timeoutMs:1000});
+    if(phase==='takeover recheck'){
+      stale();
+      await assert.rejects(acquire(),got=>got===error);
+      const [breaker]=created.keys();
+      assert.ok(breaker);
+      assert.equal(fs.existsSync(breaker),false);
+    }else{
+      let pending;
+      store.withLock(()=>{pending=acquire();});
+      await assert.rejects(pending,got=>got===error);
+    }
+    fault.mock.restore();
+    opening.mock.restore();
+  });
+}
+
+for(const [phase,faultAt] of [['initial inspection',1],['takeover recheck',2],['writer poll',2]]){
+  test('a Windows sharing error during '+phase+' can be retried',async t=>{
+    const {store,lock,stale,opening}=inspectionFixture(t),read=fs.readFileSync;
+    const platform=Object.getOwnPropertyDescriptor(process,'platform');
+    let reads=0,faults=0;
+    const fault=t.mock.method(fs,'readFileSync',(file,...rest)=>{
+      if(file===lock&&++reads===faultAt){
+        faults++;
+        throw Object.assign(Error('File is temporarily shared'),{code:'EBUSY'});
+      }
+      return read(file,...rest);
+    });
+    Object.defineProperty(process,'platform',{...platform,value:'win32'});
+    try{
+      const acquire=()=>store.withLockAsync(()=>'written',{timeoutMs:1000});
+      let pending;
+      if(phase==='writer poll')store.withLock(()=>{pending=acquire();});
+      else{stale();pending=acquire();}
+      assert.equal(await pending,'written');
+      assert.equal(faults,1);
+    }finally{
+      Object.defineProperty(process,'platform',platform);
+      fault.mock.restore();
+      opening.mock.restore();
+    }
+  });
+}
+
+for(const replaced of [false,true]){
+  test('a failed breaker token write '+(replaced?'leaves a replacement alone':'removes its own breaker'),t=>{
+    const {store,lock,stale,created}=inspectionFixture(t);
+    stale();
+    const write=fs.writeFileSync,error=Object.assign(Error('Cannot write the breaker token'),{code:'ENOSPC'});
+    let breaker;
+    const fault=t.mock.method(fs,'writeFileSync',(file,...rest)=>{
+      const entry=[...created].find(([,fd])=>fd===file);
+      if(!entry)return write(file,...rest);
+      [breaker]=entry;
+      if(replaced){
+        fs.renameSync(breaker,breaker+'.moved');
+        write(breaker,'replacement');
+      }
+      throw error;
+    });
+    try{assert.throws(()=>store.withLock(()=>assert.fail('Acquired without the breaker')),got=>got===error);}
+    finally{fault.mock.restore();}
+    assert.ok(breaker);
+    assert.equal(fs.readFileSync(lock,'utf8'),'');
+    if(replaced)assert.equal(fs.readFileSync(breaker,'utf8'),'replacement');
+    else{
+      assert.equal(fs.existsSync(breaker),false);
+      assert.equal(store.withLock(()=>'written'),'written');
+    }
   });
 }

@@ -93,15 +93,31 @@ export function parseRawLine(text){
 export function appendRaw(state,upload){
  const folder=rawFolder(state),file=rawFile(state,utcDay(new Date(instantOf(upload.received_at))));
  fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
- const size=fs.statSync(file,{throwIfNoEntry:false})?.size,line=encodeRawLine(upload)+'\n';
+ const size=fs.statSync(file,{throwIfNoEntry:false})?.size,line=Buffer.from(encodeRawLine(upload)+'\n');
  // Only the writer holding the lock can undo its append without losing another writer's data.
  const undo=()=>{if(size===undefined)fs.rmSync(file,{force:true});else fs.truncateSync(file,size);};
- try{fs.appendFileSync(file,line,{mode:0o600});fs.chmodSync(file,0o600);}
- catch(error){undoRaw(undo,error);throw error;}
+ const fd=fs.openSync(file,'a',0o600);
+ let written=0;
+ try{
+  try{
+   while(written<line.length){
+    const count=fs.writeSync(fd,line,written,line.length-written);
+    if(!count)throw Error('Could not write the raw upload');
+    written+=count;
+   }
+  }finally{fs.closeSync(fd);}
+  fs.chmodSync(file,0o600);
+ }catch(error){
+  if(written||size===undefined)undoRaw(undo,error,written===line.length);
+  throw error;
+ }
  return undo;
 }
-function undoRaw(undo,error){
- try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+function undoRaw(undo,error,retained=true){
+ try{undo();}catch(rollback){
+  if(retained)throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});
+  error.message+='; the rollback also failed: '+rollback.message;
+ }
 }
 const rawDays=state=>{try{return fs.readdirSync(rawFolder(state)).map(name=>/^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name)?.[1]).filter(Boolean);}catch(error){if(error.code==='ENOENT')return [];throw error;}};
 export function pruneRaw(state,now=clockNow()){
@@ -123,12 +139,16 @@ const inReceiveOrder=lines=>lines.map((line,at)=>({line,at,when:instantOf(line.r
 // for as long as the receiver exists. Imported raw lines never passed the receiver, so they cannot
 // establish this receipt.
 export function lastAcceptedUpload(state){
- let received;try{received=fs.readFileSync(lastUploadFile(state),'utf8').trim();}catch{return undefined;}
+ try{return readUploadReceipt(lastUploadFile(state));}catch{return undefined;}
+}
+function readUploadReceipt(file){
+ let received;try{received=fs.readFileSync(file,'utf8').trim();}catch(error){if(error.code==='ENOENT')return;throw error;}
  return Number.isFinite(instantOf(received))?received:undefined;
 }
 function rememberAcceptedUpload(state,received){
- if(when(received)<=when(lastAcceptedUpload(state)))return;
- atomic(lastUploadFile(state),received+'\n');fs.chmodSync(lastUploadFile(state),0o600);
+ const file=lastUploadFile(state);
+ if(when(received)<=when(readUploadReceipt(file)))return;
+ atomic(file,received+'\n');fs.chmodSync(file,0o600);
 }
 
 const LAST={weight_body_mass:'weight_kg',body_fat_percentage:'body_fat_pct',lean_body_mass:'lean_kg',waist_circumference:'waist_cm'};

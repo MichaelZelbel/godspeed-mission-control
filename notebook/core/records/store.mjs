@@ -91,6 +91,7 @@ export function atomic(file, text, { sync = true, mode = 0o666, expected } = {})
 // names its writer by process, thread and a token of this one acquisition.
 const busy=()=>Object.assign(new Error('Workspace is being written by another process'),{code:'WRITER_BUSY'});
 const heldLocks=new Set();
+const sharingError=error=>process.platform==='win32'&&['EPERM','EACCES','EBUSY'].includes(error.code);
 // Whether the writer a lock names is gone. Until 6 October 2026 only a process
 // that no longer existed counted, so a lock whose number now belonged to an
 // unrelated program (after a restart) blocked every save for good, and an
@@ -121,7 +122,7 @@ function lookAt(lock){
     const before=fs.statSync(lock,{bigint:true}),text=fs.readFileSync(lock,'utf8'),after=fs.statSync(lock,{bigint:true});
     if(before.ino!==after.ino||before.mtimeNs!==after.mtimeNs||before.size!==after.size)return null;
     return {text,ino:after.ino,mtimeMs:Number(after.mtimeMs)};
-  }catch(error){if(error.code!=='ENOENT')throw error;}
+  }catch(error){if(sharingError(error))return null;if(error.code!=='ENOENT')throw error;}
 }
 // Takes over a lock its writer left behind, one program at a time. Until 6
 // October 2026 two programs that both found the same dead writer each removed
@@ -142,7 +143,13 @@ function takeOver(lock){
     return false;
   }
   try{
-    try{fs.writeFileSync(fd,mine);}catch{return false;}
+    try{fs.writeFileSync(fd,mine);}catch(error){
+      try{
+        const opened=fs.fstatSync(fd,{bigint:true}),current=fs.lstatSync(breaker,{bigint:true});
+        if(current.dev===opened.dev&&current.ino===opened.ino)fs.unlinkSync(breaker);
+      }catch{}
+      throw error;
+    }
     const again=lookAt(lock);
     if(again===undefined)return true;
     if(!again||again.ino!==seen.ino||again.text!==seen.text||!lockIsStale(again.text,again))return false;
@@ -164,7 +171,7 @@ function acquireLock(lock){
   const token=randomUUID();let fd;
   for(let tries=0;;tries++){
     try{fd=fs.openSync(lock,'wx');break;}catch(error){
-      if(process.platform==='win32'&&['EPERM','EACCES','EBUSY'].includes(error.code))throw busy();
+      if(sharingError(error))throw busy();
       if(error.code!=='EEXIST')throw error;
       if(tries||!takeOver(lock))throw busy();
     }
