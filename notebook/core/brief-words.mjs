@@ -13,22 +13,37 @@ export const WORD_KEYS=Object.freeze(Object.keys(TABLE));
 export const wordTable=TABLE;
 
 // A rendered phrase fills each placeholder on the same line.
-export function phrasePattern(phrase){
+const escapePhrase=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+function phrasePattern(phrase){
  const sameLine='[^\\r\\n]*?';
- const parts=phrase.split(/\{\w+\}/).map(part=>part.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
- // A provider label at the start of an embedded phrase must not swallow a preceding sentence.
- const leadingProvider='(?=\\S)(?:(?![.!?؟][ \\t])[^\\r\\n。！？।])*?';
- return parts[0]===''?leadingProvider+parts.slice(1).join(sameLine):parts.join(sameLine);
+ const parts=phrase.split(/\{\w+\}/).map(escapePhrase);
+ return parts[0]===''?'([^\\r\\n]+?)'+parts.slice(1).join(sameLine):parts.join(sameLine);
 }
 
-const diagnosticPhrases=Object.entries(TABLE).filter(([key])=>/^(failure|without-ai)\./.test(key))
- .flatMap(([,row])=>Object.values(row).map(phrase=>new RegExp(phrasePattern(phrase),'gu')));
+const diagnostics=Object.entries(TABLE).filter(([key])=>/^(failure|without-ai)\./.test(key))
+ .flatMap(([,row])=>Object.values(row));
+const diagnosticPhrases=diagnostics.map(phrase=>new RegExp(phrasePattern(phrase),'gu'));
 
-export function briefTextForDelivery(text){
+export function briefTextForDelivery(text,providerLabel){
+ if(providerLabel){
+  const rendered=diagnostics.filter(phrase=>phrase.includes('{provider}'))
+   .map(phrase=>escapePhrase(phrase.replace('{provider}',()=>providerLabel)));
+  const exact=new RegExp(rendered.join('|'),'gu');
+  return filterDeliveryText(text,[exact,...diagnosticPhrases]);
+ }
+ return filterDeliveryText(text,diagnosticPhrases);
+}
+
+function filterDeliveryText(text,patterns){
  const delivered=text.split(/(\r?\n(?:[ \t]*\r?\n)+)/);
  for(let i=0;i<delivered.length;i+=2){
   const original=delivered[i];
-  for(const pattern of diagnosticPhrases)delivered[i]=delivered[i].replace(pattern,'');
+  for(const pattern of patterns)delivered[i]=delivered[i].replace(pattern,(_match,provider)=>{
+   if(typeof provider!=='string')return '';
+   // Find boundaries inside the captured prefix. Punctuation ending the provider name
+   // belongs to the name because the following space is part of the template.
+   return /^.*(?:[.!?।؟][ \t]+|[。！？][ \t]*)(?=\S)/u.exec(provider)?.[0]||'';
+  });
   if(delivered[i]!==original&&!delivered[i].trim()){
    delivered.splice(i,delivered.length>i+1?2:1);
    i-=2;

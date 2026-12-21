@@ -14,6 +14,7 @@ import {calendarAgenda} from './brief-calendar.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,CLAIM_SCOPE,NEWS_VALUE,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
+import {providerLabel} from './brief-failure.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest,fallbackRepairId} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
@@ -163,7 +164,7 @@ export function failedToday(store,now=new Date()){return sentBrief(store.root,da
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
 export function savedBriefAnswer(store,message){
  const note=asksForTodaysBrief(message)?savedBriefToday(store).note:null;
- return note?{...note,content:briefTextForDelivery(String(note.content||''))}:null;
+ return note?{...note,content:briefTextForDelivery(String(note.content||''),providerLabel(store.root))}:null;
 }
 
 export async function briefing(job,{store,query,provider,now=new Date(),notices}){
@@ -387,6 +388,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const releaseText=text=>withoutReleaseTiming(text,language);
  const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)}),reporting,releaseDate,releaseText};
  const timingLabels=render=>({...render?.reportingLabels,...render?.releaseLabels});
+ const providerName=providerLabel(store.root);
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
@@ -809,7 +811,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // a day the phone sent only part of is cut (#255; until 8 December 2026 the whole draft went).
   let replyError=null,healthCut=[];
   try{({text:modelDraft,cut:healthCut}=cutUnknownHealth(rendered?.text||'','text',health));}catch(error){replyError=error.message;modelDraft='';}
-  draft=doneFirst(withDates(withNext(modelDraft)))||'';
+  draft=doneFirst(withDates(withNext(briefTextForDelivery(modelDraft,providerName))))||'';
   // A wrong weekday or a sentence in another language: the first draft is asked to correct it, the
   // rewrite loses that sentence.
   let programCut=[];if(attempt===1)({text:draft,cut:programCut}=cutProgramRefusals(draft));

@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {words} from './brief-words.mjs';
-import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId} from './brief-sent.mjs';
+import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId,confirmedResend} from './brief-sent.mjs';
 import {readStatus,briefSources,collectedOn} from './brief-items.mjs';
 import {briefLanguage} from './brief-language.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_MINUTES,isManagedBriefScript,preferredBriefScript,readNotebookRoutines} from './notebook-routines.mjs';
@@ -165,9 +165,6 @@ export function briefJobDay(store,job){
  const ran=Date.parse(job?.last_run_at||'');
  return Number.isFinite(ran)?dayOf(new Date(ran),zoneOf(store)):null;
 }
-
-const confirmedResend=record=>Array.isArray(record.resends)&&record.resends.some(r=>
- r?.ok===true&&typeof r.at==='string'&&Number.isFinite(Date.parse(r.at)));
 
 // One look, every 10 minutes for two hours after the brief. Returns {action, day?}.
 export function checkDelivery({store,jobs,now=new Date()}){

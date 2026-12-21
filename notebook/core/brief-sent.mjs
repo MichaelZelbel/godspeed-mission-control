@@ -81,11 +81,14 @@ export function saveSentBrief(of,record){
 
 // What the delivery check and the chat add to a day (see the top): only these, each of its own type.
 const ISO=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+const normalizedResends=list=>Array.isArray(list)?list.filter(r=>r&&ISO(r.at)).slice(0,2).map(r=>({at:r.at,ok:r.ok===true})):undefined;
+export const confirmedResend=record=>normalizedResends(record.resends)?.some(r=>r.ok)??false;
+
 function deliveryFields(record){
  const out={};
  if(ISO(record.delivery_failed))out.delivery_failed=record.delivery_failed;
  if(typeof record.not_delivered==='string'&&record.not_delivered.trim())out.not_delivered=record.not_delivered;
- if(Array.isArray(record.resends))out.resends=record.resends.filter(r=>r&&ISO(r.at)).slice(0,2).map(r=>({at:r.at,ok:r.ok===true}));
+ if(Array.isArray(record.resends))out.resends=normalizedResends(record.resends);
  if(ISO(record.chat_shown_at))out.chat_shown_at=record.chat_shown_at;
  return out;
 }

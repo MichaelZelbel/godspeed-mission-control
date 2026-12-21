@@ -60,7 +60,7 @@ import {lateLine,jobsOf,takeAsked} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
-import {failureKind,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
+import {failureKind,recordFailedBrief,FAILURE_KINDS,providerLabel} from '../core/brief-failure.mjs';
 import {newsLine} from '../core/brief-setup.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 
@@ -75,15 +75,14 @@ export const RETRY_PAUSE_MS=60000;
 export const PERSON_FIXABLE=new Set(['ai-credit','ai-key','no-ai']);
 
 function printBrief(text){
- const clean=briefTextForDelivery(text);
- if(clean)process.stdout.write(clean+'\n');
+ if(text)process.stdout.write(text+'\n');
 }
 
 // Nothing could be built: the day stays failed for the dashboard and Settings, Routines, and Mission
 // Control gets a repair item. Nothing is printed. A brief written earlier today is printed instead.
 function nothingToSend(store,error,kind=null){
  const recorded=recordFailedBrief({store,error,kind,now:briefNow()});
- if(recorded.kept){printBrief(recorded.text);process.exit(0);}
+ if(recorded.kept){printBrief(briefTextForDelivery(recorded.text,providerLabel(store.root)));process.exit(0);}
  const id='repair-brief-none-'+recorded.day;
  try{if(!store.get('work_items',id))store.save('work_items',{id,kind:'repair',title:'Repair the morning briefing of '+recorded.day+': nothing could be built, so nothing went out',state:'needs_review',job_id:'morning-brief',brief_day:recorded.day,error:recorded.kind+': '+String(error?.message||error||'').split('\n')[0].slice(0,300),check:'The next morning briefing goes out',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  catch(saveError){console.error('The repair item could not be saved: '+String(saveError?.message||saveError).split('\n')[0].slice(0,200));}
@@ -146,9 +145,10 @@ export function briefNow(env=process.env){
 // which the mark is held against; GODSPEED_NOW moves the brief's day, never that.
 export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null,startedAt=Date.now(),again=false,withoutAI=null,pauseMs=Number(env.GODSPEED_BRIEF_RETRY_PAUSE_MS??RETRY_PAUSE_MS)}){
  const store=new Store(root,{device:machineDevice(root).id});
+ const providerName=providerLabel(store.root,env);
  const asked=late?takeAsked(store.root,{now:startedAt}):null;
  const {note:saved,hidden}=savedBriefToday(store,now);
- if(saved)return {result:null,existing:true,text:briefTextForDelivery(String(saved.content||'')),notices:[]};
+ if(saved)return {result:null,existing:true,text:briefTextForDelivery(String(saved.content||''),providerName),notices:[]};
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
  let query=notebookQuery(store,env);
  const ai=withoutAI?null:provider||notebookProvider(store,env);
@@ -169,7 +169,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
    console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
    // A brief another run saved meanwhile is the day's, and that run delivered it.
    const meanwhile=savedBriefToday(store,now);
-   if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?briefTextForDelivery(String(meanwhile.note.content||'')):'',notices};
+   if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?briefTextForDelivery(String(meanwhile.note.content||''),providerName):'',notices};
    query=notebookQuery(store,env);notices=[];
   }
  }
@@ -189,7 +189,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
     // A brief saved since this run began (its first writing saved it, then failed) goes out from here:
     // none was saved when it began, so this run is the one to deliver it.
     const saved=savedBriefToday(store,now);
-    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?briefTextForDelivery(String(saved.note.content||'')):'',notices};
+    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?briefTextForDelivery(String(saved.note.content||''),providerName):'',notices};
     query=notebookQuery(store,env);notices=[];
     retried=true;
     try{done=await write({});kind=null;}
@@ -219,7 +219,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
   const news=newsLine(store,{link:web?web+'/settings#morning-brief':null,now});
   if(news){text=news+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
- return {result,existing:false,text:briefTextForDelivery(text),notices};
+ return {result,existing:false,text:briefTextForDelivery(text,providerName),notices};
 }
 
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
@@ -229,7 +229,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
   if(process.argv.includes('--saved')){
    const {note}=savedBriefToday(new Store(root,{device:machineDevice(root).id}));
    const text=String(note?.content||'').trim();
-   if(text)printBrief(text);
+   if(text)printBrief(briefTextForDelivery(text,providerLabel(root)));
    process.exit(0);
   }
   if(process.argv.includes('--none-today')){

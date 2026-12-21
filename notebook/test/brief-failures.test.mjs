@@ -385,11 +385,20 @@ test('every localized failure or fallback phrase is rejected with sample substit
  for(const [key,row] of Object.entries(wordTable)){
   if(!/^(failure|without-ai)\./.test(key))continue;
   for(const [language,phrase] of Object.entries(row)){
-   const rendered=phrase.replace(/\{\w+\}/g,'Example (AI) + 1');
-   assert.throws(()=>assertNoErrorSentence('Before\n'+rendered+'\nAfter'),/carries (?:failure|without-ai)\./,key+' '+language);
-   assert.equal(briefTextForDelivery('Before. '+rendered+' After.'),'Before.  After.',key+' '+language);
+   for(const name of ['Example (AI) + 1','Claude。']){
+    const rendered=phrase.replace(/\{\w+\}/g,name);
+    assert.throws(()=>assertNoErrorSentence('Before\n'+rendered+'\nAfter'),/carries (?:failure|without-ai)\./,key+' '+language);
+    const delivered=briefTextForDelivery('Before。 '+rendered+' After.');
+    assert.ok(!delivered.includes(rendered),key+' '+language);
+    assert.equal(delivered,'Before。  After.',key+' '+language);
+   }
   }
  }
+});
+
+test('the configured provider name bounds a diagnosis inside an unfinished sentence',()=>{
+ const name='Google AI Studio',phrase=words('en','without-ai.ai-key',{provider:name});
+ assert.equal(briefTextForDelivery('Next: Review the list '+phrase+' before lunch.',name),'Next: Review the list  before lunch.');
 });
 
 test('the actual chat context contains no failure phrases in any brief language',{skip:!havePython&&'no Python here'},()=>{
@@ -452,6 +461,13 @@ test('Settings shows the saved delivery notice for the brief job until a resend 
    assert.equal(row().delivery_notice,notice);
    assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
   }
+  const failed={at:'2026-12-10T23:31:00Z',ok:false},ok={...failed,ok:true};
+  fs.writeFileSync(file,JSON.stringify({...saved,resends:[null,failed,failed,ok]}));
+  for(let i=0;i<2;i++){
+   assert.equal(row().delivery_notice,notice);
+   assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
+   updateSentBrief(root,day,{});
+  }
   updateSentBrief(root,day,{resends:[{at:'2026-12-10T23:31:00Z',ok:true}]});
   assert.equal(row().delivery_notice,undefined);
   assert.ok(lastRunWords(row()).endsWith(metadata.last_status==='ok'?'and it worked.':'its message could not be sent.'));
@@ -460,15 +476,18 @@ test('Settings shows the saved delivery notice for the brief job until a resend 
 
 test('a checked draft delivers its next step without the delivery diagnostic',async t=>{
  const {root,store}=workspace(t);
- const phrase=words('en','failure.delivery-unconfirmed');
+ const phrase=words('ja','without-ai.ai-credit',{provider:'Claude。'});
  const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:
   'Review the fictional list today. '+phrase+' Keep the list nearby.');
  const {text,result}=await runMorningBrief({root,provider});
  assert.equal(result.fallback,undefined);
  assertNoErrorSentence(text);
+ assert.ok(!text.includes(phrase));
  assert.match(text,/Review the fictional list today/);
  assert.match(text,/Keep the list nearby/);
- assert.ok(sentBrief(root,result.brief_day).text.includes(phrase));
+ assert.ok(!sentBrief(root,result.brief_day).text.includes(phrase));
+ const saved=sentBrief(root,result.brief_day);
+ saveSentBrief(root,{...saved,text:saved.text.replace('  Keep the list nearby.',' '+phrase+' Keep the list nearby.')});
  assertNoErrorSentence(savedBriefAnswer(store,"Today's brief").content);
  const sent=[];
  const telegram=new Telegram({store,token:'fixture',owner:1,transport:async(_url,request)=>{
