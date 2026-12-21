@@ -2,7 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {DatabaseSync} from 'node:sqlite';
 import {execFileSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';
-import {HERMES_RELEASES_URL,HermesUpdate,eligibleRelease,readHermesUpdate,readTestedTag,releaseDecision,scenarioHermesReleaseUrl} from '../core/hermes-update.mjs';
+import {QueryService} from '../core/query.mjs';
+import {HERMES_RELEASES_URL,UPDATE_FILE,HermesUpdate,eligibleRelease,readHermesUpdate,readTestedTag,releaseDecision,scenarioHermesReleaseUrl,updateStatus} from '../core/hermes-update.mjs';
 import {scrubGitEnvironment} from '../core/assistant-files.mjs';
 import {HermesLifecycle} from '../core/hermes-lifecycle.mjs';
 import {NativeScheduler} from '../core/native-scheduler.mjs';
@@ -207,16 +208,26 @@ test('the final scheduler check protects due agent jobs and active executions',a
   ],[['paused','running',recentClaim],['pause-marker','claimed',recentClaim],['script','running',recentClaim],
      ['disabled','claimed',recentClaim],['missing','running',recentClaim],['gated','completed',recentClaim]]],
   ['a recurring job in error can be rearmed',[{id:'brief',state:'error',schedule:{kind:'cron'}}],[],unreadableWait],
-  ...['cron','interval'].flatMap(kind=>[
-   [`a ${kind} pending occurrence before its advanced next run`,[{id:'brief',schedule:{kind},next_run_at:later,pending_slot:{scheduled_at:'2026-11-06T04:14:00Z',at:'2026-11-06T04:14:00Z',by:'previous-owner'}}],[],jobsWait],
-   [`a ${kind} pending occurrence without its timestamp`,[{id:'brief',schedule:{kind},next_run_at:later,pending_slot:{by:'previous-owner'}}],[],unreadableWait],
-   [`a fresh ${kind} failure leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:recentClaim,schedule:{kind},next_run_at:later}],[]],
-   [`an unreadable ${kind} failure timestamp leaves recovery uncertain`,[{id:'brief',last_status:'error',last_run_at:'invalid',schedule:{kind},next_run_at:later}],[],unreadableWait],
-   [`a freshly resumed ${kind} job leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',skip_missed_resumed_at:recentClaim,schedule:{kind},next_run_at:later}],[]],
-   [`an active quota hold prevents ${kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:later,schedule:{kind},next_run_at:later}],[]],
-   [`an expired quota hold allows ${kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:at,schedule:{kind},next_run_at:later}],[],unreadableWait],
-   [`a stale ${kind} error can rearm a later run`,[{id:'brief',state:'scheduled',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',schedule:{kind,...(kind==='cron'?{expr:'0 5 * * *'}:{minutes:60})},next_run_at:later}],[],unreadableWait],
+  ...[{kind:'cron',expr:'30 5 * * *'},{kind:'interval',minutes:60}].flatMap(schedule=>[
+   [`a ${schedule.kind} pending occurrence before its advanced next run`,[{id:'brief',schedule,next_run_at:later,pending_slot:{scheduled_at:'2026-11-06T04:14:00Z',at:'2026-11-06T04:14:00Z',by:'previous-owner'}}],[],jobsWait],
+   [`a ${schedule.kind} pending occurrence without its timestamp`,[{id:'brief',schedule,next_run_at:later,pending_slot:{by:'previous-owner'}}],[],unreadableWait],
+   [`a fresh ${schedule.kind} failure leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:recentClaim,schedule,next_run_at:later}],[]],
+   [`an unreadable ${schedule.kind} failure timestamp leaves recovery uncertain`,[{id:'brief',last_status:'error',last_run_at:'invalid',schedule,next_run_at:later}],[],unreadableWait],
+   [`a freshly resumed ${schedule.kind} job leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',skip_missed_resumed_at:recentClaim,schedule,next_run_at:later}],[]],
+   [`an active quota hold prevents ${schedule.kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:later,schedule,next_run_at:later}],[]],
+   [`an expired quota hold allows ${schedule.kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:at,schedule,next_run_at:later}],[],unreadableWait],
+   [`a stale ${schedule.kind} error can rearm a later run`,[{id:'brief',state:'scheduled',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',schedule,next_run_at:later}],[],unreadableWait],
   ]),
+  ...['20 6 * * *','45 23 * * *'].map(expr=>['a daily cron failure still within cadence: '+expr,[{
+   id:'brief',last_status:'error',last_run_at:'2026-11-05T05:30:00Z',schedule:{kind:'cron',expr},next_run_at:'2026-11-06T06:20:00Z',
+  }],[]]),
+  ['an older resume does not eclipse a fresh daily failure',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T04:14:00Z',
+   skip_missed_resumed_at:'2026-11-01T04:00:00Z',schedule:{kind:'cron',expr:'20 6 * * *'},next_run_at:'2026-11-06T06:20:00Z'}],[]],
+  ...['invalid',0,-15,true,null].map(minutes=>['unreadable interval cadence: '+minutes,[{
+   id:'brief',last_status:'error',last_run_at:recentClaim,schedule:{kind:'interval',minutes},next_run_at:later,
+  }],[],unreadableWait]),
+  ['a failed hourly cron still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',
+   schedule:{kind:'cron',expr:'30 * * * *'},next_run_at:later}],[]],
   ['a failed interval still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',schedule:{kind:'interval',minutes:60},next_run_at:later}],[]],
   ['a missing terminal schedule kind',[{id:'brief',state:'error',next_run_at:due}],[],unreadableWait],
   ['an unreadable terminal schedule kind',[{id:'brief',state:'error',schedule:{kind:17},next_run_at:due}],[],unreadableWait],
@@ -289,7 +300,7 @@ test('a second rollback of the same version preserves the edited repair and bell
  const f=fixture(t,{breaks:'cron list'});
  assert.equal((await f.updater.runNow()).result,'rolled-back');
  const bell=f.store.get('notifications','hermes-update-1.1.0');
- f.store.save('work_items',{id:'repair-hermes-update-1.1.0',title:'My repair notes'});
+ f.store.save('work_items',{id:'repair-hermes-update-1.1.0',title:'My repair notes',metadata:{owner:true}});
  const repair=f.store.get('work_items','repair-hermes-update-1.1.0');
  assert.equal((await f.updater.runNow()).result,'checked');
  f.setClock('2026-12-07T04:15:00Z');
@@ -338,7 +349,12 @@ test('rollback attention records replace tombstones, skip unrelated identities a
   assert.equal(bell.status,'pending');
   assert.equal(bell.kind,'hermes-update-rolled-back');
   const repairId='repair-hermes-update-1.1.0-3';
-  f.store.save('work_items',{id:repairId,title:'My replacement repair notes',error:'My diagnosis'});
+  f.store.structural('work_items',repairId,'rename',{id:'my-repair'});
+  f.store.save('work_items',{id:'my-repair',title:'My replacement repair notes',error:'My diagnosis',metadata:{owner:true}});
+  f.store.structural('notifications',bell.id,'rename',{id:'my-bell'});
+  const query=new QueryService(f.store);
+  query.execute({table:'notifications',operation:'update',filters:[['eq','id','my-bell']],values:{is_read:true,metadata:{owner:true}}});
+  assert.equal(query.rows('notifications').find(row=>row.id==='my-bell').is_read,true);
   const repair=f.store.get('work_items',repairId);
   assert.equal(repair.kind,'repair');
   assert.equal((await f.updater.runNow()).result,'checked');
@@ -346,6 +362,7 @@ test('rollback attention records replace tombstones, skip unrelated identities a
   assert.equal((await f.updater.runNow()).result,'rolled-back');
   assert.equal(f.store.get('notifications',bell.id).uid,bell.uid);
   assert.equal(f.store.get('notifications',bell.id).status,'pending');
+  assert.equal(query.rows('notifications').find(row=>row.id==='my-bell').is_read,false);
   assert.deepEqual(f.store.get('work_items',repairId),repair);
   for(const [type,id] of records){
    assert.ok(f.store.get(type,id).removed_at);
@@ -353,6 +370,78 @@ test('rollback attention records replace tombstones, skip unrelated identities a
    assert.equal(f.store.list(type).length,2);
   }
   assert.deepEqual(readNotices(f.store),[]);
+ });
+});
+
+test('rollback reuses legacy bells by their former IDs and aliases',async t=>{
+ for(const field of ['former_ids','aliases'])await t.test(field,async t=>{
+  const f=fixture(t,{breaks:'cron list'});
+  const bell=f.store.save('notifications',{id:'renamed-bell',kind:'hermes-update-rolled-back',status:'resolved',[field]:['hermes-update-1.1.0']});
+  assert.equal((await f.updater.runNow()).result,'rolled-back');
+  assert.equal(f.store.list('notifications').length,1);
+  assert.equal(f.store.get('notifications',bell.id).uid,bell.uid);
+ });
+});
+
+test('failed restoration never takes over unrelated bell identities',async t=>{
+ for(const field of ['id','former_ids','aliases'])await t.test(field,async t=>{
+  const f=fixture(t,{breaks:'cron list'}),command=f.updater.command.bind(f.updater);
+  f.updater.command=async(executable,args,options)=>args.join(' ')==='gateway restart'&&f.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'restart failed'}:command(executable,args,options);
+  const base='hermes-update-1.1.0';
+  const occupants=[base,base+'-2'].map(id=>f.store.save('notifications',{
+   id:field==='id'?id:'hermes-update-unrelated-'+id,kind:'routine-setup',status:'pending',title:'Unrelated',
+   ...(field==='id'?{}:{[field]:[id]})
+  }));
+  assert.equal((await f.updater.runNow()).result,'rollback-failed');
+  for(const record of occupants)assert.equal(f.store.get('notifications',record.id).title,'Unrelated');
+  assert.equal(f.store.get('notifications',base+'-3').kind,'hermes-update-reinstall');
+  assert.equal((await f.updater.runNow()).result,'checked');
+  assert.deepEqual(readNotices(f.store),[]);
+ });
+});
+
+test('pending rollback publication survives admission and state failures',async t=>{
+ for(const mode of ['opt-out','missing checkout','unreadable state','later release'])await t.test(mode,async t=>{
+  const f=fixture(t,{breaks:'cron list'}),checkTargets=f.store.checkTargets.bind(f.store);
+  f.store.checkTargets=items=>{
+   if(items.some(item=>item.text?.includes('repair-hermes-update-1.1.0')))throw Error('refused repair write');
+   return checkTargets(items);
+  };
+  assert.equal((await f.updater.runNow()).result,'rolled-back');
+  const stateFile=path.join(f.store.state,UPDATE_FILE),saved=fs.readFileSync(stateFile,'utf8');
+  f.setClock('2026-11-07T04:15:00Z');
+  f.calls.length=0;
+  if(mode==='opt-out')f.updater.setEnabled(false);
+  if(mode==='missing checkout')fs.renameSync(f.updater.descriptor.sourceRoot,f.updater.descriptor.sourceRoot+'-moved');
+  if(mode==='unreadable state'){
+   for(const damaged of ['{broken','[]','{"pendingNotices":[]}']){
+    fs.writeFileSync(stateFile,damaged);
+    assert.match(updateStatus(f.store).reason,/could not read/i);
+    assert.equal((await f.updater.tick('UTC')).result,'failed');
+    assert.equal((await f.updater.runNow()).result,'failed');
+    assert.throws(()=>f.updater.setEnabled(false),/could not read/i);
+    assert.equal(fs.readFileSync(stateFile,'utf8'),damaged);
+   }
+   assert.deepEqual(f.calls,[]);
+   fs.writeFileSync(stateFile,saved);
+  }
+  if(mode==='later release'){
+   f.setOffer('1.2.0');
+   f.updater.fetcher=async()=>({ok:true,json:async()=>releases(['1.2.0'])});
+   f.updater.validate=async()=>({ok:true});
+   assert.equal((await f.updater.tick('UTC')).result,'updated');
+   assert.equal(updateStatus(f.store).last.result,'updated');
+   assert.match(updateStatus(f.store).reason,/could not save/i);
+   f.setClock('2026-11-08T04:15:00Z');
+  }
+  f.store.checkTargets=checkTargets;
+  await new HermesUpdate({...f.updater}).tick('UTC');
+  assertSilentRollback(f.store,'Hermes cron');
+  assert.doesNotMatch(updateStatus(f.store).reason||'',/could not save/i);
+  assert.deepEqual(readHermesUpdate(f.store).failed,JSON.parse(saved).failed);
+  assert.ok(fs.existsSync(readHermesUpdate(f.store).backup));
+  if(mode!=='later release')assert.deepEqual(f.calls,[]);
+  else assert.equal(readHermesUpdate(f.store).last.result,'updated');
  });
 });
 
@@ -382,18 +471,22 @@ test('a refused repair write leaves no partial attention records and preserves t
  assert.deepEqual(readNotices(f.store),[]);
  f.setClock('2026-11-07T04:15:00Z');
  f.calls.length=0;
- assert.match((await f.updater.tick('UTC')).reason,/could not save/);
+ assert.match((await f.updater.tick('UTC')).reason,/1.1.0 did not work here/);
+ assert.match(updateStatus(f.store).reason,/could not save/);
  assert.equal(readHermesUpdate(f.store).last.day,'2026-11-07');
  assert.deepEqual(f.store.list('notifications'),[]);
  assert.deepEqual(f.store.list('work_items'),[]);
- assert.deepEqual(f.calls,[]);
+ assert.equal(applied(f.calls),false);
+ assert.ok(!f.calls.some(call=>call.join(' ')==='hermes gateway stop'));
+ f.calls.length=0;
  fs.unlinkSync(blockedFolder);
  f.store.checkTargets=checkTargets;
  const reopened=new HermesUpdate({...f.updater});
  f.setClock('2026-11-08T04:15:00Z');
- assert.equal((await reopened.tick('UTC')).result,'rolled-back');
+ assert.equal((await reopened.tick('UTC')).result,'skipped');
  assertSilentRollback(f.store,'Hermes cron');
- assert.equal(readHermesUpdate(f.store).last.reason,'Hermes cron');
+ assert.match(readHermesUpdate(f.store).last.reason,/1.1.0 did not work here/);
+ assert.doesNotMatch(updateStatus(f.store).reason,/could not save/);
  assert.deepEqual(readHermesUpdate(f.store).failed,state.failed);
  assert.deepEqual(f.calls,[]);
  assert.equal((await reopened.runNow()).result,'checked');

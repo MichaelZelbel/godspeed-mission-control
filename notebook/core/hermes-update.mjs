@@ -38,13 +38,35 @@ export function foreignCheckout(source,getuid=()=>process.getuid?.()){
  try{return fs.statSync(source).uid!==uid;}catch{return false;}
 }
 
+const STATE_UNREADABLE='Godspeed could not read the Hermes update state.';
+const PUBLICATION_FAILED='Godspeed could not save the dashboard bell and repair item.';
+class UpdateStateError extends Error {
+ constructor(){super(STATE_UNREADABLE);}
+}
+
 export function readHermesUpdate(store){
- try{const value=JSON.parse(fs.readFileSync(path.join(store.state,UPDATE_FILE),'utf8'));return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return {};}
+ let text;
+ try{text=readRegularFile(path.join(store.state,UPDATE_FILE));}
+ catch(error){if(error.code==='ENOENT')return {};throw new UpdateStateError();}
+ try{
+  const state=JSON.parse(text);
+  if(!objectRecord(state))throw new UpdateStateError();
+  const pending=state.pendingNotices;
+  if(pending!==undefined&&(!objectRecord(pending)||Object.entries(pending).some(([version,notice])=>
+   !/^\d+\.\d+\.\d+$/.test(version)||!objectRecord(notice)||typeof notice.step!=='string'||
+   notice.output!==null&&typeof notice.output!=='string'
+  )))throw new UpdateStateError();
+  return state;
+ }catch{throw new UpdateStateError();}
 }
 
 export function updateStatus(store){
- const state=readHermesUpdate(store),last=state.last;
- return {enabled:state.enabled!==false,reason:state.reason||last?.reason||null,last:last?{at:last.at,result:last.result,version:last.version,reason:last.reason}:null};
+ let state;
+ try{state=readHermesUpdate(store);}
+ catch(error){if(!(error instanceof UpdateStateError))throw error;return {enabled:false,reason:STATE_UNREADABLE,last:null};}
+ const last=state.last;
+ const reason=Object.keys(state.pendingNotices||{}).length?PUBLICATION_FAILED:state.reason||last?.reason||null;
+ return {enabled:state.enabled!==false,reason,last:last?{at:last.at,result:last.result,version:last.version,reason:last.reason}:null};
 }
 
 const settingsState=state=>typeof state.enabled==='boolean'?{enabled:state.enabled}:{};
@@ -106,26 +128,40 @@ function schedulerInstant(value){
  return whole+Number(fraction||0)*1000;
 }
 
-function recoveryMayAdvance(job,at){
+function intervalCadence(value){
+ const minutes=typeof value==='number'||typeof value==='string'&&/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())?Number(value):NaN;
+ const cadence=minutes*60_000;
+ if(!Number.isFinite(cadence)||cadence<=0)throw Error('Invalid interval cadence');
+ return cadence;
+}
+
+function cronCadence(expr){
+ // Match fixed wall-clock schedules. The producer measures arbitrary expressions with croniter.
+ const fields=typeof expr==='string'?expr.trim().split(/\s+/):[];
+ if(fields.length!==5||!/^[0-5]?\d$/.test(fields[0])||fields.slice(2).some(field=>field!=='*'))return 0;
+ if(fields[1]==='*')return HOUR;
+ return /^(?:[01]?\d|2[0-3])$/.test(fields[1])?DAY:0;
+}
+
+function recoveryMayAdvance({job,cadence},at){
  if(job.state==='error')return true;
  if(job.quota_hold_until!=null&&schedulerInstant(job.quota_hold_until)>at)return false;
  const lastRun=schedulerInstant(job.last_run_at);
  const resumed=job.skip_missed_resumed_at==null?lastRun:schedulerInstant(job.skip_missed_resumed_at);
- // Hermes adds cadence and grace before rearming. Cron cadence depends on its
- // next two computed occurrences, so use the producer's minimum grace there.
- const minutes=job.schedule.kind==='interval'?Number(job.schedule.minutes):0;
- const cadence=Number.isFinite(minutes)&&minutes>0?minutes*60_000:0;
  const grace=Math.max(120_000,Math.min(Math.floor(cadence/2000)*1000,2*HOUR));
  return at-Math.max(lastRun,resumed)>cadence+grace;
 }
 
-function scheduledAgents(file){
+function readRegularFile(file){
  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NONBLOCK);
- let data;
  try{
-  if(!fs.fstatSync(fd).isFile())throw Error('Jobs list is not a regular file');
-  data=JSON.parse(fs.readFileSync(fd,'utf8'));
+  if(!fs.fstatSync(fd).isFile())throw Error('Expected a regular file');
+  return fs.readFileSync(fd,'utf8');
  }finally{fs.closeSync(fd);}
+}
+
+function scheduledAgents(file){
+ const data=JSON.parse(readRegularFile(file));
  const jobs=Array.isArray(data)?data:data?.jobs;
  if(!Array.isArray(jobs)&&!objectRecord(jobs))throw Error('Invalid jobs list');
  const entries=Array.isArray(jobs)?jobs.map(job=>[null,job]):Object.entries(jobs);
@@ -145,10 +181,11 @@ function scheduledAgents(file){
    throw Error('Invalid job schedule kind');
   }
   if(state==='error'&&kind==='once')continue;
+  const cadence=kind==='interval'?intervalCadence(job.schedule.minutes):0;
   upcoming.push(schedulerInstant(job.next_run_at));
   if(recurring&&job.pending_slot!=null)upcoming.push(schedulerInstant(job.pending_slot.scheduled_at));
   // Hermes can rearm a failed recurring job earlier than its stored next run.
-  if(recurring&&(state==='error'||job.last_status==='error'))recoverable.push(job);
+  if(recurring&&(state==='error'||job.last_status==='error'))recoverable.push({job,cadence:kind==='cron'?cronCadence(job.schedule.expr):cadence});
  }
  return {active,upcoming,recoverable};
 }
@@ -179,14 +216,17 @@ function scheduledUpdateReason(home,now){
  return null;
 }
 
-function attentionRecord(store,type,baseId,version,legacyMatch=()=>false){
+function attentionRecord(store,type,baseId,kind,version){
+ const prefix=(type==='work_items'?'hermes-update-repair':kind)+'-'+version+'-';
  const records=store.list(type,{removed:true});
- const existing=records.find(record=>!record.removed_at&&
-  (record.metadata?.hermes_update_version===version||legacyMatch(record)));
+ const live=records.filter(record=>!record.removed_at);
+ const existing=live.find(record=>String(record.uid).startsWith(prefix))||live.find(record=>
+  record.kind===kind&&(record.metadata?.hermes_update_version===version||type==='notifications'&&answersTo(record,baseId))
+ );
  if(existing)return {id:existing.id,existing};
  let id=baseId;
  for(let suffix=2;records.some(record=>answersTo(record,id));suffix++)id=baseId+'-'+suffix;
- return {id};
+ return {id,uid:prefix+randomUUID()};
 }
 
 export class HermesUpdate{
@@ -239,24 +279,25 @@ export class HermesUpdate{
  }
  notice({version,step,rollback}){
   const id='hermes-update-'+version;
-  if(rollback)this.store.transaction(store=>{
-   const kind='hermes-update-rolled-back';
-   const bell=attentionRecord(store,'notifications',id,version,record=>record.id===id&&record.kind===kind);
-   const repair=attentionRecord(store,'work_items','repair-'+id,version);
-   const metadata={hermes_update_version:version};
+  this.store.transaction(store=>{
+   const kind=rollback?'hermes-update-rolled-back':'hermes-update-reinstall';
+   const bell=attentionRecord(store,'notifications',id,kind,version);
    store.commit([store.prepare('notifications',{
-    id:bell.id,status:'pending',kind,title:'A Hermes update was undone',
-    body:`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`,
-    link:'/dashboard/settings#assistant-update',metadata:{...bell.existing?.metadata,...metadata}
+    id:bell.id,uid:bell.uid,status:'pending',is_read:false,kind,
+    title:rollback?'A Hermes update was undone':'A Hermes update may not have recovered',
+    body:rollback?`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`:
+     `Hermes ${version} did not pass its ${step} check and could not be put back. Run the Hermes installer again.`,
+    link:'/dashboard/settings#assistant-update'
    },bell.existing)]);
+   if(!rollback)return;
+   const repair=attentionRecord(store,'work_items','repair-'+id,'repair',version);
    if(repair.existing)store.guardRecord(repair.existing);
    else store.save('work_items',{
-    id:repair.id,kind:'repair',state:'needs_review',title:`Review the failed Hermes ${version} update`,
+    id:repair.id,uid:repair.uid,kind:'repair',state:'needs_review',title:`Review the failed Hermes ${version} update`,
     error:`Hermes ${version} did not pass its ${step} check.`,check:'A later Hermes update passes validation.',
-    allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3,metadata
+    allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3
    });
   });
-  else this.store.save('notifications',{id,status:'pending',kind:'hermes-update-reinstall',title:'A Hermes update may not have recovered',body:`Hermes ${version} did not pass its ${step} check and could not be put back. Run the Hermes installer again.`,link:'/dashboard/settings#assistant-update'});
  }
  settleRestoredUpdates(){for(const bell of this.store.list('notifications').filter(entry=>entry.kind==='hermes-update-rolled-back'&&entry.status==='pending'))this.store.save('notifications',{id:bell.id,status:'resolved',resolved_at:this.now().toISOString()});}
  backupFile(){return path.join(this.descriptor.home,'backups','godspeed-pre-update-'+randomUUID()+'.zip');}
@@ -281,7 +322,9 @@ export class HermesUpdate{
  }
  async runNow({timezone}={}){
   if(this.running)return {result:'skipped',reason:'A Hermes update is already running.'};
-  const state=this.state();if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
+  let state;
+  try{state=this.state();}catch(error){if(!(error instanceof UpdateStateError))throw error;return {result:'failed',reason:STATE_UNREADABLE};}
+  if(state.enabled===false&&!Object.keys(state.pendingNotices||{}).length)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   if(fs.existsSync(path.join(this.store.state,'workspace.lock')))return {result:'skipped',reason:'Another Godspeed process is using this workspace.'};
   const release=this.lifecycle?.acquire('assistant update');if(this.lifecycle&&!release)return {result:'skipped',reason:'Godspeed is still handling a chat or routine.'};
   const lock=path.join(this.store.state,'hermes-update.lock');let fd;
@@ -294,23 +337,45 @@ export class HermesUpdate{
     fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');fs.writeFileSync(fd,String(process.pid));interrupted=true;
    }catch{release?.();return {result:'skipped',reason:'A Hermes update is already running.'};}
   }
-  this.running=this.runTransaction({interrupted,timezone}).catch(error=>this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)}));
+  this.running=this.runTransaction({interrupted,timezone}).catch(error=>{
+   if(error instanceof UpdateStateError)return {result:'failed',reason:STATE_UNREADABLE};
+   return this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)});
+  });
   try{return await this.running;}finally{this.running=null;try{fs.closeSync(fd);}catch{}try{fs.unlinkSync(lock);}catch{}release?.();}
  }
  async tick(timezone){
   const now=this.now(),parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:timezone||'UTC',hour:'2-digit',minute:'2-digit',year:'numeric',month:'2-digit',day:'2-digit',hourCycle:'h23'}).formatToParts(now).filter(part=>part.type!=='literal').map(part=>[part.type,part.value])),day=`${parts.year}-${parts.month}-${parts.day}`;
-  if(parts.hour<'04'||parts.hour==='04'&&parts.minute<'15'||this.state().last?.day===day)return null;
-  const result=await this.runNow({timezone});this.commit(state=>{const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};return {...state,last:{...last,day}};});return result;
+  if(parts.hour<'04'||parts.hour==='04'&&parts.minute<'15')return null;
+  try{
+   if(this.state().last?.day===day)return null;
+   const result=await this.runNow({timezone});
+   if(result?.reason===STATE_UNREADABLE)return result;
+   this.commit(state=>{
+    const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};
+    return {...state,last:{...last,day}};
+   });
+   return result;
+  }catch(error){if(!(error instanceof UpdateStateError))throw error;return {result:'failed',reason:STATE_UNREADABLE};}
  }
- retryRollbackNotice(last){
-  const {pendingNotice,...rest}=last;
-  try{this.notice({...pendingNotice,rollback:true});}
-  catch{return last;}
-  return this.commit(state=>({...state,last:{...rest,reason:pendingNotice.step,output:pendingNotice.output}})).last;
+ publishRollbackNotice(version,notice){
+  try{this.notice({version,step:notice.step,rollback:true});}
+  catch(error){return failure({step:'rollback records',result:{error}}).output;}
+  this.commit(state=>{
+   const pendingNotices={...state.pendingNotices};
+   delete pendingNotices[version];
+   const last=state.last?.result==='rolled-back'&&state.last.at===state.failed?.[version]
+    ?{...state.last,reason:notice.step,output:notice.output}:state.last;
+   return {...state,pendingNotices,last};
+  });
+  return null;
  }
  async runTransaction({interrupted=false,timezone}={}){
-  const last=this.state().last;
-  if(last?.pendingNotice)return this.retryRollbackNotice(last);
+  const state=this.state(),pending=Object.entries(state.pendingNotices||{});
+  if(pending.length){
+   const refusals=pending.map(([version,notice])=>this.publishRollbackNotice(version,notice));
+   if(!interrupted&&refusals.every(error=>error===null))return this.state().last;
+  }
+  if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   const eligible=await this.eligibility();if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
   const before=await this.command(eligible.executable,['--version']);const installed=versionOf(before.stdout);if(before.code!==0||!installed)return this.record({result:'skipped',reason:'Hermes did not report its installed version.'});
   if(interrupted){
@@ -332,7 +397,8 @@ export class HermesUpdate{
   const moved=await this.movedAt(eligible.source);
   if(moved&&dayIn(moved,timezone)===dayIn(this.now(),timezone))return this.record({result:'skipped',version:installed,reason:'Hermes was installed or changed today; it is checked for an update tomorrow at 04:15.'});
   const listed=await this.releases();if(listed.error)return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error:listed.error}}).output});
-  let decision,target;try{decision=releaseDecision(listed.releases,installed,this.now().getTime(),this.state().failed,this.tested());target=decision.target;}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
+  const failed=this.state().failed;
+  let decision,target;try{decision=releaseDecision(listed.releases,installed,this.now().getTime(),failed,this.tested());target=decision.target;}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
   if(!target)return this.record({result:'skipped',version:installed,reason:decision.reason||'No eligible stable Hermes release is ready.'});
   const preview=await this.command(eligible.executable,['update','--check'],{cwd:eligible.source});if(preview.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not check its stable release.',detail:failure({step:'update check',result:preview}).output});
   if(versionOf(preview.stdout)!==target.version)return this.record({result:'skipped',version:installed,reason:'Hermes did not offer the eligible stable release.'});
@@ -352,18 +418,27 @@ export class HermesUpdate{
   if(rolledBack){
    const restored=await this.validate({expect:installed,ai:checked.step!=='AI probe'});
    if(restored.ok){
-    this.removeOlderBackup(this.state().backup,backup.file);
-    let reason=checked.step,detail=checked.output,pendingNotice;
-    try{this.notice({version:target.version,step:checked.step,rollback:true});}
-    catch(error){
-     pendingNotice={version:target.version,step:checked.step,output:checked.output||null};
-     reason=checked.step+' failed. Godspeed could not save the dashboard bell and repair item.';
-     detail=[detail,failure({step:'rollback records',result:{error}}).output].filter(Boolean).join('\n').slice(-2000);
-    }
-    return this.record({result:'rolled-back',version:installed,failed:target.version,reason,detail,backup:backup.file,pendingNotice});
+    const previousBackup=this.state().backup;
+    const pendingNotice={step:checked.step,output:checked.output||null};
+    const reason=checked.step+' failed. '+PUBLICATION_FAILED;
+    const result=this.record({result:'rolled-back',version:installed,failed:target.version,reason,detail:checked.output,backup:backup.file,pendingNotice});
+    this.removeOlderBackup(previousBackup,backup.file);
+    const publicationError=this.publishRollbackNotice(target.version,pendingNotice);
+    if(publicationError===null)return this.state().last;
+    const output=[result.output,publicationError].filter(Boolean).join('\n').slice(-2000);
+    return this.commit(state=>({...state,last:{...state.last,output}})).last;
    }
   }
   this.removeOlderBackup(this.state().backup,backup.file);this.notice({version:target.version,step:checked.step,rollback:false});return this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
  }
- record({result,version,failed,reason,detail,backup,pendingNotice}){const at=this.now().toISOString(),next=this.commit(state=>({...state,...(backup?{backup}:{}),last:{at,result,version,reason:reason||null,output:detail||null,...(pendingNotice?{pendingNotice}:{})},...(failed?{failed:{...(state.failed||{}),[failed]:at}}:{})}));return next.last;}
+ record({result,version,failed,reason,detail,backup,pendingNotice}){
+  const at=this.now().toISOString();
+  return this.commit(state=>({
+   ...state,
+   ...(backup?{backup}:{}),
+   last:{at,result,version,reason:reason||null,output:detail||null},
+   ...(pendingNotice?{pendingNotices:{...state.pendingNotices,[failed]:pendingNotice}}:{}),
+   ...(failed?{failed:{...state.failed,[failed]:at}}:{})
+  })).last;
+ }
 }
