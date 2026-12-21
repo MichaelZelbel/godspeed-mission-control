@@ -1,0 +1,73 @@
+name: Tag the public server image
+# When a release stops being a pre-release (the release step's promotion marks it Latest), the
+# server image that release was tested with gets two more names: its version (2.0.0) and
+# `stable`. The image is the one the release's stage file names, by digest: it is tagged where it
+# is in the registry, never rebuilt, so the name points at exactly the tested thing.
+#
+# `:latest` of this package is not touched here: today it is the older terminal set-up image
+# (docker.yml), and moving it would change what existing readers pull.
+#
+# Run by hand for a tag when the event did not fire: Actions, "Tag the public server image", with
+# the release's tag (candidate/2.0.0).
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, for example candidate/2.0.0
+        required: true
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: tag-public-image
+  cancel-in-progress: false
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/michaelzelbel/godspeed-mission-control
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: The release is a real release, not a pre-release or a draft
+        if: github.event_name == 'release'
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          DRAFT: ${{ github.event.release.draft }}
+        run: |
+          [ "$PRERELEASE" = false ] && [ "$DRAFT" = false ] || { echo "The release $TAG is still a pre-release or a draft; nothing is tagged."; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Read the image the release names
+        id: stage
+        run: |
+          set -euo pipefail
+          case "$TAG" in candidate/*) ;; *) echo "$TAG is not a candidate tag."; exit 1 ;; esac
+          version=$(jq -r .version stage.json)
+          image=$(jq -r .serverEditions.server.image stage.json)
+          [ "$version" = "${TAG#candidate/}" ] || { echo "stage.json at $TAG says $version, not ${TAG#candidate/}."; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "$version is not a version."; exit 1; }
+          [[ "$image" =~ ^${IMAGE}@sha256:[0-9a-f]{64}$ ]] || { echo "The image $image is not this package by digest."; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag it with its version and stable
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          SOURCE: ${{ steps.stage.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:stable" "$SOURCE"
+          for name in "$VERSION" stable; do
+            got=$(docker buildx imagetools inspect "$IMAGE:$name" --format '{{.Manifest.Digest}}')
+            [ "$got" = "${SOURCE#*@}" ] || { echo "$IMAGE:$name is $got, not ${SOURCE#*@}."; exit 1; }
+          done
+          printf 'Tagged `%s` as `%s` and `stable`.\n' "$SOURCE" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
