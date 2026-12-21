@@ -1539,30 +1539,70 @@ def notebook_runs_here(godspeed):
     return os.path.exists(os.path.join(godspeed, ".godspeed", "sync-config.json"))
 
 
-def ask_notebook(query, limit):
+def _text(v):
+    """A notebook field as plain text: strings and numbers are kept, anything else is empty."""
+    if isinstance(v, bool) or v is None:
+        return ""
+    if isinstance(v, (str, int, float)):
+        return str(v)
+    return ""
+
+
+def ask_notebook(query, limit, deadline=8.0):
     """Ask the notebook on this computer for past chats, by words and meaning.
 
-    Returns (rows, mode), or None when it does not answer within 8 seconds or answers badly.
-    Standard library only; any failure means the caller searches the files instead."""
+    Returns (rows, mode), or None when it does not answer within `deadline` seconds in total,
+    answers with an error or something unreadable. Standard library only. The request never
+    goes through a proxy (it is a local program) and never follows a redirect."""
+    import threading
+    import urllib.error
     import urllib.parse
     import urllib.request
-    base = re.sub(r"/mcp/?$", "", os.environ.get("GODSPEED_NOTEBOOK_URL")
-                  or "http://127.0.0.1:47831/mcp")
-    url = "%s/api/search?types=past_chats&limit=%d&q=%s" % (
-        base, max(limit * 2, 20), urllib.parse.quote(query))
-    try:
-        with urllib.request.urlopen(url, timeout=8) as resp:
-            if resp.status != 200:
-                return None
-            body = json.loads(resp.read().decode("utf-8", errors="replace"))
-        data = body.get("data")
-        if not isinstance(data, list):
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
             return None
-        rows = [d for d in data if isinstance(d, dict) and d.get("type") == "past_chats"]
-        mode = body.get("mode") if body.get("mode") in ("words", "words and meaning") else "words"
-        return rows, mode
-    except Exception:
+
+    out = {}
+
+    def work():
+        try:
+            base = re.sub(r"/mcp/?$", "", os.environ.get("GODSPEED_NOTEBOOK_URL")
+                          or "http://127.0.0.1:47831/mcp")
+            url = "%s/api/search?types=past_chats&limit=%d&q=%s" % (
+                base, max(limit * 2, 20),
+                urllib.parse.quote(query.encode("utf-8", "replace")))
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+            with opener.open(url, timeout=deadline) as resp:
+                if resp.status != 200:
+                    return
+                raw = resp.read(8 * 1024 * 1024)
+            body = json.loads(raw.decode("utf-8", errors="replace"))
+            data = body.get("data")
+            if not isinstance(data, list):
+                return
+            rows = []
+            for d in data:
+                if not isinstance(d, dict) or d.get("type") != "past_chats":
+                    continue
+                rid = d.get("id")
+                if not isinstance(rid, str) or not rid:
+                    continue
+                rows.append({"id": rid, "title": _text(d.get("title")),
+                             "snippet": _text(d.get("snippet")), "at": _text(d.get("at")),
+                             "machine": _text(d.get("machine")), "tool": _text(d.get("tool")),
+                             "project": _text(d.get("project"))})
+            mode = "words and meaning" if body.get("mode") == "words and meaning" else "words"
+            out["answer"] = (rows, mode)
+        except Exception:
+            return
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(deadline)
+    if t.is_alive():
         return None
+    return out.get("answer")
 
 
 def library_hits(godspeed, low):
@@ -1583,40 +1623,40 @@ def print_library(lib, limit):
     print("")
 
 
-def print_notebook_hits(godspeed, rows, limit):
-    """Today's format. The question and answer snippet come from the local archive row (found
-    by id); a row that is not here is shown with the notebook's title and snippet."""
-    wanted = set(r.get("id") for r in rows[:limit] if r.get("id"))
-    local = {}
-    if wanted:
-        for r in all_rows(godspeed):
-            if r.get("id") in wanted:
-                local[r["id"]] = r
-    for nb in rows[:limit]:
-        r = local.get(nb.get("id"))
-        src = r if r else nb
-        when = (src.get("at") or "")[:10] or "undated"
-        where = "%s/%s" % (src.get("machine", "?"), src.get("tool", "?"))
-        proj = src.get("project")
-        print("\n  %s  %s%s" % (when, where, "  [%s]" % proj if proj else ""))
-        if r:
-            txt = " ".join(r.get("text", "").split())
-            if len(txt) > 240:
-                txt = txt[:237] + "..."
-            print("  Q: %s" % txt)
-            ans = " ".join(r.get("answer", "").split())
-            snip = " ".join(str(nb.get("snippet") or "").replace("[", "").replace("]", "").split())
-            if snip:
-                print("  A: %s" % snip)
-            elif ans:
-                print("  A: %s%s" % (ans[:240], "..." if len(ans) > 240 else ""))
-        else:
-            print("  Q: %s" % " ".join(str(nb.get("title") or "").split())[:240])
-            snip = " ".join(str(nb.get("snippet") or "").replace("[", "").replace("]", "").split())
-            if snip and snip != nb.get("title"):
-                print("  A: %s" % snip)
-    if len(rows) > limit:
-        print("\n(%d more; add --limit N)" % (len(rows) - limit))
+def answer_snippet(ans, low):
+    """A piece of what the AI said: around the first matched word, else the start of it."""
+    ansl = ans.lower()
+    hit_term = next((x for x in low if x in ansl), None)
+    if hit_term:
+        i = ansl.find(hit_term)
+        start, end = max(0, i - 120), min(len(ans), i + len(hit_term) + 120)
+    else:
+        start, end = 0, min(len(ans), 240)
+    snip = " ".join(ans[start:end].split())
+    return "%s%s%s" % ("..." if start > 0 else "", snip, "..." if end < len(ans) else "")
+
+
+def print_hit(r, low, nb=None):
+    """One hit in today's format. r is the local archive row; nb the notebook row, when the
+    row is not on this computer (then only what the notebook said is shown, labelled so)."""
+    src = r if r else nb
+    when = (src.get("at") or "")[:10] or "undated"
+    where = "%s/%s" % (src.get("machine") or "?", src.get("tool") or "?")
+    proj = src.get("project")
+    print("\n  %s  %s%s" % (when, where, "  [%s]" % proj if proj else ""))
+    if r:
+        txt = " ".join(r.get("text", "").split())
+        if len(txt) > 240:
+            txt = txt[:237] + "..."
+        print("  Q: %s" % txt)
+        ans = r.get("answer", "")
+        if ans:
+            print("  A: %s" % answer_snippet(ans, low))
+    else:
+        print("  Chat: %s" % " ".join((nb.get("title") or "").split())[:240])
+        snip = " ".join((nb.get("snippet") or "").replace("[", "").replace("]", "").split())
+        if snip:
+            print("  Match: %s" % snip)
 
 
 def cmd_search(godspeed, terms, limit):
@@ -1632,29 +1672,15 @@ def cmd_search(godspeed, terms, limit):
     low = words or [t.lower() for t in terms]
     lib = library_hits(godspeed, [t.lower() for t in terms])
 
-    how = "files"
-    note = ""
+    nb_rows, nb_mode, note = [], None, ""
     if notebook_runs_here(godspeed):
         ans = ask_notebook(" ".join(low), limit)
         if ans is None:
-            note = "the notebook did not answer, so this searched the files"
-        elif ans[0]:
-            rows, mode = ans
-            if mode == "words and meaning":
-                print("Searched by words and meaning.")
-            else:
-                print("Searched by words only (meaning search is not connected).")
-            if lib:
-                print("")
-                print_library(lib, limit)
-            print("THINGS YOU TYPED (%d match, showing %d):" % (len(rows), min(limit, len(rows))))
-            print_notebook_hits(godspeed, rows, limit)
-            return 0
+            note = "the notebook did not answer, so the files were searched"
         else:
-            how = "notebook"
-            note = "the notebook found nothing; the files were searched as well"
-            if ans[1] == "words and meaning":
-                how = "notebook-meaning"
+            nb_rows, nb_mode = ans
+            if not nb_rows:
+                note = "the notebook found nothing"
 
     hits, total = [], 0
     for r in all_rows(godspeed):
@@ -1663,13 +1689,20 @@ def cmd_search(godspeed, terms, limit):
         n = sum(1 for x in low if x in hay)
         if n:
             hits.append((n, hay.count(low[0]), r))
+    hits.sort(key=lambda h: (-h[0], -h[1], h[2].get("at", "")))
 
-    if how.startswith("notebook"):
-        searched = "by words and meaning" if how == "notebook-meaning" else "by words only"
-    else:
-        searched = "by words only"
-    if not hits and not lib:
-        print("Searched %s: nothing you have typed to any AI matches %s." % (searched, " + ".join(low)))
+    nb_ids = set(r["id"] for r in nb_rows)
+    extra = [h for h in hits if h[2].get("id") not in nb_ids]
+    nb_label = "by words and meaning" if nb_mode == "words and meaning" else \
+        "by words only (meaning search is not connected)"
+
+    if not nb_rows and not extra and not lib:
+        if nb_mode == "words and meaning":
+            print("Searched the notebook by words and meaning and the files by words only: "
+                  "nothing you have typed to any AI matches %s." % " + ".join(low))
+        else:
+            print("Searched the files by words only: nothing you have typed to any AI "
+                  "matches %s." % " + ".join(low))
         if note:
             print("(%s.)" % note)
         print("That only means these words are not in what has been saved so far, in %s." % godspeed)
@@ -1678,35 +1711,27 @@ def cmd_search(godspeed, terms, limit):
         print("`mc-prompt-archive archive` there.")
         return 0
 
-    print("Searched the files %s%s." % (searched if how != "files" else "by words only",
-                                         " (" + note + ")" if note else ""))
+    if nb_mode is not None and nb_rows:
+        print("Searched %s%s." % (nb_label, "; the files were searched by words only as well"
+                                  if extra else ""))
+    else:
+        print("Searched the files by words only%s." % (" (%s)" % note if note else ""))
     if lib:
+        print("")
         print_library(lib, limit)
 
-    hits.sort(key=lambda h: (-h[0], -h[1], h[2].get("at", "")))
-    print("THINGS YOU TYPED (%d of %d match, showing %d):"
-          % (len(hits), total, min(limit, len(hits))))
-    for _n, _c, r in hits[:limit]:
-        when = (r.get("at") or "")[:10] or "undated"
-        where = "%s/%s" % (r.get("machine", "?"), r.get("tool", "?"))
-        txt = " ".join(r.get("text", "").split())
-        if len(txt) > 240:
-            txt = txt[:237] + "..."
-        print("\n  %s  %s%s" % (when, where, "  [%s]" % r["project"] if r.get("project") else ""))
-        print("  Q: %s" % txt)
-        # When the hit is in what the AI SAID, show that piece too, marked A:, or the
-        # result would show a prompt with no visible reason it matched.
-        ans = r.get("answer", "")
-        ansl = ans.lower()
-        hit_term = next((x for x in low if x in ansl), None)
-        if hit_term:
-            i = ansl.find(hit_term)
-            start, end = max(0, i - 120), min(len(ans), i + len(hit_term) + 120)
-            snip = " ".join(ans[start:end].split())
-            print("  A: %s%s%s" % ("..." if start > 0 else "", snip,
-                                   "..." if end < len(ans) else ""))
-    if len(hits) > limit:
-        print("\n(%d more; add --limit N)" % (len(hits) - limit))
+    local = {}
+    wanted = set(r["id"] for r in nb_rows[:limit])
+    if wanted:
+        for r in all_rows(godspeed):
+            if r.get("id") in wanted:
+                local[r["id"]] = r
+    shown = [(local.get(r["id"]), r) for r in nb_rows] + [(h[2], None) for h in extra]
+    print("THINGS YOU TYPED (%d found, showing %d):" % (len(shown), min(limit, len(shown))))
+    for r, nb in shown[:limit]:
+        print_hit(r, low, nb)
+    if len(shown) > limit:
+        print("\n(%d more; add --limit N)" % (len(shown) - limit))
     return 0
 
 
