@@ -194,7 +194,12 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  }
  if(kind&&!done&&!result){
   query=notebookQuery(store,env);notices=[];
-  done=await write({withoutAI:{kind,provider:PERSON_FIXABLE.has(kind)?providerLabel(store.root,env):null}});
+  try{done=await write({withoutAI:{kind,provider:PERSON_FIXABLE.has(kind)?providerLabel(store.root,env):null}});}
+  catch(error){
+   if(unavailableDates===undefined||error?.unavailableDates!==undefined)throw error;
+   const reason=String(error?.message||error).split(/\r?\n/)[0].slice(0,140);
+   throw Error('The brief could not be saved after a date read failure: '+unavailableDates.slice(0,140)+'. '+reason,{cause:error});
+  }
   if(result)result={...result,without_ai:kind};
  }
  if(done)return done;

@@ -157,3 +157,20 @@ test('rehearsal rejects an unreadable deadline snapshot with the cause intact',a
   error=>error.unavailableDates===cause&&error.message.includes(cause));
  assert.equal(sentNotes(store).length,0);
 });
+
+test('the terminal routine error keeps the date read cause when the fallback also fails',async t=>{
+ const {root,store}=workspace(t),dateCause='Fictional date read failure',saveCause='Fictional fallback receipt failure';
+ let finalCheck=false,readFailed=false;
+ const rows=QueryService.prototype.rows,save=Store.prototype.saveAsync;
+ t.mock.method(QueryService.prototype,'rows',function(table,...rest){
+  if(table==='deadlines'&&this.store.root===root&&this.snapshotDepth&&finalCheck){readFailed=true;throw Error(dateCause);}
+  return rows.call(this,table,...rest);
+ });
+ t.mock.method(Store.prototype,'saveAsync',function(table,record,...rest){
+  if(this.root===root&&table==='job_receipts'&&record.kind==='brief-final-check')finalCheck=true;
+  if(this.root===root&&readFailed&&table==='job_receipts'&&record.kind==='brief-without-ai')throw Error(saveCause);
+  return save.call(this,table,record,...rest);
+ });
+ await assert.rejects(runMorningBrief({root,withoutAI:'no-ai'}),error=>error.message.includes(dateCause)&&error.cause?.message===saveCause);
+ assert.equal(sentNotes(store).length,0);
+});
