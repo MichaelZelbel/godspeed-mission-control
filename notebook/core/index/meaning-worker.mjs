@@ -1,5 +1,6 @@
 import {parentPort, workerData} from 'node:worker_threads';
 import {DatabaseSync} from 'node:sqlite';
+import {PAST_CHATS} from './past-chats.mjs';
 
 // This connection never writes. Loading and comparing the large vector set
 // belongs to this thread, so even its first disk read cannot stop the browser.
@@ -24,11 +25,12 @@ function load(space) {
   }
   documents = next; model = space; loads++;
 }
-function search({space, vector, limit, allowed}) {
+// skip: a uid prefix left out (past chats, when their type was not asked for).
+function search({space, vector, limit, allowed, skip}) {
   load(space);
   const permitted = allowed ? new Set(allowed) : null, best = [];
   for (const [uid, passages] of documents) {
-    if (permitted && !permitted.has(uid)) continue;
+    if (permitted && !permitted.has(uid) || skip && uid.startsWith(skip)) continue;
     let score = -Infinity;
     for (const passage of passages) {
       if (passage.length !== vector.length) continue;
@@ -39,11 +41,14 @@ function search({space, vector, limit, allowed}) {
   }
   return best.sort((a, b) => b.similarity - a.similarity).slice(0, limit);
 }
+// The type is looked at before the text (CROSS JOIN keeps that order), so the
+// text of a kind not searched for is never read. Without types every kind but
+// past chats (search.mjs, typeClause).
 function insideWords({words, types, limit}) {
-  const filter = types?.length ? ' AND d.type IN (' + types.map(() => '?').join(',') + ')' : '';
+  const filter = types?.length ? ' AND d.type IN (' + types.map(() => '?').join(',') + ')' : ' AND d.type <> ?', args = types?.length ? types : [PAST_CHATS];
   const like = words.map(() => "(docs_fts.title || ' ' || docs_fts.body) LIKE ? ESCAPE '\\'").join(' AND ');
-  return db.prepare(`SELECT d.uid, d.type, d.id, d.title, 0 AS rank FROM docs_fts JOIN docs d ON d.rowid=docs_fts.rowid WHERE ${like}${filter} LIMIT ?`)
-    .all(...words.map(word => '%' + word.replace(/[\\%_]/g, '\\$&') + '%'), ...(types || []), limit);
+  return db.prepare(`SELECT d.uid, d.type, d.id, d.title, 0 AS rank FROM docs d CROSS JOIN docs_fts ON docs_fts.rowid=d.rowid WHERE ${like}${filter} LIMIT ?`)
+    .all(...words.map(word => '%' + word.replace(/[\\%_]/g, '\\$&') + '%'), ...args, limit);
 }
 parentPort.on('message', message => {
   const {id, kind} = message;

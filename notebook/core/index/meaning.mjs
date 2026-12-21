@@ -4,6 +4,7 @@ import {hash} from '../records/store.mjs';
 import {QueryService} from '../query.mjs';
 import {visibleRows} from '../visibility.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
+import {PAST_CHATS,PAST_CHAT_PREFIX,meaningText} from './past-chats.mjs';
 
 // Search by meaning, as an optional plug. Any service that answers the
 // OpenAI-style POST <address>/embeddings works: OpenRouter, OpenAI, a local
@@ -12,7 +13,9 @@ import {MeaningWorker} from './meaning-worker-client.mjs';
 // the notes whenever the model changes, so they never hold anything the
 // notebook does not. Without a connection, search stays word-only and says so.
 
-// What is embedded: the things a person asks about.
+// What is embedded: the things a person asks about. The owner's past chats
+// (past-chats.mjs) are embedded too, as items of their own; they are no records,
+// so no record visibility applies to them.
 export const MEANING_TYPES = new Set(['notes', 'contacts', 'moments', 'entities', 'claims', 'collection_items', 'media_analysis', 'note_chunks', 'contact_topics']);
 const CHUNK = 1500, OVERLAP = 200, MAX_CHUNKS = 40, BATCH = 64;
 
@@ -123,12 +126,12 @@ export class VectorStore {
     return this.cache = {model, dim, matrix, uids};
   }
   // The documents whose passages are nearest to the query, best passage per document.
-  search(model, query, {limit = 50, uids = null} = {}) {
+  search(model, query, {limit = 50, uids = null, skip = null} = {}) {
     const {dim, matrix, uids: owners} = this.load(model);
     if (!dim || query.length !== dim) return [];
     const best = new Map();
     for (let i = 0; i < owners.length; i++) {
-      if (uids && !uids.has(owners[i])) continue;
+      if (uids && !uids.has(owners[i]) || skip && owners[i].startsWith(skip)) continue;
       let s = 0; const o = i * dim; for (let d = 0; d < dim; d++) s += matrix[o + d] * query[d];
       if (!(best.get(owners[i]) >= s)) best.set(owners[i], s);
     }
@@ -172,15 +175,24 @@ export class MeaningIndex {
   // every 20 seconds, on the thread that answers the browser; on a busy
   // machine the dashboard waited 50 seconds for a page.
   documents() {
-    // Mission Control's own files too, never the verbatim prompt archive or the assistant's state.
+    // Mission Control's own files too, never the verbatim prompt archive or the
+    // assistant's state as whole files. The archive's exchanges come one by one,
+    // as past chats.
     const shared = this.shared();
-    return this.index.db.prepare(`SELECT d.rowid, d.uid, d.type, d.digest FROM docs d WHERE d.type IN (${[...MEANING_TYPES].map(() => '?').join(',')}) OR (d.type='workspace_file' AND d.id NOT LIKE 'prompts/%' AND d.id NOT LIKE 'assistant-state/%')`).all(...MEANING_TYPES).filter(d => d.type === 'workspace_file' || shared.has(d.uid));
+    return this.index.db.prepare(`SELECT d.rowid, d.uid, d.type, d.digest FROM docs d WHERE d.type IN (${[...MEANING_TYPES].map(() => '?').join(',')}) OR d.type=? OR (d.type='workspace_file' AND d.id NOT LIKE 'prompts/%' AND d.id NOT LIKE 'assistant-state/%')`).all(...MEANING_TYPES, PAST_CHATS).filter(d => d.type === 'workspace_file' || d.type === PAST_CHATS || shared.has(d.uid));
   }
-  text(doc) { return this.index.db.prepare('SELECT title, body FROM docs_fts WHERE rowid=?').get(doc.rowid) || {}; }
+  text(doc) {
+    const text = this.index.db.prepare('SELECT title, body FROM docs_fts WHERE rowid=?').get(doc.rowid) || {};
+    if (doc.type !== PAST_CHATS || !text.body) return text;
+    const row = this.index.db.prepare('SELECT question_length FROM chat_rows WHERE uid=?').get(doc.uid);
+    return {title: text.title, body: meaningText(text.body, row?.question_length)};
+  }
   pending() {
     const have = this.vectors.digests(this.space), docs = this.documents();
     const live = new Set(docs.map(d => d.uid)), stale = [...have.keys()].filter(uid => !live.has(uid));
-    return {todo: docs.filter(d => have.get(d.uid) !== d.digest && !this.empty.has(d.uid + '\0' + d.digest)), stale, total: docs.length};
+    // A new note is embedded before the backlog of past chats a first connection brings.
+    const todo = docs.filter(d => have.get(d.uid) !== d.digest && !this.empty.has(d.uid + '\0' + d.digest)).sort((a, b) => (a.type === PAST_CHATS) - (b.type === PAST_CHATS));
+    return {todo, stale, total: docs.length};
   }
   // One round: remove vectors of documents gone, embed up to `budget` passages.
   async step({budget = 512, signal} = {}) {
@@ -234,7 +246,8 @@ export class MeaningIndex {
     const vector = await this.queryVector(String(text).slice(0, 2000), {signal});
     this.checkSize([vector]);
     const allowed = types?.length ? new Set(this.index.db.prepare(`SELECT uid FROM docs WHERE type IN (${types.map(() => '?').join(',')})`).all(...types).map(r => r.uid)) : null;
-    return this.worker.search(this.space, vector, {limit, uids: allowed, signal});
+    // Past chats are found only when their type is asked for.
+    return this.worker.search(this.space, vector, {limit, uids: allowed, skip: allowed ? null : PAST_CHAT_PREFIX, signal});
   }
   close() {this.closed = true; this.abort.abort(); this.index.meaningWorkers?.delete(this.worker); return this.worker.close();}
 }
