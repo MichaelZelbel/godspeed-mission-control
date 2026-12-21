@@ -9,7 +9,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {createRequire} from 'node:module';
 import {Store} from '../core/records/store.mjs';import {QueryService} from '../core/query.mjs';import {Domains} from '../core/domains.mjs';
 import {personalOperation} from '../core/personal-operations.mjs';import {dueCommand,dueRows,localDay} from '../core/native-due.mjs';
-import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing} from '../core/briefing.mjs';
+import {remind,deadlineLive} from '../core/deadline-reminders.mjs';import {readNotices} from '../core/notices.mjs';import {briefing,SOURCES_CHANGED} from '../core/briefing.mjs';
 import {asDraft} from './brief-draft.mjs';
 import {sentNote,sentNotes} from './sent-brief.mjs';
 const {createDueCommands}=createRequire(import.meta.url)('../../tools/due.js');
@@ -38,7 +38,7 @@ test('a check that exits 1 still gives the other reminders, and one notice that 
  const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);breakRepeats(store,'water-the-fictional-plants');
  assert.throws(()=>dueCommand(store,['check']),error=>error.status===1&&/says it repeats "daily"/.test(error.stdout),'the check itself still says something is wrong');
  const notices=[],result=remind({},{store,query,notices});
- assert.equal(result.silent,false);assert.ok(result.lines.some(line=>/^Renew the fictional passport: /.test(line)),'the other reminder is said: '+result.lines);
+ assert.equal(result.silent,false);assert.equal(result.checkFailure,undefined);assert.ok(result.lines.some(line=>/^Renew the fictional passport: /.test(line)),'the other reminder is said: '+result.lines);
  const [notice,...more]=checkNotices(store);
  assert.equal(more.length,0);assert.match(notice.text,/Deadlines\/Water the fictional plants\.md says it repeats "daily"/,'it names the page the owner opens');
  assert.deepEqual(notices,[notice.text],'the caller hears it too');
@@ -82,16 +82,25 @@ test('the morning brief is written when the check exits 1, and when the dates ca
  }
 });
 
-test('a check that fails without naming a page says the reminders could not be checked, once that day',t=>{
+test('a check that fails without naming a page says the reminders could not be checked, once that day',async t=>{
  const {store,query,domains}=berlin(t),day=today();twoReminders(domains,day);
  // A self check pointed outside the workspace stops the check before it starts: no page line comes back.
  const file=store.file(page(store,'renew-the-fictional-passport'));
  fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(/^self_check: .*$/m,'self_check: file-newer').replace(/^self_check_arg: .*$/m,'self_check_arg: ../outside.txt'));store.scan(true);
  const notices=[],result=remind({},{store,query,notices});
  assert.equal(result.silent,false,'the reminders still go out');
+ assert.equal(result.checkFailure,'File must stay inside the isolated workspace');
  const [notice,...more]=checkNotices(store);
  assert.equal(more.length,0);assert.equal(notice.text,'Your reminders could not be checked today: File must stay inside the isolated workspace.');
  assert.match(notice.id,new RegExp('^due-check-'+day+'-'),'once that day');assert.deepEqual(notices,[notice.text]);
+ const resultBrief=await briefing({id:'brief-native-preflight'},{store,query,provider,notices});
+ assert.equal(notices.length,1);
+ const content=sentNote(store,resultBrief).content;
+ assert.equal(content.split('\n').filter(line=>line==='Your dates could not be checked today.').length,1);
+ assert.match(content,/^Next: walk/m);
+ assert.doesNotMatch(content,/File must stay inside/);
+ const repair=store.list('work_items').find(item=>item.id.startsWith('repair-brief-unread-'));
+ assert.match(repair.error,/File must stay inside/);
 });
 
 test('a snooze until midnight in Berlin pauses until that day there, not the UTC day before, and writes no target',t=>{
@@ -133,3 +142,71 @@ test('a snooze on a weekly reminder pauses this window only: nothing says it unt
  assert.equal(windows.length,4);assert.ok(windows.every(w=>!w.target&&!w.moved),JSON.stringify(windows));
  assert.deepEqual(windows.map(w=>w.extra),[['snoozed',plus(day,3)],[],[],[]]);
 });
+
+for(const readable of [0,3]){
+ test('a persistent deadline read outage after '+readable+' successful reads leaves a real brief',async t=>{
+  const {store,query}=berlin(t),failing=Object.create(query);
+  let reads=0;
+  failing.rows=function(table,...rest){
+   if(table==='deadlines'&&reads++>=readable)throw Error('Fictional sustained date outage');
+   return query.rows(table,...rest);
+  };
+  const notices=[],result=await briefing({id:'brief-persistent-date-outage'},{store,query:failing,provider,notices});
+  const content=sentNote(store,result).content;
+  assert.equal(content.split('\n')[0],'Your dates could not be checked today.');
+  assert.match(content,/^Next: walk/m);
+  assert.doesNotMatch(content,/Fictional sustained date outage/);
+  assert.equal(reads,readable+1,'unavailable deadline rows are not reread');
+  assert.match(notices[0],/Fictional sustained date outage/);
+ });
+}
+
+for(const check of ['promises','dates']){
+ test('an exact '+check+' coverage line in the draft is reused, and recovery does not repeat the brief',async t=>{
+  const {store,query}=berlin(t),now=new Date(),failing=Object.create(query);
+  const dir=path.join(store.root,'work','promises');
+  const notice='Your '+check+' could not be checked today.';
+  if(check==='promises'){
+   fs.mkdirSync(path.dirname(dir),{recursive:true});fs.writeFileSync(dir,'a file where the folder should be');
+  }else{
+   failing.rows=function(table,...rest){
+    if(table==='deadlines')throw Error('Fictional date outage');
+    return query.rows(table,...rest);
+   };
+  }
+  const writer=async input=>input.kind==='brief-verification'?provider(input):asDraft('One fictional step is ready for you today.\n\n'+notice+'\n\nNext: walk 20 minutes after lunch.');
+  const result=await briefing({id:'brief-check-outage'},{store,query:failing,provider:writer,now});
+  const content=sentNote(store,result).content;
+  assert.equal(content.split('\n')[0],notice);
+  assert.equal(content.split('\n').filter(line=>line===notice).length,1);
+  assert.match(content,/^Next: walk/m);
+  if(check==='promises')fs.unlinkSync(dir);
+  await assert.rejects(briefing({id:'brief-check-recovered'},{store,query,provider,now}),/same note was already saved today/);
+  assert.equal(sentNote(store,result).content,content);
+ });
+}
+
+for(const change of ['edit','closure','addition','read failure']){
+ test('the date snapshot is revalidated at publication after a deadline '+change,async t=>{
+  const {store,query}=berlin(t),now=new Date(),date={title:'Fictional date',status:'open',due_at:plus(today(),10)+'T12:00:00+01:00'};
+  const original=['edit','closure'].includes(change)?store.save('deadlines',date):null;
+  const current=Object.create(query);
+  let changed=false;
+  current.rows=function(table,...rest){
+   if(table==='deadlines'&&changed&&change==='read failure')throw Error('Fictional deadline read failure after drafting');
+   return query.rows(table,...rest);
+  };
+  const writer=async input=>{
+   if(input.kind==='brief-verification'&&!changed){
+    if(change==='edit')store.save('deadlines',{id:original.id,title:'Edited fictional date'});
+    if(change==='closure')store.save('deadlines',{id:original.id,status:'closed'});
+    if(change==='addition')store.save('deadlines',date);
+    changed=true;
+   }
+   return provider(input);
+  };
+  await assert.rejects(briefing({id:'brief-date-snapshot'},{store,query:current,provider:writer,now}),
+   error=>error.code===SOURCES_CHANGED&&error.changed.includes(change==='edit'?'deadlines:'+original.id:'deadlines'));
+  assert.equal(sentNotes(store).length,0);
+ });
+}

@@ -57,9 +57,10 @@ test('promises that cannot be checked are said, and never stop the brief',async(
  assert.equal(repair?.state,'needs_review');assert.match(repair.error,/promises: .*ENOTDIR/);
 });
 
-for(const banned of [null,'Versprechen','Termine']){
+for(const banned of [null,'Versprechen','Termine','Deine Termine']){
  test('a brief without AI says the missing checks in German'+(banned?' with '+banned+' banned':''),async t=>{
-  const {store,query}=fixture(null,{voice:banned?'BANNED-WORD: '+banned:undefined});
+  const openerOnly=banned==='Deine Termine';
+  const {store,query}=fixture(null,{voice:banned?(openerOnly?'BANNED-OPENER: ':'BANNED-WORD: ')+banned:undefined});
   t.after(()=>fs.rmSync(store.root,{recursive:true,force:true,maxRetries:5}));
   store.save('settings',{...store.get('settings','installation'),language:'de'});
   fs.mkdirSync(path.join(store.root,'work'),{recursive:true});
@@ -76,11 +77,16 @@ for(const banned of [null,'Versprechen','Termine']){
    'Deine Versprechen konnten heute nicht geprüft werden.',
    'Deine Termine konnten heute nicht geprüft werden.',
   ];
-  const expected=openers.filter(line=>!banned||!line.includes(banned));
+  const expected=openers.filter(line=>!banned||openerOnly||!line.includes(banned));
   const paragraphs=content.split('\n\n');
   assert.equal(result.fallback,true);
   assert.deepEqual(paragraphs.slice(0,expected.length),expected);
   assert.deepEqual(paragraphs.filter(line=>openers.includes(line)),expected);
+  if(banned&&!openerOnly){
+   const omitted=openers.find(line=>line.includes(banned));
+   const repair=store.list('work_items').find(item=>item.line===omitted);
+   assert.equal(repair?.state,'needs_review');assert.match(repair.error,new RegExp(banned));
+  }
   assert.match(content,/^Als Nächstes:/m);
   assert.doesNotMatch(content,/ENOTDIR|Fictional date failure/);
   assertNoErrorSentence(content);
@@ -92,4 +98,18 @@ test('a promise line the writing rules refuse even without its words is left out
  assert.equal(await brief(store,query,'brief-left-out'),OK);
  const repair=store.list('work_items').find(w=>w.line_name==='the promise lines');
  assert.equal(repair?.state,'needs_review');assert.match(repair.error,/Configured voice check failed: promise/);
+});
+
+test('a permission error reading promises is reported in the saved brief',async t=>{
+ const {store,query}=fixture({});
+ const dir=path.join(store.root,'work','promises');
+ const exists=fs.existsSync,readdir=fs.readdirSync;
+ t.mock.method(fs,'existsSync',function(file){return file===dir?false:exists.apply(this,arguments);});
+ t.mock.method(fs,'readdirSync',function(file){
+  if(file===dir)throw Object.assign(Error('EACCES: fictional permission denied'),{code:'EACCES'});
+  return readdir.apply(this,arguments);
+ });
+ assert.equal(await brief(store,query,'brief-promises-denied'),'Your promises could not be checked today.\n\n'+OK);
+ const repair=store.list('work_items').find(item=>item.id.startsWith('repair-brief-unread-'));
+ assert.match(repair.error,/EACCES/);
 });

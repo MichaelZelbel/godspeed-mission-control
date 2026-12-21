@@ -24,9 +24,10 @@ export function remind(job,{store,query,notices},now=Date.now()){
  // Until then every exit but 3 was thrown: one page the owner set to "repeats: daily" by hand made
  // the check exit 1, and from then on the 08:00 reminders and the morning brief failed every day.
  // What it printed is still used, and what went wrong is said once, naming the page.
+ let checkFailure;
  if(query.rows('deadlines').some(d=>d.native_file)){
   let output;
-  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==3)checkFailed(store,error,notices,now);}
+  try{output=dueCommand(store,['check']).result;}catch(error){output=error.stdout||'';if(error.status!==3)checkFailure=reportCheckFailure(store,error,notices,now);}
   if(Array.isArray(notices))notices.push(...skippedSelfChecks(output));
  }
  for(const d of query.rows('deadlines').filter(d=>d.status==='open'&&!d.native_file&&d.completion_check?.type==='note-contains')){
@@ -36,7 +37,7 @@ export function remind(job,{store,query,notices},now=Date.now()){
  const due=query.rows('deadlines').filter(d=>deadlineLive(d,now)&&(d.native_file?d.attention:(d.due_at&&Date.parse(d.due_at)-now<3*86400000||!d.due_at&&d.target_at&&Date.parse(d.target_at)<=now))).sort((a,b)=>Date.parse(a.due_at||a.target_at)-Date.parse(b.due_at||b.target_at));
  const changes=[];
  for(const d of due){const stage=d.native_file?d.band:!d.due_at?'target':Date.parse(d.due_at)<=now?'overdue':'approaching',key=hash([d.id,d.due_at||d.target_at,stage,...(d.native_file?[new Date(now).toISOString().slice(0,10)]:[])]);if(store.get('notifications',key))continue;changes.push({d,stage,key});if(changes.length===3)break;}
- if(!changes.length)return {verified:true,silent:true,lines:[]};
+ if(!changes.length)return {verified:true,silent:true,lines:[],checkFailure};
  const zone=store.get('settings','installation')?.timezone||'UTC',language=briefLanguage(store),lines=changes.map(({d,stage})=>reminderLine(d,stage,zone,language,now));
  // The note says which day it was said on, so the morning brief can carry that day's lines (remindersOn),
  // and which reminder file each line is, so the brief can mark the ones it sent (remindersCarried).
@@ -44,7 +45,7 @@ export function remind(job,{store,query,notices},now=Date.now()){
  const note=store.save('notes',{title:'Obligations needing attention',content:lines.join('\n'),source_app:'deadline-reminder',reminder_day:localDay(now,zone),...(Object.keys(slugs).length?{reminder_slugs:slugs}:{})});
  for(const {d,stage,key} of changes)store.save('notifications',{id:key,deadline_id:d.id,stage,record_id:note.id,status:'ready'});
  if(changes.some(c=>c.d.native_file))dueDelivered(store,changes.filter(c=>c.d.native_file).map(c=>c.d.native_slug),new Date(now));
- return {verified:true,silent:false,record_id:note.id,delivery:'notebook',lines};
+ return {verified:true,silent:false,record_id:note.id,delivery:'notebook',lines,checkFailure};
 }
 
 // The lines of the check's own output that say what went wrong, each reminder named by the page the
@@ -54,7 +55,7 @@ export function remind(job,{store,query,notices},now=Date.now()){
 // A failure that names no page (a timeout, a busy workspace, a crash) is about the whole check, not
 // a page: it says so in other words, once a day, since nothing stays broken in it to point at
 // (review of #1442).
-function checkFailed(store,error,notices,now){
+function reportCheckFailure(store,error,notices,now){
  const pageOf=slug=>{const record=store.list('deadlines').find(r=>r.native_slug===slug&&!r.moved_to),file=record&&store.file?.(record);return file?path.relative(store.root,file).split(path.sep).join('/'):'due/'+slug+'.md';};
  const lines=String(error.stdout||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>/^(due\/[a-z0-9-]+\.md|world\/events\/|notebook\/)/.test(l)&&!l.includes(': self check skipped: ')&&!/^due\/[a-z0-9-]+\.md needs a look: /.test(l)).map(l=>l.replace(/^due\/([a-z0-9-]+)\.md/,(_,slug)=>pageOf(slug)));
  const zone=store.get('settings','installation')?.timezone||'UTC';
@@ -63,6 +64,7 @@ function checkFailed(store,error,notices,now){
  else{const reason=String(error.message||'').split(/\r?\n/).map(l=>l.trim()).find(Boolean)||'the check stopped without saying why';facts=[reason];id='due-check-'+localDay(now,zone)+'-'+hash(facts).slice(0,12);text='Your reminders could not be checked today: '+reason+(/[.!?]$/.test(reason)?'':'.');}
  let fresh=true;try{fresh=queueNotice(store,{id,text,about:'reminders',facts});}catch{}
  if(fresh&&Array.isArray(notices))notices.push(text);
+ return lines.length?undefined:facts[0];
 }
 const localDay=(at,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(at));
 // A reminder file says itself (its sentence, as its file wrote it); the notebook's own obligation is

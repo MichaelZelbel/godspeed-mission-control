@@ -195,8 +195,10 @@ function judge(root, fields, now) {
 function checkPromises(root, { now = new Date() } = {}) {
   const dir = path.join(root, FOLDER);
   const result = { promises: [], unreadable: [] };
-  if (!fs.existsSync(dir)) return result;
-  const names = fs.readdirSync(dir).filter((n) => n.endsWith(".md") && n !== "README.md").sort();
+  let entries;
+  try { entries = fs.readdirSync(dir); }
+  catch (error) { if (error.code === "ENOENT") return result; throw error; }
+  const names = entries.filter((n) => n.endsWith(".md") && n !== "README.md").sort();
   for (const file of names) {
     try {
       const full = path.join(dir, file);
