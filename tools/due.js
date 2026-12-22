@@ -1302,13 +1302,15 @@ function inTheNotebook(work, writes) {
   const { createDueRecords } = require(path.join(dir, "due-records.mjs"));
   const { copyIfFilesChanged, writable } = require(path.join(dir, "due-copy.mjs"));
   const { retireOldFiles } = require(path.join(dir, "due-retire.mjs"));
-  const store = given || new (require(path.join(dir, "records", "store.mjs")).Store)(godspeed);
+  // GODSPEED_LOCK_WAIT_MS: a nightly routine that calls this asks to wait for its turn at the writer lock (#1657).
+  const waitMs = Number(process.env.GODSPEED_LOCK_WAIT_MS) || 0;
+  const store = given || new (require(path.join(dir, "records", "store.mjs")).Store)(godspeed, waitMs > 0 ? { waitMs } : {});
   // A staged view of a transaction and the read-only copy a backup looks at are only read, and
   // neither may be locked at all (records/store.mjs, Store.inspect).
   const mayWrite = writable(store) && copy !== false;
   // A screen is waiting for a list, so it waits only a moment for the lock; a command that is
   // changing something waits as long as any other writer does.
-  const timeoutMs = writes ? 30000 : 2000;
+  const timeoutMs = Math.max(writes ? 30000 : 2000, store.lockWaitMs || 0);
   const underLock = (fn) => store.holding ? fn() : store.withLockSoon(fn, { timeoutMs });
   let report = { unproven: [] };
   // Ticket 02 first, every run: a file an older version on another machine wrote is a reminder here

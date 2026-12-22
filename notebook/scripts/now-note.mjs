@@ -9,14 +9,14 @@
 // before it. A calendar that cannot be read is named on the error stream and never fails the run.
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {Store} from '../core/records/store.mjs';
+import {Store,NIGHTLY_LOCK_WAIT_MS} from '../core/records/store.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {refreshNowNote} from '../core/now-note.mjs';
 
 const CALENDAR_TIMEOUT_MS=120000;
 
-export async function run({root,print=false,now=new Date(),out=text=>process.stdout.write(text),err=text=>process.stderr.write(text)}){
- const store=new Store(root,{device:machineDevice(root).id});
+export async function run({root,print=false,lockWaitMs=NIGHTLY_LOCK_WAIT_MS,now=new Date(),out=text=>process.stdout.write(text),err=text=>process.stderr.write(text)}){
+ const store=new Store(root,{device:machineDevice(root).id,waitMs:lockWaitMs});
  const built=await refreshNowNote(store,{now,signal:AbortSignal.timeout(CALENDAR_TIMEOUT_MS)});
  for(const c of built.notChecked)err('Not checked: the calendar "'+c.label+'" ('+c.kind+').\n');
  if(print)out(built.text+(built.calendar?'\n'+built.calendar:'')+'\n');
