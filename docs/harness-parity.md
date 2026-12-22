@@ -236,3 +236,32 @@ review its hooks with `/hooks`; a hook that an update adds is run only after you
 Until then Codex starts without the note. An install made before this release gets the hook entry once
 (never again after you delete it). The Codex case is proven with Codex-shaped payloads, not yet in a live
 Codex session. Proven by `tools/test-now-note-hook.js` and `notebook/test/now-note-plugin.test.py`.
+
+## A page about something that changes keeps its history
+
+Added 2026-12-22 (#1649). A page in `observations/` about something that changes (a project, a tool, a
+subscription) keeps what is true now on top and its history below:
+
+    ## Current State
+    - **Key** (YYYY-MM-DD): value
+    ## Log
+    - (YYYY-MM-DD) Key: what happened
+
+The date on a state line means "checked as of". Log lines are only ever added at the end; a correction is
+a new dated line, and the state line is rewritten with its new date. `observations/MEMORY.md`, which every
+session reads, teaches the form (an install from before gets that block once). A check refuses an edit that
+changes, moves or removes an old log line, with the reason, and tells the assistant that you can edit the
+file yourself if you want that. A page without the form, `MEMORY.md` and every file outside
+`observations/` are never refused; a new page, an added line and a changed state line always pass.
+
+| | Claude Code | Hermes | Codex | OpenClaw |
+|---|---|---|---|---|
+| Refuses an edit that changes or removes a log line, before it is made | yes, `.claude/hooks/history-is-append-only.js` (`PreToolUse` on `Edit`, `Write` and `MultiEdit`) | no hook before a tool call | yes, the same hook through `.codex/hooks.json` (`PreToolUse` on `apply_patch`, `Edit`, `Write`, `MultiEdit`) | no hook before a tool call |
+| Sends the assistant back once at the end of the turn when a log line was changed in a way the first check cannot see (`sed`, a script, a moved or deleted page) | yes, the same hook (`SessionStart` records the pages, `Stop` compares) | no stop boundary | yes, through `.codex/hooks.json` (`SessionStart`, `Stop`) | no stop boundary |
+
+**The gap, said plainly.** Codex loads a folder's `.codex/hooks.json` only once you trust that folder and
+review its hooks with `/hooks`; a hook an update adds is run only after you trust it there too. Codex's
+`apply_patch` reaches the first check only in the shape this hook reads (the patch text in `command`); in any
+other shape the end-of-turn check is what catches it, and a shell command is never judged before it runs.
+On Hermes and OpenClaw nothing checks, and the guidance in `MEMORY.md` is all there is. Proven with Claude
+Code- and Codex-shaped payloads, not yet in a live Codex session, by `tools/test-history-hook.js`.

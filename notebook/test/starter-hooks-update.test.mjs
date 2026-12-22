@@ -23,7 +23,7 @@ const reader=name=>{
 };
 
 test('the starter itself registers the now hook for Claude Code and Codex',()=>{
- assert.deepEqual(STARTER_HOOKS,['now-note.js']);
+ assert.deepEqual(STARTER_HOOKS,['now-note.js','history-is-append-only.js']);
  assert.ok(mention(path.join(starter,'.claude','settings.json'),'now-note.js'));
  assert.ok(mention(path.join(starter,'.codex','hooks.json'),'now-note.js'));
  assert.ok(fs.existsSync(path.join(starter,'.claude','hooks','now-note.js')));
@@ -76,7 +76,7 @@ test('a settings file that is not valid JSON is left exactly as it is, and tried
  assert.ok(!fs.existsSync(path.join(r.state,'hook-added-now-note.js-settings')));
  // Fixed by hand later, the next update adds it.
  fs.writeFileSync(r.claude,JSON.stringify({hooks:{}},null,2)+'\n');
- assert.equal(addStarterHooks(r.root,r.state,starter).length,1);
+ assert.equal(addStarterHooks(r.root,r.state,starter,['now-note.js']).length,1);
  assert.ok(mention(r.claude,'now-note.js'));
 });
 
@@ -87,7 +87,7 @@ test('a settings file with other shapes is not damaged, and a missing one is not
  assert.equal(fs.readFileSync(r.claude,'utf8'),'[1,2]');
  assert.ok(!fs.existsSync(r.codex));
  fs.writeFileSync(r.claude,JSON.stringify({model:'x'}));
- assert.equal(addStarterHooks(r.root,r.state,starter).length,1);
+ assert.equal(addStarterHooks(r.root,r.state,starter,['now-note.js']).length,1);
  const config=JSON.parse(fs.readFileSync(r.claude,'utf8'));
  assert.equal(config.model,'x');assert.equal(config.hooks.SessionStart.length,1);
 });
@@ -127,4 +127,20 @@ test('godspeed init brings the hook file and, once, its entry to an install from
  without(claude,'now-note.js');
  init();
  assert.ok(!mention(claude,'now-note.js'),'a second update does not put a deleted entry back');
+});
+
+// The history guard (#1649) is a second hook through the same function: three events, one entry each.
+test('the history guard comes to an install from before on all three of its events, once',()=>{
+ const r=reader('history');
+ without(r.claude,'history-is-append-only.js');without(r.codex,'history-is-append-only.js');
+ fs.rmSync(path.join(r.state,'hook-added-history-is-append-only.js-settings'),{force:true});fs.rmSync(path.join(r.state,'hook-added-history-is-append-only.js-codex'),{force:true});
+ assert.ok(!mention(r.claude,'history-is-append-only.js'));
+ assert.equal(addStarterHooks(r.root,r.state,starter).length,2);
+ for(const file of [r.claude,r.codex]){
+  const events=JSON.parse(fs.readFileSync(file,'utf8')).hooks;
+  for(const event of ['PreToolUse','SessionStart','Stop'])assert.equal(events[event].filter(g=>g.hooks.some(h=>h.command.includes('hooks/history-is-append-only.js'))).length,1,file+' '+event);
+  assert.match(events.PreToolUse.find(g=>g.hooks.some(h=>h.command.includes('history-is-append-only.js'))).matcher,/Edit\|Write\|MultiEdit/);
+ }
+ assert.deepEqual(addStarterHooks(r.root,r.state,starter),[]);
+ assert.ok(fs.existsSync(path.join(r.root,'.claude','hooks','history-is-append-only.js')));
 });

@@ -19,6 +19,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "apply_patch|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/hooks/history-is-append-only.js\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "Stop": [
@@ -57,6 +67,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/hooks/history-is-append-only.js\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -74,6 +93,15 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/hooks/now-note.js\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/hooks/history-is-append-only.js\"",
             "timeout": 10
           }
         ]
