@@ -32,6 +32,9 @@ Each routine runs the original programs of the mission control, never a copy of 
   cleanup     the nightly cleanup (notebook/scripts/nightly-cleanup.mjs): files untouched for 30 days
               are removed from a fixed list of places (core/cleanup.mjs). It prints nothing for the
               person; what it freed and the disk before and after go to the error stream.
+  now-note    the nightly "now" note (notebook/scripts/now-note.mjs, core/now-note.mjs): one short note of
+              what is going on right now, which every chat reads first. It uses no AI, prints nothing, and
+              runs even when the day log was skipped.
   mail-count  the Mail counts (notebook/scripts/mail-count.mjs): counts the mails a tracker's mail rule names,
               from their headers only, and adds them to that tracker. It prints nothing, and a mail
               connection that does not answer is left to the daily connection check.
@@ -1643,7 +1646,7 @@ def coach(c, command):
 # Every other routine's words are recorded as printed (record); the two 15-minute routines record a
 # notice themselves, when it is written (tick). These print nothing for the person or feed an agent job.
 # "brief" is here too: the brief as sent stays on this computer (brief-sent.mjs), never in a synced message.
-NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect", "brief-misses", "brief", "brief-delivery")
+NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "now-note", "mail-count", "brief-collect", "brief-misses", "brief", "brief-delivery")
 
 
 def connection_check(c, evening=False):
@@ -1701,6 +1704,18 @@ def cleanup(c):
         fail("The nightly cleanup could not run.", r)
     sys.stderr.write(r.stderr)
 
+def now_note(c):
+    """The "now" note (core/now-note.mjs): built from the notebook alone, no AI. Its log is its output."""
+    try:
+        r = run([c["node"], c["now_note"]], c, environment(c, today(c)), timeout=600)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The now note could not be built.", r)
+    sys.stderr.write(r.stderr)
+    return ""
+
+
 def mail_count(c):
     """The Mail counts (core/mail-trackers.mjs). Silent whatever happens to the mail connection: only a
     failure of the notebook's own files fails the run, with a sentence that carries no mail data."""
@@ -1739,11 +1754,23 @@ def memory_daily(c):
     return ""
 
 
+def day_log(c):
+    """Write one note per day from both sides of the prompt archive; it never speaks."""
+    try:
+        r = run([c["node"], c["day_log"]], c, environment(c, today(c)), timeout=900)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The nightly day log could not finish.", r)
+    sys.stderr.write(r.stderr)
+    return ""
+
+
 # Every routine wrapper the notebook writes (routineFiles in starting-routines.mjs) names one of these.
 ROUTINES = {"research": research, "decide": decide, "work": work, "due": due, "brief": brief, "coach-prep": coach_prep,
             "coach-gate": lambda c: coach(c, "gate"), "coach-tick": lambda c: coach(c, "tick"),
             "journal-tick": journal_tick, "notices": notices, "chat-tidy": chat_tidy, "connection-check": connection_check,
-             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily,
+             "cleanup": cleanup, "now-note": now_note, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily, "day-log": day_log,
              "brief-collect": brief_collect, "brief-misses": brief_misses, "brief-delivery": brief_delivery,
              "connection-evening": lambda c: connection_check(c, evening=True)}
 

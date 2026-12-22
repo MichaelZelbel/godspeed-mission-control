@@ -26,6 +26,10 @@ a brief Telegram did not take is marked not delivered by the brief delivery chec
 brief-failure.mjs). The next answer in any chat tells it first, once (brief_block): the day's record
 is marked shown before the block is given, and a record that cannot be marked gives no block, so it
 is never told twice.
+
+The "now" note (ticket #1648): the note the notebook rebuilds every night of what is going on right now is
+given on a session's first turn, on the first turn after each rebuild and after a gap of 3 hours or more
+(now_block). A cron run never gets it, like every other block here.
 """
 import importlib.util
 import json
@@ -187,6 +191,63 @@ def brief_block(root, now=None):
             pass
         return None
     return BRIEF_HEADER % " ".join(said.split())
+
+
+# THE "NOW" NOTE (ticket #1648; notebook/core/now-note.mjs): one short note, rebuilt every night, of what
+# is going on right now. The shared part is the notebook's record notebook/_system/now_note/current.json,
+# the calendar part .godspeed/now-calendar.json on this computer only. It is given on the first turn of a
+# session, on the first turn after each rebuild, and after a gap of 3 hours or more, so a long chat is not
+# told the same note on every turn. The session-to-built_at map lives in memory, at most 200 sessions.
+NOW_STALE_HOURS = 36
+NOW_GAP_HOURS = 3
+NOW_SESSIONS = 200
+NOW_MAX_CHARS = 1700
+_now_seen = {}  # session id -> (built_at of the note last given, time of the session's last turn)
+
+
+def _json_file(path):
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            record = json.load(f)
+        return record if isinstance(record, dict) and not record.get("removed_at") else None
+    except Exception:
+        return None
+
+
+def now_block(root, session_id="", now=None):
+    """The "now" note for this turn, or None when there is none or this session already has it."""
+    now = now or time.time()
+    note = _json_file(os.path.join(root, "notebook", "_system", "now_note", "current.json"))
+    calendar = _json_file(os.path.join(root, ".godspeed", "now-calendar.json"))
+
+    def age(part):
+        try:
+            return now - _stamp(part.get("built_at"))
+        except Exception:
+            return float("inf")
+
+    def words(part):
+        text = part.get("text") if part else None
+        return text.strip() if isinstance(text, str) else ""
+
+    main = words(note)
+    cal = words(calendar) if age(calendar) <= NOW_STALE_HOURS * 3600 else ""
+    key = str(session_id or "")
+    built = str((note or {}).get("built_at") or "") + "|" + str((calendar or {}).get("built_at") or "")
+    seen = _now_seen.pop(key, None)  # popped and put back, so the newest sessions stay last
+    _now_seen[key] = (built, now)
+    while len(_now_seen) > NOW_SESSIONS:
+        del _now_seen[next(iter(_now_seen))]
+    if not main and not cal:
+        return None
+    if seen is not None and seen[0] == built and now - seen[1] < NOW_GAP_HOURS * 3600:
+        return None
+    text = "\n".join(t for t in (main, cal) if t)
+    if len(text) > NOW_MAX_CHARS:
+        text = text[:NOW_MAX_CHARS]
+        text = (text[:text.rfind("\n")] if "\n" in text else text).rstrip()
+    old = bool(main) and age(note) > NOW_STALE_HOURS * 3600
+    return "[godspeed-now] " + ("This note is older than a day, so some of it may have changed since. " if old else "") + text
 
 
 REPORT_HOURS = 24  # a day's worth
@@ -416,6 +477,10 @@ def on_pre_llm_call(**kwargs):
                 pass
             try:
                 blocks.append(reports_block(root, kwargs.get("platform")))
+            except Exception:
+                pass
+            try:
+                blocks.append(now_block(root, str(kwargs.get("session_id") or "")))
             except Exception:
                 pass
         blocks = [b for b in blocks if b]

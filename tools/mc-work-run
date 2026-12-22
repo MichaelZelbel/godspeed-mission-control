@@ -205,6 +205,11 @@ publish_hold() {
   [ -n "$(field "$1" APPROVED)" ] || echo "no yes from you is on it (APPROVED is empty)"
 }
 
+# One bad answer must never hold the job: the verdict parser gets 60 seconds, and a parser that does not
+# finish counts as an answer in no valid shape (#1606: it once looped for ten days). Where the machine has
+# no timeout command the parser itself still ends, because its loop now steps down to -1.
+run_bounded() { if command -v timeout >/dev/null 2>&1; then timeout 60 "$@"; else "$@"; fi; }
+
 # The independent content reader's verdict on one result, in $ITEMDIR/review.json. A reader that
 # ended or answered in no valid shape is asked once more before the item is refused for it (#1104):
 # that is the reader failing, not the work.
@@ -225,11 +230,11 @@ content_review() {
     if [ "$REVIEW_RC" -ne 0 ]; then
       printf '{"passed":false,"reason":"the independent content reviewer ended before returning a verdict","missing":["a review of the result against DONE WHEN"],"invalid":true}\n' > "$ITEMDIR/review.json"
     else
-      "$NODE" -e '
+      run_bounded "$NODE" -e '
 const fs=require("fs"),input=process.argv[1],output=process.argv[2];
 let text="";try{text=fs.readFileSync(input,"utf8").trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"");
 // A reader that says its one JSON object after some words, or writes a reason longer than the register keeps, gave a verdict all the same (#1104): take the last object that has one, and cut long text to the limit. The verdict itself (passed, and what is missing) is never changed.
-let v;try{v=JSON.parse(text)}catch{for(let i=text.lastIndexOf("{");i>=0&&!v;i=text.lastIndexOf("{",i-1)){for(let j=text.indexOf("}",i);j>=0&&!v;j=text.indexOf("}",j+1)){try{const o=JSON.parse(text.slice(i,j+1));if(o&&typeof o.passed==="boolean")v=o}catch{}}}}
+let v;try{v=JSON.parse(text)}catch{for(let i=text.lastIndexOf("{");i>=0&&!v;i=i>0?text.lastIndexOf("{",i-1):-1){for(let j=text.indexOf("}",i);j>=0&&!v;j=text.indexOf("}",j+1)){try{const o=JSON.parse(text.slice(i,j+1));if(o&&typeof o.passed==="boolean")v=o}catch{}}}}
 if(!v||typeof v!=="object"||typeof v.passed!=="boolean"||typeof v.reason!=="string"||!v.reason.trim()||!Array.isArray(v.missing)||v.missing.some(x=>typeof x!=="string"||!x.trim()))throw Error("shape");
 v.reason=v.reason.slice(0,500);v.missing=v.missing.slice(0,20).map(x=>x.slice(0,300));
 if(!v.passed&&!v.missing.length)v.missing=[v.reason.slice(0,300)];

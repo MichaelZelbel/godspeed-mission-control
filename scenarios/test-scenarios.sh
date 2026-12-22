@@ -7027,6 +7027,20 @@ if [ "$SFR_CODE" = 0 ] && [ "$SFR_OUT" = "$(printf 'ref=this-commit\nraw=file://
 else
   bad "no stage means this commit's own build (exit $SFR_CODE: $SFR_OUT; $(cat "$TMP/sfr.err"))"
 fi
+# Once a stable version was public (2.0.3, 22 December 2026) every run named its stage 2.0.3.commit.<commit>, which no reader takes.
+mkdir -p "$TMP/sfr-stable/beta"
+for SFR_PUBLIC in 2.0.3 2.0.0-beta.20; do
+  node -e 'const fs=require("fs"),s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));s.version=process.argv[2];fs.writeFileSync(process.argv[3],JSON.stringify(s,null,2)+"\n")' \
+    "$ROOT/stage.json" "$SFR_PUBLIC" "$TMP/sfr-stable/beta/stage.json"
+  SFR_OUT=$(GODSPEED_SCENARIO_REPO=$SFR_REPO GODSPEED_SCENARIO_PUBLIC_RAW=file://$TMP/sfr-stable GODSPEED_SCENARIO_IMAGES=$TMP/sfr-images-two \
+    bash "$SFR" '' "$SFR_TWO" "$TMP/sfr-after-$SFR_PUBLIC" 2>"$TMP/sfr.err"); SFR_CODE=$?
+  case $SFR_PUBLIC in 2.0.3) SFR_WANT=2.0.4-commit.${SFR_TWO:0:7} ;; *) SFR_WANT=$SFR_PUBLIC.commit.${SFR_TWO:0:7} ;; esac
+  if [ "$SFR_CODE" = 0 ] && [ "$(node "$ROOT/stage/stage.mjs" "$TMP/sfr-after-$SFR_PUBLIC/this-commit/stage.json" get version)" = "$SFR_WANT" ]; then
+    ok "with $SFR_PUBLIC public, a run's own stage is $SFR_WANT"
+  else
+    bad "with $SFR_PUBLIC public, a run's own stage is $SFR_WANT (exit $SFR_CODE: $SFR_OUT; $(cat "$TMP/sfr.err"))"
+  fi
+done
 sfr_night "$TMP/sfr-images-one" "$TMP/sfr-night2"
 if [ "$SFR_CODE" = 0 ] && [ "$(node "$ROOT/stage/stage.mjs" "$TMP/sfr-night2/this-commit/stage.json" get serverEditions.server.image)" = "$SFR_IMAGE@$SFR_DB" ] \
   && grep -qF "${SFR_ONE:0:7}" "$TMP/sfr.err"; then

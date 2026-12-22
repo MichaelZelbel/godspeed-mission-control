@@ -39,6 +39,7 @@ if [ "$SKILL" = "work-result-review" ]; then
     fail) printf '%s\n' '{"passed":false,"reason":"the draft omits a required candidate","missing":["the third named candidate"]}' ;;
     prose) printf 'I read the file. {not this} Verdict: {"passed":true,"reason":"%s","missing":[]} Done.\n' "$(head -c 700 /dev/zero | tr '\0' x)" ;;
     proseno) printf 'The file lacks it: {"passed":false,"reason":"no third candidate","missing":[]}\n' ;;
+    cutoff) printf '%s' '{"passed":false,"reason":"the result does not meet DONE WHEN","missing":["The named file does not record a permitted technical readiness check with elapsed time, output quality, and unresolved delivery risk.】【”】【' ;;
     malformed) printf '%s\n' 'not json' ;;
     malformedonce) if [ -e "$(dirname "$OUT")/review-asked" ]; then printf '%s\n' '{"passed":true,"reason":"meets DONE WHEN","missing":[]}'; else touch "$(dirname "$OUT")/review-asked"; echo 'not json'; fi ;;
     *) printf '%s\n' '{"passed":true,"reason":"the file meets every content requirement in DONE WHEN","missing":[]}' ;;
@@ -458,6 +459,10 @@ hw file --what "Write the refused prose note" --done-when "research/prose-no.md 
 RN="$(hw list --all --json | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).find(x=>x.KEY==="review-proseno").id))')"
 FAKE_REVIEW=proseno run --only "$RN" >/dev/null 2>&1
 check "  and a refusing verdict said that way still refuses" "$(status_of "$RN")" "attempted"
+hw file --what "Write the cut-off verdict note" --done-when "research/cutoff.md exists" --check "test -s research/cutoff.md" --key review-cutoff --source test >/dev/null
+RC="$(hw list --all --json | "$NODE" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).find(x=>x.KEY==="review-cutoff").id))')"
+FAKE_REVIEW=cutoff timeout 120 bash "$TMP/bin/mc-work-run" --godspeed "$TMP" --only "$RC" >/dev/null 2>&1
+check "a cut-off reviewer verdict (#1606) ends the run and refuses the item" "$(status_of "$RC")" "attempted"
 
 # a refusal is repaired only for a plain item: never an approved one, never one with no check (exit 1), never past the budget
 hw file --what "Write the approved note" --done-when "research/approved-note.md has fifty words" --check "test \$(wc -w < research/approved-note.md) -ge 50" --key approved-short --source test --outward yes >/dev/null

@@ -48,6 +48,24 @@ The fact itself. Link a related one with [[its-name]].
 That is all. The `description` line is the part that earns its keep: it is what
 your assistant reads to decide whether this file is worth opening today.
 
+### A page about something that changes
+
+A fact that never changes stays one paragraph in its own file. A page about
+something that changes (a project, a tool, a subscription) keeps what is true
+now on top and its history below:
+
+```markdown
+## Current State
+- **Key** (YYYY-MM-DD): value
+## Log
+- (YYYY-MM-DD) Key: what happened
+```
+
+The date on a state line means "checked as of", not "touched". The log is
+append-only: lines are only ever added at the end. A correction is a new dated
+line, and the state line is rewritten with its new date. An edit that changes or removes an old
+log line is refused, so tidy the state, never the history.
+
 ## When something here turns out to be a rule
 
 Move it to `rules/` and let it be compiled into `AGENTS.md`. A rule sitting in

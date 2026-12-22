@@ -4,16 +4,16 @@
 
 Every installation schedules the nightly cleanup before any goal. The first time you give your
 mission control a goal, in the notebook's "Start with one goal" form or in the chat, it starts
-eight other routines on the computer that runs your routines, on your own clock: the nightly goal
+ten other routines on the computer that runs your routines, on your own clock: the nightly goal
 research, the daily round's two, deadline reminders, the weekly check-in and the coach's
-reminders, the coaching talk preparation and Remember what you said. It does this once on each
+reminders, the coaching talk preparation, Remember what you said, the nightly day log and the Now note. It does this once on each
 computer that runs your routines: if you add a server later and let it run the routines, the server
-gets the same eight, and your computer's stop. A routine you
+gets the same ten, and your computer's stop. A routine you
 later remove stays removed. A computer whose assistant already ran routines of its own before this
 mission control came, or for another folder, gets none of these; a one-time reminder, and a
 routine you asked for here, such as a morning brief, do not count.
 
-All eight are listed in your notebook under Settings > Routines, each with what it does, when it
+All ten are listed in your notebook under Settings > Routines, each with what it does, when it
 runs next, when it last ran and whether that worked. The nightly cleanup is listed there too; the
 separate daily connection check is listed too and runs only while a connection or another routine
 makes it useful. Pause "Nightly cleanup" or the connection check directly there, rather
@@ -75,6 +75,39 @@ Lands: in your notebook as dated facts and timeline events; with no notebook con
 routines/remember-what-you-said/ so another computer that runs your routines continues safely.
 Facts and events retain the exact supporting quote and archive source.
 Off-switch: Pause "Remember what you said" under Settings > Routines.
+
+### Nightly day log
+
+Does: reads both sides of your chats with your assistant in prompts/archive/ (what you typed and the
+reply you were shown) for each finished day of your own time zone, and asks the AI you connected to
+Godspeed for a short log: what you decided, what got done (by you or by the assistant) and what is
+still open. Every item must quote the words it comes from, and an item that says you decided or did
+something must quote your own words, never the assistant's. It drops anything naming an employer or
+client or holding a credential, and skips whole any exchange holding a term you asked to be redacted.
+A day of 100 exchanges takes at most four requests, and at most three days are written per night.
+Rhythm: every day at 04:20, your time zone, after Remember what you said (03:40) and off 04:00. The
+first night logs yesterday only; each night it also rebuilds any of the last three days whose
+exchanges changed. It skips the night when your OpenRouter spending today is above your daily limit,
+and does nothing when no AI is connected.
+Lands: one note per day in your notebook, folder "Day log", named day-log-YYYY-MM-DD, marked so that
+automatic note processing never proposes facts from it. It sends nothing and contacts nobody.
+Off-switch: Pause "Nightly day log" under Settings > Routines.
+
+### Now note
+
+Does: writes one short note of what is going on right now, so every chat with your assistant starts
+knowing it: deadlines past their last day and still open, the last days of the next 7 days (a day you
+would like something done by is a target, never called late), your calendar's entries of the next 7
+days (titles only), adopted goals whose date passed or with 14 days without progress, and what the
+last days' day logs left open. At most 1,500 characters; a section that does not fit ends in "+N more".
+It uses no AI and runs even when the day log was skipped.
+Rhythm: every day at 04:50, your time zone. It says nothing to you.
+Lands: the note is a record in your notebook (notebook/_system/now_note/), which syncs; the calendar
+part stays in .godspeed/now-calendar.json on this computer and never leaves it. Claude Code and Codex read both at the start of
+every session (the hook .claude/hooks/now-note.js), and the assistant's Hermes gives it on the first
+turn of a chat, after each rebuild and after a pause of 3 hours or more. Nothing is sent anywhere.
+Lives: Hermes' schedule on the computer that runs your routines.
+Off-switch: Pause "Now note" under Settings > Routines. To see it once by hand: `godspeed-now-note --print`.
 
 ### Daily round
 
@@ -174,7 +207,7 @@ sends nothing. It runs no AI of its own. On a server it also reads how full the 
 80% full it frees space at once the way the nightly cleanup does, and if the disk is still 85% full
 after that, it tells you once a week what it already freed, what holds the space now and that the
 one thing left is a bigger disk. It sets no deadline for it.
-Rhythm: it joins the eight starting routines and the nightly cleanup at the notebook's next scheduling round after your first goal.
+Rhythm: it joins the ten starting routines and the nightly cleanup at the notebook's next scheduling round after your first goal.
 Every day at 05:00 your time, earlier when a morning brief set before 05:30 needs it first.
 It starts running when Telegram or Gmail is connected, a tracker has a mail rule, Health Auto
 Export has sent an accepted upload, another routine is active, or this is a server install, and
@@ -195,7 +228,7 @@ The installer can start a separate notebook service at sign-in on Windows or thr
 
 Once private file synchronization is explicitly configured, the notebook checks it once a minute and after a durable file change. Automatic, manual and notebook connector requests share one synchronization worker. Slow Git network requests run in that worker without holding the local writer lock. Local commits and incoming changes retain the lock, and edits made during upload remain pending for the next cycle. Stopping the notebook terminates the synchronization process tree. File conflicts keep the original and both edited versions; a binary file retains exact bytes and can be resolved by choosing a saved version.
 
-These are installation mechanisms, not adopted personal goals. Personal routines are the eight first-goal routines above, the nightly cleanup scheduled before a goal, and the ones you add in the chat or under Settings > Routines; their owner, next run, last run and pause state remain visible there. No routine is claimed tested merely because this description is packaged.
+These are installation mechanisms, not adopted personal goals. Personal routines are the ten first-goal routines above, the nightly cleanup scheduled before a goal, and the ones you add in the chat or under Settings > Routines; their owner, next run, last run and pause state remain visible there. No routine is claimed tested merely because this description is packaged.
 
 ## Goal decisions and approved local work
 

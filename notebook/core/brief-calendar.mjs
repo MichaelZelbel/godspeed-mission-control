@@ -306,12 +306,14 @@ export function eventText(e,{zone,language='en'}){
 
 // THE COLLECTOR (brief-collectors/calendar.mjs): one item per event of the person's today and
 // tomorrow, a repeating event once for each day it falls on.
+// An event's title with every link and address taken out, as the brief shows it.
+export const eventTitle=summary=>plainText(String(summary||'').replace(/\b(?:https?:\/\/|mailto:)\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi,''),80);
 export function calendarItem(event,{source,zone,language,recurrence}){
  const uid=String(event.uid||event.id);
  const repeat=recurrence?.get(uid)||(event.recurring===false?'other':null);
  const at=new Date(startsAt(event,zone)).toISOString();
  // Keep the title separately from the description so the agenda needs neither to parse prose nor show details such as meeting links.
- const title=plainText(String(event.summary||'').replace(/\b(?:https?:\/\/|mailto:)\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi,''),80);
+ const title=eventTitle(event.summary);
  const key=event.uid?createHash('sha256').update(uid+'\n'+at).digest('hex').slice(0,40):null;
  const calendar=!event.allDay&&repeat&&title?{title,repeat,key}:null;
  return {ref:'event:'+uid+'\n'+String(event.recurrenceId||''),kind:'calendar',at,from:source.label,what:eventText(event,{zone,language}),link:typeof event.onlineMeetingUrl==='string'?event.onlineMeetingUrl:null,...(calendar?{calendar}:{})};
@@ -348,6 +350,34 @@ export async function collectCalendar({store,source,now=new Date(),signal}){
  // What Calendula could not read is counted by its code, never its text (it can quote the event).
  const codes=[...new Set(errors.map(e=>String(e?.code||'unreadable').slice(0,60)))].slice(0,10);
  return {items,status:{events:events.length,...(events.length>kept.length?{events_left_out:events.length-kept.length}:{}),unreadable:errors.length,...(codes.length?{unreadable_codes:codes}:{})}};
+}
+
+// THE EVENTS OF A SPAN OF DAYS, TITLES ONLY (ticket #1648; the weekly check, ticket #1650, reads them
+// too). Every calendar source of the brief is read for the local days first..last, and an event keeps
+// its title (cleaned as the brief cleans it), its times, whether it fills the day, how it repeats
+// ('daily' for a plain every-day series, 'other' for any other, null for a single event) and which
+// calendar it came from by its label. Never a link, a place, an organizer or an attendee. A calendar
+// that could not be read here (its link is kept on another computer, it refused its link, it did not
+// answer) is named in notChecked with the kind of the error, and the others are still read.
+// {events, notChecked: [{label, kind}], errors: [{label, count, codes}]}
+export async function calendarEvents(store,{first,last,now=new Date(),signal=null}={}){
+ const zone=zoneOf(store),from=first||localParts(now,zone).date,to=last||from;
+ const events=[],notChecked=[],errors=[];
+ for(const source of briefSources(store).filter(s=>s.kind==='calendar'&&s.enabled!==false)){
+  try{
+   const read=await readCalendar(store,source.id,{first:from,last:to,zone,signal});
+   if(read.errors?.length)errors.push({label:source.label,count:read.errors.length,codes:[...new Set(read.errors.map(e=>String(e?.code||'unreadable').slice(0,60)))].slice(0,5)});
+   for(const e of read.events){
+    const title=eventTitle(e.summary);
+    if(!title)continue;
+    const uid=String(e.uid||e.id||''),repeat=read.recurrence?.get(uid)||(e.recurring===false?'other':null);
+    events.push({calendar:source.label,title,start:e.allDay?String(e.start).slice(0,10):new Date(Date.parse(e.start)).toISOString(),
+     end:e.allDay?allDayEnd(e):(Number.isFinite(Date.parse(e.end))?new Date(Date.parse(e.end)).toISOString():null),allDay:!!e.allDay,repeat});
+   }
+  }catch(error){notChecked.push({label:source.label,kind:typeof error?.kind==='string'?error.kind:'failed'});}
+ }
+ events.sort((a,b)=>String(a.start).localeCompare(String(b.start))||a.title.localeCompare(b.title));
+ return {events,notChecked,errors};
 }
 
 // ============================================================ adding, checking, removing

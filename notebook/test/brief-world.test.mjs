@@ -316,7 +316,7 @@ test('previewArea collects the day before once and returns the area\'s stories a
   ['Fictional Maker launches Robo 2 kit',true,1]],'the maker\'s dated story is kept and undated results cannot count as coverage');
  assert.equal(preview.stories[0].links[0].link,'https://maker.invalid/blog/robo-2');
  assert.ok(!preview.stories.some(s=>s.title.includes(TITLE_END.trim())),'stories are grouped by title, without the summary');
- assert.deepEqual([preview.coverage,preview.quiet,preview.errors],['partial',false,[]]);
+ assert.deepEqual([preview.coverage,preview.quiet,preview.errors],['ok',false,[]],'the undated results are left out, never a gap to tell (#1630)');
  assert.deepEqual(briefSources(store).map(s=>s.id),['watch'],'a preview saves no source');
  assert.deepEqual(readItems(root,{day:today()}),[],'and keeps no item in the brief');
  // The morning's collection reuses what the preview searched today.
@@ -334,7 +334,7 @@ test('a search-only preview checks original dates in one bounded batch without k
  const preview=await previewArea(area.id,[{kind:'search',lang:'en',query:'fictional releases'}],{store,now:new Date(NOW)});
  assert.deepEqual(checked,urls.slice(0,5));
  assert.deepEqual(preview.stories.map(story=>story.links[0].link),[urls[1]]);
- assert.deepEqual([preview.coverage,preview.unverified_sources.length],['partial',1]);
+ assert.deepEqual([preview.coverage,preview.quiet,preview.unverified_sources.length],['ok',false,1],'the undated results are left out, never a gap to tell (#1630), and Settings\' preview names their source');
  assert.deepEqual(readItems(root,{day:today()}),[]);
 });
 
@@ -418,7 +418,7 @@ test('a search discovery is fresh only when the original publisher confirms a cu
  assert.equal(checked.items[1].event_at,official.event_at);
  assert.equal(checked.world[0].stake,'My kit.');
  assert.equal(view.items.find(i=>i.link===matched).publication_source,'publisher-feed');
- assert.equal(world.areas[0].coverage,'partial','unknown publication cannot be declared quiet');
+ assert.equal(world.areas[0].coverage,'ok','an article without a publication date is left out, never a gap to tell (#1630)');
  assert.deepEqual(calls.sort(),[fresh,old,unknown,releaseApi,'https://maker.invalid/blog/undated'].sort());
  await collectAll({root,store,now});
  assert.equal(calls.length,5,'each publisher was checked once on this day');
@@ -480,6 +480,80 @@ test('publisher dates ignore modified metadata, body prose, fake comments and da
  const stale='2025-11-09T18:57:37+00:00';
  assert.equal(publisherPublication('<head>'+modified+'<!--<meta property=article:published_time content="2026-12-10">-->'+json(article(url+'/other',stale))+'</head><body>Published today</body>',url),null);
  assert.equal(publisherPublication('<head>'+modified+json({'@graph':[article(url+'/other','2026-12-10'),article(url,stale)]})+'</head>',url),'2025-11-09T18:57:37.000Z');
+});
+
+// #1630: a publisher whose clock runs ahead, or that writes its local time and calls it GMT, dates its article up to a
+// day after the brief's own clock. That article was published now: fresh, and today. A date further ahead is no date,
+// and an article without a date is not news, so its area is as quiet as one with nothing new. NOW is 06:00 in Berlin.
+const oneStory=(t,published_at,{feed='https://maker.invalid/feed.xml',site=null,link='https://maker.invalid/blog/atlas',since}={})=>{
+ const {store}=workspace(t);
+ const area=saveArea(store,{name:'Fictional Robots',stake:'My kit.'});
+ const [source]=confirmSources(store,area.id,[{kind:'feed',url:feed,...(site?{site}:{})}]);
+ const items=[{id:'atlas',source:source.id,kind:'feed',at:published_at,published_at,from:'maker.invalid',what:'Atlas ships the fictional robot kit early',link}];
+ const world=worldForBrief({store,items,status:[{source:source.id,ok:true}],now:new Date(NOW),...(since?{since}:{})});
+ return {area:world.areas[0],story:worldView(world,items).items[0]||null};
+};
+
+test('a publication date up to a day ahead of the brief\'s clock counts as published now; one further ahead is left out',t=>{
+ for(const ahead of [1000,30*60000,23*3600000,DAY_MS]){
+  const {area,story}=oneStory(t,later(NOW,ahead));
+  assert.deepEqual([story?.published_at,story?.publication_day,story?.freshness,story?.publication_source],
+   [new Date(NOW).toISOString(),'2026-12-10','fresh','publisher-feed'],ahead+' ms ahead');
+  assert.equal(area.coverage,'ok');
+ }
+ const {area,story}=oneStory(t,later(NOW,DAY_MS+60000));
+ assert.equal(story,null,'a date more than a day ahead is no date');
+ assert.deepEqual([area.coverage,area.quiet,area.stories.length],['ok',true,0],'and the area is as quiet as one with no news');
+ // A calendar date: the next day can be the publisher's own today, the day after cannot.
+ const tomorrow=oneStory(t,'2026-12-11').story;
+ assert.deepEqual([tomorrow?.published_at,tomorrow?.publication_day,tomorrow?.freshness],['2026-12-10','2026-12-10','background']);
+ assert.equal(oneStory(t,'2026-12-12').story,null);
+ // A date in the past stays as it is.
+ assert.deepEqual([oneStory(t,later(NOW,-3600000)).story?.published_at,oneStory(t,'2026-12-09').story?.published_at],[later(NOW,-3600000),'2026-12-09']);
+});
+
+test('a feed dates the articles of its own site, also from an rss. or feeds. address, never another site\'s, and a year-old article stays old',t=>{
+ // ITmedia's feed is at rss.itmedia.co.jp, its articles at www.itmedia.co.jp and atmarkit.itmedia.co.jp; etnews' at rss.etnews.com and www.etnews.com.
+ const hourAgo=later(NOW,-3600000);
+ for(const [feed,link] of [
+  ['https://rss.maker.invalid/feed.xml','https://www.maker.invalid/blog/atlas'],
+  ['https://rss.maker.invalid/feed.xml','https://news.maker.invalid/atlas'],
+  ['https://feeds.maker.invalid/all','https://maker.invalid/atlas'],
+  ['https://rss.maker.co.jp/rss/2.0/all.xml','https://atmarkit.maker.co.jp/atlas'],
+  ['https://maker.invalid/feed.xml','https://blog.maker.invalid/atlas'],
+ ])assert.equal(oneStory(t,hourAgo,{feed,link}).story?.publication_source,'publisher-feed',feed+' dates '+link);
+ assert.equal(oneStory(t,hourAgo,{feed:'https://feeds.example.invalid/x',site:'https://maker.invalid/',link:'https://maker.invalid/atlas'}).story?.publication_source,'publisher-feed','the site the person confirmed for the feed');
+ // A feed that lists another site's article is a list, not its publisher: without the publisher's own date the article is not news.
+ for(const [feed,link] of [
+  ['https://rss.aggregator.invalid/feed.xml','https://maker.invalid/atlas'],
+  ['http://127.0.0.1:47952/maker.xml','https://maker.invalid/atlas'],
+  ['https://rss.co.uk/feed.xml','https://maker.co.uk/atlas'],
+ ]){
+  const {area,story}=oneStory(t,hourAgo,{feed,link});
+  assert.equal(story,null,feed+' does not date '+link);
+  assert.deepEqual([area.coverage,area.quiet],['ok',true]);
+ }
+ // Ticket 05 of 2.0.0-beta.48.5.1: an article published a year ago and found today is dated background, never fresh.
+ const old=oneStory(t,'2025-12-10T05:00:00Z',{since:'2025-01-01'}).story;
+ assert.deepEqual([old?.published_at,old?.freshness],['2025-12-10T05:00:00.000Z','background']);
+ assert.equal(oneStory(t,'2025-12-10T05:00:00Z').story,null,'and outside the days the brief looks back it is not news at all');
+});
+
+test('a publisher page dated a little ahead counts as published now, and a modified time still never stands in for publication',async t=>{
+ const {root,store}=workspace(t);
+ const ahead='https://publisher.invalid/ahead',modified='https://publisher.invalid/modified',soon=later(NOW,1800000);
+ fakeHermes(t,root,{answers:{'fictional robots':{results:[{title:'Atlas ships the fictional kit early',url:ahead},{title:'River cuts the price of its fictional kit',url:modified}]}},
+  publisher:url=>readPublisherPublication(url,{read:async input=>({url:input,content:'<head><meta property="article:modified_time" content="'+soon+'">'+
+   (input===ahead?'<meta property="article:published_time" content="'+soon+'">':'')+'</head>'})})});
+ const area=saveArea(store,{name:'Fictional Robots',stake:'My kit.'});
+ confirmSources(store,area.id,[{kind:'search',query:'fictional robots',lang:'en'}]);
+ const now=new Date(NOW);
+ await collectAll({root,store,now});
+ const items=readItems(root,{day:today()});
+ const world=worldForBrief({store,items,now});
+ assert.deepEqual(worldView(world,items).items.map(i=>[i.link,i.published_at,i.publication_day,i.freshness,i.publication_source]),
+  [[ahead,now.toISOString(),'2026-12-10','fresh','publisher-page']]);
+ assert.deepEqual([world.areas[0].coverage,world.areas[0].unverified_sources],['ok',['fictional robots']],'the page known only by its modified time is left out, and named only for Settings\' preview');
 });
 
 test('publication freshness uses exact elapsed hours, the local Monday allowance and a known time',()=>{
@@ -587,7 +661,7 @@ test('a dated Techmeme roundup stays in discovery without going to the writer as
  const items=readItems(root,{day:today()}),world=worldForBrief({store,items,now:new Date(NOW)});
  assert.ok(items.some(item=>item.link===link));
  assert.deepEqual(worldView(world,items).items,[]);
- assert.equal(world.areas[0].coverage,'partial');
+ assert.deepEqual([world.areas[0].coverage,world.areas[0].quiet],['ok',true],'and its area is as quiet as one with nothing new (#1630)');
 });
 
 test('a Google News or Bing News address is never read or kept, as a feed saved by hand or as a search result',async t=>{
