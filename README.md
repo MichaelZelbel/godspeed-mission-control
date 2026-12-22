@@ -32,11 +32,11 @@ Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Worko
 
 ## New in 2.0.3
 
-- Every chat now starts with a short note of what is going on: deadlines past their last day, what comes up in the next 7 days, goals that need a look, and what the last days left open. Godspeed writes it new every night, without AI. Claude Code, Codex and the Telegram assistant read it.
-- A day log every night: one page per day in the notebook folder **Day log** with what you decided, what got done and what is still open, from both sides of your chats, each with the words it comes from.
+- Every chat now starts with a short note of what is going on: deadlines past their last day, what comes up in the next 7 days, goals that need a look, and what the last days left open. Godspeed writes it new every night, without AI. Claude Code and the Telegram assistant read it, and Codex too once you have trusted its hooks.
+- A day log every night: one page for each day you chatted, in the notebook folder **Day log**, with what you decided, what got done and what is still open, from both sides of your chats. Each line ends with the code of the chat it comes from.
 - The weekly review lists problems first: deadlines past their last day, busy or double-booked days, and pages that need an update.
 - A page about something that changes keeps what is true now on top and its dated history below. Claude Code and Codex refuse an edit that changes or deletes a history line.
-- If you built your mission control yourself, both nightly routines wait switched off in **Settings** > **Routines**.
+- If you built your mission control yourself, both nightly routines wait switched off in **Settings** > **Routines**. Claude Code and Codex read the note and guard the history there only after you add the two hooks to your own settings files; the Telegram assistant reads the note without them.
 
 ## New in 2.0.0
 
