@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {runChild} from '../core/child-process.mjs';
-import {Store} from '../core/records/store.mjs';
+import {Store,NIGHTLY_LOCK_WAIT_MS} from '../core/records/store.mjs';
 import {hasNotebookNote} from '../core/notebook-note.mjs';
 import {runDayLog} from '../core/day-log.mjs';
 import {assistantConfiguration} from '../core/running-notebook.mjs';
@@ -20,7 +20,7 @@ export async function main({root:workspace=root,modelCommand=model}={}){
  if(check.code===0&&modelStatus(check)?.configured===false)return {skipped:true,reason:'no-ai'};
  if(check.code!==0){if(!configuredModel(workspace))return {skipped:true,reason:'no-ai'};throw Error('The configured Godspeed model could not be checked');}
  if(!hasNotebookNote(workspace))return {skipped:true,reason:'no-notebook'};
- const store=new Store(workspace);
+ const store=new Store(workspace,{waitMs:NIGHTLY_LOCK_WAIT_MS});
  const request=async input=>{const result=await runChild(process.execPath,[modelCommand,'--workspace',workspace],{cwd:workspace,env:process.env,input:JSON.stringify(input),timeoutMs:245000,maxBytes:1024*1024});if(result.code!==0)throw Error('model failed');return JSON.parse(result.stdout);};
  return runDayLog({root:workspace,store,model:request});
 }
