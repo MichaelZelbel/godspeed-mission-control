@@ -26,6 +26,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {atomic,hash} from './records/store.mjs';
 import {cardCommand} from './card-commands.mjs';
+import {adoptedMissionControl} from './starter-workspace.mjs';
 import {calendarEvents} from './brief-calendar.mjs';
 import {plainText} from './brief-items.mjs';
 import {localParts,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
@@ -41,7 +42,13 @@ const AHEAD_DAYS=7,LOGS=7,NO_PROGRESS_DAYS=14,ITEM_CHARS=90;
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
 
 const zoneOf=store=>store.get('settings','installation')?.timezone||'UTC';
-const short=(value,limit=ITEM_CHARS)=>plainText(value,limit);
+// A text cut to `limit` characters ends at a word, never in the middle of one.
+const short=(value,limit=ITEM_CHARS)=>{
+ const full=plainText(value,100000);
+ if([...full].length<=limit)return full;
+ const cut=[...full].slice(0,limit).join(''),space=cut.lastIndexOf(' ');
+ return (space>=limit/2?cut.slice(0,space):cut).replace(/[\s,;:.\-]+$/,'');
+};
 const daysBetween=(from,to)=>Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000);
 
 // ---------------------------------------------------------------- what the note is made of
@@ -55,7 +62,13 @@ export function openDeadlines(store,day){
 // no progress recorded yet counts from the day it was filed.
 export function goalsToLook(store,day){
  let plan;
- try{plan=JSON.parse(String(cardCommand(store,{card:'goals',args:['attention','--json','--date',day]}).result||'null'));}catch{return [];}
+ try{
+  // An adopted mission control keeps its goals as cards in goals/*.md, and its notebook table may hold
+  // none of them: read the cards directly (this only reads). A starter-born one keeps them as records.
+  plan=adoptedMissionControl(store.root)
+   ?createRequire(import.meta.url)('../../tools/goals.js').createGoalCommands({root:store.root}).plan(day,3)
+   :JSON.parse(String(cardCommand(store,{card:'goals',args:['attention','--json','--date',day]}).result||'null'));
+ }catch{return [];}
  if(!plan||typeof plan!=='object')return [];
  const seen=new Set(),out=[];
  for(const row of [...(plan.protected||[]),...(plan.active||[]),...(plan.quiet||[]),...Object.values(plan.under||{}).flat()]){
@@ -88,16 +101,22 @@ export function openItems(store,day){
 // already ended today is left out; an all-day entry carries no time.
 export function calendarLines(events,{day,now,zone,last}){
  const out=[];
+ // Routines are no news: a daily series, and any title that falls on 3 or more different days of the
+ // window (a weekday series comes as "other"). Single and weekly entries stay.
+ const dayOf=e=>e.allDay?String(e.start).slice(0,10):localParts(new Date(Date.parse(e.start)),zone).date;
+ const days=new Map();
+ for(const e of events)if(e.title&&Number.isFinite(Date.parse(e.start))){const k=e.title.toLowerCase();if(!days.has(k))days.set(k,new Set());days.get(k).add(dayOf(e));}
  for(const e of events){
   const start=Date.parse(e.start),end=Date.parse(e.end||'');
-  if(!e.title)continue;
+  if(!e.title||e.repeat==='daily'||(days.get(e.title.toLowerCase())?.size||0)>=3)continue;
   if(!e.allDay&&Number.isFinite(end)&&end<now.getTime())continue;
   const first=e.allDay?String(e.start).slice(0,10):localParts(new Date(start),zone).date;
   const shown=first<day?day:first;
   if(shown>last)continue;
   out.push({when:shown+(e.allDay?'':' '+localParts(new Date(start),zone).hm),title:e.title});
  }
- return out.sort((a,b)=>a.when.localeCompare(b.when)||a.title.localeCompare(b.title));
+ // The same entry kept in two calendars is said once.
+ return out.sort((a,b)=>a.when.localeCompare(b.when)||a.title.localeCompare(b.title)).filter((e,i,all)=>i===0||e.when!==all[i-1].when||e.title!==all[i-1].title);
 }
 
 // ---------------------------------------------------------------- the words
@@ -125,13 +144,16 @@ export function composeNowNote({day,overdue=[],coming=[],calendar=[],goals=[],op
   ['Goals to look at: ',goals.map(g=>g.title+' ('+[g.passedOn?'its date, '+g.passedOn+', has passed':'',g.noProgressDays?'no progress for '+g.noProgressDays+' days':''].filter(Boolean).join(', ')+')')],
   ['Left open in the recent day logs: ',open.map(o=>o.text)],
  ];
- // Each section keeps back the room for the shortest form (label and "+N more") of every later section that has items.
- const least=([label,items])=>items.length?(label+'+'+items.length+' more').length+1:0;
- const lines=defs.map(([label,items],i)=>{
-  const held=defs.slice(i+1).reduce((n,d)=>n+least(d),0);
-  const line=fitSection(label,items,room-held-1);
-  if(line)room-=line.length+1;
-  return line;
+ // Fair room: every section with items gets an equal share first; what a section did not use goes to
+ // the others in order. No section is starved by an earlier one.
+ const live=defs.filter(([,items])=>items.length).length||1,share=Math.floor(room/live);
+ const cost=line=>line?line.length+1:0;
+ const lines=defs.map(([label,items])=>fitSection(label,items,share-1));
+ let spare=room-lines.reduce((n,l)=>n+cost(l),0);
+ defs.forEach(([label,items],i)=>{
+  if(!items.length||spare<=0)return;
+  const wider=fitSection(label,items,lines[i]?lines[i].length+spare:spare-1);
+  if(wider.length>lines[i].length){spare-=cost(wider)-cost(lines[i]);lines[i]=wider;}
  });
  const [one,two,three,four,five]=lines;
  const parts=[one,two,four,five].filter(Boolean);

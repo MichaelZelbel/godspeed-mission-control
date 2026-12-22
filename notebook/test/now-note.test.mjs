@@ -158,3 +158,42 @@ test('a goal with no progress recorded counts from the day it was filed; a pause
  assert.match(text,new RegExp('Coming up in the next 7 days: .*Fictional later thing \\(last day '+dayFrom(5)+'\\)'));
  assert.doesNotMatch(text,/Open and past their last day: .*Fictional later thing/);
 });
+
+test('the calendar leaves out daily and weekday routines, and keeps single and weekly entries',async()=>{
+ const store=fixture(),events=[];
+ const at=(n,h)=>new Date(Date.parse(dayFrom(n)+'T00:00:00Z')+h*3600000).toISOString();
+ for(let n=1;n<=6;n++)events.push({calendar:'Fictional home',title:'Fictional getting up',start:at(n,6),end:at(n,6.5),allDay:false,repeat:'daily'});
+ for(let n=1;n<=5;n++)events.push({calendar:'Fictional home',title:'Fictional lunch break',start:at(n,12),end:at(n,13),allDay:false,repeat:'other'});
+ events.push({calendar:'Fictional home',title:'Fictional choir',start:at(2,18),end:at(2,19),allDay:false,repeat:'other'},{calendar:'Fictional home',title:'Fictional choir',start:at(9,18),end:at(9,19),allDay:false,repeat:'other'});
+ events.push({calendar:'Fictional work',title:'Fictional dentist',start:at(3,14),end:at(3,15),allDay:false,repeat:null},{calendar:'Fictional family',title:'Fictional dentist',start:at(3,14),end:at(3,15),allDay:false,repeat:null},{calendar:'Fictional work',title:'Fictional train trip',start:at(4,8),end:at(4,9),allDay:false,repeat:null});
+ const built=await buildNowNote(store,{readEvents:async()=>({events,notChecked:[]})});
+ assert.match(built.calendar,/Fictional choir/);assert.match(built.calendar,/Fictional dentist/);assert.match(built.calendar,/Fictional train trip/);
+ assert.doesNotMatch(built.calendar,/getting up|lunch break/);
+ assert.equal(built.calendar.split('Fictional dentist').length-1,1,'the same entry kept in two calendars is printed once');
+});
+
+test('every section with items shows a real item when the room is shared, and a cut title ends at a word',()=>{
+ const many=(n,make)=>Array.from({length:n},(_,i)=>make(i));
+ const parts={day:'2026-12-22',
+  overdue:many(12,i=>({title:'Fictional long overdue deadline with a rather long name number '+i,lastDay:'2026-12-01'})),
+  coming:[],
+  calendar:many(8,i=>({when:'2026-12-23 1'+i+':00',title:'Fictional meeting number '+i+' about something long'})),
+  goals:many(3,i=>({title:'Fictional goal '+i,passedOn:'2026-12-01',noProgressDays:0})),
+  open:many(5,i=>({text:'Fictional open thing number '+i+' that still needs doing'}))};
+ const {text,calendar}=composeNowNote(parts);
+ assert.ok(text.length+1+calendar.length<=MAX_CHARS);
+ assert.match(text,/Open and past their last day: Fictional long overdue/);
+ assert.match(text,/Goals to look at: Fictional goal 0/);
+ assert.match(text,/Left open in the recent day logs: Fictional open thing number 0/);
+ assert.match(calendar,/^Calendar, next 7 days: 2026-12-23 10:00 Fictional meeting/);
+});
+
+test('an adopted mission control gets its goals from the cards in goals/, not from the notebook table',async()=>{
+ const store=fixture();
+ fs.writeFileSync(path.join(store.root,'AGENTS.md'),'# Fictional manual\n');
+ fs.mkdirSync(path.join(store.root,'rules'),{recursive:true});fs.writeFileSync(path.join(store.root,'rules','my-own-rule.md'),'x\n');
+ fs.mkdirSync(path.join(store.root,'goals'),{recursive:true});
+ fs.writeFileSync(path.join(store.root,'goals','fictional-garden.md'),['ID: fictional-garden','KIND: outcome','STATUS: adopted','AREA: home','TITLE: Fictional garden that was meant to be finished and a very long name here','DEADLINE: '+dayFrom(-10),'FILED: '+dayFrom(-40),''].join('\n'));
+ const {text}=await buildNowNote(store,{readEvents:noEvents});
+ assert.match(text,new RegExp('Goals to look at: Fictional garden that was meant to be finished and a very \\(its date, '+dayFrom(-10)+', has passed, no progress for 40 days\\)'));
+});
