@@ -1742,6 +1742,23 @@ def workouts(c):
     return ""
 
 
+MEMORY_DAILY_WHY = {
+    "too-large": "Remember what you said could not finish: what Godspeed knows did not fit into one request.",
+    "model-failed": "Remember what you said could not finish: the AI did not answer.",
+    "unusable-answer": "Remember what you said could not finish: the AI answered in a way that could not be used.",
+}
+
+
+def memory_daily_sentence(r):
+    """The program names why every piece failed as a code on its last output line (#1656); only these fixed
+    sentences are shown, never its own text."""
+    try:
+        lines = [l for l in (r.stdout or "").splitlines() if l.strip()]
+        return MEMORY_DAILY_WHY[json.loads(lines[-1])["reason"]]
+    except Exception:
+        return "Remember what you said could not finish."
+
+
 def memory_daily(c):
     """File dated, evidenced memories from the prompt archive; it never speaks."""
     try:
@@ -1749,7 +1766,7 @@ def memory_daily(c):
     except subprocess.TimeoutExpired:
         r = None
     if r is None or r.returncode != 0:
-        fail("Remember what you said could not finish.", r)
+        fail(memory_daily_sentence(r), None if memory_daily_sentence(r) != "Remember what you said could not finish." else r)
     sys.stderr.write(r.stderr)
     return ""
 

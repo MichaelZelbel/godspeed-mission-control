@@ -16,6 +16,9 @@ export const ROUTINE_FOLDER=rememberWhatYouSaidRoot;
 // never cut, while a backlog of 40 pieces is worked off in four nights, oldest first.
 const REQUEST_MARGIN=16000;
 export const NIGHTLY_PIECES=10;
+// Both callers stop the run at 900 seconds, and one piece can take three tries of 120 seconds. A new piece is
+// started only while the time left covers that worst case; the rest wait for the next night (#1656).
+export const RUN_BUDGET_MS=870000,PIECE_WORST_MS=360000;
 const CREDENTIAL=/(?:password|passphrase|api[ _-]?key|private[ _-]?key|\bkey\b|secret|token|credential)/i;
 const FORBIDDEN=/(?:\b(?:file name|filename|software setting|bug)\b|\b(?:employer|client)\s+(?:company|name)\b)/i;
 const EMPLOYER_NAME=/\b(?:[A-Z][\p{L}\p{N}&.-]*\s+){0,4}(?:Corp(?:oration)?|Incorporated|Inc|LLC|Ltd|Limited|GmbH|AG|PLC|LLP)\b/u;
@@ -74,15 +77,21 @@ function visibleContext(query,terms=[]){
 }
 const size=item=>Buffer.byteLength(JSON.stringify(item))+1;
 const mentioned=(text,value)=>{const n=normal(value);return n.length>=3&&text.includes(n);};
+const nameWord=(words,name)=>normal(name).split(' ').some(w=>w.length>=3&&words.has(w));
 // What the model needs to avoid duplicates and to name people and things, chosen per request so that
-// it fits `room` bytes (#1656). Kept first: people, things and facts whose names or values appear in these
-// messages; then the person's own facts; then the rest, in notebook order. validateResponse still compares
-// against the whole notebook, so a fact left out here is never saved a second time.
+// it fits `room` bytes (#1656). In this order, until the room is used: people and things named in the messages (the
+// whole name, an alias or one word of it, so "Anna" finds "Anna Berg"); facts about them, facts whose value appears
+// in the messages and the person's own facts whose value or kind words appear there; then every other person,
+// then the person's other own facts, then other things, then the rest. This lowers the chance that the model
+// repeats a fact or a person under another wording, it does not rule it out: validateResponse compares against
+// the whole notebook, so a fact left out is still recognised when it comes back with the same subject, kind and
+// value, but not when the model gives it a different kind name.
 function fitContext(context,messages,room){
- const text=' '+normal(messages.map(m=>m.text).join(' '))+' ',hit=new Set;
- const people=context.people.map(r=>({r,tier:[r.name,...r.aliases].some(v=>mentioned(text,v))?0:2})),things=context.things.map(r=>({r,tier:mentioned(text,r.name)?0:2}));
+ const text=' '+normal(messages.map(m=>m.text).join(' '))+' ',words=new Set(text.split(' ').filter(Boolean)),hit=new Set;
+ const people=context.people.map(r=>({r,tier:[r.name,...r.aliases].some(v=>mentioned(text,v)||nameWord(words,v))?0:1})),things=context.things.map(r=>({r,tier:mentioned(text,r.name)||nameWord(words,r.name)?0:3}));
  for(const {r,tier} of people)if(tier===0)hit.add('contact:'+r.id);for(const {r,tier} of things)if(tier===0)hit.add('entity:'+r.id);
- const facts=context.facts.map(r=>({r,tier:r.subject_type==='self'?1:hit.has(r.subject_type+':'+r.subject_id)||mentioned(text,r.value)?0:2}));
+ const kindHit=r=>String(r.attribute||'').toLowerCase().split(/[^a-z0-9\u00c0-\uffff]+/).some(w=>w.length>=3&&words.has(w));
+ const facts=context.facts.map(r=>({r,tier:hit.has(r.subject_type+':'+r.subject_id)||mentioned(text,r.value)||(r.subject_type==='self'&&kindHit(r))?0:r.subject_type==='self'?2:4}));
  const base=size({...context,people:[],things:[],facts:[]});
  let left=room-base-200;const keep=new Set;
  const all=[...people.map(x=>({...x,kind:'people'})),...things.map(x=>({...x,kind:'things'})),...facts.map(x=>({...x,kind:'facts'}))].sort((a,b)=>a.tier-b.tier);
@@ -204,25 +213,29 @@ const safeRefusals=(refusals,messages,terms=[])=>refusals.map(({reason,citation}
  return receipt;
 });
 
-export async function rememberWhatYouSaid({root,store=null,query=null,domains=null,model,due=async()=>true,now=new Date(),terms=redactionTerms(),deadlines=[],notebook=!!store}={}){
+export async function rememberWhatYouSaid({root,store=null,query=null,domains=null,model,due=async()=>true,now=new Date(),terms=redactionTerms(),deadlines=[],notebook=!!store,clock=Date.now,budgetMs=RUN_BUDGET_MS}={}){
  if(!root||typeof model!=='function')throw Error('A workspace and model request are required');
  const lock=rootPath(root,'run.lock');mkdir(lock);
- return withFileLockAsync(lock,()=>rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook}),{timeoutMs:Infinity});
+ return withFileLockAsync(lock,()=>rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook,clock,budgetMs,startedAt:clock()}),{timeoutMs:Infinity});
 }
-async function rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook}){
+async function rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook,clock,budgetMs,startedAt}){
  const state=readState(root,now);if(!fs.existsSync(stateFile(root))){mkdir(stateFile(root));writeJson(stateFile(root),state);}const all=archivedMessages(root,{state,now});for(const row of all)if(row.ok&&redacted(row.text,terms)){row.ok=false;row.reason='redacted-message';}let completed=0,failed=0,refused=0,deferred=0,asked=0,reason=null,deadlineRefused=false;const newlyConsumed=[];
  for(const row of all.filter(r=>!r.ok)){if(row.reason!=='already-read-or-invalid'&&!state.consumed.includes(row.id)){refusalReceipt(root,row,now);newlyConsumed.push(row.id);refused++;}}
  const pending=(()=>{try{return fs.readdirSync(rootPath(root,'pending')).filter(n=>n.endsWith('.json')).sort().map(n=>decodedReceipt(safeJson(rootPath(root,'pending',n),null))).filter(Boolean);}catch{return [];}})();
  const recovered=[...pending,...completedReceipts(root)].map(r=>({...r,pending:true,messages:receiptMessages(r)})),held=new Set(recovered.flatMap(r=>r.messages.map(m=>m.id)));for(const row of all)if(held.has(row.id))row.ok=false;
- const pieces=[...recovered,...archivePieces(all)];const seen=new Set;
+ // A piece that failed on earlier nights is tried after the ones that did not, so it cannot hold the others back.
+ const failures=safeJson(rootPath(root,'failures.json'),{}),failedBefore=piece=>Number(failures[piece.id])||0;
+ const fresh=archivePieces(all).map((piece,index)=>({piece,index})).sort((a,b)=>failedBefore(a.piece)-failedBefore(b.piece)||a.index-b.index).map(x=>x.piece);
+ const pieces=[...recovered,...fresh];const seen=new Set;
  for(const piece of pieces){if(seen.has(piece.id)||piece.messages.some(m=>state.consumed.includes(m.id)))continue;seen.add(piece.id);let receipt=piece.pending?piece:null;
-  if(!receipt){if(asked>=NIGHTLY_PIECES){deferred++;continue;}asked++;let valid=null,why=null;for(let attempt=0;attempt<3&&!valid;attempt++)try{const reply=await model(modelRequest({messages:piece.messages,query,root,terms,deadlines}));valid=validateResponse(reply?.text??reply,{messages:piece.messages,query,root,terms,deadlines});if(!valid.plan){valid=null;why='unusable-answer';}}catch(error){why=error.code==='too-large'?'too-large':'model-failed';if(why==='too-large')break;}
-   const plan=valid?.plan;if(!plan){failed++;reason??=why;continue;}receipt={id:piece.id,message_ids:piece.messages.map(m=>m.id),plan,refusals:safeRefusals(valid.refusals,piece.messages,[...terms,...employerTerms(piece.messages)]),prepared_at:now.toISOString(),applied:false};const file=receiptFile(root,piece);mkdir(file);writeJson(file,receipt);}
+  if(!receipt){if(asked>=NIGHTLY_PIECES||clock()-startedAt+PIECE_WORST_MS>budgetMs){deferred++;continue;}asked++;let valid=null,why=null;for(let attempt=0;attempt<3&&!valid;attempt++)try{const reply=await model(modelRequest({messages:piece.messages,query,root,terms,deadlines}));valid=validateResponse(reply?.text??reply,{messages:piece.messages,query,root,terms,deadlines});if(!valid.plan){valid=null;why='unusable-answer';}}catch(error){why=error.code==='too-large'?'too-large':'model-failed';if(why==='too-large')break;}
+   const plan=valid?.plan;if(!plan){failed++;reason??=why;failures[piece.id]=failedBefore(piece)+1;continue;}receipt={id:piece.id,message_ids:piece.messages.map(m=>m.id),plan,refusals:safeRefusals(valid.refusals,piece.messages,[...terms,...employerTerms(piece.messages)]),prepared_at:now.toISOString(),applied:false};const file=receiptFile(root,piece);mkdir(file);writeJson(file,receipt);}
   try{const plan=receipt.plan;if(!receipt.applied){for(const effect of plan.effects.filter(x=>x.type==='event'&&x.deadline_id)){const done=await due(effect.deadline_id,effect.citation.quote);if(done!==true)throw Error('deadline-refused');}
     if(plan.effects.length){if(!notebook)throw Error('no-notebook');domains.writeDailyMemory(plan);}receipt={...receipt,plan,applied:true};}
-   archiveReceipt(root,piece,receipt,now);newlyConsumed.push(...piece.messages.map(message=>message.id));completed++;
+   archiveReceipt(root,piece,receipt,now);delete failures[piece.id];newlyConsumed.push(...piece.messages.map(message=>message.id));completed++;
   }catch(error){failed++;if(String(error.message)==='deadline-refused'){deadlineRefused=true;break;}}
  }
+ {const file=rootPath(root,'failures.json'),kept=Object.fromEntries(Object.entries(failures).filter(([id])=>seen.has(id)));if(JSON.stringify(kept)!==JSON.stringify(safeJson(file,{}))){mkdir(file);writeJson(file,kept);}}
  if(!deadlineRefused&&newlyConsumed.length){state.consumed=[...new Set([...state.consumed,...newlyConsumed])];writeJson(stateFile(root),state);}
  // Pieces left for tonight's cap (#1656) are not a failure: they wait, oldest first, for the next night.
  return {completed,failed,refused,deferred,success:completed>0||(!failed&&(deferred>0||all.every(r=>!r.ok))),state,...(completed===0&&failed>0?{reason}:{})};

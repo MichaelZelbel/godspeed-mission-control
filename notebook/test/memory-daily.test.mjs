@@ -199,9 +199,9 @@ test('a notebook over the model limit still has its messages read, and every req
 });
 
 test('facts about names in the messages stay in the prompt when others are left out (#1656)',async t=>{
- const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);bulkFacts(domains,30);domains.writeFact({label:'Pet',value:'a dog called Biscuit',valid_from:'2026-01-01'});
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);bulkFacts(domains,30);domains.writeFact({label:'Pet',value:'Biscuit',valid_from:'2026-01-01'});
  const messages=[{id:'m',at:'2026-11-01T12:00:00Z',text:'Biscuit went to the vet today'}];
- const request=modelRequest({messages,query,root});assert.ok(Buffer.byteLength(request.prompt)<limit);assert.ok(request.prompt.includes('Biscuit'),'a fact whose value appears in a message is kept');assert.equal(JSON.parse(request.prompt).known.partial,true);
+ const request=modelRequest({messages,query,root});assert.ok(Buffer.byteLength(request.prompt)<limit);const known=JSON.parse(request.prompt).known;assert.ok(known.facts.some(f=>f.value.includes('Biscuit')),'a fact whose value appears in a message is kept');assert.equal(known.partial,true);
 });
 
 test('a fact left out of the prompt is still known and is not saved a second time (#1656)',async t=>{
@@ -235,4 +235,39 @@ test('when every piece fails the run says why (#1656)',async t=>{
  const root=workspace(t),row={id:'why',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'};archive(root,[row]);
  const failed=await rememberWhatYouSaid({root,now,model:async()=>{throw Error('offline');}});assert.equal(failed.success,false);assert.equal(failed.reason,'model-failed');
  const junk=await rememberWhatYouSaid({root,now,model:async()=>'not json'});assert.equal(junk.reason,'unusable-answer');
+});
+
+test('a first name in a message finds the person, so no second person is made (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);store.save('contacts',{id:'person-anna',name:'Anna Berg'});
+ for(let i=0;i<5;i++)store.save('contacts',{id:'person-x'+i,name:'Person Number'+i});
+ bulkFacts(domains,30);const row={id:'kiel',at:'2026-11-01T12:00:00Z',text:'Anna moved to Kiel'};archive(root,[row]);let known;
+ const people=query.rows('contacts').length;
+ const run=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model:async input=>{known=JSON.parse(input.prompt).known;const anna=known.people.find(p=>/^Anna/.test(p.name));
+  return anna?{facts:[{subject:{kind:'contact',id:anna.id},kind:'home-city',value:'Kiel',date:'2026-11-01',one_or_many:'one',confidence:'certain',citation:{id:row.id,quote:row.text}}]}:{people:[{id:'new-anna',name:'Anna'}],facts:[{subject:{kind:'new-person',id:'new-anna'},kind:'home-city',value:'Kiel',date:'2026-11-01',citation:{id:row.id,quote:row.text}}]};}});
+ assert.equal(known.partial,true);assert.ok(known.people.some(p=>p.name==='Anna Berg'));assert.equal(run.completed,1);assert.equal(query.rows('contacts').length,people,'no second Anna');
+});
+
+test('the person\'s own fact whose value or kind appears in the messages is kept (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);
+ domains.writeFact({label:'Tea favourite',attribute:'tea-favourite',value:'oolong',valid_from:'2026-01-01'});domains.writeFact({label:'Pet food',attribute:'pet-food',value:'salmon',valid_from:'2026-01-01'});bulkFacts(domains,30);
+ const known=text=>JSON.parse(modelRequest({messages:[{id:'m',at:'2026-11-01T12:00:00Z',text}],query,root}).prompt).known;
+ assert.ok(known('I only drink oolong now').facts.some(f=>f.value==='oolong'),'by value');
+ assert.ok(known('My favourite tea changed').facts.some(f=>f.value==='oolong'),'by kind words');
+ assert.ok(!known('Nothing about drinks today').facts.some(f=>f.value==='salmon'),'an unrelated own fact is not forced in');
+});
+
+test('pieces that fail every night are tried last, so the others are still read (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z'),at=i=>new Date(start+i*1000).toISOString();
+ const rows=Array.from({length:15*14},(_,i)=>({id:(i<12*14?'bad-':'ok-')+String(i).padStart(3,'0'),at:at(i),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ const read=[];const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);if(ids[0].startsWith('bad'))throw Error('refused');read.push(...ids);return {facts:[],events:[]};};
+ const one=await rememberWhatYouSaid({root,now,model});assert.equal(one.failed,10);assert.equal(read.length,0);
+ const two=await rememberWhatYouSaid({root,now,model});assert.ok(read.length>0,'new messages are read on the second night although ten pieces failed on the first');
+ assert.ok(read.every(id=>id.startsWith('ok-')));
+});
+
+test('no new piece starts when the time left would not cover one more (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z');
+ const rows=Array.from({length:5*14},(_,i)=>({id:'t-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ let clock=0,asked=0;const run=await rememberWhatYouSaid({root,now,clock:()=>clock,budgetMs:900000-30000,model:async()=>{asked++;clock+=200000;return {facts:[],events:[]};}});
+ assert.ok(asked>=2&&asked<5,'asked '+asked);assert.equal(run.completed,asked);assert.ok(run.deferred>0);assert.equal(run.success,true);
 });
