@@ -119,15 +119,15 @@ function runBrief(root,env){
   child.on('close',status=>resolve({status,stdout,stderr}));
  });
 }
-test('an AI with no credit left still brings a real brief, built without it, that says what to do',async t=>{
+test('an AI with no credit left still brings a real brief, built without it, with no sentence about the AI',async t=>{
  const {root}=workspace(t,{language:'de'});
  const url=await aiStandIn(t,402,{error:{code:402,message:'Insufficient credits. Add more using https://openrouter.ai/settings/credits'}});
  fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url,key:KEY,model:'made-up/model'}));
  const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z'});
  assert.equal(run.status,0,'a brief went out: '+run.stderr);
- const opening=words('de','without-ai.ai-credit',{provider:'127.0.0.1'});
- assert.ok(run.stdout.startsWith(opening),'it opens with what to do, in German: '+run.stdout);
+ assertNoErrorSentence(run.stdout,'the brief without AI');
+ assert.ok(!run.stdout.includes('127.0.0.1'),'it does not name the provider: '+run.stdout);
  assert.match(run.stdout,new RegExp('^'+words('de','next.label'),'m'),'it carries the day\'s next step');
  assertNoErrorSentence(run.stdout,'the brief without AI');
  assert.ok(!run.stdout.includes(KEY)&&!run.stdout.includes('Insufficient'));
@@ -140,6 +140,19 @@ test('an AI with no credit left still brings a real brief, built without it, tha
  assert.equal(savedBriefToday(new Store(root),new Date('2026-12-11T09:00:00Z')).note.content.trim(),run.stdout.trim());
  // Only the person can fix this: no repair item for Mission Control.
  assert.ok(!new Store(root).list('work_items').some(item=>item.kind==='repair'),'no repair item');
+});
+
+test('an AI that refused its key still brings a real brief, built without it, with no sentence about the AI',async t=>{
+ const {root}=workspace(t,{language:'de'});
+ const url=await aiStandIn(t,401,{error:{code:401,message:'No auth credentials found'}});
+ fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
+ fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url,key:KEY,model:'made-up/model'}));
+ const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z'});
+ assert.equal(run.status,0,'a brief went out: '+run.stderr);
+ assertNoErrorSentence(run.stdout,'the brief without AI');
+ assert.match(run.stdout,new RegExp('^'+words('de','next.label'),'m'),'it carries the day\'s next step');
+ assert.ok(!run.stdout.includes('127.0.0.1')&&!run.stdout.includes(KEY),run.stdout);
+ assert.ok(!new Store(root).list('work_items').some(item=>item.kind==='repair'),'no repair item: only the person can fix it');
 });
 
 test('an AI that does not answer is asked once more, then the brief is built without it and says nothing about it',async t=>{

@@ -84,10 +84,18 @@ export {telegramAPI};
 const outcome=(ok,kind)=>ok?{set_up:true,ok:true}:{set_up:true,ok:false,kind};
 const NOT_SET_UP={set_up:false};
 
+// The AI is asked for in three plain requests, each said once while it lasts (the brief never says them, #1617):
+// a refused key or sign-in, no credit left, and no AI at all. All three wait for the person, so all three are
+// the owner's kind 'sign-in' with their own words.
+const AI_NO_CREDIT_WORDS='Your AI account has no credit left, so your routines and your chat cannot think until it is fixed. To fix it, add credit at your AI provider or connect another AI in Settings, Your AI.';
+const AI_MISSING_WORDS='No AI is connected, so your routines and your chat cannot think. To fix it, open Settings in your notebook and connect an AI under Your AI.';
+const notebookAI=store=>{try{const saved=JSON.parse(fs.readFileSync(path.join(store.state,'provider.json'),'utf8').replace(/^\uFEFF/,''));return !!(saved?.url&&saved?.key&&saved?.model);}catch{return false;}};
 export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()=>{
- if(!hermes||!path.isAbsolute(hermes)||routineAIStatus({home,state:store.state}).source==='none')return NOT_SET_UP;
+ const routines=routineAIStatus({home,state:store.state}).source!=='none';
+ if(!routines&&!notebookAI(store))return {...outcome(false,'sign-in'),words:AI_MISSING_WORDS,deadline:'Connect an AI'};
+ if(!routines||!hermes||!path.isAbsolute(hermes))return NOT_SET_UP;
  try{await ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'});return outcome(true);}
- catch(error){return outcome(false,aiKind(error));}
+ catch(error){return error?.reason==='no-credit'?{...outcome(false,'sign-in'),words:AI_NO_CREDIT_WORDS,deadline:'Add credit to your AI'}:outcome(false,aiKind(error));}
 };
 export const telegramProbe=({home,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
  let token;try{token=ENV_TOKEN.exec(fs.readFileSync(path.join(home,'.env'),'utf8'))?.[1]?.replace(/^["']|["']$/g,'');}catch{}
@@ -239,7 +247,7 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
    }
    if(action.do==='deadline'){
     const since=entry.failing_since,slug=deadlineSlug(name,since),key=deadlineKey(name,since);
-    const made=due(store,day,['add',slug,'--title',CONNECTIONS[name].deadline||`Connect ${label} again`,'--target',day,'--to',addDays(day,DEADLINE_DAYS),
+    const made=due(store,day,['add',slug,'--title',result.deadline||CONNECTIONS[name].deadline||`Connect ${label} again`,'--target',day,'--to',addDays(day,DEADLINE_DAYS),
      '--done-when',CONNECTIONS[name].doneWhen||`The daily connection check reaches ${label} again; it closes this itself.`,'--cost',`Until then ${CONNECTIONS[name].stops}.`,
      '--self-check','file-newer','--self-check-arg',`.godspeed/${WORKED_FOLDER}/${name}.worked`,'--addon','connection-check','--addon-key',key]);
     // The owner is told only once the deadline exists, so a run with nothing left over from a failed delivery queues no owner notice for a connection that works again. A notice kept after a failed delivery may still be said on a later run even if its connection has recovered; queueNotice keeps a retry from telling twice.

@@ -211,7 +211,12 @@ test('each probe is set up only when its connection is, and asks only once',asyn
  assert.deepEqual(await agentmailProbe({store,godspeed:godspeed('reconnect needed')})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await agentmailProbe({store,godspeed:godspeed('not connected')})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await agentmailProbe({store,godspeed:godspeed('unreachable')})(),{set_up:true,ok:false,kind:'other'});
- assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false},'no Hermes path');
+ // Neither route has an AI: the person is asked to connect one (told once by checkConnections). An AI connected for the notebook only is not asked about.
+ const missing=await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})();
+ assert.deepEqual([missing.set_up,missing.ok,missing.kind],[true,false,'sign-in']);assert.match(missing.words,/No AI is connected.*Settings.*Your AI/);
+ fs.mkdirSync(path.join(store.state),{recursive:true});fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:'made-up-key',model:'made-up/model'}));
+ assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false},'an AI connected for the notebook only is not a missing AI');
+ fs.rmSync(path.join(store.state,'provider.json'));
  const imap=state=>()=>({status:()=>({state:'connected'}),check:async()=>({state})});
  assert.deepEqual(await mailProbe({imap:imap('connected')})(),{set_up:true,ok:true});
  assert.deepEqual(await mailProbe({imap:imap('disconnected')})(),{set_up:true,ok:false,kind:'sign-in'});
@@ -222,10 +227,27 @@ test('each probe is set up only when its connection is, and asks only once',asyn
  assert.deepEqual(await mailProbe({imap:failed('disconnected','Gmail did not accept the app password.')})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await mailProbe({imap:failed('connected','Gmail does not have the folder')})(),{set_up:true,ok:false,kind:'other'});
  fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false},'a configured route with no Hermes path cannot be asked');
+ const noCredit=await aiProbe({store,home,hermes:'/bin/hermes',ask:async()=>{throw Object.assign(Error('x'),{reason:'no-credit'});}})();
+ assert.deepEqual([noCredit.set_up,noCredit.ok,noCredit.kind],[true,false,'sign-in']);assert.match(noCredit.words,/no credit left.*add credit.*Settings, Your AI/i);
  let asked=0;
  assert.deepEqual(await aiProbe({store,home,hermes:process.execPath.replace(/[^/\\]+$/,'hermes'),ask:async o=>{asked++;assert.equal(o.route,'main');}})(),{set_up:true,ok:true});
  assert.equal(asked,1);
  assert.deepEqual(await aiProbe({store,home,hermes:'/bin/hermes',ask:async()=>{throw Object.assign(Error('x'),{reason:'sign-in'});}})(),{set_up:true,ok:false,kind:'sign-in'});
+});
+
+test('no AI and no credit are asked for once while they last, and the request closes when the AI answers',async t=>{
+ const {store}=fixture(t);
+ const missing=async()=>({set_up:true,ok:false,kind:'sign-in',words:'No AI is connected, so your routines and your chat cannot think. To fix it, open Settings in your notebook and connect an AI under Your AI.',deadline:'Connect an AI'});
+ await checkConnections({store,day:D1,probes:stubs({ai:missing})});
+ await checkConnections({store,day:D2,probes:stubs({ai:missing})});
+ await checkConnections({store,day:D3,probes:stubs({ai:async()=>({set_up:true,ok:false,kind:'sign-in',words:'Your AI account has no credit left.'})})});
+ const said=readNotices(store).filter(n=>n.id.startsWith('connection-notice-ai'));
+ assert.equal(said.length,1,'said once while it lasts: '+JSON.stringify(said));
+ assert.match(said[0].text,/No AI is connected/);
+ assert.deepEqual(deadlines(store).filter(d=>d.state==='open').map(d=>d.title),['Connect an AI']);
+ await checkConnections({store,day:'2026-11-07',probes:stubs()});
+ assert.deepEqual(deadlines(store).filter(d=>d.state==='open'),[]);
 });
 
 test('the check is wanted when Telegram or Gmail is connected, and on a server',t=>{

@@ -785,16 +785,16 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   rendered=before;return null;
  };
  // THE BRIEF WITHOUT AI (20 December 2026): no AI answered twice, or only the person can fix the reason.
- // The brief built from the records alone goes out, opening with one plain sentence only when the person
- // alone can fix the cause (no AI credit, a refused key). Nothing is asked of any AI.
+ // The brief built from the records alone goes out as a brief, with no sentence about the AI: asking the
+ // person to fix a refused key, no credit or no AI is the daily connection check's job, once
+ // (core/connection-check.mjs), never the brief's (21 December 2026). Nothing is asked of any AI.
  if(job.withoutAI){
-  const kind=job.withoutAI.kind,named=job.withoutAI.provider;
-  const opening=['ai-credit','ai-key'].includes(kind)?w('without-ai.'+kind+(named?'':'-unnamed'),named?{provider:named}:{}):kind==='no-ai'?w('without-ai.no-ai'):null;
-  try{draft=factualFallback(new Set(),opening);}
-  catch(error){const note=honestNote(false);if(!note)throw error;const joined=opening?opening+'\n\n'+note:note;draft=!codeGate(joined).length&&!ruleRefusals(joined,voice).length?joined:note;}
+  const kind=job.withoutAI.kind;
+  try{draft=factualFallback(new Set(),null);}
+  catch(error){const note=honestNote(false);if(!note)throw error;draft=note;}
   const receipt=await store.saveAsync('job_receipts',{kind:'brief-without-ai',job_id:job.id,state:'verified',source_hash:hash(context),draft_hash:hash(draft),cause:kind||'failed',checks:['visible sources','voice','required lines','duplicate'],finished_at:new Date().toISOString()});
   check=receipt;deliveryCheck=receipt;cutReceipt=receipt;rendered=null;
-  fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:!!opening};
+  fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:['ai-credit','ai-key','no-ai'].includes(kind)};
  }
  else for(let attempt=0;attempt<2;attempt++){
   // The rewrite adds the rejected answer and the reasons, each held to its room and measured on the call itself.

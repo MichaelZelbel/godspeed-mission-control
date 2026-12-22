@@ -61,7 +61,7 @@ import {lateLine,jobsOf,takeAsked} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
-import {failureKind,providerLabel,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
+import {failureKind,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
 import {newsLine} from '../core/brief-setup.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 
@@ -140,7 +140,7 @@ export function briefNow(env=process.env){
 // setup, Send now, Run now) found the mark they left and has no such line (ticket 40): the run takes
 // the mark away as it starts, also on a day whose brief is written already. startedAt: the real clock,
 // which the mark is held against; GODSPEED_NOW moves the brief's day, never that.
-export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null,startedAt=Date.now(),withoutAI=null,pauseMs=Number(env.GODSPEED_BRIEF_RETRY_PAUSE_MS??RETRY_PAUSE_MS)}){
+export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null,again=false,startedAt=Date.now(),withoutAI=null,pauseMs=Number(env.GODSPEED_BRIEF_RETRY_PAUSE_MS??RETRY_PAUSE_MS)}){
  const store=new Store(root,{device:machineDevice(root).id});
  const asked=late?takeAsked(store.root,{now:startedAt}):null;
  const {note:saved,hidden}=savedBriefToday(store,now);
@@ -193,14 +193,16 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  }
  if(kind&&!done&&!result){
   query=notebookQuery(store,env);notices=[];
-  done=await write({withoutAI:{kind,provider:PERSON_FIXABLE.has(kind)?providerLabel(store.root,env):null}});
+  done=await write({withoutAI:{kind}});
   if(result)result={...result,without_ai:kind};
  }
  if(done)return done;
  // The brief as sent is kept on this computer (core/brief-sent.mjs), not as a note.
  const note=result.brief_day?sentBrief(store.root,result.brief_day):null;
  let text=note?String(note.text||'').trim():'';
- if(note&&late&&!asked){
+ // The line is the scheduled run's alone: the second run after a timeout (--again) and a brief built without AI
+ // started late for another reason, never because the computer was off.
+ if(note&&late&&!asked&&!again&&!kind){
   const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json')),home=descriptor?.home||env.HERMES_HOME;
   let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
@@ -237,7 +239,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
   const today=process.argv.includes('--today'),again=process.argv.includes('--again');
   const store=new Store(root,{device:machineDevice(root).id});
   let outcome;
-  try{outcome=await runMorningBrief({root,late:today?null:{},withoutAI});}
+  try{outcome=await runMorningBrief({root,late:today?null:{},again,withoutAI});}
   catch(error){
    // Nothing could be built, not even without AI. The error's first line for the routine's log; nothing
    // for the person: the chat says the brief is not ready yet (the morning-brief recipe), the routine stays silent.
