@@ -82,6 +82,10 @@ jobs:
         run: |
           node --test "third-party/addons/godspeed-charm/test/*.test.mjs"
           node notebook/scripts/run-tests.mjs notebook/test/charm-operation.test.mjs notebook/test/charm-brief.test.mjs notebook/test/charm-tracker-list.test.mjs
+      - name: The now note every chat reads first, and the hooks an update adds once
+        run: |
+          node notebook/scripts/run-tests.mjs notebook/test/now-note.test.mjs notebook/test/starter-hooks-update.test.mjs
+          python3 notebook/test/now-note-plugin.test.py
       - name: Original folder and integrated core checks
         run: |
           node notebook/scripts/run-tests.mjs notebook/test/starter-workspace.test.mjs notebook/test/assistant-starter-wiring.test.mjs notebook/test/computer-wiring-on-existing-server.test.mjs notebook/test/windows-command-files.test.mjs notebook/test/final-core-contracts.test.mjs notebook/test/telegram-replies.test.mjs notebook/test/native-runtime.test.mjs notebook/test/addon-model.test.mjs notebook/test/docker-model-proxy.test.mjs notebook/test/backup-ai.test.mjs notebook/test/backup-ai-telegram.test.mjs notebook/test/routine-ai.test.mjs notebook/test/plan-signin.test.mjs

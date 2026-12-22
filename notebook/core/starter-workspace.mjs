@@ -78,3 +78,50 @@ export const addArchiveLine=(root,state=path.join(root,'.godspeed'),starter=defa
 export const STEP_LINE='- **Never ask me to type a code.** For my yes, follow `skills/ask-for-a-yes/SKILL.md`.';
 export const addStepLine=(root,state=path.join(root,'.godspeed'),starter=defaultStarter)=>
   addManualLine(root,state,starter,{line:STEP_LINE,flag:'step-line-added',present:'skills/ask-for-a-yes/',after:'- **Ask in your reply, then wait.**'});
+
+// Hooks the starter gained after readers had installed it (ticket #1648; the history guard, #1649, is the
+// second). `godspeed init` copies a missing hook file by itself (installStarter), but the two files that
+// say when it runs, .claude/settings.json and .codex/hooks.json, belong to the reader and are never
+// replaced. So each starter entry for a hook is added there once: matched by the hook's file name, only
+// when no entry for that file is there already, and only in a mission control made from the starter. A
+// note in the machine's own state folder (never synced) per hook and file means "once": an entry the
+// reader deleted stays deleted. A file that is not valid JSON is left exactly as it is, and tried again
+// at the next update.
+// STARTER_HOOKS is the list of hook files this brings to existing installs, newest last.
+export const STARTER_HOOKS=['now-note.js'];
+const HOOK_FILES=[['settings','.claude/settings.json'],['codex','.codex/hooks.json']];
+const mentions=(group,file)=>Array.isArray(group?.hooks)&&group.hooks.some(h=>typeof h?.command==='string'&&h.command.includes('hooks/'+file));
+export function addStarterHooks(root,state=path.join(root,'.godspeed'),starter=defaultStarter,hooks=STARTER_HOOKS){
+ const added=[];
+ if(!starterBorn(root,starter))return added;
+ const readJson=file=>{try{const raw=fs.readFileSync(file,'utf8');return {raw,json:JSON.parse(raw.replace(/^\uFEFF/,''))};}catch{return null;}};
+ for(const file of hooks){
+  for(const [label,rel] of HOOK_FILES){
+   const note=path.join(state,'hook-added-'+file+'-'+label);
+   if(fs.existsSync(note))continue;
+   const mine=path.join(root,...rel.split('/')),theirs=readJson(path.join(starter,...rel.split('/')));
+   if(!fs.existsSync(mine)||!theirs?.json?.hooks)continue;
+   const current=readJson(mine);
+   if(!current||!current.json||typeof current.json!=='object'||Array.isArray(current.json))continue;
+   const config=current.json;
+   if(config.hooks!==undefined&&(typeof config.hooks!=='object'||config.hooks===null||Array.isArray(config.hooks)))continue;
+   let changed=false;
+   for(const [event,groups] of Object.entries(theirs.json.hooks)){
+    const wanted=(Array.isArray(groups)?groups:[]).filter(g=>mentions(g,file));
+    if(!wanted.length)continue;
+    config.hooks??={};
+    if(config.hooks[event]!==undefined&&!Array.isArray(config.hooks[event]))continue;
+    const have=config.hooks[event]??=[];
+    if(have.some(g=>mentions(g,file)))continue;
+    have.push(...structuredClone(wanted));changed=true;
+   }
+   if(changed){
+    const eol=current.raw.includes('\r\n')?'\r\n':'\n';
+    fs.writeFileSync(mine,JSON.stringify(config,null,2).replace(/\n/g,eol)+(/\n$/.test(current.raw)?eol:''));
+    added.push(rel+': '+file);
+   }
+   fs.mkdirSync(state,{recursive:true});fs.writeFileSync(note,new Date().toISOString()+'\n');
+  }
+ }
+ return added;
+}
