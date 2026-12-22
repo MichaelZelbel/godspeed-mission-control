@@ -1745,6 +1745,7 @@ def workouts(c):
 MEMORY_DAILY_WHY = {
     "too-large": "Remember what you said could not finish: what Godspeed knows did not fit into one request.",
     "model-failed": "Remember what you said could not finish: the AI did not answer.",
+    "timed-out": "Remember what you said could not finish: the AI took too long.",
     "unusable-answer": "Remember what you said could not finish: the AI answered in a way that could not be used.",
 }
 
@@ -1762,7 +1763,8 @@ def memory_daily_sentence(r):
 def memory_daily(c):
     """File dated, evidenced memories from the prompt archive; it never speaks."""
     try:
-        r = run([c["node"], c["memory_daily"]], c, environment(c, today(c)), timeout=900)
+        # 2100 seconds, the same as RUN_LIMIT_MS in memory-daily.mjs (a test keeps them equal, #1656).
+        r = run([c["node"], c["memory_daily"]], c, environment(c, today(c)), timeout=2100)
     except subprocess.TimeoutExpired:
         r = None
     if r is None or r.returncode != 0:

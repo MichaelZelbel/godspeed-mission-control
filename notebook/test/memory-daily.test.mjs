@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Domains} from '../core/domains.mjs';
-import {archivePieces,modelRequest,qualifiesMessage,rememberWhatYouSaid} from '../core/memory-daily.mjs';
+import {archivePieces,modelRequest,qualifiesMessage,rememberWhatYouSaid,RUN_LIMIT_MS} from '../core/memory-daily.mjs';
 import {frontMatter} from '../core/world-facts.mjs';
 
 const now=new Date('2026-11-07T04:00:00Z');
@@ -313,4 +313,38 @@ test('one piece reads the notebook a small fixed number of times however many ev
  const before=store.reads||0;const run=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model:async()=>reply});
  const reads=(store.reads||0)-before;assert.equal(run.completed,1);assert.ok(query.rows('moments').some(m=>m.title==='Went swimming'||m.description==='Went swimming'),'what this run wrote is there');
  assert.ok(reads<=8,'full reads of the notebook: '+reads);
+});
+
+test('pieces that time out are held against at once, and the pieces behind them are read on the second night (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z'),at=i=>new Date(start+i*1000).toISOString();
+ const rows=Array.from({length:15*14},(_,i)=>({id:(i<12*14?'slow-':'ok-')+String(i).padStart(3,'0'),at:at(i),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ const read=[];const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);if(ids[0].startsWith('slow'))throw Object.assign(Error('model failed'),{code:'timeout'});read.push(...ids);return {facts:[],events:[]};};
+ const one=await rememberWhatYouSaid({root,now,model});assert.equal(one.failed,10);assert.equal(one.reason,'timed-out');
+ const file=path.join(root,'routines','remember-what-you-said','failures.json');assert.equal(Object.keys(JSON.parse(fs.readFileSync(file))).length,10,'written at once');
+ await rememberWhatYouSaid({root,now,model});assert.ok(read.length>0&&read.every(id=>id.startsWith('ok-')),'the pieces behind them are read on the second night');
+});
+
+test('a quick failure waits for proof that the AI answers, and an unusable answer is that proof (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z');
+ const rows=Array.from({length:28},(_,i)=>({id:'q-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ const file=path.join(root,'routines','remember-what-you-said','failures.json');
+ await rememberWhatYouSaid({root,now,model:async()=>{throw Error('offline');}});assert.ok(!fs.existsSync(file)||Object.keys(JSON.parse(fs.readFileSync(file))).length===0);
+ let n=0;await rememberWhatYouSaid({root,now,model:async()=>{if(n++<3)throw Error('offline');return 'not json';}});
+ assert.equal(Object.keys(JSON.parse(fs.readFileSync(file))).length,3,'every piece is held against once an answer, even an unusable one, came back');
+});
+
+test('a refused deadline keeps the failure counts of pieces it did not reach (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query),start=Date.parse('2026-11-04T00:00:00Z');
+ const rows=Array.from({length:28},(_,i)=>({id:'r-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:i===0?'I filed the tax return today. '+'.'.repeat(2870):'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ const folder=path.join(root,'routines','remember-what-you-said'),file=path.join(folder,'failures.json');
+ fs.mkdirSync(folder,{recursive:true});const pieces=archivePieces(rows.map(r=>({...r,ok:true}))),second=pieces[1].id;fs.writeFileSync(file,JSON.stringify({[second]:2}));
+ const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);return ids[0]==='r-000'?{events:[{what:'Filed the tax return',day:'2026-11-04',participants:[],deadline_id:'tax',deadline_complete:true,citation:{id:'r-000',quote:'I filed the tax return today'}}]}:{facts:[],events:[]};};
+ await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,deadlines:[{slug:'tax',title:'Tax',doneWhen:'I filed the tax return today'}],model,due:async()=>false});
+ assert.equal(JSON.parse(fs.readFileSync(file))[second],2);
+});
+
+test('the run limit is one number in the program, the job and the Hermes wrapper (#1656)',()=>{
+ const job=fs.readFileSync(fileURLToPath(new URL('../core/jobs/remember-job.mjs',import.meta.url)),'utf8'),py=fs.readFileSync(fileURLToPath(new URL('../core/routine-scripts/godspeed_routines.py',import.meta.url)),'utf8');
+ assert.match(job,/timeoutMs:RUN_LIMIT_MS/);assert.match(py,new RegExp('c\\["memory_daily"\\]\\], c, environment\\(c, today\\(c\\)\\), timeout='+RUN_LIMIT_MS/1000+'\\)'));
+ assert.ok(RUN_LIMIT_MS<45*60000&&RUN_LIMIT_MS<9000000,'below the notebook\'s job limit and Hermes\'s script limit');
 });

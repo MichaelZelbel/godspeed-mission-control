@@ -18,7 +18,11 @@ const REQUEST_MARGIN=16000;
 export const NIGHTLY_PIECES=10;
 // Both callers stop the run at 900 seconds, and one piece can take three tries of 120 seconds. A new piece is
 // started only while the time left covers that worst case; the rest wait for the next night (#1656).
-export const RUN_BUDGET_MS=870000,PIECE_WORST_MS=360000;
+// ONE place for the length of the whole run: remember-job.mjs and godspeed_routines.py stop it at this long, and
+// a test keeps them equal. Nothing above stops earlier: Hermes allows a script 9000 seconds (hermes-config.mjs) and the
+// notebook a job 45 minutes (jobs/scheduler.mjs). 2100 s from 03:40 ends before the day log at 04:20 (#1656).
+export const RUN_LIMIT_MS=2100000;
+export const RUN_BUDGET_MS=RUN_LIMIT_MS-30000,PIECE_WORST_MS=360000;
 const CREDENTIAL=/(?:password|passphrase|api[ _-]?key|private[ _-]?key|\bkey\b|secret|token|credential)/i;
 const FORBIDDEN=/(?:\b(?:file name|filename|software setting|bug)\b|\b(?:employer|client)\s+(?:company|name)\b)/i;
 const EMPLOYER_NAME=/\b(?:[A-Z][\p{L}\p{N}&.-]*\s+){0,4}(?:Corp(?:oration)?|Incorporated|Inc|LLC|Ltd|Limited|GmbH|AG|PLC|LLP)\b/u;
@@ -229,21 +233,24 @@ async function rememberUnderLock({root,store,query,domains,model,due,now,terms,d
  // night without the AI leaves the order as it was (oldest first). A file that is not an object reads as empty.
  const failureFile=rootPath(root,'failures.json'),stored=safeJson(failureFile,{}),failures=stored&&typeof stored==='object'&&!Array.isArray(stored)?stored:{},failedBefore=piece=>Number(failures[piece.id])||0;
  const saveFailures=()=>{mkdir(failureFile);writeJson(failureFile,failures);};
+ // A try that ran into its time limit counts against its piece at once, because it used the night. A quick
+ // failure (offline, usage limit, sign-in) waits for proof that the AI answers: any answer, even an unusable one.
  const unreached=[];let answered=false,overhead=0;
+ const proved=()=>{if(answered)return;answered=true;if(unreached.length){for(const earlier of unreached)failures[earlier.id]=failedBefore(earlier)+1;saveFailures();}};
  // What the notebook costs: one read of it serves a whole request or a whole check (#1656).
  const holder=store||query?.store,inSnapshot=fn=>holder?.snapshot?holder.snapshot(fn):fn();
  const fresh=archivePieces(all).map((piece,index)=>({piece,index})).sort((a,b)=>failedBefore(a.piece)-failedBefore(b.piece)||a.index-b.index).map(x=>x.piece);
- const pieces=[...recovered,...fresh];const seen=new Set;
+ const pieces=[...recovered,...fresh];const seen=new Set,ids=new Set(pieces.map(p=>p.id));
  for(const piece of pieces){if(seen.has(piece.id)||piece.messages.some(m=>state.consumed.includes(m.id)))continue;seen.add(piece.id);let receipt=piece.pending?piece:null;
-  if(!receipt){if(asked>=NIGHTLY_PIECES||clock()-startedAt+3*(PIECE_WORST_MS/3+overhead)>budgetMs){deferred++;continue;}asked++;let valid=null,why=null;for(let attempt=0;attempt<3&&!valid;attempt++)try{const t0=clock();const request=inSnapshot(()=>modelRequest({messages:piece.messages,query,root,terms,deadlines}));const t1=clock();const reply=await model(request);const t2=clock();valid=inSnapshot(()=>validateResponse(reply?.text??reply,{messages:piece.messages,query,root,terms,deadlines}));overhead=Math.max(overhead,t1-t0+clock()-t2);if(!valid.plan){valid=null;why='unusable-answer';}}catch(error){why=error.code==='too-large'?'too-large':'model-failed';if(why==='too-large')break;}
-   const plan=valid?.plan;if(!plan){failed++;reason??=why;if(why==='model-failed'&&!answered)unreached.push(piece);else{failures[piece.id]=failedBefore(piece)+1;saveFailures();}continue;}
-   if(!answered){answered=true;if(unreached.length){for(const earlier of unreached)failures[earlier.id]=failedBefore(earlier)+1;saveFailures();}}receipt={id:piece.id,message_ids:piece.messages.map(m=>m.id),plan,refusals:safeRefusals(valid.refusals,piece.messages,[...terms,...employerTerms(piece.messages)]),prepared_at:now.toISOString(),applied:false};const file=receiptFile(root,piece);mkdir(file);writeJson(file,receipt);}
+  if(!receipt){if(asked>=NIGHTLY_PIECES||clock()-startedAt+3*(PIECE_WORST_MS/3+overhead)>budgetMs){deferred++;continue;}asked++;let valid=null,why=null,slow=false;for(let attempt=0;attempt<3&&!valid;attempt++)try{const t0=clock();const request=inSnapshot(()=>modelRequest({messages:piece.messages,query,root,terms,deadlines}));const t1=clock();const reply=await model(request);const t2=clock();valid=inSnapshot(()=>validateResponse(reply?.text??reply,{messages:piece.messages,query,root,terms,deadlines}));overhead=Math.max(overhead,t1-t0+clock()-t2);if(!valid.plan){valid=null;why='unusable-answer';}}catch(error){slow||=error.code==='timeout';why=error.code==='too-large'?'too-large':slow?'timed-out':'model-failed';if(why==='too-large')break;}
+   const plan=valid?.plan;if(!plan){failed++;reason??=why;if(why==='model-failed'&&!answered)unreached.push(piece);else{failures[piece.id]=failedBefore(piece)+1;saveFailures();if(why==='unusable-answer')proved();}continue;}
+   proved();receipt={id:piece.id,message_ids:piece.messages.map(m=>m.id),plan,refusals:safeRefusals(valid.refusals,piece.messages,[...terms,...employerTerms(piece.messages)]),prepared_at:now.toISOString(),applied:false};const file=receiptFile(root,piece);mkdir(file);writeJson(file,receipt);}
   try{const plan=receipt.plan;if(!receipt.applied){for(const effect of plan.effects.filter(x=>x.type==='event'&&x.deadline_id)){const done=await due(effect.deadline_id,effect.citation.quote);if(done!==true)throw Error('deadline-refused');}
     if(plan.effects.length){if(!notebook)throw Error('no-notebook');domains.writeDailyMemory(plan);}receipt={...receipt,plan,applied:true};}
    archiveReceipt(root,piece,receipt,now);if(piece.id in failures){delete failures[piece.id];saveFailures();}newlyConsumed.push(...piece.messages.map(message=>message.id));completed++;
   }catch(error){failed++;if(String(error.message)==='deadline-refused'){deadlineRefused=true;break;}}
  }
- if(Object.keys(failures).some(id=>!seen.has(id))){for(const id of Object.keys(failures))if(!seen.has(id))delete failures[id];saveFailures();}
+ if(Object.keys(failures).some(id=>!ids.has(id))){for(const id of Object.keys(failures))if(!ids.has(id))delete failures[id];saveFailures();}
  if(!deadlineRefused&&newlyConsumed.length){state.consumed=[...new Set([...state.consumed,...newlyConsumed])];writeJson(stateFile(root),state);}
  // Pieces left for tonight's cap (#1656) are not a failure: they wait, oldest first, for the next night.
  return {completed,failed,refused,deferred,success:completed>0||(!failed&&(deferred>0||all.every(r=>!r.ok))),state,...(completed===0&&failed>0?{reason}:{})};

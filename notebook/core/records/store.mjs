@@ -293,8 +293,14 @@ function preparedOrder(dir){
   try{const order=JSON.parse(fs.readFileSync(file,'utf8'))?.order;if(typeof order==='string')return order;}catch{}
   try{return String(Math.floor(fs.statSync(file).mtimeMs)).padStart(15,'0')+'-0';}catch{return '';}
 }
+// How long a nightly routine waits for its turn at the writer lock, in milliseconds (#1657).
+export const NIGHTLY_LOCK_WAIT_MS = 60000;
 export class Store {
-  constructor(root, { device = 'local', failAfter = null, watch = false } = {}) {
+  // waitMs: when set, every lock this store takes, the one the constructor takes included, waits up to that long
+  // for the writer instead of failing at once as 'Workspace is being written by another process'. The nightly
+  // scripts ask for it (since 22 December 2026, #1657); everyone else keeps the immediate failure.
+  constructor(root, { device = 'local', failAfter = null, watch = false, waitMs = 0 } = {}) {
+    this.lockWaitMs = waitMs > 0 ? waitMs : 0;
     this.root = path.resolve(root); this.device = safe(device); this.failAfter = failAfter;
     this.recordsRoot = path.join(this.root, recordsFolder); this.state = path.join(this.root, '.godspeed');
     fs.mkdirSync(this.state, { recursive: true });
@@ -309,7 +315,11 @@ export class Store {
     if (fs.existsSync(this.recordsRoot) || !fs.existsSync(legacy) || !fs.lstatSync(legacy).isDirectory()) return;
     fs.renameSync(legacy, this.recordsRoot);
   }
-  withLock(fn) {
+  // waitMs: how long to wait for the writer; 0 tries once. It defaults to this store's own wait (#1657), and
+  // withLockAsync passes 0 because it does its own waiting. Views that override withLock with a one-argument
+  // function (staged views, read-only copies) ignore it and keep working.
+  withLock(fn,{waitMs=this.lockWaitMs}={}) {
+    if(waitMs)return this.withLockSoon(fn,{timeoutMs:waitMs});
     const lock=path.join(this.state,'workspace.lock'),held=acquireLock(lock);
     this.holding=(this.holding||0)+1;
     try{return fn();}
@@ -324,7 +334,7 @@ export class Store {
     const deadline=Date.now()+timeoutMs;
     for(;;){
       signal?.throwIfAborted();let entered=false;
-      try{return this.withLock(()=>{entered=true;return fn();});}
+      try{return this.withLock(()=>{entered=true;return fn();},{waitMs:0});}
       catch(error){
         // Retry only acquisition. Once a transaction callback has started, its
         // failure is uncertain and must never replay its work automatically.
