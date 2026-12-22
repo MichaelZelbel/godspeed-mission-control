@@ -16,7 +16,7 @@ export const ROUTINE_FOLDER=rememberWhatYouSaidRoot;
 // never cut, while a backlog of 40 pieces is worked off in four nights, oldest first.
 const REQUEST_MARGIN=16000;
 export const NIGHTLY_PIECES=10;
-// Both callers stop the run at 900 seconds, and one piece can take three tries of 120 seconds. A new piece is
+// Both callers stop the run at RUN_LIMIT_MS (below), and one piece can take three tries of 120 seconds. A new piece is
 // started only while the time left covers that worst case; the rest wait for the next night (#1656).
 // ONE place for the length of the whole run: remember-job.mjs and godspeed_routines.py stop it at this long, and
 // a test keeps them equal. Nothing above stops earlier: Hermes allows a script 9000 seconds (hermes-config.mjs) and the
