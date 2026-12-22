@@ -247,13 +247,18 @@ export function stripTrailers(text){
 // The person-facing reply of one Hermes run document (cron/output/<job>/<time>.md), or null when it
 // was silent, failed or said nothing. Hermes keeps it there and sends it nowhere when the delivery
 // is "local", which is every routine on a computer without a messenger.
+// Hermes' leading provider-fallback line and the blank line after it never open a result (#1619). The
+// same sentence is matched in notebook/assistant-files/godspeed-cron-provider.py (FALLBACK_LINE), which
+// strips it from what is delivered; change both together.
+const FALLBACK_LINE=/^\u26a0\ufe0f Provider fallback: [^\r\n]+ unavailable; using [^\r\n]+ for this response\.(?:\r?\n(?:\r?\n)?|$)/;
+export const stripFallbackLine=text=>typeof text==='string'?text.replace(FALLBACK_LINE,''):text;
 const SILENT=/^\[?\s*silent\s*\]?$|^no[_ ]reply$/i;
 export function finalReply(text){
  text=String(text||'').replace(/\r\n/g,'\n');let reply=null;
  const response=text.lastIndexOf('\n## Response\n\n');
  if(response!==-1)reply=text.slice(response+'\n## Response\n\n'.length);
  else if(/^\*\*Mode:\*\* no_agent/m.test(text)){const cut=text.indexOf('\n---\n\n');if(cut!==-1)reply=text.slice(cut+'\n---\n\n'.length);}
- reply=stripTrailers(reply);if(!reply||reply==='(No response generated)')return null;
+ reply=stripTrailers(stripFallbackLine(reply));if(!reply||reply==='(No response generated)')return null;
  const lines=reply.split('\n').map(l=>l.trim()).filter(Boolean);
  if(SILENT.test(reply)||SILENT.test(lines[0])||SILENT.test(lines.at(-1)))return null;
  return reply;
