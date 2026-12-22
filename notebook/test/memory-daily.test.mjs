@@ -184,3 +184,55 @@ test('the daily memory still sends only id, time and the person\'s own words whe
  assert.deepEqual(request.messages,[{id:'with-answer',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'}]);
  assert.ok(!raw.includes('Congratulations'),'the assistant\'s answer never reaches the memory request');
 });
+
+// #1656: a notebook with more known facts than one model request can carry.
+const bulkFacts=(domains,count,{pad=12000,word='filler'}={})=>{for(let i=0;i<count;i++)domains.writeFact({label:'Note '+i,value:word+' '+i+' '+'x'.repeat(pad),valid_from:'2026-01-01'});};
+const limit=256000;
+
+test('a notebook over the model limit still has its messages read, and every request fits the limit (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);bulkFacts(domains,30);
+ const row={id:'moved',at:'2026-11-01T12:00:00Z',text:'I moved to Hamburg on 1 November'};archive(root,[row]);const sizes=[];
+ const run=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model:async input=>{sizes.push([Buffer.byteLength(input.system),Buffer.byteLength(input.prompt)]);return answer(row);}});
+ assert.ok(sizes.length>0&&sizes.every(([system,prompt])=>system<limit&&prompt<limit),'system and prompt stay under the model command limit');
+ assert.equal(run.completed,1);assert.equal(run.success,true);assert.equal(query.rows('claims').filter(f=>f.value==='Hamburg').length,1,'the fact is remembered');
+ const {modelInput}=await import('../core/addon-model.mjs');assert.doesNotThrow(()=>modelInput({system:'s',prompt:'p'.repeat(limit)}));
+});
+
+test('facts about names in the messages stay in the prompt when others are left out (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);bulkFacts(domains,30);domains.writeFact({label:'Pet',value:'a dog called Biscuit',valid_from:'2026-01-01'});
+ const messages=[{id:'m',at:'2026-11-01T12:00:00Z',text:'Biscuit went to the vet today'}];
+ const request=modelRequest({messages,query,root});assert.ok(Buffer.byteLength(request.prompt)<limit);assert.ok(request.prompt.includes('Biscuit'),'a fact whose value appears in a message is kept');assert.equal(JSON.parse(request.prompt).known.partial,true);
+});
+
+test('a fact left out of the prompt is still known and is not saved a second time (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);store.save('contacts',{id:'person-anna',name:'Anna Berg'});store.save('contacts',{id:'person-bo',name:'Bo Lund'});
+ const about=(id,fields)=>domains.writeFact({subject_type:'contact',subject_id:id,contact_id:id,valid_from:'2026-01-01',...fields});
+ about('person-bo',{label:'Home city',attribute:'home-city',value:'Kiel'});for(let i=0;i<30;i++)about('person-anna',{label:'Note '+i,attribute:'note-'+i,value:'note '+i+' '+'x'.repeat(12000)});
+ const row={id:'again',at:'2026-11-01T12:00:00Z',text:'Anna Berg says Bo now lives up north'};archive(root,[row]);let prompt;
+ const before=query.rows('claims').length,again={facts:[{subject:{kind:'contact',id:'person-bo'},kind:'home-city',value:'Kiel',date:'2026-11-01',one_or_many:'one',confidence:'certain',citation:{id:row.id,quote:row.text}}]};
+ const run=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model:async input=>{prompt=input.prompt;return again;}});
+ assert.ok(!JSON.parse(prompt).known.facts.some(f=>f.value==='Kiel'),'the existing fact really was left out of the request');
+ assert.equal(run.completed,1);assert.equal(query.rows('claims').length,before,'no second copy of it');
+});
+
+test('a backlog is worked off oldest first over several nights, each message read once (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z');
+ const rows=Array.from({length:560},(_,i)=>({id:'b-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ const seen=[];const model=async input=>{seen.push(...JSON.parse(input.prompt).messages.map(m=>m.id));return {facts:[],events:[]};};
+ const first=await rememberWhatYouSaid({root,now,model});
+ assert.equal(first.completed,10);assert.ok(first.deferred>0);assert.equal(first.success,true,'pieces left on purpose are not a failed run');assert.equal(first.failed,0);
+ let nights=1;for(let last=first;last.deferred>0&&nights<10;nights++)last=await rememberWhatYouSaid({root,now,model});
+ assert.ok(nights>=3&&nights<=6,'a 40-piece backlog takes a few nights, took '+nights);
+ assert.deepEqual(seen,rows.map(r=>r.id),'oldest first, nothing twice, nothing lost');
+});
+
+test('a normal day is never cut by the nightly limit (#1656)',async t=>{
+ const root=workspace(t),rows=Array.from({length:6},(_,i)=>({id:'d'+i,at:'2026-11-06T0'+i+':00:00Z',text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ const run=await rememberWhatYouSaid({root,now,model:async()=>({facts:[],events:[]})});assert.equal(run.deferred,0);assert.equal(run.failed,0);
+});
+
+test('when every piece fails the run says why (#1656)',async t=>{
+ const root=workspace(t),row={id:'why',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'};archive(root,[row]);
+ const failed=await rememberWhatYouSaid({root,now,model:async()=>{throw Error('offline');}});assert.equal(failed.success,false);assert.equal(failed.reason,'model-failed');
+ const junk=await rememberWhatYouSaid({root,now,model:async()=>'not json'});assert.equal(junk.reason,'unusable-answer');
+});

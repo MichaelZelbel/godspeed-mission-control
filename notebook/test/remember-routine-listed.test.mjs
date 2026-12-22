@@ -107,3 +107,9 @@ test('the program\'s failure never carries its output',async()=>{
  assert.deepEqual(await runRememberWhatYouSaid({store,run:async(_e,_a,o)=>{env=o.env;return {code:0};},connected:true}),{verified:true,silent:true});
  assert.equal(env.GODSPEED_WORKSPACE,'/tmp/ws');
 });
+
+test('the failure names the reason in one plain sentence, from a fixed list only (#1656)',async()=>{
+ const store={root:'/tmp/ws'};
+ await assert.rejects(runRememberWhatYouSaid({store,run:async()=>({code:1,stdout:'{"reason":"too-large"}\n',stderr:''}),connected:true}),e=>/did not fit into one request/.test(e.message));
+ await assert.rejects(runRememberWhatYouSaid({store,run:async()=>({code:1,stdout:'{"reason":"sk-secret"}\n',stderr:''}),connected:true}),e=>e.message==='Remember what you said could not finish.');
+});

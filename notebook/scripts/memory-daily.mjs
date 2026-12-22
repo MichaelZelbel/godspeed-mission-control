@@ -29,4 +29,4 @@ export async function main({root:workspace=root,modelCommand=model,dueCommand=du
  const close=async(slug,evidence)=>{const result=await runChild(process.execPath,[dueCommand,'done',slug,'--evidence',evidence,'--godspeed',workspace],{cwd:workspace,env:process.env,timeoutMs:120000,maxBytes:65536});return result.code===0;};
  return rememberWhatYouSaid({root:workspace,store,query,domains,model:request,due:close,deadlines,notebook});
 }
-if(process.argv[1]===fileURLToPath(import.meta.url))main().then(result=>{process.exitCode=resultExitCode(result);}).catch(()=>{process.exitCode=1;});
+if(process.argv[1]===fileURLToPath(import.meta.url))main().then(result=>{process.exitCode=resultExitCode(result);if(result.reason)process.stdout.write(JSON.stringify({reason:result.reason})+'\n');}).catch(()=>{process.exitCode=1;});
