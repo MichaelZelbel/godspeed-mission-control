@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {installStarter,addArchiveLine,ARCHIVE_LINE,addStepLine,STEP_LINE} from '../core/starter-workspace.mjs';
+import {installStarter,addArchiveLine,ARCHIVE_LINE,addStepLine,STEP_LINE,addMemoryFormat,MEMORY_FORMAT_MARKER} from '../core/starter-workspace.mjs';
 
 test('integrated installation retains every original Godspeed starter file and preserves user edits',()=>{
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-starter-')),root=path.join(base,'workspace');
@@ -99,4 +99,46 @@ test('godspeed init adds the line about asking for a yes to an existing reader\'
   fs.writeFileSync(manual,before);
   init();
   assert.equal(fs.readFileSync(manual,'utf8'),before,'a line its owner deleted is not put back');
+});
+
+// Since 22 December 2026 (#1649): pages about something that changes keep the current state on top and an
+// append-only log below, and MEMORY.md, which every session reads, says so.
+test('the starter\'s MEMORY.md teaches the current-state-and-log page, and an existing reader\'s gets the block once',()=>{
+  const starter=fileURLToPath(new URL('../../starter-godspeed/',import.meta.url));
+  const base=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-memory-format-')),root=path.join(base,'reader');
+  installStarter(root,starter);
+  const memory=path.join(root,'observations','MEMORY.md'),fresh=fs.readFileSync(memory,'utf8'),state=path.join(root,'.godspeed');
+  assert.ok(fresh.includes(MEMORY_FORMAT_MARKER)&&fresh.includes('## Log')&&/append-only: lines are only ever added at the end/.test(fresh.replace(/\s+/g,' ')),'a new folder gets the block with the starter');
+  assert.equal(addMemoryFormat(root,state,starter),false,'already there: nothing added');
+  assert.equal(fs.readFileSync(memory,'utf8'),fresh);
+  assert.ok(fs.existsSync(path.join(state,'memory-format-added')),'and it is noted, so a removed block stays removed');
+  // An older MEMORY.md the reader had edited: the block is added once, above "When something here turns out to be a rule", and nothing else changes.
+  const start=fresh.indexOf('### A page about something that changes'),end=fresh.indexOf('## When something here turns out to be a rule');
+  const before=fresh.slice(0,start)+fresh.slice(end);
+  const edited=before.replace('# What I remember, and where it goes','# My own memory page');
+  fs.writeFileSync(memory,edited);fs.rmSync(path.join(state,'memory-format-added'));
+  assert.equal(addMemoryFormat(root,state,starter),true);
+  const after=fs.readFileSync(memory,'utf8');
+  assert.ok(after.startsWith('# My own memory page'),'the reader\'s own words stay');
+  assert.equal(after.replace(after.slice(after.indexOf('### A page about something that changes'),after.indexOf('## When something here turns out to be a rule')),''),edited,'only the block is new');
+  assert.ok(after.indexOf('### A page about something that changes')<after.indexOf('## When something here turns out to be a rule'));
+  assert.equal(addMemoryFormat(root,state,starter),false,'a second update adds nothing');
+  assert.equal(fs.readFileSync(memory,'utf8'),after);
+  // Removed by the reader afterwards: it stays removed.
+  fs.writeFileSync(memory,edited);
+  assert.equal(addMemoryFormat(root,state,starter),false);
+  assert.equal(fs.readFileSync(memory,'utf8'),edited,'a block its owner removed is not put back');
+  // A MEMORY.md without that part gets the block at its end, in its own line endings.
+  const other=path.join(base,'other');installStarter(other,starter);
+  fs.writeFileSync(path.join(other,'observations','MEMORY.md'),'# Nova\r\n\r\nMy own page.\r\n');
+  assert.equal(addMemoryFormat(other,path.join(other,'.godspeed'),starter),true);
+  const tail=fs.readFileSync(path.join(other,'observations','MEMORY.md'),'utf8');
+  assert.ok(tail.startsWith('# Nova\r\n\r\nMy own page.\r\n\r\n### A page about something that changes'));assert.ok(!/[^\r]\n/.test(tail));
+  // An adopted mission control (its own rules, none of the starter's) is its owner's own page.
+  const adopted=path.join(base,'adopted');fs.mkdirSync(path.join(adopted,'rules'),{recursive:true});fs.mkdirSync(path.join(adopted,'observations'),{recursive:true});
+  fs.writeFileSync(path.join(adopted,'rules','mine.md'),'x');fs.writeFileSync(path.join(adopted,'AGENTS.md'),'# Mine\n');fs.writeFileSync(path.join(adopted,'observations','MEMORY.md'),'# Mine\n');
+  assert.equal(addMemoryFormat(adopted,path.join(adopted,'.godspeed'),starter),false);
+  assert.equal(fs.readFileSync(path.join(adopted,'observations','MEMORY.md'),'utf8'),'# Mine\n');
+  // The manual is never touched by it, and keeps its own 20,000-character limit.
+  assert.equal(fs.readFileSync(path.join(root,'AGENTS.md'),'utf8'),fs.readFileSync(path.join(starter,'AGENTS.md'),'utf8'));
 });
