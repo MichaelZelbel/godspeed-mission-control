@@ -200,6 +200,8 @@ test('native wiring respects the owner\'s Telegram restart choice wherever Herme
   ['gateway.platforms','gateway:\n  platforms:\n    telegram:\n      gateway_restart_notification: true\n'],
   ['top-level telegram','telegram:\n  gateway_restart_notification: true\n'],
   ['platforms.telegram.extra','platforms:\n  telegram:\n    extra:\n      gateway_restart_notification: true\n'],
+  ['gateway.platforms.telegram.extra','gateway:\n  platforms:\n    telegram:\n      extra:\n        gateway_restart_notification: true\n'],
+  ['top-level telegram.extra','telegram:\n  extra:\n    gateway_restart_notification: true\n'],
  ]){
   await t.test(name,()=>{
    const home=path.join(base,name),file=path.join(home,'config.yaml');
@@ -213,6 +215,14 @@ test('native wiring respects the owner\'s Telegram restart choice wherever Herme
    assert.equal(new Store(root).get('work_items','repair-telegram-restart-preference'),undefined);
   });
  }
+});
+
+test('the Telegram default fits a key with nothing after it and keeps every comment',()=>{
+ for(const [config,expected] of [
+  ['platforms:\n  # telegram: later\n\nmodel: x\n','platforms: {telegram: {gateway_restart_notification: false}}\n  # telegram: later\n\nmodel: x\n'],
+  ['platforms: # mine\r\nmodel: x\r\n','platforms: {telegram: {gateway_restart_notification: false}} # mine\r\nmodel: x\r\n'],
+  ['platforms:\n  telegram: # my bot\n  discord:\n    enabled: true\n','platforms:\n  telegram: {gateway_restart_notification: false} # my bot\n  discord:\n    enabled: true\n'],
+ ])assert.equal(quietTelegramGateway(config,'fixture-bot-token'),expected);
 });
 
 test('native wiring puts the Telegram default under its key line, also after a trailing comment and with Windows line endings',async t=>{
