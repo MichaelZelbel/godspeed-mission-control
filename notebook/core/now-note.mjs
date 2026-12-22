@@ -9,8 +9,9 @@
 //                                            It holds every section but the calendar.
 //   .godspeed/now-calendar.json              {text, built_at, day}   this computer only (a dot folder
 //                                            is never synced). It holds the calendar section.
-// The two together are at most MAX_CHARS characters. The sections are filled in this order, and the
-// first that does not fit is cut with "+N more":
+// The two together are at most MAX_CHARS characters. The sections come in this order. Each one with
+// items gets an equal share of the room first, then what a section left over goes to the others in
+// order, and a section that does not fit is cut with "+N more":
 //   1. deadlines past their last day and still open
 //   2. what comes up in the next 7 days (last days, and target days worded "aimed for")
 //   3. calendar entries of the next 7 days, titles only            (the private file)
@@ -23,6 +24,8 @@
 // closes}. There may be none: the note is built from the rest.
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {atomic,hash} from './records/store.mjs';
 import {cardCommand} from './card-commands.mjs';
@@ -44,10 +47,12 @@ const DAY=/^\d{4}-\d{2}-\d{2}$/;
 const zoneOf=store=>store.get('settings','installation')?.timezone||'UTC';
 // A text cut to `limit` characters ends at a word, never in the middle of one.
 const short=(value,limit=ITEM_CHARS)=>{
- const full=plainText(value,100000);
- if([...full].length<=limit)return full;
- const cut=[...full].slice(0,limit).join(''),space=cut.lastIndexOf(' ');
- return (space>=limit/2?cut.slice(0,space):cut).replace(/[\s,;:.\-]+$/,'');
+ const chars=[...plainText(value,100000)];
+ if(chars.length<=limit)return chars.join('');
+ const cut=chars.slice(0,limit).join('');
+ // The cut falls at the end of a word when the next character is a space: that word is whole, keep it.
+ const whole=chars[limit]===' ',space=cut.lastIndexOf(' ');
+ return (whole||space<0?cut:cut.slice(0,space)).replace(/[\s,;:.\-]+$/,'');
 };
 const daysBetween=(from,to)=>Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000);
 
@@ -60,13 +65,22 @@ export function openDeadlines(store,day){
 
 // Adopted goals that need a look: their date passed, or no progress for 14 days or more. A goal with
 // no progress recorded yet counts from the day it was filed.
+// The goal cards of an adopted mission control, read by tools/goals.js in a child process: a card with
+// a name or a link it cannot use makes that program exit, which must only empty this section.
+function adoptedPlan(root,day){
+ const script=fileURLToPath(new URL('../../tools/goals.js',import.meta.url));
+ const run=spawnSync(process.execPath,[script,'attention','--json','--date',day,'--godspeed',root],{cwd:root,encoding:'utf8',windowsHide:true,shell:false,timeout:15000,env:{...process.env,GODSPEED_ROOT:root}});
+ if(run.status!==0)throw Error('The goal cards could not be read');
+ return JSON.parse(run.stdout);
+}
+
 export function goalsToLook(store,day){
  let plan;
  try{
   // An adopted mission control keeps its goals as cards in goals/*.md, and its notebook table may hold
   // none of them: read the cards directly (this only reads). A starter-born one keeps them as records.
   plan=adoptedMissionControl(store.root)
-   ?createRequire(import.meta.url)('../../tools/goals.js').createGoalCommands({root:store.root}).plan(day,3)
+   ?adoptedPlan(store.root,day)
    :JSON.parse(String(cardCommand(store,{card:'goals',args:['attention','--json','--date',day]}).result||'null'));
  }catch{return [];}
  if(!plan||typeof plan!=='object')return [];

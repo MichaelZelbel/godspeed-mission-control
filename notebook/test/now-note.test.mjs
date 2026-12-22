@@ -26,7 +26,7 @@ test('the sections come in their order, and the whole note is at most 1,500 char
  assert.ok(text.length+1+calendar.length<=MAX_CHARS,'together at most '+MAX_CHARS+': '+(text.length+calendar.length));
  assert.match(text,/^Now, as of 2026-12-22\./);
  assert.match(text,/Open and past their last day: .*\(\+\d+ more\)/);
- // The first section takes what it needs, so the later ones are cut harder or left out, in order.
+ // The room is shared fairly, so the sections keep their order and none is starved by an earlier one.
  const labels=['Open and past their last day:','Coming up in the next 7 days:','Goals to look at:','Left open in the recent day logs:'].map(l=>text.indexOf(l)).filter(i=>i>=0);
  assert.deepEqual(labels,[...labels].sort((a,b)=>a-b));
  assert.ok(labels.length>=1);
@@ -166,9 +166,10 @@ test('the calendar leaves out daily and weekday routines, and keeps single and w
  for(let n=1;n<=5;n++)events.push({calendar:'Fictional home',title:'Fictional lunch break',start:at(n,12),end:at(n,13),allDay:false,repeat:'other'});
  events.push({calendar:'Fictional home',title:'Fictional choir',start:at(2,18),end:at(2,19),allDay:false,repeat:'other'},{calendar:'Fictional home',title:'Fictional choir',start:at(9,18),end:at(9,19),allDay:false,repeat:'other'});
  events.push({calendar:'Fictional work',title:'Fictional dentist',start:at(3,14),end:at(3,15),allDay:false,repeat:null},{calendar:'Fictional family',title:'Fictional dentist',start:at(3,14),end:at(3,15),allDay:false,repeat:null},{calendar:'Fictional work',title:'Fictional train trip',start:at(4,8),end:at(4,9),allDay:false,repeat:null});
+ events.push({calendar:'Fictional home',title:'Fictional vitamins',start:at(2,8),end:at(2,8.25),allDay:false,repeat:'daily'},{calendar:'Fictional home',title:'Fictional vitamins',start:at(3,8),end:at(3,8.25),allDay:false,repeat:'daily'});
  const built=await buildNowNote(store,{readEvents:async()=>({events,notChecked:[]})});
  assert.match(built.calendar,/Fictional choir/);assert.match(built.calendar,/Fictional dentist/);assert.match(built.calendar,/Fictional train trip/);
- assert.doesNotMatch(built.calendar,/getting up|lunch break/);
+ assert.doesNotMatch(built.calendar,/getting up|lunch break|vitamins/,'a daily entry is out even on only two days');
  assert.equal(built.calendar.split('Fictional dentist').length-1,1,'the same entry kept in two calendars is printed once');
 });
 
@@ -194,6 +195,31 @@ test('an adopted mission control gets its goals from the cards in goals/, not fr
  fs.mkdirSync(path.join(store.root,'rules'),{recursive:true});fs.writeFileSync(path.join(store.root,'rules','my-own-rule.md'),'x\n');
  fs.mkdirSync(path.join(store.root,'goals'),{recursive:true});
  fs.writeFileSync(path.join(store.root,'goals','fictional-garden.md'),['ID: fictional-garden','KIND: outcome','STATUS: adopted','AREA: home','TITLE: Fictional garden that was meant to be finished and a very long name here','DEADLINE: '+dayFrom(-10),'FILED: '+dayFrom(-40),''].join('\n'));
+ store.save('goals',{id:'fictional-table-only',title:'Fictional table only goal',status:'adopted',kind:'outcome',area:'home',deadline:dayFrom(-10)});
  const {text}=await buildNowNote(store,{readEvents:noEvents});
+ assert.doesNotMatch(text,/Fictional table only goal/);
  assert.match(text,new RegExp('Goals to look at: Fictional garden that was meant to be finished and a very \\(its date, '+dayFrom(-10)+', has passed, no progress for 40 days\\)'));
+});
+
+test('a goal card the goal program cannot use only empties the goals section; the rest of the note is built and saved',async()=>{
+ const store=fixture();
+ fs.writeFileSync(path.join(store.root,'AGENTS.md'),'# Fictional manual\n');
+ fs.mkdirSync(path.join(store.root,'rules'),{recursive:true});fs.writeFileSync(path.join(store.root,'rules','my-own-rule.md'),'x\n');
+ fs.mkdirSync(path.join(store.root,'goals'),{recursive:true});
+ fs.writeFileSync(path.join(store.root,'goals','Fictional garden.md'),['ID: Fictional garden','KIND: outcome','STATUS: adopted','TITLE: Fictional garden','DEADLINE: '+dayFrom(-10),''].join('\n'));
+ fs.writeFileSync(path.join(store.root,'goals','fictional-health.md'),['ID: fictional-health','KIND: strategy','STATUS: adopted','TITLE: Fictional health','SERVES: Fictional health goal','DEADLINE: '+dayFrom(-3),''].join('\n'));
+ addDeadline(store,'fictional-lease',{from:-12,to:-3,title:'Fictional lease reply'});
+ const built=await refreshNowNote(store,{readEvents:noEvents});
+ assert.match(built.text,/Open and past their last day: Fictional lease reply/);
+ assert.doesNotMatch(built.text,/Goals to look at/);
+ assert.match(readNowNote(store).text,/Fictional lease reply/);
+});
+
+test('a title cut keeps a whole word that fits, and cuts at the last space otherwise',async()=>{
+ const {openItems}=await import('../core/now-note.mjs');
+ const store=fixture(),d=dayFrom(-1);
+ dayLog(store,d,[item(d,1,'open','x '.repeat(0)+'a'.repeat(80)+' bbbbbbbbb cc dd')]);
+ assert.equal(openItems(store,dayFrom(0))[0].text,'a'.repeat(80)+' bbbbbbbbb');
+ dayLog(store,dayFrom(-2),[item(dayFrom(-2),1,'open','a'.repeat(100))]);
+ assert.equal(openItems(store,dayFrom(0)).find(i=>i.day===dayFrom(-2)).text.length,90);
 });
