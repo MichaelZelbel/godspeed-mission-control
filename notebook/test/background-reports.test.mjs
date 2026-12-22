@@ -526,3 +526,21 @@ test('the routine says each queued notice in turn, and every recorded report car
  assert.deepEqual(saved.find(r=>r.content==='Said: spend-1').report.facts,['Your balance is low.']);
  assert.deepEqual(saved.find(r=>r.content==='Said: '+notice.id).report.facts,notice.facts);
 });
+
+// #1619: Hermes' "Provider fallback" line (hermes_cli/fallback_config.py, pre_agent_fallback_notice) never opens
+// a delivered result. The recorded words and the delivered words are one text.
+test('the provider-fallback line is removed from what is recorded and delivered, and nothing else is touched',t=>{
+ if(!python)return t.skip('needs Python');
+ const {store,run}=wiredProvider(t),line='\u26a0\ufe0f Provider fallback: openrouter/model-a unavailable; using ollama/model-b for this response.';
+ const job=(id,name)=>({id,name,skill:'coach',deliver:'local',resolved:{targets:{},lane:'local'}});
+ const cases=[[line+'\n\nGood morning.','Good morning.'],[line+'\r\n\r\nGood morning.','Good morning.'],['Good morning.','Good morning.'],
+  ['  '+line+'\n\nGood morning.','  '+line+'\n\nGood morning.'],['Good morning.\n\n'+line+'\n\nBye.','Good morning.\n\n'+line+'\n\nBye.'],
+  ['\u26a0\ufe0f Provider fallback: a unavailable; using b for this response. Really.\n\nGood morning.','\u26a0\ufe0f Provider fallback: a unavailable; using b for this response. Really.\n\nGood morning.'],
+  ['\u26a0\ufe0f Provider fallback: a unavailable.\n\nGood morning.','\u26a0\ufe0f Provider fallback: a unavailable.\n\nGood morning.'],
+  [line+'\n\n[SILENT]','[SILENT]'],[line+'\n\n# Cron Job: X (FAILED)\n\nError: no model','# Cron Job: X (FAILED)\n\nError: no model']];
+ const out=run(cases.map(([text],i)=>[job('f'+i,'Fallback '+i),text,false]));
+ assert.deepEqual(out.errors,cases.map(()=>null));assert.deepEqual(out.delivered,cases.map(c=>c[1]));
+ const recorded=[...new Store(store.root,{device:'pc'}).records.values()].filter(r=>r.id.startsWith('background-report-')).map(r=>r.content.replace(/\r\n/g,'\n'));
+ for(const [,want] of cases)if(want.trim()&&want!=='[SILENT]'&&!want.startsWith('# Cron Job'))assert.ok(recorded.includes(want.trim().replace(/\r\n/g,'\n')),'recorded as delivered: '+want);
+ assert.equal(recorded.filter(r=>r.startsWith('\u26a0\ufe0f Provider fallback: openrouter')).length,1,'only the case whose line is not the very first one keeps it');
+});

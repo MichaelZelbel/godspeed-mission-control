@@ -115,8 +115,17 @@ local_release_source() {
 install_fixture_hermes() {
   local descriptor=$STATE/assistant.json fixture_home=$EVIDENCE/hermes-home
   mkdir -p "$fixture_home" || fail "the local Hermes home could not be made"
-  "$NODE" - "$descriptor" "$fixture_home" "$EVIDENCE/releases/bin/hermes" "$EVIDENCE/releases" <<'NODE'
-const fs=require('fs');const [file,home,executable,sourceRoot]=process.argv.slice(2);
+  "$NODE" - "$descriptor" "$fixture_home" "$EVIDENCE/releases/bin/hermes" "$EVIDENCE/releases" "$HERE/hermes-update-rollback-executions.sql" "$HERE/../notebook/core/hermes-tested.json" <<'NODE' || fail "the local Hermes scheduler fixture could not be initialized"
+const fs=require('fs');const [file,home,executable,sourceRoot,ledgerFixture,testedPin]=process.argv.slice(2);
+const {DatabaseSync}=require('node:sqlite');
+const sql=fs.readFileSync(ledgerFixture,'utf8');
+const {commit}=JSON.parse(fs.readFileSync(testedPin,'utf8'));
+if(sql.split('\n',1)[0]!==`-- SQLite dump from Hermes cron/executions.py at ${commit}.`)throw Error('Regenerate the Hermes scheduler fixture for the tested commit.');
+fs.mkdirSync(home+'/cron',{recursive:true});
+fs.writeFileSync(home+'/cron/jobs.json',JSON.stringify({jobs:[]})+'\n');
+const db=new DatabaseSync(home+'/cron/executions.db');
+try{db.exec(sql+'DELETE FROM executions;');}
+finally{db.close();}
 let old;try{old=JSON.parse(fs.readFileSync(file,'utf8'))}catch{old={};}
 fs.writeFileSync(file,JSON.stringify({...old,verified:true,home,executable,sourceRoot})+'\n');
 NODE

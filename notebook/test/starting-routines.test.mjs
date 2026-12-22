@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {isolatedEnv} from './isolated-env.mjs';
 import {fileURLToPath} from 'node:url';import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';import {checkConnections,CONNECTIONS} from '../core/connection-check.mjs';import {NativeScheduler,routinesOnId} from '../core/native-scheduler.mjs';import {installStarter} from '../core/starter-workspace.mjs';
-import {finalReply,saveRoutineResults,RESULTS_FOLDER,STARTING_ROUTINES,routineFiles,prepareCheckIn,coachRoutineTimes} from '../core/starting-routines.mjs';import {QueryService} from '../core/query.mjs';
+import {finalReply,stripFallbackLine,saveRoutineResults,RESULTS_FOLDER,STARTING_ROUTINES,routineFiles,prepareCheckIn,coachRoutineTimes} from '../core/starting-routines.mjs';import {QueryService} from '../core/query.mjs';
 import {withTimezone} from '../core/hermes-config.mjs';
 import {routineRow,scheduleWords} from '../ui/src/local/routine-row.mjs';
 import {checkRoutines} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';import {readNotices} from '../core/notices.mjs';
@@ -658,4 +658,17 @@ print(g.connection_check(c)[0])`;
  const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,words);
  assert.deepEqual(JSON.parse(fs.readFileSync(said,'utf8')).ids,[id]);
+});
+
+test('a result that starts with Hermes\' provider-fallback line is read without it (#1619)',()=>{
+ const line='\u26a0\ufe0f Provider fallback: openrouter/model-a unavailable; using ollama/model-b for this response.';
+ assert.equal(finalReply(agentRun(line+'\n\nYour plan is ready.')),'Your plan is ready.');
+ assert.equal(finalReply(agentRun(line+'\r\n\r\nYour plan is ready.').replace(/\n/g,'\r\n')),'Your plan is ready.');
+ assert.equal(finalReply(agentRun('Your plan is ready.')),'Your plan is ready.');
+ assert.equal(finalReply(agentRun('Note:\n\n'+line+'\n\nYour plan is ready.')),'Note:\n\n'+line+'\n\nYour plan is ready.');
+ const near='\u26a0\ufe0f Provider fallback: a unavailable; using b for this response. Really.\n\nYour plan is ready.';
+ assert.equal(finalReply(agentRun(near)),near);
+ assert.equal(finalReply(agentRun(line+'\n\n[SILENT]')),null);
+ assert.equal(finalReply(agentRun(line)),null);
+ assert.equal(stripFallbackLine('Hello'),'Hello');
 });
