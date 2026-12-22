@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
-import {archivedExchanges,archiveRows,dayPieces,dayLogRequest,validateDayLog,runDayLog,readDayLogs,openItems,squeeze,sourceRowsHash,instant} from '../core/day-log.mjs';
+import {archivedExchanges,archiveRows,dayPieces,dayLogRequest,validateDayLog,runDayLog,readDayLogs,openItems,squeeze,sourceRowsHash,instant,dayLogBody} from '../core/day-log.mjs';
 import {spawnSync} from 'node:child_process';
 import {STARTING_ROUTINES} from '../core/starting-routines.mjs';
 
@@ -185,4 +185,17 @@ test('the prompt names the installation language for every item text, and quotes
  const german=[rowOf('g1','2026-12-01T09:00:00Z','Ich habe mich fuer das gruene Zelt entschieden.','Gut, das gruene Zelt ist notiert.')];
  const {items}=validateDayLog({items:[{kind:'decided',who:'person',text:'Chose the green tent.',cites:[{id:'g1',quote:'fuer das gruene Zelt entschieden'}]}]},{exchanges:german});
  assert.equal(items.length,1,'a German quote with an English text passes the cite check');
+});
+
+test('the page\'s own words follow the installation language, and English is unchanged',async t=>{
+ const root=workspace(t),store=new Store(root);archive(root,base());
+ store.save('settings',{id:'installation',timezone:'UTC',language:'de'});
+ await run(root,store,async()=>({items:[person,ai,open]}));
+ const german=store.get('notes','day-log-'+DAY).content;
+ assert.match(german,/^Tageslog für 2026-12-01/);assert.match(german,/- Entschieden: Go with/);assert.match(german,/- Erledigt \(Assistent\): The dentist/);assert.match(german,/- Offen: The tent/);
+ assert.doesNotMatch(german,/Decided:|Done|Open:|Day log for/);
+ const items=[{kind:'decided',who:'person',text:'T.',cites:[{id:'a1',quote:'q'}]},{kind:'done',who:'person',text:'U.',cites:[{id:'a1',quote:'q'}]}];
+ assert.equal(dayLogBody(DAY,items),'Day log for 2026-12-01\n\n- Decided: T. (a1)\n- Done: U. (a1)\n');
+ assert.equal(dayLogBody(DAY,[],'de'),'Tageslog für 2026-12-01\n\nNichts Erwähnenswertes an diesem Tag.\n');
+ assert.match(dayLogBody(DAY,[],'xx'),/^Day log for/,'an unknown language falls back to English');
 });

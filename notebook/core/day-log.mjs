@@ -4,6 +4,7 @@ import {hash} from './records/store.mjs';
 import {MACHINE_BANNER} from '../../tools/prompt-machine-openers.mjs';
 import {privateMaterial,employerTerms,redactionTerms} from './memory-daily.mjs';
 import {briefLanguage,LANGUAGES} from './brief-language.mjs';
+import {words} from './brief-words.mjs';
 import {spendGuardSettings} from './spend-guard.mjs';
 
 // THE NIGHTLY DAY LOG (#1647). One notebook note per local day, written from both sides of every
@@ -150,16 +151,19 @@ export function numberItems(day,lists){
  return kept.map((item,index)=>({id:day+'-'+(index+1),kind:item.kind,who:item.who,text:item.text,cites:item.cites,closes:item.closes}));
 }
 
-const LABEL={decided:'Decided',open:'Open'};
-const label=item=>item.kind==='done'?(item.who==='ai'?'Done (assistant)':'Done'):LABEL[item.kind];
-export function dayLogBody(day,items){
- if(!items.length)return 'Day log for '+day+'\n\nNothing worth keeping from this day.\n';
- const lines=items.map(item=>'- '+label(item)+': '+item.text+' ('+[...new Set(item.cites.map(c=>c.id))].join(', ')+')');
- return 'Day log for '+day+'\n\n'+lines.join('\n')+'\n';
+const KEY={decided:'daylog.decided',open:'daylog.open'};
+const line=(item,language)=>words(language,item.kind==='done'?(item.who==='ai'?'daylog.done-ai':'daylog.done'):KEY[item.kind],{text:item.text});
+// The page's own words come from brief-words.json, in the installation's language, so it reads in one language.
+export function dayLogBody(day,items,language='en'){
+ const title=words(language,'daylog.title',{day});
+ if(!items.length)return title+'\n\n'+words(language,'daylog.nothing')+'\n';
+ const lines=items.map(item=>'- '+line(item,language)+' ('+[...new Set(item.cites.map(c=>c.id))].join(', ')+')');
+ return title+'\n\n'+lines.join('\n')+'\n';
 }
 export function writeDayLog(store,{day,items,source_rows,now=new Date()}){
+ const language=briefLanguage(store);
  const id=dayId(day),old=store.get('notes',id);
- return store.save('notes',{id,title:'Day log '+day,content:dayLogBody(day,items),folder_path:DAY_LOG_FOLDER,source_app:DAY_LOG_SOURCE,skip_processing:true,day,items,source_rows,built_at:now.toISOString()},old?old._hash:undefined);
+ return store.save('notes',{id,title:'Day log '+day,content:dayLogBody(day,items,language),folder_path:DAY_LOG_FOLDER,source_app:DAY_LOG_SOURCE,skip_processing:true,day,items,source_rows,built_at:now.toISOString()},old?old._hash:undefined);
 }
 
 // The day logs between two days (inclusive), oldest first. Ticket 02 and 04 read them this way.
