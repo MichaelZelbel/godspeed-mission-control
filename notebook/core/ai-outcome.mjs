@@ -74,7 +74,7 @@ export function diagnosticCause(text){
     if(status<500&&/insufficient_quota/i.test(diagnostic))return 'no-credit';
     return 'unavailable';
   }
-  if(/insufficient_quota|insufficient credits/i.test(diagnostic))return 'no-credit';
+  if(/insufficient_quota|insufficient credits|credit balance is too low/i.test(diagnostic))return 'no-credit';
   if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
   if(/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i.test(diagnostic))return 'refused';
   return 'unavailable';

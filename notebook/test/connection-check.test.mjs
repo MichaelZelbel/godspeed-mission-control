@@ -5,6 +5,8 @@ import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTION
 import {words} from '../core/brief-words.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
 import {runConnectionCheck} from '../scripts/connection-check.mjs';
+import {recordBriefAI,clearBriefAI} from '../core/brief-ai-state.mjs';
+import {deadlineLive} from '../core/deadline-reminders.mjs';
 import {telegramAPIEndpoints,rejectedTelegramAPIEndpoints} from './telegram-api-endpoints.mjs';
 
 for(const key of Object.keys(process.env))if(/^(GODSPEED_|HERMES_)/.test(key))delete process.env[key];
@@ -215,7 +217,7 @@ test('each probe is set up only when its connection is, and asks only once',asyn
  const missing=await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})();
  assert.deepEqual([missing.set_up,missing.ok,missing.kind],[true,false,'sign-in']);assert.match(missing.words,/No AI is connected.*Settings.*Your AI/);
  fs.mkdirSync(path.join(store.state),{recursive:true});fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:'made-up-key',model:'made-up/model'}));
- assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false},'an AI connected for the notebook only is not a missing AI');
+ assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:true,ok:true},'an AI connected for the notebook only is not a missing AI');
  fs.rmSync(path.join(store.state,'provider.json'));
  const imap=state=>()=>({status:()=>({state:'connected'}),check:async()=>({state})});
  assert.deepEqual(await mailProbe({imap:imap('connected')})(),{set_up:true,ok:true});
@@ -229,25 +231,117 @@ test('each probe is set up only when its connection is, and asks only once',asyn
  fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
  assert.deepEqual(await aiProbe({store,home,hermes:'hermes',ask:async()=>{throw Error('called');}})(),{set_up:false},'a configured route with no Hermes path cannot be asked');
  const noCredit=await aiProbe({store,home,hermes:'/bin/hermes',ask:async()=>{throw Object.assign(Error('x'),{reason:'no-credit'});}})();
- assert.deepEqual([noCredit.set_up,noCredit.ok,noCredit.kind],[true,false,'sign-in']);assert.match(noCredit.words,/no credit left.*add credit.*Settings, Your AI/i);
+ assert.deepEqual([noCredit.set_up,noCredit.ok,noCredit.kind],[true,false,'sign-in']);assert.match(noCredit.words,/no credit left.*add credit.*Settings under Your AI/i);
  let asked=0;
  assert.deepEqual(await aiProbe({store,home,hermes:process.execPath.replace(/[^/\\]+$/,'hermes'),ask:async o=>{asked++;assert.equal(o.route,'main');}})(),{set_up:true,ok:true});
  assert.equal(asked,1);
- assert.deepEqual(await aiProbe({store,home,hermes:'/bin/hermes',ask:async()=>{throw Object.assign(Error('x'),{reason:'sign-in'});}})(),{set_up:true,ok:false,kind:'sign-in'});
+ const refusedAI=await aiProbe({store,home,hermes:'/bin/hermes',ask:async()=>{throw Object.assign(Error('x'),{reason:'sign-in'});}})();
+ assert.deepEqual([refusedAI.set_up,refusedAI.ok,refusedAI.kind,refusedAI.cause],[true,false,'sign-in','refused']);
 });
 
-test('no AI and no credit are asked for once while they last, and the request closes when the AI answers',async t=>{
- const {store}=fixture(t);
- const missing=async()=>({set_up:true,ok:false,kind:'sign-in',words:'No AI is connected, so your routines and your chat cannot think. To fix it, open Settings in your notebook and connect an AI under Your AI.',deadline:'Connect an AI'});
- await checkConnections({store,day:D1,probes:stubs({ai:missing})});
- await checkConnections({store,day:D2,probes:stubs({ai:missing})});
- await checkConnections({store,day:D3,probes:stubs({ai:async()=>({set_up:true,ok:false,kind:'sign-in',words:'Your AI account has no credit left.'})})});
- const said=readNotices(store).filter(n=>n.id.startsWith('connection-notice-ai'));
- assert.equal(said.length,1,'said once while it lasts: '+JSON.stringify(said));
- assert.match(said[0].text,/No AI is connected/);
- assert.deepEqual(deadlines(store).filter(d=>d.state==='open').map(d=>d.title),['Connect an AI']);
- await checkConnections({store,day:'2026-11-07',probes:stubs()});
- assert.deepEqual(deadlines(store).filter(d=>d.state==='open'),[]);
+// THE AI, ASKED FOR ONCE (#1617). Each test names what the person sees.
+const askOk=async()=>{};
+const settingsAI=store=>fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:'made-up-key',model:'made-up/model'}));
+const aiNotices=store=>readNotices(store).filter(n=>n.id.startsWith('connection-notice-ai'));
+const openAIDeadlines=store=>deadlines(store).filter(d=>d.state==='open'&&/^connection-ai-/.test(d.slug));
+const day=n=>'2026-11-'+String(n).padStart(2,'0');
+const aiOnly=(store,probe)=>stubs({ai:probe});
+const homeOf=(t,root)=>{const home=path.join(root,'hermes-home');fs.mkdirSync(home,{recursive:true});fs.mkdirSync(store0(root),{recursive:true});return home;};
+const store0=root=>path.join(root,'.godspeed');
+
+test('ten mornings with a refused key: one message and one bell, and the deadline never shows in a brief or a reminder',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Object.assign(Error('x'),{reason:'sign-in'});}});
+ for(let n=1;n<=10;n++){
+  await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+  const state=JSON.parse(runDue(store,day(n),['state','--json']).out||'[]');
+  const mine=state.filter(r=>/^connection-ai-/.test(r.slug));
+  assert.equal(mine.length,1,'its one deadline stays in the list');
+  assert.equal(mine[0].attention,false,'but it never needs a mention: day '+n);
+ }
+ assert.equal(aiNotices(store).length,1);assert.match(aiNotices(store)[0].text,/did not accept its sign-in or key/);assert.doesNotMatch(aiNotices(store)[0].text,/cannot think/);
+ assert.equal(openAIDeadlines(store).length,1);
+ assert.equal(bell(store,'ai').status,'pending');assert.equal(bell(store,'ai').title,'Your AI needs a new sign-in');
+ assert.equal(deadlineLive({native_slug:'connection-ai-2026-11-01',status:'open',due_at:'2026-11-04'}),false,'the notebook does not list it either');
+ assert.equal(deadlineLive({native_slug:'connection-telegram-2026-11-01',status:'open'}),true);
+});
+
+test('the notebook\'s AI has no credit while Hermes\' AI is fine: the person is asked once, in the place to fix it',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ settingsAI(store);recordBriefAI(store.state,{cause:'no-credit',day:day(1)});
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:askOk});
+ for(let n=1;n<=3;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+ assert.equal(aiNotices(store).length,1);
+ assert.match(aiNotices(store)[0].text,/no credit left.*Settings.*Your AI/);assert.match(aiNotices(store)[0].text,/the AI your morning brief uses/);
+ assert.equal(bell(store,'ai').title,'Your AI has no credit left');assert.deepEqual(openAIDeadlines(store),[],'no credit opens no deadline');
+});
+
+test('only the notebook\'s AI is connected, its key is refused and then works again: asked once, closed when a brief gets an answer',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ settingsAI(store);recordBriefAI(store.state,{cause:'refused',day:day(1)});
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Error('called');}});
+ for(let n=1;n<=4;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+ assert.equal(aiNotices(store).length,1);assert.equal(bell(store,'ai').status,'pending');assert.equal(openAIDeadlines(store).length,1);
+ clearBriefAI(store.state);
+ await checkConnections({store,day:day(5),probes:aiOnly(store,probe)});
+ assert.equal(bell(store,'ai').status,'resolved');assert.deepEqual(openAIDeadlines(store),[]);
+ await checkConnections({store,day:day(6),probes:aiOnly(store,probe)});assert.equal(aiNotices(store).length,1,'nothing more is said');
+});
+
+test('one broken AI is one request, even when the brief and Hermes both see it',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ recordBriefAI(store.state,{cause:'refused',day:day(1)});
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Object.assign(Error('x'),{reason:'sign-in'});}});
+ for(let n=1;n<=3;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+ assert.equal(aiNotices(store).length,1);assert.equal(openAIDeadlines(store).length,1);
+});
+
+test('a refused key and then no credit: the new instruction is said once and the old request closes',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ let reason='sign-in';
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Object.assign(Error('x'),{reason});}});
+ await checkConnections({store,day:day(1),probes:aiOnly(store,probe)});await checkConnections({store,day:day(2),probes:aiOnly(store,probe)});
+ reason='no-credit';
+ for(let n=3;n<=5;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+ assert.deepEqual(aiNotices(store).map(n=>/no credit/.test(n.text)),[false,true],'each instruction once');
+ assert.deepEqual(openAIDeadlines(store),[],'the refused key\'s deadline is closed');
+ assert.equal(bell(store,'ai').title,'Your AI has no credit left');assert.equal(bell(store,'ai').status,'pending');
+});
+
+test('no AI for ten days, then one connected for the notebook only: said once with no deadline, closed when any AI is there',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Error('called');}});
+ for(let n=1;n<=10;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+ assert.equal(aiNotices(store).length,1);assert.match(aiNotices(store)[0].text,/^No AI is connected yet\. Your routines and your chat need one/);
+ assert.deepEqual(deadlines(store),[],'nobody is given a deadline for having no AI');
+ assert.equal(bell(store,'ai').title,'No AI is connected yet');
+ settingsAI(store);
+ await checkConnections({store,day:day(11),probes:aiOnly(store,probe)});
+ assert.equal(bell(store,'ai').status,'resolved');assert.equal(aiNotices(store).length,1);
+});
+
+test('Hermes\' provider "auto" with a key or a sign-in is not a missing AI, and nothing is said when it cannot be told',async t=>{
+ const ask=async()=>{throw Error('called');};
+ for(const [what,put] of [['a key in .env',home=>fs.writeFileSync(path.join(home,'.env'),'OPENROUTER_API_KEY=made-up-key\n')],['a sign-in',home=>fs.writeFileSync(path.join(home,'auth.json'),'{"providers":{"x":{"token":"made-up"}}}')],['a provider named but no model',home=>fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n')]]){
+  const {store,root}=fixture(t),home=homeOf(t,root);
+  fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: auto\n');put(home);
+  assert.deepEqual(await aiProbe({store,home,hermes:process.execPath,ask})(),{set_up:false},what);
+  await checkConnections({store,day:day(1),probes:aiOnly(store,aiProbe({store,home,hermes:process.execPath,ask}))});
+  assert.deepEqual(aiNotices(store),[],what);
+ }
+ const {store,root}=fixture(t),home=homeOf(t,root);fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: auto\n');
+ assert.equal((await aiProbe({store,home,hermes:process.execPath,ask})()).cause,'missing','auto with no key and no sign-in is no AI');
+});
+
+test('a record of the brief about a key that was changed in Settings since is not asked about',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ settingsAI(store);recordBriefAI(store.state,{cause:'refused',day:day(1)});
+ fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:'another-made-up-key',model:'made-up/model'}));
+ assert.deepEqual(await aiProbe({store,home,hermes:process.execPath,ask:askOk})(),{set_up:true,ok:true});
 });
 
 test('the check is wanted when Telegram or Gmail is connected, and on a server',t=>{

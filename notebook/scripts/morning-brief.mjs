@@ -63,6 +63,7 @@ import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
 import {failureKind,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
 import {newsLine} from '../core/brief-setup.mjs';
+import {recordBriefAI,clearBriefAI} from '../core/brief-ai-state.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 
 // The exit status of a day on which not even the brief without AI could be built; nothing was printed.
@@ -173,7 +174,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  const started=Date.now();
  let done=null,kind=withoutAI||(ai?null:'no-ai');
  if(!kind){
-  try{done=await write({});}
+  try{done=await write({});clearBriefAI(store.state);}
   catch(error){
    kind=failureKind(error);
    console.error('The brief could not be written with AI ('+kind+'): '+String(error?.message||error).split('\n')[0].slice(0,300));
@@ -186,13 +187,15 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
     const saved=savedBriefToday(store,now);
     if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?String(saved.note.content||''):'',notices};
     query=notebookQuery(store,env);notices=[];
-    try{done=await write({});kind=null;}
+    try{done=await write({});kind=null;clearBriefAI(store.state);}
     catch(retry){kind=failureKind(retry);console.error('The brief could not be written with AI again ('+kind+'): '+String(retry?.message||retry).split('\n')[0].slice(0,300));}
    }
   }
  }
  if(kind&&!done&&!result){
   query=notebookQuery(store,env);notices=[];
+  // Only the person can fix these: the daily connection check asks for it, once, from this record.
+  try{recordBriefAI(store.state,{cause:kind==='ai-key'?'refused':kind==='ai-credit'?'no-credit':null,day:now.toISOString().slice(0,10)});}catch{}
   done=await write({withoutAI:{kind}});
   if(result)result={...result,without_ai:kind};
  }

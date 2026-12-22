@@ -5,13 +5,13 @@
 # scenarios" 7, and issue #191, ticket 06), on an install whose owner is on a fixture Telegram and has no
 # AI connected yet:
 #   fine      the "Daily connection check" runs with Telegram's key valid: the one thing it asks is the
-#             request to connect an AI (#1617, 21 December 2026), once, with its one deadline; nothing
+#             request to connect an AI (#1617, 21 December 2026), once, with a bell and no deadline; nothing
 #             about Telegram is sent and no deadline about Telegram opens
 #   broken    Telegram refuses the key: exactly one message about it reaches the owner, and exactly one
 #             deadline about Telegram opens; the request for an AI is not said again
 #   repaired  the key is valid again: the next run closes that deadline
 #   connected a fully connected installation (a local AI stand-in is connected in Settings, Telegram's key
-#             valid): the run sends nothing, opens no deadline and closes the request for an AI
+#             valid): the run sends nothing, opens no deadline and closes the bell of the request for an AI
 #
 # The local Bot API fixture answers the installed server's real HTTP calls: getMe with the valid key
 # and 401 with the refused one. A check that never reaches it is a FAIL, not a quiet pass.
@@ -126,12 +126,11 @@ check() { # <evidence folder>
   count=$(grep -c . <<<"$text" || true)
   [ "$count" = 1 ] || fail "the connection check sent $count messages with Telegram's key valid and no AI connected, not the one request for an AI: $(tr '\n' '|' <<<"$text" | cut -c1-300)"
   ! grep -qi 'telegram' <<<"$text" || fail "the connection check said something about Telegram although its key was valid: $text"
-  grep -qi 'AI' <<<"$text" || fail "the one message of the fine run is not about the AI: $text"
+  grep -qiw 'AI' <<<"$text" || fail "the one message of the fine run is not about the AI: $text"
   deadline=$("$NODE" "$HERE/telegram-judge.mjs" deadlines "$folder/due-fine.json" "$folder/due-before.json") ||
     fail 'the fine-run deadline evidence cannot be read'
-  [ "$(grep -c . <<<"$deadline" || true)" = 1 ] && grep -qi 'AI' <<<"$deadline" && ! grep -qi 'telegram' <<<"$deadline" ||
-    fail "the fine run did not open exactly the one deadline for connecting an AI: $(tr '\t\n' ' ' <<<"$deadline")"
-  ai_slug=${deadline##*$'\t'}
+  [ -z "$deadline" ] ||
+    fail "the fine run opened a deadline, though having no AI gets none: $(tr '\t\n' ' ' <<<"$deadline")"
   [ "$("$NODE" "$HERE/telegram-judge.mjs" bell "$folder/notifications-fine.json" "$folder/notifications-before.json" connection)" = 1 ] ||
     fail "the connection check did not put exactly the one connection record for the AI in the bell"
   interaction_passed fine
@@ -142,7 +141,7 @@ check() { # <evidence folder>
     "$NODE" "$HERE/telegram-judge.mjs" bell "$folder/notifications-broken.json" "$folder/notifications-fine.json"; } | sort -u)
   count=$(grep -c . <<<"$text" || true)
   [ "$count" = 1 ] || fail "a refused Telegram key told the owner in $count different texts, not one: $(tr '\n' '|' <<<"$text" | cut -c1-300)"
-  ! outbox_between "$folder/run.json" broken | grep -qi 'AI is connected' || fail 'the request for an AI was said again on the next day of the same spell'
+  ! outbox_between "$folder/run.json" broken | grep -qi 'No AI is connected' || fail 'the request for an AI was said again in the run with Telegram refused'
   grep -qi 'telegram' <<<"$text" || fail "the one message about the refused key does not say it is Telegram: $text"
   count=$("$NODE" "$HERE/telegram-judge.mjs" deadlines "$folder/due-broken.json" "$folder/due-before.json" | awk -F'\t' '$1=="open" && tolower($2) ~ /telegram/' | grep -c . || true)
   [ "$count" = 1 ] || fail "a refused Telegram key opened $count deadlines about Telegram, not one"
@@ -155,7 +154,7 @@ check() { # <evidence folder>
   slug=${deadline##*$'\t'}
   state=$("$NODE" "$HERE/telegram-judge.mjs" state "$folder/due-repaired.json" "$slug")
   [ "$state" = closed ] || fail "the deadline about Telegram (\"$title\") is $state, not closed, after the key was valid again"
-  ! outbox_between "$folder/run.json" repaired | grep -qi 'AI is connected' || fail 'the request for an AI was said again after Telegram was repaired'
+  ! outbox_between "$folder/run.json" repaired | grep -qi 'No AI is connected' || fail 'the request for an AI was said again after Telegram was repaired'
   interaction_passed repaired
 
   # connected: a fully connected installation is quiet, and its request for an AI closes itself.
@@ -164,13 +163,13 @@ check() { # <evidence folder>
   [ -z "$text" ] || fail "the connection check sent a message although everything was connected and working: $text"
   deadline=$("$NODE" "$HERE/telegram-judge.mjs" deadlines "$folder/due-connected.json" "$folder/due-before.json" | awk -F'\t' '$1=="open"')
   [ -z "$deadline" ] || fail "a deadline is still open with everything connected and working: $(tr '\t\n' ' ' <<<"$deadline")"
-  state=$("$NODE" "$HERE/telegram-judge.mjs" state "$folder/due-connected.json" "$ai_slug")
-  [ "$state" = closed ] || fail "the deadline for connecting an AI is $state, not closed, after an AI was connected"
+  "$NODE" -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),rows=Array.isArray(d)?d:d.data||[],r=rows.find(x=>x&&x.id==="connection-ai");process.exit(r&&r.status==="resolved"?0:1)' "$folder/notifications-connected.json" ||
+    fail "the bell of the request for an AI is not resolved after an AI was connected"
   [ "$("$NODE" "$HERE/telegram-judge.mjs" bell "$folder/notifications-connected.json" "$folder/notifications-repaired.json" connection)" = 0 ] ||
     fail "the connection check put a new connection record in the bell although everything was connected and working"
   interaction_passed connected
   no_code_in "$folder/run.json"
-  pass "with no AI connected and Telegram's key valid the connection check asked once for an AI (one text, one deadline) and nothing about Telegram; with the key refused it told the owner once about Telegram (one text, one deadline (\"$title\")) and did not repeat the request; with the key valid again the next run closed the Telegram deadline; with an AI connected it sent nothing, opened no deadline and closed the request for an AI"
+  pass "with no AI connected and Telegram's key valid the connection check asked once for an AI (one text, no deadline) and nothing about Telegram; with the key refused it told the owner once about Telegram (one text, one deadline (\"$title\")) and did not repeat the request; with the key valid again the next run closed the Telegram deadline; with an AI connected it sent nothing, opened no deadline and closed the bell of the request for an AI"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

@@ -178,6 +178,7 @@ class HermesDidNotLoadTests(unittest.TestCase):
         # An account out of credit is told apart from a usage limit and from a refused key.
         self.assertEqual(module.reason(RuntimeError("HTTP 402: Insufficient credits. Add more at the made-up provider")), "no-credit")
         self.assertEqual(module.reason(RuntimeError("HTTP 429: insufficient_quota")), "no-credit")
+        self.assertEqual(module.reason(RuntimeError("Your credit balance is too low to access the Anthropic API")), "no-credit")
         self.assertEqual(module.reason(RuntimeError("HTTP 429: usage limit reached")), "limit")
         self.assertEqual(module.reason(RuntimeError("HTTP 401: invalid_api_key")), "sign-in")
 

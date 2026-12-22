@@ -328,6 +328,7 @@ test('the cause of what the AI program printed is read from its status line and 
   assert.equal(diagnosticCause('HTTP 401 Unauthorized, incorrect api key used'),'refused');
   assert.equal(diagnosticCause('HTTP 429 rate_limit_exceeded'),'busy');
   assert.equal(diagnosticCause('HTTP 429 insufficient_quota'),'no-credit');
+  assert.equal(diagnosticCause('Your credit balance is too low to access the Anthropic API'),'no-credit');
   assert.equal(diagnosticCause('HTTP 500 Internal server error mentioning invalid_api_key '+KEY),'unavailable');
   assert.equal(diagnosticCause('usage limit reached, try later'),'busy');
   assert.equal(diagnosticCause('insufficient credits left on the account'),'no-credit');

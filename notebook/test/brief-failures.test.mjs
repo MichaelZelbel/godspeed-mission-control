@@ -28,6 +28,7 @@ import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief} from '../core/b
 import {savedBriefToday,missingBriefAnswer} from '../core/briefing.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {saveBriefSource} from '../core/brief-items.mjs';
+import {readBriefAI} from '../core/brief-ai-state.mjs';
 import {readNotices} from '../core/notices.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT,readNotebookRoutines} from '../core/notebook-routines.mjs';
 import {NativeScheduler,deliveryCheckSchedule} from '../core/native-scheduler.mjs';
@@ -43,6 +44,8 @@ const KEY='sk-or-v1-madeupmadeupmadeupmadeup';
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
 const havePython=spawnSync(python,['--version']).status===0;
 
+// A trial brief never reads this computer's real mail: the mail tools look in an empty folder.
+process.env.GODSPEED_MAIL_HOME=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-empty-mail-'));
 function workspace(t,installation={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-failures-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
@@ -153,6 +156,23 @@ test('an AI that refused its key still brings a real brief, built without it, wi
  assert.match(run.stdout,new RegExp('^'+words('de','next.label'),'m'),'it carries the day\'s next step');
  assert.ok(!run.stdout.includes('127.0.0.1')&&!run.stdout.includes(KEY),run.stdout);
  assert.ok(!new Store(root).list('work_items').some(item=>item.kind==='repair'),'no repair item: only the person can fix it');
+});
+
+test('ten mornings with the notebook\'s AI out of credit: every brief is bare and says nothing, the cause is kept for the connection check, and one good answer clears it',async t=>{
+ const {root}=workspace(t,{language:'en'});
+ fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
+ fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:KEY,model:'made-up/model'}));
+ const state=path.join(root,'.godspeed');
+ const broke=async()=>{throw Object.assign(new Error('Model provider failed with HTTP 402'),{aiStatus:402,aiCause:'no-credit'});};
+ for(let n=1;n<=10;n++){
+  const day=String(n).padStart(2,'0');
+  const {text}=await runMorningBrief({root,provider:broke,env:{GODSPEED_NOW:'2026-12-'+day+'T05:16:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')},pauseMs:0});
+  assertNoErrorSentence(text,'brief '+n);assert.match(text,/^Next:/m);assert.ok(!/credit|Your AI|Settings/i.test(text),text);
+  const kept=readBriefAI(state);assert.deepEqual([kept?.cause,kept?.ai],['no-credit','notebook']);
+ }
+ const good=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:'Nothing needs you today. Review the fictional list today.';
+ await runMorningBrief({root,provider:good,env:{GODSPEED_NOW:'2026-12-11T05:16:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')}});
+ assert.equal(readBriefAI(state),null,'a brief whose AI answered clears it');
 });
 
 test('an AI that does not answer is asked once more, then the brief is built without it and says nothing about it',async t=>{

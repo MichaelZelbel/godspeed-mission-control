@@ -251,7 +251,7 @@ def reason(error):
     if isinstance(error, HermesNotLoaded):
         return "runtime"
     text = "%s %s" % (type(error).__name__, error)
-    if re.search(r"insufficient_quota|insufficient[ _-]?(?:credits?|funds|balance)|(?:no|out of) credits?|payment required|\b402\b", text, re.I):
+    if re.search(r"insufficient_quota|credit balance is too low|insufficient[ _-]?(?:credits?|funds|balance)|(?:no|out of) credits?|payment required|\b402\b", text, re.I):
         return "no-credit"
     if re.search(r"rate.?limit|too many requests|usage limit|quota|\b429\b", text, re.I):
         return "limit"

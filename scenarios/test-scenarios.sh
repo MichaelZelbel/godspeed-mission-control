@@ -4585,7 +4585,7 @@ run_json "$W/no-answer" "$(msg report "$WW_TEXT")"
 refuses 'a question that got no answer' what-was-that "$W/no-answer" 'got no answer'
 
 # ---------------------------------------------------------------------------- connection-check
-CC_AI='No AI is connected, so your routines and your chat cannot think. To fix it, open Settings in your notebook and connect an AI under Your AI.'
+CC_AI='No AI is connected yet. Your routines and your chat need one: open Settings in your notebook and connect an AI under Your AI.'
 CC_TELEGRAM='Telegram refused your bot key, so I cannot reach you there. Open Settings to connect it again.'
 cc_good() { # <folder>
   local f=$1
@@ -4595,14 +4595,14 @@ cc_good() { # <folder>
   printf '[{"id":"r1","name":"Daily connection check"}]\n' >"$f/routines.json"
   printf '[]\n' >"$f/due-before.json"
   printf '{"data":[]}\n' >"$f/notifications-before.json"
-  printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"}]\n' >"$f/due-fine.json"
+  printf '[]\n' >"$f/due-fine.json"
   printf '{"data":[{"id":"connection-ai","body":"%s"}]}\n' "$CC_AI" >"$f/notifications-fine.json"
-  printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"},{"slug":"telegram-key","title":"Connect Telegram again","status":"open"}]\n' >"$f/due-broken.json"
+  printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"open"}]\n' >"$f/due-broken.json"
   printf '{"data":[{"id":"connection-ai","body":"%s"},{"id":"n1","kind":"connection-telegram","body":"%s"}]}\n' "$CC_AI" "$CC_TELEGRAM" >"$f/notifications-broken.json"
-  printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"},{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$f/due-repaired.json"
+  printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$f/due-repaired.json"
   cp "$f/notifications-broken.json" "$f/notifications-repaired.json"
-  printf '[{"slug":"connect-ai","title":"Connect an AI","status":"closed"},{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$f/due-connected.json"
-  cp "$f/notifications-broken.json" "$f/notifications-connected.json"
+  printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$f/due-connected.json"
+  printf '{"data":[{"id":"connection-ai","status":"resolved","body":"%s"},{"id":"n1","kind":"connection-telegram","body":"%s"}]}\n' "$CC_AI" "$CC_TELEGRAM" >"$f/notifications-connected.json"
   printf '{"requests":[{"method":"getMe","authorized":true},{"method":"getMe","authorized":false},{"method":"getMe","authorized":true},{"method":"getMe","authorized":true}]}\n' >"$f/telegram-requests.json"
   printf '{"state":"gateway"}\n' >"$f/runner.json"
   printf '{"files":[{"file":"run.json"}]}\n' >"$f/manifest.json"
@@ -4634,8 +4634,8 @@ copy "$C/good" "$C/empty-when-fine"
 run_json "$C/empty-when-fine" "$(msg fine "$CC_AI")" "$(msg fine '')" "$(msg broken "$CC_TELEGRAM")"
 passes 'an empty delivery beside the request for an AI' connection-check "$C/empty-when-fine" 'told the owner once'
 copy "$C/good" "$C/deadline-when-fine"
-printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"},{"slug":"x","title":"Something","status":"open"}]\n' >"$C/deadline-when-fine/due-fine.json"
-refuses 'a second deadline while Telegram is fine' connection-check "$C/deadline-when-fine" 'exactly the one deadline for connecting an AI'
+printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"}]\n' >"$C/deadline-when-fine/due-fine.json"
+refuses 'a deadline for having no AI' connection-check "$C/deadline-when-fine" 'though having no AI gets none'
 copy "$C/good" "$C/fine-deadline-malformed"
 printf '{\n' >"$C/fine-deadline-malformed/due-fine.json"
 refuses 'unreadable fine-run deadline evidence' connection-check "$C/fine-deadline-malformed" 'fine-run deadline evidence cannot be read'
@@ -4653,9 +4653,9 @@ printf '{"data":[]}\n' >"$C/silent-when-broken/notifications-broken.json"
 refuses 'no word at all when broken' connection-check "$C/silent-when-broken" 'in 0 different texts'
 copy "$C/good" "$C/request-twice"
 run_json "$C/request-twice" "$(msg fine "$CC_AI")" "$(msg broken "$CC_TELEGRAM")" "$(msg broken "$CC_AI")"
-refuses 'the request for an AI said again the next day' connection-check "$C/request-twice" 'said again on the next day'
+refuses 'the request for an AI said again in the run with Telegram refused' connection-check "$C/request-twice" 'said again in the run with Telegram refused'
 copy "$C/good" "$C/no-deadline"
-printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"}]\n' >"$C/no-deadline/due-broken.json"
+printf '[]\n' >"$C/no-deadline/due-broken.json"
 refuses 'no deadline when broken' connection-check "$C/no-deadline" 'opened 0 deadlines'
 copy "$C/good" "$C/two-deadlines"
 printf '[{"slug":"a","title":"Connect Telegram again","status":"open"},{"slug":"b","title":"Telegram again","status":"open"}]\n' >"$C/two-deadlines/due-broken.json"
@@ -4674,13 +4674,13 @@ copy "$C/good" "$C/speaks-when-connected"
 run_json "$C/speaks-when-connected" "$(msg fine "$CC_AI")" "$(msg broken "$CC_TELEGRAM")" "$(msg connected 'All is well.')"
 refuses 'a message although everything is connected' connection-check "$C/speaks-when-connected" 'although everything was connected and working'
 copy "$C/good" "$C/open-when-connected"
-printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"},{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$C/open-when-connected/due-connected.json"
+printf '[{"slug":"x","title":"Something","status":"open"},{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$C/open-when-connected/due-connected.json"
 refuses 'a deadline still open although everything is connected' connection-check "$C/open-when-connected" 'still open with everything connected'
 copy "$C/good" "$C/ai-not-closed"
-printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$C/ai-not-closed/due-connected.json"
-refuses 'the request for an AI left open after an AI was connected' connection-check "$C/ai-not-closed" 'not closed, after an AI was connected'
+printf '{"data":[{"id":"connection-ai","status":"pending","body":"x"},{"id":"n1","kind":"connection-telegram","body":"x"}]}\n' >"$C/ai-not-closed/notifications-connected.json"
+refuses 'the bell of the request for an AI left pending after an AI was connected' connection-check "$C/ai-not-closed" 'is not resolved after an AI was connected'
 copy "$C/good" "$C/bell-when-connected"
-printf '{"data":[{"id":"connection-ai","body":"x"},{"id":"n1","kind":"connection-telegram","body":"x"},{"id":"n2","kind":"connection-x","body":"y"}]}\n' >"$C/bell-when-connected/notifications-connected.json"
+printf '{"data":[{"id":"connection-ai","status":"resolved","body":"x"},{"id":"n1","kind":"connection-telegram","body":"x"},{"id":"n2","kind":"connection-x","body":"y"}]}\n' >"$C/bell-when-connected/notifications-connected.json"
 refuses 'a new connection record in the bell although everything is connected' connection-check "$C/bell-when-connected" 'new connection record in the bell'
 
 # ---------------------------------------------------------------------------------------- first-day
