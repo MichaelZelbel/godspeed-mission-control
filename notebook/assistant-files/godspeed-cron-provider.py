@@ -72,6 +72,21 @@ def _destinations(job, for_failure=False):
 
 MEDIA_ONLY = "(Sent a file, without a message.)"
 
+# Hermes puts this one complete line, and a blank line, above a scheduled result when its primary AI
+# was unavailable (hermes_cli/fallback_config.py, pre_agent_fallback_notice; cron/scheduler.py puts it
+# first; same wording in v1.0.0 and v1.0.8). It never opens what the person reads (#1619). The same
+# sentence is matched in notebook/core/starting-routines.mjs (FALLBACK_LINE), for a routine whose result
+# stays on the computer, which Hermes saves and never hands to this wrapper. Change both together.
+FALLBACK_LINE = re.compile(r"\A\u26a0\ufe0f Provider fallback: [^\r\n]+ unavailable; using [^\r\n]+ for this response\.(?:\r?\n(?:\r?\n)?|\Z)")
+
+
+def strip_fallback_line(content):
+    """The result without Hermes' leading provider-fallback line and the blank line after it; anything
+    else, also a result that has the sentence further down, comes back as it is."""
+    if not isinstance(content, str):
+        return content
+    return FALLBACK_LINE.sub("", content, count=1)
+
 
 def _sent_words(content):
     """The words Hermes will send, as it makes them: media tags taken out, then redacted. Hermes'
@@ -380,6 +395,9 @@ def deliver_with_sticker(deliver, job, content, args, kwargs, for_failure):
 
 def wrap_delivery(deliver, receipts_only=False):
     def deliver_recorded(job, content, *args, for_failure=False, **kwargs):
+        if not for_failure:
+            # Before anything is recorded or sent, so the recorded and the delivered words are one text.
+            content = strip_fallback_line(content)
         if receipts_only:
             return deliver_with_sticker(deliver, job, content, args, kwargs, for_failure)
         if for_failure and _owner_failure(job):
