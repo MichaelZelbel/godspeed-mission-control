@@ -173,3 +173,16 @@ test('a quote must be at least three words and fifteen characters, and a questio
  const {items,refusals}=validateDayLog({items:[asked,askedDone,oneWord,short,fine]},{exchanges});
  assert.deepEqual(items.map(i=>i.text),['The tent is not chosen.']);assert.equal(refusals.length,4);
 });
+
+test('the prompt names the installation language for every item text, and quotes stay as they were said',async t=>{
+ const root=workspace(t),store=new Store(root);archive(root,base());
+ store.save('settings',{id:'installation',timezone:'UTC',language:'de'});
+ let system;
+ await run(root,store,async input=>{system=input.system;return {items:[]};});
+ assert.match(system,/in German whatever language the exchange is in/);assert.doesNotMatch(system,/language of the exchange/);
+ assert.match(system,/quote in cites stays word for word/);
+ assert.match(dayLogRequest({day:DAY,exchanges:[]}).system,/in English whatever language/,'English by default');
+ const german=[rowOf('g1','2026-12-01T09:00:00Z','Ich habe mich fuer das gruene Zelt entschieden.','Gut, das gruene Zelt ist notiert.')];
+ const {items}=validateDayLog({items:[{kind:'decided',who:'person',text:'Chose the green tent.',cites:[{id:'g1',quote:'fuer das gruene Zelt entschieden'}]}]},{exchanges:german});
+ assert.equal(items.length,1,'a German quote with an English text passes the cite check');
+});
