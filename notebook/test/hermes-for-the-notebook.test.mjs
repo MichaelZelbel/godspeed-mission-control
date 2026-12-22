@@ -1,7 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {fileURLToPath} from 'node:url';import {execFileSync,spawnSync} from 'node:child_process';
+import {parseDocument} from '../vendor/yaml/index.mjs';
 import {Store} from '../core/records/store.mjs';import {NativeScheduler,routineRunEvidencePaths} from '../core/native-scheduler.mjs';import {runChild} from '../core/child-process.mjs';import {installStarter} from '../core/starter-workspace.mjs';
-import {SCRIPT_TIMEOUT_SECONDS,COMPRESSION_THRESHOLD_TOKENS,godspeedHermesSettings,setConfigValue,readConfigValue,configList,CRON_PROVIDER} from '../core/hermes-config.mjs';
+import {SCRIPT_TIMEOUT_SECONDS,COMPRESSION_THRESHOLD_TOKENS,godspeedHermesSettings,quietTelegramGateway,setConfigValue,readConfigValue,configList,CRON_PROVIDER} from '../core/hermes-config.mjs';
 
 // What a live run of the book's prompts found on 9 October 2026 (a scratch Windows install, free
 // models, the notebook's own chat), each a thing any model would hit:
@@ -91,6 +92,202 @@ test('a value the owner set themselves stays',()=>{
 
 const wireScript=fileURLToPath(new URL('../scripts/wire-assistant.mjs',import.meta.url));
 const wire=(root,home)=>execFileSync(process.execPath,[wireScript,home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',GODSPEED_ORIGINAL_RUNTIME:'on'},windowsHide:true});
+
+test('the shared Telegram restart default leaves botless configs and explicit choices alone',()=>{
+ const key=['platforms','telegram','gateway_restart_notification'];
+ const plain='model:\n  provider: openrouter\n';
+ assert.equal(quietTelegramGateway(plain,''),plain);
+ assert.equal(quietTelegramGateway(plain,'fixture-bot-token'),setConfigValue(plain,key,'false'));
+ for(const value of ['true','false']){
+  const chosen=setConfigValue(plain,key,value);
+  assert.equal(quietTelegramGateway(chosen,'fixture-bot-token'),chosen);
+ }
+});
+
+test('native wiring quiets Telegram restarts only for a configured bot and a missing setting',t=>{
+ const base=temporary(t,'wire-quiet-telegram'),root=path.join(base,'workspace');installStarter(root);
+ const key=['platforms','telegram','gateway_restart_notification'];
+ const cases=[
+  ['configured','TELEGRAM_BOT_TOKEN="fixture-bot-token"\n',null,'false'],
+  ['enabled','TELEGRAM_BOT_TOKEN=fixture-bot-token\n','true','true'],
+  ['disabled','TELEGRAM_BOT_TOKEN=fixture-bot-token\n','false','false'],
+  ['no-env',null,null,null],
+  ['blank-token','TELEGRAM_BOT_TOKEN= # No bot yet\nTELEGRAM_ALLOWED_USERS=123\n',null,null],
+ ];
+ for(const [name,dotenv,before,after] of cases){
+  const home=path.join(base,name),file=path.join(home,'config.yaml');
+  fs.mkdirSync(home);
+  if(dotenv!==null)fs.writeFileSync(path.join(home,'.env'),dotenv);
+  const config='model:\n  provider: openrouter\n';
+  fs.writeFileSync(file,before===null?config:setConfigValue(config,key,before));
+  execFileSync(process.execPath,[wireScript,home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',TELEGRAM_BOT_TOKEN:''},windowsHide:true});
+  const wired=fs.readFileSync(file,'utf8');
+  assert.equal(readConfigValue(wired,key),after,name);
+  if(after===null)assert.equal(readConfigValue(wired,['platforms','telegram']),null,name);
+ }
+});
+
+test('native wiring preserves Telegram settings in four-space block and populated inline mappings',async t=>{
+ const base=temporary(t,'wire-telegram-yaml'),root=path.join(base,'workspace');installStarter(root);
+ const cases=[
+  ['four-space-preference','    telegram:\n        enabled: true\n        gateway_restart_notification: true\n',true],
+  ['four-space-missing','    telegram:\n        enabled: true\n',false],
+  ['inline-missing','  telegram: {enabled: true} # Keep this comment\n',false],
+  ['inline-preference','  telegram: {enabled: true, gateway_restart_notification: true}\n',true],
+ ];
+ for(const [name,telegram,restart] of cases){
+  await t.test(name,()=>{
+   const home=path.join(base,name),file=path.join(home,'config.yaml');
+   fs.mkdirSync(home);
+   fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+   const indent=telegram.match(/^ +/)[0];
+   fs.writeFileSync(file,'platforms:\n'+telegram+indent+'discord: {enabled: false}\n');
+   wire(root,home);
+   const text=fs.readFileSync(file,'utf8'),doc=parseDocument(text);
+   assert.deepEqual(doc.errors,[]);
+   assert.deepEqual(doc.toJS().platforms,{
+    telegram:{enabled:true,gateway_restart_notification:restart},
+    discord:{enabled:false},
+   });
+   if(telegram.includes('#'))assert.match(text,/# Keep this comment/);
+  });
+ }
+});
+
+test('native wiring leaves Telegram settings shared through aliases, anchors and merges as they are',async t=>{
+ const base=temporary(t,'wire-telegram-anchors'),root=path.join(base,'workspace');installStarter(root);
+ const cases=[
+  ['telegram alias','defaults: &shared {enabled: true}\nplatforms:\n  telegram: *shared\n  discord: *shared\n'],
+  ['telegram merge','defaults: &shared {enabled: true}\nplatforms:\n  telegram:\n    <<: *shared\n  discord: *shared\n'],
+  ['shared Telegram anchor','platforms:\n  telegram: &shared # Keep the original anchor\n    enabled: true\n  discord: *shared\n'],
+  ['shared inline anchor','platforms: {telegram: &shared {enabled: true}, discord: *shared}\n'],
+  ['inherited Telegram','defaults: &shared {telegram: {enabled: true}}\nplatforms:\n  <<: *shared\n  discord: {enabled: true}\n'],
+  ['aliased platforms','defaults: &shared {telegram: {enabled: true}, discord: {enabled: true}}\nplatforms: *shared\n'],
+  ['merge in platforms and anchor in Telegram','defaults: &base {enabled: true}\nplatforms:\n  <<: *base\n  telegram: &shared\n    enabled: true\n  discord: *shared\n'],
+ ];
+ for(const [index,[name,config]] of cases.entries()){
+  await t.test(name,()=>{
+   const home=path.join(base,String(index)),file=path.join(home,'config.yaml');
+   fs.mkdirSync(home);
+   fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+   fs.writeFileSync(file,config);
+   assert.equal(JSON.parse(wire(root,home)).wired,true);
+   const text=fs.readFileSync(file,'utf8'),doc=parseDocument(text,{merge:true});
+   assert.deepEqual(doc.errors,[]);
+   // The normal wiring is written, and the original settings, shared or not, are what they were.
+   assert.ok(configList(readConfigValue(text,['plugins','enabled'])).includes('godspeed-reply'),'wiring written');
+   const before=parseDocument(config,{merge:true}).toJS(),after=doc.toJS();
+   assert.deepEqual(after.platforms,before.platforms);
+   assert.equal(Object.hasOwn(after.platforms?.telegram??{},'gateway_restart_notification'),false);
+   assert.equal(new Store(root).get('work_items','repair-telegram-restart-preference')?.state,'needs_review');
+  });
+ }
+ await t.test('explicit preference through an alias stays and needs no repair',()=>{
+  const root2=path.join(base,'explicit-root'),home=path.join(base,'explicit'),file=path.join(home,'config.yaml');
+  installStarter(root2);fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+  fs.writeFileSync(file,'defaults: &shared {enabled: true, gateway_restart_notification: true}\nplatforms:\n  telegram: *shared\n  discord: *shared\n');
+  wire(root2,home);
+  const doc=parseDocument(fs.readFileSync(file,'utf8'),{merge:true});
+  assert.equal(doc.toJS().platforms.telegram.gateway_restart_notification,true);
+  assert.equal(new Store(root2).get('work_items','repair-telegram-restart-preference'),undefined);
+ });
+});
+
+test('native wiring respects the owner\'s Telegram restart choice wherever Hermes reads it',async t=>{
+ const base=temporary(t,'wire-telegram-places'),root=path.join(base,'workspace');installStarter(root);
+ for(const [name,config] of [
+  ['gateway.platforms','gateway:\n  platforms:\n    telegram:\n      gateway_restart_notification: true\n'],
+  ['top-level telegram','telegram:\n  gateway_restart_notification: true\n'],
+  ['platforms.telegram.extra','platforms:\n  telegram:\n    extra:\n      gateway_restart_notification: true\n'],
+  ['gateway.platforms.telegram.extra','gateway:\n  platforms:\n    telegram:\n      extra:\n        gateway_restart_notification: true\n'],
+  ['top-level telegram.extra','telegram:\n  extra:\n    gateway_restart_notification: true\n'],
+ ]){
+  await t.test(name,()=>{
+   const home=path.join(base,name),file=path.join(home,'config.yaml');
+   fs.mkdirSync(home);
+   fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+   fs.writeFileSync(file,config);
+   wire(root,home);
+   const text=fs.readFileSync(file,'utf8');
+   assert.ok(text.includes(config));
+   assert.equal(text.includes('gateway_restart_notification: false'),false);
+   assert.equal(new Store(root).get('work_items','repair-telegram-restart-preference'),undefined);
+  });
+ }
+});
+
+test('the Telegram default fits a key with nothing after it and keeps every comment',()=>{
+ for(const [config,expected] of [
+  ['platforms:\n  # telegram: later\n\nmodel: x\n','platforms: {telegram: {gateway_restart_notification: false}}\n  # telegram: later\n\nmodel: x\n'],
+  ['platforms: # mine\r\nmodel: x\r\n','platforms: {telegram: {gateway_restart_notification: false}} # mine\r\nmodel: x\r\n'],
+  ['platforms:\n  telegram: # my bot\n  discord:\n    enabled: true\n','platforms:\n  telegram: {gateway_restart_notification: false} # my bot\n  discord:\n    enabled: true\n'],
+ ])assert.equal(quietTelegramGateway(config,'fixture-bot-token'),expected);
+});
+
+test('native wiring puts the Telegram default under its key line, also after a trailing comment and with Windows line endings',async t=>{
+ const base=temporary(t,'wire-telegram-comment'),root=path.join(base,'workspace');installStarter(root);
+ for(const eol of ['\n','\r\n']){
+  await t.test(JSON.stringify(eol),()=>{
+   const home=path.join(base,eol.length+'-home'),file=path.join(home,'config.yaml');
+   fs.mkdirSync(home);
+   fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+   fs.writeFileSync(file,['platforms:','  telegram:','    enabled: true','      # extra: {}','  discord:','    enabled: false',''].join(eol));
+   wire(root,home);
+   const text=fs.readFileSync(file,'utf8'),doc=parseDocument(text);
+   assert.deepEqual(doc.errors,[]);
+   assert.deepEqual(doc.toJS().platforms,{telegram:{enabled:true,gateway_restart_notification:false},discord:{enabled:false}});
+   assert.equal(new Store(root).get('work_items','repair-telegram-restart-preference'),undefined);
+  });
+ }
+});
+
+test('the shared Telegram default keeps Windows line endings and the comment under the block',()=>{
+ const config=['platforms:','  telegram:','    enabled: true','      # extra: {}','  discord:','    enabled: false',''].join('\r\n');
+ assert.equal(quietTelegramGateway(config,'fixture-bot-token'),config.replace('    enabled: true','    gateway_restart_notification: false\r\n    enabled: true'));
+});
+
+test('native wiring does not touch a file whose top level merges in the platforms',t=>{
+ const base=temporary(t,'wire-telegram-root-merge'),root=path.join(base,'workspace'),home=path.join(base,'assistant'),file=path.join(home,'config.yaml');
+ installStarter(root);fs.mkdirSync(home);
+ fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+ const config='defaults: &d\n  platforms:\n    telegram: {enabled: true, chat: 1234567890123456789}\n    discord: {enabled: false}\n<<: *d\n';
+ fs.writeFileSync(file,config);
+ wire(root,home);
+ const text=fs.readFileSync(file,'utf8');
+ assert.ok(text.startsWith(config),'the owner\'s lines are byte for byte as they were');
+ assert.equal(new Store(root).get('work_items','repair-telegram-restart-preference')?.state,'needs_review');
+});
+
+test('a Telegram restart preference that cannot be written leaves the normal wiring as main does it and keeps one repair item',async t=>{
+ const base=temporary(t,'wire-telegram-repair');
+ for(const [name,config] of [
+  ['nonmapping Telegram','platforms: {telegram: [enabled]}\n'],
+ ]){
+  await t.test(name,()=>{
+   const root=path.join(base,name,'workspace'),home=path.join(base,name,'assistant'),file=path.join(home,'config.yaml');
+   installStarter(root);fs.mkdirSync(home,{recursive:true});
+   fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+   fs.writeFileSync(file,config);
+   for(let attempt=0;attempt<2;attempt++){
+    assert.equal(JSON.parse(wire(root,home)).wired,true);
+    const repair=new Store(root).get('work_items','repair-telegram-restart-preference');
+    assert.equal(repair?.kind,'repair');
+    assert.equal(repair.state,'needs_review');
+   }
+   assert.deepEqual(parseDocument(fs.readFileSync(file,'utf8')).toJS().platforms,{telegram:['enabled']});
+  });
+ }
+});
+
+test('an unrelated wiring failure keeps its own result when the restart preference is already set',t=>{
+ const base=temporary(t,'wire-telegram-unrelated'),root=path.join(base,'workspace'),home=path.join(base,'assistant');
+ installStarter(root);fs.mkdirSync(home);
+ fs.writeFileSync(path.join(home,'.env'),'TELEGRAM_BOT_TOKEN=fixture-bot-token\n');
+ fs.writeFileSync(path.join(home,'config.yaml'),'platforms:\n  telegram:\n    gateway_restart_notification: true\nplugins:\n  disabled: [42]\n');
+ assert.throws(()=>execFileSync(process.execPath,[wireScript,home],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_PORT:'41991',GODSPEED_DEVICE:'local',GODSPEED_ORIGINAL_RUNTIME:'on'},windowsHide:true,stdio:'pipe'}),/plugins\.disabled must be a YAML list/);
+ assert.equal(new Store(root).get('work_items','repair-telegram-restart-preference'),undefined);
+});
 
 test('every wiring of a mission control made from the starter gives its Hermes those settings and the scheduler plugin',t=>{
  const base=temporary(t,'wire-hermes'),root=path.join(base,'workspace'),home=path.join(base,'assistant');installStarter(root);
