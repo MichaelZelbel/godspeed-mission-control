@@ -76,6 +76,8 @@ jobs:
         run: |
           node notebook/scripts/run-tests.mjs third-party/addons/godspeed-coach/test/prep.test.mjs notebook/test/starting-routines.test.mjs notebook/test/coach-prep-recipe.test.mjs
           bash tools/test-coach-prep.sh
+      - name: Nightly day log from both sides of every chat, and the memory request that stays the person's words only
+        run: node notebook/scripts/run-tests.mjs notebook/test/day-log.test.mjs notebook/test/memory-daily.test.mjs notebook/test/scheduled-wrappers.test.mjs
       - name: Charm Challenge
         run: |
           node --test "third-party/addons/godspeed-charm/test/*.test.mjs"

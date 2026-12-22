@@ -1739,11 +1739,23 @@ def memory_daily(c):
     return ""
 
 
+def day_log(c):
+    """Write one note per day from both sides of the prompt archive; it never speaks."""
+    try:
+        r = run([c["node"], c["day_log"]], c, environment(c, today(c)), timeout=900)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The nightly day log could not finish.", r)
+    sys.stderr.write(r.stderr)
+    return ""
+
+
 # Every routine wrapper the notebook writes (routineFiles in starting-routines.mjs) names one of these.
 ROUTINES = {"research": research, "decide": decide, "work": work, "due": due, "brief": brief, "coach-prep": coach_prep,
             "coach-gate": lambda c: coach(c, "gate"), "coach-tick": lambda c: coach(c, "tick"),
             "journal-tick": journal_tick, "notices": notices, "chat-tidy": chat_tidy, "connection-check": connection_check,
-             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily,
+             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily, "day-log": day_log,
              "brief-collect": brief_collect, "brief-misses": brief_misses, "brief-delivery": brief_delivery,
              "connection-evening": lambda c: connection_check(c, evening=True)}
 
