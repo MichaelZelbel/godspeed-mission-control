@@ -265,3 +265,10 @@ review its hooks with `/hooks`; a hook an update adds is run only after you trus
 other shape the end-of-turn check is what catches it, and a shell command is never judged before it runs.
 On Hermes and OpenClaw nothing checks, and the guidance in `MEMORY.md` is all there is. Proven with Claude
 Code- and Codex-shaped payloads, not yet in a live Codex session, by `tools/test-history-hook.js`.
+
+## The weekly check
+
+`godspeed-week-check` is a wired command, the same in every harness: it reads deadlines, the calendar and
+the observation pages, prints the problems first and changes nothing. The weekly review skill runs it as its
+second step. No hook is involved, so there is nothing that differs between Claude Code, Codex and Hermes.
+Calendar events are read only on the computer that holds the calendar link.

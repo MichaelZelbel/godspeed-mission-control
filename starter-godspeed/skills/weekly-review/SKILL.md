@@ -1,6 +1,6 @@
 ---
 name: weekly-review
-description: The weekly review. Files the clear notes waiting in inbox/, asks about the unclear ones, catches two pages that disagree, and writes one line on how each goal is going. Use when the weekly review routine runs, when the person asks for their weekly review, or when they ask for one to run by itself ("Run a weekly review for me every Friday").
+description: The weekly review. Files the clear notes waiting in inbox/, asks about the unclear ones, catches two pages that disagree, lists what is overdue, double-booked or out of date, and writes one line on how each goal is going. Use when the weekly review routine runs, when the person asks for their weekly review, or when they ask for one to run by itself ("Run a weekly review for me every Friday").
 ---
 
 # Weekly review
@@ -34,30 +34,35 @@ in a single short question; suggest the moment they usually think about the week
    notebook tools, read `world/` and say the notebook was not reached. Use dated work
    records or version history for comparisons. On the first run, say there is no earlier review;
    describe what is there now and never invent last week.
-2. File only clear factual news waiting in `inbox/`. For each one, make the smallest supported
+2. Run `godspeed-week-check` and read what it prints. It lists, problems first, deadlines past their last day,
+   days where the calendar has a double booking or several commitments, and pages whose current state is older
+   than their own log, each with where it came from. Put these at the top of the review, with their sources.
+   Close and change nothing because of them: they are questions for the person. If the command is missing or
+   fails, say so in the review and go on; never make up a list.
+3. File only clear factual news waiting in `inbox/`. For each one, make the smallest supported
    update in its proper place (a person's page, the page about the person, a project, a goal),
    then move the original into `archives/filed-captures/` under a unique name. Never overwrite an
    archived file. Report each move as source, destination and exact change, so one sentence can
    undo it.
-3. Keep anything uncertain in `inbox/` and ask about it in one short question that starts with the
+4. Keep anything uncertain in `inbox/` and ask about it in one short question that starts with the
    note's file name, such as: `inbox/2026-08-15-thursday.md` ("Keep Thursday free"): which
    Thursday, and what for? Leave writing samples and open import questions where they are.
-4. Notes the person made on purpose ("make a note") are their own words, not news. If one of them
+5. Notes the person made on purpose ("make a note") are their own words, not news. If one of them
    holds a fact that belongs on a page, do not file it: make a review suggestion in the notebook
    that waits for their yes, with the note it came from.
-5. When two pages disagree (one says a rate is not decided, another already has the numbers), do
+6. When two pages disagree (one says a rate is not decided, another already has the numbers), do
    not pick one. Quote both lines and ask which is true.
-6. A proposed rule for how the mission control should behave stays in `inbox/` until the person
+7. A proposed rule for how the mission control should behave stays in `inbox/` until the person
    confirms it. A confirmed rule goes into `rules/` and is compiled with `mc-compile-rules`.
-7. Before filing, save a version of the files you will change, so any move can be undone. If no
+8. Before filing, save a version of the files you will change, so any move can be undone. If no
    such version can be made, propose the changes without making them and say why.
-8. Write the review into `reviews/` as a new dated file, never replacing an earlier one: one line on
+9. Write the review into `reviews/` as a new dated file, never replacing an earlier one: the problems the week check found (first), one line on
    how each recorded goal is going, the news filed, the questions for the person (first, if they
    asked for that), the pages that disagree, and one priority to protect next week. Missing
    records are not a week of no work; say what is missing instead.
-9. Keep the summary under 250 words. Put the full filing record below it when needed, and never
+10. Keep the summary under 250 words. Put the full filing record below it when needed, and never
    leave out a move just to keep the summary short. Skip empty sections.
-10. Once a month, on the first review of the month, add one reminder: if the person still chats
+11. Once a month, on the first review of the month, add one reminder: if the person still chats
     with ChatGPT in its own app or with another AI, run the briefing prompt from the start of the
     book there and paste anything new into the chat. Note that you added it, so a second run that
     month does not repeat it.
