@@ -158,3 +158,9 @@ test('a workspace without a notebook files nothing and leaves every row unread',
  assert.equal(result.completed,0);assert.equal(result.failed,1);assert.ok(!fs.existsSync(path.join(root,'world')),'no plain files are written');
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'))).consumed,[]);
 });
+
+test('the command passes the time its process began to the run, so a late start leaves pieces for tomorrow (#1656)',async t=>{
+ const root=workspace(t),log=path.join(root,'model.log'),row={id:'late',at:'2026-11-03T12:00:00Z',text:'I moved to Hamburg on 1 November'};archive(root,[row]);
+ const result=await run(root,{env:{FIXTURE_MEMORY_MODEL_LOG:log,FIXTURE_MEMORY_MODEL_RESPONSE:response(fact(row.id,row.text))},startedAt:Date.now()-3600000});
+ assert.equal(result.completed,0);assert.ok(result.deferred>0);assert.ok(!fs.existsSync(log),'no request was made');
+});
