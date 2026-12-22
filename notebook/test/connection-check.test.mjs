@@ -5,7 +5,7 @@ import {CONNECTION_NAMES} from '../core/connection-names.mjs';import {CONNECTION
 import {words} from '../core/brief-words.mjs';
 import {acceptUpload,importFolder,pruneRaw,readRaw} from '../core/phone-health.mjs';
 import {runConnectionCheck} from '../scripts/connection-check.mjs';
-import {recordBriefAI,clearBriefAI} from '../core/brief-ai-state.mjs';
+import {recordBriefAI} from '../core/brief-ai-state.mjs';
 import {deadlineLive} from '../core/deadline-reminders.mjs';
 import {telegramAPIEndpoints,rejectedTelegramAPIEndpoints} from './telegram-api-endpoints.mjs';
 
@@ -284,7 +284,7 @@ test('only the notebook\'s AI is connected, its key is refused and then works ag
  const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Error('called');}});
  for(let n=1;n<=4;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
  assert.equal(aiNotices(store).length,1);assert.equal(bell(store,'ai').status,'pending');assert.equal(openAIDeadlines(store).length,1);
- clearBriefAI(store.state);
+ recordBriefAI(store.state,{cause:'worked',day:day(5)});
  await checkConnections({store,day:day(5),probes:aiOnly(store,probe)});
  assert.equal(bell(store,'ai').status,'resolved');assert.deepEqual(openAIDeadlines(store),[]);
  await checkConnections({store,day:day(6),probes:aiOnly(store,probe)});assert.equal(aiNotices(store).length,1,'nothing more is said');
@@ -335,6 +335,72 @@ test('Hermes\' provider "auto" with a key or a sign-in is not a missing AI, and 
  }
  const {store,root}=fixture(t),home=homeOf(t,root);fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: auto\n');
  assert.equal((await aiProbe({store,home,hermes:process.execPath,ask})()).cause,'missing','auto with no key and no sign-in is no AI');
+});
+
+// Hermes' own starter config.yaml of the pinned version (v1.0.0, copied as it is): provider "auto" and OpenRouter's address.
+const STARTER=fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/,'$1')),'fixtures','hermes-1.0.0-cli-config.yaml.example'),'utf8');
+test('a fresh Hermes install (its own starter files) has no AI: it is said once; a key or another address is one',async t=>{
+ const ask=async()=>{throw Error('called');};
+ const tell=async(files)=>{
+  const {store,root}=fixture(t),home=homeOf(t,root);
+  for(const [name,text] of Object.entries(files))fs.writeFileSync(path.join(home,name),text);
+  return (await aiProbe({store,home,hermes:process.execPath,ask})()).cause;
+ };
+ assert.match(STARTER,/provider:\s*"auto"/);assert.match(STARTER,/base_url:\s*"https:\/\/openrouter\.ai\/api\/v1"/);
+ assert.equal(await tell({'config.yaml':STARTER}),'missing','the starter files alone');
+ assert.equal(await tell({'config.yaml':STARTER.replace('"https://openrouter.ai/api/v1"','"HTTPS://OpenRouter.ai/api/v1/"')}),'missing','the address in other letters and with a slash');
+ assert.equal(await tell({'config.yaml':STARTER,'.env':'OPENROUTER_API_KEY=\nHERMES_X=1\n'}),'missing','an empty key line is not a key, though another line follows');
+ assert.equal(await tell({'config.yaml':STARTER,'.env':'# OPENROUTER_API_KEY=made-up-key\n'}),'missing','a commented key');
+ assert.equal(await tell({'config.yaml':STARTER,'.env':'OPENROUTER_API_KEY=""\n'}),'missing','a quoted empty key');
+ assert.equal(await tell({'config.yaml':STARTER.replace('"https://openrouter.ai/api/v1"','"https://made-up.example/v1"')}),undefined,'another address is a connection');
+ assert.equal(await tell({'config.yaml':STARTER,'.env':'OPENROUTER_API_KEY=made-up-key\n'}),undefined,'a key');
+});
+
+test('a key refused, put right in .env, and the brief works again: closed; a month later refused again, told once',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: auto\n');
+ fs.writeFileSync(path.join(store.state,'assistant.json'),JSON.stringify({home}));
+ const env=key=>fs.writeFileSync(path.join(home,'.env'),'OPENROUTER_API_KEY='+key+'\n');
+ const probe=aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Error('called');}});
+ env('made-up-old');recordBriefAI(store.state,{cause:'refused',day:day(1)});
+ for(let n=1;n<=3;n++)await checkConnections({store,day:day(n),probes:aiOnly(store,probe)});
+ assert.equal(aiNotices(store).length,1);assert.equal(openAIDeadlines(store).length,1);
+ env('made-up-new');
+ await checkConnections({store,day:day(4),probes:aiOnly(store,probe)});
+ assert.equal(bell(store,'ai').status,'pending','a new key alone is not yet an answer');
+ recordBriefAI(store.state,{cause:'worked',day:day(5)});
+ await checkConnections({store,day:day(5),probes:aiOnly(store,probe)});
+ assert.equal(bell(store,'ai').status,'resolved');assert.deepEqual(openAIDeadlines(store),[]);
+ env('made-up-newer');recordBriefAI(store.state,{cause:'refused',day:'2026-12-10'});
+ for(const d of ['2026-12-10','2026-12-11','2026-12-12'])await checkConnections({store,day:d,probes:aiOnly(store,probe)});
+ assert.equal(aiNotices(store).length,2,'the new failure is told, once');assert.equal(openAIDeadlines(store).length,1);assert.equal(bell(store,'ai').status,'pending');
+});
+
+test('no credit at the brief, then a working AI connected in Settings before the next check: nothing is said',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: auto\n');
+ fs.writeFileSync(path.join(store.state,'assistant.json'),JSON.stringify({home}));fs.writeFileSync(path.join(home,'.env'),'OPENROUTER_API_KEY=made-up\n');
+ recordBriefAI(store.state,{cause:'no-credit',day:day(1)});settingsAI(store);
+ await checkConnections({store,day:day(2),probes:aiOnly(store,aiProbe({store,home,hermes:process.execPath,ask:askOk}))});
+ assert.deepEqual(aiNotices(store),[]);assert.equal(bell(store,'ai'),undefined);
+});
+
+test('after no credit, a day of network trouble does not make a deadline; the cause survives a day that cannot be told',async t=>{
+ const {store}=fixture(t);
+ const noCredit=async()=>({set_up:true,ok:false,kind:'sign-in',cause:'no-credit',words:'x',title:'t',plain:true});
+ await checkConnections({store,day:day(1),probes:stubs({ai:noCredit})});
+ await checkConnections({store,day:day(2),probes:stubs({ai:async()=>({set_up:false})})});
+ await checkConnections({store,day:day(3),probes:stubs({ai:down})});
+ assert.deepEqual(openAIDeadlines(store),[]);
+ assert.equal(JSON.parse(fs.readFileSync(path.join(store.state,RECORD_FILE),'utf8')).connections.ai.cause,'no-credit');
+});
+
+test('while Hermes fails for another reason, a refused key the brief met is still told',async t=>{
+ const {store,root}=fixture(t),home=homeOf(t,root);
+ fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n  default: x\n');
+ settingsAI(store);recordBriefAI(store.state,{cause:'refused',day:day(1)});
+ const result=await aiProbe({store,home,hermes:process.execPath,ask:async()=>{throw Error('network down');}})();
+ assert.equal(result.cause,'refused');
 });
 
 test('a record of the brief about a key that was changed in Settings since is not asked about',async t=>{

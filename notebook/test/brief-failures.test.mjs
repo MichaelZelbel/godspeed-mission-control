@@ -29,6 +29,7 @@ import {savedBriefToday,missingBriefAnswer} from '../core/briefing.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {saveBriefSource} from '../core/brief-items.mjs';
 import {readBriefAI} from '../core/brief-ai-state.mjs';
+import {deadlineLive} from '../core/deadline-reminders.mjs';
 import {readNotices} from '../core/notices.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT,readNotebookRoutines} from '../core/notebook-routines.mjs';
 import {NativeScheduler,deliveryCheckSchedule} from '../core/native-scheduler.mjs';
@@ -172,7 +173,31 @@ test('ten mornings with the notebook\'s AI out of credit: every brief is bare an
  }
  const good=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:'Nothing needs you today. Review the fictional list today.';
  await runMorningBrief({root,provider:good,env:{GODSPEED_NOW:'2026-12-11T05:16:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')}});
- assert.equal(readBriefAI(state),null,'a brief whose AI answered clears it');
+ assert.equal(readBriefAI(state)?.cause,'worked','a brief whose AI answered says so, in place of the failure');
+});
+
+// The request to connect an AI is a deadline of the connection check; it is never given to the brief, in any of its three ways in.
+test('the request to connect an AI never reaches a brief: not its reminder lines, not the brief without AI, not the AI that writes it (also one an older version left open)',async t=>{
+ const {root,store}=workspace(t,{language:'en'});
+ fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
+ fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:KEY,model:'made-up/model'}));
+ store.save('deadlines',{title:'Connect your AI again',native_slug:'connection-ai-2026-12-05',status:'open',due_at:'2026-12-12T17:00:00Z'});
+ store.save('deadlines',{title:'Send the fictional tax form',native_slug:'fictional-tax-form',status:'open',due_at:'2026-12-12T17:00:00Z'});
+ const env={GODSPEED_NOW:'2026-12-11T05:16:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')};
+ const bare=await runMorningBrief({root,provider:async()=>{throw Object.assign(new Error('HTTP 402'),{aiStatus:402,aiCause:'no-credit'});},env,pauseMs:0});
+ assert.ok(!/Connect your AI/i.test(bare.text),'the brief without AI: '+bare.text);
+ assert.match(bare.text,/fictional tax form/i,'other deadlines still show');
+ const seen=[];
+ const writing=async input=>{seen.push(JSON.stringify(input));return input.kind==='brief-verification'||input.check==='source-facts'?{passed:true,reason:'ok'}:'Nothing needs you today. Review the fictional list today.';};
+ const {root:root2,store:store2}=workspace(t,{language:'en'});
+ fs.mkdirSync(path.join(root2,'.godspeed'),{recursive:true});
+ fs.writeFileSync(path.join(root2,'.godspeed','provider.json'),JSON.stringify({url:'http://127.0.0.1:1/v1',key:KEY,model:'made-up/model'}));
+ store2.save('deadlines',{title:'Connect your AI again',native_slug:'connection-ai-2026-12-05',status:'open',due_at:'2026-12-12T17:00:00Z'});
+ store2.save('deadlines',{title:'Send the fictional tax form',native_slug:'fictional-tax-form',status:'open',due_at:'2026-12-12T17:00:00Z'});
+ await runMorningBrief({root:root2,provider:writing,env});
+ assert.ok(seen.length>0&&seen.every(s=>!/Connect your AI/i.test(s)),'what the writing AI is given');
+ assert.ok(seen.some(s=>/fictional tax form/i.test(s)),'it is given the others');
+ assert.equal(deadlineLive({native_slug:'connection-ai-2026-12-05',status:'open',due_at:'2026-12-12T17:00:00Z'}),false,'and no reminder line lists it');
 });
 
 test('an AI that does not answer is asked once more, then the brief is built without it and says nothing about it',async t=>{

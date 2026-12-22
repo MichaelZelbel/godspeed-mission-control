@@ -99,27 +99,37 @@ const aiFailure=(cause,place)=>({...outcome(false,'sign-in'),cause,words:AI_WORD
 // Hermes' own sign-ins and keys: a provider of "auto" (what Hermes' installer writes) finds its key itself, so such
 // a home may have an AI the status cannot name. Only a home with no key and no sign-in at all is missing one.
 const readText=f=>{try{return fs.readFileSync(f,'utf8');}catch{return '';}};
+// Hermes' own starter config.yaml already names OpenRouter's address next to provider "auto": that is a default, not a
+// connection, so with "auto" (or no provider) only another address counts. A key line counts only with a value on it.
+const DEFAULT_ADDRESS=/^["']?https:\/\/openrouter\.ai\/api\/v1\/?["']?$/i;
 const hermesMayHaveAI=home=>{
  if(!home)return true;
- if(/^\s*[A-Z0-9_]*API_KEY\s*=\s*[^\s#]/m.test(readText(path.join(home,'.env'))))return true;
+ if(/^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*API_KEY[ \t]*=[ \t]*(?!["']{2}[ \t]*(?:#.*)?$)[^\s#]/m.test(readText(path.join(home,'.env'))))return true;
  if(readText(path.join(home,'auth.json')).replace(/\s+/g,'').length>4)return true;
- const config=readText(path.join(home,'config.yaml'));
- return /^\s*(?:api_key|base_url)\s*:\s*\S/m.test(config)||/^\s*provider\s*:\s*["']?(?!auto["']?\s*$)[^\s"'#]/m.test(config);
+ const config=readText(path.join(home,'config.yaml')),own=/^[ \t]*provider[ \t]*:[ \t]*["']?(?!auto["']?[ \t]*(?:#.*)?$)[^\s"'#]/m.test(config);
+ if(own||/^[ \t]*api_key[ \t]*:[ \t]*(?!["']{2}[ \t]*(?:#.*)?$)[^\s#]/m.test(config))return true;
+ const address=/^[ \t]*base_url[ \t]*:[ \t]*([^#\r\n]*)/m.exec(config)?.[1].trim().replace(/^(["'])\1$/,'');
+ return !!address&&!DEFAULT_ADDRESS.test(address);
 };
 export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()=>{
  const routines=routineAIStatus({home,state:store.state}).source!=='none',askable=routines&&!!hermes&&path.isAbsolute(hermes);
- let asked=null;
+ let asked=null,other=null;
  if(askable){
   try{await ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'});asked=outcome(true);}
   catch(error){
    // One broken AI is one request: Hermes' own AI first, then what the brief met with the AI of Settings.
    if(error?.reason==='no-credit')return aiFailure('no-credit');
-   return error?.reason==='sign-in'?aiFailure('refused'):outcome(false,aiKind(error));
+   if(error?.reason==='sign-in')return aiFailure('refused');
+   other=outcome(false,aiKind(error));
   }
  }
- const met=readBriefAI(store.state);
- if(met&&(met.ai==='notebook'||!asked))return aiFailure(met.cause,met.ai==='notebook');
+ // The brief's record is read even when Hermes could not answer, so a refused key is never "nothing needs you".
+ const met=readBriefAI(store.state),worked=met?.cause==='worked';
+ if(met&&!worked&&(met.ai==='notebook'||!asked))return aiFailure(met.cause,met.ai==='notebook');
  if(asked)return asked;
+ if(other)return other;
+ // Hermes' provider "auto" cannot be asked: a brief that was written with this very AI says it works.
+ if(worked)return outcome(true);
  if(routines)return NOT_SET_UP;
  if(savedNotebookAI(store.state))return outcome(true);
  return hermesMayHaveAI(home)?NOT_SET_UP:aiFailure('missing');
@@ -179,7 +189,7 @@ export function nextState(prev={},result,day){
  const carried=prev.deadline?{deadline:prev.deadline}:{};
  // An unset day keeps a pending owner alert whole (what was told, since when, its deadline), so the next day neither repeats the message nor forgets to recover.
  if(!result.set_up){
-  const pending=needsOwner(prev.kind)?{kind:prev.kind,told:prev.told,failing_since:prev.failing_since}:{};
+  const pending=needsOwner(prev.kind)?{kind:prev.kind,told:prev.told,failing_since:prev.failing_since,...prev.cause?{cause:prev.cause}:{}}:{};
   return {entry:{set_up:false,...pending,...carried},actions:[]};
  }
  if(result.ok)return {entry:{set_up:true,ok:true},actions:prev.deadline||needsOwner(prev.kind)?[{do:'recover'}]:[]};
@@ -193,7 +203,8 @@ export function nextState(prev={},result,day){
   return {entry:{set_up:true,ok:false,kind:result.kind,failing_since:day,told:true,...keep},actions:[{do:result.kind},result.plain?{do:'notice'}:{do:'deadline'}]};
  }
  // A pending owner alert outlives a day of network trouble: only a working probe resolves it.
- if(needsOwner(prev.kind))return {entry:{...prev,set_up:true,ok:false},actions:prev.deadline?[]:[{do:'deadline'}]};
+ // Only a refused key (or a connection without a cause) opens a deadline: no credit and no AI are said in words.
+ if(needsOwner(prev.kind))return {entry:{...prev,set_up:true,ok:false},actions:prev.deadline||prev.cause&&prev.cause!=='refused'?[]:[{do:'deadline'}]};
  const sameDay=prev.kind==='other'&&prev.last_failed_day===day,again=sameDay||prev.kind==='other'&&prev.last_failed_day===addDays(day,-1);
  const failedDays=again?prev.failed_days+(sameDay?0:1):1,told=again&&prev.told;
  return {entry:{set_up:true,ok:false,kind:'other',failing_since:again?prev.failing_since:day,failed_days:failedDays,last_failed_day:day,told:told||failedDays>=2,...carried},

@@ -34,8 +34,8 @@
 // Michael: "don't throw error messages at me ... do your job." When the AI fails (a crash, a stall, no
 // answer), the brief is written once more after a short pause; when that fails too, or when only the
 // person can fix the cause (no AI credit, a key the service refused), the brief is built from the
-// collected records without any AI (core/briefing.mjs, job.withoutAI) and goes out like any brief, the
-// latter opening with one plain sentence on what to do. Only when even that cannot be built does
+// collected records without any AI (core/briefing.mjs, job.withoutAI) and goes out like any brief, with no
+// sentence about the failure in it: the daily connection check asks the person once (core/brief-ai-state.mjs). Only when even that cannot be built does
 // nothing go out: the day is kept as failed for the dashboard and Settings, Routines, a repair item is
 // filed for Mission Control, stdout stays empty and the exit status is 3 (BRIEF_FAILED). --today (the
 // chat's call) takes the same way and keeps nothing on a total failure. --without-ai <kind> (and its
@@ -63,7 +63,7 @@ import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
 import {failureKind,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
 import {newsLine} from '../core/brief-setup.mjs';
-import {recordBriefAI,clearBriefAI} from '../core/brief-ai-state.mjs';
+import {recordBriefAI} from '../core/brief-ai-state.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 
 // The exit status of a day on which not even the brief without AI could be built; nothing was printed.
@@ -173,8 +173,9 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  // The AI failed: once more after a pause, unless only the person can fix it; then without AI.
  const started=Date.now();
  let done=null,kind=withoutAI||(ai?null:'no-ai');
+ const markBriefWorked=()=>{try{recordBriefAI(store.state,{cause:'worked',day:now.toISOString().slice(0,10)});}catch{}};
  if(!kind){
-  try{done=await write({});clearBriefAI(store.state);}
+  try{done=await write({});markBriefWorked();}
   catch(error){
    kind=failureKind(error);
    console.error('The brief could not be written with AI ('+kind+'): '+String(error?.message||error).split('\n')[0].slice(0,300));
@@ -187,7 +188,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
     const saved=savedBriefToday(store,now);
     if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?String(saved.note.content||''):'',notices};
     query=notebookQuery(store,env);notices=[];
-    try{done=await write({});kind=null;clearBriefAI(store.state);}
+    try{done=await write({});kind=null;markBriefWorked();}
     catch(retry){kind=failureKind(retry);console.error('The brief could not be written with AI again ('+kind+'): '+String(retry?.message||retry).split('\n')[0].slice(0,300));}
    }
   }
