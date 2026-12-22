@@ -65,7 +65,9 @@ jobs:
           SOURCE: ${{ steps.stage.outputs.image }}
         run: |
           set -euo pipefail
-          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:stable" "$SOURCE"
+          # --prefer-index=false copies the manifest as it is. Without it buildx wraps a single image in a new
+          # index with a digest of its own, and the check below refused 2.0.3 for that (22 December 2026).
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:$VERSION" -t "$IMAGE:stable" "$SOURCE"
           for name in "$VERSION" stable; do
             got=$(docker buildx imagetools inspect "$IMAGE:$name" --format '{{.Manifest.Digest}}')
             [ "$got" = "${SOURCE#*@}" ] || { echo "$IMAGE:$name is $got, not ${SOURCE#*@}."; exit 1; }
