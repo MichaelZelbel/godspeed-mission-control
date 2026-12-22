@@ -125,3 +125,36 @@ test('the script prints the note with --print, keeps it, and is silent without i
  const quiet=[];await runScript({root:store.root,out:t=>quiet.push(t),err:()=>{}});
  assert.deepEqual(quiet,[]);
 });
+
+test('every non-empty section is still there, at least as "label +N more", when the calendar fills the room',()=>{
+ const many=(n,make)=>Array.from({length:n},(_,i)=>make(i));
+ const parts={day:'2026-12-22',overdue:[],coming:[],
+  calendar:many(35,i=>({when:'2026-12-23 10:'+String(i).padStart(2,'0'),title:'Fictional meeting number '+i+' with a long title'})),
+  goals:many(6,i=>({title:'Fictional goal '+i,passedOn:'2026-12-01',noProgressDays:0})),
+  open:many(9,i=>({text:'Fictional open thing '+i}))};
+ const {text,calendar}=composeNowNote(parts);
+ assert.ok(text.length+1+calendar.length<=MAX_CHARS,'together '+(text.length+calendar.length));
+ assert.match(calendar,/^Calendar, next 7 days: /);
+ assert.match(text,/Goals to look at: .*(\+\d+ more|Fictional goal)/);
+ assert.match(text,/Left open in the recent day logs: .*(\+\d+ more|Fictional open thing)/);
+ // With everything crowded in, the smallest form of each later section survives.
+ const crowded=composeNowNote({...parts,overdue:many(40,i=>({title:'Fictional overdue number '+i,lastDay:'2026-12-01'})),coming:many(40,i=>({title:'Fictional coming number '+i,kind:'last',day:'2026-12-24'}))});
+ assert.ok(crowded.text.length+1+crowded.calendar.length<=MAX_CHARS);
+ for(const label of ['Coming up in the next 7 days: ','Goals to look at: ','Left open in the recent day logs: '])assert.ok(crowded.text.includes(label),label);
+ assert.match(crowded.calendar,/^Calendar, next 7 days: /);
+});
+
+test('a goal with no progress recorded counts from the day it was filed; a paused deadline is left out; one not yet opened is coming up',async()=>{
+ const store=fixture(),ago=n=>new Date(Date.now()-n*86400000).toISOString();
+ store.save('goals',{id:'fictional-old',title:'Fictional old goal',status:'adopted',kind:'outcome',area:'home',created_at:ago(30)});
+ store.save('goals',{id:'fictional-new',title:'Fictional new goal',status:'adopted',kind:'outcome',area:'home',created_at:ago(3)});
+ addDeadline(store,'fictional-paused',{from:-10,to:-2,title:'Fictional paused thing'});
+ dueCommand(store,['snooze','fictional-paused',dayFrom(5)]);
+ addDeadline(store,'fictional-later',{from:3,to:5,title:'Fictional later thing'});
+ const {text}=await buildNowNote(store,{readEvents:noEvents});
+ assert.match(text,/Fictional old goal \(no progress for 30 days\)/);
+ assert.doesNotMatch(text,/Fictional new goal/);
+ assert.doesNotMatch(text,/Fictional paused thing/);
+ assert.match(text,new RegExp('Coming up in the next 7 days: .*Fictional later thing \\(last day '+dayFrom(5)+'\\)'));
+ assert.doesNotMatch(text,/Open and past their last day: .*Fictional later thing/);
+});

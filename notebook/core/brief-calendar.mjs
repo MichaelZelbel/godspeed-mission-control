@@ -363,7 +363,7 @@ export async function collectCalendar({store,source,now=new Date(),signal}){
 export async function calendarEvents(store,{first,last,now=new Date(),signal=null}={}){
  const zone=zoneOf(store),from=first||localParts(now,zone).date,to=last||from;
  const events=[],notChecked=[];
- for(const source of briefSources(store).filter(s=>s.kind==='calendar')){
+ for(const source of briefSources(store).filter(s=>s.kind==='calendar'&&s.enabled!==false)){
   try{
    const read=await readCalendar(store,source.id,{first:from,last:to,zone,signal});
    for(const e of read.events){

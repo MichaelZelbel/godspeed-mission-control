@@ -48,11 +48,11 @@ const daysBetween=(from,to)=>Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(
 // Open deadlines, as the program that owns them reads them. Read only: no copy of an old file, no roll.
 export function openDeadlines(store,day){
  const rows=createDueCommands({root:store.root,commandArgs:[],date:day,store,copy:false}).stateRows(day);
- return rows.filter(r=>r&&r.state==='open').map(r=>({slug:r.slug,title:short(r.title,60)||r.slug,lastDay:DAY.test(r.lastDay||'')?r.lastDay:'',targetDay:DAY.test(r.targetDay||'')?r.targetDay:''}));
+ return rows.filter(r=>r&&(r.state==='open'||r.state==='unopened')&&!(r.snoozedUntil&&r.snoozedUntil>day)).map(r=>({slug:r.slug,state:r.state,title:short(r.title,60)||r.slug,lastDay:DAY.test(r.lastDay||'')?r.lastDay:'',targetDay:DAY.test(r.targetDay||'')?r.targetDay:''}));
 }
 
-// Adopted goals that need a look: their date passed, or no progress for 14 days or more. A goal
-// with no progress recorded yet is left out: nothing says how long that has been.
+// Adopted goals that need a look: their date passed, or no progress for 14 days or more. A goal with
+// no progress recorded yet counts from the day it was filed.
 export function goalsToLook(store,day){
  let plan;
  try{plan=JSON.parse(String(cardCommand(store,{card:'goals',args:['attention','--json','--date',day]}).result||'null'));}catch{return [];}
@@ -61,9 +61,9 @@ export function goalsToLook(store,day){
  for(const row of [...(plan.protected||[]),...(plan.active||[]),...(plan.quiet||[]),...Object.values(plan.under||{}).flat()]){
   if(!row||typeof row.id!=='string'||seen.has(row.id)||row.status!=='adopted')continue;
   seen.add(row.id);
-  const passed=Number.isInteger(row.daysLeft)&&row.daysLeft<0,still=Number.isInteger(row.sinceProgress)&&row.sinceProgress>=NO_PROGRESS_DAYS;
+  const passed=Number.isInteger(row.daysLeft)&&row.daysLeft<0,since=Number.isInteger(row.sinceProgress)?row.sinceProgress:(DAY.test(row.filed||'')&&row.filed<=day?daysBetween(row.filed,day):null),still=since!==null&&since>=NO_PROGRESS_DAYS;
   if(!passed&&!still)continue;
-  out.push({id:row.id,title:short(row.title,60)||row.id,passedOn:passed?addDays(day,row.daysLeft):'',noProgressDays:still?row.sinceProgress:0});
+  out.push({id:row.id,title:short(row.title,60)||row.id,passedOn:passed?addDays(day,row.daysLeft):'',noProgressDays:still?since:0});
  }
  return out;
 }
@@ -118,12 +118,22 @@ export function fitSection(label,items,room){
 export function composeNowNote({day,overdue=[],coming=[],calendar=[],goals=[],open=[]},{max=MAX_CHARS}={}){
  const head='Now, as of '+day+'.';
  let room=max-head.length-1;
- const take=(label,items)=>{const line=fitSection(label,items,room-1);if(line)room-=line.length+1;return line;};
- const one=take('Open and past their last day: ',overdue.map(d=>d.title+' (last day '+d.lastDay+')'));
- const two=take('Coming up in the next 7 days: ',coming.map(d=>d.title+(d.kind==='target'?' (aimed for '+d.day+')':' (last day '+d.day+')')));
- const three=take('Calendar, next 7 days: ',calendar.map(c=>c.when+' '+c.title));
- const four=take('Goals to look at: ',goals.map(g=>g.title+' ('+[g.passedOn?'its date, '+g.passedOn+', has passed':'',g.noProgressDays?'no progress for '+g.noProgressDays+' days':''].filter(Boolean).join(', ')+')'));
- const five=take('Left open in the recent day logs: ',open.map(o=>o.text));
+ const defs=[
+  ['Open and past their last day: ',overdue.map(d=>d.title+' (last day '+d.lastDay+')')],
+  ['Coming up in the next 7 days: ',coming.map(d=>d.title+(d.kind==='target'?' (aimed for '+d.day+')':' (last day '+d.day+')'))],
+  ['Calendar, next 7 days: ',calendar.map(c=>c.when+' '+c.title)],
+  ['Goals to look at: ',goals.map(g=>g.title+' ('+[g.passedOn?'its date, '+g.passedOn+', has passed':'',g.noProgressDays?'no progress for '+g.noProgressDays+' days':''].filter(Boolean).join(', ')+')')],
+  ['Left open in the recent day logs: ',open.map(o=>o.text)],
+ ];
+ // Each section keeps back the room for the shortest form (label and "+N more") of every later section that has items.
+ const least=([label,items])=>items.length?(label+'+'+items.length+' more').length+1:0;
+ const lines=defs.map(([label,items],i)=>{
+  const held=defs.slice(i+1).reduce((n,d)=>n+least(d),0);
+  const line=fitSection(label,items,room-held-1);
+  if(line)room-=line.length+1;
+  return line;
+ });
+ const [one,two,three,four,five]=lines;
  const parts=[one,two,four,five].filter(Boolean);
  return {text:[head,...(parts.length||three?parts:['Nothing is open or coming up that I know of.'])].join('\n'),calendar:three};
 }
@@ -139,7 +149,7 @@ export async function buildNowNote(store,{now=new Date(),signal=null,calendar=tr
  if(calendar){
   try{const read=await readEvents(store,{first:day,last,now,signal});lines=calendarLines(read.events,{day,now,zone,last});notChecked=read.notChecked;}catch{}
  }
- const overdue=deadlines.filter(d=>d.lastDay&&d.lastDay<day).sort((a,b)=>a.lastDay.localeCompare(b.lastDay)||a.title.localeCompare(b.title));
+ const overdue=deadlines.filter(d=>d.state==='open'&&d.lastDay&&d.lastDay<day).sort((a,b)=>a.lastDay.localeCompare(b.lastDay)||a.title.localeCompare(b.title));
  const coming=deadlines.flatMap(d=>d.lastDay&&d.lastDay>=day&&d.lastDay<=last?[{title:d.title,kind:'last',day:d.lastDay}]:!d.lastDay&&d.targetDay&&d.targetDay>=day&&d.targetDay<=last?[{title:d.title,kind:'target',day:d.targetDay}]:[])
   .sort((a,b)=>a.day.localeCompare(b.day)||a.title.localeCompare(b.title));
  const {text,calendar:section}=composeNowNote({day,overdue,coming,calendar:lines,goals,open});
