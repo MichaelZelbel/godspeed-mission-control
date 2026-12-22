@@ -130,7 +130,13 @@ jobs:
         if: env.PUBLISH == 'true'
         run: |
           docker tag godspeed-v2-test "$IMAGE:v2-sha-$GITHUB_SHA"
-          docker push "$IMAGE:v2-sha-$GITHUB_SHA"
+          # The registry sometimes ends a push with "unknown blob" while other runs upload the same
+          # layers (three times on 22 December 2026); the same push again goes through.
+          for try in 1 2 3; do
+            docker push "$IMAGE:v2-sha-$GITHUB_SHA" && break
+            if [ "$try" = 3 ]; then echo "The registry refused the image three times." >&2; exit 1; fi
+            sleep $((try * 30))
+          done
           digest=$(docker image inspect "$IMAGE:v2-sha-$GITHUB_SHA" --format '{{index .RepoDigests 0}}')
           echo "ref=$digest" >> "$GITHUB_OUTPUT"
           printf 'Published tested image: `%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
