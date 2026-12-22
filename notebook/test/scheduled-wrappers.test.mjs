@@ -53,3 +53,9 @@ test('the Workouts wrapper uses the configured Node, private notebook door, and 
  const r=run('godspeed-workouts.py');assert.equal(r.status,0,r.stderr);
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'workouts-wrapper.json'),'utf8')),{args:['run','--scheduled'],notebook:'http://127.0.0.1:4321'});
 });
+
+test('the remembered-conversations wrapper shows a plain sentence, not the program\'s reason code, on its first line (#1656)',needs,t=>{
+ const {run}=install(t,{entries:{memory_daily:"process.stdout.write(JSON.stringify({reason:'model-failed'})+'\\n');process.exitCode=1;"}});
+ const r=run(STARTING_ROUTINES.find(s=>s.key==='memory-daily').script);
+ assert.equal(r.status,1);assert.equal(r.stderr.split(/\r?\n/)[0],'Remember what you said could not finish: the AI did not answer.');assert.ok(!r.stderr.includes('"reason"'));
+});

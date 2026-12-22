@@ -10,9 +10,12 @@ import {assistantConfiguration} from './running-notebook.mjs';
 const read=file=>JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const helper=fileURLToPath(new URL('../assistant-files/addon-model.py',import.meta.url));
+// The most text, in bytes, that one model request may carry in `system` or in `prompt`. One number for every
+// caller that has to fit under it (memory-daily sizes its context by it, since #1656).
+export const MODEL_TEXT_BYTES=256000;
 export function modelInput(input){
  if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['system','prompt','timeout_ms','max_tokens'].includes(k)))throw Error('A model request accepts system, prompt and optional time and output budgets');
- for(const key of ['system','prompt'])if(typeof input[key]!=='string'||!input[key].trim()||Buffer.byteLength(input[key])>256000)throw Error('Provide bounded system and prompt text');
+ for(const key of ['system','prompt'])if(typeof input[key]!=='string'||!input[key].trim()||Buffer.byteLength(input[key])>MODEL_TEXT_BYTES)throw Error('Provide bounded system and prompt text');
  const timeout_ms=input.timeout_ms??120000,max_tokens=input.max_tokens??2048;
  if(!Number.isInteger(timeout_ms)||timeout_ms<1000||timeout_ms>240000||!Number.isInteger(max_tokens)||max_tokens<128||max_tokens>8192)throw Error('Choose a supported model request budget');
  return {system:input.system,prompt:input.prompt,timeout_ms,max_tokens};
