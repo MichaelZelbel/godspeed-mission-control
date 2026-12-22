@@ -334,6 +334,8 @@ for (const [label, rel, env] of [["Claude Code", ".claude/settings.json", (root)
   check("a page that only quotes the form inside a fence is not in the form", parsed.format === false && parsed.logLines.length === 0, JSON.stringify(parsed));
   const mixed = hook.parsePage(PAGE + "\n```\n## Log\n- (2026-01-01) X: y\n```\n");
   check("lines inside a fence are not read as log lines", mixed.format && mixed.logLines.length === 3, JSON.stringify(mixed.logLines));
+  const odd = hook.parsePage(PAGE.replace("## Log\n", "## Log\n- no date here\n"));
+  check("a list item that is not in the form is reported as unreadable", odd.unreadable.length === 1 && odd.unreadable[0].section === "log" && odd.unreadable[0].line === 7, JSON.stringify(odd.unreadable));
   fs.writeFileSync(page(root, "quoted.md"), quoted);
   const r = run(write(root, page(root, "quoted.md"), "# Rewritten\n"), o(root));
   check("a page that only quotes the form is never refused", allowed(r), JSON.stringify(r));

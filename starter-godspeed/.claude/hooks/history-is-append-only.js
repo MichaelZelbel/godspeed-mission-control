@@ -58,13 +58,14 @@ const normalize = (text) => String(text).replace(/^\uFEFF/, "").replace(/\r\n?/g
 
 /**
  * The page as the guard and the weekly check read it.
- * {format, state: [{key, date, value, line}], log: [{date, key, text, line}], logLines: [string]}
+ * {format, state: [{key, date, value, line}], log: [{date, key, text, line}], logLines: [string],
+ * unreadable: [{section, line, text}] (list items in either section that are not in the form)}
  * `format` is true when the page has both headings. `line` counts from 1. `logLines` holds every
  * non-blank normalized line of the log section (up to the next heading), the unit the guard compares.
  */
 function parsePage(text) {
   const lines = normalize(text).split("\n");
-  const out = { format: false, state: [], log: [], logLines: [] };
+  const out = { format: false, state: [], log: [], logLines: [], unreadable: [] };
   let section = "";
   let sawState = false, sawLog = false, fenced = false;
   lines.forEach((raw, i) => {
@@ -77,11 +78,13 @@ function parsePage(text) {
     if (section === "state") {
       const m = STATE_LINE.exec(raw);
       if (m) out.state.push({ key: m[1].trim(), date: m[2], value: m[3].trim(), line: i + 1 });
+      else if (/^\s*[-*]\s/.test(raw)) out.unreadable.push({ section: "state", line: i + 1, text: raw.trim() });
     } else if (section === "log") {
       if (!raw.trim()) return;
       out.logLines.push(raw);
       const m = LOG_LINE.exec(raw);
       if (m) out.log.push({ date: m[1], key: m[2].trim(), text: m[3].trim(), line: i + 1 });
+      else if (/^\s*[-*]\s/.test(raw)) out.unreadable.push({ section: "log", line: i + 1, text: raw.trim() });
     }
   });
   out.format = sawState && sawLog;
