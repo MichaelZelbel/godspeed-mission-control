@@ -315,12 +315,11 @@ export class Store {
     if (fs.existsSync(this.recordsRoot) || !fs.existsSync(legacy) || !fs.lstatSync(legacy).isDirectory()) return;
     fs.renameSync(legacy, this.recordsRoot);
   }
-  withLock(fn) {
-    if(this.lockWaitMs)return this.withLockSoon(fn,{timeoutMs:this.lockWaitMs});
-    return this.withLockNow(fn);
-  }
-  // One try at the lock, never waiting: withLockAsync does its own waiting, with its own limit and signal.
-  withLockNow(fn) {
+  // waitMs: how long to wait for the writer; 0 tries once. It defaults to this store's own wait (#1657), and
+  // withLockAsync passes 0 because it does its own waiting. Views that override withLock with a one-argument
+  // function (staged views, read-only copies) ignore it and keep working.
+  withLock(fn,{waitMs=this.lockWaitMs}={}) {
+    if(waitMs)return this.withLockSoon(fn,{timeoutMs:waitMs});
     const lock=path.join(this.state,'workspace.lock'),held=acquireLock(lock);
     this.holding=(this.holding||0)+1;
     try{return fn();}
@@ -335,7 +334,7 @@ export class Store {
     const deadline=Date.now()+timeoutMs;
     for(;;){
       signal?.throwIfAborted();let entered=false;
-      try{return this.withLockNow(()=>{entered=true;return fn();});}
+      try{return this.withLock(()=>{entered=true;return fn();},{waitMs:0});}
       catch(error){
         // Retry only acquisition. Once a transaction callback has started, its
         // failure is uncertain and must never replay its work automatically.

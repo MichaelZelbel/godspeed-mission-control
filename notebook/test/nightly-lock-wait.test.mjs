@@ -87,3 +87,9 @@ test('withLockAsync keeps its own limit and signal on a store that waits (#1657)
  await assert.rejects(store.withLockAsync(()=>1,{timeoutMs:300}),/still being written/);assert.ok(Date.now()-started<2500,'it did not wait out the 60 seconds');
  await assert.rejects(store.withLockAsync(()=>1,{signal:AbortSignal.abort()}),/abort/i);t.after(()=>child.kill());
 });
+
+test('saveAsync inside a staged view of a waiting store works at once (#1657)',async t=>{
+ const root=workspace(t),store=new Store(root,{waitMs:60000}),started=Date.now();
+ let pending;store.transaction(view=>{pending=view.saveAsync('notes',{id:'staged',title:'t',content:'c'});});await pending;
+ assert.ok(store.get('notes','staged'));assert.ok(Date.now()-started<5000,'it did not wait for its own lock');
+});
