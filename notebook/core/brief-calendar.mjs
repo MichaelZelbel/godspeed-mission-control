@@ -359,13 +359,14 @@ export async function collectCalendar({store,source,now=new Date(),signal}){
 // calendar it came from by its label. Never a link, a place, an organizer or an attendee. A calendar
 // that could not be read here (its link is kept on another computer, it refused its link, it did not
 // answer) is named in notChecked with the kind of the error, and the others are still read.
-// {events, notChecked: [{label, kind}]}
+// {events, notChecked: [{label, kind}], errors: [{label, count, codes}]}
 export async function calendarEvents(store,{first,last,now=new Date(),signal=null}={}){
  const zone=zoneOf(store),from=first||localParts(now,zone).date,to=last||from;
- const events=[],notChecked=[];
+ const events=[],notChecked=[],errors=[];
  for(const source of briefSources(store).filter(s=>s.kind==='calendar'&&s.enabled!==false)){
   try{
    const read=await readCalendar(store,source.id,{first:from,last:to,zone,signal});
+   if(read.errors?.length)errors.push({label:source.label,count:read.errors.length,codes:[...new Set(read.errors.map(e=>String(e?.code||'unreadable').slice(0,60)))].slice(0,5)});
    for(const e of read.events){
     const title=eventTitle(e.summary);
     if(!title)continue;
@@ -376,7 +377,7 @@ export async function calendarEvents(store,{first,last,now=new Date(),signal=nul
   }catch(error){notChecked.push({label:source.label,kind:typeof error?.kind==='string'?error.kind:'failed'});}
  }
  events.sort((a,b)=>String(a.start).localeCompare(String(b.start))||a.title.localeCompare(b.title));
- return {events,notChecked};
+ return {events,notChecked,errors};
 }
 
 // ============================================================ adding, checking, removing

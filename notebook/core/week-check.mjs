@@ -7,10 +7,11 @@
 // gives titles, times and the calendar's label, nothing else).
 //
 //   1. past-last-day  an open deadline whose last day passed. A target day is never one.
-//   2. overlap        two timed events that overlap, 7 days back to 7 days ahead.
-//   3. busy-day       a day with two or more commitments in that span: deadline last days and target days
-//                     and one-off events. A daily repeating event is not a commitment, so a daily
-//                     stand-up does not flag every day.
+//   2. overlap        two timed events that overlap, 7 days back to 7 days ahead (not two repeating ones).
+//   3. busy-day       a day with two or more anchors in that span. An anchor is a deadline's last day, a
+//                     deadline's target day when it differs from the last day, or a one-off calendar event.
+//                     A repeating event of any rhythm is never an anchor, so a weekday stand-up does not
+//                     flag every day. It still counts for overlaps, but two repeating events never do.
 //   4. stale-state    a page in the current-state-and-log form (starter-godspeed/.claude/hooks/
 //                     history-is-append-only.js, whose parser is read here) whose state line is older than
 //                     a log line about the same key, or whose newest log line is newer than every state line.
@@ -47,7 +48,7 @@ const hm=(iso,zone)=>localParts(new Date(iso),zone).hm;
 const dayOf=(iso,zone)=>localParts(new Date(iso),zone).date;
 // The same entry kept in two calendars counts once.
 const distinct=events=>[...new Map(events.map(e=>[e.title+'\n'+e.start+'\n'+(e.end||''),e])).values()];
-const daily=e=>e.repeat==='daily';
+const repeating=e=>!!e.repeat; // a repeat of any rhythm: a standing arrangement, not a commitment of its own
 
 export function overlaps(events,zone,{from,to}){
  const timed=distinct(events).filter(e=>!e.allDay&&Number.isFinite(Date.parse(e.start))&&Number.isFinite(Date.parse(e.end||'')));
@@ -55,7 +56,7 @@ export function overlaps(events,zone,{from,to}){
  for(let i=0;i<timed.length;i++)for(let j=i+1;j<timed.length;j++){
   const a=timed[i],b=timed[j];
   if(!(Date.parse(a.start)<Date.parse(b.end)&&Date.parse(b.start)<Date.parse(a.end)))continue;
-  if(daily(a)&&daily(b))continue; // two standing arrangements are not a double booking
+  if(repeating(a)&&repeating(b))continue; // two standing arrangements are not a double booking
   const day=dayOf(a.start<b.start?a.start:b.start,zone);
   if(day<from||day>to)continue;
   const [x,y]=Date.parse(a.start)<=Date.parse(b.start)?[a,b]:[b,a];
@@ -69,19 +70,24 @@ export function overlaps(events,zone,{from,to}){
 export function busyDays(events,rows,zone,{from,to}){
  const byDay=new Map(),add=(day,what)=>{if(day>=from&&day<=to){if(!byDay.has(day))byDay.set(day,[]);byDay.get(day).push(what);}};
  for(const e of distinct(events)){
-  if(daily(e))continue;
+  if(repeating(e))continue; // only one-off events are anchors
   if(e.allDay){for(let d=String(e.start).slice(0,10);d<String(e.end||addDays(d,1))&&d<=to;d=addDays(d,1))add(d,{what:'"'+e.title+'" (all day)',source:'calendar "'+e.calendar+'" '+d});}
   else add(dayOf(e.start,zone),{what:'"'+e.title+'" ('+hm(e.start,zone)+')',source:'calendar "'+e.calendar+'" '+dayOf(e.start,zone)+' '+hm(e.start,zone)});
  }
- for(const r of rows.filter(r=>r.state==='open')){
+ for(const r of rows.filter(r=>r.state==='open'||r.state==='unopened')){
   if(DAY.test(r.lastDay||''))add(r.lastDay,{what:'the last day of "'+r.title+'"',source:'due/'+r.slug});
-  if(DAY.test(r.targetDay||''))add(r.targetDay,{what:'the day you would like "'+r.title+'" done',source:'due/'+r.slug});
+  if(DAY.test(r.targetDay||'')&&r.targetDay!==r.lastDay)add(r.targetDay,{what:'the day you would like "'+r.title+'" done',source:'due/'+r.slug});
  }
  return [...byDay.entries()].filter(([,list])=>list.length>=2).sort(([a],[b])=>a.localeCompare(b)).map(([day,list])=>({kind:'busy-day',day,
   summary:day+' holds '+list.length+' commitments: '+list.map(l=>l.what).join(', ')+'.',source:list.map(l=>l.source).join('; ')}));
 }
 
 const norm=key=>String(key).trim().toLowerCase();
+export function unreadableLines(text,file){
+ const page=parsePage(text);
+ return page.format?page.unreadable.map(u=>file+':'+u.line):[];
+}
+
 export function staleState(text,file){
  const page=parsePage(text);
  if(!page.format||!page.log.length)return [];
@@ -101,7 +107,7 @@ export function staleState(text,file){
 
 // Every page of observations/ in the form, except MEMORY.md.
 export function stalePages(store){
- const out=[],unread=[],folder=path.join(store.root,'observations');
+ const out=[],unread=[],lines=[],folder=path.join(store.root,'observations');
  const walk=dir=>{
   let names;try{names=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}
   for(const e of names){
@@ -110,12 +116,12 @@ export function stalePages(store){
    else if(e.isFile()&&e.name.endsWith('.md')&&e.name.toLowerCase()!=='memory.md'){
     const file=rel(store,full);
     let text;try{text=fs.readFileSync(full,'utf8');}catch{unread.push(file);continue;}
-    try{out.push(...staleState(text,file));}catch{unread.push(file);}
+    try{out.push(...staleState(text,file));lines.push(...unreadableLines(text,file));}catch{unread.push(file);}
    }
   }
  };
  walk(folder);
- return {problems:out,unread};
+ return {problems:out,unread,lines};
 }
 
 // {date, from, to, problems: [{kind, day, summary, source, ...}], not_checked: [string]}.
@@ -131,11 +137,14 @@ export async function weekCheck(store,{date,now=new Date(),signal=null,readEvent
  try{
   const read=await readEvents(store,{first:from,last:to,now,signal});
   events=read.events;
+  for(const x of read.errors||[])notChecked.push('Some events of the calendar "'+x.label+'" could not be read ('+(x.codes||[]).join(', ')+'; '+x.count+' in all), so they were not checked.');
   for(const c of read.notChecked)notChecked.push(c.kind==='no-link-here'?'The calendar "'+c.label+'" keeps its link on another computer, so its events were not checked here.':'The calendar "'+c.label+'" could not be read ('+c.kind+'), so its events were not checked.');
  }catch{notChecked.push('The calendars could not be read, so no event was checked.');}
  problems.push(...overlaps(events,zone,{from,to}),...busyDays(events,rows,zone,{from,to}));
  const pages=stalePages(store);
  problems.push(...pages.problems);
+
+ for(const at of pages.lines)notChecked.push('The line '+at+' is not in the form of the state and log lines, so it was not checked.');
  for(const file of pages.unread)notChecked.push('The page '+file+' could not be read, so its state was not checked.');
  problems.sort((a,b)=>RANK[a.kind]-RANK[b.kind]||a.day.localeCompare(b.day)||a.summary.localeCompare(b.summary));
  return {date:today,from,to,problems,not_checked:notChecked.filter(Boolean)};

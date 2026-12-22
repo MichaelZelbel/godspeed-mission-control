@@ -141,3 +141,36 @@ test('the script prints the text, or the JSON with --json',async()=>{
  const parsed=JSON.parse(json.join(''));
  assert.equal(parsed.problems[0].kind,'past-last-day');
 });
+
+test('repeating events of any rhythm are never anchors; a repeating one overlapping a one-off one is a clash, two repeating ones are not',async()=>{
+ const store=fixture();
+ const weekly=(title,at,end)=>event(title,at,end,{repeat:'other'});
+ const none=await weekCheck(store,{readEvents:reader([weekly('Fictional standup',[1,9],[1,9.5]),weekly('Fictional one-to-one',[1,15],[1,16]),weekly('Fictional sync',[1,9.25],[1,10])])});
+ assert.equal(none.problems.length,0,'two weekly events and a weekly overlap with a weekly one are nothing');
+ const clash=await weekCheck(store,{readEvents:reader([weekly('Fictional standup',[1,9],[1,9.5]),event('Fictional dentist',[1,9.25],[1,10])])});
+ assert.deepEqual(kinds(clash),['overlap']);
+});
+
+test('a deadline whose target is its last day is one anchor, with a one-off event it is a busy day; an unopened deadline counts too',async()=>{
+ const store=fixture();
+ addDeadline(store,'fictional-tax',{from:-1,to:2,target:2,title:'Fictional tax return'});
+ const alone=await weekCheck(store,{readEvents:reader([])});
+ assert.equal(alone.problems.filter(p=>p.kind==='busy-day').length,0);
+ const withEvent=await weekCheck(store,{readEvents:reader([event('Fictional dentist',[2,14],[2,15])])});
+ assert.deepEqual(withEvent.problems.filter(p=>p.kind==='busy-day').map(p=>p.day),[dayFrom(2)]);
+ const later=fixture();
+ addDeadline(later,'fictional-visa',{from:3,to:5,title:'Fictional visa form'});
+ const result=await weekCheck(later,{readEvents:reader([event('Fictional dentist',[5,14],[5,15])])});
+ assert.deepEqual(result.problems.filter(p=>p.kind==='busy-day').map(p=>p.day),[dayFrom(5)],'an unopened deadline still has a last day');
+ assert.equal(result.problems.filter(p=>p.kind==='past-last-day').length,0);
+});
+
+test('unreadable state and log lines and the calendar reader\'s errors are listed under not checked',async()=>{
+ const store=fixture();
+ page(store,'garden.md',['# G','## Current State','- **Fence** (2026-12-01): x','- the fence is half painted','## Log','- (2026-12-05) Fence: y','- yesterday the fence'].join('\n')+'\n');
+ const result=await weekCheck(store,{readEvents:async()=>({events:[],notChecked:[],errors:[{label:'Fictional work',count:2,codes:['bad-date']}]})});
+ const text=result.not_checked.join('\n');
+ assert.match(text,/observations\/garden\.md:4 is not in the form/);
+ assert.match(text,/observations\/garden\.md:7 is not in the form/);
+ assert.match(text,/Some events of the calendar "Fictional work" could not be read \(bad-date; 2 in all\)/);
+});
