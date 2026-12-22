@@ -14,7 +14,7 @@ import {spendGuardSettings} from './spend-guard.mjs';
 // The note's shape is a contract other tickets read:
 //   id day-log-YYYY-MM-DD, folder_path 'Day log', source_app 'day-log', skip_processing true,
 //   day, items [{id:'<day>-<n>', kind:'decided'|'done'|'open', who:'person'|'ai', text,
-//   cites:[{id,quote}], closes:[earlier item id]}], source_rows (hash of the row ids read), built_at.
+//   cites:[{id,quote}], closes:[earlier item id]}], source_rows (hash of the row ids and their text and answer lengths), built_at.
 export const DAY_LOG_FOLDER='Day log';
 export const DAY_LOG_SOURCE='day-log';
 export const KINDS=['decided','done','open'];
@@ -22,6 +22,8 @@ export const WHO=['person','ai'];
 export const MAX_PER_KIND=5;
 export const MAX_TEXT=160;
 export const MAX_QUOTE=300;
+export const MIN_QUOTE_WORDS=3;
+export const MIN_QUOTE_CHARS=15;
 export const MAX_CALLS_PER_DAY=4;
 export const MAX_DAYS_PER_RUN=3;
 export const REBUILD_DAYS=3;
@@ -65,11 +67,13 @@ export function archiveRows(root){
  }
  return [...rows.values()];
 }
-const rowDay=(row,timeZone)=>{const at=Date.parse(row.at);return Number.isFinite(at)?localDay(new Date(at),timeZone):null;};
+// The archive writes `at` as UTC with no zone mark (2026-12-01T23:30:00): read it as UTC, never as this machine's time.
+export const instant=at=>Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(String(at))?at:at+'Z');
+const rowDay=(row,timeZone)=>{const at=instant(row.at);return Number.isFinite(at)?localDay(new Date(at),timeZone):null;};
 const usable=(row,terms)=>!MACHINE_BANNER.test(row.text.trim())&&![row.text,row.answer].some(value=>{const low=value.toLowerCase();return terms.some(term=>low.includes(term));});
 // The exchanges of one local day, oldest first: both the person's words and the reply shown.
 export function archivedExchanges(root,{day,timezone='UTC',terms=redactionTerms(),rows=archiveRows(root)}={}){
- return rows.filter(row=>rowDay(row,timezone)===day&&usable(row,terms)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.id.localeCompare(b.id));
+ return rows.filter(row=>rowDay(row,timezone)===day&&usable(row,terms)).sort((a,b)=>instant(a.at)-instant(b.at)||a.id.localeCompare(b.id));
 }
 // Local days (before `before`) that have at least one usable exchange.
 export function archivedDays(root,{timezone='UTC',terms=redactionTerms(),rows=archiveRows(root)}={}){
@@ -77,7 +81,8 @@ export function archivedDays(root,{timezone='UTC',terms=redactionTerms(),rows=ar
  for(const row of rows){const day=rowDay(row,timezone);if(day&&usable(row,terms))days.set(day,(days.get(day)||0)+1);}
  return days;
 }
-export const sourceRowsHash=exchanges=>hash([...exchanges.map(row=>row.id)].sort());
+// A row's id with the lengths of its question and answer, so an answer added later to the same row changes it.
+export const sourceRowsHash=exchanges=>hash(exchanges.map(row=>row.id+':'+row.text.length+':'+row.answer.length).sort());
 
 // Pieces of a day that fit one model call each, and never more than MAX_CALLS_PER_DAY of them.
 export function dayPieces(exchanges){
@@ -118,7 +123,10 @@ export function validateDayLog(answer,{exchanges,open=[],terms=[]}={}){
   for(const cite of raw.cites){
    const row=cite&&typeof cite.id==='string'?rows.get(cite.id):null,quote=typeof cite?.quote==='string'?cite.quote:'';
    const source=row?(raw.who==='person'?row.text:row.answer):'';
-   if(!row||!quote.trim()||quote.length>MAX_QUOTE||!source.includes(quote)){ok=false;break;}
+   const words=quote.trim().split(/\s+/).filter(Boolean).length;
+   if(!row||words<MIN_QUOTE_WORDS||quote.trim().length<MIN_QUOTE_CHARS||quote.length>MAX_QUOTE||!source.includes(quote)){ok=false;break;}
+   // A question is not a decision: the person's own words must carry it.
+   if(raw.who==='person'&&raw.kind!=='open'&&/\?\s*$/.test(quote)){ok=false;break;}
    cites.push({id:cite.id,quote});
   }
   if(!ok){refuse('cite');continue;}
@@ -164,9 +172,12 @@ export function openItems(store,day){
 }
 
 // True when the spend guard's latest reading is above its daily limit.
-export function overSpendLimit(store){
- const settings=spendGuardSettings(store),latest=store.get('spend_guard_runs','latest');
- return !!settings.enabled&&latest?.status==='ok'&&typeof latest.daily_spend==='number'&&latest.daily_spend>settings.daily_limit;
+// A reading older than two hours is unknown, and the caps already bound the cost, so the night goes ahead.
+export const SPEND_FRESH_MS=2*3600000;
+export function overSpendLimit(store,now=new Date()){
+ const settings=spendGuardSettings(store),latest=store.get('spend_guard_runs','latest'),checked=Date.parse(latest?.checked_at);
+ const fresh=Number.isFinite(checked)&&now.getTime()-checked<=SPEND_FRESH_MS&&checked<=now.getTime()+60000;
+ return !!settings.enabled&&latest?.status==='ok'&&fresh&&typeof latest.daily_spend==='number'&&latest.daily_spend>settings.daily_limit;
 }
 
 // One day: ask for each piece (three attempts each), check, merge, write. Returns the items or null.
@@ -192,7 +203,7 @@ export async function buildDay({store,day,exchanges,model,terms,now}){
 // The nightly run. No AI is the caller's business (the script exits 0 as skipped before this runs).
 export async function runDayLog({root,store,model,now=new Date(),timezone,terms=redactionTerms(),rows=archiveRows(root)}={}){
  if(!root||!store||typeof model!=='function')throw Error('A workspace, a notebook and a model request are required');
- if(overSpendLimit(store))return {skipped:true,reason:'spend',built:[],failed:0,success:true};
+ if(overSpendLimit(store,now))return {skipped:true,reason:'spend',built:[],failed:0,success:true};
  const zone=validZone(timezone||store.get('settings','installation')?.timezone||'UTC'),today=localDay(now,zone);
  const existing=readDayLogs(store),first=!existing.length;
  const days=archivedDays(root,{timezone:zone,terms,rows});
@@ -202,13 +213,15 @@ export async function runDayLog({root,store,model,now=new Date(),timezone,terms=
   if(!days.has(day))continue;
   candidates.unshift(day);
  }
- const built=[],unchanged=[];let failed=0;
+ // A rebuilt day renumbers its items, so every later day of the window is rebuilt too (oldest first)
+ // and its `closes` name the new ids.
+ const built=[],unchanged=[];let failed=0,rebuilt=false;
  for(const day of candidates){
   if(built.length+failed>=MAX_DAYS_PER_RUN)break;
   const exchanges=archivedExchanges(root,{day,timezone:zone,terms,rows}),hashed=sourceRowsHash(exchanges),old=store.get('notes',dayId(day));
-  if(old&&old.source_rows===hashed){unchanged.push(day);continue;}
+  if(old&&old.source_rows===hashed&&!rebuilt){unchanged.push(day);continue;}
   const items=await buildDay({store,day,exchanges,model,terms,now});
-  if(items)built.push(day);else failed++;
+  if(items){built.push(day);rebuilt=true;}else{failed++;rebuilt=true;}
  }
  return {built,unchanged,failed,success:failed===0};
 }

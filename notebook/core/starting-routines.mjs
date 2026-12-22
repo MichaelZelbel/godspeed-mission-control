@@ -18,7 +18,7 @@ import {adoptedMissionControl} from './starter-workspace.mjs';
 // nightly goal research, the daily round (two routines: one chooses the day's work, one does it),
 // deadline reminders, a weekly check-in with the coach's reminders, and since 18 October 2026 the
 // preparation of each coaching talk the night before it, and since 7 November 2026 (#286) the nightly
-// "Remember what you said": nine routines in all with the nightly day log of 23 December 2026 (#1647). Until 8 October 2026
+// "Remember what you said": nine routines in all with the nightly day log of 22 December 2026 (#1647). Until 8 October 2026
 // the first goal started nothing with the original assistant: setup filed the goal and saved the
 // clock, and the book's routines never ran unless a reader built them by hand.
 //
@@ -49,7 +49,7 @@ export const STARTING_ROUTINES=[
  // (NativeScheduler.addNewStartingRoutines).
  {key:'coach-prep',name:'Coaching talk preparation',schedule:'0 3 * * *',script:'godspeed-coach-prep.py',needs:'coach-prep',what:'Every night at 03:00 it prepares each coaching talk of the next day, such as your weekly check-in: it reads your goal and its research, what changed and what you said, and writes the opening of the talk and the notes it carries. It contacts nobody and says nothing; the talk opens with what it prepared.'},
  {key:'memory-daily',name:'Remember what you said',schedule:'40 3 * * *',script:'godspeed-remember-what-you-said.py',what:'Every night at 03:40 it turns qualifying things you typed into dated, quote-backed facts and events. It uses only your connected AI, says nothing, and you can pause it in Settings > Routines.'},
- // Since 23 December 2026 (#1647): a day log from both sides of every chat, written once a night after
+ // Since 22 December 2026 (#1647): a day log from both sides of every chat, written once a night after
  // "Remember what you said" (03:40), kept off 04:00 itself. It has its own switch and its own failure.
  {key:'day-log',name:'Nightly day log',schedule:'20 4 * * *',script:'godspeed-day-log.py',what:'Every night at 04:20 it writes one short note per day, "Day log", in your notebook: what you decided, what got done by you or by your assistant, and what is still open, each with the words it comes from. It reads both sides of your chats with your assistant, uses only your connected AI, sends nothing and contacts nobody, and you can pause it in Settings > Routines.'},
  // Since 5 November 2026 (#238): every install clears out the assistant's and the routines' own old

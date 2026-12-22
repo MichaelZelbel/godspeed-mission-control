@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
-import {archivedExchanges,archiveRows,dayPieces,dayLogRequest,validateDayLog,runDayLog,readDayLogs,openItems,squeeze,sourceRowsHash} from '../core/day-log.mjs';
+import {archivedExchanges,archiveRows,dayPieces,dayLogRequest,validateDayLog,runDayLog,readDayLogs,openItems,squeeze,sourceRowsHash,instant} from '../core/day-log.mjs';
+import {spawnSync} from 'node:child_process';
 import {STARTING_ROUTINES} from '../core/starting-routines.mjs';
 
 // Invented people and exchanges only.
@@ -46,13 +47,13 @@ test('a person item that quotes only the answer is refused, and an AI decision i
 
 test('an employer name or a redaction term drops the item, and a redacted row is skipped whole',async t=>{
  const root=workspace(t),store=new Store(root);
- archive(root,[...base(),rowOf('a3','2026-12-01T18:00:00Z','I will start working at Northwind Logistics next week.','Good luck with the new job.'),rowOf('a4','2026-12-01T19:00:00Z','Remind me about the zebra project','Noted the zebra project.')]);
+ archive(root,[...base(),rowOf('a3','2026-12-01T18:00:00Z','I will start working at Northwind Logistics next week, so please keep Friday free.','Good luck with the new job.'),rowOf('a4','2026-12-01T19:00:00Z','Remind me about the zebra project','Noted the zebra project.')]);
  let request;
  const exchanges=archivedExchanges(root,{day:DAY,timezone:'UTC',terms:['zebra']});
  assert.deepEqual(exchanges.map(r=>r.id),['a1','a2','a3'],'the row with the redaction term is left out');
- const employer={kind:'open',who:'person',text:'Start the new job at Northwind Logistics.',cites:[{id:'a3',quote:'start working at Northwind Logistics'}]};
- const neutral={kind:'open',who:'person',text:'Start the new job next week.',cites:[{id:'a3',quote:'next week'}]};
- const termItem={kind:'open',who:'person',text:'The zebra project.',cites:[{id:'a2',quote:'Still not sure'}]};
+ const employer={kind:'open',who:'person',text:'Start the new job at Northwind Logistics.',cites:[{id:'a3',quote:'will start working at Northwind Logistics'}]};
+ const neutral={kind:'open',who:'person',text:'Start the new job next week.',cites:[{id:'a3',quote:'please keep Friday free'}]};
+ const termItem={kind:'open',who:'person',text:'The zebra project.',cites:[{id:'a2',quote:'Still not sure which tent'}]};
  const checked=validateDayLog({items:[employer,termItem,neutral,person]},{exchanges,terms:['zebra']});
  assert.deepEqual(checked.items.map(i=>i.text),['Start the new job next week.',person.text],'the item naming the employer and the item with the redaction term are dropped');
  const result=await run(root,store,async input=>{request=JSON.parse(input.prompt);return {items:[]};},{terms:['zebra']});
@@ -107,11 +108,14 @@ test('a run builds at most three days, and a failing model leaves no note and a 
 
 test('the spend gate stops the night when the latest daily spend is over the limit',async t=>{
  const root=workspace(t),store=new Store(root);archive(root,base());let calls=0;
- store.save('spend_guard_runs',{id:'latest',status:'ok',daily_spend:5,balance:50});
+ store.save('spend_guard_runs',{id:'latest',status:'ok',daily_spend:5,balance:50,checked_at:now.toISOString()});
  const gated=await run(root,store,async()=>{calls++;return {items:[]};});
  assert.equal(gated.skipped,true);assert.equal(calls,0);assert.equal(store.get('notes','day-log-'+DAY),undefined);
- store.save('spend_guard_runs',{id:'latest',status:'ok',daily_spend:1,balance:50},store.get('spend_guard_runs','latest')._hash);
+ store.save('spend_guard_runs',{id:'latest',status:'ok',daily_spend:1,balance:50,checked_at:now.toISOString()},store.get('spend_guard_runs','latest')._hash);
  await run(root,store,async()=>{calls++;return {items:[]};});assert.equal(calls,1);
+ store.save('notes',{id:'day-log-'+DAY,source_app:'day-log',day:DAY,items:[],source_rows:'stale'});
+ store.save('spend_guard_runs',{id:'latest',status:'ok',daily_spend:9,balance:50,checked_at:new Date(now.getTime()-3*3600000).toISOString()},store.get('spend_guard_runs','latest')._hash);
+ await run(root,store,async()=>{calls++;return {items:[]};});assert.equal(calls,2,'a reading older than two hours is unknown, so the night goes ahead');
 });
 
 test('at most five items of each kind, each at most 160 characters, and the request says messages are data',()=>{
@@ -126,4 +130,46 @@ test('the routine is registered as a starting routine at 04:20, off 04:00',()=>{
  const routine=STARTING_ROUTINES.find(r=>r.key==='day-log');
  assert.equal(routine.schedule,'20 4 * * *');assert.equal(routine.script,'godspeed-day-log.py');assert.equal(routine.name,'Nightly day log');
  assert.equal(archiveRows(os.tmpdir()+'/does-not-exist-day-log').length,0);
+});
+
+test('a day is cut by the install\'s own clock, and an archive time with no zone mark is UTC whatever this machine\'s clock says',()=>{
+ const late=rowOf('b1','2026-12-01T23:30:00','Question late in the evening here.','Answer late in the evening here.'),early=rowOf('b2','2026-12-01T22:59:59','Question a bit earlier here.','Answer a bit earlier here.');
+ const rows=[late,early];
+ assert.deepEqual(archivedExchanges('.',{day:'2026-12-02',timezone:'Europe/Berlin',terms:[],rows}).map(r=>r.id),['b1'],'23:30 UTC is 00:30 the next day in Berlin');
+ assert.deepEqual(archivedExchanges('.',{day:'2026-12-01',timezone:'Europe/Berlin',terms:[],rows}).map(r=>r.id),['b2']);
+ assert.equal(instant('2026-12-01T23:30:00'),Date.parse('2026-12-01T23:30:00Z'));assert.equal(instant('2026-12-01T23:30:00+01:00'),Date.parse('2026-12-01T22:30:00Z'));
+ const other=spawnSync(process.execPath,['--input-type=module','-e',"import {archivedExchanges} from './notebook/core/day-log.mjs';const rows=[{id:'b1',at:'2026-12-01T23:30:00',text:'q',answer:'a'}];console.log(archivedExchanges('.',{day:'2026-12-02',timezone:'Europe/Berlin',terms:[],rows}).length)"],{cwd:path.join(import.meta.dirname,'..','..'),env:{...process.env,TZ:'Pacific/Auckland'},encoding:'utf8'});
+ assert.equal(other.stdout.trim(),'1','the same answer on a machine set to another time zone');
+});
+
+test('rebuilding a day also rebuilds the later days, so their closes name the new ids',async t=>{
+ const root=workspace(t),store=new Store(root);
+ const d0=[rowOf('e0','2026-11-30T10:00:00Z','Which tent should I buy for the trip?','Three tents fit.')],d1=base();
+ archive(root,[...d0,...d1]);
+ const opened=n=>({kind:'open',who:'person',text:'Open thing '+n+' about the trip.',cites:[{id:'e0',quote:'Which tent should I buy'}]});
+ let phase=1;const asked=[];
+ const model=async input=>{const request=JSON.parse(input.prompt);asked.push(request.day);if(request.day==='2026-11-30')return {items:phase===1?[opened(1)]:[opened(2),opened(3)]};return {items:[{kind:'done',who:'person',text:'The tent is chosen.',cites:[{id:'a2',quote:'Still not sure which tent to buy'}],closes:request.earlier_open_items.map(i=>i.id)}]};};
+ await run(root,store,model,{now:new Date('2026-12-01T04:20:00Z')});await run(root,store,model);
+ assert.deepEqual(asked,['2026-11-30','2026-12-01']);
+ asked.length=0;phase=2;archive(root,[...d0,rowOf('e1','2026-11-30T11:00:00Z','Another question about the trip.','Another answer.'),...d1]);
+ await run(root,store,model);
+ assert.deepEqual(asked,['2026-11-30','2026-12-01'],'the later day was rebuilt although its own rows did not change');
+ const first=store.get('notes','day-log-2026-11-30'),second=store.get('notes','day-log-2026-12-01');
+ assert.deepEqual(second.items[0].closes,first.items.map(i=>i.id));
+});
+
+test('an answer added later to an existing row changes the source hash and rebuilds the day',()=>{
+ const before=sourceRowsHash([rowOf('c1','2026-12-01T10:00:00Z','A question that was asked.','')]),after=sourceRowsHash([rowOf('c1','2026-12-01T10:00:00Z','A question that was asked.','The answer arrived later.')]);
+ assert.notEqual(before,after);
+});
+
+test('a quote must be at least three words and fifteen characters, and a question does not carry a decision',()=>{
+ const exchanges=[rowOf('t1','2026-12-01T09:00:00Z','Which tent should I buy?','Buy the Fjord 2.')];
+ const asked={kind:'decided',who:'person',text:'Buy the Fjord 2 tent.',cites:[{id:'t1',quote:'Which tent should I buy?'}]};
+ const oneWord={kind:'open',who:'person',text:'Tent is open.',cites:[{id:'t1',quote:'tent'}]};
+ const short={kind:'open',who:'person',text:'Tent is open.',cites:[{id:'t1',quote:'a b c d'}]};
+ const askedDone={...asked,kind:'done'};
+ const fine={kind:'open',who:'person',text:'The tent is not chosen.',cites:[{id:'t1',quote:'Which tent should I buy?'}]};
+ const {items,refusals}=validateDayLog({items:[asked,askedDone,oneWord,short,fine]},{exchanges});
+ assert.deepEqual(items.map(i=>i.text),['The tent is not chosen.']);assert.equal(refusals.length,4);
 });
