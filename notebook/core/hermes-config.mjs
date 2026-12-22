@@ -137,6 +137,8 @@ export function quietTelegramGateway(text,botToken){
   return next;
  };
  const hasMerge=map=>map.items.some(({key})=>typeof key?.value==='symbol'&&key.value.description==='<<');
+// Anything shared through an alias, anchor or merge is not edited: the preference is left out.
+ const shared=(node,deep)=>{let found=false;const look=n=>{if(isAlias(n)||n.anchor||n.tag||(isMap(n)&&hasMerge(n)))found=true;};if(node)deep?visit(node,{Node(_,n){look(n);}}):look(node);return found;};
  let map=doc.contents;
  if(!isMap(map)){
   const [start,end]=map?.range??[doc.range[1],doc.range[1]];
@@ -148,9 +150,8 @@ export function quietTelegramGateway(text,botToken){
   desired=desired[key];
   const pair=map.items.find(({key:node})=>node?.value===key);
   const value=pair?.value;
-  if(value?.tag)throw unsafe();
-  const replace=depth<2&&(isAlias(value)||value?.anchor||(depth===1&&isMap(value)&&hasMerge(value)));
-  if(isMap(value)&&!replace){map=value;continue;}
+  if(shared(value,depth===1))throw unsafe();
+  if(isMap(value)&&depth<2){map=value;continue;}
   const rendered=inlineYaml(desired);
   if(!pair){
    if(map.flow){
@@ -165,21 +166,9 @@ export function quietTelegramGateway(text,botToken){
    const entry=key==='platforms'&&Object.hasOwn(settings,'platforms')?key+': '+rendered:block;
    return checked(end,end,(text[end-1]==='\n'?'':eol)+indent+entry+eol);
   }
-  if(!replace&&!(isScalar(value)&&value.value===null))throw unsafe();
+  if(depth===2||!(isMap(value)||(isScalar(value)&&value.value===null)))throw unsafe();
 
   const colon=pair.srcToken.sep.find(token=>token.type==='map-value-ind').offset;
-  // Retain an anchored source under a merge whose key the new local entry overrides.
-  // This keeps later aliases pointing at the old settings without adding an effective key.
-  let anchored=false;
-  if(!isAlias(value))visit(value,{Node(_,node){if(node.anchor)anchored=true;}});
-  if(anchored){
-   if(hasMerge(map))throw unsafe();
-   const start=pair.key.range[0],end=value.range[map.flow?1:2];
-   if(map.flow)return checked(start,end,'<<: {'+text.slice(start,end)+'}, '+key+': '+rendered);
-   const indent=' '.repeat(map.srcToken.indent);
-   const original=text.slice(start,end).replace(/\r?\n(?!$)/g,line=>line+'  ');
-   return checked(start,end,'<<:'+eol+indent+'  '+original+(text[end-1]==='\n'?'':eol)+indent+key+': '+rendered+eol);
-  }
   const block=isMap(value)&&!value.flow;
   const end=value.range[block?2:1];
   const comments=block?yamlComments(pair.srcToken,colon+1,end):[];
