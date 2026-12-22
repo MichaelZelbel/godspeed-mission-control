@@ -298,7 +298,7 @@ export const NIGHTLY_LOCK_WAIT_MS = 60000;
 export class Store {
   // waitMs: when set, every lock this store takes, the one the constructor takes included, waits up to that long
   // for the writer instead of failing at once as 'Workspace is being written by another process'. The nightly
-  // scripts ask for it (since 2 December 2026, #1657); everyone else keeps the immediate failure.
+  // scripts ask for it (since 22 December 2026, #1657); everyone else keeps the immediate failure.
   constructor(root, { device = 'local', failAfter = null, watch = false, waitMs = 0 } = {}) {
     this.lockWaitMs = waitMs > 0 ? waitMs : 0;
     this.root = path.resolve(root); this.device = safe(device); this.failAfter = failAfter;
@@ -317,6 +317,10 @@ export class Store {
   }
   withLock(fn) {
     if(this.lockWaitMs)return this.withLockSoon(fn,{timeoutMs:this.lockWaitMs});
+    return this.withLockNow(fn);
+  }
+  // One try at the lock, never waiting: withLockAsync does its own waiting, with its own limit and signal.
+  withLockNow(fn) {
     const lock=path.join(this.state,'workspace.lock'),held=acquireLock(lock);
     this.holding=(this.holding||0)+1;
     try{return fn();}
@@ -331,7 +335,7 @@ export class Store {
     const deadline=Date.now()+timeoutMs;
     for(;;){
       signal?.throwIfAborted();let entered=false;
-      try{return this.withLock(()=>{entered=true;return fn();});}
+      try{return this.withLockNow(()=>{entered=true;return fn();});}
       catch(error){
         // Retry only acquisition. Once a transaction callback has started, its
         // failure is uncertain and must never replay its work automatically.

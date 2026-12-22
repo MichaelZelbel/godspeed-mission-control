@@ -7,6 +7,7 @@ import {runDayLog,readDayLogs} from '../core/day-log.mjs';
 import {QueryService} from '../core/query.mjs';
 import {Domains} from '../core/domains.mjs';
 import {rememberWhatYouSaid} from '../core/memory-daily.mjs';
+import {notebookNoteText} from '../core/notebook-note.mjs';
 
 // #1657: the nightly routines wait for the writer lock instead of failing when Godspeed is saving something else.
 // Another PROCESS holds the lock, as the sync round does; the lock is not re-entrant, so a thread cannot stand in.
@@ -17,7 +18,7 @@ const hold=(t,root,ms)=>new Promise((resolve,reject)=>{
  const child=spawn(process.execPath,['--input-type=module','-e',code,root],{stdio:['ignore','pipe','inherit'],windowsHide:true});
  let out='';child.stdout.on('data',d=>{out+=d;if(out.includes('held'))resolve(child);});child.once('error',reject);t.after(()=>child.kill());
 });
-const ends=child=>new Promise(resolve=>child.once('close',resolve));
+const ends=child=>new Promise(resolve=>child.exitCode!==null||child.signalCode?resolve():child.once('close',resolve));
 
 test('a store asked to wait opens and saves while another process holds the lock for a moment',async t=>{
  const root=workspace(t);let child=await hold(t,root,1500);const started=Date.now();
@@ -54,7 +55,35 @@ test('remember what you said files its facts after a busy moment',async t=>{
  assert.equal(result.completed,1);assert.equal(query.rows('claims').filter(f=>f.value==='Hamburg').length,1);
 });
 
-test('the three nightly scripts open their notebook with the shared wait',()=>{
- for(const name of ['now-note','day-log','memory-daily'])assert.match(fs.readFileSync(fileURLToPath(new URL('../scripts/'+name+'.mjs',import.meta.url)),'utf8'),/waitMs:(NIGHTLY_LOCK_WAIT_MS|lockWaitMs)/,name);
- assert.ok(NIGHTLY_LOCK_WAIT_MS>=30000);
+const fixture=name=>fileURLToPath(new URL('./fixtures/'+name,import.meta.url));
+const dueTool=fileURLToPath(new URL('../../tools/due.js',import.meta.url));
+const exited=(args,env)=>new Promise(resolve=>{const c=spawn(process.execPath,args,{env:{...process.env,...env},stdio:'ignore',windowsHide:true});c.once('close',resolve);});
+
+test('the day log script and the memory script open their notebook against a held lock (#1657)',async t=>{
+ for(const name of ['day-log','memory-daily']){
+  const root=workspace(t);fs.writeFileSync(path.join(root,'NOTEBOOK.md'),notebookNoteText);
+  const {main}=await import('../scripts/'+name+'.mjs'),child=await hold(t,root,1500),started=Date.now();
+  await main({root,modelCommand:fixture('memory-daily-model.mjs'),...(name==='memory-daily'?{dueCommand:fixture('memory-daily-due.mjs')}:{})});await ends(child);
+  assert.ok(Date.now()-started>=1000,name+' waited for its turn');
+ }
+});
+
+test('due.js waits for the writer only when asked, and the memory script asks for both of its calls',async t=>{
+ const root=workspace(t);fs.writeFileSync(path.join(root,'NOTEBOOK.md'),notebookNoteText);
+ let child=await hold(t,root,1500);assert.equal(await exited([dueTool,'state','--json','--godspeed',root],{}),1,'everyone else fails at once, as before');await ends(child);
+ child=await hold(t,root,1500);const started=Date.now();assert.equal(await exited([dueTool,'state','--json','--godspeed',root],{GODSPEED_LOCK_WAIT_MS:'10000'}),0);assert.ok(Date.now()-started>=1000);await ends(child);
+ // the script hands the wait to its two calls
+ const log=path.join(root,'env.log'),spy=path.join(root,'spy-due.mjs');fs.writeFileSync(spy,"import fs from 'node:fs';fs.appendFileSync(process.env.SPY_LOG,process.argv[2]+' '+process.env.GODSPEED_LOCK_WAIT_MS+'\\n');if(process.argv[2]==='state')process.stdout.write('[{\"slug\":\"d\",\"state\":\"open\",\"doneWhen\":\"I finished the report\",\"title\":\"Report\"}]\\n');");
+ fs.writeFileSync(path.join(root,'prompts','archive','laptop-2026-12.jsonl'),JSON.stringify({id:'m',at:new Date().toISOString(),text:'I finished the report.'})+'\n');
+ const {main}=await import('../scripts/memory-daily.mjs');process.env.SPY_LOG=log;
+ const reply=JSON.stringify({events:[{what:'Finished the report',day:new Date().toISOString().slice(0,10),participants:[{kind:'self'}],citation:{id:'m',quote:'I finished the report'},deadline_id:'d',deadline_complete:true}]});
+ process.env.FIXTURE_MEMORY_MODEL_RESPONSE=reply;
+ try{await main({root,modelCommand:fixture('memory-daily-model.mjs'),dueCommand:spy});}finally{delete process.env.SPY_LOG;delete process.env.FIXTURE_MEMORY_MODEL_RESPONSE;}
+ const lines=fs.readFileSync(log,'utf8').trim().split('\n');assert.ok(lines.some(l=>l==='state '+NIGHTLY_LOCK_WAIT_MS),lines.join('|'));assert.ok(lines.some(l=>l==='done '+NIGHTLY_LOCK_WAIT_MS),'closing a deadline waits too: '+lines.join('|'));
+});
+
+test('withLockAsync keeps its own limit and signal on a store that waits (#1657)',async t=>{
+ const root=workspace(t),store=new Store(root,{waitMs:60000}),child=await hold(t,root,3000),started=Date.now();
+ await assert.rejects(store.withLockAsync(()=>1,{timeoutMs:300}),/still being written/);assert.ok(Date.now()-started<2500,'it did not wait out the 60 seconds');
+ await assert.rejects(store.withLockAsync(()=>1,{signal:AbortSignal.abort()}),/abort/i);t.after(()=>child.kill());
 });
