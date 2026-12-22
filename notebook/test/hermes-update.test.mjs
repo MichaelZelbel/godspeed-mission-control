@@ -429,19 +429,48 @@ test('pending rollback publication survives admission and state failures',async 
  });
 });
 
-test('a job due soon holds the update for seven nights in a row, a running job always does',async t=>{
- const f=fixture(t),home=f.updater.descriptor.home;
- const night=(n,{running=false}={})=>{
-  const clock=new Date(Date.parse(at)+n*24*60*60*1000);
+test('a job due soon holds the update for seven nights, not necessarily in a row; a running job always does',async t=>{
+ const f=fixture(t),home=f.updater.descriptor.home,day=24*60*60*1000;
+ const night=(n,{running=false,due=true}={})=>{
+  const clock=new Date(Date.parse(at)+n*day);
   f.setClock(clock.toISOString());
-  writeJobs(home,[{id:'brief',next_run_at:new Date(clock.getTime()+30*60*1000).toISOString()}]);
+  writeJobs(home,due?[{id:'brief',next_run_at:new Date(clock.getTime()+30*60*1000).toISOString()}]:[]);
   writeExecutions(home,running?[['brief','running',clock.toISOString()]]:[]);
   return f.updater.runNow();
  };
- for(let n=0;n<7;n++)assertDeferred(await night(n),f.calls,jobsWait);
- assertDeferred(await night(7,{running:true}),f.calls,jobsWait);
- assert.equal((await night(8)).result,'updated');
+ // The same night counts once, gaps between nights do not reset the count, and a running night waits without counting.
+ assertDeferred(await night(0),f.calls,jobsWait);
+ assertDeferred(await night(0),f.calls,jobsWait);
+ assert.equal(readHermesUpdate(f.store).dueWait.nights,1,'one night counts once');
+ assertDeferred(await night(1),f.calls,jobsWait);
+ assertDeferred(await night(4),f.calls,jobsWait);
+ assertDeferred(await night(5,{running:true}),f.calls,jobsWait);
+ assert.equal(readHermesUpdate(f.store).dueWait.nights,3,'a running night does not count');
+ assertDeferred(await night(9),f.calls,jobsWait);
+ assertDeferred(await night(20),f.calls,jobsWait);
+ // A date in the future, and a missing or broken value, are no obstacle and no shortcut.
+ f.updater.commit(state=>({...state,dueWait:{nights:4,last:'2099-01-01'}}));
+ assertDeferred(await night(21),f.calls,jobsWait);
+ assert.equal(readHermesUpdate(f.store).dueWait.nights,5);
+ for(const broken of [{since:'2026-11-06',last:'2026-11-06'},{nights:'x',last:'2026-11-06'},'seven',null]){
+  f.updater.commit(state=>({...state,dueWait:broken}));
+  assertDeferred(await night(22),f.calls,jobsWait);
+  assert.equal(readHermesUpdate(f.store).dueWait.nights,1);
+ }
+ f.updater.commit(state=>({...state,dueWait:{nights:7,last:'2026-11-06'}}));
+ assertDeferred(await night(30,{running:true}),f.calls,jobsWait);
+ assert.equal(readHermesUpdate(f.store).dueWait.nights,7);
+ assert.equal((await night(31)).result,'updated');
  assert.equal(readHermesUpdate(f.store).dueWait,undefined);
+});
+
+test('a night that goes ahead but cannot stop the gateway keeps the count, so the next night tries again',async t=>{
+ const f=fixture(t),home=f.updater.descriptor.home,command=f.updater.command.bind(f.updater);
+ f.updater.command=async(exe,args,options)=>args.join(' ')==='gateway stop'?{code:1,stdout:'',stderr:'no'}:command(exe,args,options);
+ writeJobs(home,[{id:'brief',next_run_at:'2026-11-06T04:45:00Z'}]);writeExecutions(home,[]);
+ f.updater.commit(state=>({...state,dueWait:{nights:7,last:'2026-11-05'}}));
+ assert.equal((await f.updater.runNow()).result,'failed');
+ assert.equal(readHermesUpdate(f.store).dueWait.nights,7);
 });
 
 test('a refused write of the rollback record is tried once more, so the broken release stays held',async t=>{
@@ -508,14 +537,15 @@ test('with updates switched off, saving a pending rollback does not hide an upda
  });
 });
 
-test('when the restore fails, the hold and backup path are saved even if the store refuses the notice',async t=>{
+test('when the restore fails and the store refuses the notice, the hold, the backup and the reinstall advice are kept',async t=>{
  const f=fixture(t,{breaks:'cron list'}),command=f.updater.command.bind(f.updater);
  f.updater.command=async(exe,args,options)=>args.join(' ')==='gateway restart'&&f.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'restart failed'}:command(exe,args,options);
- f.store.save=()=>{throw Error('store is busy');};
+ f.store.transaction=()=>{throw Error('store is busy');};
  await f.updater.runNow();
  const state=readHermesUpdate(f.store);
  assert.ok(state.failed['1.1.0']);
  assert.ok(fs.existsSync(state.backup));
+ assert.match(updateStatus(f.store).last.reason,/Run the Hermes installer again/);
 });
 
 test('a refused repair write leaves no partial attention records and preserves the rollback hold',async t=>{

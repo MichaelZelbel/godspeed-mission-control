@@ -115,7 +115,7 @@ export const updateLockLive=(lock,now=Date.now())=>{
 
 export const eligibleRelease=(releases,installed,now,failed,tested)=>releaseDecision(releases,installed,now,failed,tested).target||null;
 
-const HOUR=60*60*1000,DUE_WAIT_NIGHTS=7;
+const HOUR=60*60*1000,DUE_WAIT_NIGHTS=7,SOON='A scheduled job runs soon; the update waits for tomorrow at 04:15.';
 const objectRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 function schedulerInstant(value){
  const match=typeof value==='string'&&/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d{1,6})?(Z|[+-]\d{2}:[0-5]\d)$/.exec(value);
@@ -380,21 +380,23 @@ export class HermesUpdate{
   const stopOptions={cwd:eligible.source,env:this.environment()};
   const schedule=scheduledUpdate(this.descriptor.home,()=>this.now());
   if(schedule.unreadable)return this.record({result:'skipped',version:installed,reason:'The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.'});
-  // A running job always makes the update wait. A job only due soon makes it wait for up to a week of nights in a row.
-  if(schedule.running||schedule.due){
-   const day=dayIn(this.now(),timezone),streak=this.state().dueWait,nights=(from,to)=>Math.round((Date.parse(to)-Date.parse(from))/DAY);
-   const since=streak&&nights(streak.last,day)<=1?streak.since:day;
-   if(schedule.running||nights(since,day)<DUE_WAIT_NIGHTS){
-    if(schedule.due||streak)this.commit(state=>({...state,dueWait:{since,last:day}}));
-    return this.record({result:'skipped',version:installed,reason:'A scheduled job runs soon; the update waits for tomorrow at 04:15.'});
+  // A running job always makes the update wait. A job only due soon makes it wait for seven nights, not
+  // necessarily in a row: a night counts once, an old, missing or broken count is zero.
+  if(schedule.running)return this.record({result:'skipped',version:installed,reason:SOON});
+  if(schedule.due){
+   const wait=this.state().dueWait,counted=Number.isInteger(wait?.nights)&&wait.nights>=0&&typeof wait.last==='string'?wait.nights:0,day=dayIn(this.now(),timezone);
+   if(counted<DUE_WAIT_NIGHTS){
+    this.commit(state=>({...state,dueWait:{nights:counted+(wait?.last===day?0:1),last:day}}));
+    return this.record({result:'skipped',version:installed,reason:SOON});
    }
   }
-  if(this.state().dueWait)this.commit(({dueWait,...state})=>state);
   const stopped=await this.command(eligible.executable,['gateway','stop'],stopOptions);if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});
   const backup=await this.backup();if(backup.error){
    const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});
    return this.record(restart.code===0?{result:'failed',version:installed,reason:'Hermes could not make its pre-update backup.',detail:backup.error.output}:{result:'failed',version:installed,reason:'Hermes could not restart its chat gateway.',detail:failure({step:'chat gateway restart',result:restart}).output});
   }
+  // The count is cleared only once the stop and the backup worked; otherwise the next night tries again.
+  if(this.state().dueWait)this.commit(({dueWait,...state})=>state);
   const updated=await this.applyRelease(eligible);
   let checked=updated.ok?null:updated;
   if(!checked){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:target.version}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
@@ -420,7 +422,14 @@ export class HermesUpdate{
   this.removeOlderBackup(this.state().backup,backup.file);
   // The hold and the backup path are saved first, so a busy store cannot lose them.
   const unrecovered=this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
-  this.notice({version:target.version,step:checked.step,rollback:false});
+  // The notice waits for a busy store (the wait every lock of this store has, withLockSoon) instead of failing at once.
+  const wait=this.store.lockWaitMs;this.store.lockWaitMs=wait||30000;
+  try{this.notice({version:target.version,step:checked.step,rollback:false});}
+  catch{
+   // Settings shows this reason, so it has to say what to do when the bell could not be saved.
+   const reason=checked.step+' failed and the earlier version could not be put back. Run the Hermes installer again.';
+   return this.commit(state=>({...state,last:{...state.last,reason}})).last;
+  }finally{this.store.lockWaitMs=wait;}
   return unrecovered;
  }
  record({result,version,failed,reason,detail,backup,pendingNotice}){
