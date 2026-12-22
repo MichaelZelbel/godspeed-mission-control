@@ -217,3 +217,22 @@ Codex case is proven with Codex-shaped payloads, not yet in a live Codex session
 OpenClaw a promise made in a chat is not asked about at the end of the turn; it is still checked
 every morning once it is written down. Proven by `tools/test-promise-hook.js` and
 `tools/test-promises.js`.
+
+## Every chat starts knowing what is going on right now
+
+Added 2026-12-22 (#1648). Every night at 04:50 Godspeed writes one short "now" note (at most 1,500
+characters): deadlines past their last day and still open, the last days of the next 7 days, your
+calendar's entries of the next 7 days (titles only), adopted goals whose date passed or with 14 days
+without progress, and what the last days' day logs left open. It uses no AI. The assistant reads it at
+the start of a session; it is never sent anywhere. The calendar part is kept in
+`.godspeed/now-calendar.json` and never leaves the computer that read the calendar.
+
+| | Claude Code | Hermes | Codex | OpenClaw |
+|---|---|---|---|---|
+| The note is given at the start of a session, and says "older than a day" past 36 hours | yes, `.claude/hooks/now-note.js` (`SessionStart`, registered in the Claude Code settings file) | yes, the `godspeed-context` plugin: on the first turn of a chat, on the first turn after each rebuild and after a pause of 3 hours or more | yes, the same hook through `.codex/hooks.json` (`SessionStart`) | not yet |
+
+**The gap, said plainly.** Codex loads a folder's `.codex/hooks.json` only once you trust that folder and
+review its hooks with `/hooks`; a hook that an update adds is run only after you trust it there too.
+Until then Codex starts without the note. An install made before this release gets the hook entry once
+(never again after you delete it). The Codex case is proven with Codex-shaped payloads, not yet in a live
+Codex session. Proven by `tools/test-now-note-hook.js` and `notebook/test/now-note-plugin.test.py`.
