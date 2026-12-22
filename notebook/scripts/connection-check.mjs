@@ -12,7 +12,7 @@
 // a token in it, and nothing here may put a key in a log.
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {Store} from '../core/records/store.mjs';
+import {Store,NIGHTLY_LOCK_WAIT_MS} from '../core/records/store.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {checkConnections,checkDisk,defaultProbes,checkBriefSources,briefSourceProbes} from '../core/connection-check.mjs';
 import {checkRoutines} from '../core/routine-check.mjs';
@@ -25,7 +25,7 @@ const dayIn=(timezone,env=process.env)=>/^\d{4}-\d{2}-\d{2}$/.test(env.GODSPEED_
 // which frees space itself first); each runs even when another failed, and the first failure is thrown.
 // disk: what the tests put in place of the disk's reading and the keeper.
 export async function runConnectionCheck({root,home=process.env.HERMES_HOME,hermes,hermesSource,env=process.env,probes,jobs,disk={},evening=false,sourceProbes}){
- const store=new Store(root,{device:machineDevice(root).id});
+ const store=new Store(root,{device:machineDevice(root).id,waitMs:NIGHTLY_LOCK_WAIT_MS});
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=dayIn(timezone,env);
  if(evening)return checkBriefSources({store,day,probes:sourceProbes||briefSourceProbes({store,home,env,api:env.GODSPEED_TELEGRAM_API||undefined})});
  const failures=[],server=isServerInstall({env});let record;

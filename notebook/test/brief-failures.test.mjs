@@ -227,17 +227,18 @@ test('--without-ai (and its older name --failed) builds the brief from the recor
  assert.equal(again.status,0,again.stderr);assert.equal(again.stdout,'Your made-up brief.\n');
 });
 
-// The brief tells its own failure, in its language; the daily connection check's list of routines that
-// failed twice does not tell it again in English. A brief that missed its time is still told there.
-test('a brief that failed twice is not told again by the routine check, a brief that missed its time is',async t=>{
+// The brief's own program files its repair item, so the daily connection check files none for a brief that
+// failed. A brief that missed its time gets one there. Neither is told in the chat.
+test('a brief that failed twice gets no second item from the routine check, a brief that missed its time gets one',async t=>{
  const {store}=workspace(t),home=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-failures-home-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
  const now=Date.parse('2026-12-12T04:00:00Z'),ran='2026-12-11T04:16:30Z';
  fs.writeFileSync(path.join(home,'godspeed-routines-status.json'),JSON.stringify({brief:{failed:failureSentence('ai-credit','en',{provider:'OpenRouter'}),at:ran,failure_streak:2}}));
  const brief=over=>({id:'brief-job',name:'Morning brief',script:BRIEF_SCRIPT,workdir:store.root,enabled:true,schedule:{kind:'cron',expr:'16 5 * * *'},created_at:'2026-11-01T00:00:00Z',last_run_at:ran,last_status:'ok',next_run_at:'2026-12-12T04:16:00Z',...over});
  checkRoutines({store,home,day:'2026-12-12',timezone:'Europe/Berlin',now:()=>new Date(now),jobs:[brief()]});
- assert.deepEqual(readNotices(store).map(n=>n.text),[],'the failure is not told a second time');
+ const items=()=>store.list('work_items').filter(w=>w.kind==='repair').map(w=>w.title);
+ assert.deepEqual(items(),[],'the failure is not filed a second time');
  checkRoutines({store,home,day:'2026-12-12',timezone:'Europe/Berlin',now:()=>new Date(now),jobs:[brief({last_run_at:'2026-12-10T04:16:30Z',next_run_at:'2026-12-11T04:16:00Z'})]});
- assert.match(readNotices(store).map(n=>n.text).join('\n'),/"Morning brief" did not run when it was due/);
+ assert.deepEqual(items(),['The routine "Morning brief" did not run when it was due']);assert.deepEqual(readNotices(store),[]);
 });
 
 // THE DELIVERY CHECK. Hermes's record of the brief's run, as cron/jobs.py writes it (v1.0.0).

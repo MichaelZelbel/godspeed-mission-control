@@ -1,31 +1,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {atomic,hash} from './records/store.mjs';
+import {atomic,hash,NIGHTLY_LOCK_WAIT_MS} from './records/store.mjs';
 import {hermesJobs,pausedJob} from './native-scheduler.mjs';
-import {routineStatus} from './starting-routines.mjs';
+import {STARTING_ROUTINES,routineStatus,recordedRun} from './starting-routines.mjs';
 import {readNotebookRoutines,CONNECTION_SCRIPT,BRIEF_SCRIPT} from './notebook-routines.mjs';
 import {cronOf,cronCalendar} from './routine-times.mjs';
-import {tellOwner} from './connection-check.mjs';
-import {CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
-import {AI_SIGN_IN,scrubCredentials} from './runtime.mjs';
+import {scrubCredentials} from './runtime.mjs';
 
 // "YOUR ROUTINES" AS THE DAILY CONNECTION CHECK'S SECOND SOURCE (5 November 2026, #239). A routine
 // that stopped running or keeps failing (the morning brief, the coach, the backup) showed only as a
-// status in Settings > Routines, and the owner found out days later. Every morning this reads
-// Hermes' own jobs list (no call to anything) and tells the owner once, in one message for all of
-// them, about each routine that did not run when it was due or whose last two runs failed. A spell
-// ends on the routine's first good run; a later failure is told again.
+// status in Settings > Routines, and nobody looked. Every morning this reads Hermes' own jobs list (no
+// call to anything) and files one repair item for each routine that did not run when it was due or that
+// keeps failing. A spell ends on the routine's first good run, which closes its item; a later failure
+// files a new one.
 //
-// It is not one of connection-check.mjs's probes: a probe answers {set_up, ok, kind} for one
-// connection and may become a deadline, and this is per routine and gives the owner no task. It keeps
-// its own record, .godspeed/connection-check-routines.json: {routines:{<job id>:{spell}}}. A damaged
-// record reads as empty; the worst effect is one extra message.
+// NOTHING OF IT GOES TO THE CHAT (23 December 2026, #1618). Until then the owner was told, so a morning
+// without AI brought several failure messages at once. The owner's chat gets results and questions they
+// can act on; what only they can fix (a sign-in, a key, credit) is connection-check.mjs's to ask.
+//
+// TWO WRITERS, ONE ITEM. A starting routine's script files its own failure right after it recorded it in
+// the routine's status (settleRoutine, run by routine-scripts/godspeed_routines.py, remember), and this
+// check files it from that same status when the script could not. Both name the item after the routine and
+// the start of its spell, and neither files a second one while the routine has one open.
+//
+// It is not one of connection-check.mjs's probes: a probe answers {set_up, ok, kind} for one connection
+// and may become a deadline, and this is per routine. It keeps its own record,
+// .godspeed/connection-check-routines.json: {routines:{<job id>:{spell}}}. A damaged record reads as empty.
 export const ROUTINES_RECORD_FILE='connection-check-routines.json';
 const HOUR=3600000,DAY=24*HOUR;
 
 const time=value=>{const at=Date.parse(value);return Number.isFinite(at)?at:null;};
 const all=(count,from=0)=>new Set(Array.from({length:count},(_,index)=>index+from));
-const errorWords=text=>{const said=/\bstderr:\s*\n\s*(\S[^\n]*)/.exec(String(text||''));return scrubCredentials((said?said[1]:String(text||'').split(/\r?\n/).find(l=>l.trim())||'').trim()).slice(0,200);};
+// The technical words of a failure, for the item's error field: what the script said after "stderr:", else all of it, without credentials.
+const errorWords=text=>scrubCredentials(String(text||'').replace(/^[\s\S]*?\bstderr:\s*\n/,'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean).join(' ')).slice(0,300);
 
 // The time Hermes gives a late tick before a run counts as missed: half the period, between 2 minutes and 2 hours (Hermes' own catch-up grace).
 function slackFor(job,interval=DAY){
@@ -83,52 +90,82 @@ function missed(job,{now,day,timezone}){
 const dayOf=(value,timezone)=>time(value)===null?null:new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
 const when=(value,timezone)=>new Intl.DateTimeFormat('en-GB',{timeZone:timezone,weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));
 
-// One routine's turn. `job` carries the status Settings shows. Returns the routine's new record and,
-// when the owner is to be told, {words, spell}; the spell is kept only once it is told.
+// One routine's turn. `job` carries the status Settings shows. Returns the routine's new record and, while a
+// spell lasts, its problem: what the repair item says, and `start`, which names the spell. Every day of a
+// spell returns it, so an item that could not be saved is filed the next day, and so is that of a spell
+// older versions told in the chat.
 export function routineFinding(job,prev={},{now,day,timezone}){
- const name=job.name||job.id,{error_run:_legacy,ok_at:_oldOk,failed_at:_oldFailure,...entry}=prev;
- if(pausedJob(job))return {entry,found:null};
+ const {error_run:_legacy,ok_at:_oldOk,failed_at:_oldFailure,...entry}=prev;
+ if(pausedJob(job))return {entry,problem:null};
  const ranAt=time(job.last_run_at),good=job.last_status==='ok'&&ranAt!==null,errored=job.last_status==='error';
  if(entry.spell&&good&&ranAt>(time(entry.spell.run)??0))delete entry.spell;
- // Hermes counts failures it recorded itself. Starting routines instead keep their actual consecutive
- // failures in the status sidecar, so two runs between daily checks still count as two.
- const twice=errored&&job.failure_streak>=2;
- if(entry.spell)return {entry,found:null};
- let kind=null,missedAt=null;
- if(errored){if(twice&&!AI_SIGN_IN.test(String(job.last_error||'')))kind='failing';}
- else if((missedAt=missed(job,{now,day,timezone}))!==null)kind='missed';
- if(!kind)return {entry,found:null};
- const sentences=[kind==='missed'?`"${name}" did not run when it was due ${when(missedAt,timezone)}.`:`"${name}" failed its last two runs${errorWords(job.last_error)?': '+errorWords(job.last_error):''}.`];
- sentences.push(kind==='missed'?'It runs again at its next time.':'It tries again at its next time.');
- return {entry,found:{words:sentences.join(' '),spell:{kind,since:day,run:job.last_run_at||null}}};
+ const missedAt=errored?null:missed(job,{now,day,timezone});
+ // A failure the routine's own script recorded counts from its first run, as its script files it. For any
+ // other, Hermes' count of failures in a row decides, from the second.
+ const kind=errored?(job.failing_since||job.failure_streak>=2?'failing':null):missedAt!==null?'missed':null;
+ if(!entry.spell&&kind)entry.spell={kind,since:day,run:job.last_run_at||null};
+ if(!entry.spell)return {entry,problem:null};
+ const {spell}=entry;
+ return {entry,problem:{kind:spell.kind,start:spell.kind==='failing'&&job.failing_since||spell.run||spell.since,run:spell.run,
+  error:missedAt!==null?`It was due ${when(missedAt,timezone)}.`:errorWords(job.last_error)||'No reason was recorded.',
+  ...(spell.kind==='missed'&&missedAt!==null?{missed_at:new Date(missedAt).toISOString()}:{})}};
 }
+
+// The repair items to write: a problem files its spell's item, unless that spell had one or the routine
+// has one open; a good run closes the items the routine had open before it.
+const CLOSED=['verified','cancelled'];
+export const isOpen=item=>!item.removed_at&&!CLOSED.includes(item.state);
+const routineItems=(store,options)=>store.list('work_items',options).filter(w=>w.kind==='repair'&&w.routine);
+function repairRecords(store,changes){
+ const items=routineItems(store,{removed:true});
+ return changes.flatMap(({routine,name,job_id,problem,ran})=>{
+  const open=items.filter(w=>w.routine===routine&&isOpen(w));
+  if(!problem)return open.filter(w=>time(ran)>(time(w.last_run_at)??time(w.created_at))).map(w=>({id:w.id,state:'verified',evidence:'Its run of '+ran+' worked'}));
+  const id='repair-routine-'+hash([routine,problem.start]).slice(0,24);
+  if(open.length||items.some(w=>w.id===id))return [];
+  return [{id,kind:'repair',title:`The routine "${name}" ${problem.kind==='missed'?'did not run when it was due':'failed'}`,state:'needs_review',job_id,routine,last_run_at:problem.run,...(problem.missed_at?{missed_at:problem.missed_at}:{}),error:problem.error,check:'The routine runs again and works',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3}];
+ });
+}
+// Writes them in one turn at the writer lock, looked up again inside it, so two writers never file two.
+export function settleRepairs(store,changes,{waitMs=NIGHTLY_LOCK_WAIT_MS}={}){
+ if(!repairRecords(store,changes).length)return [];
+ return store.withLock(()=>repairRecords(store,changes).map(record=>store.saveUnderLock('work_items',record)),{waitMs});
+}
+// One starting routine, from the status its script has just recorded (scripts/background-report.mjs, repair).
+export function settleRoutine(store,{home,key,jobs=hermesJobs(home)}){
+ const routine=STARTING_ROUTINES.find(r=>r.key===key),run=recordedRun(home,key);
+ if(!routine||!run)return [];
+ const job=jobs.find(j=>j.script===routine.script);
+ return settleRepairs(store,[{routine:key,name:job?.name||routine.name,job_id:job?.id||key,
+  ...(run.failed?{problem:{kind:'failing',start:run.failing_since,run:run.at,error:errorWords(run.error)}}:{ran:run.at})}]);
+}
+// When each routine with an open item missed its time, for its row in Settings > Routines: {<job id>: time}.
+export const missedRuns=store=>Object.fromEntries(routineItems(store).filter(w=>w.missed_at&&isOpen(w)).map(w=>[w.job_id,w.missed_at]));
 
 function readRecord(store){
  try{const data=JSON.parse(fs.readFileSync(path.join(store.state,ROUTINES_RECORD_FILE),'utf8'));if(data&&typeof data.routines==='object'&&data.routines&&!Array.isArray(data.routines))return data.routines;}catch{}
  return {};
 }
 
-// Reads the jobs list, tells the owner of everything newly found in one message, and writes the record.
-// Throws after writing it when the message could not be queued; a routine found this time keeps the entry it had before, so the next run finds it again and tells it.
-export function checkRoutines({store,home,day,timezone,now=()=>new Date(),jobs=hermesJobs(home)}){
- const before=readRecord(store),routines={},found=[],own=readNotebookRoutines(store).jobs.find(j=>j.key==='connection-check')?.id;
+// Reads the jobs list, writes the record and files or closes the repair items. While another program writes
+// the workspace for longer than the wait, they are left to the next check, which finds them in the record and
+// in the routines' statuses again; any other failure is thrown.
+export function checkRoutines({store,home,day,timezone,now=()=>new Date(),jobs=hermesJobs(home),waitMs}){
+ const before=readRecord(store),routines={},changes=[],own=readNotebookRoutines(store).jobs.find(j=>j.key==='connection-check')?.id;
  for(const job of jobs){
   if(!job.id||job.id===own||job.script===CONNECTION_SCRIPT)continue;
-  // A brief that could not be written tells the person itself, in its own language (ticket 17), and its
-  // run ends delivered, so its kept failure is not told again here; a brief that missed its time still is.
-  const shown={...job,hermes_status:job.last_status,...(job.script===BRIEF_SCRIPT?{}:routineStatus(home,job))};
-  const result=routineFinding(shown,before[job.id],{now:now().getTime(),day,timezone});
-  routines[job.id]=result.entry;
-  if(result.found)found.push({id:job.id,...result.found});
- }
- let failed=false;
- if(found.length){
-  const sentences=found.map(f=>f.words),text=found.length>1?'Some of your routines did not run right: '+sentences.join(' '):sentences[0];
-  const id=`${CONNECTION_NOTICE_PREFIX}routines-${day}-${hash(found.map(f=>f.id+f.spell.since+f.spell.run).sort().join('|')).slice(0,12)}`;
-  try{tellOwner(store,{id,text,about:'Routines of yours that did not run right',facts:sentences});for(const f of found)routines[f.id].spell=f.spell;}
-  catch{failed=true;for(const f of found){if(before[f.id]){const {error_run:_legacy,ok_at:_oldOk,failed_at:_oldFailure,...prior}=before[f.id];routines[f.id]=prior;}else delete routines[f.id];}}
+  // A brief that could not be written files its own repair item (scripts/morning-brief.mjs) and its run ends
+  // delivered, so its kept failure is not filed again here; a brief that missed its time still is.
+  const shown={...job,...(job.script===BRIEF_SCRIPT?{}:routineStatus(home,job))};
+  const {entry,problem}=routineFinding(shown,before[job.id],{now:now().getTime(),day,timezone});
+  routines[job.id]=entry;
+  // A starting routine keeps its key when Hermes' job is made again under another id.
+  const routine={routine:STARTING_ROUTINES.find(r=>r.script===job.script)?.key||job.id,name:job.name||job.id,job_id:job.id};
+  if(problem)changes.push({...routine,problem});
+  else if(shown.last_status==='ok')changes.push({...routine,ran:job.last_run_at});
  }
  atomic(path.join(store.state,ROUTINES_RECORD_FILE),JSON.stringify({routines},null,2)+'\n');
- if(failed)throw new Error('The routines notice could not be queued');
- return {routines,told:found.map(f=>f.id)};
+ let saved=[];
+ try{saved=settleRepairs(store,changes,{waitMs});}catch(error){if(error?.code!=='WRITER_BUSY')throw error;}
+ return {routines,saved:saved.map(r=>r.id)};
 }

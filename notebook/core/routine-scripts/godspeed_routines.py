@@ -9,16 +9,15 @@ Each routine runs the original programs of the mission control, never a copy of 
 
   decide      mc-decide, the daily round's morning choice (the next-action recipe). Prints the
               decision's one line for the person, or nothing when there is nothing for them or
-              when a morning brief still to come today will open with that line. A round that
-              did not finish says so in one line, the way any other line reaches the person.
-              When no morning brief runs today it also lists the steps going out unless the
-              person says stop, and marks exactly those as shown (mc-work announce).
+              when a morning brief still to come today will open with that line. When no morning
+              brief runs today it also lists the steps going out unless the person says stop, and
+              marks exactly those as shown (mc-work announce).
   research    mc-research, the nightly research on every adopted goal (the goal-research recipe),
               at 00:15 with a two-hour budget, before the morning choice. It prints nothing: a
               night that fell short leaves its own gap file in the goal's research folder.
   work        mc-work-run, the daily round's work (the work-item recipe). Prints one sentence for
-              each finished piece the person will open, one for each step that went out on a
-              kind of step they allowed once, one for each piece whose check failed, or nothing.
+              each finished piece the person will open and one for each step that went out on a
+              kind of step they allowed once, or nothing.
   brief       the notebook's own morning briefing (notebook/scripts/morning-brief.mjs, core/briefing.mjs):
               saved in the notebook as "Your morning briefing" and printed, with the Charm Challenge
               line and without a sentence that breaks the person's writing rules; nothing when the
@@ -68,12 +67,13 @@ name the routine that really sends it.
 Printing nothing is Hermes' silence: nothing is sent and no note is saved. A failure exits non-zero
 with one plain sentence, which the notebook's Routines list shows as the last run.
 
-A daily round that went wrong is not such a failure (9 October 2026, a live run: the morning choice
-ran out of time, a work item failed its check, and both reached nobody, because a failed script
-reaches only the Routines list). Its one plain sentence is printed like any other line, so it
-reaches the person the way their lines do (a note in "From your routines" on a computer, Telegram
-on a server), and it is kept in godspeed-routines-status.json beside Hermes' own record, from which
-the Routines list still says that the run failed (starting-routines.mjs, routineStatus).
+A starting routine that went wrong (the morning choice, the work, the research, the talk preparation)
+is not such a failure: its run ends well and prints nothing about it, because the person's chat gets
+results and questions they can act on, never a report that something of ours failed (23 December
+2026, #1618; from 9 October 2026 it printed its sentence). Its one plain sentence is kept in
+godspeed-routines-status.json beside Hermes' own record, from which the Routines list still says that
+the run failed (starting-routines.mjs, routineStatus), and it becomes one repair item in the notebook,
+which the routine's next good run closes (remember, routine-check.mjs).
 
 A routine that has a promise in work/promises/ (a line ROUTINE: <kind>, which setup writes when it
 makes the routine) leaves the person's date in routines/ran/<kind>.txt after every run that ended
@@ -190,14 +190,16 @@ def read(p):
         return ""
 
 
+def last_line(result):
+    """The last line a program printed: the technical words of a failure, or ""."""
+    lines = [l for l in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines() if l.strip()] if result is not None else []
+    return lines[-1].strip()[:300] if lines else ""
+
+
 def fail(sentence, result=None):
-    detail = ""
-    if result is not None:
-        lines = [l for l in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines() if l.strip()]
-        if lines:
-            detail = "\n" + lines[-1].strip()[:300]
+    detail = last_line(result)
     # The sentence first, on a line of its own: it is what Settings > Routines shows.
-    sys.stderr.write(sentence + detail + "\n")
+    sys.stderr.write(sentence + ("\n" + detail if detail else "") + "\n")
     sys.exit(1)
 
 
@@ -206,9 +208,11 @@ STATUS = "godspeed-routines-status.json"
 FAILED_THIS_RUN = False
 
 
-def remember(c, kind, failed=None):
-    """What this run of a daily-round routine came to, beside Hermes' own record: the Routines list
-    shows a run that printed its failure as failed (starting-routines.mjs, routineStatus)."""
+def remember(c, kind, failed=None, detail=""):
+    """What this run of a starting routine came to, beside Hermes' own record: the Routines list shows a
+    run that failed as failed (starting-routines.mjs, routineStatus). A failure, and the first good run
+    after one, is then handed to the notebook, which files or closes the routine's repair item from this
+    record. The morning brief files its own (scripts/morning-brief.mjs)."""
     global FAILED_THIS_RUN
     if failed:
         FAILED_THIS_RUN = True
@@ -228,8 +232,13 @@ def remember(c, kind, failed=None):
     streak = previous.get("failure_streak")
     if not isinstance(streak, int) or streak < 0:
         streak = 1 if previous.get("failed") else 0
-    status[kind] = {"at": datetime.now(timezone.utc).isoformat(), "failed": failed,
-                    "failure_streak": streak + 1 if failed else 0}
+    now = datetime.now(timezone.utc).isoformat()
+    status[kind] = {"at": now, "failed": failed, "failure_streak": streak + 1 if failed else 0}
+    if failed:
+        # When this row of failures began names its one repair item; an old record has only its own time.
+        status[kind]["failing_since"] = (previous.get("failing_since") or previous.get("at") or now) if previous.get("failed") else now
+        if detail:
+            status[kind]["detail"] = detail
     try:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -237,17 +246,23 @@ def remember(c, kind, failed=None):
         os.replace(tmp, path)
     except OSError:
         pass
+    if kind != "brief" and (failed or previous.get("failed")):
+        settle_repair(c, kind)
 
 
-def tell(c, kind, sentence, result=None):
-    """A daily round that went wrong: one plain sentence for the person, printed like any line of
-    theirs, and kept as this run's failure. The detail stays in the run's own files."""
-    if result is not None:
-        lines = [l for l in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines() if l.strip()]
-        if lines:
-            sys.stderr.write(lines[-1].strip()[:300] + "\n")
-    remember(c, kind, sentence)
-    return sentence
+def settle_repair(c, kind):
+    """The routine's repair item, filed or closed from the status just recorded (notebook/core/
+    routine-check.mjs, settleRoutine). It never fails or delays the routine for long: when the notebook is
+    busy or the program fails, the daily connection check does the same from the same status."""
+    if not c.get("reports"):
+        return
+    try:
+        r = report_program(c, environment(c, today(c)), ["repair", "--routine", kind], "", 120)
+        problem = last_line(r) if r.returncode != 0 else ""
+    except Exception as error:
+        problem = str(error)[:300]
+    if problem:
+        sys.stderr.write("the repair item is left to the daily connection check: " + problem + "\n")
 
 
 SILENT = re.compile(r"^\[?\s*silent\s*\]?$|^no[_ ]reply$", re.I)
@@ -436,21 +451,14 @@ def brief_today(c, day):
     return ran, later
 
 
-def told_today(c, kind, day, sentence):
-    """Whether this very sentence already reached the person today (a second run by hand, a
-    catch-up after the computer slept): a failure is said once a day, like any line."""
-    try:
-        with open(os.path.join(c["home"], STATUS), encoding="utf-8") as f:
-            last = (json.load(f) or {}).get(kind) or {}
-    except Exception:
-        return False
-    return last.get("failed") == sentence and local_day(last.get("at"), c) == day
-
-
-def went_wrong(c, kind, day, sentence, result=None):
-    already = told_today(c, kind, day, sentence)
-    tell(c, kind, sentence, result)
-    return "" if already else sentence
+def went_wrong(c, kind, sentence, result=None):
+    """A starting routine that went wrong: the plain sentence and the program's last line are kept as this
+    run's failure, for Settings > Routines and the repair item. Returns what the chat gets: nothing."""
+    detail = last_line(result)
+    if detail:
+        sys.stderr.write(detail + "\n")
+    remember(c, kind, sentence, detail)
+    return ""
 
 
 def goal_title(c, goal):
@@ -532,7 +540,7 @@ def decide(c):
 def choose(c, day, env):
     shell = bash()
     if not shell:
-        return went_wrong(c, "decide", day, "The daily round needs Git Bash on this computer, and it was not found, so nothing was decided today.")
+        return went_wrong(c, "decide", "The daily round needs Git Bash on this computer, and it was not found, so nothing was decided today.")
     rundir = os.path.join(c["root"], "routines", "next-action", day)
     names = [os.path.join(rundir, "answer.txt"), os.path.join(rundir, "answer-moves.txt")]
     stamp = lambda p: os.stat(p).st_mtime_ns if os.path.isfile(p) else None
@@ -540,10 +548,10 @@ def choose(c, day, env):
     try:
         r = run([shell, posix(os.path.join(c["tools"], "mc-decide")), "--godspeed", posix(c["root"]), "--date", day], c, env)
     except subprocess.TimeoutExpired:
-        return went_wrong(c, "decide", day, "This morning's daily round took longer than its hour and was stopped, so nothing was decided today.")
+        return went_wrong(c, "decide", "This morning's daily round took longer than its hour and was stopped, so nothing was decided today.")
     decision = read(os.path.join(rundir, "decision.md"))
     if not decision.strip() or "did not finish and wrote no record of its own" in decision:
-        return went_wrong(c, "decide", day, "This morning's daily round did not finish, so nothing was decided today.", r)
+        return went_wrong(c, "decide", "This morning's daily round did not finish, so nothing was decided today.", r)
     remember(c, "decide")
     # Only an answer this run wrote: a day already decided (a catch-up after the computer slept,
     # a second run by hand) was said already, and is never said twice.
@@ -564,20 +572,20 @@ def research(c):
     """The nightly goal research: mc-research for every adopted goal that is due, within two hours.
     It only reads pages and writes files, so it never says anything; a night that fell short (a
     goal that did not fit, a check that failed) is a gap file in the goal's own research folder
-    and is read by the morning choice. Only a run that could not start is said."""
+    and is read by the morning choice."""
     day = today(c)
     env = environment(c, day)
     shell = bash()
     if not shell:
-        return went_wrong(c, "research", day, "The nightly goal research needs Git Bash on this computer, and it was not found, so no goal was researched tonight.")
+        return went_wrong(c, "research", "The nightly goal research needs Git Bash on this computer, and it was not found, so no goal was researched tonight.")
     try:
         r = run([shell, posix(os.path.join(c["tools"], "mc-research")), "--godspeed", posix(c["root"]), "--date", day,
                  "--budget-minutes", str(RESEARCH_MINUTES)], c, env, timeout=RESEARCH_MINUTES * 60 + 900)
     except subprocess.TimeoutExpired:
-        return went_wrong(c, "research", day, "Tonight's goal research took longer than its time and was stopped.")
+        return went_wrong(c, "research", "Tonight's goal research took longer than its time and was stopped.")
     # 2 and 3 mean it never started.
     if r.returncode in (2, 3):
-        return went_wrong(c, "research", day, "The nightly goal research could not start tonight.", r)
+        return went_wrong(c, "research", "The nightly goal research could not start tonight.", r)
     # 1 is a night that fell short on some goals (each says so in its own research folder): shown
     # as failed in the Routines list, with one plain sentence, but nothing is printed to the reader.
     if r.returncode != 0:
@@ -610,21 +618,20 @@ def coach_prep(c):
     """The coaching talk preparation: mc-coach-prep prepares each talk of today or tomorrow that has
     no ready preparation, with the coach-prep recipe, within two hours. It only reads and writes
     the talks' own preparation files, so it never says anything; a talk it could not prepare is in
-    its summary (routines/coach-prep/<date>/summary.txt) and opens from its brief as before. Only a
-    run that could not start is said."""
+    its summary (routines/coach-prep/<date>/summary.txt) and opens from its brief as before."""
     day = today(c)
     env = environment(c, day)
     shell = bash()
     if not shell:
-        return went_wrong(c, "coach-prep", day, "The coaching talk preparation needs Git Bash on this computer, and it was not found, so no talk was prepared tonight.")
+        return went_wrong(c, "coach-prep", "The coaching talk preparation needs Git Bash on this computer, and it was not found, so no talk was prepared tonight.")
     try:
         r = run([shell, posix(os.path.join(c["tools"], "mc-coach-prep")), "--godspeed", posix(c["root"]), "--date", day,
                  "--budget-minutes", str(PREP_MINUTES)], c, env, timeout=PREP_MINUTES * 60 + 900)
     except subprocess.TimeoutExpired:
-        return went_wrong(c, "coach-prep", day, "Tonight's coaching talk preparation took longer than its time and was stopped.")
+        return went_wrong(c, "coach-prep", "Tonight's coaching talk preparation took longer than its time and was stopped.")
     # 2 and 3 mean it never started.
     if r.returncode in (2, 3):
-        return went_wrong(c, "coach-prep", day, "The coaching talk preparation could not start tonight.", r)
+        return went_wrong(c, "coach-prep", "The coaching talk preparation could not start tonight.", r)
     # 1 is a talk that could not be prepared or did not fit the time: shown as failed in the
     # Routines list, with one plain sentence, and nothing is printed to the person.
     if r.returncode != 0:
@@ -649,18 +656,18 @@ def work(c):
     env = environment(c, day)
     shell = bash()
     if not shell:
-        return went_wrong(c, "work", day, "The daily round's work needs Git Bash on this computer, and it was not found, so nothing was worked on today.")
+        return went_wrong(c, "work", "The daily round's work needs Git Bash on this computer, and it was not found, so nothing was worked on today.")
     try:
         r = run([shell, posix(os.path.join(c["tools"], "mc-work-run")), "--godspeed", posix(c["root"]), "--date", day, "--budget", "1200"], c, env)
     except subprocess.TimeoutExpired:
-        return went_wrong(c, "work", day, "The daily round's work took longer than its hour and was stopped.")
+        return went_wrong(c, "work", "The daily round's work took longer than its hour and was stopped.")
     # Exit 4 (since 11 October 2026) is a run that went through in which an assistant did not
-    # finish an item; that item is said below like any other that could not be finished. Only
+    # finish an item; that item is kept below like any other that could not be finished. Only
     # 1 to 3 mean the work never started.
     if r.returncode not in (0, 4):
-        return went_wrong(c, "work", day, "The daily round's work could not start today.", r)
-    # A piece whose check failed, or that could not be finished, is said too, in one line each
-    # (9 October 2026: a failed check reached nobody). The detail is on the item in the register.
+        return went_wrong(c, "work", "The daily round's work could not start today.", r)
+    # A piece whose check failed, or that could not be finished, is this run's failure, in one sentence each
+    # for Settings > Routines and the repair item. The detail is on the item in the register.
     unfinished = []
     taken = dict(re.findall(r"^\S+ (\S+) taken \([^)\n]*\): (.+)$", r.stdout, re.M))
     for item in dict.fromkeys(re.findall(r"^\S+ (\S+) (?:attempted, not verified|failed:)", r.stdout, re.M)):
@@ -685,7 +692,7 @@ def work(c):
         if not lines:
             continue
         said.append(lines[-1][4:].strip() + link)
-    return "\n".join(said + unfinished)
+    return "\n".join(said)
 
 
 DUE_TAGS = ("RUNNING OUT", "SOON", "ON THE WAY", "PLENTY OF TIME", "NOT YET", "AIMING FOR",
@@ -772,16 +779,16 @@ def brief(c):
         if r.returncode == 0:
             return delivered_brief(c, day, r.stdout)
         if r.returncode == BRIEF_FAILED:
-            return brief_failed(c, day, r, kind)
+            return brief_failed(c, r, kind)
         kind, last = "failed", r
     log_last_line(last)
     try:
         k = run([c["node"], c["brief"], "--routine-status", "--without-ai", kind], c, env, timeout=BRIEF_WITHOUT_AI_LIMIT)
     except Exception:
-        return brief_failed(c, day, None, kind)
+        return brief_failed(c, None, kind)
     if k.returncode == 0:
         return delivered_brief(c, day, k.stdout)
-    return brief_failed(c, day, k, kind)
+    return brief_failed(c, k, kind)
 
 
 def delivered_brief(c, day, stdout):
@@ -799,12 +806,12 @@ def log_last_line(result):
         sys.stderr.write(lines[-1].strip()[:300] + "\n")
 
 
-def brief_failed(c, day, result, kind="failed"):
+def brief_failed(c, result, kind="failed"):
     """Nothing could be built today: nothing goes to the chat, and the run is kept as failed with the
-    sentence Settings, Routines shows (once a day, like every routine's failure)."""
+    sentence Settings, Routines shows."""
     log_last_line(result)
     sentence = brief_words(c, "failure." + kind) or BRIEF_FALLBACK.get(kind) or BRIEF_FALLBACK["failed"]
-    went_wrong(c, "brief", day, sentence)
+    remember(c, "brief", sentence)
     return ""
 
 
@@ -1191,16 +1198,20 @@ def mark_said(n, said_file):
     os.replace(tmp, said_file)
 
 
+def report_program(c, env, args, stdin, timeout):
+    """One run of the notebook's notebook/scripts/background-report.mjs."""
+    return subprocess.run([c["node"], c["reports"]] + args + ["--godspeed", c["root"], "--home", c["home"]], cwd=c["root"], env=env,
+                          input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+
 def reports(c, env, args, stdin, timeout):
     """core/background-reports.mjs through its script (notebook/scripts/background-report.mjs): its
     stdout, or None where no script is configured. A message that could not be recorded does not go
     out: a run that fails says so and the notice stays unsaid."""
-    script = c.get("reports")
-    if not script:
+    if not c.get("reports"):
         return None
     try:
-        r = subprocess.run([c["node"], script] + args + ["--godspeed", c["root"], "--home", c["home"]], cwd=c["root"], env=env,
-                           input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        r = report_program(c, env, args, stdin, timeout)
     except Exception:
         fail("What was sent to you could not be recorded in your notebook.")
     if r.returncode != 0:

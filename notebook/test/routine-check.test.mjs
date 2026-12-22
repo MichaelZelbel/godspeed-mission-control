@@ -1,49 +1,54 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
-import {readNotices} from '../core/notices.mjs';import {CONNECTION_NOTICE_PREFIX} from '../core/connection-names.mjs';
+import {readNotices} from '../core/notices.mjs';
 import {checkRoutines,routineFinding} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';
+import {QueryService} from '../core/query.mjs';import {routineRow} from '../ui/src/local/routine-row.mjs';
 import {STARTING_ROUTINES} from '../core/starting-routines.mjs';import {calendarCron} from '../core/routine-times.mjs';
 
 for(const key of Object.keys(process.env))if(/^(GODSPEED_|HERMES_)/.test(key))delete process.env[key];
 
-// "YOUR ROUTINES" IN THE DAILY CONNECTION CHECK (#239). The clock and the jobs list are made up.
+// "YOUR ROUTINES" IN THE DAILY CONNECTION CHECK (#239): one repair item per routine and spell, and nothing in
+// the chat (#1618). The clock and the jobs list are made up.
 const NOW=Date.parse('2026-11-05T05:00:00Z'),DAY='2026-11-05',ago=h=>new Date(NOW-h*3600000).toISOString(),ahead=h=>ago(-h);
 const fixture=t=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-routine-check-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));installStarter(root);const home=path.join(root,'hermes');fs.mkdirSync(home);return {root,home,store:new Store(root,{device:'pc'})};};
 const daily=(id,over={})=>({id,name:'Routine '+id,enabled:true,schedule:{kind:'cron',expr:'0 23 * * *'},created_at:ago(500),last_run_at:ago(30),last_status:'ok',next_run_at:ahead(18),...over});
 const failing=(id,streak,over={})=>daily(id,{last_run_at:ago(5),last_status:'error',last_error:'Traceback\nstderr:\nthe backup disk is full',next_run_at:ahead(19),failure_streak:streak,...over});
 const check=(f,jobs)=>checkRoutines({store:f.store,home:f.home,day:DAY,timezone:'UTC',now:()=>new Date(NOW),jobs});
-const said=f=>readNotices(f.store);
+// The repair items, oldest first; every look also proves that nothing was queued for the chat.
+const filed=f=>{assert.deepEqual(readNotices(f.store),[],'nothing goes to the chat');return f.store.list('work_items').filter(w=>w.kind==='repair').sort((a,b)=>a.created_at.localeCompare(b.created_at));};
+const open=f=>filed(f).filter(w=>w.state!=='verified');
 
-test('a daily routine last run 30 hours ago is told once, and 20 hours ago says nothing',t=>{
- const f=fixture(t);
- check(f,[daily('late'),daily('fine',{schedule:{kind:'cron',expr:'0 9 * * *'},last_run_at:ago(20),next_run_at:ahead(4)})]);
- const [n,...rest]=said(f);assert.equal(rest.length,0);
- assert.ok(n.id.startsWith(CONNECTION_NOTICE_PREFIX));assert.match(n.text,/"Routine late" did not run when it was due Wednesday 4 November at 23:00/);assert.ok(!/Routine fine/.test(n.text));
- assert.ok(n.about&&n.facts.length===1);
- check(f,[daily('late'),daily('fine',{schedule:{kind:'cron',expr:'0 9 * * *'},last_run_at:ago(20),next_run_at:ahead(4)})]);assert.equal(said(f).length,1,'the same spell is not told again');
+test('a daily routine last run 30 hours ago gets one repair item, and 20 hours ago none',t=>{
+ const f=fixture(t),jobs=()=>[daily('late'),daily('fine',{schedule:{kind:'cron',expr:'0 9 * * *'},last_run_at:ago(20),next_run_at:ahead(4)})];
+ check(f,jobs());
+ const [item,...rest]=filed(f);assert.equal(rest.length,0);
+ assert.equal(item.title,'The routine "Routine late" did not run when it was due');assert.equal(item.error,'It was due Wednesday 4 November at 23:00.');
+ assert.equal(item.missed_at,'2026-11-04T23:00:00.000Z');assert.equal(item.job_id,'late');assert.equal(item.state,'needs_review');
+ assert.equal(item.check,'The routine runs again and works');assert.equal(item.allowed_action,'inspect-and-retry');
+ check(f,jobs());assert.equal(filed(f).length,1,'the same spell files no second item');
 });
 
 test('a first run is quiet until an occurrence after it was made is overdue',()=>{
  for(const schedule of [{kind:'cron',expr:'0 23 * * *'},{kind:'interval',minutes:1440}]){
   const job=daily('first',{schedule,created_at:'2026-11-04T23:30:00Z',last_run_at:null,last_status:null,next_run_at:'2026-11-05T23:00:00Z'});
-  assert.equal(routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'}).found,null);
+  assert.equal(routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'}).problem,null);
  }
 });
 
 test('a quarter-hourly starting routine reports its latest missed occurrence',()=>{
  const job=daily('stepped',{schedule:{kind:'cron',expr:'*/15 * * * *'},last_run_at:'2026-11-05T03:30:00Z',next_run_at:'2026-11-05T05:15:00Z'});
- const {found}=routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'});
- assert.match(found.words,/Thursday 5 November at 04:45/);
+ const {problem}=routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'});
+ assert.match(problem.error,/Thursday 5 November at 04:45/);
 });
 
-test('an unsupported Hermes cron does not create a missed-run notice',()=>{
+test('an unsupported Hermes cron does not create a missed-run item',()=>{
  const job=daily('custom-month',{schedule:{kind:'cron',expr:'0 9 * 1 *'},last_run_at:'2025-01-09T09:00:00Z',next_run_at:'2027-01-09T09:00:00Z'});
- assert.equal(routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'}).found,null);
+ assert.equal(routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'}).problem,null);
 });
 
 test('an interval routine uses its own recurrence',()=>{
  const job=daily('interval',{schedule:{kind:'interval',minutes:15},last_run_at:'2026-11-05T04:30:00Z',next_run_at:'2026-11-05T05:15:00Z'});
- assert.match(routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'}).found.words,/Thursday 5 November at 04:45/);
+ assert.match(routineFinding(job,{},{now:NOW,day:DAY,timezone:'UTC'}).problem.error,/Thursday 5 November at 04:45/);
 });
 
 test('every cron schedule Godspeed emits has a prior occurrence',()=>{
@@ -54,7 +59,7 @@ test('every cron schedule Godspeed emits has a prior occurrence',()=>{
  ];
  for(const [index,expr] of [...STARTING_ROUTINES.map(r=>r.schedule),...settings.map(calendarCron)].entries()){
   const job=daily('emitted-'+index,{schedule:{kind:'cron',expr},last_run_at:ago(500),next_run_at:ahead(1)});
-  assert.ok(routineFinding(job,{},{now:Date.parse('2026-11-05T00:10:00Z'),day:DAY,timezone:'UTC'}).found,expr);
+  assert.ok(routineFinding(job,{},{now:Date.parse('2026-11-05T00:10:00Z'),day:DAY,timezone:'UTC'}).problem,expr);
  }
 });
 
@@ -65,52 +70,53 @@ test('weekday, month-day, and six-field Hermes schedules use only their own occu
   daily('month-day',{schedule:{kind:'cron',expr:'0 9 1 * *'},last_run_at:'2026-11-01T09:00:00Z',next_run_at:'2026-12-01T09:00:00Z'}),
   daily('seconds',{schedule:{kind:'cron',expr:'0 9 * * 1 30'},last_run_at:'2026-11-02T09:00:30Z',next_run_at:'2026-11-09T09:00:30Z'}),
  ];
- for(const job of jobs)assert.equal(routineFinding(job,{},{now,day:DAY,timezone:'UTC'}).found,null,job.id);
+ for(const job of jobs)assert.equal(routineFinding(job,{},{now,day:DAY,timezone:'UTC'}).problem,null,job.id);
  const missed=daily('seconds-late',{schedule:{kind:'cron',expr:'0 9 * * 1 30'},last_run_at:'2026-10-26T09:00:30Z',next_run_at:'2026-11-09T09:00:30Z'});
- assert.match(routineFinding(missed,{},{now,day:DAY,timezone:'UTC'}).found.words,/Monday 2 November at 09:00/);
+ assert.match(routineFinding(missed,{},{now,day:DAY,timezone:'UTC'}).problem.error,/Monday 2 November at 09:00/);
 });
 
 test('a selected seconds field stays quiet through its grace boundary',()=>{
  const job=daily('seconds-grace',{schedule:{kind:'cron',expr:'0 9 * * 1 30'},last_run_at:'2026-10-26T09:00:30Z',next_run_at:'2026-11-09T09:00:30Z'});
- assert.equal(routineFinding(job,{},{now:Date.parse('2026-11-02T11:00:30Z'),day:'2026-11-02',timezone:'UTC'}).found,null);
- assert.match(routineFinding(job,{},{now:Date.parse('2026-11-02T11:00:31Z'),day:'2026-11-02',timezone:'UTC'}).found.words,/Monday 2 November at 09:00/);
+ assert.equal(routineFinding(job,{},{now:Date.parse('2026-11-02T11:00:30Z'),day:'2026-11-02',timezone:'UTC'}).problem,null);
+ assert.match(routineFinding(job,{},{now:Date.parse('2026-11-02T11:00:31Z'),day:'2026-11-02',timezone:'UTC'}).problem.error,/Monday 2 November at 09:00/);
 });
 
 test('a month-day schedule finds its previous date across a month without it',()=>{
  const job=daily('month-end',{schedule:{kind:'cron',expr:'0 9 31 * *'},last_run_at:'2025-12-31T09:00:00Z',next_run_at:'2026-03-31T09:00:00Z'});
- assert.match(routineFinding(job,{},{now:Date.parse('2026-03-01T12:00:00Z'),day:'2026-03-01',timezone:'UTC'}).found.words,/Saturday 31 January at 09:00/);
+ assert.match(routineFinding(job,{},{now:Date.parse('2026-03-01T12:00:00Z'),day:'2026-03-01',timezone:'UTC'}).problem.error,/Saturday 31 January at 09:00/);
 });
 
 test("a prior cron occurrence keeps the owner's non-UTC clock",()=>{
  const job=daily('berlin',{last_run_at:'2026-11-03T22:00:00Z',next_run_at:'2026-11-05T22:00:00Z'});
- const {found}=routineFinding(job,{},{now:NOW,day:DAY,timezone:'Europe/Berlin'});
- assert.match(found.words,/Wednesday 4 November at 23:00/);
+ const {problem}=routineFinding(job,{},{now:NOW,day:DAY,timezone:'Europe/Berlin'});
+ assert.match(problem.error,/Wednesday 4 November at 23:00/);
 });
 
 test('a daily local cron keeps its grace boundary through Berlin spring daylight saving',()=>{
  const job=daily('berlin-spring',{schedule:{kind:'cron',expr:'0 9 * * *'},last_run_at:'2026-03-28T08:00:00Z',next_run_at:'2026-03-30T07:00:00Z'}),ctx={day:'2026-03-29',timezone:'Europe/Berlin'};
- assert.equal(routineFinding(job,{},{...ctx,now:Date.parse('2026-03-29T09:00:00Z')}).found,null);
- assert.match(routineFinding(job,{},{...ctx,now:Date.parse('2026-03-29T09:00:01Z')}).found.words,/Sunday 29 March at 09:00/);
+ assert.equal(routineFinding(job,{},{...ctx,now:Date.parse('2026-03-29T09:00:00Z')}).problem,null);
+ assert.match(routineFinding(job,{},{...ctx,now:Date.parse('2026-03-29T09:00:01Z')}).problem.error,/Sunday 29 March at 09:00/);
 });
 
-test('one failure says nothing; two are told once with the error in plain words',t=>{
- const f=fixture(t);
- check(f,[failing('a',1)]);assert.equal(said(f).length,0);
- check(f,[failing('a',2,{last_run_at:ago(4)})]);
- assert.equal(said(f).length,1);assert.match(said(f)[0].text,/failed its last two runs: the backup disk is full/);assert.match(said(f)[0].text,/tries again/);
- check(f,[failing('a',3,{last_run_at:ago(3)})]);assert.equal(said(f).length,1,'the next check is silent');
+test('one failure files nothing; two file one item with the error beside a plain title, and no credentials',t=>{
+ const f=fixture(t),last_error='Script exited with code 1\nstderr:\nThe backup disk is full.\napi_key=made-up-secret-value';
+ check(f,[failing('a',1)]);assert.equal(filed(f).length,0);
+ check(f,[failing('a',2,{last_run_at:ago(4),last_error})]);
+ assert.equal(filed(f).length,1);assert.equal(filed(f)[0].title,'The routine "Routine a" failed');
+ assert.match(filed(f)[0].error,/^The backup disk is full\. /);assert.doesNotMatch(filed(f)[0].error,/made-up-secret|stderr/);
+ check(f,[failing('a',3,{last_run_at:ago(3)})]);assert.equal(filed(f).length,1,'the next failure is the same spell');
 });
 
 test('an unsupported cron still reports two failed runs',t=>{
  const f=fixture(t);
  check(f,[failing('unsupported',2,{schedule:{kind:'cron',expr:'0 9 * 1 *'}})]);
- assert.equal(said(f).length,1);assert.match(said(f)[0].text,/"Routine unsupported" failed its last two runs/);
+ assert.deepEqual(filed(f).map(w=>w.title),['The routine "Routine unsupported" failed']);
 });
 
 test('without a failure streak, two errored runs seen at different checks are not taken for consecutive',t=>{
  const f=fixture(t),bare=over=>{const j=failing('a',0,over);delete j.failure_streak;return j;};
  check(f,[bare()]);check(f,[bare({last_run_at:ago(1)})]);
- assert.equal(said(f).length,0,'a good run may have come between them');
+ assert.equal(filed(f).length,0,'a good run may have come between them');
 });
 
 // A daily-round routine: Hermes records the run as good and godspeed-routines-status.json says it failed.
@@ -120,89 +126,98 @@ const round=(f,now,failed,failure_streak=failed?1:0)=>{
  return job;
 };
 
-test('two sidecar failures before one daily check are told together',t=>{
- const f=fixture(t),job=daily('work',{script:'godspeed-daily-round-work.py',last_run_at:'2026-11-04T16:00:00Z',next_run_at:'2026-11-05T10:00:00Z'});
- fs.writeFileSync(path.join(f.home,'godspeed-routines-status.json'),JSON.stringify({work:{failed:'the work item did not pass its check',at:job.last_run_at,failure_streak:2}}));
- check(f,[job]);
- assert.equal(said(f).length,1);assert.match(said(f)[0].text,/"Routine work" failed its last two runs: the work item did not pass its check/);
-});
-
-test('a failure only the status record shows is told at its second run, once, across days',t=>{
+test('a failure its own script recorded is one item from its first run, across days, until a good run closes it',t=>{
  const f=fixture(t),on=(day,now,failed,failure_streak)=>checkRoutines({store:f.store,home:f.home,day,timezone:'UTC',now:()=>new Date(now),jobs:[round(f,now,failed,failure_streak)]});
- const next=NOW+24*3600000,after=NOW+48*3600000,later=NOW+72*3600000;
- on(DAY,NOW,true,1);assert.equal(said(f).length,0,'one failed run says nothing');
- on('2026-11-06',next,true,2);assert.equal(said(f).length,1);assert.match(said(f)[0].text,/failed its last two runs: the goal file is damaged/);
- on('2026-11-07',after,true,3);assert.equal(said(f).length,1,'the same spell is not told on a later day');
- on('2026-11-08',later,false);assert.equal(said(f).length,1,'a good run closes it');
- on('2026-11-09',later+24*3600000,true,1);assert.equal(said(f).length,1,'a first failure after the good run says nothing');
- on('2026-11-10',later+48*3600000,true,2);assert.equal(said(f).length,2,'the second failure of a new spell is told');
+ const dayAfter=n=>NOW+n*24*3600000;
+ on(DAY,NOW,true,1);
+ const [first]=filed(f);assert.equal(first.title,'The routine "Routine round" failed');assert.equal(first.error,'the goal file is damaged');assert.equal(first.routine,'decide');assert.equal(first.job_id,'round');
+ on('2026-11-06',dayAfter(1),true,2);on('2026-11-07',dayAfter(2),true,3);
+ assert.deepEqual(filed(f).map(w=>w.id),[first.id],'the same spell files no second item on a later day');
+ on('2026-11-08',dayAfter(3),false);
+ assert.deepEqual(filed(f).map(w=>w.state),['verified'],'a good run closes it');assert.match(filed(f)[0].evidence,/^Its run of 2026-11-0\dT.* worked$/);
+ on('2026-11-09',dayAfter(4),true,1);assert.equal(filed(f).length,2,'a failure after the good run is a new spell');assert.equal(open(f).length,1);
 });
 
-test('a notice that could not be queued is told at the next check, also for a failure only the status record shows',t=>{
- const f=fixture(t),on=(day,now,failure_streak)=>checkRoutines({store:f.store,home:f.home,day,timezone:'UTC',now:()=>new Date(now),jobs:[round(f,now,true,failure_streak)]});
- const next=NOW+24*3600000,after=NOW+48*3600000,notices=path.join(f.store.state,'notices.json');
- on(DAY,NOW,1);
- fs.mkdirSync(notices,{recursive:true});
- assert.throws(()=>on('2026-11-06',next,2),/could not be queued/);
- fs.rmSync(notices,{recursive:true});
- on('2026-11-06',next,2);assert.equal(said(f).length,1);
+test('an item the store was too busy for is filed by the next check, and so is a closing',t=>{
+ const f=fixture(t),busy=()=>{const lock=path.join(f.store.state,'workspace.lock');fs.writeFileSync(lock,JSON.stringify({pid:process.ppid,token:'held',at:new Date().toISOString()}));return ()=>fs.rmSync(lock);};
+ const on=(day,jobs)=>checkRoutines({store:f.store,home:f.home,day,timezone:'UTC',now:()=>new Date(day+'T05:00:00Z'),jobs,waitMs:50});
+ let free=busy();assert.deepEqual(on(DAY,[daily('late'),failing('a',2)]).saved,[]);free();
+ assert.equal(filed(f).length,0);
+ const again=[daily('late'),failing('a',3,{last_run_at:ahead(1)})];on('2026-11-06',again);assert.equal(filed(f).length,2);
+ on('2026-11-06',again);assert.equal(filed(f).length,2);
+ const good=[daily('late',{last_run_at:'2026-11-06T23:00:00Z',next_run_at:'2026-11-07T23:00:00Z'}),daily('a',{last_run_at:'2026-11-06T23:00:00Z',next_run_at:'2026-11-07T23:00:00Z'})];
+ free=busy();on('2026-11-07',good);free();assert.equal(open(f).length,2);
+ on('2026-11-07',good);assert.equal(open(f).length,0);
 });
 
-test('a notice that could not be queued does not write a legacy error_run back',t=>{
- const f=fixture(t),late=daily('late');
- fs.writeFileSync(path.join(f.store.state,'connection-check-routines.json'),JSON.stringify({routines:{[late.id]:{ok_at:'2026-11-03T00:00:00Z',error_run:'obsolete'}}}));
- fs.mkdirSync(path.join(f.store.state,'notices.json'),{recursive:true});
- assert.throws(()=>check(f,[late]),/could not be queued/);
- const saved=JSON.parse(fs.readFileSync(path.join(f.store.state,'connection-check-routines.json'),'utf8')).routines[late.id];
- assert.equal('error_run' in saved,false);assert.equal('ok_at' in saved,false);
-});
-
-test('the same missed routine is told once on the first day, and not again on the next',t=>{
- const f=fixture(t);
- check(f,[daily('late')]);
- checkRoutines({store:f.store,home:f.home,day:'2026-11-06',timezone:'UTC',now:()=>new Date(NOW+24*3600000),jobs:[daily('late')]});
- assert.equal(said(f).length,1);
-});
-
-test('a good run closes the spell and a later failure is told again',t=>{
- const f=fixture(t);
- check(f,[failing('a',2)]);assert.equal(said(f).length,1);
+test('a spell older versions told in the chat gets one item at the upgrade, and no message',t=>{
+ const f=fixture(t),jobs=[failing('a',4),daily('late'),round(f,NOW,true,3)];
+ fs.writeFileSync(path.join(f.store.state,'connection-check-routines.json'),JSON.stringify({routines:{
+  a:{spell:{kind:'failing',since:'2026-11-03',run:ago(53)}},late:{ok_at:'2026-11-03T00:00:00Z',error_run:'obsolete',spell:{kind:'missed',since:'2026-11-04',run:ago(30)}},round:{spell:{kind:'failing',since:'2026-11-04',run:ago(29)}}}}));
+ check(f,jobs);check(f,jobs);
+ assert.deepEqual(filed(f).map(w=>w.title).sort(),['The routine "Routine a" failed','The routine "Routine late" did not run when it was due','The routine "Routine round" failed']);
+ const saved=JSON.parse(fs.readFileSync(path.join(f.store.state,'connection-check-routines.json'),'utf8')).routines.late;
+ assert.deepEqual(Object.keys(saved),['spell'],'removed fields of older records are not written back');
  check(f,[daily('a',{last_run_at:ago(1),next_run_at:ahead(22)})]);
+ assert.equal(open(f).length,2,'the good run that ends the old spell closes its item');
+});
+
+test('an item someone closed is not filed again while its spell lasts',t=>{
+ const f=fixture(t);
+ check(f,[failing('a',2)]);f.store.save('work_items',{id:filed(f)[0].id,state:'cancelled'});
+ check(f,[failing('a',3,{last_run_at:ago(1)})]);assert.equal(filed(f).length,1);
+});
+
+test('a routine that missed its time and then failed has one item',t=>{
+ const f=fixture(t),missed=daily('round',{script:'godspeed-daily-round-choose.py'});
+ check(f,[missed]);check(f,[round(f,NOW,true,1)]);
+ assert.deepEqual(filed(f).map(w=>w.title),['The routine "Routine round" did not run when it was due']);
+});
+
+test('a good run closes the spell and a later failure files a new item',t=>{
+ const f=fixture(t);
+ check(f,[failing('a',2)]);assert.equal(open(f).length,1);
+ check(f,[daily('a',{last_run_at:ago(1),next_run_at:ahead(22)})]);assert.equal(open(f).length,0);
  check(f,[failing('a',2,{last_run_at:ahead(0.001)})]);
- assert.equal(said(f).length,2);
+ assert.equal(filed(f).length,2);assert.equal(open(f).length,1);
 });
 
-test('paused, switched off and made-today routines say nothing',t=>{
+test('paused, switched off and made-today routines and the check\'s own routine file nothing',t=>{
  const f=fixture(t);
- check(f,[daily('off',{enabled:false}),daily('paused',{paused_at:ago(9)}),failing('state-paused',2,{state:'paused',paused_at:null}),daily('new',{last_run_at:null,last_status:null,created_at:ago(2)}),failing('offfail',2,{enabled:false})]);
- assert.equal(said(f).length,0);
+ check(f,[daily('off',{enabled:false}),daily('paused',{paused_at:ago(9)}),failing('state-paused',2,{state:'paused',paused_at:null}),daily('new',{last_run_at:null,last_status:null,created_at:ago(2)}),failing('offfail',2,{enabled:false}),failing('own',2,{script:'godspeed-connection-check.py'})]);
+ assert.equal(filed(f).length,0);
 });
 
-test('two found the same morning give one message naming both',t=>{
+test('two found the same morning, one of them from the AI\'s sign-in, are an item each',t=>{
  const f=fixture(t);
- check(f,[daily('one'),failing('two',2)]);
- assert.equal(said(f).length,1);assert.match(said(f)[0].text,/Routine one/);assert.match(said(f)[0].text,/Routine two/);assert.equal(said(f)[0].facts.length,2);
+ check(f,[daily('one'),failing('two',2,{last_error:'AuthenticationError: invalid_api_key'})]);
+ assert.deepEqual(filed(f).map(w=>w.job_id).sort(),['one','two']);
 });
 
-test('the AI\'s sign-in error and the check\'s own routine say nothing from this source',t=>{
- const f=fixture(t);
- check(f,[failing('ai',2,{last_error:'AuthenticationError: invalid_api_key'}),failing('own',2,{script:'godspeed-connection-check.py'})]);
- assert.equal(said(f).length,0);
+test('Settings > Routines says that a routine missed its time, until it ran again',t=>{
+ const f=fixture(t),options={now:NOW,timeZone:'UTC'},query=new QueryService(f.store);query.nativeHermesHome=f.home;fs.mkdirSync(path.join(f.home,'cron'));
+ const row=jobs=>{fs.writeFileSync(path.join(f.home,'cron','jobs.json'),JSON.stringify({jobs}));return routineRow(query.rows('jobs').find(j=>j.id==='late'),options).last;};
+ assert.equal(row([daily('late')]),'Last ran Tuesday 3 November at 23:00, and it worked.');
+ check(f,[daily('late')]);
+ assert.equal(row([daily('late')]),'Last ran Tuesday 3 November at 23:00, and it worked. It did not run when it was due yesterday at 23:00.');
+ assert.equal(row([daily('late',{last_run_at:ago(1)})]),'Last ran today at 04:00, and it worked.');
+ // The work list the brief and the chat read holds the item while it is open, and no closed one.
+ const listed=()=>query.rows('work_items').map(w=>w.job_id);assert.deepEqual(listed(),['late']);
+ check(f,[daily('late',{last_run_at:ago(1)})]);assert.deepEqual(listed(),[]);
 });
 
-test('runConnectionCheck tells the routines even when the connections fail, and still rejects',async t=>{
+test('runConnectionCheck files the routines even when the connections fail, and still rejects',async t=>{
  const f=fixture(t);
  fs.mkdirSync(path.join(f.store.state,'connection-check.json'),{recursive:true});
  await assert.rejects(runConnectionCheck({root:f.root,home:f.home,env:{GODSPEED_TODAY:DAY},probes:{},jobs:[daily('late',{last_run_at:new Date(Date.now()-30*3600000).toISOString(),next_run_at:new Date(Date.now()-6*3600000).toISOString()})]}));
- assert.equal(readNotices(f.store).filter(n=>/routines-/.test(n.id)).length,1);
+ assert.equal(filed(f).length,1);
 });
 
-test('runConnectionCheck records a refused connection when the routine notice cannot be queued',async t=>{
- const f=fixture(t),notices=path.join(f.store.state,'notices.json');
- const jobs={*[Symbol.iterator](){fs.rmSync(notices);fs.mkdirSync(notices);yield daily('late');}};
- const probes={ai:async()=>({set_up:false}),telegram:async()=>({set_up:true,ok:false,kind:'sign-in'}),github:async()=>({set_up:false}),mail:async()=>({set_up:false}),agentmail:async()=>({set_up:false}),phone:async()=>({set_up:false})};
- await assert.rejects(runConnectionCheck({root:f.root,home:f.home,env:{GODSPEED_TODAY:DAY},probes,jobs}),/routines notice could not be queued/);
- assert.equal(f.store.get('notifications','connection-telegram').status,'pending');
+test('runConnectionCheck keeps its request for a refused connection when the routines cannot be read',async t=>{
+ const f=fixture(t),jobs={*[Symbol.iterator](){throw Error('made-up damage');}};
+ const probes={telegram:async()=>({set_up:true,ok:false,kind:'sign-in'})};
+ await assert.rejects(runConnectionCheck({root:f.root,home:f.home,env:{GODSPEED_TODAY:DAY},probes,jobs}),/made-up damage/);
+ assert.equal(f.store.get('notifications','connection-telegram').status,'pending');assert.equal(readNotices(f.store).length,1);
  const record=JSON.parse(fs.readFileSync(path.join(f.store.state,'connection-check.json'),'utf8'));
  assert.equal(record.connections.telegram.kind,'sign-in');assert.equal(record.day,DAY);
 });
@@ -211,7 +226,7 @@ test('the check reads Hermes\' own jobs list from the home when none is given',a
  const f=fixture(t);
  fs.mkdirSync(path.join(f.home,'cron'));fs.writeFileSync(path.join(f.home,'cron','jobs.json'),JSON.stringify({jobs:[daily('late',{last_run_at:new Date(Date.now()-30*3600000).toISOString(),next_run_at:new Date(Date.now()-6*3600000).toISOString()})]}));
  await runConnectionCheck({root:f.root,home:f.home,env:{GODSPEED_TODAY:DAY},probes:{}});
- const [n,...rest]=said(f);assert.equal(rest.length,0);assert.match(n.text,/"Routine late" did not run when it was due/);
+ assert.deepEqual(filed(f).map(w=>w.title),['The routine "Routine late" did not run when it was due']);
 });
 
 test('an old record with the removed error_run field is written back without it, paused or not',()=>{
