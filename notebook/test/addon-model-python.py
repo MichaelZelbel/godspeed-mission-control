@@ -14,18 +14,6 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
-if sys.argv[1:] == ["--classify-responses"]:
-    results = []
-    for case in json.load(sys.stdin):
-        error = RuntimeError(case["diagnostic"])
-        if case["body"] is not None:
-            error.status_code = case["status"]
-            error.body = case["body"]
-        results.append(module.failure(error)["reason"])
-    print(json.dumps(results))
-    sys.exit(0)
-
-
 class HostModelTests(unittest.TestCase):
     def test_package_manager_dependencies_are_loaded_through_its_own_bootstrap(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -175,26 +163,6 @@ class HermesDidNotLoadTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIsNone(answer["reason"])
         self.assertNotIn("missing", answer)
-
-    def test_billing_and_throttling_have_distinct_sanitized_reasons(self):
-        for diagnostic, expected in [
-            ("HTTP 402 secret-account", "no-credit"),
-            ("HTTP 429 insufficient_quota for secret-account", "no-credit"),
-            ("HTTP 429 usage limit for secret-account", "limit"),
-            ("HTTP 429 insufficient credits for secret-account", "limit"),
-            ("HTTP 400 Your credit balance is too low to access the Anthropic API secret-account", "no-credit"),
-            ("HTTP 400 different_error Your credit balance is too low to access the Anthropic API", None),
-            ("HTTP 429 insufficient_quota\nHTTP 429 rate_limit_exceeded", "limit"),
-            ("HTTP 429 insufficient_quota_override", "limit"),
-            ("HTTP 503 insufficient_quota for secret-account", None),
-        ]:
-            with self.subTest(diagnostic=diagnostic):
-                code, answer = self.run_helper({
-                    "hermes_cli/config.py": f"def load_config_readonly():\n    raise RuntimeError({diagnostic!r})\n"
-                })
-                self.assertEqual(code, 1)
-                self.assertEqual(answer["reason"], expected)
-                self.assertNotIn("secret-account", json.dumps(answer))
 
     def test_only_a_plain_module_name_leaves(self):
         try:

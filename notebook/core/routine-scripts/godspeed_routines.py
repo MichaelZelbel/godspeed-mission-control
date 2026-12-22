@@ -32,6 +32,9 @@ Each routine runs the original programs of the mission control, never a copy of 
   cleanup     the nightly cleanup (notebook/scripts/nightly-cleanup.mjs): files untouched for 30 days
               are removed from a fixed list of places (core/cleanup.mjs). It prints nothing for the
               person; what it freed and the disk before and after go to the error stream.
+  now-note    the nightly "now" note (notebook/scripts/now-note.mjs, core/now-note.mjs): one short note of
+              what is going on right now, which every chat reads first. It uses no AI, prints nothing, and
+              runs even when the day log was skipped.
   mail-count  the Mail counts (notebook/scripts/mail-count.mjs): counts the mails a tracker's mail rule names,
               from their headers only, and adds them to that tracker. It prints nothing, and a mail
               connection that does not answer is left to the daily connection check.
@@ -755,8 +758,8 @@ def brief(c):
     printed), and after that the brief is built without AI (--without-ai). Only when even that cannot be
     built does nothing go out: the run is kept as failed, so Settings, Routines shows it
     (starting-routines.mjs, routineStatus), and the program filed a repair item for Mission Control.
-    Every text this prints is a brief, and every brief earns its morning sticker once Telegram has
-    confirmed it (remember_morning_sticker)."""
+    Every text this prints is a brief, and every brief earns its morning sticker, which the cron
+    provider sends right above it (remember_morning_sticker, morning_sticker)."""
     day = today(c)
     env = environment(c, day)
     kind, last = "failed", None
@@ -807,8 +810,10 @@ def brief_failed(c, day, result, kind="failed"):
 
 BRIEF_STICKER = "godspeed-brief-sticker.json"
 BRIEF_STICKER_INTENT = "godspeed-brief-sticker-intent.json"
+# All of one brief's morning stickers, so that this process ends well inside the 10 seconds the cron provider
+# waits for it (godspeed-cron-provider.py, STICKER_SECONDS): the sticker plugin alone would take up to 12.
+MORNING_STICKER_SECONDS = 7
 STICKERS = "hermes-telegram-stickers"
-BRIEF_SCRIPT_NAME = "godspeed-morning-brief.py"
 _sticker_logged = set()
 
 
@@ -835,47 +840,6 @@ def dotenv(c):
     except Exception:
         pass
     return found
-
-
-def brief_chat(c, env):
-    """The Telegram chat the morning brief job delivers to, as (chat id, topic or None): the job in
-    HERMES_HOME/cron/jobs.json that runs this brief script, its deliver value "telegram:<chat>[:<topic>]"
-    or "telegram" (the home channel, TELEGRAM_HOME_CHANNEL and, for a topic, TELEGRAM_HOME_CHANNEL_THREAD_ID).
-    The first Telegram target only; None when the job goes elsewhere or cannot be read."""
-    try:
-        with open(os.path.join(c["home"], "cron", "jobs.json"), encoding="utf-8") as f:
-            data = json.load(f)
-        jobs = data.get("jobs") if isinstance(data, dict) else data
-        scripts = [j for j in jobs if isinstance(j, dict) and os.path.basename(str(j.get("script") or "")) == BRIEF_SCRIPT_NAME]
-        root = os.path.normcase(os.path.realpath(c["root"]))
-        here = [j for j in scripts if j.get("workdir") and os.path.normcase(os.path.realpath(j["workdir"])) == root]
-        try:
-            routines = json.loads((Path(c["root"]) / ".godspeed" / "notebook-routines.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            routines = {}
-        remembered = {j.get("id") for j in routines.get("jobs", []) if j.get("key") == "morning-brief"}
-        managed = [j for j in scripts if j.get("id") in remembered or (j in here and j.get("name") in ("Morning brief", "morning-brief"))]
-        if not managed:
-            managed = here if len(here) == 1 else scripts if len(scripts) == 1 and not scripts[0].get("workdir") else []
-        active = [j for j in managed if j.get("enabled") is not False and j.get("state") != "paused" and not j.get("paused_at")]
-        job = next((j for j in active if j.get("id") == routines.get("briefSenderId")), active[0] if active else None)
-        if job is None:
-            return None
-    except Exception:
-        return None
-    for part in str(job.get("deliver") or "").split(","):
-        part = part.strip()
-        if part.lower() == "telegram":
-            chat = (env.get("TELEGRAM_HOME_CHANNEL") or "").strip()
-            thread = (env.get("TELEGRAM_HOME_CHANNEL_THREAD_ID") or "").strip()
-        elif part.lower().startswith("telegram:"):
-            pieces = part.split(":")[1:]
-            chat, thread = pieces[0].strip(), (pieces[1].strip() if len(pieces) > 1 else "")
-        else:
-            continue
-        if chat:
-            return chat, thread or None
-    return None
 
 
 def sticker_module(c):
@@ -937,14 +901,11 @@ def sticker_config(c):
 
 
 def remember_morning_sticker(c, day, text):
-    """Only a full brief may earn a sticker. Keep its hash, never its words, until Telegram receives it."""
-    env = {**dotenv(c), **os.environ}
-    chat = brief_chat(c, env)
-    if not chat:
-        return
+    """Only a full brief may earn a sticker: the hash of the text this run printed, never its words,
+    which morning_sticker compares with the text Hermes is about to deliver."""
     temp = None
     try:
-        record = {"day": day, "chat": chat[0], "thread": chat[1], "hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+        record = {"day": day, "hash": hashlib.sha256(text.encode("utf-8")).hexdigest()}
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=c["home"], delete=False) as f:
             temp = f.name
             json.dump(record, f)
@@ -957,50 +918,121 @@ def remember_morning_sticker(c, day, text):
                 os.unlink(temp)
 
 
-def confirmed_morning_sticker(c, chat, digest):
-    """Receipt-only entry point: both the original chat and the exact brief must match."""
-    path = Path(c["home"]) / BRIEF_STICKER_INTENT
+def morning_sticker(c, request):
+    """Right before Hermes delivers a job's text (godspeed-cron-provider.py, morning_sticker): the morning
+    sticker goes to the chats in the request when the text is a morning brief, so that it sits right
+    above it. The notebook's own briefing counts only with the very text its routine marked today
+    (remember_morning_sticker); any other job only when one of its skills declares that it carries
+    the brief (carries_brief), the way the brief that runs on its owner's server does. What it tried,
+    for morning_sticker_after, or None when nothing waits for the brief's delivery."""
     day = today(c)
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-        if record.get("day") != day or record.get("chat") != chat or record.get("hash") != digest:
-            return
-        path.unlink()  # One caller takes the matching intent. An uncertain sticker send is never retried.
-    except (OSError, ValueError, AttributeError):
-        return
-    send_morning_sticker(c, day, (chat, record.get("thread")))
+    job = request.get("job") or {}
+    if os.path.basename(str(job.get("script") or "")) == BRIEF_SCRIPT:
+        try:
+            with open(os.path.join(c["home"], BRIEF_STICKER_INTENT), encoding="utf-8") as f:
+                mark = json.load(f) or {}
+        except (OSError, ValueError):
+            return None
+        if mark.get("day") != day or mark.get("hash") != request.get("digest"):
+            return None
+    elif not carries_brief(c, job):
+        return None
+    return send_morning_sticker(c, day, [tuple(chat) for chat in request.get("chats") or []])
 
 
-def send_morning_sticker(c, day, chat):
-    """Silently send the current set's morning sticker after the whole brief reaches Telegram."""
+def stickered(c, day):
     try:
-        path = os.path.join(c["home"], BRIEF_STICKER)
-        try:
-            with open(path, encoding="utf-8") as f:
-                if (json.load(f) or {}).get("stickered") == day:
-                    return
-        except Exception:
-            pass
-        # Record the attempt before calling Telegram. A lost sticker receipt cannot safely be retried.
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"stickered": day}, f)
-        os.replace(path + ".tmp", path)
-        env = dict(os.environ)
-        for key, value in dotenv(c).items():
-            env.setdefault(key, value)
-        for key in ("TELEGRAM_BOT_TOKEN", "STICKERS_SET", "STICKERS_TAGS", "STICKERS_PLATFORMS", "STICKERS_CHAT", "STICKERS_API_BASE"):
-            if env.get(key):
-                os.environ.setdefault(key, env[key])
-        plugin = sticker_module(c)
-        try:
-            plugin.sender.use_config(sticker_config(c))
-        except Exception as error:
-            sticker_note("settings", error)
-        outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat[0], thread_id=chat[1], silent=True))
-        if outcome != "sent" and not outcome.startswith("off") and outcome != "unknown-tag":
-            sticker_note(outcome.split(":")[0], outcome)
+        with open(os.path.join(c["home"], BRIEF_STICKER), encoding="utf-8") as f:
+            return (json.load(f) or {}).get("stickered") == day
+    except Exception:
+        return False
+
+
+def use_up_the_day(c, day):
+    """The day's morning sticker is done (HERMES_HOME/godspeed-brief-sticker.json, which outside scripts read too)."""
+    path = os.path.join(c["home"], BRIEF_STICKER)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"stickered": day}, f)
+    os.replace(path + ".tmp", path)
+
+
+def sticker_plugin(c):
+    """The sticker plugin with this home's bot token and settings, as Hermes would give them to it."""
+    env = dict(os.environ)
+    for key, value in dotenv(c).items():
+        env.setdefault(key, value)
+    for key in ("TELEGRAM_BOT_TOKEN", "STICKERS_SET", "STICKERS_TAGS", "STICKERS_PLATFORMS", "STICKERS_CHAT", "STICKERS_API_BASE"):
+        if env.get(key):
+            os.environ.setdefault(key, env[key])
+    plugin = sticker_module(c)
+    try:
+        plugin.sender.use_config(sticker_config(c))
+    except Exception as error:
+        sticker_note("settings", error)
+    return plugin
+
+
+def send_morning_sticker(c, day, chats):
+    """Silently send the current set's morning sticker to each (chat, topic), once a day. The day is used up
+    only once the brief's text went out (morning_sticker_after), or at once when stickers are off or the set
+    has no morning sticker. All of them stay within MORNING_STICKER_SECONDS. Returns {"stickers": [[chat,
+    message id], ...]} for a sticker that was tried, so a lone one can be taken back, or None when nothing was tried."""
+    if not chats or stickered(c, day):
+        return None
+    sent = []
+    started = time.monotonic()
+    try:
+        plugin = sticker_plugin(c)
+        # The plugin says only "sent"; the message ids come from its own Bot API answers.
+        call = getattr(plugin.sender, "_call", None)
+        if callable(call):
+            def kept(token, method, payload, *args, **kwargs):
+                answer = call(token, method, payload, *args, **kwargs)
+                if method == "sendSticker" and isinstance(answer, dict) and answer.get("ok"):
+                    sent.append([str(payload.get("chat_id")), (answer.get("result") or {}).get("message_id")])
+                return answer
+            plugin.sender._call = kept
+        for chat, thread in chats:
+            left = MORNING_STICKER_SECONDS - (time.monotonic() - started)
+            if left < 1:
+                sticker_note("no-time", "after %d seconds" % MORNING_STICKER_SECONDS)
+                break
+            # The plugin keeps one send within its BUDGET, read at every send.
+            plugin.sender.BUDGET = min(getattr(plugin.sender, "BUDGET", left), left)
+            outcome = str(plugin.send_tag("morning", platform="telegram", chat_id=chat, thread_id=thread, silent=True))
+            if outcome.startswith("off") or outcome == "unknown-tag":
+                use_up_the_day(c, day)
+                return None
+            if outcome != "sent":
+                sticker_note(outcome.split(":")[0], outcome)
     except Exception as error:
         sticker_note("raised", error)
+    return {"stickers": sent}
+
+
+def morning_sticker_after(c, request):
+    """After Hermes delivered the brief's text, or could not (godspeed-cron-provider.py, morning_sticker_after):
+    a brief that reached a chat its sticker went to uses the day up. The stickers in the request are those whose
+    chat the text did not reach: each is taken back (Telegram's deleteMessage; a failed delete is only noted), so it
+    never stands alone, and when the text reached none of them the day stays open, so the brief's next run brings
+    its sticker right above it again."""
+    if request.get("delivered"):
+        try:
+            use_up_the_day(c, today(c))
+        except Exception as error:
+            sticker_note("day", error)
+    try:
+        stickers = [s for s in request.get("stickers") or [] if isinstance(s, list) and len(s) == 2 and s[1]]
+        if not stickers:
+            return
+        plugin = sticker_plugin(c)
+        for chat, message in stickers:
+            answer = plugin.sender._call(os.environ.get("TELEGRAM_BOT_TOKEN", ""), "deleteMessage",
+                                         {"chat_id": chat, "message_id": message})
+            if not (isinstance(answer, dict) and answer.get("ok")):
+                sticker_note("not-taken-back", answer)
+    except Exception as error:
+        sticker_note("not-taken-back", error)
 
 
 def brief_delivery(c):
@@ -1056,7 +1088,7 @@ def said_ids(said_file):
         return []
 
 
-def claim(said_file, notice_id, stale_after=CLAIM_STALE, strict=False):
+def claim(said_file, notice_id):
     """Take the right to say one notice, or None. The two 15-minute routines can run at once; the
     claim (an exclusive file per notice) covers selection through marking, so only one says it."""
     path = "%s.%s.claim" % (said_file, hashlib.sha256(notice_id.encode("utf-8")).hexdigest()[:16])
@@ -1066,20 +1098,12 @@ def claim(said_file, notice_id, stale_after=CLAIM_STALE, strict=False):
             return path
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(path) < stale_after:
+                if time.time() - os.path.getmtime(path) < CLAIM_STALE:
                     return None
                 os.rename(path, "%s.stale-%d" % (path, os.getpid()))
                 os.remove("%s.stale-%d" % (path, os.getpid()))
-            except FileNotFoundError:
-                if strict:
-                    continue
-                return None
             except OSError:
-                if strict:
-                    raise
                 return None
-    if strict:
-        raise OSError("The stale daily claim could not be taken over.")
     return None
 
 
@@ -1090,31 +1114,7 @@ def release(path):
         pass
 
 
-def connection_ai_request(c, notice_id):
-    if not isinstance(notice_id, str):
-        return None
-    return next(((record, prefix) for record, prefix in c.get("connection_ai_requests", {}).items()
-                 if notice_id.startswith(prefix)), None)
-
-
-def active_ai_request(c, notice_id):
-    try:
-        result = subprocess.run(
-            [c["node"], "--input-type=module", "-e",
-             'const {activeAIRequest}=await import(process.argv[1]); '
-             'if(!activeAIRequest(process.argv[2],process.argv[3]))process.exitCode=3;',
-             c["notices_module"], c["root"], notice_id],
-            capture_output=True, timeout=40)
-        if result.returncode in (0, 3):
-            return result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    if not FAILED_THIS_RUN:
-        remember(c, "connection-check", "The saved AI request could not be read.")
-    return False
-
-
-def notice(c, only="", daily=False):
+def notice(c, only=""):
     """The oldest thing the notebook queued for the person (core/notices.mjs) that this machine has
     not said and no other run is saying, claimed, as (notice, said file, claim); or None. One a run:
     a message is about one thing. Whoever gets it releases the claim (tick).
@@ -1139,19 +1139,12 @@ def notice(c, only="", daily=False):
         if only:
             raise
         return None
+    if only and any(not isinstance(n.get("text"), str) or not n["text"].strip() for n in waiting):
+        raise ValueError("a queued notice has no text")
+    waiting = [n for n in waiting if isinstance(n.get("text"), str) and n["text"].strip()]
     said_file = os.path.join(c["home"], NOTICES_SAID)
-    eligible = []
     for n in waiting:
-        request = connection_ai_request(c, n["id"])
-        if request and (not daily or not active_ai_request(c, n["id"])):
-            continue
-        if not isinstance(n.get("text"), str) or not n["text"].strip():
-            if only and not request:
-                raise ValueError("a queued notice has no text")
-            continue
-        eligible.append(n)
-    for n in eligible:
-        if n["id"] in said_ids(said_file):
+        if not n["id"].startswith(only) or n["id"] in said_ids(said_file):
             continue
         held = claim(said_file, n["id"])
         if not held:
@@ -1188,19 +1181,10 @@ def one_at_a_time(path):
                 msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def mark_said(c, n, said_file):
+def mark_said(n, said_file):
     """Adds the notice to what this machine has said, on top of what is there now (the caller holds
     the notices lock, since runs saying different notices all write this one file)."""
-    history = said_ids(said_file) + [n["id"]]
-    latest_ai = {}
-    ordinary = []
-    for notice_id in history:
-        request = connection_ai_request(c, notice_id)
-        if request:
-            latest_ai[request[0]] = notice_id
-        else:
-            ordinary.append(notice_id)
-    keep = ordinary[-200:] + list(latest_ai.values())
+    keep = (said_ids(said_file) + [n["id"]])[-200:]
     tmp = "%s.%d.tmp" % (said_file, os.getpid())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"ids": keep}, f)
@@ -1235,18 +1219,13 @@ def record(c, env, kind, text):
     reports(c, env, ["record", "--routine", kind], text, 120)
 
 
-def say_claimed(c, env, found, deliver=None):
+def say_claimed(c, env, found):
     """Says a claimed notice and marks it said, then releases the claim."""
     n, said_file, held = found
     try:
         with one_at_a_time(said_file + ".lock"):  # the notebook has one writer at a time
-            request = connection_ai_request(c, n["id"])
-            if request and not active_ai_request(c, n["id"]):
-                return ""
             words = say(c, env, n)
-            if deliver:
-                deliver(words)
-            mark_said(c, n, said_file)
+            mark_said(n, said_file)
     finally:
         release(held)
     return words
@@ -1271,6 +1250,7 @@ def tick(c, env, kind, r):
 
 
 NOTICES_STARTED = "godspeed-notices-started"
+NOT_SENT_BEFORE_SENDER = "Queued before Godspeed began sending notices on this machine, so it was kept and not sent."
 
 
 def now_ms():
@@ -1293,13 +1273,22 @@ def held_ids(c):
     with one_at_a_time(said_file + ".lock"):
         if not os.path.exists(marker):
             at = now_ms()
-            hold = subprocess.run(
-                [c["node"], "--input-type=module", "-e",
-                 'const {holdQueuedNotices}=await import(process.argv[1]); '
-                 'process.stdout.write(JSON.stringify(holdQueuedNotices({state:process.argv[2]})));',
-                 c["notices_module"], os.path.dirname(queued)],
-                capture_output=True, text=True, encoding="utf-8", timeout=40, check=True)
-            ids = json.loads(hold.stdout)
+            ids = []
+            try:
+                with open(queued, encoding="utf-8") as f:
+                    data = json.loads(f.read())
+            except FileNotFoundError:
+                data = None
+            if data is not None:
+                if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
+                    raise ValueError("the queued notices cannot be read")
+                ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str)]
+                held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and not n.get("not_sent") else n for n in data["notices"]]
+                if held != data["notices"]:
+                    tmp = "%s.%d.tmp" % (queued, os.getpid())
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        f.write(json.dumps(dict(data, notices=held), indent=2) + "\n")
+                    os.replace(tmp, queued)
             tmp = "%s.%d.tmp" % (marker, os.getpid())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"at": at, "ids": ids}, f)
@@ -1657,27 +1646,10 @@ def coach(c, command):
 # Every other routine's words are recorded as printed (record); the two 15-minute routines record a
 # notice themselves, when it is written (tick). These print nothing for the person or feed an agent job.
 # "brief" is here too: the brief as sent stays on this computer (brief-sent.mjs), never in a synced message.
-NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "mail-count", "brief-collect", "brief-misses", "brief", "brief-delivery")
+NOT_RECORDED = ("research", "coach-gate", "coach-prep", "chat-tidy", "cleanup", "now-note", "mail-count", "brief-collect", "brief-misses", "brief", "brief-delivery")
 
 
 def connection_check(c, evening=False):
-    if evening:
-        return check_and_say_connections(c, evening=True)
-    # Keep a second daily run from changing spell state while this one hands off its output.
-    try:
-        held = claim(os.path.join(c["home"], NOTICES_SAID), "connection-check", stale_after=9000, strict=True)
-    except OSError:
-        remember(c, "connection-check", "The daily connection check could not take over its previous run.")
-        return "", True
-    if not held:
-        return "", True
-    try:
-        return check_and_say_connections(c, evening=False)
-    finally:
-        release(held)
-
-
-def check_and_say_connections(c, evening):
     """The Daily connection check (core/connection-check.mjs): it makes its calls and queues what the
     person must be told as notices. They are said in this same run only when the check succeeded; after a failure they wait
     for the next successful run. evening: the Evening connection check (ticket 17), which checks only
@@ -1700,75 +1672,26 @@ def check_and_say_connections(c, evening):
     if r is None or r.returncode != 0:
         # A failed run's result is not shown to the person, so what was queued stays unsaid for the next run that succeeds.
         fail("The daily connection check could not run.", r)
-    if evening:
-        return drain_connection_notices(c, env, evening=True)
-
-    # The Node spell writer and the installed sender share authorization until stdout is flushed.
-    global FAILED_THIS_RUN
-    try:
-        drained = subprocess.run(
-            [c["node"], "--input-type=module", "-e",
-             'import {spawnSync} from "node:child_process"; import fs from "node:fs"; '
-             'const {withAIRequestLock}=await import(process.argv[1]); '
-             'process.exitCode=await withAIRequestLock({state:process.argv[2]},()=>'
-             'spawnSync(process.argv[3],[process.argv[4],"--drain-connection-notices"],'
-             '{input:fs.readFileSync(0),stdio:["pipe","inherit","inherit"],timeout:1800000}).status??2).catch(()=>2);',
-             c["notices_module"], os.path.dirname(c["notices"]), sys.executable, __file__],
-            input=json.dumps(c).encode("utf-8"), cwd=c["root"], env=env, timeout=1840)
-    except (OSError, subprocess.TimeoutExpired):
-        drained = None
-    if drained is None or drained.returncode not in (0, 1, 3):
-        sentence = "The daily connection check could not hand off its notices."
-        remember(c, "connection-check", sentence)
-        fail(sentence)
-    if drained.returncode == 1:
-        sys.exit(1)
-    if drained.returncode == 3:
-        # Keep valid stdout deliverable while routine status retains the independent failure.
-        FAILED_THIS_RUN = True
-    return "", True
-
-
-def drain_connection_notices(c, env, evening=False):
     # Claim everything queued now before saying any: saying may split a report into new notices, and
     # those wait for the notice routine rather than extending this run.
     waiting = []
     try:
-        found = notice(c, only=c["connection_notice_prefix"], daily=not evening)
+        found = notice(c, only=c["connection_notice_prefix"])
         while found:
             waiting.append(found)
-            found = notice(c, only=c["connection_notice_prefix"], daily=not evening)
+            found = notice(c, only=c["connection_notice_prefix"])
     except Exception:
         for _, _, held in waiting:
             release(held)
         fail("The daily connection check could not run.")
     said = []
-    report_failed = False
-
-    def deliver(words):
-        sys.stdout.buffer.write((("\n" if said else "") + words + "\n").encode("utf-8"))
-        sys.stdout.flush()
-        said.append(words)
-
     try:
         while waiting:
-            found = waiting.pop(0)
-            try:
-                words = say_claimed(c, env, found, deliver=None if evening else deliver)
-                if evening:
-                    said.append(words)
-            except (SystemExit, OSError):
-                if evening:
-                    raise
-                report_failed = True
-                if not FAILED_THIS_RUN:
-                    remember(c, "connection-check", "A daily connection notice could not be recorded.")
+            said.append(say_claimed(c, env, waiting.pop(0)))
     finally:
         for _, _, held in waiting:
             release(held)
-    if report_failed and not said:
-        sys.exit(1)
-    return "\n\n".join(filter(None, said)), True
+    return "\n\n".join(said), True
 
 
 def cleanup(c):
@@ -1780,6 +1703,18 @@ def cleanup(c):
     if r is None or r.returncode != 0:
         fail("The nightly cleanup could not run.", r)
     sys.stderr.write(r.stderr)
+
+def now_note(c):
+    """The "now" note (core/now-note.mjs): built from the notebook alone, no AI. Its log is its output."""
+    try:
+        r = run([c["node"], c["now_note"]], c, environment(c, today(c)), timeout=600)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The now note could not be built.", r)
+    sys.stderr.write(r.stderr)
+    return ""
+
 
 def mail_count(c):
     """The Mail counts (core/mail-trackers.mjs). Silent whatever happens to the mail connection: only a
@@ -1819,11 +1754,23 @@ def memory_daily(c):
     return ""
 
 
+def day_log(c):
+    """Write one note per day from both sides of the prompt archive; it never speaks."""
+    try:
+        r = run([c["node"], c["day_log"]], c, environment(c, today(c)), timeout=900)
+    except subprocess.TimeoutExpired:
+        r = None
+    if r is None or r.returncode != 0:
+        fail("The nightly day log could not finish.", r)
+    sys.stderr.write(r.stderr)
+    return ""
+
+
 # Every routine wrapper the notebook writes (routineFiles in starting-routines.mjs) names one of these.
 ROUTINES = {"research": research, "decide": decide, "work": work, "due": due, "brief": brief, "coach-prep": coach_prep,
             "coach-gate": lambda c: coach(c, "gate"), "coach-tick": lambda c: coach(c, "tick"),
             "journal-tick": journal_tick, "notices": notices, "chat-tidy": chat_tidy, "connection-check": connection_check,
-             "cleanup": cleanup, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily,
+             "cleanup": cleanup, "now-note": now_note, "mail-count": mail_count, "workouts": workouts, "memory-daily": memory_daily, "day-log": day_log,
              "brief-collect": brief_collect, "brief-misses": brief_misses, "brief-delivery": brief_delivery,
              "connection-evening": lambda c: connection_check(c, evening=True)}
 
@@ -1931,12 +1878,13 @@ def main(kind):
         sys.stdout.flush()
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--drain-connection-notices"]:
-    drain_connection_notices(json.load(sys.stdin), os.environ)
-    sys.exit(3 if FAILED_THIS_RUN else 0)
-
-
-if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--confirmed-morning-sticker":
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] in ("--morning-sticker", "--morning-sticker-after"):
     # Managed store Python has no Hermes package on its cold subprocess path.
     sys.path.insert(0, sys.argv[2])
-    confirmed_morning_sticker(config(), sys.argv[3], sys.argv[4])
+    asked = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+    if sys.argv[1] == "--morning-sticker":
+        tried = morning_sticker(config(), asked)
+        if tried is not None:
+            sys.stdout.write(json.dumps(tried) + "\n")
+    else:
+        morning_sticker_after(config(), asked)

@@ -34,9 +34,9 @@ const status=()=>({
 
 test('three good sources and two failed ones give the line with counts and the two reasons, in English, German and Japanese',()=>{
  const base={status:status(),sources:defs,notebook:{journal:true},now:NOW,zone:ZONE};
- assert.equal(closingLine({...base,language:'en'}),'Read: Gmail (14), LinkedIn (3), calendar Work (5), your notebook and journal. Not read: VRChat searches in Japanese (the service refused), calendar Family (the link is not a calendar).');
- assert.equal(closingLine({...base,language:'de'}),'Gelesen: Gmail (14), LinkedIn (3), calendar Work (5), dein Notizbuch und Tagebuch. Nicht gelesen: VRChat searches in Japanese (der Dienst hat abgelehnt), calendar Family (der Link ist kein Kalender).');
- assert.equal(closingLine({...base,language:'ja'}),'読んだもの:Gmail (14)、LinkedIn (3)、calendar Work (5)、ノートブックとジャーナル。 読んでいないもの:VRChat searches in Japanese (サービスに断られました)、calendar Family (このリンクはカレンダーではありません)。');
+ assert.equal(closingLine({...base,language:'en'}),'Read: Gmail (14), LinkedIn (3), calendar Work (5), your notebook and journal. Not read: VRChat searches in Japanese (the service did not let me in), calendar Family (the link is not a calendar).');
+ assert.equal(closingLine({...base,language:'de'}),'Gelesen: Gmail (14), LinkedIn (3), calendar Work (5), dein Notizbuch und Tagebuch. Nicht gelesen: VRChat searches in Japanese (der Dienst hat mich nicht hereingelassen), calendar Family (der Link ist kein Kalender).');
+ assert.equal(closingLine({...base,language:'ja'}),'読んだもの:Gmail (14)、LinkedIn (3)、calendar Work (5)、ノートブックとジャーナル。 読んでいないもの:VRChat searches in Japanese (サービスに入れてもらえませんでした)、calendar Family (このリンクはカレンダーではありません)。');
  const line=closingLine({...base,language:'en'});
  assert.ok(!line.includes('abc123secret')&&!line.includes('429'),'never an error\'s own text');
 });
@@ -176,7 +176,9 @@ test('a brief with the observed state off ends with the closing line alone, and 
  assert.ok(!(result.thin?.reasons||[]).some(r=>/could not be read/.test(r)));
 });
 
-test('the closing reports undated-only news areas and keeps Observed State before the final Read line',async t=>{
+// #1630: news whose publication could not be dated is not news. Its area gets the plain line of a quiet area
+// (#1613), and the brief never says why, in any of the 13 languages.
+test('an area whose news could not be dated gets the plain line of a quiet area and no sentence about dates, and Observed State stays before the final Read line',async t=>{
  const {root,store,query}=workspace(t),sources={};
  t.after(useWorldTools({publisher:async()=>null}));
  const addArea=(name,entries)=>{
@@ -195,9 +197,10 @@ test('the closing reports undated-only news areas and keeps Observed State befor
  const {note}=await brief(store,query);
  const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
  assert.equal(lines.at(-2),LINE);
- assert.match(lines.at(-1),/^Read:.* I left news out for Undated category because I could not verify the publication dates\.$/);
- assert.ok(!lines.at(-1).includes('news out for Dated category')&&!lines.at(-1).includes('news out for Quiet category'));
- assert.match(closingLine({notebook:{journal:false},undatedAreas:['Fiktive Forschung'],language:'de',now:NOW,zone:ZONE}),/Ich habe Meldungen zu Fiktive Forschung ausgelassen/);
+ assert.match(lines.at(-1),/^Read: Your watch topics \(0\), 3 feeds \(3\), your notebook\.$/);
+ for(const area of ['Undated category','Quiet category'])assert.ok(lines.includes('Nothing new in '+area+' today that matters to you.'),area+': '+note.content);
+ assert.doesNotMatch(note.content,/left news out|could not verify|publication date/i);
+ assert.ok(!Object.keys(wordTable).some(key=>/undated/.test(key)),'no words for it in any language');
 });
 
 test('a source whose earlier collection failed is not said to have been read on that day', () => {
@@ -226,7 +229,7 @@ test('an area with 6 searches and 4 feeds is told as counts per kind, and what w
  const st={};for(const f of feeds)st[f.id]=entry(f.id,f.label,{kind:'feed',count:5});
  searches.forEach((q,i)=>{st[q.id]=i<4?entry(q.id,q.label,{kind:'search',count:3}):entry(q.id,q.label,{kind:'search',ok:false,error_kind:'refused'});});
  const base={status:st,sources:[...feeds,...searches],notebook:null,now:NOW,zone:ZONE};
- assert.equal(closingLine({...base,language:'en'}),'Read: 4 feeds (20), 4 searches (12). Not read: 2 searches (the service refused).');
+ assert.equal(closingLine({...base,language:'en'}),'Read: 4 feeds (20), 4 searches (12). Not read: 2 searches (the service did not let me in).');
  for(const code of CODES){const line=closingLine({...base,language:code});assert.ok(line.length<120,code+': '+line);assert.ok(!line.includes('{'),code);assert.ok(!line.includes('Fictional search 5'),'grouped, not one by one');}
 });
 

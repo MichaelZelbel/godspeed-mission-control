@@ -16,14 +16,14 @@
 //   GODSPEED_WORKSPACE=<mission control> node notebook/scripts/morning-brief.mjs [--today] [--godspeed <mission control>]
 //
 // A briefing already saved today is never written again. --today (the assistant's `godspeed-brief`
-// command, which is what the chat's "today's brief" runs) prints it; the routine prints
+// command, which is what the chat's "today's brief" runs) prints it unchanged; the routine prints
 // nothing for it, so a person who already read it in the chat is not sent it a second time.
 // Otherwise it runs as above. Silent stays silent: no output. The last --godspeed wins, so the
 // root a wired command appends cannot be redirected by an argument before it. A reminder whose self
 // check was skipped (#418) is said on stderr, once per file, after the briefing: stdout is what
 // Hermes delivers to the person.
 //
-// --saved only reads: today's saved briefing, or nothing when none is saved (or the
+// --saved only reads: today's saved briefing, word for word, or nothing when none is saved (or the
 // person hid it). Telegram's "today's brief" answers with it before the model sees the message
 // (assistant-files/godspeed-reply/todays_brief.py, 9 November 2026), so it never writes one.
 // --none-today only reads too: the sentence that none is saved, in the brief's language (brief-words.json,
@@ -34,8 +34,9 @@
 // Michael: "don't throw error messages at me ... do your job." When the AI fails (a crash, a stall, no
 // answer), the brief is written once more after a short pause; when that fails too, or when only the
 // person can fix the cause (no AI credit, a key the service refused), the brief is built from the
-// collected records without any AI and goes out like any brief. The daily connection check handles
-// requests the owner can act on. Only when even that cannot be built does nothing go out: the day is kept as failed for the dashboard and Settings, Routines, a repair item is
+// collected records without any AI (core/briefing.mjs, job.withoutAI) and goes out like any brief, the
+// latter opening with one plain sentence on what to do. Only when even that cannot be built does
+// nothing go out: the day is kept as failed for the dashboard and Settings, Routines, a repair item is
 // filed for Mission Control, stdout stays empty and the exit status is 3 (BRIEF_FAILED). --today (the
 // chat's call) takes the same way and keeps nothing on a total failure. --without-ai <kind> (and its
 // older name --failed <kind>) builds the brief without AI at once: the routine's script calls it when
@@ -53,14 +54,14 @@ import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {machineDevice} from '../core/device-id.mjs';
 import {briefing,savedBriefToday,failedToday,SOURCES_CHANGED} from '../core/briefing.mjs';
-import {words,briefTextForDelivery} from '../core/brief-words.mjs';
+import {words} from '../core/brief-words.mjs';
 import {modelProvider,hermesProvider} from '../core/runtime.mjs';
 import {savedSettings,startFile} from './native-start-script.mjs';
 import {lateLine,jobsOf,takeAsked} from '../core/brief-late.mjs';
 import {briefLanguage} from '../core/brief-language.mjs';
 import {sentBrief,saveSentBrief} from '../core/brief-sent.mjs';
 import {BRIEF_SCRIPT} from '../core/notebook-routines.mjs';
-import {failureKind,recordFailedBrief,FAILURE_KINDS,providerLabel} from '../core/brief-failure.mjs';
+import {failureKind,providerLabel,recordFailedBrief,FAILURE_KINDS} from '../core/brief-failure.mjs';
 import {newsLine} from '../core/brief-setup.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 
@@ -74,15 +75,11 @@ export const RETRY_PAUSE_MS=60000;
 // The causes only the person can fix: the second writing would fail the same way.
 export const PERSON_FIXABLE=new Set(['ai-credit','ai-key','no-ai']);
 
-function printBrief(text){
- if(text)process.stdout.write(text+'\n');
-}
-
 // Nothing could be built: the day stays failed for the dashboard and Settings, Routines, and Mission
 // Control gets a repair item. Nothing is printed. A brief written earlier today is printed instead.
 function nothingToSend(store,error,kind=null){
  const recorded=recordFailedBrief({store,error,kind,now:briefNow()});
- if(recorded.kept){printBrief(briefTextForDelivery(recorded.text,providerLabel(store.root)));process.exit(0);}
+ if(recorded.kept){process.stdout.write(recorded.text+'\n');process.exit(0);}
  const id='repair-brief-none-'+recorded.day;
  try{if(!store.get('work_items',id))store.save('work_items',{id,kind:'repair',title:'Repair the morning briefing of '+recorded.day+': nothing could be built, so nothing went out',state:'needs_review',job_id:'morning-brief',brief_day:recorded.day,error:recorded.kind+': '+String(error?.message||error||'').split('\n')[0].slice(0,300),check:'The next morning briefing goes out',allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3});}
  catch(saveError){console.error('The repair item could not be saved: '+String(saveError?.message||saveError).split('\n')[0].slice(0,200));}
@@ -137,22 +134,21 @@ export function briefNow(env=process.env){
  return Number.isFinite(frozen)?new Date(frozen):new Date();
 }
 
-// The routine passes `late` for its scheduled path. Only an initial scheduled writing with AI earns
-// a catch-up line when its start is more than 30 minutes after the due time (core/brief-late.mjs).
+// `late` is set by the routine's own run (not by the chat's "today's brief"): a brief written more
+// than 30 minutes after its hour begins with the program's line saying so (core/brief-late.mjs).
 // `late.jobs` stands in for Hermes's own record of its jobs. A run a person started (the first brief at
 // setup, Send now, Run now) found the mark they left and has no such line (ticket 40): the run takes
 // the mark away as it starts, also on a day whose brief is written already. startedAt: the real clock,
 // which the mark is held against; GODSPEED_NOW moves the brief's day, never that.
-export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null,startedAt=Date.now(),again=false,withoutAI=null,pauseMs=Number(env.GODSPEED_BRIEF_RETRY_PAUSE_MS??RETRY_PAUSE_MS)}){
+export async function runMorningBrief({root,provider=null,env=process.env,now=briefNow(env),late=null,startedAt=Date.now(),withoutAI=null,pauseMs=Number(env.GODSPEED_BRIEF_RETRY_PAUSE_MS??RETRY_PAUSE_MS)}){
  const store=new Store(root,{device:machineDevice(root).id});
- const providerName=providerLabel(store.root,env);
  const asked=late?takeAsked(store.root,{now:startedAt}):null;
  const {note:saved,hidden}=savedBriefToday(store,now);
- if(saved)return {result:null,existing:true,text:briefTextForDelivery(String(saved.content||''),providerName),notices:[]};
+ if(saved)return {result:null,existing:true,text:String(saved.content||''),notices:[]};
  if(hidden)return {result:null,existing:true,text:'',notices:[]};
  let query=notebookQuery(store,env);
  const ai=withoutAI?null:provider||notebookProvider(store,env);
- let notices=[],result,retried=false;
+ let notices=[],result;
  const job={id:'morning-brief',kind:'morning-brief'};
  const write=async options=>{
  // A SOURCE THAT CHANGED WHILE THE BRIEF WAS WRITTEN (19 December 2026): the brief is written once more,
@@ -161,7 +157,6 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  // and a receipt says what changed. A first writing that took longer than RETRY_WITHIN_MS is not repeated:
  // the routine stops a run after 55 minutes (godspeed_routines.py, LIMIT), and a brief takes a few.
  for(let attempt=0;;attempt++){
-  if(attempt)retried=true;
   const started=Date.now();
   try{result=await briefing({...job,...options},{store,query,provider:options.withoutAI?null:ai,now,notices});return null;}
   catch(error){
@@ -169,7 +164,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
    console.error('The brief\'s sources changed while it was written ('+(error.changed||[]).slice(0,5).join(', ')+'); writing it once more.');
    // A brief another run saved meanwhile is the day's, and that run delivered it.
    const meanwhile=savedBriefToday(store,now);
-   if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?briefTextForDelivery(String(meanwhile.note.content||''),providerName):'',notices};
+   if(meanwhile.note||meanwhile.hidden)return {result:null,existing:true,text:meanwhile.note?String(meanwhile.note.content||''):'',notices};
    query=notebookQuery(store,env);notices=[];
   }
  }
@@ -189,9 +184,8 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
     // A brief saved since this run began (its first writing saved it, then failed) goes out from here:
     // none was saved when it began, so this run is the one to deliver it.
     const saved=savedBriefToday(store,now);
-    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?briefTextForDelivery(String(saved.note.content||''),providerName):'',notices};
+    if(saved.note||saved.hidden)return {result:null,existing:false,text:saved.note?String(saved.note.content||''):'',notices};
     query=notebookQuery(store,env);notices=[];
-    retried=true;
     try{done=await write({});kind=null;}
     catch(retry){kind=failureKind(retry);console.error('The brief could not be written with AI again ('+kind+'): '+String(retry?.message||retry).split('\n')[0].slice(0,300));}
    }
@@ -199,14 +193,14 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
  }
  if(kind&&!done&&!result){
   query=notebookQuery(store,env);notices=[];
-  done=await write({withoutAI:{kind,personFixable:PERSON_FIXABLE.has(kind)}});
+  done=await write({withoutAI:{kind,provider:PERSON_FIXABLE.has(kind)?providerLabel(store.root,env):null}});
   if(result)result={...result,without_ai:kind};
  }
  if(done)return done;
  // The brief as sent is kept on this computer (core/brief-sent.mjs), not as a note.
  const note=result.brief_day?sentBrief(store.root,result.brief_day):null;
  let text=note?String(note.text||'').trim():'';
- if(note&&late&&!asked&&!again&&!retried&&!result.fallback){
+ if(note&&late&&!asked){
   const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(store.state,'assistant.json')),home=descriptor?.home||env.HERMES_HOME;
   let jobs=late.jobs;if(!jobs)try{jobs=jobsOf(home);}catch{jobs=[];}
   const line=lateLine({jobs,script:BRIEF_SCRIPT,root:store.root,zone:store.get('settings','installation')?.timezone,now,language:briefLanguage(store)});
@@ -219,7 +213,7 @@ export async function runMorningBrief({root,provider=null,env=process.env,now=br
   const news=newsLine(store,{link:web?web+'/settings#morning-brief':null,now});
   if(news){text=news+'\n\n'+text;saveSentBrief(store.root,{...note,text});}
  }
- return {result,existing:false,text:briefTextForDelivery(text,providerName),notices};
+ return {result,existing:false,text,notices};
 }
 
 if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
@@ -229,7 +223,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
   if(process.argv.includes('--saved')){
    const {note}=savedBriefToday(new Store(root,{device:machineDevice(root).id}));
    const text=String(note?.content||'').trim();
-   if(text)printBrief(briefTextForDelivery(text,providerLabel(root)));
+   if(text)process.stdout.write(text+'\n');
    process.exit(0);
   }
   if(process.argv.includes('--none-today')){
@@ -243,7 +237,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
   const today=process.argv.includes('--today'),again=process.argv.includes('--again');
   const store=new Store(root,{device:machineDevice(root).id});
   let outcome;
-  try{outcome=await runMorningBrief({root,late:today?null:{},again,withoutAI});}
+  try{outcome=await runMorningBrief({root,late:today?null:{},withoutAI});}
   catch(error){
    // Nothing could be built, not even without AI. The error's first line for the routine's log; nothing
    // for the person: the chat says the brief is not ready yet (the morning-brief recipe), the routine stays silent.
@@ -254,7 +248,7 @@ if(import.meta.url===pathToFileURL(process.argv[1]||'').href){
   const {text,existing,notices}=outcome;
   // A brief already saved today is printed for the chat and for a second try or a forced brief without AI
   // (this run saved it before it was stopped); the routine's ordinary run prints nothing for it.
-  if(text&&(today||again||withoutAI||!existing))printBrief(text);
+  if(text&&(today||again||withoutAI||!existing))process.stdout.write(text+'\n');
   for(const line of notices)console.error(line);
   process.exit(0);
  }catch(error){

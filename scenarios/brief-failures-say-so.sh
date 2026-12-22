@@ -11,8 +11,8 @@
 #      all stand after "Nicht gelesen" in the brief's closing line, none after "Gelesen", and the
 #      connection check tells the owner about Gmail and "Arbeit" in one message
 #   B  the AI account out of credit (HTTP 402): Telegram receives one message, a real brief built from the
-#      records without the AI, with the day's "Als Nächstes:" line and no failure or setup sentence.
-#      The day's record is a brief, not a
+#      records without the AI, which opens with the one sentence on adding credit (without-ai.ai-credit),
+#      carries the day's "Als Nächstes:" line and no error sentence; the day's record is a brief, not a
 #      failure; the AI is not asked anything more until the owner writes "Hallo" in the chat, and neither
 #      that request nor the one for "Danke" carries an error sentence. Evidence of a stage before
 #      20 December 2026 (its words table has no without-ai.ai-credit) is judged as that stage promised:
@@ -381,21 +381,15 @@ const KINDS=["not-connected","refused","unreachable","not-a-calendar","not-suppo
  const danke=calls.find(c=>c.t>hallo.t&&String(c.message).includes("Danke"));
  if(!danke)wrong(R,"the AI stand-in received no request for \"Danke\"");
  const has=key=>{const w=(words[key]&&words[key].de)??(words.de&&words.de[key]);return typeof w==="string"&&w.trim()?w:null;};
- const current=has("connection.ai-credit");
- if(current||has("without-ai.ai-credit")){
-  const errors=Object.keys(words).flatMap(key=>{
-   if(current&&/^(failure|without-ai)\./.test(key))return Object.values(words[key]).map(phrase=>[key,pattern(phrase)]);
-   if(!current&&key.startsWith("failure.")&&key!=="failure.delivery-unconfirmed"&&has(key))return [[key,pattern(word(key))]];
-   return [];
-  });
+ if(has("without-ai.ai-credit")){
+  // Since 20 December 2026: a real brief, built without the AI, never an error sentence.
+  const opening=[pattern(word("without-ai.ai-credit")),...(has("without-ai.ai-credit-unnamed")?[pattern(word("without-ai.ai-credit-unnamed"))]:[])];
+  const errors=Object.keys(words).filter(key=>key.startsWith("failure.")&&key!=="failure.delivery-unconfirmed"&&has(key)).map(key=>[key,pattern(word(key))]);
   const errorIn=text=>{const said=flat(text),found=errors.find(([,re])=>re.test(said));if(found)return found[0];
    return ["could not be written","konnte nicht geschrieben","checks","refused","repair item"].find(w=>said.toLowerCase().includes(w))||null;};
   if(got.length!==1)wrong(R,"Telegram received "+got.length+" messages, not only the brief");
   const text=flat(got[0]||"");
-  if(!current){
-   const opening=[pattern(word("without-ai.ai-credit")),...(has("without-ai.ai-credit-unnamed")?[pattern(word("without-ai.ai-credit-unnamed"))]:[])];
-   if(!opening.some(re=>text.search(re)===0))wrong(R,"the brief does not open with the sentence on adding credit (without-ai.ai-credit): "+text.slice(0,200));
-  }
+  if(!opening.some(re=>text.search(re)===0))wrong(R,"the brief does not open with the sentence on adding credit (without-ai.ai-credit): "+text.slice(0,200));
   if(!fold(got[0]||"").split("\n").some(line=>line.startsWith(word("next.label"))))wrong(R,"the brief built without the AI has no \""+word("next.label")+"\" line: "+text.slice(0,200));
   const error=errorIn(got[0]||"");
   if(error)wrong(R,"the brief carries an error sentence ("+error+"): "+text.slice(0,200));

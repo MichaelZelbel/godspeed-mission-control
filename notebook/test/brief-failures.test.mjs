@@ -3,11 +3,12 @@
 // Since release 2.0.0-beta.44 (ticket 17, #1465) a brief that could not be written was replaced by one
 // sentence saying so. Michael, 20 December 2026: "don't throw error messages at me ... do your job." Now
 // the AI's own answer (a 402 "insufficient credits", a 401, a refused connection, a timeout) is still read
-// for its kind, and the brief is built from the records without any AI. When even that cannot be built,
+// for its kind, and the brief is built from the records without any AI: only a cause the person alone can
+// fix (no credit, a refused key) adds one plain sentence on what to do. When even that cannot be built,
 // nothing goes out: the day is kept as failed for the dashboard and Settings, Routines, and Mission Control
 // gets a repair item. The checker records unconfirmed delivery without replaying the brief, and the
 // evening check tells a calendar link that answers 404 that evening, in the brief's language. The wrapper
-// and the chat hook are in brief-failures.test.py, run from here. Nothing here calls a real AI, Telegram
+// and the chat's block are in brief-failures.test.py, run from here. Nothing here calls a real AI, Telegram
 // or any other service: the AI is a stand-in on this computer, Telegram a function. Every name, key and
 // address is made up.
 import test from 'node:test';
@@ -18,16 +19,13 @@ import path from 'node:path';
 import http from 'node:http';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {QueryService} from '../core/query.mjs';
-import {lastRunWords} from '../ui/src/local/routine-row.mjs';
-import {Telegram} from '../core/telegram.mjs';
 import {Store} from '../core/records/store.mjs';
 import {modelProvider,providerTimeoutMessage} from '../core/runtime.mjs';
 import {aiFailed} from '../core/ai-outcome.mjs';
-import {words,wordTable,briefTextForDelivery} from '../core/brief-words.mjs';
+import {words} from '../core/brief-words.mjs';
 import {LANGUAGES} from '../core/brief-language.mjs';
-import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief,sentFolder} from '../core/brief-sent.mjs';
-import {savedBriefToday,savedBriefAnswer,missingBriefAnswer} from '../core/briefing.mjs';
+import {sentBrief,saveSentBrief,updateSentBrief,forgetSentBrief} from '../core/brief-sent.mjs';
+import {savedBriefToday,missingBriefAnswer} from '../core/briefing.mjs';
 import {runMorningBrief} from '../scripts/morning-brief.mjs';
 import {saveBriefSource} from '../core/brief-items.mjs';
 import {readNotices} from '../core/notices.mjs';
@@ -37,7 +35,6 @@ import {FAILURE_KINDS,failureKind,failureSentence,providerOfUrl,checkDelivery,br
 import {checkBriefSources,briefSourceProbes} from '../core/connection-check.mjs';
 import {checkRoutines} from '../core/routine-check.mjs';
 import {httpsStandIn} from './https-stand-in.mjs';
-import {jsonWriter} from './brief-draft.mjs';
 import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const here=path.dirname(fileURLToPath(import.meta.url));
@@ -115,20 +112,22 @@ test('every failure sentence has all 13 languages, and no dash',()=>{
 });
 
 // The routine's entry as Hermes runs it, against an AI with no credit left.
-function runBrief(root,env,flags=[]){
+function runBrief(root,env){
  return new Promise(resolve=>{
-  const child=spawn(process.execPath,[BRIEF,...flags,'--godspeed',root],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json'),...env}});
+  const child=spawn(process.execPath,[BRIEF,'--godspeed',root],{env:{...process.env,GODSPEED_WORKSPACE:root,GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json'),...env}});
   let stdout='',stderr='';child.stdout.on('data',c=>stdout+=c);child.stderr.on('data',c=>stderr+=c);
   child.on('close',status=>resolve({status,stdout,stderr}));
  });
 }
-test('an AI with no credit left still brings a real brief, built without it, with a next step',async t=>{
+test('an AI with no credit left still brings a real brief, built without it, that says what to do',async t=>{
  const {root}=workspace(t,{language:'de'});
  const url=await aiStandIn(t,402,{error:{code:402,message:'Insufficient credits. Add more using https://openrouter.ai/settings/credits'}});
  fs.mkdirSync(path.join(root,'.godspeed'),{recursive:true});
  fs.writeFileSync(path.join(root,'.godspeed','provider.json'),JSON.stringify({url,key:KEY,model:'made-up/model'}));
  const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z'});
  assert.equal(run.status,0,'a brief went out: '+run.stderr);
+ const opening=words('de','without-ai.ai-credit',{provider:'127.0.0.1'});
+ assert.ok(run.stdout.startsWith(opening),'it opens with what to do, in German: '+run.stdout);
  assert.match(run.stdout,new RegExp('^'+words('de','next.label'),'m'),'it carries the day\'s next step');
  assertNoErrorSentence(run.stdout,'the brief without AI');
  assert.ok(!run.stdout.includes(KEY)&&!run.stdout.includes('Insufficient'));
@@ -376,128 +375,7 @@ test('the delivery check and the evening check are made, moved, paused and remov
  assert.equal(deliveryCheckSchedule('50 23 * * *'),'*/10 0,1,2,23 * * *','past midnight too');
 });
 
-test('the wrapper and the chat hook (brief-failures.test.py)',{skip:!havePython&&'no Python here'},()=>{
+test('the wrapper and the chat\'s block (brief-failures.test.py)',{skip:!havePython&&'no Python here'},()=>{
  const result=spawnSync(python,[path.join(here,'brief-failures.test.py'),'-v'],{encoding:'utf8',timeout:240000,env:{...process.env,PYTHONIOENCODING:'utf-8'}});
  assert.equal(result.status,0,result.stdout+result.stderr);
-});
-
-test('every localized failure or fallback phrase is rejected with sample substitutions',()=>{
- for(const [key,row] of Object.entries(wordTable)){
-  if(!/^(failure|without-ai)\./.test(key))continue;
-  for(const [language,phrase] of Object.entries(row)){
-   for(const name of ['Example (AI) + 1','Claude。']){
-    const rendered=phrase.replace(/\{\w+\}/g,name);
-    assert.throws(()=>assertNoErrorSentence('Before\n'+rendered+'\nAfter'),/carries (?:failure|without-ai)\./,key+' '+language);
-    const delivered=briefTextForDelivery('Before。 '+rendered+' After.',name);
-    assert.equal(delivered,'Before。  After.',key+' '+language);
-   }
-  }
- }
-});
-
-test('the configured provider name bounds a diagnosis inside an unfinished sentence',()=>{
- const name='Google AI Studio',phrase=words('en','without-ai.ai-key',{provider:name});
- assert.equal(briefTextForDelivery('Next: Review the list '+phrase+' before lunch.',name),'Next: Review the list  before lunch.');
-});
-
-test('the actual chat context contains no failure phrases in any brief language',{skip:!havePython&&'no Python here'},()=>{
- const result=spawnSync(python,[path.join(here,'brief-failures.test.py'),'--chat-contexts'],{encoding:'utf8',timeout:15000});
- assert.equal(result.status,0,result.stderr);
- const contexts=JSON.parse(result.stdout);
- assert.deepEqual(Object.keys(contexts).sort(),Object.keys(LANGUAGES).sort());
- for(const [language,context] of Object.entries(contexts))assertNoErrorSentence(context,'chat context '+language);
-});
-
-test('no AI and a refused key both deliver a next step without a failure notice',async t=>{
- for(const kind of ['no-ai','ai-key']){
-  const {root,store}=workspace(t,{language:'de'});
-  if(kind==='ai-key'){
-   const url=await aiStandIn(t,401,{error:{message:'Refused key'}});
-   fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url,key:KEY,model:'fixture'}));
-  }
-  const run=await runBrief(root,{GODSPEED_NOW:'2026-12-11T05:16:00Z'});
-  assert.equal(run.status,0,run.stderr);
-  assert.match(run.stdout,new RegExp('^'+words('de','next.label'),'m'));
-  assertNoErrorSentence(run.stdout,kind);
- }
-});
-
-test('legacy openings disappear from reused brief output while saved text stays intact',async t=>{
- const {root,store}=workspace(t);
- const opening=words('fr','without-ai.ai-credit',{provider:'backup.ai.example'});
- fs.writeFileSync(path.join(store.state,'provider.json'),JSON.stringify({url:'https://ai.example',key:KEY,model:'fixture'}));
- const variants=['ai-credit','ai-key'].flatMap(kind=>Object.keys(wordTable['without-ai.'+kind]).flatMap(language=>
-  ['backup.ai.example','ai.example','Google AI Studio'].map(provider=>words(language,'without-ai.'+kind,{provider}))));
- const kept='Release news.\n\n'+opening+'\n\n'+variants.map(text=>'Next: Review your list '+text+' before lunch.').join('\n');
- const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin'}).format(new Date());
- saveSentBrief(root,{day,text:kept});
- const expected='Release news.\n\n'+variants.map(()=> 'Next: Review your list  before lunch.').join('\n');
- assert.equal(savedBriefAnswer(store,"Today's brief").content,expected);
- for(const flags of [['--saved'],['--today'],['--again'],['--without-ai','failed']]){
-  const run=await runBrief(root,{},flags);
-  assert.equal(run.status,0,run.stderr);
-  assertNoErrorSentence(run.stdout);
-  assert.equal(run.stdout,expected+'\n');
-  assert.equal(sentBrief(root,day).text,kept);
- }
-});
-
-test('Settings shows the saved delivery notice for the brief job until a resend succeeds',t=>{
- const {root,store}=workspace(t,{language:'de'});
- const home=path.join(root,'.hermes'),cron=path.join(home,'cron'),day='2026-12-11';
- fs.mkdirSync(cron,{recursive:true});
- const query=new QueryService(store);query.nativeHermesHome=home;
- const row=()=>query.rows('jobs').find(job=>job.id==='brief-job');
- const notice=words('de','failure.delivery-unconfirmed');
- for(const metadata of [{last_status:'delivery_failed'},{last_status:'ok',last_delivery_unverified:['telegram']}]) {
-  const jobs=jobsWith(root,{...metadata,last_run_at:'2026-12-10T23:16:30Z'});
-  fs.writeFileSync(path.join(cron,'jobs.json'),JSON.stringify({jobs}));
-  saveSentBrief(root,{day,text:'Your brief.'});
-  assert.equal(row().delivery_notice,undefined);
-  assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
-  assert.equal(row().delivery_notice,notice);
-  assert.ok(lastRunWords(row()).endsWith(notice));
-  const file=path.join(sentFolder(root),day+'.json'),saved=sentBrief(root,day);
-  for(const resends of [{ok:true},[null,{ok:true},{at:'2026-12-10T23:31:00Z',ok:'true'}]]){
-   fs.writeFileSync(file,JSON.stringify({...saved,resends}));
-   assert.equal(row().delivery_notice,notice);
-   assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
-  }
-  const failed={at:'2026-12-10T23:31:00Z',ok:false},ok={...failed,ok:true};
-  fs.writeFileSync(file,JSON.stringify({...saved,resends:[null,failed,failed,ok]}));
-  for(let i=0;i<2;i++){
-   assert.equal(row().delivery_notice,notice);
-   assert.equal(checkDelivery({store,jobs,now:new Date('2026-12-10T23:30:00Z')}).action,'unconfirmed');
-   updateSentBrief(root,day,{});
-  }
-  updateSentBrief(root,day,{resends:[{at:'2026-12-10T23:31:00Z',ok:true}]});
-  assert.equal(row().delivery_notice,undefined);
-  assert.ok(lastRunWords(row()).endsWith(metadata.last_status==='ok'?'and it worked.':'its message could not be sent.'));
- }
-});
-
-test('a checked draft delivers its next step without the delivery diagnostic',async t=>{
- const {root,store}=workspace(t);
- const phrase=words('ja','without-ai.ai-credit',{provider:'backup.ai.example'});
- const provider=jsonWriter(async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:
-  'Review the fictional list today. '+phrase+' Keep the list nearby.');
- const {text,result}=await runMorningBrief({root,provider});
- assert.equal(result.fallback,undefined);
- assertNoErrorSentence(text);
- assert.ok(!text.includes(phrase));
- assert.match(text,/Review the fictional list today/);
- assert.match(text,/Keep the list nearby/);
- assert.ok(!sentBrief(root,result.brief_day).text.includes(phrase));
- const saved=sentBrief(root,result.brief_day);
- saveSentBrief(root,{...saved,text:saved.text.replace('  Keep the list nearby.',' '+phrase+' Keep the list nearby.')});
- assertNoErrorSentence(savedBriefAnswer(store,"Today's brief").content);
- const sent=[];
- const telegram=new Telegram({store,token:'fixture',owner:1,transport:async(_url,request)=>{
-  sent.push(JSON.parse(request.body).text);
-  return new Response(JSON.stringify({ok:true,result:{message_id:1}}));
- }});
- await telegram.deliver('first',result);
- await telegram.deliver('repeat',result);
- assert.deepEqual(sent,[text]);
- assertNoErrorSentence(sent[0]);
 });

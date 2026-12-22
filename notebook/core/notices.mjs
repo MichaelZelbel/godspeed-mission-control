@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {AI_REQUEST_PREFIXES} from './connection-names.mjs';
-import {atomic,Store,withFileLockAsync,withFileLockSoon} from './records/store.mjs';
+import {atomic} from './records/store.mjs';
 
 // WHAT THE NOTEBOOK MUST TELL THE PERSON AND CANNOT SEND ITSELF (18 October 2026), such as a nightly
 // backup that failed. With the original assistant only Hermes sends anything, so the notebook queues
@@ -24,66 +23,23 @@ import {atomic,Store,withFileLockAsync,withFileLockSoon} from './records/store.m
 export const NOTICES_FILE='notices.json';
 export const NOT_SENT_BEFORE_SENDER='Queued before Godspeed began sending notices on this machine, so it was kept and not sent.';
 const KEEP=50;
-function readQueue(file){
- try{
-  const data=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(!Array.isArray(data?.notices))throw Error('The queued notices cannot be read');
-  return data;
- }catch(error){if(error.code==='ENOENT')return {notices:[]};throw error;}
-}
-export function readNotices(store){try{return readQueue(path.join(store.state,NOTICES_FILE)).notices;}catch{return [];}}
+export function readNotices(store){try{const data=JSON.parse(fs.readFileSync(path.join(store.state,NOTICES_FILE),'utf8'));return Array.isArray(data?.notices)?data.notices:[];}catch{return [];}}
 export function queueNotice(store,{id,text,at=new Date().toISOString(),about,facts,step,written}){
  if(typeof id!=='string'||!id||typeof text!=='string'||!text.trim())throw Error('A notice needs an id and its words');
+ const notices=readNotices(store);if(notices.some(n=>n.id===id))return false;
+ const entry={id,text:text.trim(),at,about:typeof about==='string'&&about.trim()?about.trim():undefined,facts:Array.isArray(facts)&&facts.some(f=>typeof f==='string'&&f.trim())?facts.filter(f=>typeof f==='string'&&f.trim()):[text.trim()],step:typeof step==='string'&&step?step:undefined,written:written===true?true:undefined};
+ atomic(path.join(store.state,NOTICES_FILE),JSON.stringify({notices:[...notices,entry].slice(-KEEP)},null,2)+'\n');
+ return true;
+}
+// Marks every notice not yet marked as not sent, and returns how many it marked. A missing file has
+// nothing to mark; a file that exists and cannot be read throws, since writing it back would erase it.
+export function holdQueuedNotices(store,{reason=NOT_SENT_BEFORE_SENDER,at=new Date().toISOString()}={}){
  const file=path.join(store.state,NOTICES_FILE);
- fs.mkdirSync(store.state,{recursive:true});
- return withFileLockSoon(file+'.lock',()=>{
-  const data=readQueue(file);
-  if(data.notices.some(n=>n?.id===id))return false;
-  const entry={id,text:text.trim(),at,about:typeof about==='string'&&about.trim()?about.trim():undefined,facts:Array.isArray(facts)&&facts.some(f=>typeof f==='string'&&f.trim())?facts.filter(f=>typeof f==='string'&&f.trim()):[text.trim()],step:typeof step==='string'&&step?step:undefined,written:written===true?true:undefined};
-  atomic(file,JSON.stringify({...data,notices:[...data.notices,entry].slice(-KEEP)},null,2)+'\n');
-  return true;
- });
-}
-// The sender's startup hold and append both replace the queue under the same writer lock.
-const ownedByConnectionCheck=id=>Object.values(AI_REQUEST_PREFIXES).some(prefix=>id.startsWith(prefix));
-export function holdQueuedNotices(store,{at=new Date().toISOString()}={}){
- const file=path.join(store.state,NOTICES_FILE);
- return withFileLockSoon(file+'.lock',()=>{
-  const data=readQueue(file),ids=[];
-  let changed=false;
-  const notices=data.notices.map(n=>{
-   if(typeof n?.id!=='string'||ownedByConnectionCheck(n.id))return n;
-   ids.push(n.id);
-   if(n.not_sent)return n;
-   changed=true;
-   return {...n,not_sent:{reason:NOT_SENT_BEFORE_SENDER,at}};
-  });
-  if(changed)atomic(file,JSON.stringify({...data,notices},null,2)+'\n');
-  return ids;
- });
-}
-
-export const aiRequestNoticeId=(record)=>AI_REQUEST_PREFIXES[record.id]+(record.resolved_at||'first');
-
-export function activeAIRequest(root,id){
- const recordId=Object.keys(AI_REQUEST_PREFIXES).find(key=>id.startsWith(AI_REQUEST_PREFIXES[key]));
- if(!recordId)return false;
- const store=new Store(root);
- const record=store.get('notifications',recordId);
- if(record?.removed_at)return false;
- if(record?.id!==recordId||!['pending','resolved'].includes(record.status)||
-   (record.resolved_at!=null&&typeof record.resolved_at!=='string'))throw new Error('The saved AI request could not be read.');
- return record.status==='pending'&&aiRequestNoticeId(record)===id;
-}
-
-export function withAIRequestLock(store,fn){
- fs.mkdirSync(store.state,{recursive:true});
- return withFileLockAsync(path.join(store.state,'connection-ai.lock'),fn);
-}
-
-export function aiRequestWasSaid(home,id){
- if(!home)return false;
- try{
-  return JSON.parse(fs.readFileSync(path.join(home,'godspeed-notices-said.json'),'utf8')).ids.includes(id);
- }catch(error){if(error.code==='ENOENT')return false;throw error;}
+ if(!fs.existsSync(file))return 0;
+ const data=JSON.parse(fs.readFileSync(file,'utf8'));
+ if(!Array.isArray(data?.notices))throw Error('The queued notices cannot be read');
+ let marked=0;
+ const notices=data.notices.map(n=>{if(!n||typeof n!=='object'||n.not_sent)return n;marked++;return {...n,not_sent:{reason,at}};});
+ if(marked)atomic(file,JSON.stringify({...data,notices},null,2)+'\n');
+ return marked;
 }

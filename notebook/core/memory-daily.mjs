@@ -28,7 +28,7 @@ export function redactionTerms({home=os.homedir(),env=process.env}={}){
  return [...new Set(terms.filter(t=>t.length>=3).map(t=>t.toLowerCase()))];
 }
 const redacted=(text,terms)=>terms.some(term=>String(text).toLowerCase().includes(term));
-const employerTerms=messages=>[...new Set(messages.flatMap(({text})=>{const source=String(text||'');return [...source.matchAll(EMPLOYER_REFERENCE)].map(match=>EMPLOYER_REFERENCE_NAME.exec(source.slice(match.index+match[0].length))?.[0]?.toLowerCase()).filter(Boolean);}))];
+export const employerTerms=messages=>[...new Set(messages.flatMap(({text})=>{const source=String(text||'');return [...source.matchAll(EMPLOYER_REFERENCE)].map(match=>EMPLOYER_REFERENCE_NAME.exec(source.slice(match.index+match[0].length))?.[0]?.toLowerCase()).filter(Boolean);}))];
 export function qualifiesMessage(row,{notBefore,consumed=new Set()}={}){
  if(!row||typeof row.id!=='string'||typeof row.text!=='string'||consumed.has(row.id))return {ok:false,reason:'already-read-or-invalid'};
  const text=row.text.trim(),at=String(row.at||'');
@@ -80,7 +80,7 @@ const citationContext=(citation,messages)=>{
  return typeof source==='string'?[source]:[];
 };
 const referenceKey=(kind,id='')=>kind+':'+id;
-const privateMaterial=(values,terms=[])=>values.some(value=>{const text=String(value||'');return CREDENTIAL.test(text)||FORBIDDEN.test(text)||/\b(?:employer|client)\b/i.test(text)||EMPLOYER_NAME.test(text)||redacted(text,terms);});
+export const privateMaterial=(values,terms=[])=>values.some(value=>{const text=String(value||'');return CREDENTIAL.test(text)||FORBIDDEN.test(text)||/\b(?:employer|client)\b/i.test(text)||EMPLOYER_NAME.test(text)||redacted(text,terms);});
 const safeName=(value,terms=[])=>planName(value)!==null&&!privateMaterial([value],terms);
 const COMPLETION_GRAMMAR=new Set(['a','an','the','i','we','have','has','had','am','is','are','was','were','be','been','being']);
 const INCOMPLETE_ASSERTION=new Set(['will','shall','plan','plans','planned','planning','promise','promises','promised','promising','intend','intends','intended','intending','expect','expects','expected','expecting']);

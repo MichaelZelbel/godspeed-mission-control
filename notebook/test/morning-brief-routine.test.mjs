@@ -72,11 +72,12 @@ test('the routine\'s entry cuts a sentence that breaks a writing rule and delive
  assert.doesNotMatch(text,/realm/i);assert.match(text,/Review the fictional list today\./);
 });
 
-test('without an AI the routine\'s entry builds the brief from the records without a setup notice',async t=>{
+// Without an AI the brief is built from the records, and only then does it say, in one plain sentence, what to do.
+test('without an AI the routine\'s entry builds the brief from the records and says in one sentence how to connect one',async t=>{
  const {root}=workspace(t);
  const {text,result}=await runMorningBrief({root,env:{GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')}});
  assert.equal(result.without_ai,'no-ai');
- assertNoErrorSentence(text);
+ assert.ok(text.startsWith('No AI is connected, so I put this brief together without one. Connect one in Settings, Your AI.\n\n'),text);
  assert.match(text,/^Next: /m);
 });
 
@@ -232,7 +233,7 @@ test('asking in chat returns the saved factual fallback exactly once',async t=>{
 });
 
 // Every brief that goes out is a real one (20 December 2026), so the brief built from the records is printed
-// with exit 0 like any other, and the routine's sticker follows it (morning-sticker.test.py).
+// with exit 0 like any other, and its morning sticker comes right above it (morning-sticker.test.py).
 test('the scheduled CLI prints the brief built from the records, and only a second try or the chat prints it again',async t=>{
  const {root,store}=workspace(t),day='2026-12-20';
  store.save('goals',{title:'Prepare a fictional guide',status:'adopted'});

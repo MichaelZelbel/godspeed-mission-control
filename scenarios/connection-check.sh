@@ -15,8 +15,8 @@
 # THE ROUTINE is matched by its name and the deadline by its title and its being new, so this does not
 # depend on the slugs ticket 06 (#200) chose.
 #
-# A local AI stand-in keeps the AI connection working while the scenario breaks only Telegram.
-# The installed setup uses its no-sign-in branch and needs no external AI credential.
+# This scenario exercises only the connection routine: the installed setup's supported no-sign-in
+# branch leaves AI unconfigured, so the current workflow can run it without an AI credential.
 #
 #   bash scenarios/connection-check.sh candidate/2.0.0-beta.17
 #   bash scenarios/connection-check.sh --check <folder>
@@ -48,25 +48,6 @@ run_and_look() { # <label>: the installed routine, then its visible records
   server_snapshot_table "$1" notifications
 }
 
-# shellcheck disable=SC2329  # called by wait_for
-ai_ready() {
-  in_server_as_hermes node -e 'fetch(process.argv[1]).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' "$1"
-}
-
-connect_fixture_ai() {
-  local container port=47441 url
-  container=$(server_container)
-  url="http://127.0.0.1:$port/v1"
-  sudo docker cp "$HERE/brief-ai-fixture.mjs" "$container:/tmp/godspeed-connection-ai.mjs" ||
-    fail 'the server could not receive the AI stand-in'
-  sudo docker exec -d --user hermes "$container" node /tmp/godspeed-connection-ai.mjs "$port" ||
-    fail 'the server could not start the AI stand-in'
-  wait_for 30 'the AI stand-in to listen' ai_ready "$url" || fail 'the AI stand-in did not start'
-  printf '{"url":"%s","key":"stand-in","model":"stand-in","routines":true}\n' "$url" >"$EVIDENCE/.provider.json"
-  [ "$(server_post /api/provider "$EVIDENCE/.provider.json" "$EVIDENCE/.provider.answer")" = 200 ] ||
-    fail 'Settings did not connect the AI stand-in'
-}
-
 act() {
   fresh_evidence
   install_paths
@@ -75,7 +56,6 @@ act() {
   phase 'the owner on the installed Docker Telegram gateway'
   server_telegram_setup without-ai
   server_remember_gateway
-  connect_fixture_ai
   printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] || fail 'the installed notebook would not make routines for the fixture goal'
   server_settle_gateway

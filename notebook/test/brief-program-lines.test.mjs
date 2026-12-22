@@ -151,7 +151,7 @@ test('the checks are given the program\'s lines with what each is written from, 
   assert.match(given.get(DUE)||'',/deadline reminder/,'the date line, from the reminders');
   assert.match(given.get(NEXT)||'',/goal/,'the "Next:" line, from a saved goal');
   assert.ok(!given.has(EVENT),'never the writer\'s own lines');
-  assert.deepEqual(call.context.world,[{area:area.id,name:'Fictional Robots',stake:area.stake,coverage:'ok',failed_sources:[],unverified_sources:[],quiet:true}],'the area the quiet line is about, read in full and quiet');
+  assert.deepEqual(call.context.world,[{area:area.id,name:'Fictional Robots',stake:area.stake,coverage:'ok',failed_sources:[],quiet:true}],'the area the quiet line is about, read in full and quiet');
   assert.match(call.contract,/program_lines lists the lines of the draft the program wrote itself/);
   assert.doesNotMatch(call.contract,/The lines in due_lines/,'no longer a name the check was never given');
  }

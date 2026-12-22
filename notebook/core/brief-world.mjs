@@ -351,15 +351,23 @@ async function fetchPublisherDates(todo,checked,tools,{signal,save=()=>{}}={}){
 }
 
 // Only the publisher's own feed can supply a date for its article. A link from an aggregator
-// can still be checked on the actual publisher page.
+// can still be checked on the actual publisher page. A feed is the publisher's own for the articles on its
+// site or on a part of it: the site the person confirmed for it, or the feed's own address with an rss.,
+// feed. or feeds. in front left off (ITmedia's feed is at rss.itmedia.co.jp, its articles at
+// www.itmedia.co.jp and atmarkit.itmedia.co.jp, #1630). Two short labels such as co.uk are a registry's,
+// never one publisher's site.
+const registry=host=>/^[a-z]{2,3}\.[a-z]{2}$/.test(host);
+const feedSite=host=>{const rest=host.replace(/^(?:rss|feeds?)\./,'');return rest!==host&&rest.includes('.')&&!registry(rest)?rest:host;};
+const ownArticle=(source,host)=>[source?.site,source?.url,source?.feed_url].map(hostOf).filter(Boolean).map(feedSite)
+ .some(site=>host===site||host.endsWith('.'+site));
 function datedFeedItems(items,sources){
  const byId=new Map(sources.filter(s=>s.kind==='feed').map(s=>[s.id,s]));
  const result=new Map();
  for(const item of items){
   if(item.kind!=='feed'||roundup(item.link))continue;
-  const source=byId.get(item.source),publisher=hostOf(source?.site||source?.url||source?.feed_url),host=hostOf(item.link);
+  const source=byId.get(item.source),host=hostOf(item.link);
   const published_at=publicationTime(item.published_at),key=addressKey(item.link);
-  if(publisher!==host||!host||!key||!published_at)continue;
+  if(!host||!ownArticle(source,host)||!key||!published_at)continue;
   const known=result.get(key);
   if(!known||Date.parse(published_at)<Date.parse(known.published_at))result.set(key,{...item,published_at});
  }
@@ -627,6 +635,20 @@ const toStorySource=s=>({id:s.id,name:s.label||s.id,area:s.area,lang:s.lang||nul
 // The stories are grouped by an item's title, without the summary after it.
 const titleOnly=item=>{const what=String(item?.what||''),at=what.indexOf(TITLE_END);return at>0?{...item,what:what.slice(0,at)}:item;};
 
+// A publisher whose clock runs ahead, or that writes its local time and calls it GMT, dates an article up to a
+// day after the brief's own clock: that article was published now, today. A date further ahead is no date
+// (#1630). A calendar date of the next day can be the publisher's own today, so it counts as today.
+function publishedBy(stamp,instant,zone){
+ const limit=new Date(instant.getTime()+DAY_MS);
+ if(stamp.length===10){const today=dayOf(instant,zone);return stamp<=today?stamp:stamp<=dayOf(limit,zone)?today:null;}
+ const at=Date.parse(stamp);
+ return at<=instant.getTime()?stamp:at<=limit.getTime()?instant.toISOString():null;
+}
+
+// An article without a publication date the brief can trust is not news, and the brief leaves it out without a
+// word: its area is as quiet as one with nothing new (20 December 2026: "don't throw error messages at me",
+// #1630). Which sources' results were left out so (unverified_sources) is said only in Settings' preview of an
+// area, where the person chooses its sources; the writer is never given it.
 function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,checked=null}){
  const instant=new Date(now),zone=zoneOf(store),today=dayOf(instant,zone);
  checked||=publisherDates(store.root,today);
@@ -636,25 +658,22 @@ function publishedWorld({store,items,sources,areas,now,since,failed,memory=null,
   if(!key)continue;
   if(roundup(item.link)){unverified.add(item.source);continue;}
   const feed=feeds.get(key),page=checked.get(key),pageDate=publisherDate(page);
-  const event_at=githubReleaseIdentity(item.link)?pageDate:null;
-  const published_at=event_at||earlier(feed?.published_at,pageDate);
+  const release=githubReleaseIdentity(item.link)?pageDate:null;
+  const stated=release||earlier(feed?.published_at,pageDate);
+  const published_at=stated?publishedBy(stated,instant,zone):null;
   if(!published_at){unverified.add(item.source);continue;}
+  const event_at=release?published_at:null;
   const day=published_at.length===10?published_at:dayOf(new Date(published_at),zone);
-  if(day>today||(published_at.length>10&&Date.parse(published_at)>instant.getTime())){unverified.add(item.source);continue;}
   if(day<since)continue;
   usable.push(titleOnly({...item,what:feed?.what||item.what,at:published_at,published_at,event_at,publication_day:day,found_at:item.kind==='search'?item.at:null,
    ...(event_at&&page?.release_excerpt?{release_excerpt:page.release_excerpt}:{}),
    freshness:publicationFreshness(published_at,instant,today),
-   publication_source:!event_at&&published_at===feed?.published_at?'publisher-feed':'publisher-page'}));
+   publication_source:!release&&stated===feed?.published_at?'publisher-feed':'publisher-page'}));
  }
  const result=worldStories({items:usable,sources:sources.map(toStorySource),areas,memory,now,failed});
- const datedSources=new Set(usable.map(item=>item.source));
  for(const area of result.areas){
   const names=sources.filter(s=>s.area===area.area&&unverified.has(s.id)).map(s=>s.label||s.id);
-  if(names.length){
-   area.unverified_sources=names;area.coverage='partial';area.quiet=false;
-   if(!sources.some(s=>s.area===area.area&&datedSources.has(s.id)))area.undated_only=true;
-  }
+  if(names.length)area.unverified_sources=names;
  }
  return result;
 }

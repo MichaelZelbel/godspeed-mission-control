@@ -34,6 +34,9 @@ A case may instead be a "kind": "question" or "kind": "brief" (2.0.0-beta.45.3, 
             (the notebook's own per-minute command) run it and deliver its words to the stand-in Telegram, whose
             Bot is routed there by the install's sitecustomize.py (--assistant-files). "kept" is the text the stand-in
             program kept, which the delivered text must equal. The job goes to the chat in "chat".
+A "kind": "checked-brief" runs the notebook's real brief writer, and a "kind": "skill-brief" a job whose skill
+declares that it carries the brief (skill_brief_case), each in a fresh assistant home with the install's cron
+provider, whose morning sticker comes right before the brief's text.
 
 WHAT serve DOES. A stand-in for the AI the person connected, for a machine with no key (the builder's
 copy): an OpenAI-compatible endpoint that translates the few texts the scenario uses from a table.
@@ -78,9 +81,10 @@ def open_session_store():
     return Store()
 
 
-def start_bot_api(set_file, events, reject_text=False):
+def start_bot_api(set_file, events, reject_text=False, reject_sticker=False):
     """The Telegram Bot API as far as the sticker plugin uses it, on 127.0.0.1. Returns (server, base
-    address, token, the set's name). Every call it answers is appended to `events` in order."""
+    address, token, the set's name). Every call it answers is appended to `events` in order. With
+    reject_text it refuses every text, with reject_sticker every sticker ("refused", "sticker-refused")."""
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     spec = json.loads(Path(set_file).read_text(encoding="utf-8"))
@@ -120,16 +124,22 @@ def start_bot_api(set_file, events, reject_text=False):
                                              "description": "Bad Request: STICKERSET_INVALID"})
                 return self.answer(200, {"ok": True, "result": {"name": spec["set"], "stickers": [
                     {"emoji": emoji, "file_id": "FILE-" + tag} for tag, emoji in spec["stickers"].items()]}})
+            if method == "sendSticker" and reject_sticker:
+                events.append({"kind": "sticker-refused", "chat_id": body.get("chat_id")})
+                return self.answer(403, {"ok": False, "error_code": 403, "description": "Forbidden: fixture refusal"})
             if method == "sendSticker":
                 file_id = str(body.get("sticker", ""))
                 tag = file_id[len("FILE-"):] if file_id.startswith("FILE-") else None
                 events.append({"kind": "sticker", "chat_id": body.get("chat_id"), "tag": tag,
                                "emoji": spec["stickers"].get(tag), "set": spec["set"],
-                               "silent": bool(body.get("disable_notification"))})
+                               "silent": bool(body.get("disable_notification")), "message_id": len(events) + 1})
                 if tag not in spec["stickers"]:
                     return self.answer(400, {"ok": False, "error_code": 400,
                                              "description": "Bad Request: wrong file identifier"})
                 return self.answer(200, {"ok": True, "result": {"message_id": len(events)}})
+            if method == "deleteMessage":
+                events.append({"kind": "deleted", "chat_id": body.get("chat_id"), "message_id": body.get("message_id")})
+                return self.answer(200, {"ok": True, "result": True})
             return self.answer(404, {"ok": False, "error_code": 404, "description": "Not Found"})
 
         def answer(self, status, body):
@@ -274,7 +284,7 @@ def hermes_cli(args, *words, preload=False):
 
 
 SCENARIO_BRIEF = "scenario-morning-brief.py"
-SCENARIO_BRIEF_SCRIPT = '# Written by the scenario (telegram-through-hermes.py), not by the notebook: the installed morning brief routine\n# (godspeed_routines.py, brief) run with the scenario\'s own brief program. The notebook that runs on this machine\n# writes godspeed-routines.json and godspeed-morning-brief.py again whenever its folders change, so neither can carry\n# the scenario\'s program; this file and its json are names the notebook does not know.\nimport json\nimport os\nimport sys\n\nHERE = os.path.dirname(os.path.abspath(__file__))\nsys.path.insert(0, HERE)\nimport godspeed_routines as routines\n\nwith open(os.path.join(HERE, "scenario-brief-program.json"), encoding="utf-8") as f:\n    PROGRAM = json.load(f)\ninstalled = routines.config\n\n\ndef config():\n    c = installed()\n    c["brief"] = PROGRAM["brief"]\n    with open(os.path.join(HERE, "scenario-brief-ran.json"), "w", encoding="utf-8") as f:\n        json.dump({"brief": c["brief"], "node": c.get("node")}, f)\n    return c\n\n\nroutines.config = config\n# The sticker looks for the job that runs the routine by its script\'s name: this job\'s.\nroutines.BRIEF_SCRIPT_NAME = os.path.basename(__file__)\nroutines.main("brief")\n'
+SCENARIO_BRIEF_SCRIPT = '# Written by the scenario (telegram-through-hermes.py), not by the notebook: the installed morning brief routine\n# (godspeed_routines.py, brief) run with the scenario\'s own brief program. The notebook that runs on this machine\n# writes godspeed-routines.json and godspeed-morning-brief.py again whenever its folders change, so neither can carry\n# the scenario\'s program; this file and its json are names the notebook does not know.\nimport json\nimport os\nimport sys\n\nHERE = os.path.dirname(os.path.abspath(__file__))\nsys.path.insert(0, HERE)\nimport godspeed_routines as routines\n\nwith open(os.path.join(HERE, "scenario-brief-program.json"), encoding="utf-8") as f:\n    PROGRAM = json.load(f)\ninstalled = routines.config\n\n\ndef config():\n    c = installed()\n    c["brief"] = PROGRAM["brief"]\n    with open(os.path.join(HERE, "scenario-brief-ran.json"), "w", encoding="utf-8") as f:\n        json.dump({"brief": c["brief"], "node": c.get("node")}, f)\n    return c\n\n\nroutines.config = config\nroutines.main("brief")\n'
 
 
 def brief_case(case, args, bot_api):
@@ -350,37 +360,44 @@ def brief_case(case, args, bot_api):
         return None, job
 
 
+def sandbox_assistant(args, temporary, bot_api, chat):
+    """A fresh workspace and assistant home in `temporary` with the install's sticker plugin and cron provider,
+    whose Telegram and stickers go to the stand-in Bot API. Returns (workspace, assistant home)."""
+    import shutil
+    root = Path(temporary) / "workspace"
+    home = Path(temporary) / "assistant"
+    root.mkdir()
+    home.mkdir()
+    plugin = Path("plugins") / "hermes-telegram-stickers"
+    shutil.copytree(Path(args.home) / plugin, home / plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    provider = home / "plugins/godspeed_notebook"
+    provider.mkdir()
+    shutil.copyfile(Path(args.assistant_files) / "godspeed-cron-provider.py", provider / "__init__.py")
+    # A managed Hermes needs its selected Python and Telegram dependencies. Give the fixture
+    # its own install metadata and reuse the already-installed package generation read-only.
+    for facts in Path(args.home).glob("installs/*/facts.json"):
+        target = home / "installs" / facts.parent.name
+        target.mkdir(parents=True)
+        shutil.copyfile(facts, target / "facts.json")
+        (target / "environments").symlink_to(facts.parent / "environments", target_is_directory=True)
+    (home / ".env").write_text("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_HOME_CHANNEL=%s\nSTICKERS_API_BASE=%s\n"
+                               % (bot_api[2], chat, bot_api[1]), encoding="utf-8")
+    (home / "config.yaml").write_text("_config_version: 12\nplugins:\n  enabled: [hermes-telegram-stickers, godspeed_notebook]\n"
+                                     "platforms:\n  telegram:\n    enabled: true\n    extra:\n"
+                                     "      base_url: %s/bot\n      base_file_url: %s/file/bot\n"
+                                     "cron:\n  provider: godspeed_notebook\n  wrap_response: false\n" % (bot_api[1], bot_api[1]), encoding="utf-8")
+    return root, home
+
+
 def checked_brief_case(case, args, bot_api, events):
     """Use the real notebook writer with just its inputs, model and Telegram stood in for."""
-    import shutil
     import subprocess
     import tempfile
     import time
 
     with tempfile.TemporaryDirectory(prefix="checked-brief-") as temporary:
-        root = Path(temporary) / "workspace"
-        home = Path(temporary) / "assistant"
-        root.mkdir()
-        home.mkdir()
-        plugin = Path("plugins") / "hermes-telegram-stickers"
-        shutil.copytree(Path(args.home) / plugin, home / plugin, ignore=shutil.ignore_patterns("__pycache__"))
-        provider = home / "plugins/godspeed_notebook"
-        provider.mkdir()
-        shutil.copyfile(Path(args.assistant_files) / "godspeed-cron-provider.py", provider / "__init__.py")
-        # A managed Hermes needs its selected Python and Telegram dependencies. Give the fixture
-        # its own install metadata and reuse the already-installed package generation read-only.
-        for facts in Path(args.home).glob("installs/*/facts.json"):
-            target = home / "installs" / facts.parent.name
-            target.mkdir(parents=True)
-            shutil.copyfile(facts, target / "facts.json")
-            (target / "environments").symlink_to(facts.parent / "environments", target_is_directory=True)
         chat = str(case.get("chat", "31415"))
-        (home / ".env").write_text("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_HOME_CHANNEL=%s\nSTICKERS_API_BASE=%s\n"
-                                   % (bot_api[2], chat, bot_api[1]), encoding="utf-8")
-        (home / "config.yaml").write_text("_config_version: 12\nplugins:\n  enabled: [hermes-telegram-stickers, godspeed_notebook]\n"
-                                         "platforms:\n  telegram:\n    enabled: true\n    extra:\n"
-                                         "      base_url: %s/bot\n      base_file_url: %s/file/bot\n"
-                                         "cron:\n  provider: godspeed_notebook\n  wrap_response: false\n" % (bot_api[1], bot_api[1]), encoding="utf-8")
+        root, home = sandbox_assistant(args, temporary, bot_api, chat)
         configuration = json.loads((Path(args.home) / "scripts/godspeed-routines.json").read_text(encoding="utf-8"))
         fixture = Path(__file__).with_name("telegram-brief-fixture.mjs")
         settings = root / "fixture.json"
@@ -411,14 +428,10 @@ def checked_brief_case(case, args, bot_api, events):
             job = jobs[0]["id"]
             refused = case.get("reject_text") is True
             first = len(events)
+            # Every brief that goes out, the brief built from the records too (20 December 2026), has its sticker
+            # sent right before its text, in the same run: nothing comes after the run to wait for.
             cron("run", job, permit_refusal=refused)
             cron("tick")
-            # Every brief that goes out brings its sticker after the text, the brief built from the records too
-            # (20 December 2026), so every mode waits for it.
-            if case["mode"] in ("full", "fallback"):
-                end = time.monotonic() + (1 if refused else 10)
-                while not any(event["kind"] == "sticker" for event in events[first:]) and time.monotonic() < end:
-                    time.sleep(0.1)
             again = len(events)
             cron("run", job)
             cron("tick")
@@ -439,6 +452,63 @@ def checked_brief_case(case, args, bot_api, events):
             _, stderr = fixture_run.communicate(timeout=10)
             if stderr:
                 sys.stderr.write(stderr)
+
+
+# The job's script for a case of kind skill-brief: it prints the run's words, or fails on "exit:1".
+CASE_BRIEF_SCRIPT = ("import pathlib, sys\n"
+                     "words = pathlib.Path(__file__).with_name('case-brief-run.txt').read_text(encoding='utf-8')\n"
+                     "if words.startswith('exit:'):\n"
+                     "    sys.stderr.write('A made-up failure of the brief job.\\n')\n"
+                     "    sys.exit(1)\n"
+                     "sys.stdout.write(words)\n")
+
+
+def skill_brief_case(case, args, bot_api, events):
+    """A brief from a job whose skill says it carries the brief (brief-carries: dates, next, going-out), the way the
+    brief on its owner's server runs: here a no-agent job with that skill attached, whose script prints each of the
+    case's "runs" in turn ("exit:1" makes the run fail), in a fresh assistant home with the install's provider and
+    sticker plugin, run with `hermes cron run` and `hermes cron tick` through the notebook's preload. "declares" says
+    whether the skill declares it. Each run keeps what the stand-in Telegram was sent, in order."""
+    import shutil
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="skill-brief-") as temporary:
+        chat = str(case.get("chat", "31415"))
+        root, home = sandbox_assistant(args, temporary, bot_api, chat)
+        scripts = home / "scripts"
+        scripts.mkdir()
+        # The routine the provider asks about the sticker, as the product installs it, with this home's folders.
+        shutil.copyfile(Path(args.home) / "scripts/godspeed_routines.py", scripts / "godspeed_routines.py")
+        configuration = json.loads((Path(args.home) / "scripts/godspeed-routines.json").read_text(encoding="utf-8"))
+        configuration.update(root=str(root), home=str(home))
+        (scripts / "godspeed-routines.json").write_text(json.dumps(configuration), encoding="utf-8")
+        (scripts / "case-brief.py").write_text(CASE_BRIEF_SCRIPT, encoding="utf-8")
+        skill = home / "skills" / "case-brief"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: case-brief\ndescription: A made-up brief recipe.\n%s---\n# A made-up brief\n"
+                                        % ("brief-carries: dates, next, going-out\n" if case.get("declares") else ""), encoding="utf-8")
+        sandbox = types.SimpleNamespace(**{**vars(args), "home": str(home)})
+
+        def cron(*words, permit_refusal=False):
+            run = hermes_cli(sandbox, "cron", *words, preload=words[0] in ("run", "tick"))
+            if run.returncode and not permit_refusal:
+                raise RuntimeError(explain_failure(sandbox, None, ("cron", *words), run))
+
+        cron("create", "30 9 * * *", "--no-agent", "--name", "Morning brief (recipe)", "--script", "case-brief.py",
+             "--skill", "case-brief", "--deliver", "telegram:" + chat, "--workdir", str(root))
+        jobs = json.loads((home / "cron/jobs.json").read_text(encoding="utf-8"))
+        jobs = jobs.get("jobs", []) if isinstance(jobs, dict) else jobs
+        if len(jobs) != 1 or "case-brief" not in (jobs[0].get("skills") or [jobs[0].get("skill")]):
+            raise RuntimeError("Hermes did not keep the one brief job with its skill: %s" % json.dumps(jobs)[:300])
+        runs = []
+        for words in case["runs"]:
+            (scripts / "case-brief-run.txt").write_text(words, encoding="utf-8")
+            first = len(events)
+            cron("run", jobs[0]["id"], permit_refusal=words.startswith("exit:"))
+            cron("tick")
+            runs.append({"run": words, "events": [e for e in events[first:] if e["kind"] != "getStickerSet"]})
+        return {"kind": "skill-brief", "declares": bool(case.get("declares")), "runs": runs,
+                "delivered": any(e["kind"] == "text" for run in runs for e in run["events"])}
 
 
 def drive(args):
@@ -502,7 +572,7 @@ def drive(args):
     db = open_session_store()
     results = {}
     for case in cases:
-        if case.get("kind") in ("question", "brief", "checked-brief"):
+        if case.get("kind") in ("question", "brief", "checked-brief", "skill-brief"):
             first_event = len(events)
             if not bot_api:
                 raise SystemExit("case %s needs --sticker-set" % case["name"])
@@ -513,6 +583,13 @@ def drive(args):
                 outcome = question_case(case, args, events)
                 results[case["name"]] = {"kind": "question", "text": case["text"], "delivered": bool(outcome),
                                          "events": events[first_event:]}
+            elif case["kind"] == "skill-brief":
+                refusing = start_bot_api(args.sticker_set, events, reject_sticker=True) if case.get("reject_sticker") else None
+                try:
+                    results[case["name"]] = skill_brief_case(case, args, refusing or bot_api, events)
+                finally:
+                    if refusing:
+                        refusing[0].shutdown()
             elif case["kind"] == "checked-brief":
                 rejected_bot = start_bot_api(args.sticker_set, events, reject_text=True) if case.get("reject_text") else None
                 try:

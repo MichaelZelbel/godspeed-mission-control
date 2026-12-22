@@ -5,7 +5,7 @@ import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
 import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth,withoutReleaseTiming} from './brief-language.mjs';
-import {words,briefLimit,titleInSentence,briefTextForDelivery} from './brief-words.mjs';
+import {words,briefLimit,titleInSentence} from './brief-words.mjs';
 import {appendWorldStory,checkDraft,renderBrief} from './brief-shape.mjs';
 import {saveOptions} from './brief-options.mjs';
 import {worldForBrief} from './brief-world.mjs';
@@ -14,7 +14,6 @@ import {calendarAgenda} from './brief-calendar.mjs';
 import {markTold,saveStoryMemory} from './world-stories.mjs';
 import {missesForBrief,missLine,missOpening,markMissesTold} from './brief-misses.mjs';
 import {briefInstruction,writerItem,worldView,boundView,writerRecords,withoutStoreFields,notebookRecords,readDraft,rejectedDraft,rewriteRoom,rewriteAdditions,writerCall,givenLinks,draftRefusals,cutDraft,triageOf,suggestedReplies,assemble,citedIds,checkContext,readAnswer,callLimit,CLAIM_SCOPE,NEWS_VALUE,WRITER_OUTPUT_TOKENS,CHECK_OUTPUT_TOKENS,CHECK_ANSWER_TOKENS} from './brief-writing.mjs';
-import {providerLabel} from './brief-failure.mjs';
 import {saveSentBrief,forgetSentBrief,reasonKind,sentBrief,sentAsNotes,pruneSentBriefs,digest,errorDigest,sentenceDigest,changesDigest,verdictDigest,fallbackRepairId} from './brief-sent.mjs';
 import {closingFor,closingBody,closingErrors,applyClosing,withoutProgramLines} from './brief-closing.mjs';
 import fs from 'node:fs';
@@ -162,10 +161,7 @@ export function failedToday(store,now=new Date()){return sentBrief(store.root,da
 
 // Today's saved briefing when the message only asks for it, else null. Every chat answers such a
 // message with this note and asks no AI, so no check of the AI stands in front of it (#1039).
-export function savedBriefAnswer(store,message){
- const note=asksForTodaysBrief(message)?savedBriefToday(store).note:null;
- return note?{...note,content:briefTextForDelivery(String(note.content||''),providerLabel(store.root))}:null;
-}
+export function savedBriefAnswer(store,message){return asksForTodaysBrief(message)?savedBriefToday(store).note:null;}
 
 export async function briefing(job,{store,query,provider,now=new Date(),notices}){
  if(job.rehearsal){
@@ -211,7 +207,7 @@ export async function briefing(job,{store,query,provider,now=new Date(),notices}
  return runBriefing(job,{store,query,provider,now,notices});
 }
 async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=store.root}){
- // withoutAI: {kind, personFixable}, a brief built from the records alone because no AI answered (scripts/morning-brief.mjs).
+ // withoutAI: {kind, provider}, a brief built from the records alone because no AI answered (scripts/morning-brief.mjs).
  if(!provider&&!job.withoutAI)throw Error('Connect an assistant before writing a briefing');
  if(job.withoutAI)provider=null;
  // A promise list or a date list that cannot be read is left out of the brief, never said in it (20 December
@@ -388,7 +384,6 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const releaseText=text=>withoutReleaseTiming(text,language);
  const shapeLabels={happened:w('label.what-happened'),means:w('label.what-it-means'),judgment:w('label.judgment'),options:w('label.options'),cost:w('label.cost'),risk:w('label.risk'),recommendation:w('label.recommendation'),option:w('label.option'),sources:w('label.sources'),more:w('label.more'),quiet:w('label.quiet'),reply:sentenceEnd(w('label.reply-hint')),background:day=>w('news.background',{day:dayAndMonth(day,language)}),reporting,releaseDate,releaseText};
  const timingLabels=render=>({...render?.reportingLabels,...render?.releaseLabels});
- const providerName=providerLabel(store.root);
  const instruction=briefInstruction({language:languageName,code:language,next_label:nextLabel,output_tokens:WRITER_OUTPUT_TOKENS.toLocaleString('en'),limit:limit.chars!=null?limit.chars.toLocaleString('en')+' characters':limit.words.toLocaleString('en')+' words'});
  context.approval_contract=approvalContract;
  // The same words may open a later day's briefing; within one day they are a repeat (#195).
@@ -440,12 +435,16 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const renderItems=bounded.view.items.map(item=>({...item,from:typeof item.from==='string'?(item.from.replace(/\s*<[^>]*>\s*/g,' ').trim()||item.from).replaceAll('\u2014','-'):item.from}));
  // THE BRIEF BUILT FROM THE RECORDS ALONE: the program's own lines (calendar, dates, the finished work,
  // health, the Next line) and the titles of the person's goals, work and deadlines, no AI's sentence among
- // them. It stands in when drafts were refused or no AI could be asked.
- const factualFallback=rejectedIds=>{
+ // them. It stands in when the drafts were refused, and when no AI could be asked at all (withoutAI), then
+ // opening with the one plain sentence on what the person can do about that (opening).
+ const factualFallback=(rejectedIds,opening=null)=>{
   const parts=[],excluded=row=>row?.id!=null&&rejectedIds.has(String(row.id));
   // A line already in the note is not added again (the finished work line came twice).
   const add=line=>{if(!line)return false;if(parts.includes(line))return true;const candidate=[...parts,line].join('\n\n');if(codeGate(candidate).some(error=>!error.startsWith('Include ')))return false;parts.push(line);return true;};
   const addFirst=(rows,line)=>rows.some(row=>add(line(row)));
+  // It opens with what it has, never with a line about how it was made (20 December 2026: "don't throw
+  // error messages at me ... Making a briefing is doing its job"). The reason stays in its receipt.
+  if(opening)add(opening);
   const contribution=context.contribution;
   if(contribution&&([contribution.id,contribution.note_id,...contribution.source_ids].some(id=>id!=null&&rejectedIds.has(String(id)))))context.contribution=null;
   const required=[context.done_line,context.cycle_heads_up,context.charm_line,...context.due_lines].filter(Boolean);
@@ -786,13 +785,16 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   rendered=before;return null;
  };
  // THE BRIEF WITHOUT AI (20 December 2026): no AI answered twice, or only the person can fix the reason.
+ // The brief built from the records alone goes out, opening with one plain sentence only when the person
+ // alone can fix the cause (no AI credit, a refused key). Nothing is asked of any AI.
  if(job.withoutAI){
-  const {kind,personFixable}=job.withoutAI;
-  try{draft=factualFallback(new Set());}
-  catch(error){draft=honestNote(false);if(!draft)throw error;}
+  const kind=job.withoutAI.kind,named=job.withoutAI.provider;
+  const opening=['ai-credit','ai-key'].includes(kind)?w('without-ai.'+kind+(named?'':'-unnamed'),named?{provider:named}:{}):kind==='no-ai'?w('without-ai.no-ai'):null;
+  try{draft=factualFallback(new Set(),opening);}
+  catch(error){const note=honestNote(false);if(!note)throw error;const joined=opening?opening+'\n\n'+note:note;draft=!codeGate(joined).length&&!ruleRefusals(joined,voice).length?joined:note;}
   const receipt=await store.saveAsync('job_receipts',{kind:'brief-without-ai',job_id:job.id,state:'verified',source_hash:hash(context),draft_hash:hash(draft),cause:kind||'failed',checks:['visible sources','voice','required lines','duplicate'],finished_at:new Date().toISOString()});
   check=receipt;deliveryCheck=receipt;cutReceipt=receipt;rendered=null;
-  fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:personFixable===true};
+  fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:!!opening};
  }
  else for(let attempt=0;attempt<2;attempt++){
   // The rewrite adds the rejected answer and the reasons, each held to its room and measured on the call itself.
@@ -811,7 +813,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   // a day the phone sent only part of is cut (#255; until 8 December 2026 the whole draft went).
   let replyError=null,healthCut=[];
   try{({text:modelDraft,cut:healthCut}=cutUnknownHealth(rendered?.text||'','text',health));}catch(error){replyError=error.message;modelDraft='';}
-  draft=doneFirst(withDates(withNext(briefTextForDelivery(modelDraft,providerName))))||'';
+  draft=doneFirst(withDates(withNext(modelDraft)))||'';
   // A wrong weekday or a sentence in another language: the first draft is asked to correct it, the
   // rewrite loses that sentence.
   let programCut=[];if(attempt===1)({text:draft,cut:programCut}=cutProgramRefusals(draft));
@@ -999,8 +1001,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const finalLinks=linksStillGiven(draft),given=finalLinks.links;
  draft=finalLinks.text;
  // The program ends the note itself, after the writer and every check: what was read and what was not (ticket 16).
- const undatedAreas=(world?.areas||[]).filter(area=>area.undated_only).map(area=>area.name);
- closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled,undatedAreas});draft=applyClosing(draft,closingOn);
+ closingOn=closingFor({store,language,now,zone,notebook:{journal:(context.workspace_sources?.files||[]).some(f=>/^(routines\/)?journal\//.test(f.path||''))},status:collection.status,sources:collection.enabled});draft=applyClosing(draft,closingOn);
  const finalErrors=codeGate(draft);if(finalErrors.length)throw Error('Final exact briefing check failed: '+digest(finalErrors).kinds.join('; '));
  // Twice is a fault; missing (the fallback could not fit it) still lets the brief go out.
  if(agenda.line&&draft.split(/\r?\n/).filter(line=>line.trim()===agenda.line).length>1)throw Error('The saved calendar line must appear at most once');

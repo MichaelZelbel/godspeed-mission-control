@@ -5,8 +5,7 @@ import {habitProgressPng,habitProgressText} from './habit-progress-image.mjs';
 import {stampReply,saveReached} from './waiting-steps.mjs';
 import {sentBrief} from './brief-sent.mjs';
 import {briefLanguage} from './brief-language.mjs';
-import {providerLabel} from './brief-failure.mjs';
-import {words,briefTextForDelivery} from './brief-words.mjs';
+import {words} from './brief-words.mjs';
 const isDefiniteRejection=(response,data)=>
   (response.status>=400&&response.status<500)||(data?.ok===false&&Number(data.error_code)>=400&&Number(data.error_code)<500);
 export class Telegram {
@@ -59,7 +58,7 @@ export class Telegram {
     // 6 October 2026 the key was the run's slot, so a retried or resumed run
     // sent the same message again. The slot's own receipt still counts.
     const receiptId='delivery-'+hash([record.type,record.id,String(record.content)]).slice(0,40),old=this.store.get('command_receipts',receiptId)||this.store.get('command_receipts','delivery-'+id);if(old?.state==='verified')return old;if(old)throw Object.assign(new Error('A previous delivery needs review before another send'),{code:'OUTWARD_UNCERTAIN'});
-    const text=sent_brief?briefTextForDelivery(record.content,providerLabel(this.store.root)):String(record.content);if(text.length>4000)throw new Error('Prepare a shorter delivery before sending this saved result');
+    const text=String(record.content);if(text.length>4000)throw new Error('Prepare a shorter delivery before sending this saved result');
     await this.store.saveAsync('command_receipts',{id:receiptId,source:'telegram-delivery',state:'attempted',record_id:record.id,...(sent_brief?{content_hash:hash(text)}:{content:text})});
     try{const sent=await this.call('sendMessage',{chat_id:this.owner,text});await saveReached(this.store,{role:'assistant',content:sent_brief?words(briefLanguage(this.store),'chat.brief-shown'):text,talk_id:result.talk_id||record.talk_id||null,habit_ids:record.habit_ids||[],observation_day:record.observation_day||null,source_app:'telegram',message_id:sent.message_id,conversation_id:'telegram-owner'});return await this.store.saveAsync('command_receipts',{id:receiptId,state:'verified',message_id:sent.message_id});}catch{await this.store.saveAsync('command_receipts',{id:receiptId,state:'needs_review'});throw Object.assign(new Error('Telegram delivery is uncertain and will not be replayed'),{code:'OUTWARD_UNCERTAIN'});}
   }

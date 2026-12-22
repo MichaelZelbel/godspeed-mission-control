@@ -245,69 +245,13 @@ def main():
 
 def reason(error):
     """Which everyday failure this was, as a fixed word, never the provider's own text (it can
-    name accounts or carry a key's prefix): "runtime" (Hermes did not load), "no-credit", "limit", "sign-in"
+    name accounts or carry a key's prefix): "runtime" (Hermes did not load), "limit", "sign-in"
     or None."""
     import re
     if isinstance(error, HermesNotLoaded):
         return "runtime"
     text = "%s %s" % (type(error).__name__, error)
-    status = getattr(error, "status_code", None)
-    lines = text.splitlines()
-    pattern = r"\b(?:HTTP|error code:?|status(?:_code)?[=:]?)\s*([45]\d\d)\b"
-    response, match = text, None
-    for index in range(len(lines) - 1, -1, -1):
-        match = re.search(pattern, lines[index], re.I)
-        if match:
-            response = "\n".join([lines[index][match.end():], *lines[index + 1:]])
-            break
-    if not isinstance(status, int):
-        status = int(match[1]) if match else None
-    elif match and int(match[1]) != status:
-        response = ""
-    if status is not None and status >= 500:
-        return None
-    if status in (401, 403):
-        return "sign-in"
-    if status == 402:
-        return "no-credit"
-    body = getattr(error, "body", None)
-    structured = isinstance(body, dict) or re.match(r"\s*[-:]?\s*\{", response)
-    if structured:
-        if not isinstance(body, dict):
-            import ast
-            payload = response[response.index("{"):response.rfind("}") + 1]
-            try:
-                body = json.loads(payload)
-            except ValueError:
-                try:
-                    body = ast.literal_eval(payload)
-                except (ValueError, SyntaxError):
-                    body = {}
-        fields = body.get("error", body) if isinstance(body, dict) else {}
-        fields = fields if isinstance(fields, dict) else {}
-        kind, code, message = fields.get("type"), fields.get("code"), fields.get("message", "")
-        details = ""
-    else:
-        typed_text = re.match(r"\s*[-:]?\s*([a-z_]+_error)\b", response, re.I)
-        kind, code, message = typed_text[1] if typed_text else None, None, response
-        details = "" if typed_text else response
-    if (code or kind) == "insufficient_quota" or re.search(r"(?<![\w-])insufficient_quota(?![\w-])", details, re.I):
-        return "no-credit"
-    if status == 429:
-        return "limit"
-    low_balance = r"Your credit balance is too low to access the Anthropic API\b"
-    if status == 400 and ((kind == "invalid_request_error" and re.search(low_balance, str(message), re.I))
-                          or re.search(low_balance + "|payment required", details, re.I)):
-        return "no-credit"
-    if (code or kind) in ("invalid_api_key", "authentication_error", "invalid_authentication", "unauthorized"):
-        return "sign-in"
-    if status is not None:
-        if re.search(r"(?<![\w-])invalid_api_key(?![\w-])|incorrect api key|authentication|unauthorized", details, re.I):
-            return "sign-in"
-        return None
-    if re.search(r"insufficient[ _-]?(?:credits?|funds|balance)|(?:no|out of) credits?|billing[ _-]hard[ _-]limit|payment required", text, re.I):
-        return "no-credit"
-    if re.search(r"rate.?limit|too many requests|usage limit|quota|\b429\b", text, re.I):
+    if re.search(r"rate.?limit|too many requests|usage limit|quota|insufficient_quota|\b429\b", text, re.I):
         return "limit"
     if re.search(r"authenticat|invalid.?api.?key|incorrect api key|unauthori[sz]ed|token expired|permission denied|\b40[13]\b", text, re.I):
         return "sign-in"

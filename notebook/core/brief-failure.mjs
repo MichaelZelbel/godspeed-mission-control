@@ -1,4 +1,3 @@
-import {providerLabel} from './brief-provider-label.mjs';
 // A BRIEF THAT FAILS, OR DOES NOT ARRIVE, SAYS SO (release 2.0.0-beta.44, ticket 17, #1465).
 //
 // Until this release a brief that could not be written ended the routine with one English sentence on
@@ -11,15 +10,16 @@ import {providerLabel} from './brief-provider-label.mjs';
 //   failureSentence(kind)     the one sentence that says so, with its one fix, in the brief's language
 //                             (brief-words.json, keys failure.<kind>); no AI writes it
 //   recordFailedBrief(...)    keeps that sentence as the day's brief (brief-sent.mjs, failed: true), so
-//                             the dashboard shows it at the top
+//                             the dashboard shows it at the top and the chat tells it once
 //   checkDelivery(...)        the "Brief delivery check" routine: reports uncertain delivery on
 //                             the saved brief. Hermes alone sends the brief and owns its retries.
 //
 // Nothing here calls an AI, and no sentence carries the error's own words: a provider's answer can hold
 // an address with a key in it.
+import fs from 'node:fs';
 import path from 'node:path';
 import {words} from './brief-words.mjs';
-import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId,confirmedResend} from './brief-sent.mjs';
+import {saveSentBrief,sentBrief,updateSentBrief,isDay,fallbackRepairId} from './brief-sent.mjs';
 import {readStatus,briefSources,collectedOn} from './brief-items.mjs';
 import {briefLanguage} from './brief-language.mjs';
 import {BRIEF_SCRIPT,BRIEF_DELIVERY_MINUTES,isManagedBriefScript,preferredBriefScript,readNotebookRoutines} from './notebook-routines.mjs';
@@ -71,7 +71,34 @@ export function failureSentence(kind,language='en',{provider=null}={}){
  return words(language,'failure.'+known);
 }
 
-export {providerOfUrl,providerOfHermes,providerLabel} from './brief-provider-label.mjs';
+// THE AI'S NAME, as the person knows it: from the address connected in Settings (.godspeed/provider.json),
+// else from the assistant's own settings (Hermes config.yaml, model.provider). Only a host name or a
+// known service name, never a path or a key. null when neither says.
+const BRANDS={'openrouter.ai':'OpenRouter','api.openai.com':'OpenAI','api.anthropic.com':'Anthropic','generativelanguage.googleapis.com':'Google AI Studio',
+ 'api.mistral.ai':'Mistral','api.groq.com':'Groq','api.deepseek.com':'DeepSeek','api.together.xyz':'Together AI','api.x.ai':'xAI','api.fireworks.ai':'Fireworks',
+ 'inference-api.nousresearch.com':'Nous Portal'};
+const SERVICES={openrouter:'OpenRouter',openai:'OpenAI','openai-codex':'OpenAI',anthropic:'Anthropic',gemini:'Google AI Studio',google:'Google AI Studio',mistral:'Mistral',
+ groq:'Groq',deepseek:'DeepSeek',together:'Together AI',xai:'xAI',nous:'Nous Portal',fireworks:'Fireworks',copilot:'GitHub Copilot'};
+const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8').replace(/^﻿/,''));}catch{return null;}};
+export function providerOfUrl(url){
+ let host;try{host=new URL(String(url||'').trim()).hostname.toLowerCase();}catch{return null;}
+ if(!host)return null;
+ for(const [known,name] of Object.entries(BRANDS))if(host===known||host.endsWith('.'+known))return name;
+ return /^[a-z0-9.-]{1,80}$/.test(host)?host:null;
+}
+export function providerOfHermes(home){
+ if(!home)return null;
+ let text;try{text=fs.readFileSync(path.join(home,'config.yaml'),'utf8');}catch{return null;}
+ const block=/^model:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m.exec(text)?.[1]||'';
+ const name=/^[ \t]+provider:[ \t]*["']?([A-Za-z0-9_.-]+)/m.exec(block)?.[1]?.toLowerCase();
+ return name&&Object.hasOwn(SERVICES,name)?SERVICES[name]:null;
+}
+export function providerLabel(root,env=process.env){
+ const saved=readJson(path.join(root,'.godspeed','provider.json'));
+ if(saved?.url&&saved?.key&&saved?.model)return providerOfUrl(saved.url);
+ const descriptor=readJson(env.GODSPEED_ASSISTANT_CONFIG||path.join(root,'.godspeed','assistant.json'));
+ return providerOfHermes(descriptor?.home||env.HERMES_HOME);
+}
 
 // Whether every source the brief reads from outside (mail, calendars, feeds, searches) failed today
 // and at least one was tried: then "none of its sources could be read" is what went wrong.
@@ -134,11 +161,6 @@ export function deliveryTarget(job){
 // went out twice for it.
 export const deliveryFailed=job=>job?.last_status==='delivery_failed'&&!/^\s*Delivered, but\b/.test(String(job?.last_delivery_error??''));
 
-export function briefJobDay(store,job){
- const ran=Date.parse(job?.last_run_at||'');
- return Number.isFinite(ran)?dayOf(new Date(ran),zoneOf(store)):null;
-}
-
 // One look, every 10 minutes for two hours after the brief. Returns {action, day?}.
 export function checkDelivery({store,jobs,now=new Date()}){
  const job=briefJob(jobs,store.root,readNotebookRoutines(store));
@@ -147,11 +169,11 @@ export function checkDelivery({store,jobs,now=new Date()}){
  if(!Number.isFinite(ran))return {action:'not-run'};
  const minutes=(now.getTime()-ran)/60000;
  if(minutes<0||minutes>WATCH_MINUTES)return {action:'outside-window'};
- const day=briefJobDay(store,job);
+ const day=dayOf(new Date(ran),zoneOf(store));
  if(!isDay(day))return {action:'no-day'};
  const record=sentBrief(store.root,day);
  if(!record)return {action:'nothing-saved',day};
- if(confirmedResend(record)||(job.last_status==='delivery_failed'&&!deliveryFailed(job)))return {action:'delivered',day};
+ if((Array.isArray(record.resends)&&record.resends.some(t=>t.ok))||(job.last_status==='delivery_failed'&&!deliveryFailed(job)))return {action:'delivered',day};
  if(!deliveryTarget(job))return {action:'no-target',day};
  if(job.last_run_silent===true)return {action:'waiting',day};
  const unverified=job.last_status==='ok'&&Array.isArray(job.last_delivery_unverified)&&job.last_delivery_unverified.length>0;
@@ -165,11 +187,11 @@ export function checkDelivery({store,jobs,now=new Date()}){
  return {action:'unconfirmed',day};
 }
 
-// The line the dashboard shows for a day: the failure sentence of a failed brief, or the
+// The line the dashboard and the chat show for a day: the failure sentence of a failed brief, or the
 // delivery uncertainty of a saved brief; null when there is nothing to say.
 export function briefNotice(record){
  if(!record)return null;
  if(record.failed)return record.text;
- if(record.not_delivered&&!confirmedResend(record))return record.not_delivered;
+ if(record.not_delivered&&!(record.resends||[]).some(t=>t.ok))return record.not_delivered;
  return null;
 }

@@ -20,9 +20,10 @@
 // at the top: its text is the one sentence that says why and what fixes it, with failed: true and
 // failure: {kind}. It is never an earlier brief to the next one (sentDaysBefore, sentAsNotes) and never
 // today's brief to the chat (briefing.mjs savedBriefToday), so asking for today's brief writes it again.
-// When delivery is unconfirmed, checkDelivery adds delivery_failed (the time it saw that result)
-// and not_delivered (the dashboard notice). Older day files may also carry chat_shown_at from the
-// former chat notice and resends ([{at, ok}], two at most). A successful resend suppresses the notice.
+// When Telegram refused the brief, the delivery check (brief-failure.mjs checkDelivery) adds
+// delivery_failed (when it saw an unconfirmed delivery), not_delivered (the sentence that says so),
+// and chat_shown_at (when the chat told it), through updateSentBrief. Older day files may also have
+// resends ([{at, ok}], two at most). Those receipts still suppress the notice after a successful send.
 //
 // assistant-state/briefs is a device-private path (file-policy.mjs devicePrivatePaths): never synced,
 // never in the update copy, never indexed for search, never in a backup. The folder is this account's
@@ -81,14 +82,11 @@ export function saveSentBrief(of,record){
 
 // What the delivery check and the chat add to a day (see the top): only these, each of its own type.
 const ISO=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
-const normalizedResends=list=>Array.isArray(list)?list.filter(r=>r&&ISO(r.at)).slice(0,2).map(r=>({at:r.at,ok:r.ok===true})):undefined;
-export const confirmedResend=record=>normalizedResends(record.resends)?.some(r=>r.ok)??false;
-
 function deliveryFields(record){
  const out={};
  if(ISO(record.delivery_failed))out.delivery_failed=record.delivery_failed;
  if(typeof record.not_delivered==='string'&&record.not_delivered.trim())out.not_delivered=record.not_delivered;
- if(Array.isArray(record.resends))out.resends=normalizedResends(record.resends);
+ if(Array.isArray(record.resends))out.resends=record.resends.filter(r=>r&&ISO(r.at)).slice(0,2).map(r=>({at:r.at,ok:r.ok===true}));
  if(ISO(record.chat_shown_at))out.chat_shown_at=record.chat_shown_at;
  return out;
 }

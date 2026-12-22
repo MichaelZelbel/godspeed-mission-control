@@ -12,10 +12,8 @@ import {aiRoutes,answerCause,diagnosticCause,plainAIError,connectionTestError} f
 import {AI_DISPATCH} from '../core/domains.mjs';
 import {AI_REFUSED,AI_UNREACHABLE,AI_STALLED,AI_NO_CREDIT,AI_BUSY,AI_UNREADABLE,
   KEY_REFUSED,CONNECT_UNREACHABLE,AI_SERVICE_FAILED,AI_REQUEST_LIMITED,AI_REQUEST_REJECTED,CONNECT_NO_CREDIT} from '../core/no-ai.mjs';
-import {RETRY_WAITS,STALL_WATCH,CONNECTION_TEST_BUDGET,modelProvider,hermesFailure} from '../core/runtime.mjs';
+import {RETRY_WAITS,STALL_WATCH,CONNECTION_TEST_BUDGET} from '../core/runtime.mjs';
 import {mediaObjectName} from '../core/media-names.mjs';
-import {spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
 import {hash} from '../core/records/store.mjs';
 
 const KEY='sk-fictional-861-secret';
@@ -374,70 +372,4 @@ test('Test and connect gives up on an AI that never answers within its short bud
     assert.equal(answer.status,400,route);
     assert.equal(JSON.parse(answer.text).error,AI_STALLED,route);
   }
-});
-
-test('credit classification distinguishes a low Anthropic balance from transient limits',()=>{
- const message='Your credit balance is too low to access the Anthropic API';
- const body={error:{type:'invalid_request_error',message}};
- assert.equal(answerCause(400,body),'no-credit');
- assert.equal(answerCause(429,body),'busy');
- assert.equal(answerCause(400,{error:{message}}),'unavailable');
- assert.equal(answerCause(503,body),'unavailable');
- assert.equal(diagnosticCause('HTTP 400 '+message),'no-credit');
- assert.equal(diagnosticCause('HTTP 429 '+message),'busy');
- const contradictory={error:{type:'different_error',message}};
- assert.equal(answerCause(400,contradictory),'unavailable');
- assert.equal(diagnosticCause('HTTP 400 '+JSON.stringify(contradictory)),'unavailable');
- assert.equal(diagnosticCause('HTTP 429 insufficient_quota\nHTTP 429 rate_limit_exceeded'),'busy');
- assert.equal(diagnosticCause('HTTP 429 insufficient_quota_override'),'busy');
-});
-
-
-test('HTTP, Hermes diagnostics and the SDK agree about current response evidence',async t=>{
- const balance='Your credit balance is too low to access the Anthropic API';
- const rows=[
-  [400,{error:{message:balance}},'unavailable'],
-  [400,{error:{type:'invalid_request_error',message:balance}},'no-credit'],
-  [400,{error:{type:'different_error',message:balance}},'unavailable'],
-  [400,null,'no-credit',balance],
-  [400,null,'unavailable','different_error '+balance],
-  [400,null,'no-credit','payment required'],
-  [400,null,'refused','invalid_api_key'],
-  [400,null,null,'\ncontext_length_exceeded'],
-  [429,{error:{code:'insufficient_quota',message:'context_length_exceeded'}},'no-credit'],
-  [429,null,'busy','rate_limit_exceeded'],
-  [429,null,'busy','insufficient_quota_override'],
-  [402,{error:{code:'invalid_api_key'}},'no-credit'],
-  [403,{error:{code:'insufficient_quota'}},'refused'],
-  [500,{error:{code:'insufficient_quota'}},'unavailable'],
- ];
- let current;
- const server=http.createServer((request,response)=>{
-  request.resume();
-  response.writeHead(current.status);
-  response.end(current.response);
- });
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- t.after(()=>new Promise(resolve=>server.close(resolve)));
- const ai=modelProvider({url:'http://127.0.0.1:'+server.address().port,key:KEY,model:'fixture',retryWaits:[]});
- const cases=[];
- for(const [status,body,expected,message] of rows){
-  const response=body?JSON.stringify(body):message;
-  const diagnostic='HTTP 429 insufficient_quota\nError code: '+status+' '+response;
-  assert.equal(answerCause(status,body,response),expected,diagnostic);
-  assert.equal(diagnosticCause(diagnostic),expected,diagnostic);
-  const printed=hermesFailure(diagnostic);
-  assert.equal(printed.aiCause??null,expected,diagnostic);
-  if(!expected)assert.match(printed.message,/context limit/);
-  current={status,response};
-  await assert.rejects(ai({kind:'morning-brief'}),error=>(error.aiCause??null)===expected,diagnostic);
-  cases.push({status,body,diagnostic});
- }
- const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
- const helper=fileURLToPath(new URL('./addon-model-python.py',import.meta.url));
- const result=spawnSync(python,[helper,'--classify-responses'],{input:JSON.stringify(cases),encoding:'utf8',timeout:10000});
- if(result.error?.code==='ENOENT')return t.skip('needs Python');
- assert.equal(result.status,0,result.stderr);
- const sdk={refused:'sign-in',busy:'limit','no-credit':'no-credit'};
- assert.deepEqual(JSON.parse(result.stdout),rows.map(([, ,cause])=>sdk[cause]??null));
 });

@@ -61,10 +61,7 @@ test('a day note the notebook analyses while the brief is written does not cost 
 test('a source whose words change while the brief is written gets the brief written once more, from fresh sources',async t=>{
  const {root,note}=workspace(t);
  const {provider,writes}=writer(note.id,attempt=>{if(attempt===1)edit(root,note.id,'Fictional: the tax return was filed this morning.');});
- const {text,existing}=await runMorningBrief({root,provider,late:{jobs:[{
-  script:'godspeed-morning-brief.py',workdir:root,schedule:{kind:'cron',expr:'0 7 * * *'},timezone:'UTC',
- }]},env:{GODSPEED_NOW:new Date().toISOString().slice(0,10)+'T08:00:00Z'}});
- assert.doesNotMatch(text,/This brief is late/);
+ const {text,existing}=await runMorningBrief({root,provider});
  assert.equal(writes.length,2,'one more writing');
  assert.deepEqual(writes.map(w=>w.content),[note.content,'Fictional: the tax return was filed this morning.'],'the second writing read the note as it is now');
  assert.equal(existing,false);assert.match(text,/Review the fictional list today\./);

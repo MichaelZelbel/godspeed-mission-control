@@ -40,55 +40,44 @@ export const STATUS_LINE=/\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)
 const REFUSED_CODES=/^(?:invalid_api_key|authentication_error|invalid_authentication|unauthorized)$/;
 const NO_CREDIT_CODES=/^(?:insufficient_quota)$/;
 
-// Anthropic returns this billing response as a 400 invalid_request_error without a billing code.
-const LOW_CREDIT_BALANCE=/Your credit balance is too low to access the Anthropic API\b/i;
-
-const CONTEXT_LIMIT=/context length exceeded|context_length_exceeded|maximum context length|cannot compress further|(?:model )?input exceeds (?:the )?context (?:window|limit)/i;
-const TEXT_REFUSAL=/(?<![\w-])invalid_api_key(?![\w-])|incorrect api key|authentication|unauthorized/i;
-const TEXT_QUOTA=/(?<![\w-])insufficient_quota(?![\w-])/i;
-
-export function answerCause(status,body,text=''){
- const typedText=body==null?/^\s*[-:]?\s*([a-z_]+_error)\b/i.exec(text):null;
- const fields=body?.error??body;
- const type=fields?.type||typedText?.[1];
- const code=fields?.code||type||'';
- if(status===401||status===403)return 'refused';
- if(status===402)return 'no-credit';
- if(status>=500)return 'unavailable';
- const details=body==null&&!typedText?text:'';
- if(NO_CREDIT_CODES.test(code)||TEXT_QUOTA.test(details))return 'no-credit';
- if(status===429)return 'busy';
- if(status===400&&((type==='invalid_request_error'&&LOW_CREDIT_BALANCE.test(fields?.message??(typedText?text:'')))||
-   LOW_CREDIT_BALANCE.test(details)||/payment required/i.test(details)))return 'no-credit';
- if(REFUSED_CODES.test(code)||TEXT_REFUSAL.test(details))return 'refused';
- if(CONTEXT_LIMIT.test(fields?.message||(body==null?text:'')))return null;
- return 'unavailable';
+// THE CAUSE OF AN HTTP ANSWER, from the status first, the body's structured fields second.
+// body is the parsed JSON object, or null when the body was not JSON.
+export function answerCause(status,body){
+  const code=String(body?.error?.code||body?.error?.type||'');
+  if(status===401||status===403)return 'refused';
+  if(status===402)return 'no-credit';
+  if(status===429)return NO_CREDIT_CODES.test(code)?'no-credit':'busy';
+  // A 5xx is an outage whatever its body says: a body that names a refused key during an outage is
+  // not a refusal, or a person with a working key would be told to replace it (#861 review).
+  if(status>=500)return 'unavailable';
+  if(REFUSED_CODES.test(code))return 'refused';
+  if(NO_CREDIT_CODES.test(code))return 'no-credit';
+  // Any other status (including a 408 and the 4xx the provider refused for a reason that is not
+  // the key) is an outage too: today's wording calls those an outage as well.
+  return 'unavailable';
 }
 
+// THE CAUSE OF WHAT THE AI PROGRAM PRINTED when it could not answer (Hermes, the assistant runtime).
+// A context-limit text is its own kind of problem with its own sentence, said by
+// hermesFailureMessage itself: null, so the cause is left off the error.
 export function diagnosticCause(text){
- const diagnostic=String(text||'').replace(/\x1b\[[0-9;]*m/g,'');
- const lines=diagnostic.split(/\r?\n/);
- const index=lines.findLastIndex(line=>STATUS_LINE.test(line));
- if(index>=0){
-   const match=STATUS_LINE.exec(lines[index]);
-   const response=[lines[index].slice(match.index+match[0].length),...lines.slice(index+1)].join('\n');
-   const status=Number(match[0].slice(-3));
-   const structured=/^\s*[-:]?\s*\{/u.test(response);
-   if(!structured)return answerCause(status,null,response);
-   const payload=response.slice(response.indexOf('{'),response.lastIndexOf('}')+1);
-   let body;
-   try{body=JSON.parse(payload);}catch{
-     // SDK error strings can carry a Python dict instead of a JSON object.
-     const field=name=>new RegExp(`[{,]\\s*["']${name}["']\\s*:\\s*["']([a-z0-9_]+)["']`,'i').exec(payload)?.[1];
-     body={error:{type:field('type'),code:field('code'),message:payload}};
-   }
-   return answerCause(status,body);
- }
- if(CONTEXT_LIMIT.test(diagnostic))return null;
- if(TEXT_QUOTA.test(diagnostic)||/insufficient credits/i.test(diagnostic))return 'no-credit';
- if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
- if(/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i.test(diagnostic))return 'refused';
- return 'unavailable';
+  const diagnostic=String(text||'');
+  if(/context length exceeded|context_length_exceeded|maximum context length|cannot compress further|(?:model )?input exceeds (?:the )?context (?:window|limit)/i.test(diagnostic))return null;
+  const line=diagnostic.replace(/\x1b\[[0-9;]*m/g,'').split(/\r?\n/).map(l=>l.trim()).filter(l=>STATUS_LINE.test(l)).at(-1);
+  if(line){
+    const status=Number(/\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)([45]\d\d)\b/i.exec(line)?.[1]);
+    // The line's own words stand in for the answer's body, which Hermes does not keep.
+    if(status===401||status===403)return 'refused';
+    if(status===402)return 'no-credit';
+    if(status===429)return /insufficient_quota/i.test(diagnostic)?'no-credit':'busy';
+    if(status<500&&/invalid_api_key|incorrect api key|authentication|unauthorized/i.test(diagnostic))return 'refused';
+    if(status<500&&/insufficient_quota/i.test(diagnostic))return 'no-credit';
+    return 'unavailable';
+  }
+  if(/insufficient_quota|insufficient credits/i.test(diagnostic))return 'no-credit';
+  if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
+  if(/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i.test(diagnostic))return 'refused';
+  return 'unavailable';
 }
 
 // An error that carries its cause, set at the boundary where the status and the answer are in hand.

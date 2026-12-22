@@ -10,8 +10,7 @@ description: >-
   message's language that says so; scheduled deliveries are never touched. Other plugins add their own step with the
   documented call in this plugin's __init__.py (godspeed_reply_steps_v1) instead of registering their
   own transformer. It also answers a Telegram message that only asks for today's brief with the
-  output of the saved-brief command, which omits internal diagnostics, before the model sees it
-  (todays_brief.py).
+  briefing the notebook saved today, word for word, before the model sees it (todays_brief.py).
   Installed by the Godspeed Mission Control notebook.
 author: godspeed-mission-control
 kind: standalone

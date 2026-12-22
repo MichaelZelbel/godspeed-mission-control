@@ -94,9 +94,13 @@ B2=$(cat "$W/prompts/archive/"*.jsonl | wc -l)
 ( export HOME="$W/home" GODSPEED_HOME="$W/home"; "$PY" "$ARC" --godspeed "$W" search salesy ) 2>&1 | grep -q "less salesy" \
   && ok "17 search finds an archived prompt" || bad "17 search could not find what was archived"
 
-# 18. A miss is a checked absence, said out loud, never silence.
-( export HOME="$W/home" GODSPEED_HOME="$W/home"; "$PY" "$ARC" --godspeed "$W" search zzzznotpresent ) 2>&1 | grep -qi "checked absence" \
-  && ok "18 a search miss says it is a checked absence" || bad "18 a miss said nothing useful"
+# 18. A miss is said out loud, never silence: it names what was searched and suggests other
+#     words. It no longer calls itself a "checked absence" (an assistant took that to mean
+#     "never said", 2026-12-19).
+M18="$( export HOME="$W/home" GODSPEED_HOME="$W/home"; "$PY" "$ARC" --godspeed "$W" search zzzznotpresent 2>&1 )"
+echo "$M18" | grep -qi "checked absence" && bad "18 a miss still says checked absence" "$M18" \
+  || { echo "$M18" | grep -q "by words only" && echo "$M18" | grep -qi "other words" \
+       && ok "18 a search miss names what was searched and suggests other words" || bad "18 a miss said nothing useful" "$M18"; }
 
 # --- 19 to 21: what he types on his PHONE, and the drawer's own front door -------------
 #
@@ -1299,6 +1303,197 @@ fi
 grep -qF -- '- When you cannot recall an earlier conversation, run `mc-prompt-archive search <words>` before saying you don'"'"'t know.' "$HERE/../starter-godspeed/AGENTS.md" \
   && ok "89 the starter AGENTS.md tells the assistant to search the archive when it cannot recall a conversation" \
   || bad "89 the starter AGENTS.md lacks the archive line"
+
+
+# 96 to 101. The notebook is asked first (issue 1628). A stand-in notebook answers /api/search on a
+#     free local port; every row is synthetic.
+G90="$W/nb90"; mkdir -p "$G90/prompts/archive" "$G90/.godspeed" "$G90/home"
+cat > "$G90/prompts/archive/2026-12.jsonl" <<'EOF'
+{"id": "row-aaa", "at": "2026-12-19T10:00:00", "machine": "testbox", "tool": "claude-code", "project": "demo", "text": "where do I put the legal notice for the site", "answer": "Put the Impressum on its own page and add the postal Adresse of the company there."}
+{"id": "row-bbb", "at": "2026-12-18T09:00:00", "machine": "testbox", "tool": "claude-code", "text": "unrelated question about tea", "answer": "Green tea is fine."}
+{"id": "row-ccc", "at": "2026-12-20T09:00:00", "machine": "testbox", "tool": "claude-code", "text": "the Impressum link in the footer is broken", "answer": "Fix the href."}
+{"id": "row-lm", "at": "2026-12-17T09:00:00", "machine": "testbox", "tool": "claude-code", "text": "Should I use Lettermint for my imprint address?", "answer": "No. Use a virtual office provider for the postal address."}
+EOF
+cat > "$G90/stub.py" <<'EOF'
+import json, sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+MODE = sys.argv[1]
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        open(sys.argv[2], "a").write(self.path + "\n")
+        if MODE == "error":
+            self.send_response(500); self.end_headers(); return
+        if MODE == "html":
+            b = b"<html>not json</html>"
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers(); self.wfile.write(b); return
+        if MODE == "trickle":
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", "100000"); self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b" "); self.wfile.flush(); time.sleep(1)
+            except Exception:
+                pass
+            return
+        if MODE == "hang":
+            time.sleep(40); return
+        if MODE == "malformed":
+            rows = [{"type": "past_chats", "id": ["x"], "title": "bad id"},
+                    {"type": "past_chats", "id": "row-aaa", "title": 7, "snippet": None, "at": 20261219, "machine": None, "tool": ["t"], "project": None},
+                    {"type": "other", "id": "row-bbb"}, "junk"]
+        elif MODE == "full":
+            rows = [{"type": "past_chats", "id": "far-%d" % i, "title": "neighbour %d" % i, "snippet": "something unrelated %d" % i, "at": "2026-11-01T10:00:00", "machine": "other", "tool": "codex", "project": ""} for i in range(24)]
+        elif MODE == "lettermint":
+            rows = [{"type": "past_chats", "id": "row-lm", "title": "imprint", "snippet": "Should I use Lettermint for my imprint address? No", "at": "2026-12-17T09:00:00", "machine": "testbox", "tool": "claude-code", "project": ""}]
+        else:
+          rows = [] if MODE == "empty" else [
+            {"type": "past_chats", "id": "row-aaa", "title": "legal notice", "snippet": "the [Impressum] on its own page", "at": "2026-12-19T10:00:00", "machine": "testbox", "tool": "claude-code", "project": "demo"},
+            {"type": "past_chats", "id": "row-gone", "title": "A chat not on this computer", "snippet": "something about meaning", "at": "2026-12-01T10:00:00", "machine": "other", "tool": "codex", "project": ""}]
+        mode = "words" if MODE == "wordsonly" else "words and meaning"
+        body = json.dumps({"data": rows, "mode": mode, "note": ""}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+srv.daemon_threads = True
+print(srv.server_address[1], flush=True)
+srv.serve_forever()
+EOF
+start_stub() {  # mode -> sets STUB_PID and STUB_URL; requests are logged to $G90/req.log
+  : > "$G90/req.log"; : > "$G90/port.txt"
+  "$PY" "$G90/stub.py" "$1" "$G90/req.log" > "$G90/port.txt" &
+  STUB_PID=$!
+  for _ in $(seq 1 40); do [ -s "$G90/port.txt" ] && break; sleep 0.25; done
+  STUB_URL="http://127.0.0.1:$(tr -d '\r\n' < "$G90/port.txt")/mcp"
+}
+STUB_LEAK=""
+stop_stub() {
+  kill $STUB_PID 2>/dev/null; wait $STUB_PID 2>/dev/null
+  sleep 0.3
+  kill -0 $STUB_PID 2>/dev/null && { STUB_LEAK="$STUB_LEAK $STUB_PID"; kill -9 $STUB_PID 2>/dev/null; }
+  return 0
+}
+nbsearch() { ( export HOME="$G90/home" GODSPEED_HOME="$G90/home" GODSPEED_NOTEBOOK_URL="$1"; shift; "$PY" "$ARC" --godspeed "$G90" search "$@" 2>&1 ); }
+
+# 96. No sync config in this mission control: the notebook is never asked, the files are searched by words.
+start_stub meaning
+S90="$(nbsearch "$STUB_URL" Impressum)"
+stop_stub
+[ ! -s "$G90/req.log" ] && echo "$S90" | grep -qi "files by words only" && echo "$S90" | grep -q "legal notice" \
+  && ok "96 with no notebook set up for this mission control the files are searched by words" \
+  || bad "96 the notebook was asked without a sync config, or the files were not searched" "$S90"
+
+# 97. A quoted phrase is split into words: both words are in the row, apart.
+S91="$(nbsearch "http://127.0.0.1:1/mcp" "Impressum Adresse")"
+L1="$(echo "$S91" | grep -n "legal notice" | head -1 | cut -d: -f1)"; L2="$(echo "$S91" | grep -n "footer is broken" | head -1 | cut -d: -f1)"
+[ -n "$L1" ] && [ -n "$L2" ] && [ "$L1" -lt "$L2" ] && ok "97 a quoted two-word phrase finds the row holding both words apart, ranked above a row holding one" \
+  || bad "97 the quoted phrase was searched as one string" "$S91"
+
+echo '{}' > "$G90/.godspeed/sync-config.json"
+
+# 98. With a notebook: its hits, first line says words and meaning, the question comes from the local row.
+start_stub meaning
+S92="$(nbsearch "$STUB_URL" Impressum Adresse)"
+stop_stub
+echo "$S92" | head -1 | grep -q "by words and meaning" && echo "$S92" | grep -q "Q: where do I put the legal notice" \
+  && echo "$S92" | grep -q "A: .*the Impressum on its own page" && echo "$S92" | grep -q "A chat not on this computer" \
+  && grep -q "types=past_chats" "$G90/req.log" && grep -q "q=impressum%20adresse" "$G90/req.log" \
+  && ok "98 a running notebook is asked first and its hits are printed in the usual format" \
+  || bad "98 the notebook hits were not printed as expected" "$S92 | $(cat "$G90/req.log")"
+
+# 99. Words only mode says so.
+start_stub wordsonly
+S93="$(nbsearch "$STUB_URL" Impressum)"
+stop_stub
+echo "$S93" | head -1 | grep -q "by words only (meaning search is not connected)" \
+  && ok "99 the first line says when meaning search is not connected" || bad "99 wrong first line" "$S93"
+
+# 100. A notebook that errors, or is not there: file search, and the output says so.
+start_stub error
+S94="$(nbsearch "$STUB_URL" Impressum)"
+stop_stub
+S94b="$(nbsearch "http://127.0.0.1:1/mcp" Impressum)"
+echo "$S94" | head -1 | grep -qi "files" && echo "$S94" | head -1 | grep -qi "did not answer" && echo "$S94" | grep -q "legal notice" \
+  && echo "$S94b" | head -1 | grep -qi "did not answer" && echo "$S94b" | grep -q "legal notice" \
+  && ok "100 a notebook that errors or is not reachable falls back to the files and says so" \
+  || bad "100 the fallback did not happen or was silent" "$S94 | $S94b"
+
+# 101. A notebook with no hit: what was searched is named, never a checked absence.
+start_stub empty
+S95="$(nbsearch "$STUB_URL" zzzznotpresent)"
+stop_stub
+echo "$S95" | grep -qi "checked absence" && bad "101 checked absence came back" "$S95" \
+  || { echo "$S95" | grep -q "by words and meaning" && echo "$S95" | grep -qi "other words" \
+       && ok "101 an empty notebook answer names what was searched and suggests other words" || bad "101 empty answer message" "$S95"; }
+
+# 102. A proxy variable must not catch the request: it is a local program.
+start_stub meaning
+S102="$( export HTTP_PROXY="http://127.0.0.1:1" http_proxy="http://127.0.0.1:1" HTTPS_PROXY="http://127.0.0.1:1" ALL_PROXY="http://127.0.0.1:1"; nbsearch "$STUB_URL" Impressum )"
+stop_stub
+echo "$S102" | head -1 | grep -q "by words and meaning" && grep -q "types=past_chats" "$G90/req.log" \
+  && ok "102 a proxy variable does not stop the request from reaching the local notebook" \
+  || bad "102 the request went through the proxy" "$S102"
+
+# 103. A 200 that is not JSON falls back to the files.
+start_stub html
+S103="$(nbsearch "$STUB_URL" Impressum)"
+stop_stub
+echo "$S103" | head -1 | grep -qi "did not answer" && echo "$S103" | grep -q "legal notice" \
+  && ok "103 an answer that is not JSON falls back to the files" || bad "103 bad JSON was not handled" "$S103"
+
+# 104. A notebook that hangs is given up on within the total deadline.
+start_stub hang
+T0=$(date +%s)
+S104="$(nbsearch "$STUB_URL" Impressum)"
+T1=$(date +%s)
+stop_stub
+echo "$S104" | head -1 | grep -qi "did not answer" && [ $((T1-T0)) -le 12 ] \
+  && ok "104 a hanging notebook is given up on after 8 seconds and the files are searched" \
+  || bad "104 the hang was not handled in time ($((T1-T0)) s)" "$S104"
+
+# 105. Rows with wrong field types never crash and never print None.
+start_stub malformed
+S105="$(nbsearch "$STUB_URL" Impressum)"
+stop_stub
+! echo "$S105" | grep -q "Traceback" && ! echo "$S105" | grep -q "None" && echo "$S105" | grep -q "legal notice" \
+  && ok "105 a malformed notebook row does not crash or print None" || bad "105 malformed row" "$S105"
+
+# 106. The A: text comes from the saved answer, never from the notebook's snippet of question and answer.
+start_stub lettermint
+S106="$(nbsearch "$STUB_URL" Lettermint imprint)"
+stop_stub
+echo "$S106" | grep -q "A: .*virtual office" && ! echo "$S106" | grep -q "A: .*Should I use Lettermint" \
+  && ok "106 the A: line shows what the answer said, not the question" || bad "106 A: came from the wrong text" "$S106"
+
+# 107. An exchange the notebook has not indexed yet is still found by its exact word.
+start_stub meaning
+S107="$(nbsearch "$STUB_URL" Impressum)"
+stop_stub
+echo "$S107" | grep -q "footer is broken" && echo "$S107" | grep -q "legal notice" && echo "$S107" | grep -q "found, showing" \
+  && ok "107 a row the notebook did not return is added from the files" || bad "107 unindexed row missing" "$S107"
+
+# 107b. With a full list of 24 weak neighbours, the unindexed exact row still shows in the default output.
+cat >> "$G90/prompts/archive/2026-12.jsonl" <<'EOF'
+{"id": "row-new", "at": "2026-12-21T09:00:00", "machine": "testbox", "tool": "claude-code", "text": "which delivery service should I take", "answer": "I recommended Clevvermail for the Zustelladresse."}
+EOF
+start_stub full
+S107b="$(nbsearch "$STUB_URL" Zustelladresse)"
+stop_stub
+echo "$S107b" | grep -q "Clevvermail" && echo "$S107b" | grep -q "neighbour 0" \
+  && ok "107b an exchange the notebook has not indexed is shown even when the notebook returns 24 other rows" \
+  || bad "107b the unindexed exact row fell below the cut" "$S107b"
+
+# 104b. A server that trickles one byte a second is still given up on after 8 seconds in total.
+start_stub trickle
+T0=$(date +%s)
+S104b="$(nbsearch "$STUB_URL" Impressum)"
+T1=$(date +%s)
+stop_stub
+echo "$S104b" | head -1 | grep -qi "did not answer" && [ $((T1-T0)) -le 12 ] && [ $((T1-T0)) -ge 7 ] \
+  && ok "104b a trickling notebook is cut off by the total 8 second deadline" \
+  || bad "104b trickle not cut off in time ($((T1-T0)) s)" "$S104b"
+
+# 108. No stand-in notebook is left running.
+[ -z "$STUB_LEAK" ] && ok "108 no stand-in notebook was left running" || bad "108 stand-in notebook still ran:$STUB_LEAK"
 
 echo
 echo "  $PASS passed, $FAIL failed"

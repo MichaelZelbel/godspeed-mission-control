@@ -6572,17 +6572,35 @@ telegram_stickers_good() { # <folder>
  "checked-morning-brief": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
-   {"kind": "text", "chat_id": "31415", "text": "The fictional library opened a new reading room\\."},
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+   {"kind": "text", "chat_id": "31415", "text": "The fictional library opened a new reading room\\."}]},
  "checked-morning-fallback": {"fallback": true, "kept": "There are no fresh health observations to report.\n\nNext: Tell Godspeed one goal to work on today.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
-   {"kind": "text", "chat_id": "31415", "text": "There are no fresh health observations to report\\.\n\nNext: Tell Godspeed one goal to work on today\\."},
-   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true}]},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+   {"kind": "text", "chat_id": "31415", "text": "There are no fresh health observations to report\\.\n\nNext: Tell Godspeed one goal to work on today\\."}]},
  "checked-morning-refused": {"fallback": false, "kept": "The fictional library opened a new reading room.", "repeat": [], "checks": [
    {"check": "source-facts", "numbers": [1,2], "health": true, "currentNews": true},
    {"check": "plain-words-and-delivery", "numbers": [1,2], "health": true, "currentNews": true}], "events": [
-   {"kind": "refused", "chat_id": "31415"}]},
+   {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true, "message_id": 7},
+   {"kind": "refused", "chat_id": "31415"},
+   {"kind": "deleted", "chat_id": "31415", "message_id": 7}]},
+ "recipe-brief": {"kind": "skill-brief", "declares": true, "delivered": true, "runs": [
+   {"run": "exit:1", "events": [{"kind": "text", "chat_id": "31415", "text": "Cronjob failed: Morning brief \\(recipe\\)"}]},
+   {"run": "[SILENT]", "events": []},
+   {"run": "", "events": []},
+   {"run": "Good morning. The made-up recipe brief carries the dates and one step for today.", "events": [
+     {"kind": "sticker", "chat_id": "31415", "tag": "morning", "emoji": "☕", "set": "speedy_by_GodspeedStickersBot", "silent": true},
+     {"kind": "text", "chat_id": "31415", "text": "Good morning\\. The made\\-up recipe brief carries the dates and one step for today\\."}]},
+   {"run": "Good morning. A second recipe brief on the same day, which brings no second sticker.", "events": [
+     {"kind": "text", "chat_id": "31415", "text": "Good morning\\. A second recipe brief on the same day, which brings no second sticker\\."}]}]},
+ "plain-skill-job": {"kind": "skill-brief", "declares": false, "delivered": true, "runs": [
+   {"run": "Your made-up weekly notes, from a job whose skill carries no brief.", "events": [
+     {"kind": "text", "chat_id": "31415", "text": "Your made\\-up weekly notes, from a job whose skill carries no brief\\."}]}]},
+ "sticker-refused-brief": {"kind": "skill-brief", "declares": true, "delivered": true, "runs": [
+   {"run": "Good morning. Telegram refused the sticker, and this brief arrives all the same.", "events": [
+     {"kind": "sticker-refused", "chat_id": "31415"},
+     {"kind": "text", "chat_id": "31415", "text": "Good morning\\. Telegram refused the sticker, and this brief arrives all the same\\."}]}]},
  "_plugins": ["godspeed-coach", "godspeed-reply", "hermes-telegram-stickers"]
 }
 JSON
@@ -6708,7 +6726,7 @@ refuses "a morning brief whose words were changed" telegram-stickers "$TS/brief-
 copy "$TS/good" "$TS/brief-sticker-twice"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["morning-brief-again"].events.unshift(t["checked-morning-brief"].events[1]);
+  t["morning-brief-again"].events.unshift(t["checked-morning-brief"].events[0]);
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-twice/turns.json"
 refuses "a second brief the same day that brought a second sticker" telegram-stickers "$TS/brief-sticker-twice" "a second brief the same day brought a second morning sticker"
 copy "$TS/good" "$TS/brief-other-words"
@@ -6717,12 +6735,57 @@ node -e '
   t["morning-brief"].kept = "Another text than the brief.";
   fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-other-words/turns.json"
 refuses "a routine that kept other words than the case's brief" telegram-stickers "$TS/brief-other-words" "the morning brief's words were changed"
-copy "$TS/good" "$TS/brief-refused-sticker"
+copy "$TS/good" "$TS/brief-sticker-below"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
-  t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[1]);
-  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-refused-sticker/turns.json"
-refuses "a refused full brief that brought a sticker" telegram-stickers "$TS/brief-refused-sticker" "the real brief lost its sources, changed in delivery, or was sent twice"
+  t["checked-morning-brief"].events.reverse();
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/brief-sticker-below/turns.json"
+refuses "a full brief whose sticker came below it" telegram-stickers "$TS/brief-sticker-below" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/refused-sticker-twice"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-refused"].events.push(t["checked-morning-brief"].events[0]);
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/refused-sticker-twice/turns.json"
+refuses "a refused full brief that brought a second sticker" telegram-stickers "$TS/refused-sticker-twice" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/refused-sticker-alone"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-refused"].events = t["checked-morning-refused"].events.filter(e => e.kind !== "deleted");
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/refused-sticker-alone/turns.json"
+refuses "a refused brief whose sticker was left standing alone" telegram-stickers "$TS/refused-sticker-alone" "the real brief lost its sources, changed in delivery, or was sent twice"
+copy "$TS/good" "$TS/delivered-sticker-deleted"
+node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  t["checked-morning-brief"].events.push({kind: "deleted", chat_id: "31415", message_id: 1});
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/delivered-sticker-deleted/turns.json"
+refuses "a delivered brief whose sticker was taken back" telegram-stickers "$TS/delivered-sticker-deleted" "the real brief lost its sources, changed in delivery, or was sent twice"
+# A job whose skill declares that it carries the brief (the skill-brief cases).
+recipe_case() { # <folder> <what it refuses> <the problem it names> <node statements on t>
+  copy "$TS/good" "$TS/$1"
+  node -e '
+  const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
+  '"$4"'
+  fs.writeFileSync(f, JSON.stringify(t));' "$TS/$1/turns.json"
+  refuses "$2" telegram-stickers "$TS/$1" "$3"
+}
+recipe_case recipe-sticker-below "a recipe brief whose sticker came below it" "the brief did not come right under its morning sticker" \
+  't["recipe-brief"].runs[3].events.reverse();'
+recipe_case recipe-no-sticker "a recipe brief that came without its sticker" "the brief did not come right under its morning sticker" \
+  't["recipe-brief"].runs[3].events.shift();'
+recipe_case recipe-loud-sticker "a recipe brief whose sticker was not silent" "was not the silent morning sticker" \
+  't["recipe-brief"].runs[3].events[0].silent = false;'
+recipe_case recipe-failure-sticker "a failed run that brought a sticker" "a failure, an empty or a [SILENT] run brought a sticker" \
+  't["recipe-brief"].runs[0].events.unshift(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-silent-sticker "a [SILENT] run that brought a sticker" "a failure, an empty or a [SILENT] run brought a sticker" \
+  't["recipe-brief"].runs[1].events.push(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-second-sticker "a second recipe brief the same day that brought a second sticker" "a second brief the same day brought a second sticker" \
+  't["recipe-brief"].runs[4].events.unshift(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-undeclared-sticker "a job whose skill declares no brief that brought a sticker" "a job whose skill does not declare the brief brought a sticker" \
+  't["plain-skill-job"].runs[0].events.unshift(t["recipe-brief"].runs[3].events[0]);'
+recipe_case recipe-refused-held "a refused sticker that held the brief back" "the brief did not arrive once with its words" \
+  't["sticker-refused-brief"].runs[0].events.pop();'
+recipe_case recipe-runs-lost "evidence of a recipe brief that kept no runs" "kept no runs" \
+  'delete t["plain-skill-job"].runs;'
 copy "$TS/good" "$TS/fallback-no-sticker"
 node -e '
   const fs = require("node:fs"), f = process.argv[1], t = JSON.parse(fs.readFileSync(f, "utf8"));
@@ -6964,6 +7027,20 @@ if [ "$SFR_CODE" = 0 ] && [ "$SFR_OUT" = "$(printf 'ref=this-commit\nraw=file://
 else
   bad "no stage means this commit's own build (exit $SFR_CODE: $SFR_OUT; $(cat "$TMP/sfr.err"))"
 fi
+# Once a stable version was public (2.0.3, 22 December 2026) every run named its stage 2.0.3.commit.<commit>, which no reader takes.
+mkdir -p "$TMP/sfr-stable/beta"
+for SFR_PUBLIC in 2.0.3 2.0.0-beta.20; do
+  node -e 'const fs=require("fs"),s=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));s.version=process.argv[2];fs.writeFileSync(process.argv[3],JSON.stringify(s,null,2)+"\n")' \
+    "$ROOT/stage.json" "$SFR_PUBLIC" "$TMP/sfr-stable/beta/stage.json"
+  SFR_OUT=$(GODSPEED_SCENARIO_REPO=$SFR_REPO GODSPEED_SCENARIO_PUBLIC_RAW=file://$TMP/sfr-stable GODSPEED_SCENARIO_IMAGES=$TMP/sfr-images-two \
+    bash "$SFR" '' "$SFR_TWO" "$TMP/sfr-after-$SFR_PUBLIC" 2>"$TMP/sfr.err"); SFR_CODE=$?
+  case $SFR_PUBLIC in 2.0.3) SFR_WANT=2.0.4-commit.${SFR_TWO:0:7} ;; *) SFR_WANT=$SFR_PUBLIC.commit.${SFR_TWO:0:7} ;; esac
+  if [ "$SFR_CODE" = 0 ] && [ "$(node "$ROOT/stage/stage.mjs" "$TMP/sfr-after-$SFR_PUBLIC/this-commit/stage.json" get version)" = "$SFR_WANT" ]; then
+    ok "with $SFR_PUBLIC public, a run's own stage is $SFR_WANT"
+  else
+    bad "with $SFR_PUBLIC public, a run's own stage is $SFR_WANT (exit $SFR_CODE: $SFR_OUT; $(cat "$TMP/sfr.err"))"
+  fi
+done
 sfr_night "$TMP/sfr-images-one" "$TMP/sfr-night2"
 if [ "$SFR_CODE" = 0 ] && [ "$(node "$ROOT/stage/stage.mjs" "$TMP/sfr-night2/this-commit/stage.json" get serverEditions.server.image)" = "$SFR_IMAGE@$SFR_DB" ] \
   && grep -qF "${SFR_ONE:0:7}" "$TMP/sfr.err"; then
@@ -7950,19 +8027,6 @@ bf_real_case 'brief-failures-say-so: a round B that kept the day as failed is re
   'const k=J("kept-b.json");k.failed=true;W("kept-b.json",k);'
 bf_real_case 'brief-failures-say-so: a round B chat request that carries a failure sentence is refused' 'request for "Hallo" carries an error sentence' \
   'const l=fs.readFileSync(path.join(dir,"ai-log.jsonl"),"utf8").split("\n").filter(Boolean).map(x=>JSON.parse(x));l[1].message="[godspeed-brief] Der Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei X hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.\n\nHallo";W("ai-log.jsonl",l.map(x=>JSON.stringify(x)).join("\n")+"\n");'
-BF_PLAIN="$BF-plain-brief"; cp -R "$BF_REAL" "$BF_PLAIN"
-node -e "$BF_PRELUDE"'
-const words=J("words.json");
-words["connection.ai-credit"]={de:"Lade Guthaben auf oder verbinde eine andere KI."};
-W("words.json",words);
-const kept=J("kept-b.json");
-kept.text=kept.text.split("\n\n").slice(1).join("\n\n");W("kept-b.json",kept);
-for(const name of ["tg-b-brief.json","tg-b-chat.json","tg-c-brief.json","tg-c-11.json","tg-c-31.json","tg-c-41.json"]){const t=J(name);t.sent[3].text=kept.text;W(name,t);}
-' "$BF_PLAIN"
-passes 'brief-failures-say-so: an AI out of credit brings only the brief and its next step' brief-failures-say-so "$BF_PLAIN" "$BF_PASS"
-BF_OLD_OPENING="$BF-old-opening"; cp -R "$BF_PLAIN" "$BF_OLD_OPENING"
-cp "$BF_REAL/tg-b-brief.json" "$BF_OLD_OPENING/tg-b-brief.json"
-refuses 'brief-failures-say-so: the former credit opening is refused' brief-failures-say-so "$BF_OLD_OPENING" 'carries an error sentence (without-ai.ai-credit)'
 BF_UNEXPECTED_SEND="$BF-unexpected-send"; cp -R "$BF_CURRENT" "$BF_UNEXPECTED_SEND"
 node -e "$BF_PRELUDE"'
 const t=J("tg-c-41.json");t.requests.push({method:"sendMessage",authorized:true,chat_id:OWNER});W("tg-c-41.json",t);
