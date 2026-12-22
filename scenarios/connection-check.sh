@@ -125,8 +125,8 @@ check() { # <evidence folder>
   text=$(outbox_between "$folder/run.json" fine | grep -Fvx '""')
   count=$(grep -c . <<<"$text" || true)
   [ "$count" = 1 ] || fail "the connection check sent $count messages with Telegram's key valid and no AI connected, not the one request for an AI: $(tr '\n' '|' <<<"$text" | cut -c1-300)"
-  grep -qi 'AI' <<<"$text" || fail "the one message of the fine run is not about the AI: $text"
   ! grep -qi 'telegram' <<<"$text" || fail "the connection check said something about Telegram although its key was valid: $text"
+  grep -qi 'AI' <<<"$text" || fail "the one message of the fine run is not about the AI: $text"
   deadline=$("$NODE" "$HERE/telegram-judge.mjs" deadlines "$folder/due-fine.json" "$folder/due-before.json") ||
     fail 'the fine-run deadline evidence cannot be read'
   [ "$(grep -c . <<<"$deadline" || true)" = 1 ] && grep -qi 'AI' <<<"$deadline" && ! grep -qi 'telegram' <<<"$deadline" ||
