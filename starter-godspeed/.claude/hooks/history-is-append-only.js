@@ -66,8 +66,11 @@ function parsePage(text) {
   const lines = normalize(text).split("\n");
   const out = { format: false, state: [], log: [], logLines: [] };
   let section = "";
-  let sawState = false, sawLog = false;
+  let sawState = false, sawLog = false, fenced = false;
   lines.forEach((raw, i) => {
+    // A page that quotes the format inside a code fence is not in the form: the fence is skipped whole.
+    if (/^\s*(```|~~~)/.test(raw)) { fenced = !fenced; return; }
+    if (fenced) return;
     if (STATE_HEADING.test(raw)) { section = "state"; sawState = true; return; }
     if (LOG_HEADING.test(raw)) { section = "log"; sawLog = true; return; }
     if (ANY_H2.test(raw) && !/^#{3,}/.test(raw)) { section = ""; return; }
@@ -117,7 +120,8 @@ function pageOf(root, file, cwd) {
   if (!rel || rel.startsWith("../") || path.isAbsolute(rel)) return "";
   const first = process.platform === "win32" || process.platform === "darwin" ? rel.toLowerCase() : rel;
   if (!first.startsWith("observations/") || !first.endsWith(".md")) return "";
-  if (first === "observations/memory.md") return "";
+  // MEMORY.md is the index, not a page in the form, on every system whatever its case.
+  if (rel.toLowerCase() === "observations/memory.md") return "";
   return rel;
 }
 
@@ -210,12 +214,8 @@ function changesOf(p, root) {
     const patch = [input.command, input.input, input.patch].find((v) => typeof v === "string" && v.includes("*** Begin Patch"));
     if (patch) {
       for (const f of parsePatch(patch)) {
-        if (f.op === "Delete") one(f.file, () => "");
-        else if (f.op === "Update") {
-          one(f.file, (t) => applyHunks(t, f.hunks));
-          // A page moved away takes its log with it: the old path no longer holds the lines.
-          if (f.moveTo && f.moveTo !== f.file && pageOf(root, f.file, cwd)) one(f.file, () => "");
-        }
+        // Deleting or moving a whole page loses no line of a page that stays: it is allowed.
+        if (f.op === "Update" && !f.moveTo) one(f.file, (t) => applyHunks(t, f.hunks));
       }
     }
   }
@@ -308,9 +308,10 @@ function main() {
     const text = readText(path.join(root, ...rel.split("/")));
     const now = text === null ? [] : parsePage(text).logLines;
     const broken = firstBrokenLine(old, now);
-    if (broken) hurt.push({ file: rel, broken, gone: text === null });
+    if (text === null) { delete st.pages[rel]; continue; } // deleted or moved away as a whole page: no loss
+    if (broken) hurt.push({ file: rel, broken, gone: false });
   }
-  if (!hurt.length) return allow();
+  if (!hurt.length) { saveState(file, st); return allow(); }
   // Whatever is raised joins the record as it is now, so the same page is never raised twice.
   for (const h of hurt) {
     const text = readText(path.join(root, ...h.file.split("/")));

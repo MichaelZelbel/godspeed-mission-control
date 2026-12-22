@@ -188,7 +188,9 @@ const o = (root) => ({ projectDir: root });
   r = run(patch(root, update("-- **Fence** (2026-12-01): half painted\n+- **Fence** (2026-12-05): finished")), { cwd: root });
   check("codex apply_patch: changing a state line is allowed", allowed(r), JSON.stringify(r));
   r = run(patch(root, "*** Begin Patch\n*** Delete File: observations/garden.md\n*** End Patch\n"), { cwd: root });
-  check("codex apply_patch: deleting a page that has a log is refused", refused(r), JSON.stringify(r));
+  check("codex apply_patch: deleting a whole page is allowed", allowed(r), JSON.stringify(r));
+  r = run(patch(root, "*** Begin Patch\n*** Update File: observations/garden.md\n*** Move to: archives/garden.md\n@@\n-# Fictional garden project\n+# Fictional garden project, archived\n*** End Patch\n"), { cwd: root });
+  check("codex apply_patch: moving a whole page is allowed", allowed(r), JSON.stringify(r));
   r = run(patch(root, "*** Begin Patch\n*** Add File: observations/fresh.md\n+# Fresh\n+## Current State\n+## Log\n*** End Patch\n"), { cwd: root });
   check("codex apply_patch: a new page is allowed", allowed(r), JSON.stringify(r));
   r = run(patch(root, "*** Begin Patch\n*** Update File: observations/garden.md\n@@\n-this text is nowhere in the page\n+x\n*** End Patch\n"), { cwd: root });
@@ -242,7 +244,8 @@ const stop = (root, id, extra) => Object.assign({ hook_event_name: "Stop", sessi
   run(session(root, id), oo);
   fs.rmSync(page(root, "sub/deep.md"));
   const r = run(stop(root, id), oo);
-  check("stop: a page deleted by a command is raised", r.blocked && /deep\.md/.test(r.reason) && /gone/.test(r.reason), JSON.stringify(r));
+  check("stop: a page deleted or moved away as a whole is no loss", allowed(r), JSON.stringify(r));
+
 }
 {
   const root = godspeed(), id = "st-4", oo = o(root);
@@ -314,6 +317,26 @@ for (const [label, rel, env] of [["Claude Code", ".claude/settings.json", (root)
   check("the parity document has a row for this hook", /history-is-append-only\.js/.test(parity), "");
   const memory = fs.readFileSync(path.join(STARTER, "observations", "MEMORY.md"), "utf8");
   check("the starter's MEMORY.md teaches the form", /## Current State/.test(memory) && /## Log/.test(memory) && /append/i.test(memory), "");
+}
+
+// ---------- Linux path case, and the form quoted inside a code fence ----------
+{
+  const hook = require(HOOK);
+  const root = godspeed();
+  const real = Object.getOwnPropertyDescriptor(process, "platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    check("linux: observations/MEMORY.md is not a page in the form", hook.pageOf(root, path.join(root, "observations", "MEMORY.md"), root) === "", "");
+    check("linux: a page that is not MEMORY.md still counts", hook.pageOf(root, page(root), root) === "observations/garden.md", "");
+  } finally { Object.defineProperty(process, "platform", real); }
+  const quoted = "# Notes\n\n```markdown\n## Current State\n- **Key** (YYYY-MM-DD): value\n## Log\n- (YYYY-MM-DD) Key: what happened\n```\n\nSome prose after the fence.\n";
+  const parsed = hook.parsePage(quoted);
+  check("a page that only quotes the form inside a fence is not in the form", parsed.format === false && parsed.logLines.length === 0, JSON.stringify(parsed));
+  const mixed = hook.parsePage(PAGE + "\n```\n## Log\n- (2026-01-01) X: y\n```\n");
+  check("lines inside a fence are not read as log lines", mixed.format && mixed.logLines.length === 3, JSON.stringify(mixed.logLines));
+  fs.writeFileSync(page(root, "quoted.md"), quoted);
+  const r = run(write(root, page(root, "quoted.md"), "# Rewritten\n"), o(root));
+  check("a page that only quotes the form is never refused", allowed(r), JSON.stringify(r));
 }
 
 // ---------- Generalised ----------
