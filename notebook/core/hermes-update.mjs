@@ -395,8 +395,9 @@ export class HermesUpdate{
    const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});
    return this.record(restart.code===0?{result:'failed',version:installed,reason:'Hermes could not make its pre-update backup.',detail:backup.error.output}:{result:'failed',version:installed,reason:'Hermes could not restart its chat gateway.',detail:failure({step:'chat gateway restart',result:restart}).output});
   }
-  // The count is cleared only once the stop and the backup worked; otherwise the next night tries again.
-  if(this.state().dueWait)this.commit(({dueWait,...state})=>state);
+  // The count is cleared only once the stop and the backup worked; otherwise the next night tries again. The
+  // gateway is stopped here, so a refused write must not end the run: a count that stays does no harm.
+  try{if(this.state().dueWait)this.commit(({dueWait,...state})=>state);}catch{}
   const updated=await this.applyRelease(eligible);
   let checked=updated.ok?null:updated;
   if(!checked){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:target.version}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}

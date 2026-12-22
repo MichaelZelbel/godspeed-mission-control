@@ -473,6 +473,16 @@ test('a night that goes ahead but cannot stop the gateway keeps the count, so th
  assert.equal(readHermesUpdate(f.store).dueWait.nights,7);
 });
 
+test('a refused write while the count is cleared does not leave the gateway stopped',async t=>{
+ const f=fixture(t),home=f.updater.descriptor.home,save=f.updater.save.bind(f.updater);let refused=0;
+ writeJobs(home,[{id:'brief',next_run_at:'2026-11-06T04:45:00Z'}]);writeExecutions(home,[]);
+ f.updater.commit(state=>({...state,dueWait:{nights:7,last:'2026-11-05'}}));
+ f.updater.save=next=>{if(!next.dueWait&&!refused++)throw Object.assign(Error('disk error'),{code:'EIO'});return save(next);};
+ assert.equal((await f.updater.runNow()).result,'updated');
+ assert.equal(refused>=1,true);
+ assert.ok(f.calls.some(call=>JSON.stringify(call).includes('restart')));
+});
+
 test('a refused write of the rollback record is tried once more, so the broken release stays held',async t=>{
  const f=fixture(t,{breaks:'cron list'}),save=f.updater.save.bind(f.updater);let refused=0;
  f.updater.save=next=>{if(next.pendingNotices&&!refused++)throw Object.assign(Error('disk error'),{code:'EIO'});return save(next);};
