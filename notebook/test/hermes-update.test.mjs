@@ -207,34 +207,12 @@ test('the final scheduler check protects due agent jobs and active executions',a
    {id:'failed-once',state:'error',schedule:{kind:'once'}},
   ],[['paused','running',recentClaim],['pause-marker','claimed',recentClaim],['script','running',recentClaim],
      ['disabled','claimed',recentClaim],['missing','running',recentClaim],['gated','completed',recentClaim]]],
-  ['a recurring job in error can be rearmed',[{id:'brief',state:'error',schedule:{kind:'cron'}}],[],unreadableWait],
   ...[{kind:'cron',expr:'30 5 * * *'},{kind:'interval',minutes:60}].flatMap(schedule=>[
    [`a ${schedule.kind} pending occurrence before its advanced next run`,[{id:'brief',schedule,next_run_at:later,pending_slot:{scheduled_at:'2026-11-06T04:14:00Z',at:'2026-11-06T04:14:00Z',by:'previous-owner'}}],[],jobsWait],
    [`a ${schedule.kind} pending occurrence without its timestamp`,[{id:'brief',schedule,next_run_at:later,pending_slot:{by:'previous-owner'}}],[],unreadableWait],
-   [`a fresh ${schedule.kind} failure leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:recentClaim,schedule,next_run_at:later}],[]],
-   [`an unreadable ${schedule.kind} failure timestamp leaves recovery uncertain`,[{id:'brief',last_status:'error',last_run_at:'invalid',schedule,next_run_at:later}],[],unreadableWait],
-   [`a freshly resumed ${schedule.kind} job leaves a later run alone`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',skip_missed_resumed_at:recentClaim,schedule,next_run_at:later}],[]],
-   [`an active quota hold prevents ${schedule.kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:later,schedule,next_run_at:later}],[]],
-   [`an expired quota hold allows ${schedule.kind} recovery`,[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',quota_hold_until:at,schedule,next_run_at:later}],[],unreadableWait],
-   [`a stale ${schedule.kind} error can rearm a later run`,[{id:'brief',state:'scheduled',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',schedule,next_run_at:later}],[],unreadableWait],
   ]),
-  ...['20 6 * * *','45 23 * * *'].map(expr=>['a daily cron failure still within cadence: '+expr,[{
-   id:'brief',last_status:'error',last_run_at:'2026-11-05T05:30:00Z',schedule:{kind:'cron',expr},next_run_at:'2026-11-06T06:20:00Z',
-  }],[]]),
-  ['an older resume does not eclipse a fresh daily failure',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T04:14:00Z',
-   skip_missed_resumed_at:'2026-11-01T04:00:00Z',schedule:{kind:'cron',expr:'20 6 * * *'},next_run_at:'2026-11-06T06:20:00Z'}],[]],
-  ...['invalid',0,-15,true,null].map(minutes=>['unreadable interval cadence: '+minutes,[{
-   id:'brief',last_status:'error',last_run_at:recentClaim,schedule:{kind:'interval',minutes},next_run_at:later,
-  }],[],unreadableWait]),
-  ['a failed hourly cron still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',
-   schedule:{kind:'cron',expr:'30 * * * *'},next_run_at:later}],[]],
-  ['a failed interval still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',schedule:{kind:'interval',minutes:60},next_run_at:later}],[]],
-  ...['0 9 * * 1','30 5 * * mon-fri','15 3 * * 0,6','0 4 1 * *'].map(expr=>['a failed '+expr+' job keeps a later run alone',[{
-   id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',schedule:{kind:'cron',expr},next_run_at:later}],[]]),
-  ...['','* * *','61 * * * *','0 25 * * *','0 9 * * funday','*/0 * * * *','0 9 * * 1 2'].map(expr=>['a healthy job with the cron expression "'+expr+'" cannot be read',[{
-   id:'brief',schedule:{kind:'cron',expr},next_run_at:later}],[],unreadableWait]),
-  ['a failed weekly job whose last run was weeks ago may have been rearmed',[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',
-   schedule:{kind:'cron',expr:'0 9 * * 1'},next_run_at:later}],[],unreadableWait],
+  ...['0 9 1 * *','0 9 * * fri-mon'].map(expr=>['a failed '+expr+' job with a later run does not stop the update',[{
+   id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',schedule:{kind:'cron',expr},next_run_at:later}],[]]),
   ['a missing terminal schedule kind',[{id:'brief',state:'error',next_run_at:due}],[],unreadableWait],
   ['an unreadable terminal schedule kind',[{id:'brief',state:'error',schedule:{kind:17},next_run_at:due}],[],unreadableWait],
   ['an impossible calendar date',[{id:'brief',next_run_at:'2026-11-31T04:45:00Z'}],[],unreadableWait],
@@ -451,6 +429,21 @@ test('pending rollback publication survives admission and state failures',async 
  });
 });
 
+test('a job due soon holds the update for seven nights in a row, a running job always does',async t=>{
+ const f=fixture(t),home=f.updater.descriptor.home;
+ const night=(n,{running=false}={})=>{
+  const clock=new Date(Date.parse(at)+n*24*60*60*1000);
+  f.setClock(clock.toISOString());
+  writeJobs(home,[{id:'brief',next_run_at:new Date(clock.getTime()+30*60*1000).toISOString()}]);
+  writeExecutions(home,running?[['brief','running',clock.toISOString()]]:[]);
+  return f.updater.runNow();
+ };
+ for(let n=0;n<7;n++)assertDeferred(await night(n),f.calls,jobsWait);
+ assertDeferred(await night(7,{running:true}),f.calls,jobsWait);
+ assert.equal((await night(8)).result,'updated');
+ assert.equal(readHermesUpdate(f.store).dueWait,undefined);
+});
+
 test('a refused write of the rollback record is tried once more, so the broken release stays held',async t=>{
  const f=fixture(t,{breaks:'cron list'}),save=f.updater.save.bind(f.updater);let refused=0;
  f.updater.save=next=>{if(next.pendingNotices&&!refused++)throw Object.assign(Error('disk error'),{code:'EIO'});return save(next);};
@@ -513,6 +506,16 @@ test('with updates switched off, saving a pending rollback does not hide an upda
   assert.equal(f.store.list('work_items').length,1);
   assert.ok(f.calls.some(call=>call.join(' ')==='hermes gateway restart'),'the stopped gateway is started again');
  });
+});
+
+test('when the restore fails, the hold and backup path are saved even if the store refuses the notice',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),command=f.updater.command.bind(f.updater);
+ f.updater.command=async(exe,args,options)=>args.join(' ')==='gateway restart'&&f.calls.some(call=>call.join(' ')==='git reset --hard old-commit')?{code:1,stdout:'',stderr:'restart failed'}:command(exe,args,options);
+ f.store.save=()=>{throw Error('store is busy');};
+ await f.updater.runNow();
+ const state=readHermesUpdate(f.store);
+ assert.ok(state.failed['1.1.0']);
+ assert.ok(fs.existsSync(state.backup));
 });
 
 test('a refused repair write leaves no partial attention records and preserves the rollback hold',async t=>{

@@ -115,7 +115,7 @@ export const updateLockLive=(lock,now=Date.now())=>{
 
 export const eligibleRelease=(releases,installed,now,failed,tested)=>releaseDecision(releases,installed,now,failed,tested).target||null;
 
-const HOUR=60*60*1000;
+const HOUR=60*60*1000,DUE_WAIT_NIGHTS=7;
 const objectRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 function schedulerInstant(value){
  const match=typeof value==='string'&&/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d{1,6})?(Z|[+-]\d{2}:[0-5]\d)$/.exec(value);
@@ -126,64 +126,6 @@ function schedulerInstant(value){
  if(!Number.isFinite(whole)||midnight.toISOString().slice(0,10)!==date)throw Error('Invalid scheduler timestamp');
  // Hermes writes microseconds, which Date.parse truncates at the cutoff.
  return whole+Number(fraction||0)*1000;
-}
-
-function intervalCadence(value){
- const minutes=typeof value==='number'||typeof value==='string'&&/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())?Number(value):NaN;
- const cadence=minutes*60_000;
- if(!Number.isFinite(cadence)||cadence<=0)throw Error('Invalid interval cadence');
- return cadence;
-}
-
-const CRON_DAYS={sun:0,mon:1,tue:2,wed:3,thu:4,fri:5,sat:6};
-const CRON_MONTHS={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
-function cronValues(field,min,max,names={}){
- const values=new Set();
- for(const part of field.toLowerCase().split(',')){
-  const match=/^(\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/(\d+))?$/.exec(part);
-  if(!match)throw Error('Invalid cron field');
-  const step=match[2]===undefined?1:Number(match[2]);
-  if(step<1)throw Error('Invalid cron step');
-  const number=value=>{
-   const n=value in names?names[value]:/^\d+$/.test(value)?Number(value):NaN;
-   if(!(n>=min&&n<=max))throw Error('Invalid cron value');
-   return n;
-  };
-  let from=min,to=max;
-  if(match[1]!=='*'){
-   const [first,last]=match[1].split('-');
-   from=number(first);to=last===undefined?match[2]===undefined?from:max:number(last);
-  }
-  if(from>to)throw Error('Invalid cron range');
-  for(let value=from;value<=to;value+=step)values.add(value);
- }
- return [...values].sort((a,b)=>a-b);
-}
-
-// The shortest time between two runs of a five-field cron expression, as a lower bound, or an error when the
-// expression is not one Hermes would accept. Day-of-month and month limits are ignored, which can only make
-// the bound shorter and so the update wait, never go ahead on a schedule that might fire sooner.
-function cronCadence(expr){
- const fields=typeof expr==='string'?expr.trim().split(/\s+/):[];
- if(fields.length!==5)throw Error('Invalid cron expression');
- const minutes=cronValues(fields[0],0,59),hours=cronValues(fields[1],0,23);
- cronValues(fields[2],1,31);cronValues(fields[3],1,12,CRON_MONTHS);
- const days=cronValues(fields[4],0,7,CRON_DAYS).map(day=>day%7);
- const weekly=fields[2]==='*'&&fields[3]==='*'?[...new Set(days)]:[0,1,2,3,4,5,6];
- const times=hours.flatMap(hour=>minutes.map(minute=>hour*60+minute));
- const week=weekly.flatMap(day=>times.map(time=>day*1440+time)).sort((a,b)=>a-b);
- let gap=week.length===1?7*1440:week[0]+7*1440-week.at(-1);
- for(let i=1;i<week.length;i++)gap=Math.min(gap,week[i]-week[i-1]);
- return gap*60_000;
-}
-
-function recoveryMayAdvance({job,cadence},at){
- if(job.state==='error')return true;
- if(job.quota_hold_until!=null&&schedulerInstant(job.quota_hold_until)>at)return false;
- const lastRun=schedulerInstant(job.last_run_at);
- const resumed=job.skip_missed_resumed_at==null?lastRun:schedulerInstant(job.skip_missed_resumed_at);
- const grace=Math.max(120_000,Math.min(Math.floor(cadence/2000)*1000,2*HOUR));
- return at-Math.max(lastRun,resumed)>cadence+grace;
 }
 
 function readRegularFile(file){
@@ -199,7 +141,7 @@ function scheduledAgents(file){
  const jobs=Array.isArray(data)?data:data?.jobs;
  if(!Array.isArray(jobs)&&!objectRecord(jobs))throw Error('Invalid jobs list');
  const entries=Array.isArray(jobs)?jobs.map(job=>[null,job]):Object.entries(jobs);
- const active=new Set(),upcoming=[],recoverable=[];
+ const active=new Set(),upcoming=[];
  for(const [key,job] of entries){
   if(!objectRecord(job))throw Error('Invalid job');
   const {enabled,no_agent,state,paused_at,script}=job;
@@ -215,19 +157,17 @@ function scheduledAgents(file){
    throw Error('Invalid job schedule kind');
   }
   if(state==='error'&&kind==='once')continue;
-  const cadence=kind==='interval'?intervalCadence(job.schedule.minutes):kind==='cron'?cronCadence(job.schedule.expr):0;
   upcoming.push(schedulerInstant(job.next_run_at));
   if(recurring&&job.pending_slot!=null)upcoming.push(schedulerInstant(job.pending_slot.scheduled_at));
-  // Hermes can rearm a failed recurring job earlier than its stored next run.
-  if(recurring&&(state==='error'||job.last_status==='error'))recoverable.push({job,cadence});
  }
- return {active,upcoming,recoverable};
+ return {active,upcoming};
 }
 
-function scheduledUpdateReason(home,now){
+// What the scheduler says right before the gateway stops: a job running, a job due within the hour, or neither.
+function scheduledUpdate(home,now){
  try{
   const cron=path.join(home,'cron');
-  const {active,upcoming,recoverable}=scheduledAgents(path.join(cron,'jobs.json'));
+  const {active,upcoming}=scheduledAgents(path.join(cron,'jobs.json'));
   const ledger=path.join(cron,'executions.db');
   if(!fs.statSync(ledger).isFile())throw Error('Execution ledger is not a regular file');
   // SQLite also opens the journal and WAL sidecars itself.
@@ -241,13 +181,9 @@ function scheduledUpdateReason(home,now){
    if(claims.some(row=>typeof row.job_id!=='string'||!row.job_id.trim()))throw Error('Invalid execution job ID');
    const claimed=claims.filter(row=>active.has(row.job_id)).map(row=>schedulerInstant(row.claimed_at));
    const at=now().getTime();
-   if(upcoming.some(due=>due<=at+HOUR)||claimed.some(claim=>claim>at-4*HOUR)){
-    return 'A scheduled job runs soon; the update waits for tomorrow at 04:15.';
-   }
-   if(recoverable.some(job=>recoveryMayAdvance(job,at)))throw Error('Next run after scheduler recovery is uncertain');
+   return {running:claimed.some(claim=>claim>at-4*HOUR),due:upcoming.some(due=>due<=at+HOUR)};
   }finally{db.close();}
- }catch{return 'The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.';}
- return null;
+ }catch{return {unreadable:true};}
 }
 
 function attentionRecord(store,type,baseId,kind,version){
@@ -442,8 +378,18 @@ export class HermesUpdate{
   const preview=await this.command(eligible.executable,['update','--check'],{cwd:eligible.source});if(preview.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not check its stable release.',detail:failure({step:'update check',result:preview}).output});
   if(versionOf(preview.stdout)!==target.version)return this.record({result:'skipped',version:installed,reason:'Hermes did not offer the eligible stable release.'});
   const stopOptions={cwd:eligible.source,env:this.environment()};
-  const scheduleReason=scheduledUpdateReason(this.descriptor.home,()=>this.now());
-  if(scheduleReason)return this.record({result:'skipped',version:installed,reason:scheduleReason});
+  const schedule=scheduledUpdate(this.descriptor.home,()=>this.now());
+  if(schedule.unreadable)return this.record({result:'skipped',version:installed,reason:'The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.'});
+  // A running job always makes the update wait. A job only due soon makes it wait for up to a week of nights in a row.
+  if(schedule.running||schedule.due){
+   const day=dayIn(this.now(),timezone),streak=this.state().dueWait,nights=(from,to)=>Math.round((Date.parse(to)-Date.parse(from))/DAY);
+   const since=streak&&nights(streak.last,day)<=1?streak.since:day;
+   if(schedule.running||nights(since,day)<DUE_WAIT_NIGHTS){
+    if(schedule.due||streak)this.commit(state=>({...state,dueWait:{since,last:day}}));
+    return this.record({result:'skipped',version:installed,reason:'A scheduled job runs soon; the update waits for tomorrow at 04:15.'});
+   }
+  }
+  if(this.state().dueWait)this.commit(({dueWait,...state})=>state);
   const stopped=await this.command(eligible.executable,['gateway','stop'],stopOptions);if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});
   const backup=await this.backup();if(backup.error){
    const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});
@@ -471,7 +417,11 @@ export class HermesUpdate{
     return this.commit(state=>({...state,last:{...state.last,output}})).last;
    }
   }
-  this.removeOlderBackup(this.state().backup,backup.file);this.notice({version:target.version,step:checked.step,rollback:false});return this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
+  this.removeOlderBackup(this.state().backup,backup.file);
+  // The hold and the backup path are saved first, so a busy store cannot lose them.
+  const unrecovered=this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
+  this.notice({version:target.version,step:checked.step,rollback:false});
+  return unrecovered;
  }
  record({result,version,failed,reason,detail,backup,pendingNotice}){
   const at=this.now().toISOString();
