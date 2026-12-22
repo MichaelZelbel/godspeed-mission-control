@@ -75,7 +75,7 @@ test('the gateway uses the configured local Bot API after setup',async()=>{
  const f=fixture(),home=path.join(f.dir,'hermes');fs.mkdirSync(home);fs.writeFileSync(path.join(home,'config.yaml'),'model:\n  provider: openrouter\n');
  Object.assign(f.runner.env,{HERMES_HOME:home,GODSPEED_TELEGRAM_API:'http://127.0.0.1:8081'});
  f.write('connection.json',connection);f.write('setup.json',{bot_id:4242,owner_id:111,chat_id:111,done:true});await tick(f.runner);
- const routed=fs.readFileSync(path.join(home,'config.yaml'),'utf8');assert.match(routed,/platforms:\n  telegram:\n    extra:\n      base_url: "http:\/\/127\.0\.0\.1:8081\/bot"\n      base_file_url: "http:\/\/127\.0\.0\.1:8081\/file\/bot"/);
+ const routed=fs.readFileSync(path.join(home,'config.yaml'),'utf8');assert.match(routed,/platforms:\n  telegram:\n(?:    gateway_restart_notification: false\n)?    extra:\n      base_url: "http:\/\/127\.0\.0\.1:8081\/bot"\n      base_file_url: "http:\/\/127\.0\.0\.1:8081\/file\/bot"/);
  assert.equal(f.started[0].options.env.TELEGRAM_BOT_TOKEN,connection.token);
  const again=fixture(),againHome=path.join(again.dir,'hermes');fs.mkdirSync(againHome);fs.writeFileSync(path.join(againHome,'config.yaml'),routed);
  Object.assign(again.runner.env,{HERMES_HOME:againHome,GODSPEED_TELEGRAM_API:'http://127.0.0.1:8081'});

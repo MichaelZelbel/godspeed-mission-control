@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {parseEnv} from 'node:util';
 import {Store,atomic} from '../core/records/store.mjs';
 import {ApiKeys,ASSISTANT_KEY_NAME} from '../core/api-keys.mjs';
 import {installSkillTree} from '../core/packaged-skills.mjs';
 import {commandFile} from './windows-command-file.mjs';
 import {starterBorn} from '../core/starter-workspace.mjs';
-import {withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,withHermesConfigLock,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
+import {quietTelegramGateway,withTimezone,godspeedHermesSettings,setConfigValue,readConfigValue,editPluginSelection,publishHermesConfig,withHermesConfigLock,CRON_PROVIDER,backupQuickCommand,BACKUP_COMMAND} from '../core/hermes-config.mjs';
 import {moveSavedSkills} from '../core/assistant-skills.mjs';
 import {personaOf} from '../core/persona.mjs';
 import {syncSoul,readExtra} from '../core/assistant-soul.mjs';
@@ -212,6 +213,11 @@ fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-tidy'),path.
 // and is saved under the mission control.
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-guard'),path.join(home,'plugins','godspeed-chat-guard'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
 atomic(path.join(home,'plugins','godspeed-chat-guard','mission-control.txt'),root+'\n');
+// Native setup and update use the bot from this Hermes profile, or the launch environment.
+let botToken=process.env.TELEGRAM_BOT_TOKEN,tokenReadError;
+try{botToken=parseEnv(fs.readFileSync(path.join(home,'.env'),'utf8')).TELEGRAM_BOT_TOKEN??botToken;}
+catch(error){if(error.code!=='ENOENT')tokenReadError=error;}
+
 const {selection,text}=withHermesConfigLock(file,()=>{
  let original=null;
  try{original=fs.readFileSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}
@@ -322,6 +328,28 @@ const {selection,text}=withHermesConfigLock(file,()=>{
  else if(process.platform!=='win32')fs.chmodSync(file,0o600);
  return {selection:edited,text};
 });
+
+// The quiet restart setting is a small preference and never costs the person the wiring above: it is
+// written afterwards, and when it cannot be written safely it is left out and one repair item is kept.
+try{
+ if(tokenReadError)throw tokenReadError;
+ if(botToken?.trim())withHermesConfigLock(file,()=>{
+  const original=fs.readFileSync(file),current=original.toString('utf8');
+  const next=quietTelegramGateway(current,botToken);
+  if(next!==current)publishHermesConfig(file,next,original);
+ });
+}catch{
+ const repair='repair-telegram-restart-preference';
+ const title='Telegram restart notices could not be configured';
+ console.error(title+'. Check the Hermes configuration and run setup again.');
+ try{
+  const records=notebook(),old=records.get('work_items',repair);
+  if(!old||old.state==='verified'||old.removed_at)records.save('work_items',{
+   id:repair,kind:'repair',title,state:'needs_review',allowed_action:'inspect-and-retry',
+   check:'Hermes config.yaml could not be changed safely, for example because it is unreadable or because Telegram\'s settings are shared through an alias, anchor or merge. Fix the file, or set platforms.telegram.gateway_restart_notification: false there by hand, then run setup again.',
+  },old?._hash);
+ }catch{console.error('The Telegram restart preference repair item could not be saved.');}
+}
 // A SECOND TRANSFORMER CAN CANCEL THE FIRST: Hermes keeps only the first reply any plugin returns, in
 // plugin load order. So one line names every other enabled plugin that registers its own
 // transform_llm_output; it should add a step to godspeed-reply instead (godspeed_reply_steps_v1,

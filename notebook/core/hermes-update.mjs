@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {atomic} from './records/store.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {answersTo,atomic} from './records/store.mjs';
 import {runChild} from './child-process.mjs';
 import {assistantEnvironment,scrubGitEnvironment} from './assistant-files.mjs';
 import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {aiProbe} from './connection-check.mjs';
-import {queueNotice} from './notices.mjs';
 import {GODSPEED_PLUGINS,enabledGodspeedPlugins} from './godspeed-plugins.mjs';
 import {configList,readConfigValue} from './hermes-config.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
@@ -38,13 +38,35 @@ export function foreignCheckout(source,getuid=()=>process.getuid?.()){
  try{return fs.statSync(source).uid!==uid;}catch{return false;}
 }
 
+const STATE_UNREADABLE='Godspeed could not read the Hermes update state.';
+const PUBLICATION_FAILED='Godspeed could not save the dashboard bell and repair item.';
+class UpdateStateError extends Error {
+ constructor(){super(STATE_UNREADABLE);}
+}
+
+// One rule for a rollback follow-up waiting to be saved, used when it is written and when it is read back.
+const validPending=(version,notice)=>/^\d+\.\d+\.\d+$/.test(version)&&objectRecord(notice)&&typeof notice.step==='string'&&(notice.output===null||typeof notice.output==='string');
+
 export function readHermesUpdate(store){
- try{const value=JSON.parse(fs.readFileSync(path.join(store.state,UPDATE_FILE),'utf8'));return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return {};}
+ let text;
+ try{text=readRegularFile(path.join(store.state,UPDATE_FILE));}
+ catch(error){if(error.code==='ENOENT')return {};throw new UpdateStateError();}
+ try{
+  const state=JSON.parse(text);
+  if(!objectRecord(state))throw new UpdateStateError();
+  const pending=state.pendingNotices;
+  if(pending!==undefined&&(!objectRecord(pending)||Object.entries(pending).some(([version,notice])=>!validPending(version,notice))))throw new UpdateStateError();
+  return state;
+ }catch{throw new UpdateStateError();}
 }
 
 export function updateStatus(store){
- const state=readHermesUpdate(store),last=state.last;
- return {enabled:state.enabled!==false,reason:state.reason||last?.reason||null,last:last?{at:last.at,result:last.result,version:last.version,reason:last.reason}:null};
+ let state;
+ try{state=readHermesUpdate(store);}
+ catch(error){if(!(error instanceof UpdateStateError))throw error;return {enabled:false,reason:STATE_UNREADABLE,last:null};}
+ const last=state.last;
+ const reason=Object.keys(state.pendingNotices||{}).length?PUBLICATION_FAILED:state.reason||last?.reason||null;
+ return {enabled:state.enabled!==false,reason,last:last?{at:last.at,result:last.result,version:last.version,reason:last.reason}:null};
 }
 
 const settingsState=state=>typeof state.enabled==='boolean'?{enabled:state.enabled}:{};
@@ -92,6 +114,90 @@ export const updateLockLive=(lock,now=Date.now())=>{
 };
 
 export const eligibleRelease=(releases,installed,now,failed,tested)=>releaseDecision(releases,installed,now,failed,tested).target||null;
+
+const HOUR=60*60*1000,DUE_WAIT_NIGHTS=7,SOON='A scheduled job runs soon; the update waits for tomorrow at 04:15.';
+const objectRecord=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+function schedulerInstant(value){
+ const match=typeof value==='string'&&/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(\.\d{1,6})?(Z|[+-]\d{2}:[0-5]\d)$/.exec(value);
+ if(!match)throw Error('Missing or invalid scheduler timestamp');
+ const [,date,hour,minute,second,fraction,offset]=match;
+ const midnight=new Date(date);
+ const whole=Date.parse(`${date}T${hour}:${minute}:${second}${offset}`);
+ if(!Number.isFinite(whole)||midnight.toISOString().slice(0,10)!==date)throw Error('Invalid scheduler timestamp');
+ // Hermes writes microseconds, which Date.parse truncates at the cutoff.
+ return whole+Number(fraction||0)*1000;
+}
+
+function readRegularFile(file){
+ const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NONBLOCK);
+ try{
+  if(!fs.fstatSync(fd).isFile())throw Error('Expected a regular file');
+  return fs.readFileSync(fd,'utf8');
+ }finally{fs.closeSync(fd);}
+}
+
+function scheduledAgents(file){
+ const data=JSON.parse(readRegularFile(file));
+ const jobs=Array.isArray(data)?data:data?.jobs;
+ if(!Array.isArray(jobs)&&!objectRecord(jobs))throw Error('Invalid jobs list');
+ const entries=Array.isArray(jobs)?jobs.map(job=>[null,job]):Object.entries(jobs);
+ const active=new Set(),upcoming=[];
+ for(const [key,job] of entries){
+  if(!objectRecord(job))throw Error('Invalid job');
+  const {enabled,no_agent,state,paused_at,script}=job;
+  const id=job.id==null||job.id===''?key:job.id;
+  if(typeof id!=='string'||!id.trim()||
+    [enabled,no_agent].some(value=>value!==undefined&&typeof value!=='boolean')||
+    [state,paused_at,script].some(value=>value!=null&&typeof value!=='string'))throw Error('Invalid job fields');
+  if(enabled===false||no_agent===true||state?.trim()==='paused'||paused_at)continue;
+  active.add(id);
+  if(script||state==='completed')continue;
+  const kind=job.schedule?.kind,recurring=kind==='cron'||kind==='interval';
+  if(!recurring&&kind!=='once'&&(job.schedule!=null||state==='error'||job.pending_slot!=null)){
+   throw Error('Invalid job schedule kind');
+  }
+  if(state==='error'&&kind==='once')continue;
+  upcoming.push(schedulerInstant(job.next_run_at));
+  if(recurring&&job.pending_slot!=null)upcoming.push(schedulerInstant(job.pending_slot.scheduled_at));
+ }
+ return {active,upcoming};
+}
+
+// What the scheduler says right before the gateway stops: a job running, a job due within the hour, or neither.
+function scheduledUpdate(home,now){
+ try{
+  const cron=path.join(home,'cron');
+  const {active,upcoming}=scheduledAgents(path.join(cron,'jobs.json'));
+  const ledger=path.join(cron,'executions.db');
+  if(!fs.statSync(ledger).isFile())throw Error('Execution ledger is not a regular file');
+  // SQLite also opens the journal and WAL sidecars itself.
+  for(const suffix of ['-journal','-wal','-shm']){
+   const sidecar=fs.statSync(ledger+suffix,{throwIfNoEntry:false});
+   if(sidecar&&!sidecar.isFile())throw Error('Execution ledger sidecar is not a regular file');
+  }
+  const db=new DatabaseSync(ledger,{readOnly:true});
+  try{
+   const claims=db.prepare("SELECT job_id, claimed_at FROM executions WHERE status IN ('claimed', 'running')").all();
+   if(claims.some(row=>typeof row.job_id!=='string'||!row.job_id.trim()))throw Error('Invalid execution job ID');
+   const claimed=claims.filter(row=>active.has(row.job_id)).map(row=>schedulerInstant(row.claimed_at));
+   const at=now().getTime();
+   return {running:claimed.some(claim=>claim>at-4*HOUR),due:upcoming.some(due=>due<=at+HOUR)};
+  }finally{db.close();}
+ }catch{return {unreadable:true};}
+}
+
+function attentionRecord(store,type,baseId,kind,version){
+ const prefix=(type==='work_items'?'hermes-update-repair':kind)+'-'+version+'-';
+ const records=store.list(type,{removed:true});
+ const live=records.filter(record=>!record.removed_at);
+ const existing=live.find(record=>String(record.uid).startsWith(prefix))||live.find(record=>
+  record.kind===kind&&(record.metadata?.hermes_update_version===version||type==='notifications'&&answersTo(record,baseId))
+ );
+ if(existing)return {id:existing.id,existing};
+ let id=baseId;
+ for(let suffix=2;records.some(record=>answersTo(record,id));suffix++)id=baseId+'-'+suffix;
+ return {id,uid:prefix+randomUUID()};
+}
 
 export class HermesUpdate{
  constructor({store,descriptor,ask,run=runChild,now=clockNow,platform=process.platform,getuid=()=>process.getuid?.(),isDocker=()=>false,fetcher=globalThis.fetch,lifecycle=null,releaseLimit=RELEASE_LIMIT,releaseUrl=HERMES_RELEASES_URL,tested=readTestedTag}={}){Object.assign(this,{store,descriptor,ask,run,now,platform,getuid,isDocker,fetcher,lifecycle,releaseLimit,releaseUrl,tested});this.running=null;}
@@ -143,8 +249,25 @@ export class HermesUpdate{
  }
  notice({version,step,rollback}){
   const id='hermes-update-'+version;
-  if(rollback){this.store.save('notifications',{id,status:'pending',kind:'hermes-update-rolled-back',title:'A Hermes update was undone',body:`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`,link:'/dashboard/settings#assistant-update'});queueNotice(this.store,{id,text:`Hermes ${version} did not pass its ${step} check, so Godspeed put the earlier version back. It is running again.`});}
-  else this.store.save('notifications',{id,status:'pending',kind:'hermes-update-reinstall',title:'A Hermes update may not have recovered',body:`Hermes ${version} did not pass its ${step} check and could not be put back. Run the Hermes installer again.`,link:'/dashboard/settings#assistant-update'});
+  this.store.transaction(store=>{
+   const kind=rollback?'hermes-update-rolled-back':'hermes-update-reinstall';
+   const bell=attentionRecord(store,'notifications',id,kind,version);
+   store.commit([store.prepare('notifications',{
+    id:bell.id,uid:bell.uid,status:'pending',is_read:false,kind,
+    title:rollback?'A Hermes update was undone':'A Hermes update may not have recovered',
+    body:rollback?`Hermes ${version} did not pass its ${step} check, so Godspeed put the earlier version back.`:
+     `Hermes ${version} did not pass its ${step} check and could not be put back. Run the Hermes installer again.`,
+    link:'/dashboard/settings#assistant-update'
+   },bell.existing)]);
+   if(!rollback)return;
+   const repair=attentionRecord(store,'work_items','repair-'+id,'repair',version);
+   if(repair.existing)store.guardRecord(repair.existing);
+   else store.save('work_items',{
+    id:repair.id,uid:repair.uid,kind:'repair',state:'needs_review',title:`Review the failed Hermes ${version} update`,
+    error:`Hermes ${version} did not pass its ${step} check.`,check:'A later Hermes update passes validation.',
+    allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3
+   });
+  });
  }
  settleRestoredUpdates(){for(const bell of this.store.list('notifications').filter(entry=>entry.kind==='hermes-update-rolled-back'&&entry.status==='pending'))this.store.save('notifications',{id:bell.id,status:'resolved',resolved_at:this.now().toISOString()});}
  backupFile(){return path.join(this.descriptor.home,'backups','godspeed-pre-update-'+randomUUID()+'.zip');}
@@ -169,7 +292,9 @@ export class HermesUpdate{
  }
  async runNow({timezone}={}){
   if(this.running)return {result:'skipped',reason:'A Hermes update is already running.'};
-  const state=this.state();if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
+  let state;
+  try{state=this.state();}catch(error){if(!(error instanceof UpdateStateError))throw error;return {result:'failed',reason:STATE_UNREADABLE};}
+  if(state.enabled===false&&!Object.keys(state.pendingNotices||{}).length)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   if(fs.existsSync(path.join(this.store.state,'workspace.lock')))return {result:'skipped',reason:'Another Godspeed process is using this workspace.'};
   const release=this.lifecycle?.acquire('assistant update');if(this.lifecycle&&!release)return {result:'skipped',reason:'Godspeed is still handling a chat or routine.'};
   const lock=path.join(this.store.state,'hermes-update.lock');let fd;
@@ -182,15 +307,48 @@ export class HermesUpdate{
     fs.unlinkSync(lock);fd=fs.openSync(lock,'wx');fs.writeFileSync(fd,String(process.pid));interrupted=true;
    }catch{release?.();return {result:'skipped',reason:'A Hermes update is already running.'};}
   }
-  this.running=this.runTransaction({interrupted,timezone}).catch(error=>this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)}));
+  this.running=this.runTransaction({interrupted,timezone}).catch(error=>{
+   if(error instanceof UpdateStateError)return {result:'failed',reason:STATE_UNREADABLE};
+   return this.record({result:'failed',reason:'Hermes update could not finish.',detail:scrubCredentials(errorText({error})).trim().slice(-2000)});
+  });
   try{return await this.running;}finally{this.running=null;try{fs.closeSync(fd);}catch{}try{fs.unlinkSync(lock);}catch{}release?.();}
  }
  async tick(timezone){
   const now=this.now(),parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:timezone||'UTC',hour:'2-digit',minute:'2-digit',year:'numeric',month:'2-digit',day:'2-digit',hourCycle:'h23'}).formatToParts(now).filter(part=>part.type!=='literal').map(part=>[part.type,part.value])),day=`${parts.year}-${parts.month}-${parts.day}`;
-  if(parts.hour<'04'||parts.hour==='04'&&parts.minute<'15'||this.state().last?.day===day)return null;
-  const result=await this.runNow({timezone});this.commit(state=>{const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};return {...state,last:{...last,day}};});return result;
+  if(parts.hour<'04'||parts.hour==='04'&&parts.minute<'15')return null;
+  try{
+   if(this.state().last?.day===day)return null;
+   const result=await this.runNow({timezone});
+   if(result?.reason===STATE_UNREADABLE)return result;
+   this.commit(state=>{
+    const last=state.last||{at:now.toISOString(),result:result?.result||'skipped',reason:result?.reason||null,output:null};
+    return {...state,last:{...last,day}};
+   });
+   return result;
+  }catch(error){if(!(error instanceof UpdateStateError))throw error;return {result:'failed',reason:STATE_UNREADABLE};}
+ }
+ publishRollbackNotice(version,notice){
+  try{this.notice({version,step:notice.step,rollback:true});}
+  catch(error){return failure({step:'rollback records',result:{error}}).output;}
+  // The records are saved; if marking them done fails, the entry stays and the next check saves nothing twice.
+  try{
+   this.commit(state=>{
+    const pendingNotices={...state.pendingNotices};
+    delete pendingNotices[version];
+    const last=state.last?.result==='rolled-back'&&state.last.at===state.failed?.[version]
+     ?{...state.last,reason:notice.step,output:notice.output}:state.last;
+    return {...state,pendingNotices,last};
+   });
+  }catch(error){return failure({step:'rollback records',result:{error}}).output;}
+  return null;
  }
  async runTransaction({interrupted=false,timezone}={}){
+  const state=this.state(),pending=Object.entries(state.pendingNotices||{});
+  if(pending.length){
+   const refusals=pending.map(([version,notice])=>this.publishRollbackNotice(version,notice));
+   if(!interrupted&&refusals.every(error=>error===null))return this.state().last;
+  }
+  if(state.enabled===false&&!interrupted)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   const eligible=await this.eligibility();if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
   const before=await this.command(eligible.executable,['--version']);const installed=versionOf(before.stdout);if(before.code!==0||!installed)return this.record({result:'skipped',reason:'Hermes did not report its installed version.'});
   if(interrupted){
@@ -201,7 +359,9 @@ export class HermesUpdate{
    if(!checked.ok){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:installed}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
    if(!checked.ok)return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
   }
-  if(this.store.list('notifications').some(entry=>entry.id.startsWith('hermes-update-')&&entry.status==='pending')){
+  // Only after an interrupted update is put right: switching updates off must not leave the gateway stopped.
+  if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
+  if(this.store.list('notifications').some(entry=>entry.status==='pending'&&(entry.kind==='hermes-update-rolled-back'||entry.kind==='hermes-update-reinstall'))){
    const checked=await this.validate({expect:installed});if(checked.ok){this.settleRestoredUpdates();return this.record({result:'checked',version:installed});}
    return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
   }
@@ -212,22 +372,75 @@ export class HermesUpdate{
   const moved=await this.movedAt(eligible.source);
   if(moved&&dayIn(moved,timezone)===dayIn(this.now(),timezone))return this.record({result:'skipped',version:installed,reason:'Hermes was installed or changed today; it is checked for an update tomorrow at 04:15.'});
   const listed=await this.releases();if(listed.error)return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error:listed.error}}).output});
-  let decision,target;try{decision=releaseDecision(listed.releases,installed,this.now().getTime(),this.state().failed,this.tested());target=decision.target;}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
+  const failed=this.state().failed;
+  let decision,target;try{decision=releaseDecision(listed.releases,installed,this.now().getTime(),failed,this.tested());target=decision.target;}catch(error){return this.record({result:'failed',version:installed,reason:'Hermes release discovery failed.',detail:failure({step:'release discovery',result:{error}}).output});}
   if(!target)return this.record({result:'skipped',version:installed,reason:decision.reason||'No eligible stable Hermes release is ready.'});
   const preview=await this.command(eligible.executable,['update','--check'],{cwd:eligible.source});if(preview.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not check its stable release.',detail:failure({step:'update check',result:preview}).output});
   if(versionOf(preview.stdout)!==target.version)return this.record({result:'skipped',version:installed,reason:'Hermes did not offer the eligible stable release.'});
-  const stopped=await this.command(eligible.executable,['gateway','stop'],{cwd:eligible.source});if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});
+  const stopOptions={cwd:eligible.source,env:this.environment()};
+  const schedule=scheduledUpdate(this.descriptor.home,()=>this.now());
+  if(schedule.unreadable)return this.record({result:'skipped',version:installed,reason:'The scheduled jobs or their run history could not be read; the update waits for tomorrow at 04:15.'});
+  // A running job always makes the update wait. A job only due soon makes it wait for seven nights, not
+  // necessarily in a row: a night counts once, an old, missing or broken count is zero.
+  if(schedule.running)return this.record({result:'skipped',version:installed,reason:SOON});
+  if(schedule.due){
+   const wait=this.state().dueWait,counted=Number.isInteger(wait?.nights)&&wait.nights>=0&&typeof wait.last==='string'?wait.nights:0,day=dayIn(this.now(),timezone);
+   if(counted<DUE_WAIT_NIGHTS){
+    this.commit(state=>({...state,dueWait:{nights:counted+(wait?.last===day?0:1),last:day}}));
+    return this.record({result:'skipped',version:installed,reason:SOON});
+   }
+  }
+  const stopped=await this.command(eligible.executable,['gateway','stop'],stopOptions);if(stopped.code!==0)return this.record({result:'failed',version:installed,reason:'Hermes could not pause its chat gateway.',detail:failure({step:'chat gateway stop',result:stopped}).output});
   const backup=await this.backup();if(backup.error){
    const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});
    return this.record(restart.code===0?{result:'failed',version:installed,reason:'Hermes could not make its pre-update backup.',detail:backup.error.output}:{result:'failed',version:installed,reason:'Hermes could not restart its chat gateway.',detail:failure({step:'chat gateway restart',result:restart}).output});
   }
+  // The count is cleared only once the stop and the backup worked; otherwise the next night tries again. The
+  // gateway is stopped here, so a refused write must not end the run: a count that stays does no harm.
+  try{if(this.state().dueWait)this.commit(({dueWait,...state})=>state);}catch{}
   const updated=await this.applyRelease(eligible);
   let checked=updated.ok?null:updated;
   if(!checked){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:target.version}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
   if(checked.ok){this.removeOlderBackup(this.state().backup,backup.file);this.settleRestoredUpdates();return this.record({result:'updated',version:target.version,backup:backup.file});}
   const rolledBack=await this.rollback(eligible,eligible.head,backup.file);
-  if(rolledBack){const restored=await this.validate({expect:installed,ai:checked.step!=='AI probe'});if(restored.ok){this.removeOlderBackup(this.state().backup,backup.file);this.notice({version:target.version,step:checked.step,rollback:true});return this.record({result:'rolled-back',version:installed,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});}}
-  this.removeOlderBackup(this.state().backup,backup.file);this.notice({version:target.version,step:checked.step,rollback:false});return this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
+  if(rolledBack){
+   const restored=await this.validate({expect:installed,ai:checked.step!=='AI probe'});
+   if(restored.ok){
+    const previousBackup=this.state().backup;
+    const pendingNotice={step:checked.step,output:checked.output||null};
+    if(!validPending(target.version,pendingNotice))throw Error('Invalid rollback follow-up');
+    const reason=checked.step+' failed. '+PUBLICATION_FAILED;
+    const entry={result:'rolled-back',version:installed,failed:target.version,reason,detail:checked.output,backup:backup.file,pendingNotice};
+    // One refused write must not lose the hold on the broken release, or the next night installs it again.
+    let result;try{result=this.record(entry);}catch{result=this.record(entry);}
+    this.removeOlderBackup(previousBackup,backup.file);
+    const publicationError=this.publishRollbackNotice(target.version,pendingNotice);
+    if(publicationError===null)return this.state().last;
+    const output=[result.output,publicationError].filter(Boolean).join('\n').slice(-2000);
+    return this.commit(state=>({...state,last:{...state.last,output}})).last;
+   }
+  }
+  this.removeOlderBackup(this.state().backup,backup.file);
+  // The hold and the backup path are saved first, so a busy store cannot lose them.
+  const unrecovered=this.record({result:'rollback-failed',version:target.version,failed:target.version,reason:checked.step,detail:checked.output,backup:backup.file});
+  // The notice waits for a busy store (the wait every lock of this store has, withLockSoon) instead of failing at once.
+  const wait=this.store.lockWaitMs;this.store.lockWaitMs=wait||30000;
+  try{this.notice({version:target.version,step:checked.step,rollback:false});}
+  catch{
+   // Settings shows this reason, so it has to say what to do when the bell could not be saved.
+   const reason=checked.step+' failed and the earlier version could not be put back. Run the Hermes installer again.';
+   return this.commit(state=>({...state,last:{...state.last,reason}})).last;
+  }finally{this.store.lockWaitMs=wait;}
+  return unrecovered;
  }
- record({result,version,failed,reason,detail,backup}){const at=this.now().toISOString(),next=this.commit(state=>({...state,...(backup?{backup}:{}),last:{at,result,version,reason:reason||null,output:detail||null},...(failed?{failed:{...(state.failed||{}),[failed]:at}}:{})}));return next.last;}
+ record({result,version,failed,reason,detail,backup,pendingNotice}){
+  const at=this.now().toISOString();
+  return this.commit(state=>({
+   ...state,
+   ...(backup?{backup}:{}),
+   last:{at,result,version,reason:reason||null,output:detail||null},
+   ...(pendingNotice?{pendingNotices:{...state.pendingNotices,[failed]:pendingNotice}}:{}),
+   ...(failed?{failed:{...state.failed,[failed]:at}}:{})
+  })).last;
+ }
 }

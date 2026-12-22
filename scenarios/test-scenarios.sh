@@ -6254,6 +6254,31 @@ else
   bad 'the Hermes snapshot does not keep only its update notice'
 fi
 
+if ROOT="$ROOT" HU="$HU" bash -c '
+  source "$ROOT/scenarios/hermes-update-rollback.sh"
+  NODE=$(command -v node)
+  EVIDENCE="$HU/installed-fixture"
+  STATE="$EVIDENCE/state"
+  mkdir -p "$STATE"
+  restart_notebook() {
+    "$NODE" --input-type=commonjs - "$EVIDENCE/hermes-home" <<NODE
+const assert=require("node:assert/strict"),fs=require("node:fs");
+const {DatabaseSync}=require("node:sqlite");
+const home=process.argv[2];
+assert.deepEqual(JSON.parse(fs.readFileSync(home+"/cron/jobs.json","utf8")),{jobs:[]});
+const db=new DatabaseSync(home+"/cron/executions.db",{readOnly:true});
+assert.deepEqual(db.prepare("SELECT job_id,status,claimed_at FROM executions").all(),[]);
+db.close();
+NODE
+  }
+  wait_for() { :; }
+  install_fixture_hermes
+'; then
+  ok 'the Hermes scenario seeds an idle producer ledger before restarting the notebook'
+else
+  bad 'the Hermes scenario cannot seed the scheduler inputs before restart'
+fi
+
 # The two local fixtures are useful without an installation. Their logs must never contain keys.
 HF=$TMP/hevy-fixture; mkdir -p "$HF"; : >"$HF/log"
 HF_KEY=2f0bc41a-5e20-4d03-82c7-b97f8d3f5416

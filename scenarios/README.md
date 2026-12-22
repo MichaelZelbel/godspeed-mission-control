@@ -47,7 +47,9 @@ because the installed assistant writes the preparation: set `GODSPEED_SCENARIO_A
 process of its own and sends nothing outward. Evidence is kept under
 `${GODSPEED_SCENARIO_WORK:-${RUNNER_TEMP:-/tmp}}/talk-preparation-installed`.
 
-`workouts-from-hevy`, `day-becomes-facts`, `hermes-update-rollback` and `first-day` are jobs of that workflow, and the verdict requires all four unless the run was started with `-f only=<job names>`, in which case it judges only the jobs named there. Their fixtures are loopback-only and contain only made-up people, workouts and messages.
+The workflow verdict covers its selected jobs. The default candidate run selects the release group.
+Use the [per-release Hermes rollback dispatch](#hermes-rollback-release-check) to get its own verdict.
+The scenario fixtures are loopback-only and contain only made-up people, workouts and messages.
 
 | script | what it proves |
 | --- | --- |
@@ -126,8 +128,24 @@ FAIL voice: ELEVENLABS_TEST_KEY_STT is not in this job's environment, so ...
 
 Exit 0 or 1, and the line is appended to the run's summary as well. Everything else it says goes to
 the error stream, which is the step's log. **A scenario that cannot run fails**: a download that
-failed, a secret that is not set, a routine that was never made. It never skips, because a run that
-did not fail is read as "the candidate is proved".
+failed, a secret that is not set, a routine that was never made. The workflow verdict covers the
+jobs selected for that dispatch.
+
+### Hermes rollback release check
+
+Once per release, dispatch the Hermes rollback scenario with the release candidate tag as both the
+workflow ref and the stage. The default candidate dispatch leaves out this weekly job.
+
+```bash
+gh workflow run scenarios.yml --ref "$candidate" -f stage="$candidate" -f only=hermes-update-rollback
+```
+
+Set `candidate` to the release candidate tag, such as `candidate/2.0.0-beta.48.7`. Keep the scenario
+verdict and its evidence for the kept good release, the exact restored checkout, working chat, and
+the single pending bell.
+
+When the tested Hermes commit changes, run `python3 scenarios/hermes-update-rollback-generate.py`
+to regenerate the execution ledger fixture from that commit.
 
 ## The two parts, and why
 

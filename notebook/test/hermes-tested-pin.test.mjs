@@ -20,6 +20,12 @@ test('the tested-version file names a release by tag, full commit and multi-plat
   assert.equal(tested.image.split('@')[0].split(':')[1],tested.tag,'the image tag is the release tag');
 });
 
+test('the rollback execution fixture comes from the tested Hermes commit',()=>{
+  const header=read('scenarios/hermes-update-rollback-executions.sql').split('\n',1)[0];
+  assert.equal(header,`-- SQLite dump from Hermes cron/executions.py at ${tested.commit}.`,
+    'regenerate with python3 scenarios/hermes-update-rollback-generate.py');
+});
+
 test('the Docker server is built on the image the tested-version file names',()=>{
   const line=read('docker/Dockerfile').split('\n').find(l=>l.startsWith('ARG HERMES_IMAGE='));
   assert.ok(line,'the Dockerfile has an ARG HERMES_IMAGE= line');
