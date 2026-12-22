@@ -118,17 +118,21 @@ describe("rendered Notes and related pages", () => {
       await page.keyboard.press("Enter");
       await page.keyboard.type("A line");
       const seen = new Set([noteId(page)]);
+      const title = page.getByLabel("Note title", { exact: true });
       const reopen = async (open: () => Promise<void>) => {
         const before = page.url();
         await open();
         await page.waitForURL((url) => url.toString() !== before);
-        await page.getByLabel("Note title", { exact: true }).waitFor(WAIT);
+        // The note before keeps its fields on screen for a moment after the address changed, and is
+        // then taken away: only the new note's title is empty, so the checks wait for that one.
+        await expect.poll(async () => (await title.count()) === 1 && (await title.inputValue(WAIT)), WAIT).toBe("");
         await page.getByLabel("Note text", { exact: true }).waitFor(WAIT);
         expect(await page.getByLabel("Note title", { exact: true }).count()).toBe(1);
         expect(await page.getByLabel("Note text", { exact: true }).count()).toBe(1);
         expect(seen.has(noteId(page))).toBe(false);
         seen.add(noteId(page));
         expect(await labelProblems(page, ["Note title", "Note text"])).toEqual([]);
+        await title.fill(`Note ${seen.size}`);
       };
       for (let i = 0; i < 3; i++) await reopen(() => page.getByRole("button", { name: "New note", exact: true }).click());
       await page.getByRole("button", { name: "Notes", exact: true }).click();
