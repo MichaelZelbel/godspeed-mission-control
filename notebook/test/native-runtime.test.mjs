@@ -203,8 +203,8 @@ function starterFixture(t,{config=true}={}){
  if(config)fs.writeFileSync(path.join(home,'config.yaml'),'terminal:\n  cwd: "'+root.replaceAll('\\','/')+'"\nmcp_servers:\n  notebook:\n    url: http://127.0.0.1:47831/mcp\n');
  return {root,home};
 }
-// Eight since 7 November 2026: remembered conversations follow coaching preparation at 03:40.
-const STARTING=[['Nightly goal research','15 0 * * *','godspeed-goal-research.py'],['Daily round: choose today\'s work','30 5 * * *','godspeed-daily-round-choose.py'],['Daily round: do the work','0 10,16 * * *','godspeed-daily-round-work.py'],['Deadline reminders','0 8 * * *','godspeed-deadline-reminders.py'],['Weekly check-in','*/15 * * * *','godspeed-coach-talks.py'],['Coach reminders and habit check','*/15 * * * *','godspeed-coach-reminders.py'],['Coaching talk preparation','0 3 * * *','godspeed-coach-prep.py'],['Remember what you said','40 3 * * *','godspeed-remember-what-you-said.py'],['Nightly cleanup','45 2 * * *','godspeed-nightly-cleanup.py']],CONNECTION=['Daily connection check','0 5 * * *','godspeed-connection-check.py'];
+// The starting routines in the order they are made; the nightly day log (22 December 2026, #1647) comes after remembered conversations (03:40) at 04:20, before the nightly cleanup.
+const STARTING=[['Nightly goal research','15 0 * * *','godspeed-goal-research.py'],['Daily round: choose today\'s work','30 5 * * *','godspeed-daily-round-choose.py'],['Daily round: do the work','0 10,16 * * *','godspeed-daily-round-work.py'],['Deadline reminders','0 8 * * *','godspeed-deadline-reminders.py'],['Weekly check-in','*/15 * * * *','godspeed-coach-talks.py'],['Coach reminders and habit check','*/15 * * * *','godspeed-coach-reminders.py'],['Coaching talk preparation','0 3 * * *','godspeed-coach-prep.py'],['Remember what you said','40 3 * * *','godspeed-remember-what-you-said.py'],['Nightly day log','20 4 * * *','godspeed-day-log.py'],['Now note','50 4 * * *','godspeed-now-note.py'],['Nightly cleanup','45 2 * * *','godspeed-nightly-cleanup.py']],CONNECTION=['Daily connection check','0 5 * * *','godspeed-connection-check.py'];
 // What a machine has in Hermes once it has ticked: the starting routines the first goal made, and the daily connection check (4 November 2026) the next tick adds beside them.
 const TICKED=[...STARTING,CONNECTION];
 
@@ -608,4 +608,40 @@ test('a machine that got its routines before talks were prepared ahead gets the 
  hermes.write(hermes.jobs().filter(j=>j.name!=='Coaching talk preparation'));
  scheduler.lastTick=0;await scheduler.tick();
  assert.equal(creates(),before+1,'a routine the reader removed stays removed');
+});
+
+// The nightly day log (#1647): a machine that got its routines earlier gets it once, at its next tick.
+test('a machine that got its routines before the nightly day log gets it once, and it stays removed when removed',async t=>{
+ const {root,home}=starterFixture(t),store=new Store(root,{device:'laptop-1'}),hermes=fakeHermes(home);
+ const scheduler=new NativeScheduler(store,{home,executable:'hermes',device:'laptop-1',run:hermes.run});
+ await scheduler.configure({goal:'Fictional older goal',timezone:'Europe/Berlin'});
+ hermes.write(hermes.jobs().filter(j=>j.name!=='Nightly day log'));
+ const here=readMachineRecord(store);writeMachineRecord(store,{...here,jobs:here.jobs.filter(j=>j.key!=='day-log')});
+ const creates=()=>hermes.calls.filter(c=>c.args[1]==='create'&&!c.args.includes(CONNECTION[0])).length,before=creates();
+ scheduler.lastTick=0;await scheduler.tick();
+ assert.equal(creates(),before+1,'made once');
+ assert.deepEqual(hermes.jobs().filter(j=>j.name==='Nightly day log').map(j=>[j.schedule_display,j.script,j.no_agent,j.workdir]),[['20 4 * * *','godspeed-day-log.py',true,root]]);
+ assert.ok(readMachineRecord(store).jobs.some(j=>j.key==='day-log'),'and recorded as offered');
+ assert.match(fs.readFileSync(path.join(home,'scripts','godspeed-day-log.py'),'utf8'),/main\("day-log"\)/);
+ scheduler.lastTick=0;await scheduler.tick();assert.equal(creates(),before+1,'never a second one');
+ hermes.write(hermes.jobs().filter(j=>j.name!=='Nightly day log'));
+ scheduler.lastTick=0;await scheduler.tick();assert.equal(creates(),before+1,'a routine the reader removed stays removed');
+});
+
+// The now note (#1648): a machine that got its routines earlier gets it once, at its next tick.
+test('a machine that got its routines before the now note gets it once, and it stays removed when removed',async t=>{
+ const {root,home}=starterFixture(t),store=new Store(root,{device:'laptop-1'}),hermes=fakeHermes(home);
+ const scheduler=new NativeScheduler(store,{home,executable:'hermes',device:'laptop-1',run:hermes.run});
+ await scheduler.configure({goal:'Fictional older goal',timezone:'Europe/Berlin'});
+ hermes.write(hermes.jobs().filter(j=>j.name!=='Now note'));
+ const here=readMachineRecord(store);writeMachineRecord(store,{...here,jobs:here.jobs.filter(j=>j.key!=='now-note')});
+ const creates=()=>hermes.calls.filter(c=>c.args[1]==='create'&&!c.args.includes(CONNECTION[0])).length,before=creates();
+ scheduler.lastTick=0;await scheduler.tick();
+ assert.equal(creates(),before+1,'made once');
+ assert.deepEqual(hermes.jobs().filter(j=>j.name==='Now note').map(j=>[j.schedule_display,j.script,j.no_agent,j.workdir]),[['50 4 * * *','godspeed-now-note.py',true,root]]);
+ assert.ok(readMachineRecord(store).jobs.some(j=>j.key==='now-note'),'and recorded as offered');
+ assert.match(fs.readFileSync(path.join(home,'scripts','godspeed-now-note.py'),'utf8'),/main\("now-note"\)/);
+ scheduler.lastTick=0;await scheduler.tick();assert.equal(creates(),before+1,'never a second one');
+ hermes.write(hermes.jobs().filter(j=>j.name!=='Now note'));
+ scheduler.lastTick=0;await scheduler.tick();assert.equal(creates(),before+1,'a routine the reader removed stays removed');
 });

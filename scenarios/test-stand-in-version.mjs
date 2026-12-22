@@ -23,6 +23,7 @@ test('when the stage is the newer one the stand-in builds on the stage, as befor
 test('a plain release gets a prerelease of the next patch, which is newer',()=>{
   assert.equal(newerThanBoth('2.0.0','2.0.0'),'2.0.1-handover');
   assert.equal(newerThanBoth('2.0.0-beta.30','2.0.0'),'2.0.1-handover');
+  assert.equal(newerThanBoth('2.0.0','2.0.0-beta.48.6.1'),'2.0.1-handover');
 });
 
 test('a version Godspeed cannot compare is refused',()=>{

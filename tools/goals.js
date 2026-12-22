@@ -1104,6 +1104,7 @@ function plan(d, seats, pins = pinsFromEnv()) {
     r.daysLeft = left;
     r.sinceAttention = daysSince(c, ['ATTENTION', 'PROGRESS'], d);
     r.sinceProgress = daysSince(c, ['PROGRESS'], d);
+    r.filed = L.isoDate(c.f.FILED) ? c.f.FILED : null; // the day it was adopted, for goals with no progress yet
     r.diagnosis = diagnosisState(c);
     if (c.f.KIND === 'outcome') r.playbook = playbookState(c, d);
     if (c.f.KIND === 'outcome' && c.f.STATUS === 'adopted') r.research = researchState(c, d);

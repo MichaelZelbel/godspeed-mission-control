@@ -42,6 +42,12 @@ test('the remembered-conversations wrapper dispatches to its configured command 
  assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'memory-daily-wrapper.json'),'utf8')),{cwd:root});
 });
 
+test('the nightly day log wrapper dispatches to its configured command in the workspace (#1647)',needs,t=>{
+ const {root,run}=install(t,{entries:{day_log:"import fs from 'node:fs';import path from 'node:path';fs.writeFileSync(path.join(process.cwd(),'day-log-wrapper.json'),JSON.stringify({cwd:process.cwd()}));"}});
+ const r=run(STARTING_ROUTINES.find(s=>s.key==='day-log').script);
+ assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'day-log-wrapper.json'),'utf8')),{cwd:root});
+});
+
 test('the Workouts wrapper uses the configured Node, private notebook door, and scheduled command',needs,t=>{
  const {root,run}=install(t,{entries:{workouts:"import fs from 'node:fs';fs.writeFileSync('workouts-wrapper.json',JSON.stringify({args:process.argv.slice(2),notebook:process.env.GODSPEED_WORKOUTS_NOTEBOOK}));"},configEntries:{workouts_notebook:'http://127.0.0.1:4321'}});
  const r=run('godspeed-workouts.py');assert.equal(r.status,0,r.stderr);

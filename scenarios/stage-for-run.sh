@@ -129,7 +129,10 @@ node -e '
 const fs = require("fs");
 const [pub, sources, commit, prEdition, prDigest, digests, out] = process.argv.slice(1);
 const s = JSON.parse(fs.readFileSync(pub, "utf8"));
-s.version = `${s.version}.commit.${commit.slice(0, 7)}`;
+// Newer than the public version, which the update scenarios need: a beta gets two more parts, a stable
+// version (2.0.3, public since 22 December 2026) a prerelease of its next patch, 2.0.4-commit.<commit>.
+const short = commit.slice(0, 7), stable = /^(\d+)\.(\d+)\.(\d+)$/.exec(s.version);
+s.version = stable ? `${stable[1]}.${stable[2]}.${Number(stable[3]) + 1}-commit.${short}` : `${s.version}.commit.${short}`;
 s.productCommit = commit;
 if (prEdition) {
   s.serverEditions[prEdition].image = `${s.serverEditions[prEdition].image.split("@")[0]}@${prDigest}`;

@@ -1074,7 +1074,8 @@ test('a reader that runs while the first-start hold is in progress says no old n
 test('Settings lists the routines of an adopted mission control, all off, and a starter-born one has no switches',async t=>{
  const {store,hermes,home}=await adoptedFixture(t),{routineSwitches,setRoutineSwitch,ADOPTED_NOTE,PROVIDER_NOTE}=await import('../core/routine-switches.mjs');
  const listed=routineSwitches(store,{jobs:hermes.jobs()});
- assert.equal(listed.note,ADOPTED_NOTE);assert.equal(listed.routines.length,11);
+ assert.equal(listed.note,ADOPTED_NOTE);assert.equal(listed.routines.length,13);
+ assert.equal(listed.routines.find(r=>r.key==='day-log').name,'Nightly day log');
  assert.ok(listed.routines.every(r=>r.on===false&&r.state==='off'&&r.what));
  assert.equal(listed.routines.find(r=>r.key==='memory-daily').name,'Remember what you said');
  assert.equal(listed.routines.find(r=>r.key==='workouts'),undefined,'a no-key install has no unusable Workouts switch');

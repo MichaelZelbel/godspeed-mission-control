@@ -30,6 +30,24 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.3
+
+- Every chat now starts with a short note of what is going on: deadlines past their last day, what comes up in the next 7 days, goals that need a look, and what the last days left open. Godspeed writes it new every night, without AI. Claude Code and the Telegram assistant read it, and Codex too once you have trusted its hooks.
+- A day log every night: one page for each day you chatted, in the notebook folder **Day log**, with what you decided, what got done and what is still open, from both sides of your chats. Each line ends with the code of the chat it comes from.
+- The weekly review lists problems first: deadlines past their last day, busy or double-booked days, and pages that need an update.
+- A page about something that changes keeps what is true now on top and its dated history below. Claude Code and Codex refuse an edit that changes or deletes a history line.
+- If you built your mission control yourself, both nightly routines wait switched off in **Settings** > **Routines**. Claude Code and Codex read the note and guard the history there only after you add the two hooks to your own settings files; the Telegram assistant reads the note without them.
+
+## New in 2.0.0
+
+- The first stable version. Nothing new to learn: it carries the morning brief fixes of the last betas and the search over past chats, and the version now reads as a release, not a beta.
+- The daily planning job can no longer be stopped for days by one cut-off answer of its reviewer.
+- The server image of a public version now carries its version number and `stable` as tags.
+
+## New in 2.0.0-beta.48.6.1
+
+- News whose publisher dates it a little ahead of your clock is no longer left out of the brief.
+
 ## New in 2.0.0-beta.48.6
 
 - The morning sticker arrives right above your morning brief, once a day, and only with a real brief.

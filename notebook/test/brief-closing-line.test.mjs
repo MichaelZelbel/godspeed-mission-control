@@ -176,7 +176,9 @@ test('a brief with the observed state off ends with the closing line alone, and 
  assert.ok(!(result.thin?.reasons||[]).some(r=>/could not be read/.test(r)));
 });
 
-test('the closing reports undated-only news areas and keeps Observed State before the final Read line',async t=>{
+// #1630: news whose publication could not be dated is not news. Its area gets the plain line of a quiet area
+// (#1613), and the brief never says why, in any of the 13 languages.
+test('an area whose news could not be dated gets the plain line of a quiet area and no sentence about dates, and Observed State stays before the final Read line',async t=>{
  const {root,store,query}=workspace(t),sources={};
  t.after(useWorldTools({publisher:async()=>null}));
  const addArea=(name,entries)=>{
@@ -195,9 +197,10 @@ test('the closing reports undated-only news areas and keeps Observed State befor
  const {note}=await brief(store,query);
  const lines=note.content.split('\n').map(l=>l.trim()).filter(Boolean);
  assert.equal(lines.at(-2),LINE);
- assert.match(lines.at(-1),/^Read:.* I left news out for Undated category because I could not verify the publication dates\.$/);
- assert.ok(!lines.at(-1).includes('news out for Dated category')&&!lines.at(-1).includes('news out for Quiet category'));
- assert.match(closingLine({notebook:{journal:false},undatedAreas:['Fiktive Forschung'],language:'de',now:NOW,zone:ZONE}),/Ich habe Meldungen zu Fiktive Forschung ausgelassen/);
+ assert.match(lines.at(-1),/^Read: Your watch topics \(0\), 3 feeds \(3\), your notebook\.$/);
+ for(const area of ['Undated category','Quiet category'])assert.ok(lines.includes('Nothing new in '+area+' today that matters to you.'),area+': '+note.content);
+ assert.doesNotMatch(note.content,/left news out|could not verify|publication date/i);
+ assert.ok(!Object.keys(wordTable).some(key=>/undated/.test(key)),'no words for it in any language');
 });
 
 test('a source whose earlier collection failed is not said to have been read on that day', () => {

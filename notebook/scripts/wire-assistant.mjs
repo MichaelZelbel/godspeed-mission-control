@@ -134,6 +134,18 @@ for(const command of (process.env.GODSPEED_ORIGINAL_RUNTIME==='on'?['mail','watc
  if(process.platform==='win32')atomic(bin+'.cmd',cmd(at=>'"'+at(process.execPath)+'" "'+at(script)+'" --today %* --godspeed "'+at(root)+'"\r\n'));
  shellCommand(bin,[process.execPath,script,'--today'],' --godspeed '+quote(root));
 }
+{
+ // The "now" note, built once by hand and printed (ticket #1648): `godspeed-now-note --print`.
+ const script=path.join(kit,'notebook/scripts/now-note.mjs'),bin=path.join(home,'bin','godspeed-now-note');
+ if(process.platform==='win32')atomic(bin+'.cmd',cmd(at=>'"'+at(process.execPath)+'" "'+at(script)+'" %* --godspeed "'+at(root)+'"\r\n'));
+ shellCommand(bin,[process.execPath,script],' --godspeed '+quote(root));
+}
+{
+ // The weekly check (ticket #1650): what slipped this week, read only. The weekly review runs it first.
+ const script=path.join(kit,'notebook/scripts/week-check.mjs'),bin=path.join(home,'bin','godspeed-week-check');
+ if(process.platform==='win32')atomic(bin+'.cmd',cmd(at=>'"'+at(process.execPath)+'" "'+at(script)+'" %* --godspeed "'+at(root)+'"\r\n'));
+ shellCommand(bin,[process.execPath,script],' --godspeed '+quote(root));
+}
 const packagedSkills=[['coach','coach'],['journal','interstitial-journal'],['headache','headache-tracker'],['charm','charm-challenge']];
 for(const [addon,skill] of packagedSkills){
  const source=path.join(kit,'third-party/addons/godspeed-'+addon);

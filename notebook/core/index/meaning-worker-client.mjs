@@ -48,7 +48,7 @@ export class MeaningWorker {
       try {worker.postMessage({...message, id});} catch (error) {this.pending.delete(id); clean(); if(!this.pending.size)worker.unref(); reject(error);}
     });
   }
-  search(space, vector, {limit = 50, uids = null, signal} = {}) {return this.request({kind: 'search', space, vector, limit, allowed: uids ? [...uids] : null}, {signal});}
+  search(space, vector, {limit = 50, uids = null, skip = null, signal} = {}) {return this.request({kind: 'search', space, vector, limit, allowed: uids ? [...uids] : null, skip}, {signal});}
   close() {
     if (this.closed) return this.closing;
     this.closed = true;
