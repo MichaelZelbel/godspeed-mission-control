@@ -213,10 +213,10 @@ const safeRefusals=(refusals,messages,terms=[])=>refusals.map(({reason,citation}
  return receipt;
 });
 
-export async function rememberWhatYouSaid({root,store=null,query=null,domains=null,model,due=async()=>true,now=new Date(),terms=redactionTerms(),deadlines=[],notebook=!!store,clock=Date.now,budgetMs=RUN_BUDGET_MS}={}){
+export async function rememberWhatYouSaid({root,store=null,query=null,domains=null,model,due=async()=>true,now=new Date(),terms=redactionTerms(),deadlines=[],notebook=!!store,clock=Date.now,budgetMs=RUN_BUDGET_MS,startedAt=null}={}){
  if(!root||typeof model!=='function')throw Error('A workspace and model request are required');
  const lock=rootPath(root,'run.lock');mkdir(lock);
- return withFileLockAsync(lock,()=>rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook,clock,budgetMs,startedAt:clock()}),{timeoutMs:Infinity});
+ return withFileLockAsync(lock,()=>rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook,clock,budgetMs,startedAt:startedAt??clock()}),{timeoutMs:Infinity});
 }
 async function rememberUnderLock({root,store,query,domains,model,due,now,terms,deadlines,notebook,clock,budgetMs,startedAt}){
  const state=readState(root,now);if(!fs.existsSync(stateFile(root))){mkdir(stateFile(root));writeJson(stateFile(root),state);}const all=archivedMessages(root,{state,now});for(const row of all)if(row.ok&&redacted(row.text,terms)){row.ok=false;row.reason='redacted-message';}let completed=0,failed=0,refused=0,deferred=0,asked=0,reason=null,deadlineRefused=false;const newlyConsumed=[];
@@ -224,18 +224,26 @@ async function rememberUnderLock({root,store,query,domains,model,due,now,terms,d
  const pending=(()=>{try{return fs.readdirSync(rootPath(root,'pending')).filter(n=>n.endsWith('.json')).sort().map(n=>decodedReceipt(safeJson(rootPath(root,'pending',n),null))).filter(Boolean);}catch{return [];}})();
  const recovered=[...pending,...completedReceipts(root)].map(r=>({...r,pending:true,messages:receiptMessages(r)})),held=new Set(recovered.flatMap(r=>r.messages.map(m=>m.id)));for(const row of all)if(held.has(row.id))row.ok=false;
  // A piece that failed on earlier nights is tried after the ones that did not, so it cannot hold the others back.
- const failures=safeJson(rootPath(root,'failures.json'),{}),failedBefore=piece=>Number(failures[piece.id])||0;
+ // Failures per piece, written the moment they happen so a stopped run does not begin with the same piece the next
+ // night. A failed AI connection counts against a piece only once another piece of the run has been answered, so a
+ // night without the AI leaves the order as it was (oldest first). A file that is not an object reads as empty.
+ const failureFile=rootPath(root,'failures.json'),stored=safeJson(failureFile,{}),failures=stored&&typeof stored==='object'&&!Array.isArray(stored)?stored:{},failedBefore=piece=>Number(failures[piece.id])||0;
+ const saveFailures=()=>{mkdir(failureFile);writeJson(failureFile,failures);};
+ const unreached=[];let answered=false,overhead=0;
+ // What the notebook costs: one read of it serves a whole request or a whole check (#1656).
+ const holder=store||query?.store,inSnapshot=fn=>holder?.snapshot?holder.snapshot(fn):fn();
  const fresh=archivePieces(all).map((piece,index)=>({piece,index})).sort((a,b)=>failedBefore(a.piece)-failedBefore(b.piece)||a.index-b.index).map(x=>x.piece);
  const pieces=[...recovered,...fresh];const seen=new Set;
  for(const piece of pieces){if(seen.has(piece.id)||piece.messages.some(m=>state.consumed.includes(m.id)))continue;seen.add(piece.id);let receipt=piece.pending?piece:null;
-  if(!receipt){if(asked>=NIGHTLY_PIECES||clock()-startedAt+PIECE_WORST_MS>budgetMs){deferred++;continue;}asked++;let valid=null,why=null;for(let attempt=0;attempt<3&&!valid;attempt++)try{const reply=await model(modelRequest({messages:piece.messages,query,root,terms,deadlines}));valid=validateResponse(reply?.text??reply,{messages:piece.messages,query,root,terms,deadlines});if(!valid.plan){valid=null;why='unusable-answer';}}catch(error){why=error.code==='too-large'?'too-large':'model-failed';if(why==='too-large')break;}
-   const plan=valid?.plan;if(!plan){failed++;reason??=why;failures[piece.id]=failedBefore(piece)+1;continue;}receipt={id:piece.id,message_ids:piece.messages.map(m=>m.id),plan,refusals:safeRefusals(valid.refusals,piece.messages,[...terms,...employerTerms(piece.messages)]),prepared_at:now.toISOString(),applied:false};const file=receiptFile(root,piece);mkdir(file);writeJson(file,receipt);}
+  if(!receipt){if(asked>=NIGHTLY_PIECES||clock()-startedAt+3*(PIECE_WORST_MS/3+overhead)>budgetMs){deferred++;continue;}asked++;let valid=null,why=null;for(let attempt=0;attempt<3&&!valid;attempt++)try{const t0=clock();const request=inSnapshot(()=>modelRequest({messages:piece.messages,query,root,terms,deadlines}));const t1=clock();const reply=await model(request);const t2=clock();valid=inSnapshot(()=>validateResponse(reply?.text??reply,{messages:piece.messages,query,root,terms,deadlines}));overhead=Math.max(overhead,t1-t0+clock()-t2);if(!valid.plan){valid=null;why='unusable-answer';}}catch(error){why=error.code==='too-large'?'too-large':'model-failed';if(why==='too-large')break;}
+   const plan=valid?.plan;if(!plan){failed++;reason??=why;if(why==='model-failed'&&!answered)unreached.push(piece);else{failures[piece.id]=failedBefore(piece)+1;saveFailures();}continue;}
+   if(!answered){answered=true;if(unreached.length){for(const earlier of unreached)failures[earlier.id]=failedBefore(earlier)+1;saveFailures();}}receipt={id:piece.id,message_ids:piece.messages.map(m=>m.id),plan,refusals:safeRefusals(valid.refusals,piece.messages,[...terms,...employerTerms(piece.messages)]),prepared_at:now.toISOString(),applied:false};const file=receiptFile(root,piece);mkdir(file);writeJson(file,receipt);}
   try{const plan=receipt.plan;if(!receipt.applied){for(const effect of plan.effects.filter(x=>x.type==='event'&&x.deadline_id)){const done=await due(effect.deadline_id,effect.citation.quote);if(done!==true)throw Error('deadline-refused');}
     if(plan.effects.length){if(!notebook)throw Error('no-notebook');domains.writeDailyMemory(plan);}receipt={...receipt,plan,applied:true};}
-   archiveReceipt(root,piece,receipt,now);delete failures[piece.id];newlyConsumed.push(...piece.messages.map(message=>message.id));completed++;
+   archiveReceipt(root,piece,receipt,now);if(piece.id in failures){delete failures[piece.id];saveFailures();}newlyConsumed.push(...piece.messages.map(message=>message.id));completed++;
   }catch(error){failed++;if(String(error.message)==='deadline-refused'){deadlineRefused=true;break;}}
  }
- {const file=rootPath(root,'failures.json'),kept=Object.fromEntries(Object.entries(failures).filter(([id])=>seen.has(id)));if(JSON.stringify(kept)!==JSON.stringify(safeJson(file,{}))){mkdir(file);writeJson(file,kept);}}
+ if(Object.keys(failures).some(id=>!seen.has(id))){for(const id of Object.keys(failures))if(!seen.has(id))delete failures[id];saveFailures();}
  if(!deadlineRefused&&newlyConsumed.length){state.consumed=[...new Set([...state.consumed,...newlyConsumed])];writeJson(stateFile(root),state);}
  // Pieces left for tonight's cap (#1656) are not a failure: they wait, oldest first, for the next night.
  return {completed,failed,refused,deferred,success:completed>0||(!failed&&(deferred>0||all.every(r=>!r.ok))),state,...(completed===0&&failed>0?{reason}:{})};

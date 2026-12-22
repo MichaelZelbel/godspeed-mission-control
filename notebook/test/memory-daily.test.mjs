@@ -259,7 +259,7 @@ test('the person\'s own fact whose value or kind appears in the messages is kept
 test('pieces that fail every night are tried last, so the others are still read (#1656)',async t=>{
  const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z'),at=i=>new Date(start+i*1000).toISOString();
  const rows=Array.from({length:15*14},(_,i)=>({id:(i<12*14?'bad-':'ok-')+String(i).padStart(3,'0'),at:at(i),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
- const read=[];const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);if(ids[0].startsWith('bad'))throw Error('refused');read.push(...ids);return {facts:[],events:[]};};
+ const read=[];const model=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);if(ids[0].startsWith('bad'))return 'not json';read.push(...ids);return {facts:[],events:[]};};
  const one=await rememberWhatYouSaid({root,now,model});assert.equal(one.failed,10);assert.equal(read.length,0);
  const two=await rememberWhatYouSaid({root,now,model});assert.ok(read.length>0,'new messages are read on the second night although ten pieces failed on the first');
  assert.ok(read.every(id=>id.startsWith('ok-')));
@@ -270,4 +270,47 @@ test('no new piece starts when the time left would not cover one more (#1656)',a
  const rows=Array.from({length:5*14},(_,i)=>({id:'t-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
  let clock=0,asked=0;const run=await rememberWhatYouSaid({root,now,clock:()=>clock,budgetMs:900000-30000,model:async()=>{asked++;clock+=200000;return {facts:[],events:[]};}});
  assert.ok(asked>=2&&asked<5,'asked '+asked);assert.equal(run.completed,asked);assert.ok(run.deferred>0);assert.equal(run.success,true);
+});
+
+test('a night without the AI leaves the pieces in their order, and a piece that fails beside answered ones goes last (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z'),at=i=>new Date(start+i*1000).toISOString();
+ const rows=Array.from({length:3*14},(_,i)=>({id:'p-'+String(i).padStart(3,'0'),at:at(i),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);const order=[];
+ await rememberWhatYouSaid({root,now,model:async()=>{throw Error('offline');}});
+ assert.ok(!fs.existsSync(path.join(root,'routines','remember-what-you-said','failures.json'))||Object.keys(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','failures.json')))).length===0,'no failure was held against a piece');
+ const second=async input=>{const ids=JSON.parse(input.prompt).messages.map(m=>m.id);order.push(ids[0]);if(ids[0]==='p-000')throw Error('this one fails');return {facts:[],events:[]};};
+ await rememberWhatYouSaid({root,now,model:second});assert.equal(order[0],'p-000','still first, oldest first');
+ assert.ok(Object.keys(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','failures.json')))).length>=1,'it failed while others were answered');
+ order.length=0;await rememberWhatYouSaid({root,now,model:second});assert.equal(order.at(-1),'p-000','now it goes last');
+});
+
+test('a failures file that is not an object is read as empty (#1656)',async t=>{
+ const root=workspace(t),row={id:'f',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'};archive(root,[row]);
+ for(const text of ['null','7','[1]']){fs.mkdirSync(path.join(root,'routines','remember-what-you-said'),{recursive:true});fs.writeFileSync(path.join(root,'routines','remember-what-you-said','failures.json'),text);
+  const run=await rememberWhatYouSaid({root,now,model:async()=>({facts:[],events:[]})});assert.equal(run.failed,0,text);fs.rmSync(path.join(root,'routines','remember-what-you-said','state.json'),{force:true});}
+});
+
+test('a failure is on disk the moment it happens (#1656)',async t=>{
+ const root=workspace(t),rows=Array.from({length:28},(_,i)=>({id:(i<14?'a-':'b-')+i,at:new Date(Date.parse('2026-11-04T00:00:00Z')+i*1000).toISOString(),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ // the first piece is unusable; the run is "stopped" by the second request, which looks at the disk
+ let seen;const run=rememberWhatYouSaid({root,now,model:async input=>{const id=JSON.parse(input.prompt).messages[0].id;if(id==='a-0')return 'not json';seen=fs.readFileSync(path.join(root,'routines','remember-what-you-said','failures.json'),'utf8');return {facts:[],events:[]};}});
+ await run;assert.ok(seen&&Object.keys(JSON.parse(seen)).length===1);
+});
+
+test('the clock of the whole run counts, and the time a request takes to build counts for the next piece (#1656)',async t=>{
+ const root=workspace(t),start=Date.parse('2026-11-04T00:00:00Z');
+ const rows=Array.from({length:4*14},(_,i)=>({id:'c-'+String(i).padStart(3,'0'),at:new Date(start+i*1000).toISOString(),text:'I recorded item '+i+' '+'.'.repeat(2900)}));archive(root,rows);
+ let asked=0;const late=await rememberWhatYouSaid({root,now,startedAt:-600000,clock:()=>0,budgetMs:900000-30000,model:async()=>{asked++;return {facts:[],events:[]};}});
+ assert.equal(asked,0,'a run that began ten minutes before it reached the pieces has no time for one');assert.ok(late.deferred>0);
+ let ticks=0;asked=0;const slow=await rememberWhatYouSaid({root,now,clock:()=>ticks+=60000,budgetMs:900000-30000,model:async()=>{asked++;return {facts:[],events:[]};}});
+ assert.ok(asked<4,'reading time is part of what a piece needs, asked '+asked);
+});
+
+test('one piece reads the notebook a small fixed number of times however many events it holds (#1656)',async t=>{
+ const root=workspace(t),store=new Store(root),query=new QueryService(store),domains=new Domains(query);
+ for(let i=0;i<300;i++)store.save('moments',{id:'ev'+i,title:'Event number '+i,happened_at:'2026-10-'+String(1+i%28).padStart(2,'0')+'T10:00:00Z'});
+ const row={id:'ev',at:'2026-11-01T12:00:00Z',text:'I went swimming on 1 November'};archive(root,[row]);
+ const reply={events:[{what:'Went swimming',day:'2026-11-01',participants:[{kind:'self'}],citation:{id:row.id,quote:row.text}}]};
+ const before=store.reads||0;const run=await rememberWhatYouSaid({root,store,query,domains,notebook:true,now,model:async()=>reply});
+ const reads=(store.reads||0)-before;assert.equal(run.completed,1);assert.ok(query.rows('moments').some(m=>m.title==='Went swimming'||m.description==='Went swimming'),'what this run wrote is there');
+ assert.ok(reads<=8,'full reads of the notebook: '+reads);
 });

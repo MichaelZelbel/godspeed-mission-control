@@ -17,7 +17,7 @@ const configuredModel=(root,env=process.env)=>{const {assistantFile,providerFile
 const modelStatus=result=>{try{const status=JSON.parse(result.stdout);return status&&typeof status==='object'?status:null;}catch{return null;}};
 export const resultExitCode=result=>result.skipped||result.success?0:1;
 
-export async function main({root:workspace=root,modelCommand=model,dueCommand=due}={}){
+export async function main({root:workspace=root,modelCommand=model,dueCommand=due,startedAt=Date.now()}={}){
  const check=await runChild(process.execPath,[modelCommand,'--workspace',workspace,'--check'],{cwd:workspace,env:process.env,timeoutMs:60000,maxBytes:65536});
  if(check.code===0&&modelStatus(check)?.configured===false)return {skipped:true};
  if(check.code!==0){if(!configuredModel(workspace))return {skipped:true};throw Error('The configured Godspeed model could not be checked');}
@@ -27,6 +27,6 @@ export async function main({root:workspace=root,modelCommand=model,dueCommand=du
  if(state.code!==0)throw Error('The deadline state could not be read');
  let deadlines;try{const rows=JSON.parse(state.stdout);if(!Array.isArray(rows))throw Error();deadlines=rows.filter(row=>row&&row.state==='open'&&typeof row.doneWhen==='string'&&row.doneWhen.trim());}catch{throw Error('The deadline state could not be read');}
  const close=async(slug,evidence)=>{const result=await runChild(process.execPath,[dueCommand,'done',slug,'--evidence',evidence,'--godspeed',workspace],{cwd:workspace,env:process.env,timeoutMs:120000,maxBytes:65536});return result.code===0;};
- return rememberWhatYouSaid({root:workspace,store,query,domains,model:request,due:close,deadlines,notebook});
+ return rememberWhatYouSaid({root:workspace,store,query,domains,model:request,due:close,deadlines,notebook,startedAt});
 }
-if(process.argv[1]===fileURLToPath(import.meta.url))main().then(result=>{process.exitCode=resultExitCode(result);if(result.reason)process.stdout.write(JSON.stringify({reason:result.reason})+'\n');}).catch(()=>{process.exitCode=1;});
+if(process.argv[1]===fileURLToPath(import.meta.url))main({startedAt:Date.now()-process.uptime()*1000}).then(result=>{process.exitCode=resultExitCode(result);if(result.reason)process.stdout.write(JSON.stringify({reason:result.reason})+'\n');}).catch(()=>{process.exitCode=1;});
