@@ -229,6 +229,12 @@ test('the final scheduler check protects due agent jobs and active executions',a
   ['a failed hourly cron still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',
    schedule:{kind:'cron',expr:'30 * * * *'},next_run_at:later}],[]],
   ['a failed interval still within cadence plus grace',[{id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',schedule:{kind:'interval',minutes:60},next_run_at:later}],[]],
+  ...['0 9 * * 1','30 5 * * mon-fri','15 3 * * 0,6','0 4 1 * *'].map(expr=>['a failed '+expr+' job keeps a later run alone',[{
+   id:'brief',last_status:'error',last_run_at:'2026-11-06T03:00:00Z',schedule:{kind:'cron',expr},next_run_at:later}],[]]),
+  ...['','* * *','61 * * * *','0 25 * * *','0 9 * * funday','*/0 * * * *','0 9 * * 1 2'].map(expr=>['a healthy job with the cron expression "'+expr+'" cannot be read',[{
+   id:'brief',schedule:{kind:'cron',expr},next_run_at:later}],[],unreadableWait]),
+  ['a failed weekly job whose last run was weeks ago may have been rearmed',[{id:'brief',last_status:'error',last_run_at:'2026-10-01T04:00:00Z',
+   schedule:{kind:'cron',expr:'0 9 * * 1'},next_run_at:later}],[],unreadableWait],
   ['a missing terminal schedule kind',[{id:'brief',state:'error',next_run_at:due}],[],unreadableWait],
   ['an unreadable terminal schedule kind',[{id:'brief',state:'error',schedule:{kind:17},next_run_at:due}],[],unreadableWait],
   ['an impossible calendar date',[{id:'brief',next_run_at:'2026-11-31T04:45:00Z'}],[],unreadableWait],
@@ -442,6 +448,70 @@ test('pending rollback publication survives admission and state failures',async 
   assert.ok(fs.existsSync(readHermesUpdate(f.store).backup));
   if(mode!=='later release')assert.deepEqual(f.calls,[]);
   else assert.equal(readHermesUpdate(f.store).last.result,'updated');
+ });
+});
+
+test('a refused write of the rollback record is tried once more, so the broken release stays held',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),save=f.updater.save.bind(f.updater);let refused=0;
+ f.updater.save=next=>{if(next.pendingNotices&&!refused++)throw Object.assign(Error('disk error'),{code:'EIO'});return save(next);};
+ assert.equal((await f.updater.runNow()).result,'rolled-back');
+ assert.ok(refused>=1);
+ assert.ok(readHermesUpdate(f.store).failed['1.1.0']);
+ assertSilentRollback(f.store,'Hermes cron');
+});
+
+test('two refused rollback publications are both saved later, one bell and repair each, and the chat stays silent',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),checkTargets=f.store.checkTargets.bind(f.store);
+ f.store.checkTargets=items=>{if(items.some(item=>item.text?.includes('repair-hermes-update')))throw Error('refused repair write');return checkTargets(items);};
+ assert.equal((await f.updater.runNow()).result,'rolled-back');
+ f.setClock('2026-11-07T04:15:00Z');f.setOffer('1.2.0');
+ f.updater.fetcher=async()=>({ok:true,json:async()=>releases(['1.2.0'])});
+ assert.equal((await f.updater.runNow()).result,'rolled-back');
+ assert.deepEqual(Object.keys(readHermesUpdate(f.store).pendingNotices).sort(),['1.1.0','1.2.0']);
+ f.store.checkTargets=checkTargets;f.setClock('2026-11-08T04:15:00Z');f.calls.length=0;
+ await f.updater.runNow();
+ assert.deepEqual(f.store.list('notifications').map(bell=>bell.id).sort(),['hermes-update-1.1.0','hermes-update-1.2.0']);
+ assert.deepEqual(f.store.list('work_items').map(item=>item.id).sort(),['repair-hermes-update-1.1.0','repair-hermes-update-1.2.0']);
+ assert.deepEqual(readHermesUpdate(f.store).pendingNotices,{});
+ assert.deepEqual(readNotices(f.store),[]);
+});
+
+test('a refused acknowledgement for one release does not stop the next release from being saved',async t=>{
+ const f=fixture(t,{breaks:'cron list'}),checkTargets=f.store.checkTargets.bind(f.store);
+ f.store.checkTargets=items=>{if(items.some(item=>item.text?.includes('repair-hermes-update')))throw Error('refused repair write');return checkTargets(items);};
+ await f.updater.runNow();
+ f.setClock('2026-11-07T04:15:00Z');f.setOffer('1.2.0');
+ f.updater.fetcher=async()=>({ok:true,json:async()=>releases(['1.2.0'])});
+ await f.updater.runNow();
+ f.store.checkTargets=checkTargets;f.setClock('2026-11-08T04:15:00Z');
+ const save=f.updater.save.bind(f.updater);let refused=0;
+ f.updater.save=next=>{if(!next.pendingNotices?.['1.1.0']&&!refused++)throw Error('disk error');return save(next);};
+ await f.updater.runNow();
+ assert.equal(refused,1);
+ assert.deepEqual(f.store.list('notifications').map(bell=>bell.id).sort(),['hermes-update-1.1.0','hermes-update-1.2.0']);
+ await f.updater.runNow();
+ assert.deepEqual(readHermesUpdate(f.store).pendingNotices,{});
+ assert.equal(f.store.list('notifications').length,2);
+ assert.equal(f.store.list('work_items').length,2);
+});
+
+test('with updates switched off, saving a pending rollback does not hide an update that died with the gateway stopped',async t=>{
+ for(const enabled of [false,true])await t.test(enabled?'enabled':'switched off',async t=>{
+  const f=fixture(t,{breaks:'cron list'}),checkTargets=f.store.checkTargets.bind(f.store);
+  f.store.checkTargets=items=>{if(items.some(item=>item.text?.includes('repair-hermes-update')))throw Error('refused repair write');return checkTargets(items);};
+  await f.updater.runNow();
+  f.store.checkTargets=checkTargets;
+  if(!enabled)f.updater.setEnabled(false);
+  fs.writeFileSync(path.join(f.store.state,'hermes-update.lock'),'99999999');
+  f.setClock('2026-11-07T04:15:00Z');f.calls.length=0;
+  const validate=f.updater.validate.bind(f.updater);let stopped=true;
+  f.updater.validate=async options=>stopped?{ok:false,step:'chat gateway',output:'stopped'}:validate(options);
+  const command=f.updater.command.bind(f.updater);
+  f.updater.command=async(exe,args,options)=>{if(args.join(' ')==='gateway restart')stopped=false;return command(exe,args,options);};
+  await f.updater.runNow();
+  assert.equal(f.store.list('notifications').length,1);
+  assert.equal(f.store.list('work_items').length,1);
+  assert.ok(f.calls.some(call=>call.join(' ')==='hermes gateway restart'),'the stopped gateway is started again');
  });
 });
 

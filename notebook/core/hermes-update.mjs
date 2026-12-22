@@ -44,6 +44,9 @@ class UpdateStateError extends Error {
  constructor(){super(STATE_UNREADABLE);}
 }
 
+// One rule for a rollback follow-up waiting to be saved, used when it is written and when it is read back.
+const validPending=(version,notice)=>/^\d+\.\d+\.\d+$/.test(version)&&objectRecord(notice)&&typeof notice.step==='string'&&(notice.output===null||typeof notice.output==='string');
+
 export function readHermesUpdate(store){
  let text;
  try{text=readRegularFile(path.join(store.state,UPDATE_FILE));}
@@ -52,10 +55,7 @@ export function readHermesUpdate(store){
   const state=JSON.parse(text);
   if(!objectRecord(state))throw new UpdateStateError();
   const pending=state.pendingNotices;
-  if(pending!==undefined&&(!objectRecord(pending)||Object.entries(pending).some(([version,notice])=>
-   !/^\d+\.\d+\.\d+$/.test(version)||!objectRecord(notice)||typeof notice.step!=='string'||
-   notice.output!==null&&typeof notice.output!=='string'
-  )))throw new UpdateStateError();
+  if(pending!==undefined&&(!objectRecord(pending)||Object.entries(pending).some(([version,notice])=>!validPending(version,notice))))throw new UpdateStateError();
   return state;
  }catch{throw new UpdateStateError();}
 }
@@ -135,12 +135,46 @@ function intervalCadence(value){
  return cadence;
 }
 
+const CRON_DAYS={sun:0,mon:1,tue:2,wed:3,thu:4,fri:5,sat:6};
+const CRON_MONTHS={jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+function cronValues(field,min,max,names={}){
+ const values=new Set();
+ for(const part of field.toLowerCase().split(',')){
+  const match=/^(\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/(\d+))?$/.exec(part);
+  if(!match)throw Error('Invalid cron field');
+  const step=match[2]===undefined?1:Number(match[2]);
+  if(step<1)throw Error('Invalid cron step');
+  const number=value=>{
+   const n=value in names?names[value]:/^\d+$/.test(value)?Number(value):NaN;
+   if(!(n>=min&&n<=max))throw Error('Invalid cron value');
+   return n;
+  };
+  let from=min,to=max;
+  if(match[1]!=='*'){
+   const [first,last]=match[1].split('-');
+   from=number(first);to=last===undefined?match[2]===undefined?from:max:number(last);
+  }
+  if(from>to)throw Error('Invalid cron range');
+  for(let value=from;value<=to;value+=step)values.add(value);
+ }
+ return [...values].sort((a,b)=>a-b);
+}
+
+// The shortest time between two runs of a five-field cron expression, as a lower bound, or an error when the
+// expression is not one Hermes would accept. Day-of-month and month limits are ignored, which can only make
+// the bound shorter and so the update wait, never go ahead on a schedule that might fire sooner.
 function cronCadence(expr){
- // Match fixed wall-clock schedules. The producer measures arbitrary expressions with croniter.
  const fields=typeof expr==='string'?expr.trim().split(/\s+/):[];
- if(fields.length!==5||!/^[0-5]?\d$/.test(fields[0])||fields.slice(2).some(field=>field!=='*'))return 0;
- if(fields[1]==='*')return HOUR;
- return /^(?:[01]?\d|2[0-3])$/.test(fields[1])?DAY:0;
+ if(fields.length!==5)throw Error('Invalid cron expression');
+ const minutes=cronValues(fields[0],0,59),hours=cronValues(fields[1],0,23);
+ cronValues(fields[2],1,31);cronValues(fields[3],1,12,CRON_MONTHS);
+ const days=cronValues(fields[4],0,7,CRON_DAYS).map(day=>day%7);
+ const weekly=fields[2]==='*'&&fields[3]==='*'?[...new Set(days)]:[0,1,2,3,4,5,6];
+ const times=hours.flatMap(hour=>minutes.map(minute=>hour*60+minute));
+ const week=weekly.flatMap(day=>times.map(time=>day*1440+time)).sort((a,b)=>a-b);
+ let gap=week.length===1?7*1440:week[0]+7*1440-week.at(-1);
+ for(let i=1;i<week.length;i++)gap=Math.min(gap,week[i]-week[i-1]);
+ return gap*60_000;
 }
 
 function recoveryMayAdvance({job,cadence},at){
@@ -181,11 +215,11 @@ function scheduledAgents(file){
    throw Error('Invalid job schedule kind');
   }
   if(state==='error'&&kind==='once')continue;
-  const cadence=kind==='interval'?intervalCadence(job.schedule.minutes):0;
+  const cadence=kind==='interval'?intervalCadence(job.schedule.minutes):kind==='cron'?cronCadence(job.schedule.expr):0;
   upcoming.push(schedulerInstant(job.next_run_at));
   if(recurring&&job.pending_slot!=null)upcoming.push(schedulerInstant(job.pending_slot.scheduled_at));
   // Hermes can rearm a failed recurring job earlier than its stored next run.
-  if(recurring&&(state==='error'||job.last_status==='error'))recoverable.push({job,cadence:kind==='cron'?cronCadence(job.schedule.expr):cadence});
+  if(recurring&&(state==='error'||job.last_status==='error'))recoverable.push({job,cadence});
  }
  return {active,upcoming,recoverable};
 }
@@ -285,7 +319,7 @@ export class HermesUpdate{
    store.commit([store.prepare('notifications',{
     id:bell.id,uid:bell.uid,status:'pending',is_read:false,kind,
     title:rollback?'A Hermes update was undone':'A Hermes update may not have recovered',
-    body:rollback?`Hermes ${version} did not pass its ${step} check. The earlier version is running again.`:
+    body:rollback?`Hermes ${version} did not pass its ${step} check, so Godspeed put the earlier version back.`:
      `Hermes ${version} did not pass its ${step} check and could not be put back. Run the Hermes installer again.`,
     link:'/dashboard/settings#assistant-update'
    },bell.existing)]);
@@ -360,13 +394,16 @@ export class HermesUpdate{
  publishRollbackNotice(version,notice){
   try{this.notice({version,step:notice.step,rollback:true});}
   catch(error){return failure({step:'rollback records',result:{error}}).output;}
-  this.commit(state=>{
-   const pendingNotices={...state.pendingNotices};
-   delete pendingNotices[version];
-   const last=state.last?.result==='rolled-back'&&state.last.at===state.failed?.[version]
-    ?{...state.last,reason:notice.step,output:notice.output}:state.last;
-   return {...state,pendingNotices,last};
-  });
+  // The records are saved; if marking them done fails, the entry stays and the next check saves nothing twice.
+  try{
+   this.commit(state=>{
+    const pendingNotices={...state.pendingNotices};
+    delete pendingNotices[version];
+    const last=state.last?.result==='rolled-back'&&state.last.at===state.failed?.[version]
+     ?{...state.last,reason:notice.step,output:notice.output}:state.last;
+    return {...state,pendingNotices,last};
+   });
+  }catch(error){return failure({step:'rollback records',result:{error}}).output;}
   return null;
  }
  async runTransaction({interrupted=false,timezone}={}){
@@ -375,7 +412,7 @@ export class HermesUpdate{
    const refusals=pending.map(([version,notice])=>this.publishRollbackNotice(version,notice));
    if(!interrupted&&refusals.every(error=>error===null))return this.state().last;
   }
-  if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
+  if(state.enabled===false&&!interrupted)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   const eligible=await this.eligibility();if(eligible.reason)return this.record({result:'skipped',reason:eligible.reason});
   const before=await this.command(eligible.executable,['--version']);const installed=versionOf(before.stdout);if(before.code!==0||!installed)return this.record({result:'skipped',reason:'Hermes did not report its installed version.'});
   if(interrupted){
@@ -386,6 +423,8 @@ export class HermesUpdate{
    if(!checked.ok){const restart=await this.command(eligible.executable,['gateway','restart'],{cwd:eligible.source});checked=restart.code===0?await this.validate({expect:installed}):{ok:false,...failure({step:'chat gateway restart',result:restart})};}
    if(!checked.ok)return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
   }
+  // Only after an interrupted update is put right: switching updates off must not leave the gateway stopped.
+  if(state.enabled===false)return {result:'skipped',reason:'Keeping the assistant up to date is switched off.'};
   if(this.store.list('notifications').some(entry=>entry.status==='pending'&&(entry.kind==='hermes-update-rolled-back'||entry.kind==='hermes-update-reinstall'))){
    const checked=await this.validate({expect:installed});if(checked.ok){this.settleRestoredUpdates();return this.record({result:'checked',version:installed});}
    return this.record({result:'check-failed',version:installed,reason:checked.step,detail:checked.output});
@@ -420,8 +459,11 @@ export class HermesUpdate{
    if(restored.ok){
     const previousBackup=this.state().backup;
     const pendingNotice={step:checked.step,output:checked.output||null};
+    if(!validPending(target.version,pendingNotice))throw Error('Invalid rollback follow-up');
     const reason=checked.step+' failed. '+PUBLICATION_FAILED;
-    const result=this.record({result:'rolled-back',version:installed,failed:target.version,reason,detail:checked.output,backup:backup.file,pendingNotice});
+    const entry={result:'rolled-back',version:installed,failed:target.version,reason,detail:checked.output,backup:backup.file,pendingNotice};
+    // One refused write must not lose the hold on the broken release, or the next night installs it again.
+    let result;try{result=this.record(entry);}catch{result=this.record(entry);}
     this.removeOlderBackup(previousBackup,backup.file);
     const publicationError=this.publishRollbackNotice(target.version,pendingNotice);
     if(publicationError===null)return this.state().last;
