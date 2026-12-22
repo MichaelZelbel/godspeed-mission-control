@@ -123,11 +123,13 @@ export function quietTelegramGateway(text,botToken){
  const unsafe=()=>Error('Could not safely set the Telegram restart preference.');
  const mapping=value=>Boolean(value)&&Object.getPrototypeOf(value)===Object.prototype;
  const settings=doc.toJS()??{};
+ // The owner's choice counts wherever Hermes reads it, with any value.
+ const places=[settings.platforms?.telegram,settings.gateway?.platforms?.telegram,settings.telegram,settings.platforms?.telegram?.extra];
+ if(places.some(place=>mapping(place)&&Object.hasOwn(place,keys[2])))return text;
  const platforms=settings.platforms??{};
  if(!mapping(platforms))throw unsafe();
  const telegram=platforms.telegram??{};
  if(!mapping(telegram))throw unsafe();
- if(Object.hasOwn(telegram,keys[2]))return text;
  if(doc.warnings.length)throw unsafe();
 
  const expected={...settings,platforms:{...platforms,telegram:{...telegram,[keys[2]]:false}}};
@@ -137,44 +139,44 @@ export function quietTelegramGateway(text,botToken){
   return next;
  };
  const hasMerge=map=>map.items.some(({key})=>typeof key?.value==='symbol'&&key.value.description==='<<');
-// Anything shared through an alias, anchor or merge is not edited: the preference is left out.
+ // Anything shared through an alias, anchor, merge or tag is not edited: the preference is left out.
  const shared=(node,deep)=>{let found=false;const look=n=>{if(isAlias(n)||n.anchor||n.tag||(isMap(n)&&hasMerge(n)))found=true;};if(node)deep?visit(node,{Node(_,n){look(n);}}):look(node);return found;};
- let map=doc.contents;
- if(!isMap(map)){
-  const [start,end]=map?.range??[doc.range[1],doc.range[1]];
+ const root=doc.contents;
+ if(!isMap(root)){
+  const [start,end]=root?.range??[doc.range[1],doc.range[1]];
   const prefix=start&&text[start-1]!=='\n'&&text[start-1]!=='\uFEFF'?eol:'';
   return checked(start,end,prefix+'platforms:'+eol+'  telegram:'+eol+'    '+keys[2]+': false'+eol);
  }
- let desired=expected;
- for(const [depth,key] of keys.entries()){
-  desired=desired[key];
-  const pair=map.items.find(({key:node})=>node?.value===key);
-  const value=pair?.value;
-  if(shared(value,depth===1))throw unsafe();
-  if(isMap(value)&&depth<2){map=value;continue;}
-  const rendered=inlineYaml(desired);
-  if(!pair){
-   if(map.flow){
-    const end=map.range[1]-1;
-    return checked(end,end,flowSeparator(map)+key+': '+rendered);
-   }
-   const end=map.range[2],indent=' '.repeat(map.srcToken.indent);
-   // Keep the usual block layout for newly created mappings.
-   const block=key==='platforms'?'platforms:'+eol+indent+'  telegram:'+eol+indent+'    '+keys[2]+': false'
-    :key==='telegram'&&!Object.hasOwn(platforms,'telegram')?'telegram:'+eol+indent+'  '+keys[2]+': false'
-    :key+': '+rendered;
-   const entry=key==='platforms'&&Object.hasOwn(settings,'platforms')?key+': '+rendered:block;
-   return checked(end,end,(text[end-1]==='\n'?'':eol)+indent+entry+eol);
-  }
-  if(depth===2||!(isMap(value)||(isScalar(value)&&value.value===null)))throw unsafe();
-
-  const colon=pair.srcToken.sep.find(token=>token.type==='map-value-ind').offset;
-  const block=isMap(value)&&!value.flow;
-  const end=value.range[block?2:1];
-  const comments=block?yamlComments(pair.srcToken,colon+1,end):[];
-  return checked(colon+1,end,' '+rendered+(block?(comments.length?' '+comments.join(' '):'')+eol:text[end]==='#'?' ':''));
+ if(shared(root))throw unsafe();
+ const find=(map,key)=>map.items.find(({key:node})=>node?.value===key);
+ const intoFlow=(map,entry)=>{const end=map.range[1]-1;return checked(end,end,flowSeparator(map)+entry);};
+ // A new line goes directly under its parent's key line, with the indentation of the first child.
+ const under=(pair,map,lines)=>{
+  const colon=pair.srcToken.sep.find(token=>token.type==='map-value-ind').offset,line=text.indexOf('\n',colon);
+  const at=line<0?text.length:line+1,indent=' '.repeat(map.srcToken.indent);
+  return checked(at,at,(line<0?eol:'')+lines(indent));
+ };
+ const quiet=keys[2]+': false';
+ const platformsPair=find(root,'platforms');
+ if(!platformsPair){
+  if(root.flow)return intoFlow(root,'platforms: {telegram: {'+quiet+'}}');
+  const end=root.range[2],indent=' '.repeat(root.srcToken.indent);
+  return checked(end,end,(text[end-1]==='\n'?'':eol)+indent+'platforms:'+eol+indent+'  telegram:'+eol+indent+'    '+quiet+eol);
  }
- throw unsafe();
+ const platformsMap=platformsPair.value;
+ if(shared(platformsMap)||!isMap(platformsMap))throw unsafe();
+ const telegramPair=find(platformsMap,'telegram');
+ if(!telegramPair){
+  if(platformsMap.flow)return intoFlow(platformsMap,'telegram: {'+quiet+'}');
+  return under(platformsPair,platformsMap,i=>i+'telegram:'+eol+i+'  '+quiet+eol);
+ }
+ const value=telegramPair.value;
+ if(shared(value,true))throw unsafe();
+ if(isMap(value))return value.flow?intoFlow(value,quiet):under(telegramPair,value,i=>i+quiet+eol);
+ if(!(isScalar(value)&&value.value===null))throw unsafe();
+ // "telegram:" with nothing after it.
+ const colon=telegramPair.srcToken.sep.find(token=>token.type==='map-value-ind').offset;
+ return checked(colon+1,value.range[1],' {'+quiet+'}');
 }
 
 // A list setting as Hermes reads it (agent.skill_utils.parse_config_string_list): a YAML list, a

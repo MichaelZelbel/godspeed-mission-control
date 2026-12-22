@@ -346,7 +346,7 @@ try{
   const records=notebook(),old=records.get('work_items',repair);
   if(!old||old.state==='verified'||old.removed_at)records.save('work_items',{
    id:repair,kind:'repair',title,state:'needs_review',allowed_action:'inspect-and-retry',
-   check:'Check that Hermes config.yaml is readable and writable, then run setup again to apply the Telegram restart preference.',
+   check:'Hermes config.yaml could not be changed safely, for example because it is unreadable or because Telegram\'s settings are shared through an alias, anchor or merge. Fix the file, or set platforms.telegram.gateway_restart_notification: false there by hand, then run setup again.',
   },old?._hash);
  }catch{console.error('The Telegram restart preference repair item could not be saved.');}
 }
