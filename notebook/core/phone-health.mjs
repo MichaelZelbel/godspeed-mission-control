@@ -90,13 +90,45 @@ export function parseRawLine(text){
  if(!Number.isFinite(instantOf(line?.received_at))||!isUploadShape(line.data))return null;
  return {received_at:line.received_at,data:line.data};
 }
-export function appendRaw(state,upload){
+export function appendRaw(state,upload){return appendRawShard(state,upload).undo;}
+function appendRawShard(state,upload){
  const folder=rawFolder(state),file=rawFile(state,utcDay(new Date(instantOf(upload.received_at))));
  fs.mkdirSync(folder,{recursive:true,mode:0o700});fs.chmodSync(folder,0o700);
- const size=fs.existsSync(file)?fs.statSync(file).size:0;
- fs.appendFileSync(file,encodeRawLine(upload)+'\n',{mode:0o600});fs.chmodSync(file,0o600);
- // Takes this line back out of the file: only valid while nothing else has appended (under the store lock).
- return ()=>{if(size)fs.truncateSync(file,size);else fs.rmSync(file,{force:true});};
+ const stat=fs.statSync(file,{throwIfNoEntry:false}),size=stat?.size;
+ // Older shards could be owner-write-only. Repair them before reading their tail.
+ if(stat&&(stat.mode&0o400)===0&&(stat.mode&0o200)!==0)fs.chmodSync(file,0o600);
+ // Only the writer holding the lock can undo its append without losing another writer's data.
+ const undo=()=>{if(size===undefined)fs.rmSync(file,{force:true});else fs.truncateSync(file,size);};
+ const fd=fs.openSync(file,'a+',0o600);
+ let written=0,line;
+ try{
+  try{
+   let separator='';
+   if(size){
+    const tail=Buffer.alloc(1);
+    if(fs.readSync(fd,tail,0,1,size-1)!==1)throw Error('Could not read the end of the raw upload file');
+    // Replay accepts a final JSON record without a newline and skips malformed lines.
+    if(tail[0]!==10)separator='\n';
+   }
+   line=Buffer.from(separator+encodeRawLine(upload)+'\n');
+   while(written<line.length){
+    const count=fs.writeSync(fd,line,written,line.length-written);
+    if(!count)throw Error('Could not write the raw upload');
+    written+=count;
+   }
+  }finally{fs.closeSync(fd);}
+  fs.chmodSync(file,0o600);
+ }catch(error){
+  if(written||size===undefined)undoRaw(undo,error,written>0&&written>=line.length-1);
+  throw error;
+ }
+ return {file,undo};
+}
+function undoRaw(undo,error,retained=true){
+ try{undo();}catch(rollback){
+  if(retained)throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});
+  error.message+='; the rollback also failed: '+rollback.message;
+ }
 }
 const rawDays=state=>{try{return fs.readdirSync(rawFolder(state)).map(name=>/^(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(name)?.[1]).filter(Boolean);}catch(error){if(error.code==='ENOENT')return [];throw error;}};
 export function pruneRaw(state,now=clockNow()){
@@ -118,11 +150,16 @@ const inReceiveOrder=lines=>lines.map((line,at)=>({line,at,when:instantOf(line.r
 // for as long as the receiver exists. Imported raw lines never passed the receiver, so they cannot
 // establish this receipt.
 export function lastAcceptedUpload(state){
- let received;try{received=fs.readFileSync(lastUploadFile(state),'utf8').trim();}catch{return undefined;}
+ try{return readUploadReceipt(lastUploadFile(state));}catch{return undefined;}
+}
+function readUploadReceipt(file){
+ let received;try{received=fs.readFileSync(file,'utf8').trim();}catch(error){if(error.code==='ENOENT')return;throw error;}
  return Number.isFinite(instantOf(received))?received:undefined;
 }
 function rememberAcceptedUpload(state,received){
- atomic(lastUploadFile(state),received+'\n');fs.chmodSync(lastUploadFile(state),0o600);
+ const file=lastUploadFile(state);
+ if(when(received)<=when(readUploadReceipt(file)))return;
+ atomic(file,received+'\n');fs.chmodSync(file,0o600);
 }
 
 const LAST={weight_body_mass:'weight_kg',body_fat_percentage:'body_fat_pct',lean_body_mass:'lean_kg',waist_circumference:'waist_cm'};
@@ -266,19 +303,22 @@ function rebuild(store,touched,{now}){
 }
 
 export function acceptUpload(store,data,{now=clockNow()}={}){
- return store.withLock(()=>{
-  const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
-  // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
-  try{
-   pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
-   try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
-   return result;
-  }catch(error){
-   if(error.retained)throw error;
-   try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
-   throw error;
-  }
- });
+ return store.withLock(()=>acceptUploadUnderLock(store,data,{receivedAt:now,now}));
+}
+
+// The caller holds the workspace writer lock through the raw append, rebuild and receipt.
+export function acceptUploadUnderLock(store,data,{receivedAt,now=clockNow()}){
+ const received=receivedAt.toISOString(),undo=appendRaw(store.state,{received_at:received,data});
+ // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
+ try{
+  pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
+  try{rememberAcceptedUpload(store.state,received);}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
+  return result;
+ }catch(error){
+  if(error.retained)throw error;
+  undoRaw(undo,error);
+  throw error;
+ }
 }
 
 // One-time import of another receiver's lines: {received_at, remote, data}, one JSON per line.
@@ -298,13 +338,19 @@ export function importFolder(store,folder,{now=clockNow()}={}){
   try{
    for(const line of lines){
     const key=JSON.stringify(line);if(pool.has(key))continue;
-    pool.set(key,line);if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRaw(store.state,line));
+    pool.set(key,line);if(utcDay(new Date(instantOf(line.received_at)))>=oldest)undos.push(appendRawShard(store.state,line));
    }
    const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder([...pool.values()]));
    for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
    return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now})};
   }catch(error){
-   try{for(const undo of undos.reverse())undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+   const failed=new Map();
+   for(const {file,undo} of undos.reverse()){
+    // Older undos for this shard depend on the newer undo having succeeded.
+    if(failed.has(file))continue;
+    try{undo();}catch(rollback){failed.set(file,rollback.message);}
+   }
+   if(failed.size)throw Object.assign(error,{retained:true,rollbackMessage:[...failed.values()].join('; ')});
    throw error;
   }
  });

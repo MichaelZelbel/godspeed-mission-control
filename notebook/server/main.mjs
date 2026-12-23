@@ -72,7 +72,7 @@ import {routineSwitches,setRoutineSwitch} from '../core/routine-switches.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 import {latestPerDayMetric} from '../core/health-inputs.mjs';
 import {PHONE_HEALTH_STATUS,PHONE_HEALTH_RENEW,phoneHealthAnswer} from '../core/phone-health-protocol.mjs';
-import {BODY_LIMIT as UPLOAD_LIMIT,ensureToken,renewToken,tokenMatches,tokenDamaged,isUploadShape,pruneRaw,acceptUpload} from '../core/phone-health.mjs';
+import {BODY_LIMIT as UPLOAD_LIMIT,ensureToken,renewToken,tokenMatches,tokenDamaged,isUploadShape,pruneRaw,acceptUploadUnderLock} from '../core/phone-health.mjs';
 import {recoverPhoneConnection} from '../core/connection-check.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {about} from '../core/about.mjs';
@@ -594,7 +594,28 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
           const data=upload?.data;
           if(!isUploadShape(data))return send(res,400,{error:'Not a Health Auto Export upload'});
-          acceptUpload(store,data);
+          const receivedAt=clockNow(),waitMs=2500,deadline=performance.now()+waitMs;
+          const wait=AbortSignal.timeout(waitMs),expired=Symbol();
+          let status;
+          try{
+            status=await store.withLockAsync(()=>{
+              // A delayed poll can acquire the writer before the overdue abort timer runs.
+              if(performance.now()>=deadline)return expired;
+              if(menerioImport.mutating)return 503;
+              if(!tokenMatches(store.state,route.slice(8)))return 404;
+              acceptUploadUnderLock(store,data,{receivedAt});
+              return 200;
+            },{signal:wait,timeoutMs:Infinity});
+          }catch(error){
+            if(!wait.aborted||error!==wait.reason)throw error;
+            status=expired;
+          }
+          if(status===expired){
+            const retryAfter=String(Math.ceil(waitMs/1000));
+            return send(res,503,{error:`The workspace is busy. Try again in ${retryAfter} seconds.`},{'Retry-After':retryAfter});
+          }
+          if(status===503)return send(res,503,{error:'Try again soon'});
+          if(status===404)return send(res,404,{error:'Not found'});
           const now=clockNow(),timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
           try{await recoverPhoneConnection({store,day,now:()=>now});}catch{console.error('Godspeed Mission Control: the phone health connection could not be marked recovered; the daily check will try again');}
           return send(res,200,{ok:true});
