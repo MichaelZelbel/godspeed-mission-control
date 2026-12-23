@@ -2,7 +2,7 @@ import {visibleRows} from './visibility.mjs';
 import {hash} from './records/store.mjs';
 import {briefCollection} from '../scripts/brief-collect.mjs';
 import {watchNews,briefTopics} from './brief-collectors/watch.mjs';
-import {deadlineLive,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
+import {deadlineLive,aiRequestDeadline,remind,remindersOn,remindersCarried} from './deadline-reminders.mjs';
 import {dueCarried} from './native-due.mjs';
 import {LANGUAGES,briefLanguage,calendar,weekdayOf,weekdayErrors,languageErrors,cutSentences,dayInWords,dayAndMonth,withoutReleaseTiming} from './brief-language.mjs';
 import {words,briefLimit,titleInSentence} from './brief-words.mjs';
@@ -256,7 +256,8 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
  const currentDecision=readDecision();
  // The open reminders the writer is given, without one the person paused until a later day: its
  // sentence would put it back in the note (review of #1442).
- const openDeadlines=()=>visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!(d.snoozed_until&&Date.parse(d.snoozed_until)>now.getTime()));
+ // The request to connect an AI is never given to the brief, in any of its three ways in (reminders, without AI, the writing AI).
+ const openDeadlines=()=>visibleRows(query,'deadlines').filter(d=>d.status!=='closed'&&!aiRequestDeadline(d)&&!(d.snoozed_until&&Date.parse(d.snoozed_until)>now.getTime()));
  const context={goals:visibleRows(query,'goals').filter(g=>['active','adopted'].includes(g.status)),current_decision:currentDecision,waiting_steps:waitingSteps(store,now.toISOString()),work:visibleRows(query,'work_items').slice(-20),deadlines:openDeadlines(),health:visibleRows(query,'health_observations').filter(h=>Date.parse(h.observed_at)>=Date.now()-7*86400000),episodes:visibleRows(query,'health_episodes').filter(h=>Date.parse(h.onset_at)>=Date.now()-30*86400000),medications:visibleRows(query,'medications').filter(h=>Date.parse(h.taken_at)>=Date.now()-30*86400000),source_receipts:[],previous:previousNotes.map(n=>({id:n.id,title:n.title,content:n.content,created_at:n.created_at,verification_id:n.verification_id,delivery_verification_id:n.delivery_verification_id})),rehearsals:rehearsals.map(r=>({id:r.id,state:r.state,error:r.error,result:r.result,finished_at:r.finished_at}))};
  // Each source's collection, and what the sources brought today (brief-items.mjs); a source not
  // collected today says so in its status, and its items of an earlier day are never among these.
@@ -785,16 +786,16 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   rendered=before;return null;
  };
  // THE BRIEF WITHOUT AI (20 December 2026): no AI answered twice, or only the person can fix the reason.
- // The brief built from the records alone goes out, opening with one plain sentence only when the person
- // alone can fix the cause (no AI credit, a refused key). Nothing is asked of any AI.
+ // The brief built from the records alone goes out as a brief, with no sentence about the AI: asking the
+ // person to fix a refused key, no credit or no AI is the daily connection check's job, once
+ // (core/connection-check.mjs), never the brief's (21 December 2026). Nothing is asked of any AI.
  if(job.withoutAI){
-  const kind=job.withoutAI.kind,named=job.withoutAI.provider;
-  const opening=['ai-credit','ai-key'].includes(kind)?w('without-ai.'+kind+(named?'':'-unnamed'),named?{provider:named}:{}):kind==='no-ai'?w('without-ai.no-ai'):null;
-  try{draft=factualFallback(new Set(),opening);}
-  catch(error){const note=honestNote(false);if(!note)throw error;const joined=opening?opening+'\n\n'+note:note;draft=!codeGate(joined).length&&!ruleRefusals(joined,voice).length?joined:note;}
+  const kind=job.withoutAI.kind;
+  try{draft=factualFallback(new Set(),null);}
+  catch(error){const note=honestNote(false);if(!note)throw error;draft=note;}
   const receipt=await store.saveAsync('job_receipts',{kind:'brief-without-ai',job_id:job.id,state:'verified',source_hash:hash(context),draft_hash:hash(draft),cause:kind||'failed',checks:['visible sources','voice','required lines','duplicate'],finished_at:new Date().toISOString()});
   check=receipt;deliveryCheck=receipt;cutReceipt=receipt;rendered=null;
-  fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:!!opening};
+  fallback={day:today,refusals:['no AI answered: '+(kind||'failed')],cut:[],draft_hash:hash(draft),checked:true,without_ai:true,person_fixable:['ai-credit','ai-key','no-ai'].includes(kind)};
  }
  else for(let attempt=0;attempt<2;attempt++){
   // The rewrite adds the rejected answer and the reasons, each held to its room and measured on the call itself.

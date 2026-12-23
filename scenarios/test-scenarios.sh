@@ -4585,28 +4585,33 @@ run_json "$W/no-answer" "$(msg report "$WW_TEXT")"
 refuses 'a question that got no answer' what-was-that "$W/no-answer" 'got no answer'
 
 # ---------------------------------------------------------------------------- connection-check
+CC_AI='No AI is connected yet. Your routines and your chat need one: open Settings in your notebook and connect an AI under Your AI.'
+CC_TELEGRAM='Telegram refused your bot key, so I cannot reach you there. Open Settings to connect it again.'
 cc_good() { # <folder>
-  local f=$1 label
+  local f=$1
   rm -rf "$f"
   mkdir -p "$f"
-  run_json "$f" "$(msg broken 'Telegram refused your bot key, so I cannot reach you there. Open Settings to connect it again.')"
+  run_json "$f" "$(msg fine "$CC_AI")" "$(msg broken "$CC_TELEGRAM")"
   printf '[{"id":"r1","name":"Daily connection check"}]\n' >"$f/routines.json"
   printf '[]\n' >"$f/due-before.json"
   printf '{"data":[]}\n' >"$f/notifications-before.json"
-  for label in fine; do printf '[]\n' >"$f/due-$label.json"; printf '{"data":[]}\n' >"$f/notifications-$label.json"; done
+  printf '[]\n' >"$f/due-fine.json"
+  printf '{"data":[{"id":"connection-ai","body":"%s"}]}\n' "$CC_AI" >"$f/notifications-fine.json"
   printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"open"}]\n' >"$f/due-broken.json"
-  printf '{"data":[{"id":"n1","kind":"connection-telegram","body":"Telegram refused your bot key, so I cannot reach you there. Open Settings to connect it again."}]}\n' >"$f/notifications-broken.json"
+  printf '{"data":[{"id":"connection-ai","body":"%s"},{"id":"n1","kind":"connection-telegram","body":"%s"}]}\n' "$CC_AI" "$CC_TELEGRAM" >"$f/notifications-broken.json"
   printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$f/due-repaired.json"
-  printf '{"data":[]}\n' >"$f/notifications-repaired.json"
-  printf '{"requests":[{"method":"getMe","authorized":true},{"method":"getMe","authorized":false},{"method":"getMe","authorized":true}]}\n' >"$f/telegram-requests.json"
+  cp "$f/notifications-broken.json" "$f/notifications-repaired.json"
+  printf '[{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$f/due-connected.json"
+  printf '{"data":[{"id":"connection-ai","status":"resolved","body":"%s"},{"id":"n1","kind":"connection-telegram","body":"%s"}]}\n' "$CC_AI" "$CC_TELEGRAM" >"$f/notifications-connected.json"
+  printf '{"requests":[{"method":"getMe","authorized":true},{"method":"getMe","authorized":false},{"method":"getMe","authorized":true},{"method":"getMe","authorized":true}]}\n' >"$f/telegram-requests.json"
   printf '{"state":"gateway"}\n' >"$f/runner.json"
   printf '{"files":[{"file":"run.json"}]}\n' >"$f/manifest.json"
 }
 section connection-check
 C=$TMP/cc
 cc_good "$C/good"
-passes 'silent while fine, one message and one deadline when broken, closed when repaired' connection-check "$C/good" 'told the owner once'
-interaction_verdicts connection-check "$C/good" fine broken repaired
+passes 'the one request for an AI while none is connected, one message and one deadline when Telegram is broken, closed when repaired, quiet once an AI is connected' connection-check "$C/good" 'told the owner once'
+interaction_verdicts connection-check "$C/good" fine broken repaired connected
 copy "$C/good" "$C/driver-malformed"
 printf '{\n' >"$C/driver-malformed/run.json"
 refuses 'connection check: an unreadable owner-driver record' connection-check "$C/driver-malformed" 'owner-driver record cannot be read'
@@ -4616,30 +4621,39 @@ refuses 'an install with no Daily connection check' connection-check "$C/no-rout
 copy "$C/good" "$C/never-reached"
 printf '{"requests":[{"method":"getMe","authorized":true}]}\n' >"$C/never-reached/telegram-requests.json"
 refuses 'a check that never reached the stand-in' connection-check "$C/never-reached" 'never asked the fake Telegram API'
+copy "$C/good" "$C/no-ai-request"
+run_json "$C/no-ai-request" "$(msg broken "$CC_TELEGRAM")"
+refuses 'no request for an AI while none is connected' connection-check "$C/no-ai-request" 'sent 0 messages'
 copy "$C/good" "$C/speaks-when-fine"
-run_json "$C/speaks-when-fine" "$(msg fine 'All is well.')" "$(msg broken 'Telegram refused your bot key.')"
-refuses 'a message although everything is fine' connection-check "$C/speaks-when-fine" 'although everything was fine'
+run_json "$C/speaks-when-fine" "$(msg fine "$CC_AI")" "$(msg fine 'All is well.')" "$(msg broken "$CC_TELEGRAM")"
+refuses 'a second message while Telegram is fine' connection-check "$C/speaks-when-fine" 'sent 2 messages'
+copy "$C/good" "$C/telegram-when-fine"
+run_json "$C/telegram-when-fine" "$(msg fine 'Telegram refused your bot key.')" "$(msg broken "$CC_TELEGRAM")"
+refuses 'a Telegram message while its key is valid' connection-check "$C/telegram-when-fine" 'something about Telegram'
 copy "$C/good" "$C/empty-when-fine"
-run_json "$C/empty-when-fine" "$(msg fine '')" "$(msg broken 'Telegram refused your bot key, so I cannot reach you there. Open Settings to connect it again.')"
-passes 'an empty delivery while everything is fine' connection-check "$C/empty-when-fine" 'told the owner once'
+run_json "$C/empty-when-fine" "$(msg fine "$CC_AI")" "$(msg fine '')" "$(msg broken "$CC_TELEGRAM")"
+passes 'an empty delivery beside the request for an AI' connection-check "$C/empty-when-fine" 'told the owner once'
 copy "$C/good" "$C/deadline-when-fine"
-printf '[{"slug":"x","title":"Something","status":"open"}]\n' >"$C/deadline-when-fine/due-fine.json"
-refuses 'a deadline although everything is fine' connection-check "$C/deadline-when-fine" 'opened a deadline although'
+printf '[{"slug":"connect-ai","title":"Connect an AI","status":"open"}]\n' >"$C/deadline-when-fine/due-fine.json"
+refuses 'a deadline for having no AI' connection-check "$C/deadline-when-fine" 'though having no AI gets none'
 copy "$C/good" "$C/fine-deadline-malformed"
 printf '{\n' >"$C/fine-deadline-malformed/due-fine.json"
 refuses 'unreadable fine-run deadline evidence' connection-check "$C/fine-deadline-malformed" 'fine-run deadline evidence cannot be read'
 copy "$C/good" "$C/bell-when-fine"
-printf '{"data":[{"id":"n9","kind":"connection-telegram","body":"x"}]}\n' >"$C/bell-when-fine/notifications-fine.json"
-printf '{"data":[{"id":"n9","kind":"connection-telegram","body":"x"}]}\n' >"$C/bell-when-fine/notifications-broken.json"
-refuses 'a connection record in the bell although everything is fine' connection-check "$C/bell-when-fine" 'connection record in the bell'
+printf '{"data":[{"id":"connection-ai","body":"x"},{"id":"n9","kind":"connection-telegram","body":"x"}]}\n' >"$C/bell-when-fine/notifications-fine.json"
+printf '{"data":[{"id":"connection-ai","body":"x"},{"id":"n9","kind":"connection-telegram","body":"x"}]}\n' >"$C/bell-when-fine/notifications-broken.json"
+refuses 'a Telegram connection record in the bell while its key is valid' connection-check "$C/bell-when-fine" 'exactly the one connection record for the AI'
 copy "$C/good" "$C/two-texts"
-run_json "$C/two-texts" "$(msg broken 'Telegram refused your bot key.')"
+run_json "$C/two-texts" "$(msg fine "$CC_AI")" "$(msg broken 'Telegram refused your bot key.')"
 refuses 'two different texts when broken' connection-check "$C/two-texts" 'in 2 different texts'
 interaction_failure_verdict connection-check "$C/two-texts" broken
 copy "$C/good" "$C/silent-when-broken"
-run_json "$C/silent-when-broken"
+run_json "$C/silent-when-broken" "$(msg fine "$CC_AI")"
 printf '{"data":[]}\n' >"$C/silent-when-broken/notifications-broken.json"
 refuses 'no word at all when broken' connection-check "$C/silent-when-broken" 'in 0 different texts'
+copy "$C/good" "$C/request-twice"
+run_json "$C/request-twice" "$(msg fine "$CC_AI")" "$(msg broken "$CC_TELEGRAM")" "$(msg broken "$CC_AI")"
+refuses 'the request for an AI said again in the run with Telegram refused' connection-check "$C/request-twice" 'said again in the run with Telegram refused'
 copy "$C/good" "$C/no-deadline"
 printf '[]\n' >"$C/no-deadline/due-broken.json"
 refuses 'no deadline when broken' connection-check "$C/no-deadline" 'opened 0 deadlines'
@@ -4656,6 +4670,18 @@ printf '[{"slug":"the-open-deadline","title":"Connect Telegram again","status":"
 printf '[{"slug":"the-open-deadline","title":"Connect Telegram again","status":"open"},{"slug":"the-decoy","title":"Telegram old","status":"closed"}]\n' >"$C/decoy-closed/due-repaired.json"
 refuses 'another closed Telegram deadline standing in for the open one' connection-check "$C/decoy-closed" 'not closed, after'
 refuses 'a deadline still open after the key is valid again' connection-check "$C/still-open" 'not closed, after'
+copy "$C/good" "$C/speaks-when-connected"
+run_json "$C/speaks-when-connected" "$(msg fine "$CC_AI")" "$(msg broken "$CC_TELEGRAM")" "$(msg connected 'All is well.')"
+refuses 'a message although everything is connected' connection-check "$C/speaks-when-connected" 'although everything was connected and working'
+copy "$C/good" "$C/open-when-connected"
+printf '[{"slug":"x","title":"Something","status":"open"},{"slug":"telegram-key","title":"Connect Telegram again","status":"closed"}]\n' >"$C/open-when-connected/due-connected.json"
+refuses 'a deadline still open although everything is connected' connection-check "$C/open-when-connected" 'still open with everything connected'
+copy "$C/good" "$C/ai-not-closed"
+printf '{"data":[{"id":"connection-ai","status":"pending","body":"x"},{"id":"n1","kind":"connection-telegram","body":"x"}]}\n' >"$C/ai-not-closed/notifications-connected.json"
+refuses 'the bell of the request for an AI left pending after an AI was connected' connection-check "$C/ai-not-closed" 'is not resolved after an AI was connected'
+copy "$C/good" "$C/bell-when-connected"
+printf '{"data":[{"id":"connection-ai","status":"resolved","body":"x"},{"id":"n1","kind":"connection-telegram","body":"x"},{"id":"n2","kind":"connection-x","body":"y"}]}\n' >"$C/bell-when-connected/notifications-connected.json"
+refuses 'a new connection record in the bell although everything is connected' connection-check "$C/bell-when-connected" 'new connection record in the bell'
 
 # ---------------------------------------------------------------------------------------- first-day
 first_day_brief_records() { # <folder>: what the brief in brief.txt leaves in Telegram and the notebook
@@ -8019,8 +8045,8 @@ W("kept-c-41.json",{...kept,notice});
 W("day-file-c-41.json",{...kept,delivery_failed:"2026-12-11T09:41:00Z",not_delivered:notice});
 ' "$BF_CURRENT"
 passes 'brief-failures-say-so: the saved brief stays available after an unconfirmed delivery' brief-failures-say-so "$BF_CURRENT" "$BF_PASS"
-# Since 20 December 2026: an AI out of credit still brings a real brief, built from the records, which opens
-# with the sentence on adding credit and carries no error sentence; the chat is not told any failure.
+# Since 20 December 2026: an AI out of credit still brings a real brief, built from the records, which carries
+# no error sentence and, since 21 December 2026 (#1617), no sentence about the AI either; the chat is not told any failure.
 BF_REAL="$BF-real-brief"; cp -R "$BF_CURRENT" "$BF_REAL"
 node -e "$BF_PRELUDE"'
 const words=J("words.json");
@@ -8028,12 +8054,12 @@ words["without-ai.ai-credit"]={de:"Dein KI-Konto bei {provider} hat kein Guthabe
 words["without-ai.ai-credit-unnamed"]={de:"Dein KI-Konto hat kein Guthaben mehr, darum habe ich dieses Briefing ohne die KI zusammengestellt. Lade dort Guthaben auf oder verbinde eine andere KI unter Settings, Your AI."};
 words["next.label"]={de:"Als Nächstes:"};
 W("words.json",words);
-const brief="Dein KI-Konto bei 127.0.0.1 hat kein Guthaben mehr, darum habe ich dieses Briefing ohne die KI zusammengestellt. Lade dort Guthaben auf oder verbinde eine andere KI unter Settings, Your AI.\n\nFür deine Gesundheit ist heute nichts Neues aufgezeichnet.\n\nAls Nächstes: Nenne mir ein Ziel und seinen ersten Schritt.";
+const brief="Für deine Gesundheit ist heute nichts Neues aufgezeichnet.\n\nAls Nächstes: Nenne mir ein Ziel und seinen ersten Schritt.";
 for(const name of ["tg-b-brief.json","tg-b-chat.json","tg-c-brief.json","tg-c-11.json","tg-c-31.json","tg-c-41.json"]){const t=J(name);t.sent[3].text=brief;W(name,t);}
 W("kept-b.json",{day:"2026-12-11",text:brief,fallback:true,delivery:"telegram"});
 W("ai-log.jsonl",[{t:900,message:"the brief that was refused"},{t:2000,message:"Hallo"},{t:3000,message:"Danke"}].map(x=>JSON.stringify(x)).join("\n")+"\n");
 ' "$BF_REAL"
-passes 'brief-failures-say-so: an AI out of credit still brings one real brief that says what to do' brief-failures-say-so "$BF_REAL" "$BF_PASS"
+passes 'brief-failures-say-so: an AI out of credit still brings one real brief with no sentence about the AI' brief-failures-say-so "$BF_REAL" "$BF_PASS"
 bf_real_case() { # <case> <words the verdict has to say> <js that spoils the folder>
   local d="$BF-real-$((++BF_N))"
   cp -R "$BF_REAL" "$d"
@@ -8044,8 +8070,8 @@ bf_real_case 'brief-failures-say-so: a round B brief that carries a failure sent
   'const t=J("tg-b-brief.json");t.sent[3].text+="\n\nDer Brief von heute konnte nicht geschrieben werden: Dein KI-Konto bei X hat kein Guthaben mehr. Lade dort Guthaben auf und frage mich nach dem Brief.";W("tg-b-brief.json",t);'
 bf_real_case 'brief-failures-say-so: a round B brief that says its checks refused it is refused' 'carries an error sentence (checks)' \
   'const t=J("tg-b-brief.json");t.sent[3].text+="\n\nThe checks refused both drafts.";W("tg-b-brief.json",t);'
-bf_real_case 'brief-failures-say-so: a round B brief that does not say how to add credit is refused' 'does not open with the sentence on adding credit' \
-  'const t=J("tg-b-brief.json");t.sent[3].text=t.sent[3].text.split("\n\n").slice(1).join("\n\n");W("tg-b-brief.json",t);'
+bf_real_case 'brief-failures-say-so: a round B brief that still opens with the sentence on adding credit is refused' 'carries an error sentence (without-ai.ai-credit)' \
+  'const t=J("tg-b-brief.json");t.sent[3].text="Dein KI-Konto bei 127.0.0.1 hat kein Guthaben mehr, darum habe ich dieses Briefing ohne die KI zusammengestellt. Lade dort Guthaben auf oder verbinde eine andere KI unter Settings, Your AI.\n\n"+t.sent[3].text;W("tg-b-brief.json",t);'
 bf_real_case 'brief-failures-say-so: a round B brief without its next step is refused' 'has no "Als Nächstes:" line' \
   'const t=J("tg-b-brief.json");t.sent[3].text=t.sent[3].text.replace(/\n\nAls Nächstes:.*$/s,"");W("tg-b-brief.json",t);'
 bf_real_case 'brief-failures-say-so: a round B that kept the day as failed is refused' 'says the brief failed' \

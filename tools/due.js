@@ -582,6 +582,9 @@ function sentence(r, day) {
 // the one rule every target follows: nothing before its day, one mention on it, one question the
 // first morning after, then about once a week. A deadline with a target also speaks on that day.
 function sayable(r, day) {
+  // The daily connection check's request for the AI is said once, as a notice and a bell, and never again as a
+  // reminder in the morning brief or the 08:00 reminders (#1617). It stays open and in the list.
+  if (String(r.o.head["ADDON"] || "").trim() === "connection-check" && /^ai:/.test(String(r.o.head["ADDON-KEY"] || "").trim())) return false;
   const aim = aimOf(r.strip);
   if (pausedOn(r.strip, day)) return false;
   if (!r.strip.to) {

@@ -323,11 +323,23 @@ test('the cause of an HTTP answer is read from its status first, its structured 
   assert.equal(answerCause(400,body('The model does not exist')),'unavailable');
 });
 
+test('an Anthropic account without credit is told, whatever status carries the sentence',()=>{
+  // The body Anthropic sends with HTTP 400 (invalid_request_error); its docs list 402 billing_error for the same trouble.
+  const real={type:'error',error:{type:'invalid_request_error',message:'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'}};
+  assert.equal(answerCause(400,real),'no-credit');
+  assert.equal(answerCause(402,{type:'error',error:{type:'billing_error',message:'billing'}}),'no-credit');
+  assert.equal(answerCause(400,{type:'error',error:{type:'billing_error',message:'x'}}),'no-credit');
+  assert.equal(answerCause(529,real),'unavailable','an outage is an outage');
+  assert.equal(diagnosticCause('HTTP 400: Your credit balance is too low to access the Anthropic API'),'no-credit');
+  assert.equal(diagnosticCause('Error code: 400 - {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}'),'no-credit');
+});
+
 test('the cause of what the AI program printed is read from its status line and its own codes',()=>{
   assert.equal(diagnosticCause('Error: 402 HTTP 402 Payment Required (provider wording '+KEY+')'),'no-credit');
   assert.equal(diagnosticCause('HTTP 401 Unauthorized, incorrect api key used'),'refused');
   assert.equal(diagnosticCause('HTTP 429 rate_limit_exceeded'),'busy');
   assert.equal(diagnosticCause('HTTP 429 insufficient_quota'),'no-credit');
+  assert.equal(diagnosticCause('Your credit balance is too low to access the Anthropic API'),'no-credit');
   assert.equal(diagnosticCause('HTTP 500 Internal server error mentioning invalid_api_key '+KEY),'unavailable');
   assert.equal(diagnosticCause('usage limit reached, try later'),'busy');
   assert.equal(diagnosticCause('insufficient credits left on the account'),'no-credit');

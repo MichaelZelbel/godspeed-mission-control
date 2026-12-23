@@ -15,7 +15,9 @@ import path from 'node:path';
 // second loop was removed so there is one; the reminders stayed, here.
 // One answer to "is this obligation still open and showing now", shared by the reminders and the
 // morning brief's factual fallback so the two never disagree about a closed, snoozed or unstarted one.
-export const deadlineLive=(d,now=Date.now())=>!['closed','completed'].includes(d.status)&&(!d.start_at||Date.parse(d.start_at)<=now)&&(!d.snoozed_until||Date.parse(d.snoozed_until)<=now);
+// The daily connection check's request for the AI is never a reminder, in the brief or beside it (#1617).
+export const aiRequestDeadline=d=>/^connection-ai-\d{4}-\d{2}-\d{2}$/.test(String(d?.native_slug||d?.slug||''));
+export const deadlineLive=(d,now=Date.now())=>!aiRequestDeadline(d)&&!['closed','completed'].includes(d.status)&&(!d.start_at||Date.parse(d.start_at)<=now)&&(!d.snoozed_until||Date.parse(d.snoozed_until)<=now);
 export function remind(job,{store,query,notices},now=Date.now()){
  // The check answers 3 when the only thing wrong is a due file that needs a look; that file is said
  // below, so the reminders still run (9 October 2026). A self check naming a connection the daily
