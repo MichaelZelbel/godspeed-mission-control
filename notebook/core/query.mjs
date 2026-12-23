@@ -7,7 +7,7 @@ import {dueRows} from './native-due.mjs';
 import {assertAssistantRecord,assertAssistantLinks} from './assistant-mutations.mjs';
 import {nativeJobs,NativeScheduler} from './native-scheduler.mjs';
 import {readMachineRecord,coachRoutineTimes} from './starting-routines.mjs';
-import {missedRuns,isOpen} from './routine-check.mjs';
+import {missedRuns} from './routine-check.mjs';
 import {readNotebookRoutines} from './notebook-routines.mjs';
 import {isTalkGate,talkArea,talkCalendar} from './routine-times.mjs';
 // The weekly check-in's own day and time, for Settings > Routine times (routine-times.mjs).
@@ -310,13 +310,11 @@ export class QueryService {
      // notebook files itself (a morning brief that left out a line breaking the person's writing
      // rules, a routine that missed its run) is a record with no card, so it was saved and never
      // listed, and the person was never told. They are listed beside the cards; a card's own record
-     // (legacy_source) and an id a card already has are the card's, not a second item. A routine's item is
-     // listed only while it is open: every spell files one (routine-check.mjs, #1618), and the brief and the
-     // chat read the last twenty rows, which closed ones would fill in place of the person's own work.
+     // (legacy_source) and an id a card already has are the card's, not a second item.
      if(!this.snapshotDepth)this.store.scan();
      const ids=new Set(cards.map(card=>card.id));
      const own=(typeof this.store.ofType==='function'?this.store.ofType('work_items'):[...this.store.records.values()].filter(r=>r.type==='work_items'))
-      .filter(r=>r.kind==='repair'&&!r.removed_at&&!r.legacy_source&&!ids.has(r.id)&&!(r.routine&&!isOpen(r)));
+      .filter(r=>r.kind==='repair'&&!r.removed_at&&!r.legacy_source&&!ids.has(r.id));
      return [...cards,...own];
     }
     if(!this.snapshotDepth)this.store.scan();

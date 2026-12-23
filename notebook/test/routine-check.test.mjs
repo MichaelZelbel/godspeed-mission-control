@@ -1,9 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices} from '../core/notices.mjs';
-import {checkRoutines,routineFinding} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';
+import {checkRoutines,routineFinding,settleRoutine} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';
 import {QueryService} from '../core/query.mjs';import {routineRow} from '../ui/src/local/routine-row.mjs';
-import {STARTING_ROUTINES} from '../core/starting-routines.mjs';import {calendarCron} from '../core/routine-times.mjs';
+import {STARTING_ROUTINES} from '../core/starting-routines.mjs';import {nativeJobs} from '../core/native-scheduler.mjs';import {calendarCron} from '../core/routine-times.mjs';
 
 for(const key of Object.keys(process.env))if(/^(GODSPEED_|HERMES_)/.test(key))delete process.env[key];
 
@@ -168,10 +168,55 @@ test('an item someone closed is not filed again while its spell lasts',t=>{
  check(f,[failing('a',3,{last_run_at:ago(1)})]);assert.equal(filed(f).length,1);
 });
 
-test('a routine that missed its time and then failed has one item',t=>{
- const f=fixture(t),missed=daily('round',{script:'godspeed-daily-round-choose.py'});
- check(f,[missed]);check(f,[round(f,NOW,true,1)]);
- assert.deepEqual(filed(f).map(w=>w.title),['The routine "Routine round" did not run when it was due']);
+test('a routine that missed its time and then failed has one item, which says the newest cause',t=>{
+ const f=fixture(t),says=()=>filed(f).map(w=>[w.title,w.error,w.missed_at]);
+ check(f,[daily('round',{script:'godspeed-daily-round-choose.py'}),daily('a')]);assert.equal(filed(f).length,2);
+ const late=[round(f,NOW,true,1),failing('a',1)];check(f,late);
+ assert.deepEqual(says(),[['The routine "Routine round" failed','the goal file is damaged',null],['The routine "Routine a" failed','the backup disk is full',null]]);
+ const revisions=()=>filed(f).map(w=>w.revision),before=revisions();
+ check(f,late);assert.deepEqual(revisions(),before,'nothing new, so nothing is written');
+ check(f,[late[0],failing('a',2,{last_run_at:ago(1),last_error:'stderr:\nthe backup folder is gone'})]);
+ assert.deepEqual(says().map(([,error])=>error),['the goal file is damaged','the backup folder is gone']);assert.deepEqual(revisions(),[before[0],before[1]+1]);
+});
+
+// The run worked and only its message did not go out: Hermes says delivery_failed (review of #1664).
+test('a good run whose message could not be sent ends the spell and files nothing new',t=>{
+ const f=fixture(t),job=(ran,over={})=>daily('round',{script:'godspeed-daily-round-choose.py',last_run_at:ran,next_run_at:ahead(66),...over});
+ const status=run=>fs.writeFileSync(path.join(f.home,'godspeed-routines-status.json'),JSON.stringify({decide:run}));
+ const on=(now,jobs)=>checkRoutines({store:f.store,home:f.home,day:now.slice(0,10),timezone:'UTC',now:()=>new Date(now),jobs}),states=()=>filed(f).map(w=>w.state);
+ status({failed:'It did not finish.',at:'2026-11-05T23:00:00Z',failure_streak:1,failing_since:'2026-11-05T23:00:00Z'});
+ settleRoutine(f.store,{home:f.home,key:'decide',jobs:[job(ago(6))]});
+ on('2026-11-06T05:00:00Z',[job('2026-11-05T23:00:05Z')]);assert.deepEqual(states(),['needs_review']);
+ status({failed:null,at:'2026-11-06T23:00:00Z',failure_streak:0});
+ settleRoutine(f.store,{home:f.home,key:'decide',jobs:[job('2026-11-05T23:00:05Z')]});assert.deepEqual(states(),['verified']);
+ on('2026-11-07T05:00:00Z',[job('2026-11-06T23:00:05Z',{last_status:'delivery_failed'})]);assert.deepEqual(states(),['verified'],'no second item for the spell that is over');
+ const other=fixture(t);check(other,[failing('a',2)]);check(other,[daily('a',{last_run_at:ago(1),last_status:'delivery_failed',next_run_at:ahead(22)})]);
+ assert.deepEqual(filed(other).map(w=>w.state),['verified'],'it closes an item like any good run');
+});
+
+test('a run Hermes ended long after its script recorded the failure does not close the item',t=>{
+ const f=fixture(t),since=ago(5);
+ fs.writeFileSync(path.join(f.home,'godspeed-routines-status.json'),JSON.stringify({decide:{failed:'It did not finish.',at:since,failure_streak:1,failing_since:since}}));
+ const job=ran=>daily('round',{script:'godspeed-daily-round-choose.py',last_run_at:ran,next_run_at:ahead(19)});
+ settleRoutine(f.store,{home:f.home,key:'decide',jobs:[job(ago(29))]});
+ for(const minutes of [9,11,90]){check(f,[job(new Date(Date.parse(since)+minutes*60000).toISOString())]);assert.deepEqual(filed(f).map(w=>w.state),['needs_review'],minutes+' minutes later');}
+});
+
+test('the item of a deleted routine is cancelled, by the machine that filed it and never from an empty list',t=>{
+ const f=fixture(t),states=()=>filed(f).map(w=>w.state),round=over=>daily('round',{script:'godspeed-daily-round-choose.py',...over}),fine=daily('fine',{last_run_at:ago(6)});
+ check(f,[daily('late'),round()]);assert.equal(open(f).length,2);
+ check(f,[]);assert.equal(open(f).length,2,'a list that could not be read deletes nothing');
+ checkRoutines({store:new Store(f.root,{device:'laptop'}),home:f.home,day:DAY,timezone:'UTC',now:()=>new Date(NOW),jobs:[fine]});assert.equal(open(f).length,2,'another machine has other routines');
+ check(f,[daily('late',{enabled:false}),round({id:'made-again'})]);assert.equal(open(f).length,2,'a paused routine keeps its item, and so does one made again under another id');
+ check(f,[fine]);assert.deepEqual(states(),['cancelled','cancelled']);assert.equal(filed(f)[0].reason,'The routine was deleted');
+});
+
+test('a credential in what an older version recorded reaches neither the item nor the Routines list',t=>{
+ const f=fixture(t),job=round(f,NOW,true,1),file=path.join(f.home,'godspeed-routines-status.json');
+ fs.writeFileSync(file,JSON.stringify({decide:{...JSON.parse(fs.readFileSync(file,'utf8')).decide,failed:'It did not finish; routines/coach-prep/2026-11-05/summary.txt says why.',detail:'HTTP 401 api_key=sk-or-v1-madeupmadeupmadeup123'}}));
+ fs.mkdirSync(path.join(f.home,'cron'));fs.writeFileSync(path.join(f.home,'cron','jobs.json'),JSON.stringify({jobs:[job]}));check(f,[job]);
+ const said='It did not finish; routines/coach-prep/2026-11-05/summary.txt says why.';
+ assert.equal(nativeJobs(f.home)[0].last_error,said+'\nHTTP 401 credential: ***');assert.equal(filed(f)[0].error,said+' HTTP 401 credential: ***');
 });
 
 test('a good run closes the spell and a later failure files a new item',t=>{
@@ -201,9 +246,7 @@ test('Settings > Routines says that a routine missed its time, until it ran agai
  check(f,[daily('late')]);
  assert.equal(row([daily('late')]),'Last ran Tuesday 3 November at 23:00, and it worked. It did not run when it was due yesterday at 23:00.');
  assert.equal(row([daily('late',{last_run_at:ago(1)})]),'Last ran today at 04:00, and it worked.');
- // The work list the brief and the chat read holds the item while it is open, and no closed one.
- const listed=()=>query.rows('work_items').map(w=>w.job_id);assert.deepEqual(listed(),['late']);
- check(f,[daily('late',{last_run_at:ago(1)})]);assert.deepEqual(listed(),[]);
+ assert.equal(row([daily('late',{enabled:false})]),'Last ran Tuesday 3 November at 23:00, and it worked.','a paused routine is not due');
 });
 
 test('runConnectionCheck files the routines even when the connections fail, and still rejects',async t=>{

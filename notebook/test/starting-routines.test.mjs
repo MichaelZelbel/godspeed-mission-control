@@ -5,7 +5,7 @@ import {Store} from '../core/records/store.mjs';import {checkConnections,CONNECT
 import {finalReply,stripFallbackLine,saveRoutineResults,RESULTS_FOLDER,STARTING_ROUTINES,routineFiles,prepareCheckIn,coachRoutineTimes} from '../core/starting-routines.mjs';import {QueryService} from '../core/query.mjs';
 import {withTimezone} from '../core/hermes-config.mjs';
 import {routineRow,scheduleWords} from '../ui/src/local/routine-row.mjs';
-import {checkRoutines} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';import {readNotices} from '../core/notices.mjs';
+import {scrubCredentials} from '../core/runtime.mjs';import {checkRoutines} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';import {readNotices} from '../core/notices.mjs';
 
 const temporary=(t,name)=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-'+name+'-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;};
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
@@ -451,6 +451,21 @@ print(json.dumps(g.work(g.config())))`;
  const recovered=spawnSync(python,['-c',code.replace('returncode=4','returncode=0')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(recovered.status,0,recovered.stderr);assert.equal(JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8')).work.failure_streak,0);
  assert.deepEqual(items().map(w=>w.state),['verified'],'the first good run closes it at once');
+});
+
+// The last line a program printed goes to the Routines list, the repair item and the chat's AI (review of #1664).
+test('a credential a program printed is replaced before it is recorded, just as the notebook replaces one',{skip:!havePython&&'no Python here'},t=>{
+ const {home}=scriptFixture(t),lines=['HTTP 401 api_key=sk-or-v1-madeupmadeupmadeup123','Authorization: Bearer madeup.madeup','"token": "madeup", tries: 3','refused sk-madeup-12345678 for this account','session madeup0123456789madeup0123456789 ended','HTTP 503: no answer'];
+ const code=`import sys,json,types;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
+import godspeed_routines as g
+said=[]
+for line in json.load(sys.stdin):
+    g.went_wrong(g.config(),"work","It did not finish.",types.SimpleNamespace(stderr=line,stdout=""))
+    said.append(json.load(open(g.os.path.join(g.config()["home"],g.STATUS),encoding="utf-8"))["work"]["detail"])
+print(json.dumps(said))`;
+ const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:JSON.stringify(lines),encoding:'utf8',env:isolatedEnv(home)});
+ assert.equal(run.status,0,run.stderr);assert.deepEqual(JSON.parse(run.stdout),lines.map(line=>scrubCredentials(line)));
+ assert.doesNotMatch(run.stdout+run.stderr,/madeup/);assert.equal(JSON.parse(run.stdout).at(-1),'HTTP 503: no answer');
 });
 
 test('a failed work run from before the upgrade and the next failure share one repair item, whoever files it',{skip:!havePython&&'no Python here'},t=>{

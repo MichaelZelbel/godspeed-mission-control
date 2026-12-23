@@ -57,5 +57,5 @@ export function lastRunWords(job,options={}){
 export function routineRow(job,options={}){
  const paused=!!job.paused,schedule=job.native?scheduleWords(job.schedule):(job.interval_ms?'every '+Math.round(job.interval_ms/60000)+' minutes':'');
  const next=paused?'Paused. Nothing runs until you resume it.':job.next_talk?'Next talk '+whenWords(job.next_talk,options)+'.':job.next_run?'Next run '+whenWords(job.next_run,options)+'.':'';
- return {name:job.title||job.kind||'Routine',what:job.what||'',when:job.rhythm||(schedule?'Runs '+schedule+'.':''),next,last:lastRunWords(job,options)+missedWords(job,options),paused};
+ return {name:job.title||job.kind||'Routine',what:job.what||'',when:job.rhythm||(schedule?'Runs '+schedule+'.':''),next,last:lastRunWords(job,options)+(paused?'':missedWords(job,options)),paused};
 }

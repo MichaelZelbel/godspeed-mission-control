@@ -190,10 +190,26 @@ def read(p):
         return ""
 
 
+# Anything in a line that could be a credential, as notebook/core/runtime.mjs, scrubCredentials, replaces it;
+# change both together.
+CREDENTIALS = [(re.compile(pattern, re.I | re.A), put) for pattern, put in (
+    (r"""[\w.-]*(?:authorization|api[_-]?key|token|secret|password|passwd)[\w.-]*["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token)\s+)?[^\s"',;&}]+""", "credential: ***"),
+    (r"\b(?:Bearer|Basic)\s+\S+", "***"),
+    (r"\b(?:sk|or|key|tok)[-_][A-Za-z0-9_-]{8,}", "***"),
+    (r"\b[A-Za-z0-9_+/=-]{20,}\b", "***"),
+)]
+
+
+def without_credentials(text):
+    for pattern, put in CREDENTIALS:
+        text = pattern.sub(put, text)
+    return text
+
+
 def last_line(result):
-    """The last line a program printed: the technical words of a failure, or ""."""
+    """The last line a program printed, without credentials: the technical words of a failure, or ""."""
     lines = [l for l in ((result.stderr or "") + "\n" + (result.stdout or "")).splitlines() if l.strip()] if result is not None else []
-    return lines[-1].strip()[:300] if lines else ""
+    return without_credentials(lines[-1].strip())[:300] if lines else ""
 
 
 def fail(sentence, result=None):

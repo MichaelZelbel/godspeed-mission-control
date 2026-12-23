@@ -200,10 +200,11 @@ key is refused, it tells you once and sets a deadline, and that deadline closes 
 morning the connection works again. If the phone has sent no health data for 36 hours, it tells you
 once and sets a deadline; the next accepted upload closes it. Any other failure is reported only
 when it happens two mornings in a row. It also reads Hermes' local jobs list. An enabled routine on
-an interval or a cron schedule Godspeed creates that missed its time, or any that failed twice in a
-row, gets a repair item and is shown in Settings > Routines, and you get no message about it; its
-next good run closes the item. Other Hermes cron schedules get no item for a missed run, though
-their repeated failures still do. When everything works, it sends nothing. It runs no AI of its own.
+an interval or a cron schedule Godspeed creates that missed its time is noted as broken and shown in
+Settings > Routines, and you get no message about it. So is a routine that failed: the daily round,
+the nightly goal research and the coaching talk preparation after one failed run, any other after two
+in a row. Its next good run clears that. Other Hermes cron schedules are not noted for a missed run,
+only for failed ones. When everything works, it sends nothing. It runs no AI of its own.
 On a server it also reads how full the local disk is; at 80% full it frees space at once the way the
 nightly cleanup does, and if the disk is still 85% full after that, it tells you once a week what it
 already freed, what holds the space now and that the one thing left is a bigger disk. It sets no

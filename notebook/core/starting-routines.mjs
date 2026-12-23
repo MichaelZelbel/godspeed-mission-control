@@ -11,7 +11,7 @@ import {TALK_PROMPT,NOTEBOOK_TALK_JOB,NOTEBOOK_TICK_JOB,TALK_JOB,TICK_JOB} from 
 import {SWITCHABLE_NOTEBOOK_ROUTINES,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,BRIEF_MISSES_JOB,BRIEF_MISSES_SCRIPT,NOTICES_JOB,NOTICES_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT} from './notebook-routines.mjs';
 import {CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
 import {NOTICES_FILE} from './notices.mjs';
-import {hermesPython} from './runtime.mjs';
+import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {adoptedMissionControl} from './starter-workspace.mjs';
 
 // The routines a reader's first goal starts (Teach It Once, Chapters 3, 5, 8, 24, 25 and 30): the
@@ -271,11 +271,12 @@ export function finalReply(text){
 // run counts.
 export const ROUTINE_STATUS='godspeed-routines-status.json';
 // What a routine's script recorded of its last run, or null. A failure comes with its start (a record from
-// before 23 December 2026 has none: its own time) and `error`, its sentence first and then the technical words.
+// before 23 December 2026 has none: its own time) and `error`, its sentence first and then the technical words,
+// without credentials: older records hold a program's last line as it was printed.
 export function recordedRun(home,key){
  let status;try{status=JSON.parse(fs.readFileSync(path.join(home,ROUTINE_STATUS),'utf8'))?.[key];}catch{}
  if(!status||typeof status!=='object')return null;
- return status.failed?{...status,failing_since:status.failing_since||status.at,error:[status.failed,status.detail].filter(Boolean).join('\n').slice(0,500)}:status;
+ return status.failed?{...status,failing_since:status.failing_since||status.at,error:[status.failed,scrubCredentials(status.detail)].filter(Boolean).join('\n').slice(0,500)}:status;
 }
 // The morning brief on which nothing could go out prints nothing either, so Hermes records the run as ok;
 // its script keeps it as failed under "brief" (godspeed_routines.py brief, ticket 17).
