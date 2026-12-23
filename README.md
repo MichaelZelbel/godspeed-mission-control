@@ -30,6 +30,14 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.4
+
+- **Remember what you said** works again in a notebook with many saved facts, where it had failed every night. The messages that waited are read over the next nights, oldest first.
+- The nightly routines wait their turn when Godspeed is saving something else at that moment, instead of failing.
+- The assistant's own update at 04:15 waits while one of your scheduled jobs runs or is about to. When a new version of it does not work and the earlier one is put back, you see it under the bell in your notebook, not in your chat.
+- Telegram stays quiet when the assistant restarts, now also on a computer without Docker.
+- A scheduled message no longer starts with a technical line about a backup AI.
+
 ## New in 2.0.3
 
 - Every chat now starts with a short note of what is going on: deadlines past their last day, what comes up in the next 7 days, goals that need a look, and what the last days left open. Godspeed writes it new every night, without AI. Claude Code and the Telegram assistant read it, and Codex too once you have trusted its hooks.
