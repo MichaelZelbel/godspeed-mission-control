@@ -37,6 +37,8 @@ const firstLine=text=>String(text||'').split('\n').map(l=>l.trim()).find(Boolean
 // Hermes writes a failed script as "Script exited with code 1\nstderr:\n<what the script said>";
 // the starting routines say what went wrong in their first line there.
 const errorWords=text=>{const said=/\bstderr:\s*\n\s*(\S[^\n]*)/.exec(String(text||''));return (said?said[1]:firstLine(text)).trim();};
+// A routine that missed its time (an open repair item says so, notebook/core/routine-check.mjs) and has not run since.
+const missedWords=(job,options)=>job.missed_at&&!(Date.parse(job.last_run_at)>Date.parse(job.missed_at))?' It did not run when it was due '+whenWords(job.missed_at,options)+'.':'';
 export function lastRunWords(job,options={}){
  if(job.native){
   if(!job.last_run_at)return 'It has not run yet.';
@@ -55,5 +57,5 @@ export function lastRunWords(job,options={}){
 export function routineRow(job,options={}){
  const paused=!!job.paused,schedule=job.native?scheduleWords(job.schedule):(job.interval_ms?'every '+Math.round(job.interval_ms/60000)+' minutes':'');
  const next=paused?'Paused. Nothing runs until you resume it.':job.next_talk?'Next talk '+whenWords(job.next_talk,options)+'.':job.next_run?'Next run '+whenWords(job.next_run,options)+'.':'';
- return {name:job.title||job.kind||'Routine',what:job.what||'',when:job.rhythm||(schedule?'Runs '+schedule+'.':''),next,last:lastRunWords(job,options),paused};
+ return {name:job.title||job.kind||'Routine',what:job.what||'',when:job.rhythm||(schedule?'Runs '+schedule+'.':''),next,last:lastRunWords(job,options)+(paused?'':missedWords(job,options)),paused};
 }

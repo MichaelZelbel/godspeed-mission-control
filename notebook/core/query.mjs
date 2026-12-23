@@ -7,6 +7,7 @@ import {dueRows} from './native-due.mjs';
 import {assertAssistantRecord,assertAssistantLinks} from './assistant-mutations.mjs';
 import {nativeJobs,NativeScheduler} from './native-scheduler.mjs';
 import {readMachineRecord,coachRoutineTimes} from './starting-routines.mjs';
+import {missedRuns} from './routine-check.mjs';
 import {readNotebookRoutines} from './notebook-routines.mjs';
 import {isTalkGate,talkArea,talkCalendar} from './routine-times.mjs';
 // The weekly check-in's own day and time, for Settings > Routine times (routine-times.mjs).
@@ -300,7 +301,7 @@ export class QueryService {
     // routines that run beside them (NativeScheduler.recordKinds). Until 6 October 2026 only
     // Hermes' were listed, so a watch or radar routine could be neither seen nor paused.
     // The routines a first goal started say in a sentence what they do (starting-routines.mjs).
-    if(table==='jobs'&&this.nativeHermesHome){if(!this.snapshotDepth)this.store.scan();const what=new Map([...(readMachineRecord(this.store)?.jobs||[]),...readNotebookRoutines(this.store).jobs].filter(j=>j.what).map(j=>[j.id,j.what]));return [...nativeJobs(this.nativeHermesHome,this.store.device).map(j=>({...j,...(what.get(j.id)?{what:what.get(j.id)}:{}),...coachRoutineTimes(j,this.store.root),...talkRow(j,this.store.root)})),...this.store.list('jobs').filter(j=>NativeScheduler.recordKinds.includes(j.kind))];}
+    if(table==='jobs'&&this.nativeHermesHome){if(!this.snapshotDepth)this.store.scan();const what=new Map([...(readMachineRecord(this.store)?.jobs||[]),...readNotebookRoutines(this.store).jobs].filter(j=>j.what).map(j=>[j.id,j.what])),missed=missedRuns(this.store);return [...nativeJobs(this.nativeHermesHome,this.store.device).map(j=>({...j,...(what.get(j.id)?{what:what.get(j.id)}:{}),...coachRoutineTimes(j,this.store.root),...talkRow(j,this.store.root),...(missed[j.id]?{missed_at:missed[j.id]}:{})})),...this.store.list('jobs').filter(j=>NativeScheduler.recordKinds.includes(j.kind))];}
     if(this.nativeHermesHome&&['goals','forecasts','work_items'].includes(table)){
      const cards=nativeCardRows(this.store,table);
      if(table!=='work_items')return cards;

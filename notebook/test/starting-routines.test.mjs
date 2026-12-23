@@ -1,11 +1,11 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {isolatedEnv} from './isolated-env.mjs';
-import {fileURLToPath} from 'node:url';import {execFileSync,spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';import {execFileSync,spawn,spawnSync} from 'node:child_process';
 import {Store} from '../core/records/store.mjs';import {checkConnections,CONNECTIONS} from '../core/connection-check.mjs';import {NativeScheduler,routinesOnId} from '../core/native-scheduler.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {finalReply,stripFallbackLine,saveRoutineResults,RESULTS_FOLDER,STARTING_ROUTINES,routineFiles,prepareCheckIn,coachRoutineTimes} from '../core/starting-routines.mjs';import {QueryService} from '../core/query.mjs';
 import {withTimezone} from '../core/hermes-config.mjs';
 import {routineRow,scheduleWords} from '../ui/src/local/routine-row.mjs';
-import {checkRoutines} from '../core/routine-check.mjs';import {readNotices} from '../core/notices.mjs';
+import {scrubCredentials} from '../core/runtime.mjs';import {checkRoutines} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';import {readNotices} from '../core/notices.mjs';
 
 const temporary=(t,name)=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-'+name+'-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;};
 const python=process.env.GODSPEED_TEST_PYTHON||(process.platform==='win32'?'python':'python3');
@@ -379,17 +379,15 @@ test('a routine\'s note never holds a Hermes trailer, and one that is only a tra
  assert.equal(finalReply(agentRun('\u{1f527} Auto-repaired tool name: \'a\' -> \'b\'\nThree findings are new.')),'Three findings are new.');
 });
 
-// 9 October 2026, the same run: the morning choice ran out of time, and a work item failed its
-// check; both reached nobody but the Routines list. Each now says so in one line, the way any of
-// the daily round's lines reaches the person, and the Routines list still says the run failed.
-test('a daily round that went wrong tells the person in one line, once a day, and the Routines list says it failed',{skip:(!havePython||!bash)&&'no Python or bash here'},t=>{
+// A daily round that went wrong prints nothing for the chat (#1618): the Routines list says the run failed,
+// and one repair item in the notebook carries its sentence and what the program said last.
+test('a daily round that went wrong prints nothing, the Routines list says it failed and one repair item holds why',{skip:(!havePython||!bash)&&'no Python or bash here'},t=>{
  const {root,home}=scriptFixture(t),fake=path.join(root,'.fake-assistant');fs.mkdirSync(fake,{recursive:true});
  // An assistant that stops before writing anything, as the free model did after 25 minutes.
  fs.writeFileSync(path.join(fake,'hermes'),'#!/usr/bin/env bash\ncat >/dev/null\necho "Upstream idle timeout exceeded" >&2\nexit 1\n',{mode:0o755});
  const settings=path.join(home,'scripts','godspeed-routines.json');fs.writeFileSync(settings,JSON.stringify({...JSON.parse(fs.readFileSync(settings,'utf8')),hermes:path.join(fake,'hermes')}));
  const run=runScript(home,'godspeed-daily-round-choose.py');
- assert.equal(run.status,0,run.stderr);
- assert.equal(run.stdout.trim(),'This morning\'s daily round did not finish, so nothing was decided today.');
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'','nothing for the chat');
  const status=JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8'));
  assert.equal(status.decide.failed,'This morning\'s daily round did not finish, so nothing was decided today.');
  // Hermes records the run as having worked; the row says it failed, with the same sentence.
@@ -397,12 +395,12 @@ test('a daily round that went wrong tells the person in one line, once a day, an
  const query=new QueryService(new Store(root));query.nativeHermesHome=home;
  const row=routineRow(query.rows('jobs').find(j=>j.id==='choose'),{timeZone:'Europe/Berlin'});
  assert.match(row.last,/and it failed: This morning's daily round did not finish, so nothing was decided today\.$/);
- // On a computer the line becomes a note in "From your routines", like any other line.
- const store=new Store(root,{device:'pc'}),jobs=[{id:'choose',name:'Daily round: choose today\'s work',deliver:'local'}];
- saveRoutineResults(store,{home,jobs});output(home,'choose','2099-01-01_05-30-00.md',scriptRun(run.stdout.trim()));
- assert.deepEqual(saveRoutineResults(store,{home,jobs}).map(n=>n.content),['This morning\'s daily round did not finish, so nothing was decided today.']);
- // A second run the same day that fails the same way says nothing new, and the row still says it failed.
+ const items=()=>new Store(root).list('work_items').filter(w=>w.kind==='repair'),[item]=items();
+ assert.equal(item.title,'The routine "Daily round: choose today\'s work" failed');assert.match(item.error,/^This morning's daily round did not finish, so nothing was decided today\. \S/,'the sentence, then the technical words');
+ assert.equal(item.state,'needs_review');assert.equal(item.routine,'decide');
+ // A second run that fails is the same spell, and the row still says it failed.
  const again=runScript(home,'godspeed-daily-round-choose.py');assert.equal(again.status,0,again.stderr);assert.equal(again.stdout,'');
+ assert.deepEqual(items().map(w=>w.id),[item.id]);
  assert.match(routineRow(query.rows('jobs').find(j=>j.id==='choose'),{timeZone:'Europe/Berlin'}).last,/and it failed: /);
  // A row whose run is not the one that wrote the record (an old failure) is Hermes' own.
  jobsFile(home,[{id:'choose',name:'Daily round: choose today\'s work',script:'godspeed-daily-round-choose.py',last_run_at:'2026-01-01T05:30:00+01:00',last_status:'ok'}]);
@@ -425,12 +423,12 @@ test('a daily round that went wrong leaves no proof that its promise was kept',{
  fs.writeFileSync(path.join(fake,'hermes'),'#!/usr/bin/env bash\ncat >/dev/null\necho "Upstream idle timeout exceeded" >&2\nexit 1\n',{mode:0o755});
  const settings=path.join(home,'scripts','godspeed-routines.json');fs.writeFileSync(settings,JSON.stringify({...JSON.parse(fs.readFileSync(settings,'utf8')),hermes:path.join(fake,'hermes')}));
  const run=runScript(home,'godspeed-daily-round-choose.py');
- assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/did not finish/);
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'');
  assert.equal(fs.existsSync(path.join(root,'routines','ran','decide.txt')),false);
 });
 
-test('a piece of the daily round\'s work that failed its check is said in one line',{skip:!havePython&&'no Python here'},t=>{
- const {home}=scriptFixture(t);
+test('a piece of the daily round\'s work that failed its check is kept for repair and not said',{skip:!havePython&&'no Python here'},t=>{
+ const {root,home}=scriptFixture(t);
  // mc-work-run's own log lines (tools/mc-work-run), as the routine reads them.
  const log=['08:00:01Z W-1 taken (learn): How do people who reached two new clients get there?','  verified: no','08:04:00Z W-1 attempted, not verified (verify exit 2)','08:04:02Z W-2 taken (make): Draft the pitch email','08:05:00Z W-2 failed: the assistant ended (exit 1) without a RESULT line','08:06:00Z W-3 taken (make): Write the price list','08:07:00Z W-3 verified','08:07:01Z run end: 3 taken, 2 attempted, 1 verified'].join('\n');
  const code=`import sys,json,types;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
@@ -441,28 +439,53 @@ print(json.dumps(g.work(g.config())))`;
  // Exit 4: mc-work-run's own code since 11 October 2026 for a run in which an assistant did not finish (W-2 here).
  const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:log,encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);
- assert.deepEqual(JSON.parse(run.stdout).split('\n'),['Today\'s work did not pass its check, so it is not done yet: "How do people who reached two new clients get there?".','Today\'s work could not be finished, so it is not done yet: "Draft the pitch email".']);
- const status=JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8'));assert.match(status.work.failed,/did not pass its check/);assert.equal(status.work.failure_streak,1);
- // Exit 1 to 3 is a run that never started, and says only that.
+ assert.equal(JSON.parse(run.stdout),'');
+ const status=JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8'));assert.equal(status.work.failure_streak,1);
+ assert.equal(status.work.failed,'Today\'s work did not pass its check, so it is not done yet: "How do people who reached two new clients get there?". Today\'s work could not be finished, so it is not done yet: "Draft the pitch email".');
+ const items=()=>new Store(root).list('work_items').filter(w=>w.kind==='repair');
+ assert.equal(items().length,1);assert.equal(items()[0].error,status.work.failed);assert.equal(items()[0].title,'The routine "Daily round: do the work" failed');
+ // Exit 1 to 3 is a run that never started: the same spell.
  const never=spawnSync(python,['-c',code.replace('returncode=4','returncode=1')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:isolatedEnv(home)});
- assert.equal(never.status,0,never.stderr);assert.equal(JSON.parse(never.stdout),'The daily round\'s work could not start today.');
+ assert.equal(never.status,0,never.stderr);assert.equal(JSON.parse(never.stdout),'');assert.equal(items().length,1);
  assert.equal(JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8')).work.failure_streak,2);
  const recovered=spawnSync(python,['-c',code.replace('returncode=4','returncode=0')],{cwd:path.join(home,'scripts'),input:'',encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(recovered.status,0,recovered.stderr);assert.equal(JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8')).work.failure_streak,0);
+ assert.deepEqual(items().map(w=>w.state),['verified'],'the first good run closes it at once');
 });
 
-test('an upgraded failed work sidecar reaches the routine-health notice on its next failure',{skip:!havePython&&'no Python here'},t=>{
+// The last line a program printed goes to the Routines list, the repair item and the chat's AI (review of #1664).
+test('a credential a program printed is replaced before it is recorded, just as the notebook replaces one',{skip:!havePython&&'no Python here'},t=>{
+ const {home}=scriptFixture(t),lines=['HTTP 401 api_key=sk-or-v1-madeupmadeupmadeup123','Authorization: Bearer madeup.madeup','"token": "madeup", tries: 3','refused sk-madeup-12345678 for this account','session madeup0123456789madeup0123456789 ended','HTTP 503: no answer'];
+ const code=`import sys,json,types;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
+import godspeed_routines as g
+said=[]
+for line in json.load(sys.stdin):
+    g.went_wrong(g.config(),"work","It did not finish.",types.SimpleNamespace(stderr=line,stdout=""))
+    said.append(json.load(open(g.os.path.join(g.config()["home"],g.STATUS),encoding="utf-8"))["work"]["detail"])
+print(json.dumps(said))`;
+ const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:JSON.stringify(lines),encoding:'utf8',env:isolatedEnv(home)});
+ assert.equal(run.status,0,run.stderr);assert.deepEqual(JSON.parse(run.stdout),lines.map(line=>scrubCredentials(line)));
+ assert.doesNotMatch(run.stdout+run.stderr,/madeup/);assert.equal(JSON.parse(run.stdout).at(-1),'HTTP 503: no answer');
+});
+
+test('a failed work run from before the upgrade and the next failure share one repair item, whoever files it',{skip:!havePython&&'no Python here'},t=>{
  const {root,home}=scriptFixture(t),fake=path.join(root,'.fake-tools');fs.mkdirSync(fake,{recursive:true});
  fs.writeFileSync(path.join(home,'godspeed-routines-status.json'),JSON.stringify({work:{failed:'The previous work run did not finish.',at:'2026-11-04T16:00:00Z'}}));
  fs.writeFileSync(path.join(fake,'mc-work-run'),'#!/bin/sh\nexit 1\n',{mode:0o755});
  const settings=path.join(home,'scripts','godspeed-routines.json');fs.writeFileSync(settings,JSON.stringify({...JSON.parse(fs.readFileSync(settings,'utf8')),tools:fake}));
  const run=runScript(home,'godspeed-daily-round-work.py',{GODSPEED_TODAY:'2026-11-05'});
- assert.equal(run.status,0,run.stderr);assert.match(run.stdout,/The daily round's work could not start today/);
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'');
  const status=JSON.parse(fs.readFileSync(path.join(home,'godspeed-routines-status.json'),'utf8')).work;
- assert.equal(status.failure_streak,2);
+ assert.equal(status.failure_streak,2);assert.equal(status.failing_since,'2026-11-04T16:00:00Z');
  const store=new Store(root,{device:'pc'}),job={id:'work',name:'Daily round: do the work',enabled:true,script:'godspeed-daily-round-work.py',schedule:{kind:'cron',expr:'0 10,16 * * *'},created_at:'2026-11-01T00:00:00Z',last_run_at:status.at,last_status:'ok',next_run_at:'2026-11-06T10:00:00Z'};
+ const items=()=>store.list('work_items').filter(w=>w.kind==='repair'),filed=items();
+ assert.equal(filed.length,1,'the script files it');
  checkRoutines({store,home,day:'2026-11-05',timezone:'UTC',now:()=>new Date('2026-11-05T17:00:00Z'),jobs:[job]});
- assert.match(readNotices(store)[0].text,/"Daily round: do the work" failed its last two runs: The daily round's work could not start today/);
+ assert.deepEqual(items().map(w=>w.id),filed.map(w=>w.id),'the daily check finds that item');assert.equal(readNotices(store).length,0);
+ // Without the script's item the check files the very same one, from the recorded status.
+ const other=new Store(scriptFixture(t).root,{device:'pc'});
+ checkRoutines({store:other,home,day:'2026-11-05',timezone:'UTC',now:()=>new Date('2026-11-05T17:00:00Z'),jobs:[job]});
+ assert.deepEqual(other.list('work_items').filter(w=>w.kind==='repair').map(w=>[w.id,w.title,w.error]),filed.map(w=>[w.id,w.title,w.error]));
 });
 
 test('a failed daily connection check leaves what it queued unsaid, and a timeout is a failure too',{skip:!havePython&&'no Python here'},t=>{
@@ -548,8 +571,7 @@ test('Settings > Routines gives the coach routines their real rhythm, not the 15
 });
 
 // The nightly goal research: the routine's script runs the original mc-research with the
-// two-hour budget on the reader's date, says nothing on a normal night, and says one line when
-// it could not start (here a stand-in mc-research that records how it was called).
+// two-hour budget on the reader's date and says nothing, also when it could not start (here a stand-in mc-research that records how it was called).
 test('the nightly goal research runs mc-research with a two-hour budget and says nothing on a normal night',{skip:(!havePython||!bash)&&'no Python or bash here'},t=>{
  const {root,home}=scriptFixture(t),fake=path.join(root,'.fake-tools');fs.mkdirSync(fake,{recursive:true});
  const log=path.join(root,'research-call.txt').replaceAll(path.sep,'/');
@@ -560,12 +582,12 @@ test('the nightly goal research runs mc-research with a two-hour budget and says
  const call=fs.readFileSync(log,'utf8');
  assert.match(call,/--budget-minutes 120/);assert.match(call,new RegExp('--date '+berlinDay));
  fs.writeFileSync(path.join(fake,'mc-research'),'#!/usr/bin/env bash\necho "mc-research: I could not find your mission control" >&2\nexit 2\n',{mode:0o755});
- assert.match(runScript(home,'godspeed-goal-research.py').stdout,/could not start tonight/);
+ assert.equal(runScript(home,'godspeed-goal-research.py').stdout,'');
 });
 
 // Coaching talks prepared the night before (18 October 2026): the routine's script runs mc-coach-prep
 // with a two-hour budget on the reader's date and says nothing, also when a talk could not be
-// prepared (the Routines list shows that run as failed); only a run that could not start is said.
+// prepared or the run could not start (the Routines list shows that run as failed).
 test('the coaching talk preparation runs mc-coach-prep with a two-hour budget and says nothing',{skip:(!havePython||!bash)&&'no Python or bash here'},t=>{
  const {root,home}=scriptFixture(t),fake=path.join(root,'.fake-tools');fs.mkdirSync(fake,{recursive:true});
  const log=path.join(root,'prep-call.txt').replaceAll(path.sep,'/');
@@ -583,7 +605,48 @@ test('the coaching talk preparation runs mc-coach-prep with a two-hour budget an
  assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'','a talk that could not be prepared opens from its brief; nothing is sent');
  assert.match(status().failed,/could not be prepared ahead/);
  tool('echo "mc-coach-prep: the coach (godspeed-coach) is not installed" >&2\nexit 3\n');
- assert.match(runScript(home,'godspeed-coach-prep.py').stdout,/could not start tonight/);
+ assert.equal(runScript(home,'godspeed-coach-prep.py').stdout,'');assert.match(status().failed,/could not start tonight/);assert.match(status().detail,/is not installed/);
+});
+
+// THE AI DOWN FROM 03:00 TO 10:00 (#1618's acceptance). The three starting routines that need it run and
+// fail, with a stand-in for each of the mission control's programs saying what the real one says then, and
+// so does a routine only Hermes knows. The chat gets one thing: the request only the person can act on.
+test('a morning without AI prints nothing for the chat and files one repair item per failing routine',{skip:(!havePython||!bash)&&'no Python or bash here'},async t=>{
+ const {root,home}=scriptFixture(t),fake=path.join(root,'.fake-tools');fs.mkdirSync(fake,{recursive:true});
+ const settings=path.join(home,'scripts','godspeed-routines.json');fs.writeFileSync(settings,JSON.stringify({...JSON.parse(fs.readFileSync(settings,'utf8')),tools:fake}));
+ const tool=(name,body)=>fs.writeFileSync(path.join(fake,name),'#!/usr/bin/env bash\n'+body,{mode:0o755});
+ const down=()=>{tool('mc-coach-prep','echo "weekly-check-in: NOT PREPARED"\nexit 1\n');tool('mc-decide','echo "HTTP 503: no answer" >&2\nexit 1\n');tool('mc-work-run','echo "10:00:01Z W-1 taken (make): Write the price list"\necho "10:00:09Z W-1 failed: HTTP 503"\nexit 4\n');};
+ const scripts={'coach-prep':'godspeed-coach-prep.py',choose:'godspeed-daily-round-choose.py',work:'godspeed-daily-round-work.py'};
+ const morning=()=>{for(const name of Object.values(scripts)){const run=runScript(home,name);assert.equal(run.status,0,run.stderr);assert.equal(run.stdout,'',name);}};
+ const store=new Store(root,{device:'pc'}),items=()=>store.list('work_items').filter(w=>w.kind==='repair');
+ const at=(hours=0)=>new Date(Date.now()+hours*3600000).toISOString();
+ const jobs=(own={})=>[...Object.entries(scripts).map(([id,script])=>({id,name:'Routine '+id,script,last_status:'ok'})),{id:'own',name:'Routine own',last_status:'error',last_error:'RuntimeError: HTTP 503',failure_streak:2,...own}].map(j=>({enabled:true,schedule:{kind:'interval',minutes:1440},created_at:at(-900),last_run_at:at(),next_run_at:at(24),...j}));
+ const check=(probe,list)=>runConnectionCheck({root,home,env:{},probes:{ai:async()=>probe},jobs:list});
+ down();jobsFile(home,jobs());morning();
+ assert.deepEqual(items().map(w=>w.job_id).sort(),['choose','coach-prep','work'],'each script files its own');
+ await check({set_up:true,ok:false,kind:'other'},jobs());
+ assert.deepEqual(items().map(w=>w.title).sort(),['choose','coach-prep','own','work'].map(id=>'The routine "Routine '+id+'" failed'));
+ assert.deepEqual(readNotices(store),[],'an AI that is only down is nobody\'s to fix');
+ // The next look finds a refused sign-in: one request, and still one item for each routine.
+ morning();await check({set_up:true,ok:false,kind:'sign-in'},jobs());await check({set_up:true,ok:false,kind:'sign-in'},jobs());
+ assert.equal(readNotices(store).length,1);assert.doesNotMatch(readNotices(store)[0].text,/routine .* failed/i);
+ assert.equal(items().length,4);
+ // The AI answers again: a good run closes each.
+ tool('mc-coach-prep','exit 0\n');tool('mc-work-run','exit 0\n');
+ tool('mc-decide','mkdir -p "$2/routines/next-action/$4"\nprintf "# Decision\\n\\n## For you today\\n\\nNothing.\\n" >"$2/routines/next-action/$4/decision.md"\n');
+ morning();await check({set_up:true,ok:true},jobs({last_status:'ok',last_run_at:at(1)}));
+ assert.deepEqual(items().map(w=>w.state),Array(4).fill('verified'));assert.equal(readNotices(store).length,1);
+});
+
+test('a script whose repair item could not be saved leaves it to the daily check, and two at once file one',{skip:!havePython&&'no Python here'},async t=>{
+ const {root,home}=scriptFixture(t),settings=path.join(home,'scripts','godspeed-routines.json'),config=JSON.parse(fs.readFileSync(settings,'utf8')),fails=path.join(root,'fails.mjs');
+ fs.writeFileSync(fails,"console.error('Workspace is being written by another process');process.exit(1);\n");fs.writeFileSync(settings,JSON.stringify({...config,reports:fails}));
+ const run=spawnSync(python,['-c','import sys;sys.path.insert(0,sys.argv[1]);import godspeed_routines as g;print(repr(g.went_wrong(g.config(),"decide","Made-up failure.")))',path.join(home,'scripts')],{encoding:'utf8',env:isolatedEnv(home)});
+ assert.equal(run.status,0,run.stderr);assert.equal(run.stdout.trim(),"''");assert.match(run.stderr,/left to the daily connection check: Workspace is being written/);
+ const items=()=>new Store(root).list('work_items').filter(w=>w.kind==='repair');assert.equal(items().length,0);
+ const repair=()=>new Promise(resolve=>{const child=spawn(process.execPath,[config.reports,'repair','--routine','decide','--godspeed',root,'--home',home],{stdio:['pipe','ignore','inherit'],windowsHide:true});child.stdin.end();child.on('close',resolve);});
+ assert.deepEqual(await Promise.all([repair(),repair(),repair()]),[0,0,0]);
+ assert.deepEqual(items().map(w=>w.error),['Made-up failure.']);
 });
 
 test('every routine wrapper the notebook writes names a routine the Python runner dispatches',{skip:!havePython&&'no Python here'},t=>{

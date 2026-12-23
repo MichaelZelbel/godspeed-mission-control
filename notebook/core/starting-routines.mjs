@@ -11,7 +11,7 @@ import {TALK_PROMPT,NOTEBOOK_TALK_JOB,NOTEBOOK_TICK_JOB,TALK_JOB,TICK_JOB} from 
 import {SWITCHABLE_NOTEBOOK_ROUTINES,CHAT_TIDY_JOB,CHAT_TIDY_SCRIPT,BRIEF_JOB,BRIEF_SCRIPT,BRIEF_COLLECT_JOB,BRIEF_COLLECT_SCRIPT,BRIEF_MISSES_JOB,BRIEF_MISSES_SCRIPT,NOTICES_JOB,NOTICES_SCRIPT,BRIEF_DELIVERY_JOB,BRIEF_DELIVERY_SCRIPT,EVENING_CHECK_JOB,EVENING_CHECK_SCRIPT} from './notebook-routines.mjs';
 import {CONNECTION_NOTICE_PREFIX} from './connection-names.mjs';
 import {NOTICES_FILE} from './notices.mjs';
-import {hermesPython} from './runtime.mjs';
+import {hermesPython,scrubCredentials} from './runtime.mjs';
 import {adoptedMissionControl} from './starter-workspace.mjs';
 
 // The routines a reader's first goal starts (Teach It Once, Chapters 3, 5, 8, 24, 25 and 30): the
@@ -264,21 +264,28 @@ export function finalReply(text){
  return reply;
 }
 
-// A daily-round routine that went wrong prints its one sentence for the person like any other line
-// (godspeed_routines.py, tell), so Hermes records the run as having worked. Its own record beside
-// Hermes' says it failed, and Settings > Routines says so: {last_status, last_error} for the row
-// of that run, with its consecutive-failure count for the daily connection check, {} otherwise.
-// Only the record written by that very run counts.
+// A starting routine that went wrong prints nothing (godspeed_routines.py, went_wrong), so Hermes records
+// the run as having worked. Its own record beside Hermes' says it failed, and Settings > Routines says so:
+// {last_status, last_error} for the row of that run, with its count of failures in a row and the start of
+// that row of failures for the daily connection check, {} otherwise. Only the record written by that very
+// run counts.
 export const ROUTINE_STATUS='godspeed-routines-status.json';
-// The morning brief that could not be written delivers the sentence that says so, so Hermes records the
-// run as ok; its script keeps it as failed under "brief" (godspeed_routines.py brief, ticket 17).
+// What a routine's script recorded of its last run, or null. A failure comes with its start (a record from
+// before 23 December 2026 has none: its own time) and `error`, its sentence first and then the technical words,
+// without credentials: older records hold a program's last line as it was printed.
+export function recordedRun(home,key){
+ let status;try{status=JSON.parse(fs.readFileSync(path.join(home,ROUTINE_STATUS),'utf8'))?.[key];}catch{}
+ if(!status||typeof status!=='object')return null;
+ return status.failed?{...status,failing_since:status.failing_since||status.at,error:[status.failed,scrubCredentials(status.detail)].filter(Boolean).join('\n').slice(0,500)}:status;
+}
+// The morning brief on which nothing could go out prints nothing either, so Hermes records the run as ok;
+// its script keeps it as failed under "brief" (godspeed_routines.py brief, ticket 17).
 const STATUS_KEPT=[...STARTING_ROUTINES,{key:'brief',script:BRIEF_SCRIPT}];
 export function routineStatus(home,job){
  const routine=STATUS_KEPT.find(r=>r.script===job?.script);if(!routine||!job.last_run_at)return {};
- let status;try{status=JSON.parse(fs.readFileSync(path.join(home,ROUTINE_STATUS),'utf8'))?.[routine.key];}catch{return {};}
- const ran=Date.parse(job.last_run_at),at=Date.parse(status?.at);
+ const status=recordedRun(home,routine.key),ran=Date.parse(job.last_run_at),at=Date.parse(status?.at);
  if(!status?.failed||!Number.isFinite(ran)||!Number.isFinite(at)||Math.abs(ran-at)>10*60000)return {};
- return {last_status:'error',last_error:String(status.failed).slice(0,500),failure_streak:Number.isInteger(status.failure_streak)&&status.failure_streak>0?status.failure_streak:0};
+ return {last_status:'error',last_error:status.error,failure_streak:Number.isInteger(status.failure_streak)&&status.failure_streak>0?status.failure_streak:0,failing_since:status.failing_since};
 }
 const runWords=(day,time)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(day+'T00:00:00Z'))+', '+time.slice(0,5).replace('-',':');
 
