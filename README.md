@@ -33,8 +33,8 @@ Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Worko
 ## New in 2.0.4
 
 - **Remember what you said** works again in a notebook with many saved facts, where it had failed every night. The messages that waited are read over the next nights, oldest first.
-- The nightly routines wait their turn when Godspeed is saving something else at that moment, instead of failing.
-- The assistant's own update at 04:15 waits while one of your scheduled jobs runs or is about to. When a new version of it does not work and the earlier one is put back, you see it under the bell in your notebook, not in your chat.
+- **Remember what you said**, **Nightly day log** and **Now note** wait up to a minute when Godspeed is saving something else at that moment, instead of failing at once.
+- The assistant's own update at 04:15 waits for the next night when a job you gave your assistant for a fixed time is running or starts within the hour. After seven such nights it goes ahead, unless one is running. Godspeed's own routines, such as the morning briefing and the day log, do not hold it up. When a new version of it does not work and the earlier one is put back, you see it under the bell in your notebook, not in your chat.
 - Telegram stays quiet when the assistant restarts, now also on a computer without Docker.
 - A scheduled message no longer starts with a technical line about a backup AI.
 
