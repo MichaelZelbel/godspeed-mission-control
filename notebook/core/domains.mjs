@@ -32,6 +32,7 @@ import {draftEvent} from './draft-event.mjs';
 import {draftChatMoments} from './chat-moments.mjs';
 import {momentDates} from './timestamps.mjs';
 import {NOTE_TYPES,processNote} from './proposals.mjs';
+import {applyNoteFacts,importSubjects,noteFactsRequest,noteWasCut,proposedFacts,readNoteFacts} from './note-facts.mjs';
 import {NoteProcessing,PIPELINE,contentFingerprint,skipsProcessing} from './processing.mjs';
 import {WITHDRAWN} from './review-sources.mjs';
 import {screenSuggestions,knownRecords,logFiltered} from './suggestion-filter.mjs';
@@ -182,6 +183,8 @@ export function weekNotes(notes){
 export const AI_DISPATCH=Object.freeze({
   ...Object.fromEntries(NOTEBOOK_CHAT_FUNCTIONS.map(name=>[name,true])),'draft-event':true,'draft-chat-moments':true,
   'process-note':true,'generate-profile-suggestions':true,'enrich-people':true,
+  // Import from a note: the reading asks the AI, the saving never does (core/note-facts.mjs).
+  'preview-note-facts':true,
   'extract-moment-profile':true,'analyze-media':true,'analyze-pdf':true,
   'classify-profile-fact':true,'generate_collection_schema':true,'weekly-review':true,
   'generate-group-briefing':true,'suggest-group-members':true,'suggest-group-next-step':true,
@@ -194,6 +197,7 @@ export const AI_DISPATCH=Object.freeze({
   'retrieve-memory':false,'import-goal-files':false,'personal-operation':false,
   'addon-deadlines':false,'get-graph-data':false,'find-connections':false,
   'suggest-connections':false,'compute-connections':false,'normalize-profile':false,
+  'import-note-facts':false,
   'quick-capture':false,'link-note':false,'merge-contacts':false,'profile-lint':false,
   'review-queue-bulk':false,'sweep-note-processing':false,
   'ensure-token-allowance':false,'moderate-content':false,
@@ -686,6 +690,26 @@ export class Domains {
         const kept=new Review(this).apply(review);return {ok:true,review:kept};
       }
       throw new Error('Unsupported profile operation');
+    }
+    // "Import from a note" on a person's page (core/note-facts.mjs). Reading one chosen note is a
+    // preview and writes nothing; saving writes only what the owner ticked and asks no AI.
+    if (name === 'preview-note-facts') {
+      if (!this.provider) throw new Error(NO_AI_ANALYSIS);
+      const {person, note} = importSubjects(this.query, input), fields = fieldList(this.store.root);
+      const today = new Intl.DateTimeFormat('en-CA', {timeZone: this.query.rows('profiles')[0]?.timezone || 'UTC'}).format(new Date());
+      const shaped = readNoteFacts(await this.provider(noteFactsRequest(this.query, this.store, note, person, {today})), {note, person, fields, today});
+      // A note longer than the model is given says so on the screen, so a short list of facts from
+      // a very long note is not read as "that is all this note says".
+      return {note: {id: note.id, title: note.title, fingerprint: contentFingerprint(note), truncated: noteWasCut(note)}, person: {id: person.id, name: person.name},
+        ...proposedFacts(this.query, {note, person, shaped, fields})};
+    }
+    if (name === 'import-note-facts') {
+      // One transaction over the lot: everything is checked against the records as they are now and
+      // then written together, so a stale selection leaves nothing half-saved behind.
+      return this.store.transaction(view => {
+        const query = new QueryService(view);
+        return applyNoteFacts(Object.assign(Object.create(Object.getPrototypeOf(this)), this, {store: view, query}), input);
+      });
     }
     if (['quick-capture','link-note'].includes(name)) {
       const folder=input.folder_path||'',tags=input.tags||[],related=input.related||[];
