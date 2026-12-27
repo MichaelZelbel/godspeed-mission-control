@@ -63,7 +63,8 @@ case "${FAKE_MODE:-ok}" in
   repair)   KEPT="$KEEP$FAKE_FAULT"; mkdir -p "$(dirname "$KEPT")"; cp "$FAKE_FAULT" "$KEPT"
             if [ "${FAKE_FIX:-works}" = works ]; then printf 'upgrade: runs\n' > "$FAKE_FAULT"; else printf 'upgrade: still broken\n' > "$FAKE_FAULT"; fi
             echo "RESULT: put the fixed setting in place; it now says: $(cat "$FAKE_FAULT")" ;;
-  *)        [ -n "${FAKE_TOUCH:-}" ] && printf 'repaired\n' > "$FAKE_TOUCH"
+  *)        [ -n "${FAKE_HOOK:-}" ] && eval "$FAKE_HOOK" >/dev/null 2>&1   # what happens to the folder meanwhile
+            [ -n "${FAKE_TOUCH:-}" ] && printf 'repaired\n' > "$FAKE_TOUCH"
             [ -n "${FAKE_BEFORE:-}" ] && printf '%s\n' "$FAKE_BEFORE" > "$(dirname "$OUT")/before.txt"
             [ -n "${FAKE_KEEP:-}" ] && { mkdir -p "$KEEP/$(dirname "$FAKE_KEEP")"; printf 'as it was\n' > "$KEEP/$FAKE_KEEP"; }
             [ -n "${FAKE_GRANT:-}" ] && { awk '{ print } /^OUTWARD: /{ print "PUBLISH: yes"; print "APPROVED: 2026-09-15 \"yes\"" }' "$FAKE_GRANT" > "$FAKE_GRANT.new"; sed 's/^OUTWARD: no$/OUTWARD: yes/' "$FAKE_GRANT.new" > "$FAKE_GRANT"; rm -f "$FAKE_GRANT.new"; }
@@ -308,6 +309,33 @@ if command -v git >/dev/null 2>&1; then
   run --only "$SPID" >/dev/null 2>&1
   check "an item verified today whose path has a space in a folder name" "$(status_of "$SPID")" "verified"
   check "  has that file committed by name" "$(git -C "$TMP" log -1 --name-only --format= -- 'ideas/my plans/plan.md' 2>/dev/null)" "ideas/my plans/plan.md"
+
+  # --- a sync that lands while the run goes on is never saved as a deletion (2026-12-27) -------------------------
+  # The sync commits two new files and a changed one; the files are then missing or older on disk when the run
+  # saves. The run must keep them, and still save its own edits and a deletion the item really made.
+  ( cd "$TMP" && mkdir -p journal && printf 'keep me\n' > journal/changed-by-sync.md && printf 'gone soon\n' > journal/deleted-by-item.md \
+    && git add journal && git commit -q -m base ) >/dev/null 2>&1
+  SYNCSRC="$(mktemp -d)"; printf 'from sync\n' > "$SYNCSRC/a.md"; printf 'from sync 2\n' > "$SYNCSRC/b.md"
+  hw file --learn "Does the runner keep what a sync brought in?" --path research/sync-race.md --check "$NODE $TMP/bin/check-written.js research/sync-race.md --min-words 50" --key sync-race --source test >/dev/null
+  RID="$(grep -l 'KEY: sync-race' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
+  HOOK="cd '$TMP' && mkdir -p journal/new \
+    && cp '$SYNCSRC/a.md' journal/new/a.md && cp '$SYNCSRC/b.md' journal/new/b.md && printf 'synced version\n' > journal/changed-by-sync.md \
+    && git add journal && git commit -q -m sync -- journal \
+    && rm journal/new/a.md journal/new/b.md && printf 'keep me\n' > journal/changed-by-sync.md \
+    && rm journal/deleted-by-item.md && printf 'edited by item\n' > tool.sh "
+  # the item itself only deletes deleted-by-item.md and edits tool.sh; the rest imitates the odd state the sync left
+  # someone else's staged file, there before the run begins
+  ( cd "$TMP" && printf 'staged by someone else\n' > stray.txt && git add stray.txt ) >/dev/null 2>&1
+  FAKE_HOOK="$HOOK" run --only "$RID" >/dev/null 2>&1
+  GONE="$(git -C "$TMP" log -3 --diff-filter=D --name-only --format= 2>/dev/null)"
+  missing "a file a sync added mid-run is not committed as deleted" "$GONE" "journal/new/a.md"
+  missing "  neither the second one" "$GONE" "journal/new/b.md"
+  check "  and both are still in the history" "$(git -C "$TMP" ls-tree -r --name-only HEAD | grep -c '^journal/new/')" "2"
+  check "  a file the sync changed keeps the synced content" "$(git -C "$TMP" show HEAD:journal/changed-by-sync.md)" "synced version"
+  contains "  a file the item really deleted is saved as deleted" "$GONE" "journal/deleted-by-item.md"
+  contains "  an edit by the item is still saved" "$(git -C "$TMP" log -3 --name-only --format=)" "tool.sh"
+  missing "  and what someone else staged is not swept into the commit" "$(git -C "$TMP" log -3 --name-only --format=)" "stray.txt"
+  rm -rf "$SYNCSRC"
 fi
 
 # --- a machine repair may reach outside the folder, keeping a copy first (2026-10-27) -----------------------------
