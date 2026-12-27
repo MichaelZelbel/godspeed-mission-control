@@ -1,11 +1,11 @@
 name: Tag the public server image
 # When a release stops being a pre-release (the release step's promotion marks it Latest), the
-# server image that release was tested with gets two more names: its version (2.0.0) and
-# `stable`. The image is the one the release's stage file names, by digest: it is tagged where it
+# server image that release was tested with gets three more names: its version (2.0.0), `stable`
+# and `latest`. The image is the one the release's stage file names, by digest: it is tagged where it
 # is in the registry, never rebuilt, so the name points at exactly the tested thing.
 #
-# `:latest` of this package is not touched here: today it is the older terminal set-up image
-# (docker.yml), and moving it would change what existing readers pull.
+# `:latest` is the current edition, the one set up through its web page. The older terminal
+# set-up image (docker.yml) has its own name, `first-edition`, and is not touched here.
 #
 # Run by hand for a tag when the event did not fire: Actions, "Tag the public server image", with
 # the release's tag (candidate/2.0.0).
@@ -59,7 +59,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag it with its version and stable
+      - name: Tag it with its version, stable and latest
         env:
           VERSION: ${{ steps.stage.outputs.version }}
           SOURCE: ${{ steps.stage.outputs.image }}
@@ -67,9 +67,9 @@ jobs:
           set -euo pipefail
           # --prefer-index=false copies the manifest as it is. Without it buildx wraps a single image in a new
           # index with a digest of its own, and the check below refused 2.0.3 for that (22 December 2026).
-          docker buildx imagetools create --prefer-index=false -t "$IMAGE:$VERSION" -t "$IMAGE:stable" "$SOURCE"
-          for name in "$VERSION" stable; do
+          docker buildx imagetools create --prefer-index=false -t "$IMAGE:$VERSION" -t "$IMAGE:stable" -t "$IMAGE:latest" "$SOURCE"
+          for name in "$VERSION" stable latest; do
             got=$(docker buildx imagetools inspect "$IMAGE:$name" --format '{{.Manifest.Digest}}')
             [ "$got" = "${SOURCE#*@}" ] || { echo "$IMAGE:$name is $got, not ${SOURCE#*@}."; exit 1; }
           done
-          printf 'Tagged `%s` as `%s` and `stable`.\n' "$SOURCE" "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Tagged `%s` as `%s`, `stable` and `latest`.\n' "$SOURCE" "$VERSION" >> "$GITHUB_STEP_SUMMARY"

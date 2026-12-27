@@ -436,7 +436,7 @@ out="$(dlib no-stage 'read_stage; echo notreached')"
 check "a stage file that cannot be read stops the line, nothing changed" bash -c 'grep -q "Could not read which version to install from .*nothing was changed\." <<<"$1" && ! grep -q notreached <<<"$1"' _ "$out"
 out="$(GODSPEED_STAGE_REF='bad ref' dlib clean 'read_stage; echo notreached')"
 check "a stage name that is not a branch or tag is refused" bash -c 'grep -q "GODSPEED_STAGE_REF should be the name of a branch or a tag" <<<"$1" && ! grep -q notreached <<<"$1"' _ "$out"
-check "the compose file runs the image .env names, and still works with no .env" bash -c 'grep -qF "image: \${GODSPEED_DOCKER_IMAGE:-ghcr.io/michaelzelbel/godspeed-mission-control:\${GODSPEED_VERSION:-latest}}" docker/compose.yaml'
+check "the compose file runs the image .env names, and still works with no .env" bash -c 'grep -qF "image: \${GODSPEED_DOCKER_IMAGE:-ghcr.io/michaelzelbel/godspeed-mission-control:\${GODSPEED_VERSION:-first-edition}}" docker/compose.yaml'
 check "the Docker install log is no longer the fixed file in /tmp" bash -c '! grep -q "/tmp/godspeed-docker-install" docker/install.sh && grep -q "mktemp" docker/install.sh'
 
 printf 'ID=ubuntu\nPRETTY_NAME="Ubuntu 24.04.5 LTS"\n' > "$WORK/ubuntu"

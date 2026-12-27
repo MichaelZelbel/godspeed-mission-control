@@ -1,10 +1,12 @@
 # The Docker image: tested on every change that can touch it, published when it passes.
 #
 #   test     builds the image twice and walks the reader's path (docker/test.sh)
-#   publish  main -> :latest and :sha-<commit>; a v* tag -> :<version>. Both
+#   publish  main -> :first-edition and :sha-<commit>; a v* tag -> :<version>. Both
 #            processor kinds (amd64, arm64), signed with a keyless signature, and
 #            scanned for known vulnerabilities (reported, not blocking: most come
 #            from the Hermes base image, which is updated by bumping its pin).
+#            This is the older terminal set-up image. :latest is NOT moved here: it is the
+#            current edition, tagged by tag-public-image.yml when a release goes out.
 name: docker
 
 on:
@@ -72,8 +74,10 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.IMAGE }}
+          # latest=false: a v* tag must not move :latest either (tag-public-image.yml owns it).
+          flavor: latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=first-edition,enable={{is_default_branch}}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -129,9 +133,10 @@ jobs:
         run: docker build --build-arg REVISION="$GITHUB_SHA" -f docker/full-candidate/Dockerfile -t godspeed-full-test .
       - name: Verify packaged server and fresh browser setup
         run: bash docker/full-candidate/test.sh godspeed-full-test
-      # Never :latest. That tag is the stable channel: docker/compose.yaml on main pulls it, so a
-      # preview pushed there reaches every stable reader on their next update (it did, until
-      # 2026-10-06). Only the publish job above, on main, moves :latest.
+      # Never :latest. That tag is the current public edition (tag-public-image.yml moves it with
+      # :stable at a release), so a preview pushed there would reach every reader on their next
+      # pull (it did, until 2026-10-06). Only that workflow moves :latest; the publish job above
+      # moves :first-edition, the older terminal set-up image that docker/compose.yaml pulls.
       - name: Publish the exact tested image
         id: publish-full
         run: |
