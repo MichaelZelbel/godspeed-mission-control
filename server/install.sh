@@ -16,8 +16,8 @@
 #   - installs what the machine is missing (git, curl, xz, jq, the GitHub tool)
 #   - makes a separate account for your assistant, so it is never root
 #   - installs Hermes for that account, tells it where your folder will be,
-#     connects a Telegram bot of yours to it (one token pasted, one "hi" from
-#     your phone; the id is read from the bot's own message log), and installs
+#     connects a Telegram bot of yours to it (one token pasted, one Start press from
+#     your phone on a link with a one-time code; the id is read from the bot's own message log), and installs
 #     its gateway as a system service (root's one job, done once)
 #   - signs Hermes in to your ChatGPT account with a code you type on any device
 #   - fetches your folder from GitHub, or starts a fresh one and creates its
@@ -301,7 +301,7 @@ connect_telegram() {   # $1 env file  $2 owner
   if [ -n "$token" ]; then
     if me="$(telegram_api "$token" getMe)" && printf '%s' "$me" | grep -q '"ok":true'; then
       bot="$(printf '%s' "$me" | jq -r '.result.username // empty')"
-      ok "a bot token is already here: @$bot. What is missing is your first message to it."
+      ok "a bot token is already here: @$bot. What is missing is your Start on its link."
       telegram_hello "$env_file" "$owner" "$token" "$bot"
       return $?
     fi
@@ -1357,8 +1357,8 @@ T
   nohello) cat <<'T'
 
    Your assistant is running, but nobody can talk to it yet: the bot token is
-   here and your first message to the bot never arrived. Write to the bot on
-   Telegram, then paste this one line again; it picks up at that step.
+   here and your Start on the bot's link never arrived. Paste this one line again;
+   it shows a new link, you press Start on it, and it picks up at that step.
 T
   ;;
   *) cat <<'T'
