@@ -122,7 +122,7 @@ export function ChatHistoryDialog({ open, onOpenChange, personId, personName, pe
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto" dirty={running || suggestions.length > 0}>
         <DialogHeader><DialogTitle>Add a chat history with {personName}</DialogTitle></DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">

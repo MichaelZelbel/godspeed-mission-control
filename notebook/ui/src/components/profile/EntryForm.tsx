@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
@@ -73,16 +73,19 @@ export function EntryForm({
   const isCustom = selectedOption === CUSTOM_ENTRY_VALUE;
   const resolvedLabel = editing ? initial?.label ?? "" : isCustom ? customLabel : selectedOption;
 
-  // Reset the add form when the suggestions change or after a save.
+  // Reset the add form when the suggestions change or after a save, but never over words the
+  // person has typed: the list of suggestions can change while they write (28 December 2026).
+  const resetAddForm = () => {
+    setSelectedOption(hasSuggestions ? availableSuggestions[0] : CUSTOM_ENTRY_VALUE);
+    setCustomLabel("");
+    setValue("");
+    setNoteId(null);
+    setNoteTitle(null);
+  };
+  const typedRef = useRef(false);
+  typedRef.current = value.trim() !== "" || customLabel.trim() !== "";
   useEffect(() => {
-    if (!editing) {
-      const next = hasSuggestions ? availableSuggestions[0] : CUSTOM_ENTRY_VALUE;
-      setSelectedOption(next);
-      setCustomLabel("");
-      setValue("");
-      setNoteId(null);
-      setNoteTitle(null);
-    }
+    if (!editing && !typedRef.current) resetAddForm();
   }, [availableSuggestions.length]);
 
   const [saving, setSaving] = useState(false);
@@ -102,6 +105,7 @@ export function EntryForm({
       category_slug: categorySlug,
       valid_from: needsDate ? validFrom : null,
       });
+      if (!editing) resetAddForm();
     } catch (error) {
       setSaveError((error as Error)?.message || "The entry was not saved.");
     } finally {

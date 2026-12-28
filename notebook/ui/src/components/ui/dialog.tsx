@@ -27,14 +27,27 @@ const DialogOverlay = React.forwardRef<
 ));
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+// What a dialog with unsaved words asks before a stray click beside it, or the Escape key, closes it.
+// Until 28 December 2026 that closed it at once and threw away what the person had written. The
+// Close button and the dialog's own Cancel button are a plain choice and do not ask.
+export const LEAVE_UNSAVED_WORDS = "Close without saving? What you wrote will be lost.";
+
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { dirty?: boolean }
+>(({ className, children, dirty = false, onInteractOutside, onEscapeKeyDown, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
+      onInteractOutside={(event) => {
+        onInteractOutside?.(event);
+        if (dirty && !event.defaultPrevented && !window.confirm(LEAVE_UNSAVED_WORDS)) event.preventDefault();
+      }}
+      onEscapeKeyDown={(event) => {
+        onEscapeKeyDown?.(event);
+        if (dirty && !event.defaultPrevented && !window.confirm(LEAVE_UNSAVED_WORDS)) event.preventDefault();
+      }}
       className={cn(
         "fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border bg-background p-6 shadow-lg duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%] sm:rounded-lg",
         className,

@@ -18,6 +18,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { ScopeBadge, SCOPE_OPTIONS } from "@/components/profile/ScopeBadge";
 import { GlobalAIChatFAB } from "@/components/chat/GlobalAIChatFAB";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useRefillWhileClean } from "@/hooks/useRefillWhileClean";
 import { cn } from "@/lib/utils";
 import { BRAIN_PAGE } from "@/lib/brain-page";
 import { PageMarkdown, ShowMore } from "@/components/brain/PageMarkdown";
@@ -154,24 +155,26 @@ function Editor({ target, overview, onClose }: { target: string; overview?: Over
   const invalidate = useInvalidate();
   const item = useQuery({ queryKey: ["identity-item", target], queryFn: () => identity.item(target) });
   const [view, setView] = useState<"edit" | "history">("edit");
-  const [draft, setDraft] = useState<any>(null), [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmRemove, setConfirmRemove] = useState(false);
-  useEffect(() => {
-    if (!item.data) return;
-    const d = item.data;
-    // "Who it is" as flowing paragraphs: the file's fixed line width means nothing on a phone. The
-    // extra instructions exactly as written: they are Markdown, and their lists, code and tables
-    // must come back as they went in.
-    setDraft(d.kind === "who" ? { text: reflow(d.text) } : d.kind === "extra" ? { text: d.text ?? "" } : { ...(d.fields as object) });
-  }, [item.data]);
+  const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmRemove, setConfirmRemove] = useState(false);
+  // "Who it is" as flowing paragraphs: the file's fixed line width means nothing on a phone. The
+  // extra instructions exactly as written: they are Markdown, and their lists, code and tables
+  // must come back as they went in. The fields are refilled only while the person has typed
+  // nothing: the stored copy is read again in the background, and until 28 December 2026 that
+  // threw away what they were writing.
+  const { draft, setDraft, base, dirty, changedMeanwhile } = useRefillWhileClean<Item, any>(item.data, (d) =>
+    d.kind === "who" ? { text: reflow(d.text) } : d.kind === "extra" ? { text: d.text ?? "" } : { ...(d.fields as object) });
   const changed = () => { invalidate(target); item.refetch(); };
   const d = item.data;
   const save = async () => {
     if (!d || !draft) return;
+    // The copy the words were written against: its hash is sent, so a file that changed in the
+    // background is refused by the server and never overwritten without a word.
+    const b = base ?? d;
     // Unchanged words are no change, however the file wraps them.
-    if ((d.kind === "who" || d.kind === "extra") && draft.text.trim() === (d.kind === "who" ? reflow(d.text) : d.text ?? "").trim()) { toast.success("Nothing changed."); onClose(); return; }
+    if (!changedMeanwhile && (d.kind === "who" || d.kind === "extra") && draft.text.trim() === (d.kind === "who" ? reflow(d.text) : d.text ?? "").trim()) { toast.success("Nothing changed."); onClose(); return; }
     setBusy(true); setError("");
     try {
-      const result = d.kind === "who" || d.kind === "extra" ? await identity.save(target, { text: draft.text }, d.hash) : await identity.save(target, d.kind === "profile" ? { text: draft.text } : { fields: draft }, d.hash);
+      const result = d.kind === "who" || d.kind === "extra" ? await identity.save(target, { text: draft.text }, b.hash) : await identity.save(target, d.kind === "profile" ? { text: draft.text } : { fields: draft }, b.hash);
       toast.success(result.unchanged ? "Nothing changed." : "Saved. The earlier version is kept.");
       if (result.manual?.warning) toast.warning(result.manual.warning);
       changed(); onClose();
@@ -197,7 +200,7 @@ function Editor({ target, overview, onClose }: { target: string; overview?: Over
   const nameProblem = d?.kind === "rule" && draft && draft.title !== (d.fields as RuleFields).title ? (!draft.title.trim() ? "Give the rule a name." : chars(draft.title.trim()) > NAME_LIMIT ? `Keep the name to a few words, at most ${NAME_LIMIT} characters.` : "") : "";
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[92dvh] max-w-2xl overflow-y-auto p-4 sm:p-6">
+      <DialogContent dirty={dirty} className="max-h-[92dvh] max-w-2xl overflow-y-auto p-4 sm:p-6">
         <DialogHeader>
           <DialogTitle className="pr-6 text-xl leading-snug">{title}</DialogTitle>
           <DialogDescription>{d ? <>{numbered}Kept in <span className="font-mono text-xs">{d.file}</span> in your mission control.</> : " "}</DialogDescription>
@@ -235,6 +238,7 @@ function Editor({ target, overview, onClose }: { target: string; overview?: Over
               <Textarea id="page-text" rows={16} value={draft.text} onChange={(e) => setDraft({ ...draft, text: e.target.value })} className="text-base sm:text-sm" />
               {(d.fields as PageFields).kept_details && <p className="text-xs text-muted-foreground">The few lines at the very top of this file, which your assistant uses to find it, stay as they are.</p>}
             </div>}
+            {changedMeanwhile && <p role="status" className="rounded-md border border-warning/40 p-3 text-sm">This changed on your computer while you were editing. Your words are kept here. Saving will not replace the newer version: you will be asked to open it again first.</p>}
             <SizeNote total={manualTotal} size={manualSize} />
             {!sizeLine(manualTotal, manualSize) && <SizeNote total={soulTotal} size={soulSize} what="soul" />}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -297,7 +301,7 @@ function NewRule({ overview, onClose }: { overview?: Overview; onClose: () => vo
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[92dvh] max-w-2xl overflow-y-auto p-4 sm:p-6">
+      <DialogContent dirty={!!draft.line.trim() || !!draft.title.trim()} className="max-h-[92dvh] max-w-2xl overflow-y-auto p-4 sm:p-6">
         <DialogHeader><DialogTitle>A new rule</DialogTitle><DialogDescription>A line your assistant does not cross, or something it always does.</DialogDescription></DialogHeader>
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           <RuleForm draft={draft} setDraft={setDraft} nameProblem={nameProblem} />

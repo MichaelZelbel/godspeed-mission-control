@@ -180,7 +180,11 @@ export default function GroupDetail() {
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
-                  onClick={() => trashGroup.mutate(group.id, { onSuccess: () => { showToast.success("Group moved to trash"); navigate("/dashboard/groups"); } })}
+                  onClick={() => trashGroup.mutate(group.id, { onSuccess: () => {
+                    // Until 28 December 2026 there was no way back from here. Undo restores it at once; Groups, Trash lists it later.
+                    toast.success("Group moved to trash", { action: { label: "Undo", onClick: () => restoreGroup.mutate(group.id, { onSuccess: () => showToast.success("Group brought back") }) } });
+                    navigate("/dashboard/groups");
+                  } })}
                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 >
                   Move to trash

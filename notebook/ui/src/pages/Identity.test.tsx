@@ -57,6 +57,8 @@ let calls: { route: string; body?: any }[] = [];
 let state: ReturnType<typeof overview>;
 let removedList: Record<string, unknown>[] = [];
 let chatAnswer: Record<string, unknown> = { reply: "Done.", identity_changed: true };
+// The file "who it is" as the server reads it now; a test changes it to model a change in the background.
+let whoNow = { text: who, hash: "h-who" };
 function serve() {
   calls = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -82,7 +84,7 @@ function serve() {
       if (target.startsWith("rule:")) return json(ruleItem);
       if (target.startsWith("profile:")) return json(pageItem);
       if (target === "extra") return json({ target: "extra", kind: "extra", file: "assistant/extra-instructions.md", label: "the extra instructions", state: state.extra.text ? "ok" : "missing", text: state.extra.text, hash: "h-extra", soul: state.soul });
-      return json({ target: "who", kind: "who", file: "AGENTS.md", label: "who it is", state: "ok", text: who, hash: "h-who", manual: state.manual, soul: state.soul });
+      return json({ target: "who", kind: "who", file: "AGENTS.md", label: "who it is", state: "ok", text: whoNow.text, hash: whoNow.hash, manual: state.manual, soul: state.soul });
     }
     if (route.startsWith("/api/identity/history")) return json({ data: route.includes("target=extra") ? [{ ...versions[0], text: extraMd, message: "changed the extra instructions" }, { ...versions[1], text: "## Before\n\n1. One step\n2. Another step" }] : versions });
     if (route === "/api/identity/instructions") return json({ data: [{ id: "i1", instruction: "Always address me as Sam.", applies_to: "all", is_active: true, removed: false, hash: "h-i1", updated_at: null }] });
@@ -92,13 +94,14 @@ function serve() {
     return json({ error: "unknown" }, 404);
   }));
 }
+let lastClient: QueryClient;
 function open() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = lastClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}><MemoryRouter><Identity /></MemoryRouter></QueryClientProvider>);
 }
 
 describe("Godspeed's brain", { timeout: 20_000 }, () => {
-  beforeEach(() => { state = overview(); removedList = []; chatAnswer = { reply: "Done.", identity_changed: true }; serve(); window.localStorage.clear(); });
+  beforeEach(() => { state = overview(); whoNow = { text: who, hash: "h-who" }; removedList = []; chatAnswer = { reply: "Done.", identity_changed: true }; serve(); window.localStorage.clear(); });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
   it("shows its parts in plain words under its own name, with no word for the machinery", async () => {
@@ -221,6 +224,61 @@ describe("Godspeed's brain", { timeout: 20_000 }, () => {
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.find((c) => c.route === "/api/identity/save")?.body).toEqual({ target: "who", text: "You are Speedy.", expected_hash: "h-who" }), WAIT);
+  });
+
+  // 28 December 2026: the page reads the stored text again in the background, and that threw away
+  // what was being typed, without a word.
+  // The page reads the file again (a sync, the assistant changing it, the window shown again): the same read.
+  const showAgain = () => { void lastClient.invalidateQueries({ queryKey: ["identity-item", "who"] }); };
+  const itemReads = () => calls.filter((c) => c.route.startsWith("/api/identity/item?target=who")).length;
+  it("keeps what is being typed when the file is read again, and never overwrites a change made meanwhile", async () => {
+    open();
+    await screen.findByRole("heading", { level: 2, name: "Who it is" }, WAIT);
+    fireEvent.click(within(document.getElementById("who")!).getByRole("button", { name: "Edit" }));
+    const box = await screen.findByLabelText("Its name and character, in your words", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "You are Speedy. My own words." } });
+    const reads = itemReads();
+    whoNow = { text: "Changed on the computer.", hash: "h-new" };
+    showAgain();
+    await waitFor(() => expect(itemReads()).toBeGreaterThan(reads), WAIT);
+    expect(await screen.findByText(/This changed on your computer while you were editing/, undefined, WAIT)).toBeVisible();
+    expect(screen.getByLabelText("Its name and character, in your words")).toHaveValue("You are Speedy. My own words.");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.route === "/api/identity/save")?.body).toEqual({ target: "who", text: "You are Speedy. My own words.", expected_hash: "h-who" }), WAIT);
+  });
+
+  it("fills an untouched editor again when the file changed", async () => {
+    open();
+    await screen.findByRole("heading", { level: 2, name: "Who it is" }, WAIT);
+    fireEvent.click(within(document.getElementById("who")!).getByRole("button", { name: "Edit" }));
+    await screen.findByLabelText("Its name and character, in your words", undefined, WAIT);
+    const reads = itemReads();
+    whoNow = { text: "Changed on the computer.", hash: "h-new" };
+    showAgain();
+    await waitFor(() => expect(itemReads()).toBeGreaterThan(reads), WAIT);
+    await waitFor(() => expect(screen.getByLabelText("Its name and character, in your words")).toHaveValue("Changed on the computer."), WAIT);
+  });
+
+  it("asks before a stray click or the Escape key closes an editor that holds unsaved words", async () => {
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    open();
+    await screen.findByRole("heading", { level: 2, name: "Who it is" }, WAIT);
+    fireEvent.click(within(document.getElementById("who")!).getByRole("button", { name: "Edit" }));
+    let box = await screen.findByLabelText("Its name and character, in your words", undefined, WAIT);
+    // Nothing typed: Escape closes it at once, without a question.
+    fireEvent.keyDown(box, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByLabelText("Its name and character, in your words")).toBeNull(), WAIT);
+    expect(ask).not.toHaveBeenCalled();
+    fireEvent.click(within(document.getElementById("who")!).getByRole("button", { name: "Edit" }));
+    box = await screen.findByLabelText("Its name and character, in your words", undefined, WAIT);
+    fireEvent.change(box, { target: { value: "My long unsaved words." } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Its name and character, in your words")).toHaveValue("My long unsaved words.");
+    ask.mockReturnValue(true);
+    fireEvent.keyDown(screen.getByLabelText("Its name and character, in your words"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByLabelText("Its name and character, in your words")).toBeNull(), WAIT);
+    ask.mockRestore();
   });
 
   it("lists the earlier versions with their dates, undoes the last change and restores any version", async () => {

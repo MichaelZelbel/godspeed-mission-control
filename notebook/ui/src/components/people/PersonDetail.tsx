@@ -152,7 +152,10 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
 
   const saveChanges = () => {
     const updates: any = {};
-    if (editingAliases !== null) updates.aliases = editingAliases;
+    // A nickname typed in the field but not yet added with the plus button is saved too: it used to be
+    // dropped while the page said "Saved" (28 December 2026).
+    const pending = newAlias.trim();
+    if (editingAliases !== null) updates.aliases = pending && !editingAliases.includes(pending) ? [...editingAliases, pending] : editingAliases;
     if (editingNotes !== null) updates.notes = editingNotes || null;
     if (editingName !== null) {
       const trimmed = editingName.trim();
@@ -170,6 +173,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
           setEditingAliases(null);
           setEditingNotes(null);
           setEditingName(null);
+          setNewAlias("");
         },
       },
     );
@@ -252,7 +256,7 @@ export function PersonDetail({ person, people, onClose, openingTab, tabNavigatio
                             onChange={(e) => setNewAlias(e.target.value)}
                             onKeyDown={(e) => e.key === "Enter" && addAlias()}
                           />
-                          <Button variant="ghost" size="sm" className="h-7 px-2" onClick={addAlias}>
+                          <Button variant="ghost" size="sm" className="h-7 px-2" aria-label="Add this alias" onClick={addAlias}>
                             <Plus className="h-3 w-3" />
                           </Button>
                         </div>

@@ -2258,7 +2258,7 @@ function EditCollectionDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent dirty={!!collection && (values.name !== collection.name || values.description !== (collection.description || ""))}>
         <DialogHeader>
           <DialogTitle>Edit Collection</DialogTitle>
         </DialogHeader>

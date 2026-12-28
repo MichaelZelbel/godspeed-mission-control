@@ -58,6 +58,27 @@ export function useGroups() {
   });
 }
 
+// The groups moved to trash, newest first, for Groups, Trash: the way back from "Move group to trash".
+export function useTrashedGroups(enabled = true) {
+  const { user } = useAuth();
+
+  return useQuery<ContactGroupRow[]>({
+    queryKey: ["contact_groups", "trashed", user?.id],
+    enabled: !!user && enabled,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("contact_groups")
+        .select("*")
+        .eq("user_id", user!.id)
+        .eq("is_trashed", true)
+        .order("name", { ascending: true });
+
+      if (error) throw error;
+      return (data || []) as ContactGroupRow[];
+    },
+  });
+}
+
 export function useGroup(idOrSlug: string | null | undefined) {
   const { user } = useAuth();
 
