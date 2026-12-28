@@ -58,7 +58,9 @@ for a human reading along, or for finding which step broke.
    writes, `User=` and `Group=` exactly once and exactly `ai`, programs only from
    `ai`'s own home or `/bin/kill`, no `+`, `!`, `@` or `:` in front of a program,
    `StandardOutput` and `StandardError` only `journal`, no `EnvironmentFile`, no
-   continued lines, no control characters, at most 16 KB. Anything else is refused in
+   continued lines, no `;` and no second command, arguments only plain words, no
+   control characters, at most 16 KB. The account never gets a file root opened: root
+   reads the text through a pipe, with a size and time limit. Anything else is refused in
    one sentence and nothing changes. Only then root writes
    `/etc/systemd/system/hermes-gateway.service` (owner root, mode 0644, through a
    temporary file in the same folder), reloads systemd, enables the service and

@@ -293,7 +293,8 @@ telegram_quick() {
     [ -n "$owner" ] || return 1
     hd="$(mktemp -d)" || return 1
     chmod 755 "$hd" && cp "$helper" "$hd/telegram-pairing.py" && chmod 644 "$hd/telegram-pairing.py" || { rm -rf "$hd"; return 1; }
-    out="$(kb_as_account "$owner" 200 "$py" -B -I "$hd/telegram-pairing.py" "$src" terminal)"; rc=$?
+    # Read through a pipe with a limit, so a child of the account that keeps the output open cannot hold root for ever.
+    out="$(kb_as_account "$owner" 200 "$py" -B -I "$hd/telegram-pairing.py" "$src" terminal | timeout 215 head -c 65536; exit "${PIPESTATUS[0]}")"; rc=$?
     rm -rf "$hd"
     [ "$rc" -eq 0 ] || return 1
   else

@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';
 
 // On a rented server the installer starts as root and makes an account for the assistant, which
 // owns Hermes and can change every file of it. Root must never start that program: whoever controls
@@ -30,6 +30,33 @@ test('the by-hand guides do not start Hermes as root for the gateway',()=>{
     assert.doesNotMatch(text,/^\s*sudo [^\n]*hermes gateway install/m,file+' has no `sudo ... hermes gateway install`');
     assert.doesNotMatch(text,/^\s*hermes gateway install --system/m,file);
   }
-  assert.match(read('server/setup.md'),/generate_systemd_unit\(system=True, run_as_user="ai"\)/,'setup.md asks the generator, as ai');
+  assert.match(read('server/setup.md'),/KB_HERMES_BIN=\/home\/ai\/\.local\/bin\/hermes kb_install_gateway ai/,'setup.md uses the checked installer from the shared code');
+  assert.doesNotMatch(read('server/setup.md'),/-I "\$PYF"|venv\/bin\/python3/,'and no hand-made Python');
   assert.match(read('server/setup.md'),/systemctl show hermes-gateway\.service -p LoadState,ActiveState,SubState/,'and asks systemd whether it runs');
+});
+
+// The door script: root never touches a file in the account's home (a link there would hand root's files over).
+const bash=process.env.GODSPEED_TEST_BASH||'bash';
+const bashOptions={skip:process.platform==='win32'&&!process.env.GODSPEED_TEST_BASH&&'set GODSPEED_TEST_BASH to a bash'};
+
+test('server/open-the-door.sh writes the login file only as the account, with the values on standard input',()=>{
+  const lines=code('server/open-the-door.sh');
+  assert.deepEqual(lines.filter(l=>/(touch|chown|chmod|sed -i|>>)[^|]*\$ENV_FILE/.test(l)),[],'no root command on the env file');
+  assert.ok(lines.some(l=>/kb_as_account_fed "\$AI_USER"/.test(l)),'the account writes it');
+  assert.ok(!lines.some(l=>/DOOR_PASSWORD/.test(l)&&/kb_as_account_fed/.test(l)),'the password is not on a command line');
+});
+
+test('the door\'s login file: three lines once, the others kept, mode 600',bashOptions,()=>{
+  const source=read('server/open-the-door.sh');
+  const start=source.indexOf('door_write_env() {'),end=source.indexOf('\n}\n',start);
+  assert.ok(start>0&&end>start);
+  const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'door-env-'));
+  const file=path.join(dir,'.hermes','.env');
+  fs.mkdirSync(path.dirname(file));fs.writeFileSync(file,'OTHER=keep\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=old\n');
+  const run=()=>spawnSync(bash,['-c',source.slice(start,end+3)+'\ndoor_write_env "$1"','_',file],{input:'ann\npw w/+=\nsecret/+=\n',encoding:'utf8'});
+  assert.equal(run().status,0);assert.equal(run().status,0);
+  const text=fs.readFileSync(file,'utf8');
+  assert.equal(text,'OTHER=keep\nHERMES_DASHBOARD_BASIC_AUTH_USERNAME=ann\nHERMES_DASHBOARD_BASIC_AUTH_PASSWORD=pw w/+=\nHERMES_DASHBOARD_BASIC_AUTH_SECRET=secret/+=\n');
+  if(process.platform!=='win32')assert.equal((fs.statSync(file).mode&0o777).toString(8),'600');
+  fs.rmSync(dir,{recursive:true,force:true});
 });

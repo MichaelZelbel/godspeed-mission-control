@@ -142,52 +142,24 @@ sudo -u ai -H /home/ai/.local/bin/hermes config set terminal.cwd /home/ai/godspe
 ```
 
 Then the service. Root never starts Hermes: `ai` owns it and can change every
-file of it, so a Hermes started by root would run whatever `ai` left there. So
-`ai` writes the text of the service file with Hermes' own generator, you read it,
-and only then root puts it in place. First the text, as `ai`, into a file of
-yours (this is one paste; it uses Hermes' own Python):
+file of it, so a Hermes started by root would run whatever `ai` left there. The
+shared installer code has the one careful way to do it: `ai` writes the text of
+the service file with Hermes' own generator, root checks that text line by line
+(only the settings Hermes writes, `User=ai`, programs only from `ai`'s home, no
+second command, no file output) and only then writes `/etc/systemd/system/hermes-gateway.service`
+itself. Paste this as root; the file it downloads is a tagged, unchangeable version
+of that code, kept in a file only root can write:
 
 ```
-UNIT=$(mktemp); PYF=$(mktemp); cat > "$PYF" <<'PY'
-import contextlib, sys
-sys.path.insert(0, "/home/ai/.hermes/hermes-agent")
-with contextlib.redirect_stdout(sys.stderr):
-    from hermes_cli import gateway as g
-    text = g.generate_systemd_unit(system=True, run_as_user="ai")
-    g._prepare_service_launcher(system=True, run_as_user="ai")
-sys.stdout.write(text)
-PY
-chmod 644 "$PYF"
-setsid -w timeout 120 runuser -u ai -- env -i HOME=/home/ai PATH=/home/ai/.local/bin:/usr/bin:/bin \
-  /home/ai/.hermes/hermes-agent/venv/bin/python3 -I "$PYF" > "$UNIT" < /dev/null
-cat "$UNIT"
-```
-
-`setsid`, `env -i` and `< /dev/null` keep root's terminal and environment away from
-the program. Read the text it printed. It is right when all of this is true, and if
-one thing is not, stop and do not install it:
-
-- `User=ai` and `Group=ai` each appear once.
-- Every `ExecStart`, `ExecStop` and `ExecStopPost` line starts with a program under
-  `/home/ai/` (an optional single `-` in front is fine), and `ExecReload` is
-  `/bin/kill -USR1 $MAINPID`. Nothing has `+`, `!` or `@` in front of a program.
-- `StandardOutput` and `StandardError` are `journal`, and there is no
-  `EnvironmentFile` line.
-
-Then root writes it and asks systemd whether it runs:
-
-```
-install -m 0644 -o root -g root "$UNIT" /etc/systemd/system/hermes-gateway.service
-rm -f "$UNIT" "$PYF"
-loginctl enable-linger ai
-systemctl daemon-reload
-systemctl enable hermes-gateway.service
-systemctl restart hermes-gateway.service
+LIB=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/v2.20/lib.sh -o "$LIB"
+bash -c 'KB_TAG=setup; . "$1"; KB_HERMES_BIN=/home/ai/.local/bin/hermes kb_install_gateway ai' _ "$LIB"
+rm -f "$LIB"
 systemctl show hermes-gateway.service -p LoadState,ActiveState,SubState
 ```
 
-`ActiveState=active` is running. (Never `hermes gateway status` as root: that would
-start Hermes as root. As `ai`, `hermes gateway status` is fine.)
+It says in one sentence if it refused the text and changed nothing. `ActiveState=active`
+is running. Run it again whenever you like: the same text changes nothing. (Never
+`hermes gateway status` as root: that would start Hermes as root. As `ai` it is fine.)
 
 Hermes writes a better unit than you would by hand (it carries `HERMES_HOME`,
 `PATH`, its self-update flag, `WantedBy=multi-user.target`, and pins
