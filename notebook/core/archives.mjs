@@ -3,6 +3,7 @@ import path from 'node:path';
 import { atomic, hash, retrying, Store } from './records/store.mjs';
 import {durable,durableRoots,durableFiles,recordsFolder,legacyRecordsFolder} from './file-policy.mjs';
 import {asWholeBackup} from './update-copy.mjs';
+import {walkBackup} from './backup-walk.mjs';
 const reserve=256*1024*1024;
 function existingParent(target){
   let current=path.resolve(target);
@@ -61,9 +62,8 @@ export const partialOf=destination=>path.join(path.dirname(destination),'.partia
 export function backup(store,mediaRoot,destination){
   let bytes=0,count=0;
   for(const root of [...durableRoots,...durableFiles,'conflicts']){
-    const target=path.join(store.root,root);if(!fs.existsSync(target))continue;
-    const names=fs.lstatSync(target).isDirectory()?files(target):[''];
-    for(const name of names){const file=path.join(target,name);if(fs.lstatSync(file).isSymbolicLink())throw Error('Archive cannot follow symbolic links');bytes+=fs.statSync(file).size;count++;}
+    // The same walk the copy makes (backup-walk.mjs): links and what is not copied are not counted.
+    walkBackup(store.root,root,{file:(name,info)=>{bytes+=Number(info.size);count++;}});
   }
   if(fs.existsSync(mediaRoot))for(const name of files(mediaRoot)){bytes+=fs.statSync(path.join(mediaRoot,name)).size;count++;}
   requireSpace(destination,bytes,count,'Creating a backup');
@@ -116,6 +116,6 @@ export function restoreSeparateCopy(store,source,{repository,named=source}={}){
   // The restored copy matches the backup byte for byte (verified above); any
   // reference or duplicate-uid problem it carried is reported here, not a reason
   // to refuse the restore (7 October 2026).
-  const result={verified:true,workspace,media,records,problems:target.problems.map(p=>({file:p.file||null,error:p.error})),compared_files:compared,excluded_files:excluded,source:named,at:new Date().toISOString()};
+  const result={verified:true,workspace,media,records,...(manifest.links_not_copied?.length?{links_not_copied:manifest.links_not_copied}:{}),problems:target.problems.map(p=>({file:p.file||null,error:p.error})),compared_files:compared,excluded_files:excluded,source:named,at:new Date().toISOString()};
   atomic(path.join(destination,'verification.json'),JSON.stringify(result,null,2));return result;
 }
