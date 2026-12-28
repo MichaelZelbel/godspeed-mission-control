@@ -58,9 +58,12 @@ export const reportDelivery=(store,home)=>deliveryFor(store.get('settings','inst
 
 const stamp=at=>at.toISOString().replace(/[-:]/g,'').replace(/\.\d+Z$/,'Z');
 
+// Counted too: the same words twice within one millisecond are two messages, and until 28 December 2026
+// they got one id, so the second record took the place of the first.
+let reportCount=0;
 const reportValue=({text,about='',facts=[],steps=[],routine=null,written,delivery,at=new Date()})=>{
  const telegram=delivery==='telegram';
- return {id:REPORT_PREFIX+stamp(at)+'-'+hash([text,about,at.toISOString(),delivery]).slice(0,8),role:'assistant',content:text,source_app:'background',conversation_id:telegram?'telegram-owner':null,delivered_to:telegram?'telegram':'notebook',sent_at:at.toISOString(),report:{about,facts,steps,routine,written}};
+ return {id:REPORT_PREFIX+stamp(at)+'-'+hash([text,about,at.toISOString(),delivery,process.pid,++reportCount]).slice(0,8),role:'assistant',content:text,source_app:'background',conversation_id:telegram?'telegram-owner':null,delivered_to:telegram?'telegram':'notebook',sent_at:at.toISOString(),report:{about,facts,steps,routine,written}};
 };
 
 // One conversation_messages record for a message handed to delivery; resolves to the record, whose

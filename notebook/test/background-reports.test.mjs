@@ -68,6 +68,13 @@ test('with the AI unavailable or refused, the plain text goes out and is recorde
  assert.ok(saved.every(r=>r.report.written==='fallback'&&r.content===notice.text&&r.conversation_id===null&&r.delivered_to==='notebook'));
 });
 
+test('the same words twice within one millisecond are two records',async t=>{
+ const {store,home}=setup(t,{telegram:false});
+ t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-28T06:00:00.000Z')});
+ for(let i=0;i<2;i++)await sayNotice(store,{notice,home});
+ assert.equal(records(store).length,2);
+});
+
 test('a notice queued with no facts is written from its text',t=>{
  const {store}=setup(t);queueNotice(store,{id:'n1',text:' Plain. '});
  assert.deepEqual(readNotices(store)[0].facts,['Plain.']);
