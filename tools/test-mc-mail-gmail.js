@@ -243,6 +243,14 @@ async function main() {
   const d1c = await G.draft({ draft_id: d1.draft_id, reply_to_message_id: "m1", body: "Godspeed version three" });
   ok("11 a draft the person edited is never written over", d1c.draft_id !== d1.draft_id && g.drafts[d1.draft_id].message.raw === edited && /left exactly as it is/.test(d1c.note));
 
+  // A name with a comma in quotes is one address, not two: the comma inside the quotes does not split it.
+  const dq = await G.draft({ to: '"Miller, Ann" <ann@example.com>, bob@example.com', subject: "Quoted comma", body: "x" });
+  const dqRaw = Buffer.from(g.drafts[dq.draft_id].message.raw, "base64url").toString("utf8");
+  ok("11b a sender such as \"Miller, Ann\" <ann@example.com> is kept whole in the draft", /\r\nTo: "Miller, Ann" <ann@example\.com>, bob@example\.com\r\n/.test(dqRaw), dqRaw.slice(0, 300));
+  ok("11c the list splitter keeps quoted commas, splits the rest, and takes arrays",
+    JSON.stringify(G.addrList(['"Miller, Ann" <ann@example.com>, bob@example.com', "cy@example.com"])) === JSON.stringify(['"Miller, Ann" <ann@example.com>', "bob@example.com", "cy@example.com"])
+    && G.addrList(undefined).length === 0 && G.addrList(" a@example.com ,, ").length === 1);
+
   // Reading the draft as the person left it, then changing it on top of their words.
   const seenDraft = await G.read({ draft_id: d1.draft_id }, wrap);
   const version = (seenDraft.match(/^version: (\S+)/m) || [])[1];

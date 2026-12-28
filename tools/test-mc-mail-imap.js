@@ -230,6 +230,9 @@ async function main() {
   ok("35 the same draft asked again is NOT saved again while its first try is unknown", d5.saved === "uncertain" && f.appends.length === n4 + 1, JSON.stringify(d5));
   const d6 = await I.draft({ to: ["c@example.invalid"], subject: "Unknown", body: "maybe", after_checking_drafts: true });
   ok("36 after the person checked Drafts, it is saved", d6.saved === true && f.appends.length === n4 + 2);
+  await I.draft({ to: '"Miller, Ann" <ann@example.invalid>, bob@example.invalid', subject: "Quoted comma", body: "x" });
+  const apq = f.appends[f.appends.length - 1];
+  ok("27b a sender such as \"Miller, Ann\" <ann@example.invalid> is kept whole in the draft", /\r\nTo: "Miller, Ann" <ann@example\.invalid>, bob@example\.invalid\r\n/.test(apq.raw), apq.raw.slice(0, 300));
   process.env.GODSPEED_MAIL_IMAP_TIMEOUT_MS = "20000";
   const jr = fs.readFileSync(path.join(base, "journal.jsonl"), "utf8");
   ok("37 the journal holds every try and what became of it, and no message text", /"state":"uncertain"/.test(jr) && /"state":"abandoned"/.test(jr) && !/maybe|one copy only/.test(jr));
