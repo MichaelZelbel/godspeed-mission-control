@@ -203,3 +203,21 @@ describe("Run now in Routines", () => {
     await findByText("Done.", undefined, WAIT);
   });
 });
+
+// One picture that cannot be copied no longer holds the others up, so the state word alone would
+// leave the person guessing which one it is (28 December 2026).
+describe("Pictures and files that could not be copied to or from the server", () => {
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it("shows the sentence that names them beside the state", async () => {
+    const error = "One picture or file could not be copied: photo.jpg (it is missing on the server). The others are not held up, and the next round tries again.";
+    const { findByText } = settings("/dashboard/settings", { mediaSync: { state: "pending", error } });
+    expect(await findByText(error, undefined, WAIT)).toBeInTheDocument();
+    expect(await findByText("Media transfer: pending", undefined, WAIT)).toBeInTheDocument();
+  });
+
+  it("shows no sentence after a round without a fault", async () => {
+    const { findByText } = settings("/dashboard/settings", { mediaSync: { state: "synced", downloaded: 2, uploaded: 0 } });
+    expect((await findByText("Media transfer: synced", undefined, WAIT)).nextElementSibling).toBeNull();
+  });
+});

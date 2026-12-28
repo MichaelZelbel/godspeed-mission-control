@@ -190,11 +190,24 @@ function serverDir() {
 // A command must be a JSON object that JavaScript can read. Chrome's own reader is looser (it takes
 // raw control characters inside strings), so a message JavaScript cannot read could hide a command
 // from every check; such a message is refused, never passed on. Null when it is not acceptable.
+// Everything else the two halves and the browser say to each other is read with it too.
 function parseCommand(text) {
   try {
     const m = JSON.parse(text);
     return m && typeof m === 'object' && !Array.isArray(m) ? m : null;
   } catch { return null; }
+}
+
+// An address on Godspeed Chrome's own control port, from a path the server asks for. Until 28 December
+// 2026 the path was written straight behind the port, so "@192.168.1.1/x" led to another device in the
+// home network. The path must begin with "/", and what comes out must still be this computer and this
+// port ("//192.168.1.1/x" is not); anything else throws.
+function browserAddress(scheme, port, pathName) {
+  const own = new URL(`${scheme}://127.0.0.1:${port}`);
+  let u = null;
+  try { if (typeof pathName === 'string' && pathName.startsWith('/')) u = new URL(pathName, own); } catch { /* refused below */ }
+  if (!u || u.protocol !== own.protocol || u.host !== own.host || u.username || u.password) throw new Error('that is not an address of Godspeed Chrome');
+  return u.href;
 }
 
 // Browser commands the server may never send through the home computer, beyond the plain list.
@@ -247,6 +260,6 @@ function cleanBrowserEvent(text) {
 
 module.exports = {
   PROTOCOL, VERSION, DOOR_PORT, CDP_PORT, PAIR_CODE_MINUTES, WAIT_HOURS, HEARTBEAT_MS, SILENCE_MS,
-  log, parseCommand, refusedCdpCommand, cleanBrowserEvent, isHomeNetworkIp, isHomeNetworkHost, refuseUrl, navTarget, encodePairLine, decodePairLine,
+  log, parseCommand, browserAddress, refusedCdpCommand, cleanBrowserEvent, isHomeNetworkIp, isHomeNetworkHost, refuseUrl, navTarget, encodePairLine, decodePairLine,
   normFingerprint, fingerprintOfPem, sha256, sameSecret, randomCode, homeDir, serverDir,
 };

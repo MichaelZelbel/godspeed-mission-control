@@ -51,8 +51,8 @@ export function startCharmJudgement(domains,input){
  const nothing={end:async reply=>reply,drop(){}};
  if(!words||!conversation)return nothing;
  const {store}=domains,file=path.join(store.state,'charm-words',randomUUID()+'.txt');
- const judge=async(extra,timeoutMs)=>{
-  const {command,argv,cwd,env}=addonInvocation(store,{addon:'charm',args:['judge','--conversation',conversation,'--words-file',file,...extra]},{judge:true});
+ const judge=async(modelCommand,timeoutMs)=>{
+  const {command,argv,cwd,env}=addonInvocation(store,{addon:'charm',args:['judge','--conversation',conversation,...(modelCommand?[]:['--no-model'])]},{judge:true,wordsFile:file,modelCommand});
   const run=await runChild(command,argv,{cwd,env,timeoutMs,signal:input.signal});
   return run.code===0?verdictOf(run.stdout):null;
  };
@@ -60,15 +60,14 @@ export function startCharmJudgement(domains,input){
  let verdict;
  try{
   fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,words);
-  const model=modelCommand(domains.query?.nativeHermesHome);
-  verdict=judge(model?['--model-command',model]:['--no-model'],judgeSeconds()*1000).catch(()=>null);
+  verdict=judge(modelCommand(domains.query?.nativeHermesHome),judgeSeconds()*1000).catch(()=>null);
  }catch{drop();return nothing;}
  const before=openQuestion(store,conversation).open;
  return {drop,async end(reply){
   let v,did='no action';
   try{
    // Past the limit, or no answer: the word check alone, as the plugin does.
-   v=await verdict||await judge(['--no-model'],wordCheckMs()).catch(()=>null);
+   v=await verdict||await judge(null,wordCheckMs()).catch(()=>null);
    if(!v||v.verdict==='none')return reply;
    if(v.verdict==='ask'){
     // The model ran `godspeed-charm asked` itself in this turn: the question is recorded already.
