@@ -75,6 +75,13 @@ function gitRunning(){
 }
 // A lock this old with no Git running is one a killed Git left behind.
 const staleLockAge=15*60*1000;
+// How long one Git run of a sync round may take. Until 28 December 2026 a sync set up with "Connect record sync" stopped
+// every fetch, upload, add and worktree after 30 seconds (the default of git()), so a first upload of a big notebook, or
+// any upload on a slow line, started again from zero every round and never finished. The other mode (the folder's own
+// repository) already allowed these times; both modes use them now, and a test can pass shorter ones (the `limits`
+// option). The program that runs the sync (sync/runner.mjs, scripts/sync-worker.mjs) has no time limit of its own, and
+// the writer lock is only ever taken over from a program that has died, never by the clock, so a slow Git run keeps both.
+export const GIT_LIMITS=Object.freeze({fetch:120000,push:600000,heavy:300000});
 // The paths the notebook commits when it syncs through the folder's own
 // repository. "*" means every shared path, for a folder nobody else commits to.
 export function folderPaths(paths){
@@ -164,9 +171,9 @@ export class PrivacyUnverified extends Error {
 }
 
 export class FileSync {
-  constructor(store,{branch='main',remote='origin',largeFile=CARRY_LIMIT}={}) {
+  constructor(store,{branch='main',remote='origin',largeFile=CARRY_LIMIT,limits={}}={}) {
     if(!/^[\w/.-]+$/.test(branch)||branch.startsWith('-')||!/^\w+$/.test(remote))throw new Error('Invalid sync configuration');
-    this.store=store;this.branch=branch;this.remote=remote;this.largeFile=largeFile;this.last=null;
+    this.store=store;this.branch=branch;this.remote=remote;this.largeFile=largeFile;this.last=null;this.limits={...GIT_LIMITS,...limits};
     // A mission control that is already its own repository, cloned to the
     // owner's machines, can carry the notebook in that same repository: one
     // folder (notebook/) committed by the notebook, everything else committed
@@ -470,8 +477,8 @@ export class FileSync {
     // tracks, so the rename never left this machine. Its old entry goes first.
     const respelled=this.respelled(this.names(['--literal-pathspecs','diff','--name-only','-z','--no-renames','--diff-filter=M','--',recordsFolder]).filter(name=>!held.has(name)));
     for(let i=0;i<respelled.length;i+=200)this.git(['--literal-pathspecs','rm','--cached','--quiet','--',...respelled.slice(i,i+200).map(([old])=>old)]);
-    this.git(['add','--',...roots,...[...heavy,...kept,...held].map(name=>':(exclude,literal)'+name.replace(/\/$/,''))]);
-    for(let i=0;i<media.length;i+=200)this.git(['--literal-pathspecs','add','-f','--',...media.slice(i,i+200)]);
+    this.git(['add','--',...roots,...[...heavy,...kept,...held].map(name=>':(exclude,literal)'+name.replace(/\/$/,''))],undefined,{timeout:this.limits.heavy});
+    for(let i=0;i<media.length;i+=200)this.git(['--literal-pathspecs','add','-f','--',...media.slice(i,i+200)],undefined,{timeout:this.limits.heavy});
     if(this.names(['diff','--cached','--name-only','-z','--diff-filter=d']).some(n=>!shared(n)&&n!=='.gitignore'))throw new Error('A private path was staged; sync stopped');
     if(this.git(['diff','--cached','--name-only']))this.git(['commit','-m','Save Godspeed Mission Control records'],undefined,{env:this.identity(),timeout:120000});
   }
@@ -524,8 +531,8 @@ export class FileSync {
         // Fetch and upload can wait on a disconnected network or credential
         // helper. Local edits must remain available during those waits.
         let remoteExists=true,networkError=null;
-        try{this.git(['fetch',this.remote,this.branch]);}catch(error){
-          try{if(this.git(['ls-remote','--heads',this.remote,this.branch]))networkError=error;else remoteExists=false;}catch{networkError=error;}
+        try{this.git(['fetch',this.remote,this.branch],undefined,{timeout:this.limits.fetch});}catch(error){
+          try{if(this.git(['ls-remote','--heads',this.remote,this.branch],undefined,{timeout:this.limits.fetch}))networkError=error;else remoteExists=false;}catch{networkError=error;}
         }
         this.store.withLock(()=>{
         this.commitLocal();let integrated=false;
@@ -554,7 +561,7 @@ export class FileSync {
         if(integrated)this.validate();
         });
         if(networkError)throw networkError;
-        this.git(['push',this.remote,'HEAD:refs/heads/'+this.branch]);
+        this.git(['push',this.remote,'HEAD:refs/heads/'+this.branch],undefined,{timeout:this.limits.push});
         const pending=this.store.withLock(()=>{const heavy=new Set(this.heavyLocalFiles()),held=this.heldPaths();return new Set([
           ...this.gitBytes(['diff','--name-only','-z']).toString('utf8').split('\0'),
           ...this.gitBytes(['diff','--cached','--name-only','-z']).toString('utf8').split('\0'),
@@ -592,7 +599,7 @@ export class FileSync {
     // runs in, whatever commitLocal did or skipped before it.
     this.store.scan(true);
     const held=this.heldPaths(),heldKey=key=>held.has(posix(path.relative(this.store.root,this.store.fileOf.get(key))));
-    this.git(['worktree','add','--detach',dir,'HEAD']);
+    this.git(['worktree','add','--detach',dir,'HEAD'],undefined,{timeout:this.limits.heavy});
     try {
       // Independently created profiles can look like renames to Git. Their paths
       // are durable identities, so merging must never infer a move from content.
@@ -790,9 +797,9 @@ export class FileSync {
   // Of these names, the ones whose file here is exactly what `commit` holds: one Git run for a batch of them,
   // not two for every file (a night's removal of 10,000 notes needs 10,000 of them).
   unchangedSince(commit,names){
-    const here=new Map(),then=new Map(),plain=names.filter(n=>!/[\r\n]/.test(n));
+    const here=new Map(),then=new Map(),odd=n=>/^"|[\r\n]/.test(n),plain=names.filter(n=>!odd(n));
     if(plain.length){const ids=this.git(['hash-object','--stdin-paths'],undefined,{input:plain.join('\n')+'\n',timeout:120000}).split('\n');plain.forEach((n,i)=>here.set(n,ids[i]));}
-    for(const n of names.filter(n=>/[\r\n]/.test(n)))here.set(n,this.git(['hash-object','--',n]));
+    for(const n of names.filter(odd))here.set(n,this.git(['hash-object','--',n]));
     for(let i=0;i<names.length;i+=200)for(const entry of this.names(['--literal-pathspecs','ls-tree','-z',commit,'--',...names.slice(i,i+200)],undefined,{timeout:120000})){const m=entry.match(/^\d+ \w+ ([0-9a-f]+)\t([\s\S]+)$/);if(m)then.set(m[2],m[1]);}
     return names.filter(n=>here.get(n)&&here.get(n)===then.get(n));
   }
@@ -1189,12 +1196,12 @@ export class FileSync {
       this.folderReady();
       let networkError=null;
       let empty=false;
-      try{this.git(['fetch','--no-tags',this.remote,this.branch],undefined,{timeout:120000});}catch(error){networkError=error;}
+      try{this.git(['fetch','--no-tags',this.remote,this.branch],undefined,{timeout:this.limits.fetch});}catch(error){networkError=error;}
       // A new private copy on GitHub has no branch yet, so that fetch fails although the copy is
       // reachable; until 2 November 2026 that read as "offline" and the first round never sent
       // anything (the second computer of beta.14's reminder-closed-elsewhere cloned an empty
       // repository). A copy that answers and holds no branch at all is empty: the round sends to it. One that has other branches but not this one is not (its default branch would stay the other, and a clone would not get this), so it waits as before.
-      if(networkError){try{if(this.git(['ls-remote','--heads',this.remote],undefined,{timeout:120000})==='')empty=true;}catch{}if(empty)networkError=null;}
+      if(networkError){try{if(this.git(['ls-remote','--heads',this.remote],undefined,{timeout:this.limits.fetch})==='')empty=true;}catch{}if(empty)networkError=null;}
       const remoteRef=this.remote+'/'+this.branch,pushing=path.join(this.store.state,'sync-pushing.json');
       // Offline nothing is committed: the edits wait as files, which a plain
       // `git pull --rebase` of the owner's leaves alone.
@@ -1209,9 +1216,9 @@ export class FileSync {
         // 2026 the plan was dropped at once, and with it the reviews of the
         // merge: the other machine's version of a note both changed then
         // lived only in Git's history. The other side is read again instead.
-        try{this.git(['push',this.remote,plan.target+':refs/heads/'+this.branch],undefined,{timeout:600000});}
+        try{this.git(['push',this.remote,plan.target+':refs/heads/'+this.branch],undefined,{timeout:this.limits.push});}
         catch(error){
-          let fetched=false;try{this.git(['fetch','--no-tags',this.remote,this.branch],undefined,{timeout:120000});fetched=true;}catch{}
+          let fetched=false;try{this.git(['fetch','--no-tags',this.remote,this.branch],undefined,{timeout:this.limits.fetch});fetched=true;}catch{}
           if(!this.lockSoon(()=>this.finishPush(remoteRef,{fetched})))throw error;
         }
         this.lockSoon(()=>this.finishPush(remoteRef,{pushed:true}));
