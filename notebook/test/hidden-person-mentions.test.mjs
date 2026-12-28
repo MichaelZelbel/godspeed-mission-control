@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {Store} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
-import {visibleRows} from '../core/visibility.mjs';
+import {visibleRows,visibleRowsOf} from '../core/visibility.mjs';
 import {mcp} from '../server/mcp.mjs';
 
 const fixture=t=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-hidden-mentions-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const store=new Store(root),query=new QueryService(store);return {store,query};};
@@ -58,4 +58,21 @@ test('an assistant reading the notes does not get a note that only names a hidde
   const listed=(await call('list_records',{type:'notes'})).map(n=>n.id);
   assert.ok(listed.includes(notes.other.id));
   for(const hidden of ['named','nickname','matched','linked'])assert.ok(!listed.includes(notes[hidden].id),hidden);
+});
+
+// Asked kind by kind, the people, notes and moments of the notebook were copied again
+// for every kind (28 December 2026).
+test('several kinds asked at once are what each is alone, with every table read once',t=>{
+  const {query}=fixture(t),{anna}=notebook(query);
+  update(query,'contacts',anna,{ai_visibility:'hidden'});
+  insert(query,'entities',{name:'A hidden thing',ai_visibility:'hidden'});insert(query,'entities',{name:'An open thing'});
+  insert(query,'profile_categories',{slug:'health',name:'Health',visibility_scope:'private'});
+  insert(query,'fact_slots',{subject_type:'self',attribute:'diagnosis',category_slug:'health'});
+  insert(query,'claims',{subject_type:'self',attribute:'diagnosis',value:'Fictional'});insert(query,'claims',{subject_type:'contact',subject_id:anna.id,attribute:'city',value:'Fictional'});
+  insert(query,'claims',{subject_type:'self',attribute:'city',value:'Fictional town'});
+  const types=['notes','moments','contacts','entities','claims','fact_slots','contact_groups'],alone=Object.fromEntries(types.map(type=>[type,visibleRows(query,type)]));
+  assert.deepEqual([alone.contacts.length,alone.entities.length,alone.claims.length,alone.fact_slots.length],[1,1,1,0]);
+  const asked=[],rows=query.rows;query.rows=function(table){asked.push(table);return rows.call(this,table);};
+  assert.deepEqual(visibleRowsOf(query,types),alone);
+  assert.equal(asked.length,new Set(asked).size,'a table was read twice: '+asked);
 });
