@@ -24,8 +24,8 @@ const EXCEPTIONS = [
     permission: "packages: write",
     reason:
       "It builds a pull request's head and pushes it as pr-<number>-<sha>, which the server scenarios pull. " +
-      "It runs only for a branch of this repository (never a fork, which has no token), and the checkout keeps no token. " +
-      "Moving the push into a separate job is a bigger change than this test's.",
+      "It runs only for a branch of this repository, never for a fork, and the checkout keeps no token. No script of the pull " +
+      "request runs on the machine itself: it is only built inside docker build, which does not get the token.",
   },
   {
     file: "scenarios.yml",
