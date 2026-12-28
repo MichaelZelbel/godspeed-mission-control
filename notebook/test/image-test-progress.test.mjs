@@ -225,14 +225,14 @@ test('test.sh runs server tests at the committed limits with executable scratch 
  const boundary=tokens.find(token=>token.kind==='positional');
  assert.deepEqual(launch.slice(boundary?.index??launch.length),[image],'the fixture image is the only argument after Docker launch options');
  assert.equal(values.cpus,'2','the server launch is limited to 2 CPUs');
- assert.equal(values.memory,'2g','the server launch is limited to 2 GiB');
+ assert.equal(values.memory,'3g','the server launch is limited to 3 GiB, 2 of them for the test folders');
  const exec=readArgs('exec-argv');
  assert.deepEqual(exec.slice(-6,-1),['-w','/opt/godspeed/kit/notebook',values.name,'sh','-c'],
   'the runner uses the notebook workdir in the launched container');
  const scratch=fs.readFileSync(path.join(dir,'runner-scratch'),'utf8');
  assert.match(scratch,/^\/tmp\/[^\s]+$/,'the runner gets a scratch path under /tmp');
  const mounts=values.tmpfs??[];
- assert.deepEqual(mounts.filter(mount=>mount.split(':',1)[0]===scratch),[scratch+':rw,exec,size=1g,mode=1777'],
+ assert.deepEqual(mounts.filter(mount=>mount.split(':',1)[0]===scratch),[scratch+':rw,exec,size=2g,mode=1777'],
   'the server launch mounts bounded executable scratch at the runner TMPDIR');
  assert.match(exec.at(-1),/^timeout 1800 node /,'the overall limit defaults to 1800 seconds');
  assert.deepEqual(readArgs('runner-argv'),['scripts/run-tests.mjs','--test-reporter=tap','--test-timeout=180000','test/*.test.mjs']);

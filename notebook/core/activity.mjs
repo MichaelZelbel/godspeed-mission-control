@@ -2,6 +2,7 @@
 // Every write is a version, but only some are a person's action. This turns
 // versions into actions: one entry per action, each naming its record.
 import {hash} from './records/store.mjs';
+import {KEEP_MS} from './history-retention.mjs';
 
 export const tracked=new Set(['notes','contacts','claims','entities','collections','collection_items','moments','contact_groups','contact_group_memberships','action_items','contact_topics','profile_categories','fact_slots']);
 const label={notes:'note',contacts:'person',claims:'fact',entities:'world entity',collections:'collection',collection_items:'collection item',moments:'moment',contact_groups:'group',contact_group_memberships:'group membership',action_items:'action',contact_topics:'discussion topic',profile_categories:'profile category',fact_slots:'fact setting'};
@@ -32,8 +33,14 @@ const byTime=(a,b)=>ms(a.time)-ms(b.time);
 function ownNote(r){return r.type==='notes'&&(r.job_id||r.routine_id||OWN_SOURCES.has(r.source_app)||String(r.source_app||'').endsWith('-tick'));}
 
 // The versions of one record as steps: {state, time, id, correction}.
-function stepsOf(versions,corrections){
-  const steps=versions.sort((a,b)=>a.revision-b.revision).map(state=>({state,time:state.updated_at,id:'activity-'+hash([state.uid,state.revision,state.updated_at]).slice(0,32)}));
+function stepsOf(versions,corrections,now){
+  // Earlier versions are cleared after a while (history-retention.mjs). The oldest version left is then a
+  // starting point, not the creation, and so is a version after a gap: nothing says what changed before
+  // it, so it makes no entry. Only what can have been cleared counts. The version after a cleared one is
+  // always older than the time everything is kept; an imported record can begin above revision 1 and is
+  // still created there; and a delete is a delete, whatever is missing before it (a purge keeps nothing).
+  const steps=versions.sort((a,b)=>a.revision-b.revision).map((state,i,all)=>({state,time:state.updated_at,id:'activity-'+hash([state.uid,state.revision,state.updated_at]).slice(0,32),
+    start:!state.removed_at&&ms(state.updated_at)<now-KEEP_MS&&(i?Number(state.revision)>Number(all[i-1].revision)+1:Number(state.revision)>1&&Math.abs(ms(state.updated_at)-ms(state.created_at))>SAVE_GAP_MS)}));
   let state=steps.at(-1)?.state;
   for(const c of corrections.slice().sort((a,b)=>a.sequence-b.sequence||String(a.id).localeCompare(String(b.id)))){
     state={...state,...c.patch};steps.push({state,time:c.created_at,id:'activity-'+c.uid,patch:c.patch});
@@ -47,6 +54,7 @@ function entriesOf(type,steps){
   const entries=[];let open=null,prev=null;
   for(const step of steps){
     const {state:c}=step,p=prev;prev=c;
+    if(step.start){open=null;continue;}
     let kind,change,keys=[],purged=false;
     if(!p){kind=c.removed_at?'delete':'create';purged=kind==='delete';}
     else if(c.removed_at&&!p.removed_at)kind='delete';
@@ -73,7 +81,7 @@ function entriesOf(type,steps){
   return entries;
 }
 
-export function activityRows({records,history,corrections,find}){
+export function activityRows({records,history,corrections,find,now=Date.now()}){
   const byUid=new Map();
   const add=r=>{let l=byUid.get(r.uid);if(!l)byUid.set(r.uid,l=[]);l.push(r);};
   for(const r of records)if(tracked.has(r.type))add(r);
@@ -84,7 +92,7 @@ export function activityRows({records,history,corrections,find}){
   for(const versions of byUid.values()){
     const type=versions[0].type,id=versions.find(v=>v.id)?.id;
     const own=type==='moments'?moments.get(id)||[]:[];
-    for(const e of entriesOf(type,stepsOf(versions,own)))found.push({...e,type,uid:versions[0].uid});
+    for(const e of entriesOf(type,stepsOf(versions,own,now)))found.push({...e,type,uid:versions[0].uid});
   }
   const deletes=found.filter(e=>e.action==='delete').map(e=>({uid:e.uid,time:ms(e.time)}));
   const goneWith=e=>e.action==='delete'&&(e.state.references||[]).some(ref=>deletes.some(d=>d.uid===ref.uid&&d.uid!==e.uid&&Math.abs(d.time-ms(e.time))<=CASCADE_MS));

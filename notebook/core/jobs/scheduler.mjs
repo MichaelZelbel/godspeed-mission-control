@@ -10,6 +10,7 @@ import {STARTING_ROUTINES} from '../starting-routines.mjs';
 import {cronCalendar} from '../routine-times.mjs';
 import {NO_AI_CONNECT} from '../no-ai.mjs';
 import {queueNotice} from '../notices.mjs';
+import {historyToClear} from '../history-retention.mjs';
 // No goal-decision or goal-work (18 October 2026): a goal's loop is the original assistant's
 // (mc-research, mc-decide, mc-work-run, run by Hermes' routines), the one every installation runs.
 export const kinds = ['habit-check', 'coaching', 'deadline-reminder', 'profiling', 'review', 'morning-brief', 'audit', 'memory-review', 'watch',...procedureKinds];
@@ -18,7 +19,7 @@ const restartableReads=new Set(['disk-check','health-summary','watch','domain-wa
 const quietReads=new Set([...restartableReads,'coach-tick','journal-tick','coach-cycle','deadline-reminder']);
 // The longest a job is taken to be working: a routine makes up to five AI calls of five minutes.
 export const JOB_LIMIT=45*60000;
-const KEEP_MS=14*86400000,KEEP_HISTORY_MS=2*86400000,KEEP_LAST=3,PRUNE_EVERY=6*3600000,PRUNE_BATCH=500;
+const KEEP_MS=14*86400000,KEEP_LAST=3,PRUNE_EVERY=6*3600000,PRUNE_BATCH=500;
 // The routines a first setup makes, and what the setup says about each: the first run's own
 // result, or that the routine is not due yet and when it first runs (a weekly review set up today
 // first runs in a week). A routine that has run before (a repeated setup) says when it next runs:
@@ -308,20 +309,22 @@ export class Scheduler {
   // bookkeeping. Until 6 October 2026 nothing removed them, and every one was
   // synced through Git and held in memory. Kept: the receipts of the last two
   // weeks, the last three verified runs of each job and every failed or
-  // interrupted one; the earlier versions, which nothing reads, for two days. The same for the
-  // earlier versions of saved chats.
+  // interrupted one. The earlier versions of records follow history-retention.mjs (the short rule
+  // for bookkeeping nothing reads, the careful rule for everything else).
   async prune(now){
     if(!this.pruneAgain&&now-(this.prunedAt||0)<PRUNE_EVERY)return 0;
     this.prunedAt=now;
     const cutoff=now-KEEP_MS,keys=[],seen=new Map(),of=type=>typeof this.store.ofType==='function'?this.store.ofType(type):this.store.list(type);
     const runs=of('job_receipts').filter(r=>r.state==='verified'&&r.job_id&&r.id.startsWith(r.job_id+'-')&&/^\d+$/.test(r.id.slice(r.job_id.length+1))).sort((a,b)=>String(b.finished_at||b.updated_at).localeCompare(String(a.finished_at||a.updated_at)));
     for(const r of runs){const n=seen.get(r.job_id)||0;seen.set(r.job_id,n+1);if(n>=KEEP_LAST&&Date.parse(r.finished_at||r.updated_at)<cutoff)keys.push('job_receipts/'+r.id);}
-    for(const h of of('record_history'))if(['jobs','job_receipts','note_conversations'].includes(h.source_type)&&Date.parse(h.recorded_at||h.updated_at)<now-KEEP_HISTORY_MS)keys.push('record_history/'+h.id);
+    // The versions to clear are worked out once a round and then taken in batches: a round that still has
+    // 20,000 to go does not group the whole history again on every tick (the rest waits in this.waiting).
+    const history=this.pruneAgain&&this.waiting?this.waiting.filter(k=>!this.store.records||this.store.records.has(k)):historyToClear(this.store,now);
     // The old whole-conversation copies (conversation_messages with state_snapshot and no role) are
     // NOT removed yet. Machines still on the release before this one would count each removal as a
     // record deleted without a tombstone and stop syncing. The sync rule (file-policy.mjs, isSnapshotCopy)
     // ships now; the removal is switched on one release later, when every machine accepts it.
-    const batch=keys.slice(0,PRUNE_BATCH);this.pruneAgain=keys.length>batch.length;
+    const all=[...keys,...history],batch=all.slice(0,PRUNE_BATCH);this.pruneAgain=all.length>batch.length;this.waiting=history.slice(Math.max(0,batch.length-keys.length));
     if(batch.length)await this.store.withLockAsync(()=>this.store.commit([],{removeKeys:batch}));
     return batch.length;
   }
