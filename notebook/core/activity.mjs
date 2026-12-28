@@ -33,7 +33,11 @@ function ownNote(r){return r.type==='notes'&&(r.job_id||r.routine_id||OWN_SOURCE
 
 // The versions of one record as steps: {state, time, id, correction}.
 function stepsOf(versions,corrections){
-  const steps=versions.sort((a,b)=>a.revision-b.revision).map(state=>({state,time:state.updated_at,id:'activity-'+hash([state.uid,state.revision,state.updated_at]).slice(0,32)}));
+  // Earlier versions are cleared after a while (history-retention.mjs). The oldest version left is then a
+  // starting point, not the creation, and a version after a gap is one too: nothing says what changed
+  // between them, so neither makes an entry. Only the versions that follow one another are changes.
+  const steps=versions.sort((a,b)=>a.revision-b.revision).map((state,i,all)=>({state,time:state.updated_at,id:'activity-'+hash([state.uid,state.revision,state.updated_at]).slice(0,32),
+    start:Number(state.revision)>(i?Number(all[i-1].revision)+1||Infinity:1)}));
   let state=steps.at(-1)?.state;
   for(const c of corrections.slice().sort((a,b)=>a.sequence-b.sequence||String(a.id).localeCompare(String(b.id)))){
     state={...state,...c.patch};steps.push({state,time:c.created_at,id:'activity-'+c.uid,patch:c.patch});
@@ -47,6 +51,7 @@ function entriesOf(type,steps){
   const entries=[];let open=null,prev=null;
   for(const step of steps){
     const {state:c}=step,p=prev;prev=c;
+    if(step.start){open=null;continue;}
     let kind,change,keys=[],purged=false;
     if(!p){kind=c.removed_at?'delete':'create';purged=kind==='delete';}
     else if(c.removed_at&&!p.removed_at)kind='delete';
