@@ -232,7 +232,7 @@ test('test.sh runs server tests at the committed limits with executable scratch 
  const scratch=fs.readFileSync(path.join(dir,'runner-scratch'),'utf8');
  assert.match(scratch,/^\/tmp\/[^\s]+$/,'the runner gets a scratch path under /tmp');
  const mounts=values.tmpfs??[];
- assert.deepEqual(mounts.filter(mount=>mount.split(':',1)[0]===scratch),[scratch+':rw,exec,size=1g,mode=1777'],
+ assert.deepEqual(mounts.filter(mount=>mount.split(':',1)[0]===scratch),[scratch+':rw,exec,size=2g,mode=1777'],
   'the server launch mounts bounded executable scratch at the runner TMPDIR');
  assert.match(exec.at(-1),/^timeout 1800 node /,'the overall limit defaults to 1800 seconds');
  assert.deepEqual(readArgs('runner-argv'),['scripts/run-tests.mjs','--test-reporter=tap','--test-timeout=180000','test/*.test.mjs']);
