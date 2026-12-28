@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { CADDY } from './compose.mjs';
+import { CADDY, WALLS } from './compose.mjs';
 
 export const REGISTRATION_ENDPOINT = 'https://godspeedmissioncontrol.com/godspeed-install/api/servers/register';
 
@@ -33,7 +33,7 @@ services:
     image: ${image}
     restart: unless-stopped
     init: true
-    environment:
+${WALLS}    environment:
       GODSPEED_DEVICE: vps
       GODSPEED_COMPUTER: "off"
     entrypoint: ["/bin/sh", "-ec"]

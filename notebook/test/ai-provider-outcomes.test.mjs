@@ -321,6 +321,14 @@ test('the cause of an HTTP answer is read from its status first, its structured 
   assert.equal(answerCause(400,{error:{code:'insufficient_quota'}}),'no-credit');
   assert.equal(answerCause(408,body('timed out')),'unavailable');
   assert.equal(answerCause(400,body('The model does not exist')),'unavailable');
+  // Anthropic says a used-up account with HTTP 400 and the code of a wrong model name; only its
+  // sentence tells them apart (both wordings met live, the second on 28 December 2026).
+  const anthropic=message=>({error:{code:'invalid_request_error',type:'invalid_request_error',message}});
+  assert.equal(answerCause(400,anthropic('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.')),'no-credit');
+  assert.equal(answerCause(400,anthropic('You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')),'busy');
+  assert.equal(answerCause(400,anthropic('You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')),'busy');
+  assert.equal(answerCause(400,anthropic('model: fictional-model')),'unavailable');
+  assert.equal(answerCause(529,anthropic('Your credit balance is too low')),'unavailable','an outage stays an outage');
 });
 
 test('the cause of what the AI program printed is read from its status line and its own codes',()=>{
@@ -334,6 +342,8 @@ test('the cause of what the AI program printed is read from its status line and 
   assert.equal(diagnosticCause('AuthenticationError: token expired'),'refused');
   assert.equal(diagnosticCause('Context length exceeded: 413,274 tokens. Cannot compress further.'),null,'a context limit is its own kind of problem');
   assert.equal(diagnosticCause('the process failed for no named reason'),'unavailable');
+  assert.equal(diagnosticCause("Error code: 400 - {'error': {'message': 'Your credit balance is too low to access the Anthropic API.'}}"),'no-credit');
+  assert.equal(diagnosticCause("Error code: 400 - {'error': {'message': 'You have reached your specified workspace API usage limits.'}}"),'busy');
 });
 
 test('a route that wrapped the provider\'s raw words in its own text is still worded by the module',()=>{
@@ -359,6 +369,8 @@ test('a route that wrapped the provider\'s raw words in its own text is still wo
   // attached (#861 review R6): a plain 4xx, the wrong model name, says what to check.
   const settings=connectionTestError(Object.assign(new Error('Model provider failed with HTTP 400: The model fictional-model does not exist'),{aiStatus:400}));
   assert.equal(settings.message,AI_REQUEST_REJECTED);
+  const limit=connectionTestError(Object.assign(new Error('Model provider failed with HTTP 400: You have reached your specified workspace API usage limits.'),{aiCause:'busy',aiStatus:400}));
+  assert.equal(limit.message,AI_REQUEST_LIMITED,'a used-up limit is never told to check the model name');
 });
 
 test('Test and connect gives up on an AI that never answers within its short budget and says so',async t=>{
