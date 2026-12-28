@@ -594,10 +594,12 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
           const data=upload?.data;
           if(!isUploadShape(data))return send(res,400,{error:'Not a Health Auto Export upload'});
-          acceptUpload(store,data);
+          const {left_out=[]}=acceptUpload(store,data);
           const now=clockNow(),timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
           try{await recoverPhoneConnection({store,day,now:()=>now});}catch{console.error('Godspeed Mission Control: the phone health connection could not be marked recovered; the daily check will try again');}
-          return send(res,200,{ok:true});
+          // Numbers whose unit is not known are left out, never guessed; the phone's answer and this line say which kind (no value, no address).
+          if(left_out.length)console.error('Godspeed Mission Control: a phone upload had numbers in a unit it does not know, left out: '+left_out.map(item=>item.metric+' in '+JSON.stringify(item.units)).join(', '));
+          return send(res,200,{ok:true,...(left_out.length?{left_out}:{})});
         }catch(error){
           if(error.retained){const problem=error.receiptFailed?'could not update its connection receipt':`could not be turned into day records: ${error.message}; the rollback also failed: ${error.rollbackMessage}`;console.error('Godspeed Mission Control: a phone upload is kept but '+problem);return send(res,202,{ok:true,pending:true});}console.error('Godspeed Mission Control: a phone upload was not kept: '+error.message);return send(res,500,{error:'Not kept'});}
       }

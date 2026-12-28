@@ -742,3 +742,39 @@ test('an oversized upload whose body never ends gets a real 413 with Connection:
   fs.rmSync(root,{recursive:true,force:true});
  }
 });
+
+// Units (28 December 2026): a US phone sends pounds, inches and miles. They were kept as kg, cm and km.
+test('pounds, inches, miles and stones become kg, cm and km; a unit nobody knows is left out and said',()=>{
+ const us=upload([metric('weight_body_mass','lb',[D+' 08:00:00 +0100',165.3]),metric('lean_body_mass','lb',[D+' 08:00:00 +0100',130]),metric('waist_circumference','in',[D+' 08:00:00 +0100',34]),metric('walking_running_distance','mi',[D+' 08:00:00 +0100',5]),metric('body_fat_percentage','%',[D+' 08:00:00 +0100',21.5])]);
+ const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:us}]).get(D);
+ assert.equal(built.get('weight_kg'),74.98);assert.equal(built.get('lean_kg'),58.97);assert.equal(built.get('waist_cm'),86.36);assert.equal(built.get('distance_km'),8.05);assert.equal(built.get('body_fat_pct'),21.5);
+ assert.equal(buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric('weight_body_mass','st',[D+' 08:00:00 +0100',12])])}]).get(D).get('weight_kg'),76.2);
+ const same=upload([metric('weight_body_mass','kg',[D+' 08:00:00 +0100',70.5]),metric('waist_circumference','cm',[D+' 08:00:00 +0100',80]),metric('walking_running_distance','km',[D+' 08:00:00 +0100',3.5]),metric('dietary_energy','kcal',[D+' 08:00:00 +0100',500]),metric('protein','g',[D+' 08:00:00 +0100',30])]);
+ const kept=buildDays([{received_at:'2026-11-04T09:00:00Z',data:same}]).get(D);
+ assert.deepEqual([kept.get('weight_kg'),kept.get('waist_cm'),kept.get('distance_km'),kept.get('food_kcal'),kept.get('protein_g')],[70.5,80,3.5,500,30],'kg, cm, km, kcal and g stay as they are');
+ const none=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'weight_body_mass',data:[{date:D+' 08:00:00 +0100',qty:71,source:'Fictional Phone'}]}])}]).get(D);
+ assert.equal(none.get('weight_kg'),71,'a number with no unit behaves as before');
+ const odd=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric('weight_body_mass','furlongs',[D+' 08:00:00 +0100',12]),metric('step_count','count',[D+' 08:00:00 +0100',100])])}]);
+ assert.equal(odd.get(D).has('weight_kg'),false,'an unknown unit is not guessed');assert.equal(odd.get(D).get('steps'),100);
+ assert.deepEqual(odd.leftOut.map(x=>[x.what,x.units]),[['weight_body_mass','furlongs']]);
+});
+
+test('a run in miles is a run or a walk by its real pace, and the receiver says what it left out',()=>{
+ const run=(miles,minutes)=>buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([],[{name:'Running',start:D+' 07:00:00 +0100',duration:{qty:minutes,units:'min'},distance:{qty:miles,units:'mi'}}])}]).get(D);
+ const fast=run(3.1,28);assert.equal(fast.get('run_km'),4.99);assert.equal(fast.has('walk_km'),false,'9 minutes a mile is 5.6 minutes a kilometre: a run');
+ const slow=run(2,50);assert.equal(slow.get('walk_km'),3.22);assert.equal(slow.get('walk_min'),50);
+ const store=setup();
+ const result=acceptUpload(store,upload([metric('weight_body_mass','furlongs',[D+' 08:00:00 +0100',12]),metric('step_count','count',[D+' 08:00:00 +0100',100])],[{name:'Running',start:D+' 07:00:00 +0100',duration:{qty:30,units:'fortnights'},distance:{qty:5,units:'km'}}]),{now:at('2026-11-04T09:30:00Z')});
+ assert.deepEqual(result.left_out,[{metric:'weight_body_mass',units:'furlongs',points:1},{metric:'workout duration',units:'fortnights',points:1}]);
+ assert.equal(days(store)[D+' run_km'],5);assert.equal(Object.hasOwn(days(store),D+' run_min'),false,'the unknown duration is left out, the distance is kept');
+ assert.equal(acceptUpload(setup(),upload([metric('step_count','count',[D+' 08:00:00 +0100',100])]),{now:at('2026-11-04T09:30:00Z')}).left_out,undefined,'nothing to say when nothing was left out');
+});
+
+test('every summed and last-value metric is either converted by the unit table or named as unitless',async()=>{
+ const {PHONE_SUM_METRICS}=await import('../core/phone-health-columns.mjs'),{UNITLESS_METRICS}=await import('../core/phone-health.mjs');
+ const probes={weight_body_mass:'lb',lean_body_mass:'lb',waist_circumference:'in',walking_running_distance:'mi',active_energy:'kJ',basal_energy_burned:'kJ',dietary_energy:'kJ',protein:'oz',carbohydrates:'oz',total_fat:'oz'};
+ for(const name of [...Object.keys(PHONE_SUM_METRICS),'weight_body_mass','lean_body_mass','waist_circumference','body_fat_percentage']){
+  const converted=name in probes;assert.ok(converted||UNITLESS_METRICS.includes(name),name+' has no unit rule');
+  if(converted){const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric(name,probes[name],[D+' 08:00:00 +0100',100])])}]).get(D),value=[...built.values()][0];assert.notEqual(value,100,name+' in '+probes[name]+' was converted');}
+ }
+});
