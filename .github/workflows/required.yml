@@ -3,7 +3,7 @@ name: required
 # `required` check passed. That check name is what the main-branch rules name.
 #
 # Job `suite` runs the part of the product's suite that no pull request used to run: the tool
-# tests (the two lists tools-test.yml runs, and its nested-checkout step on node 22.19.0), the
+# tests (every one there is, tool-tests.sh, and the nested-checkout step on node 22.19.0), the
 # guide check's own self-test, this gate's own self-test, and the native Linux install, upgrade
 # and recover test, as "Integrated Godspeed v2" runs it. A review does not change the code, so a
 # pull_request_review event skips the suite and only the gate below runs again; the gate then
@@ -46,15 +46,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
-      - name: tool tests
-        run: |
-          set -e
-          for t in tools/test-due.sh tools/test-install-count.sh tools/test-uninstall.sh tools/test-goals.sh tools/test-check-moves.sh tools/test-work.sh tools/test-work-run.sh tools/test-forecast.sh tools/test-check-written.sh tools/test-world-pull.sh tools/test-mc-run.sh tools/test-decide.sh tools/test-check-research.sh tools/test-research.sh tools/test-launchers.sh tools/test-prompt-archive.sh; do
-            echo "== $t"; bash "$t"
-          done
-          for t in tools/test-observed-state.js tools/test-check-brief.js tools/test-limit.js tools/test-apply-target.js tools/test-nested-checkout.js tools/test-no-chapters.js tools/test-promises.js tools/test-promise-hook.js tools/test-now-note-hook.js tools/test-history-hook.js; do
-            echo "== $t"; node "$t"
-          done
+      - name: every tool test
+        run: bash .github/workflows/tool-tests.sh
       # The fence that keeps the factory out of the holdout scenarios and away from the fence itself
       # (.factory/hooks/holdout_fence.py): every way of writing the fence is refused, and reading it or
       # writing the starter's own settings file is not (#417, #425).
