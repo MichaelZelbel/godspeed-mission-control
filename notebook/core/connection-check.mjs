@@ -7,6 +7,7 @@ import {CONNECTION_NAMES,CONNECTION_NOTICE_PREFIX} from './connection-names.mjs'
 import {atomic} from './records/store.mjs';
 import {queueNotice} from './notices.mjs';
 import {routineAIStatus,askDirectly} from './routine-ai.mjs';
+import {readBriefAI,savedNotebookAI} from './brief-ai-state.mjs';
 import {FileSync,readSyncConfig} from './sync/git.mjs';
 import {telegramInHermes} from './starting-routines.mjs';
 import {isServerInstall} from './about.mjs';
@@ -44,7 +45,7 @@ import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperReco
 // so none can reach a record, a message or a log.
 export const CONNECTIONS={
  ai:{...CONNECTION_NAMES.ai,probe:deps=>aiProbe(deps),
-  signIn:'Your AI did not accept its sign-in or key this morning, so your routines and your chat cannot think until it is fixed. To fix it, open Settings in your notebook and connect your AI again under Your AI.'},
+  signIn:'Your AI did not accept its sign-in or key this morning. To fix it, open Settings in your notebook and connect your AI again under Your AI.'},
  telegram:{...CONNECTION_NAMES.telegram,probe:deps=>telegramProbe(deps),
   signIn:'Telegram refused your bot\'s key this morning, so nothing from your mission control reaches you on Telegram and your messages there go unanswered. To fix it, get the bot\'s current key from BotFather and connect Telegram again in Settings.'},
  github:{...CONNECTION_NAMES.github,probe:deps=>githubProbe(deps),
@@ -84,10 +85,54 @@ export {telegramAPI};
 const outcome=(ok,kind)=>ok?{set_up:true,ok:true}:{set_up:true,ok:false,kind};
 const NOT_SET_UP={set_up:false};
 
+// THE AI IS ASKED FOR IN THREE PLAIN REQUESTS, each said once while it lasts and never by the brief (#1617): a
+// refused key or sign-in, no credit left, and no AI connected. Each carries its cause, so a change of cause is told
+// once as the new instruction and the old one closes. Only a refused key opens a deadline, and no deadline of the AI
+// ever shows in the brief or in the reminders (tools/due.js): somebody may want no AI, and the request is said once.
+// All three wait for the person, so all three are the owner's kind 'sign-in'. The words are English for now.
+const AI_WORDS={
+ refused:{words:'Your AI did not accept its sign-in or key this morning. To fix it, open Settings in your notebook and connect your AI again under Your AI.',title:'Your AI needs a new sign-in'},
+ 'no-credit':{words:'Your AI account has no credit left. To fix it, add credit at your AI provider, or connect another AI in Settings under Your AI.',title:'Your AI has no credit left',plain:true},
+ missing:{words:'No AI is connected yet. Your routines and your chat need one: open Settings in your notebook and connect an AI under Your AI.',title:'No AI is connected yet',plain:true},
+};
+const aiFailure=(cause,place)=>({...outcome(false,'sign-in'),cause,words:AI_WORDS[cause].words+(place?' It is the AI your morning brief uses.':''),title:AI_WORDS[cause].title,...(AI_WORDS[cause].plain?{plain:true}:{})});
+// Hermes' own sign-ins and keys: a provider of "auto" (what Hermes' installer writes) finds its key itself, so such
+// a home may have an AI the status cannot name. Only a home with no key and no sign-in at all is missing one.
+const readText=f=>{try{return fs.readFileSync(f,'utf8');}catch{return '';}};
+// Hermes' own starter config.yaml already names OpenRouter's address next to provider "auto": that is a default, not a
+// connection, so with "auto" (or no provider) only another address counts. A key line counts only with a value on it.
+const DEFAULT_ADDRESS=/^["']?https:\/\/openrouter\.ai\/api\/v1\/?["']?$/i;
+const hermesMayHaveAI=home=>{
+ if(!home)return true;
+ if(/^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*API_KEY[ \t]*=[ \t]*(?!["']{2}[ \t]*(?:#.*)?$)[^\s#]/m.test(readText(path.join(home,'.env'))))return true;
+ if(readText(path.join(home,'auth.json')).replace(/\s+/g,'').length>4)return true;
+ const config=readText(path.join(home,'config.yaml')),own=/^[ \t]*provider[ \t]*:[ \t]*["']?(?!auto["']?[ \t]*(?:#.*)?$)[^\s"'#]/m.test(config);
+ if(own||/^[ \t]*api_key[ \t]*:[ \t]*(?!["']{2}[ \t]*(?:#.*)?$)[^\s#]/m.test(config))return true;
+ const address=/^[ \t]*base_url[ \t]*:[ \t]*([^#\r\n]*)/m.exec(config)?.[1].trim().replace(/^(["'])\1$/,'');
+ return !!address&&!DEFAULT_ADDRESS.test(address);
+};
 export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()=>{
- if(!hermes||!path.isAbsolute(hermes)||routineAIStatus({home,state:store.state}).source==='none')return NOT_SET_UP;
- try{await ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'});return outcome(true);}
- catch(error){return outcome(false,aiKind(error));}
+ const routines=routineAIStatus({home,state:store.state}).source!=='none',askable=routines&&!!hermes&&path.isAbsolute(hermes);
+ let asked=null,other=null;
+ if(askable){
+  try{await ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'});asked=outcome(true);}
+  catch(error){
+   // One broken AI is one request: Hermes' own AI first, then what the brief met with the AI of Settings.
+   if(error?.reason==='no-credit')return aiFailure('no-credit');
+   if(error?.reason==='sign-in')return aiFailure('refused');
+   other=outcome(false,aiKind(error));
+  }
+ }
+ // The brief's record is read even when Hermes could not answer, so a refused key is never "nothing needs you".
+ const met=readBriefAI(store.state),worked=met?.cause==='worked';
+ if(met&&!worked&&(met.ai==='notebook'||!asked))return aiFailure(met.cause,met.ai==='notebook');
+ if(asked)return asked;
+ if(other)return other;
+ // Hermes' provider "auto" cannot be asked: a brief that was written with this very AI says it works.
+ if(worked)return outcome(true);
+ if(routines)return NOT_SET_UP;
+ if(savedNotebookAI(store.state))return outcome(true);
+ return hermesMayHaveAI(home)?NOT_SET_UP:aiFailure('missing');
 };
 export const telegramProbe=({home,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
  let token;try{token=ENV_TOKEN.exec(fs.readFileSync(path.join(home,'.env'),'utf8'))?.[1]?.replace(/^["']|["']$/g,'');}catch{}
@@ -133,6 +178,8 @@ export const defaultProbes=deps=>Object.fromEntries(NAMES.map(name=>[name,CONNEC
 const otherWords=name=>`Your mission control could not reach ${CONNECTIONS[name].label} yesterday or today, so ${CONNECTIONS[name].stops} may not be working. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.`;
 const noticeWords=(name,store,now)=>{const notice=CONNECTIONS[name].notice;return typeof notice==='function'?notice({store,now}):CONNECTIONS[name].signIn;};
 const deadlineKey=(name,day)=>`${name}:${day}`;
+// A notice's id: the refused key keeps its old form; another cause of the same connection says which.
+const noticeId=(name,entry)=>`${CONNECTION_NOTICE_PREFIX}${name}-${entry.cause&&entry.cause!=='refused'?entry.cause+'-':''}${entry.failing_since}`;
 const deadlineSlug=(name,day)=>`connection-${name}-${day}`;
 const needsOwner=kind=>kind==='sign-in'||kind==='quiet';
 
@@ -142,16 +189,22 @@ export function nextState(prev={},result,day){
  const carried=prev.deadline?{deadline:prev.deadline}:{};
  // An unset day keeps a pending owner alert whole (what was told, since when, its deadline), so the next day neither repeats the message nor forgets to recover.
  if(!result.set_up){
-  const pending=needsOwner(prev.kind)?{kind:prev.kind,told:prev.told,failing_since:prev.failing_since}:{};
+  const pending=needsOwner(prev.kind)?{kind:prev.kind,told:prev.told,failing_since:prev.failing_since,...prev.cause?{cause:prev.cause}:{}}:{};
   return {entry:{set_up:false,...pending,...carried},actions:[]};
  }
  if(result.ok)return {entry:{set_up:true,ok:true},actions:prev.deadline||needsOwner(prev.kind)?[{do:'recover'}]:[]};
  if(needsOwner(result.kind)){
-  if(needsOwner(prev.kind)&&prev.told||prev.deadline)return {entry:{...prev,set_up:true,ok:false,kind:result.kind,told:true},actions:[...prev.deadline?[]:[{do:'deadline'}],...prev.deadline&&prev.told===false?[{do:'notice'}]:[]]};
-  return {entry:{set_up:true,ok:false,kind:result.kind,failing_since:day,told:true},actions:[{do:result.kind},{do:'deadline'}]};
+  // A cause that changes while the person has not yet fixed the first (a refused key, then no credit) is a new
+  // request: told once, with its own instruction, and the old one closes (the old deadline, the old bell text).
+  const cause=result.cause,was=prev.cause||'refused';
+  if(cause&&needsOwner(prev.kind)&&prev.told&&was!==cause)return {entry:{set_up:true,ok:false,kind:result.kind,failing_since:day,told:true,cause},actions:[{do:'close-old'},{do:result.kind},result.plain?{do:'notice'}:{do:'deadline'}]};
+  const keep=cause?{cause}:{};
+  if(needsOwner(prev.kind)&&prev.told||prev.deadline)return {entry:{...prev,...keep,set_up:true,ok:false,kind:result.kind,told:true},actions:[...prev.deadline||result.plain?[]:[{do:'deadline'}],...prev.deadline&&prev.told===false?[{do:'notice'}]:[]]};
+  return {entry:{set_up:true,ok:false,kind:result.kind,failing_since:day,told:true,...keep},actions:[{do:result.kind},result.plain?{do:'notice'}:{do:'deadline'}]};
  }
  // A pending owner alert outlives a day of network trouble: only a working probe resolves it.
- if(needsOwner(prev.kind))return {entry:{...prev,set_up:true,ok:false},actions:prev.deadline?[]:[{do:'deadline'}]};
+ // Only a refused key (or a connection without a cause) opens a deadline: no credit and no AI are said in words.
+ if(needsOwner(prev.kind))return {entry:{...prev,set_up:true,ok:false},actions:prev.deadline||prev.cause&&prev.cause!=='refused'?[]:[{do:'deadline'}]};
  const sameDay=prev.kind==='other'&&prev.last_failed_day===day,again=sameDay||prev.kind==='other'&&prev.last_failed_day===addDays(day,-1);
  const failedDays=again?prev.failed_days+(sameDay?0:1):1,told=again&&prev.told;
  return {entry:{set_up:true,ok:false,kind:'other',failing_since:again?prev.failing_since:day,failed_days:failedDays,last_failed_day:day,told:told||failedDays>=2,...carried},
@@ -231,11 +284,17 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
    }
    if(needsOwner(action.do)){
     fs.rmSync(worked,{force:true});
-    await bell(store,{id:'connection-'+name,status:'pending',title:CONNECTIONS[name].attention||CONNECTIONS[name].title||`${label} needs your sign-in`,body:result.words||noticeWords(name,store,now),link:'/dashboard/settings'});
+    await bell(store,{id:'connection-'+name,status:'pending',title:result.title||CONNECTIONS[name].attention||CONNECTIONS[name].title||`${label} needs your sign-in`,body:result.words||noticeWords(name,store,now),link:'/dashboard/settings'});
    }
    if(action.do==='notice'){
-    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${entry.failing_since}`,text:result.words||noticeWords(name,store,now)});}
+    try{tellOwner(store,{id:noticeId(name,entry),text:result.words||noticeWords(name,store,now)});}
     catch{entry.told=false;failures.push(name);}
+   }
+   if(action.do==='close-old'){
+    // The first request is replaced by the new one: its deadline is closed the way a recovery closes it.
+    const slug=before.connections[name]?.deadline?.slug;
+    try{fs.mkdirSync(path.dirname(worked),{recursive:true});fs.writeFileSync(worked,'');}catch{failures.push(name);continue;}
+    if(slug&&due(store,day,['check',slug]).status!==0){failures.push(name);continue;}
    }
    if(action.do==='deadline'){
     const since=entry.failing_since,slug=deadlineSlug(name,since),key=deadlineKey(name,since);
@@ -245,7 +304,7 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
     // The owner is told only once the deadline exists, so a run with nothing left over from a failed delivery queues no owner notice for a connection that works again. A notice kept after a failed delivery may still be said on a later run even if its connection has recovered; queueNotice keeps a retry from telling twice.
     if(made.status!==0){failures.push(name);continue;}
     entry.deadline={slug,key};
-    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${since}`,text:result.words||noticeWords(name,store,now)});}
+    try{tellOwner(store,{id:noticeId(name,entry),text:result.words||noticeWords(name,store,now)});}
     catch{entry.told=false;failures.push(name);}
    }
   }

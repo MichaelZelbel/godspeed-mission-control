@@ -1,6 +1,6 @@
 """Every way a brief can fail still delivers a real brief and never an error sentence (20 December 2026; it
 said so since release 2.0.0-beta.44, ticket 17, #1465): the routine's script (core/routine-scripts/
-godspeed_routines.py, brief) and the chat's block (assistant-files/godspeed-context, brief_block). The brief's
+godspeed_routines.py, brief) and the chat's block (assistant-files/godspeed-context, which tells nothing of a failed delivery). The brief's
 program is a stand-in here, the clock is the test's own, and every name and sentence is made up. Run from
 brief-failures.test.mjs, or: python brief-failures.test.py [-v]"""
 import importlib.util
@@ -148,6 +148,8 @@ class Wrapper(unittest.TestCase):
 
 
 class ChatBlock(unittest.TestCase):
+    """A brief that did not arrive (or could not be built) is shown on the dashboard and in Settings, never put
+    into the next chat reply (#1617): the reply carries results and questions the person can act on."""
     NOW = 1765430400.0  # 2025-12-11 06:20 in Berlin
 
     def setUp(self):
@@ -155,61 +157,44 @@ class ChatBlock(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, True)
         installation(self.root)
         self.context = load("godspeed_context_%d" % id(self), os.path.join(NOTEBOOK, "assistant-files", "godspeed-context", "__init__.py"))
-        self.day = time.strftime("%Y-%m-%d", time.gmtime(self.NOW + 3600))
+        self.context._mission_control = lambda: self.root
 
     def save(self, record):
-        folder = os.path.join(self.root, "assistant-state", "briefs")
-        os.makedirs(folder, exist_ok=True)
-        self.file = os.path.join(folder, self.day + ".json")
-        with open(self.file, "w", encoding="utf-8") as f:
-            json.dump({"day": self.day, "created_at": "2025-12-11T04:16:00Z", "delivery": "notebook", **record}, f)
-
-    def test_a_day_on_which_nothing_could_be_built_is_never_told_in_the_chat(self):
-        sentence = TABLE["failure.ai-credit"]["en"].replace("{provider}", "OpenRouter")
-        self.save({"text": sentence, "failed": True, "failure": {"kind": "ai-credit"}})
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW))
-        with open(self.file, encoding="utf-8") as f:
-            self.assertNotIn("chat_shown_at", json.load(f))
-
-    def test_the_block_comes_first_in_the_answer_once(self):
-        # The hook reads the real clock: today's record, in the installation's zone.
         from datetime import datetime
         from zoneinfo import ZoneInfo
-        self.day = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
-        notice = TABLE["failure.delivery-unconfirmed"]["en"]
-        self.save({"text": "Your made-up brief.", "not_delivered": notice})
-        self.context._mission_control = lambda: self.root
-        first = self.context.on_pre_llm_call(platform="telegram", user_message="Hello", session_id="")
-        self.assertTrue(first["context"].startswith("[godspeed-brief]"))
-        self.assertEqual(first["context"].count(notice), 1)
-        second = self.context.on_pre_llm_call(platform="telegram", user_message="Hello again", session_id="")
-        self.assertTrue(second is None or "[godspeed-brief]" not in second["context"])
+        # The hook reads the real clock: today's record, in the installation's zone.
+        day = datetime.now(ZoneInfo("Europe/Berlin")).date().isoformat()
+        folder = os.path.join(self.root, "assistant-state", "briefs")
+        os.makedirs(folder, exist_ok=True)
+        self.file = os.path.join(folder, day + ".json")
+        with open(self.file, "w", encoding="utf-8") as f:
+            json.dump({"day": day, "created_at": "2025-12-11T04:16:00Z", "delivery": "notebook", **record}, f)
+        with open(self.file, "rb") as f:
+            return f.read()
 
-    def test_a_brief_that_did_not_arrive_is_told_until_a_resend_went_out(self):
-        notice = TABLE["failure.delivery-unconfirmed"]["en"]
-        self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": True}]})
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW), "a resend went out")
-        self.save({"text": "Your made-up brief.", "not_delivered": notice, "resends": [{"at": "2025-12-11T04:27:00Z", "ok": False}]})
-        block = self.context.brief_block(self.root, self.NOW)
-        self.assertIn(notice, block)
-        self.assertNotIn("Your made-up brief.", block, "the block says it did not arrive, it does not resend the brief")
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW), "told once")
+    def assert_nothing_said(self, record):
+        saved = self.save(record)
+        for message in ("Hello", "Hello again"):
+            reply = self.context.on_pre_llm_call(platform="telegram", user_message=message, session_id="")
+            self.assertTrue(reply is None or "[godspeed-brief]" not in reply["context"], reply)
+            for key, row in TABLE.items():
+                if key.startswith(("failure.", "without-ai.")):
+                    for phrase in row.values():
+                        start = phrase.split("{")[0].strip()
+                        if len(start) > 12:
+                            self.assertTrue(reply is None or start not in reply["context"], key)
+        with open(self.file, "rb") as f:
+            self.assertEqual(f.read(), saved, "the saved day is left as it was")
 
-    def test_a_brief_that_arrived_gives_no_block(self):
-        self.save({"text": "Your made-up brief."})
-        self.assertIsNone(self.context.brief_block(self.root, self.NOW))
+    def test_a_delivery_recorded_as_not_delivered_puts_nothing_into_the_next_reply(self):
+        self.assert_nothing_said({"text": "Your made-up brief.", "not_delivered": TABLE["failure.delivery-unconfirmed"]["en"]})
 
-    def test_a_record_that_cannot_be_marked_gives_no_block(self):
-        self.save({"text": "Your made-up brief.", "not_delivered": TABLE["failure.delivery-unconfirmed"]["en"]})
-        real = self.context.os.replace
-        def refuse(*_):
-            raise OSError("read-only, made up")
-        self.context.os.replace = refuse
-        try:
-            self.assertIsNone(self.context.brief_block(self.root, self.NOW))
-        finally:
-            self.context.os.replace = real
-        self.assertIsNotNone(self.context.brief_block(self.root, self.NOW), "told on the next answer instead")
+    def test_a_delivery_that_failed_and_was_not_resent_puts_nothing_into_the_next_reply(self):
+        self.assert_nothing_said({"text": "Your made-up brief.", "delivery_failed": True, "not_delivered": TABLE["failure.delivery-unconfirmed"]["en"],
+                                  "resends": [{"at": "2025-12-11T04:27:00Z", "ok": False}]})
+
+    def test_a_day_on_which_nothing_could_be_built_puts_nothing_into_the_next_reply(self):
+        self.assert_nothing_said({"text": TABLE["failure.ai-credit"]["en"].replace("{provider}", "OpenRouter"), "failed": True, "failure": {"kind": "ai-credit"}})
 
 
 if __name__ == "__main__":

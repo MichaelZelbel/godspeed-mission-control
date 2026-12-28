@@ -100,7 +100,7 @@ export async function runHermesHelper({connection,root,request,deadline,signal,s
   if(!parsed||typeof parsed!=='object')throw invalid();
   if(parsed.reason==='runtime'){why=why||missingModule(parsed.missing);continue;}
   rememberPython(connection,python);onLoaded(python);
-  if(result.code||parsed.error)throw Object.assign(Error(parsed.reason==='limit'?'The AI account reached a usage limit. It answers again once the limit resets.':parsed.reason==='sign-in'?'The AI account needs to be signed in again, or its key was refused.':'The selected Godspeed model could not answer. Check its connection and usage allowance.'),{reason:parsed.reason||'model',loaded:true});
+  if(result.code||parsed.error)throw Object.assign(Error(parsed.reason==='no-credit'?'The AI account has no credit left.':parsed.reason==='limit'?'The AI account reached a usage limit. It answers again once the limit resets.':parsed.reason==='sign-in'?'The AI account needs to be signed in again, or its key was refused.':'The selected Godspeed model could not answer. Check its connection and usage allowance.'),{reason:parsed.reason||'model',loaded:true});
   if(typeof parsed.provider!=='string'||typeof parsed.model!=='string'||(!request.describe&&(typeof parsed.text!=='string'||!parsed.text.trim())))throw invalid();
   return parsed;
  }

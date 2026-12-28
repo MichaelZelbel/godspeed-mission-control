@@ -245,13 +245,15 @@ def main():
 
 def reason(error):
     """Which everyday failure this was, as a fixed word, never the provider's own text (it can
-    name accounts or carry a key's prefix): "runtime" (Hermes did not load), "limit", "sign-in"
-    or None."""
+    name accounts or carry a key's prefix): "runtime" (Hermes did not load), "no-credit", "limit",
+    "sign-in" or None."""
     import re
     if isinstance(error, HermesNotLoaded):
         return "runtime"
     text = "%s %s" % (type(error).__name__, error)
-    if re.search(r"rate.?limit|too many requests|usage limit|quota|insufficient_quota|\b429\b", text, re.I):
+    if re.search(r"insufficient_quota|credit balance is too low|insufficient[ _-]?(?:credits?|funds|balance)|(?:no|out of) credits?|payment required|\b402\b", text, re.I):
+        return "no-credit"
+    if re.search(r"rate.?limit|too many requests|usage limit|quota|\b429\b", text, re.I):
         return "limit"
     if re.search(r"authenticat|invalid.?api.?key|incorrect api key|unauthori[sz]ed|token expired|permission denied|\b40[13]\b", text, re.I):
         return "sign-in"

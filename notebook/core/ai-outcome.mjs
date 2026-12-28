@@ -38,7 +38,10 @@ export const STATUS_LINE=/\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)
 // never from its message prose: prose matching is what read a 500 that mentions invalid_api_key as
 // a refusal (#833).
 const REFUSED_CODES=/^(?:invalid_api_key|authentication_error|invalid_authentication|unauthorized)$/;
-const NO_CREDIT_CODES=/^(?:insufficient_quota)$/;
+const NO_CREDIT_CODES=/^(?:insufficient_quota|billing_error)$/;
+// Anthropic answers an account with no credit with HTTP 400 (invalid_request_error) and this sentence in the message,
+// not with 402: so under 500 the sentence counts whatever the status is.
+const NO_CREDIT_SENTENCE=/credit balance is too low/i;
 
 // THE CAUSE OF AN HTTP ANSWER, from the status first, the body's structured fields second.
 // body is the parsed JSON object, or null when the body was not JSON.
@@ -46,6 +49,7 @@ export function answerCause(status,body){
   const code=String(body?.error?.code||body?.error?.type||'');
   if(status===401||status===403)return 'refused';
   if(status===402)return 'no-credit';
+  if(status<500&&NO_CREDIT_SENTENCE.test(String(body?.error?.message||'')))return 'no-credit';
   if(status===429)return NO_CREDIT_CODES.test(code)?'no-credit':'busy';
   // A 5xx is an outage whatever its body says: a body that names a refused key during an outage is
   // not a refusal, or a person with a working key would be told to replace it (#861 review).
@@ -69,12 +73,12 @@ export function diagnosticCause(text){
     // The line's own words stand in for the answer's body, which Hermes does not keep.
     if(status===401||status===403)return 'refused';
     if(status===402)return 'no-credit';
-    if(status===429)return /insufficient_quota/i.test(diagnostic)?'no-credit':'busy';
+    if(status===429)return /insufficient_quota/i.test(diagnostic)||NO_CREDIT_SENTENCE.test(diagnostic)?'no-credit':'busy';
     if(status<500&&/invalid_api_key|incorrect api key|authentication|unauthorized/i.test(diagnostic))return 'refused';
-    if(status<500&&/insufficient_quota/i.test(diagnostic))return 'no-credit';
+    if(status<500&&(/insufficient_quota/i.test(diagnostic)||NO_CREDIT_SENTENCE.test(diagnostic)))return 'no-credit';
     return 'unavailable';
   }
-  if(/insufficient_quota|insufficient credits/i.test(diagnostic))return 'no-credit';
+  if(/insufficient_quota|insufficient credits|credit balance is too low/i.test(diagnostic))return 'no-credit';
   if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
   if(/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i.test(diagnostic))return 'refused';
   return 'unavailable';

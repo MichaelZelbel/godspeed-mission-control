@@ -146,6 +146,36 @@ test('a brief written late begins with the program\'s line and the line is saved
  assert.doesNotMatch(onTime.text,/atrasado/);
 });
 
+// ONLY THE SCHEDULED RUN ITSELF CAN HAVE FOUND THE COMPUTER OFF (#1617). The second run after a timeout
+// (--again) and a brief built without AI start an hour or more after the hour because of the first run's
+// time, not because the computer slept: neither says so. The scheduled run that started late still does.
+test('a second run an hour late and a brief built without AI carry no late line; the scheduled run that started late does',async t=>{
+ const OK='Nothing needs you today. Review the fictional list today.';
+ const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'ok'}:input.check==='source-facts'?{passed:true,reason:'ok'}:OK;
+ const day=(name,language='en')=>{const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-'+name+'-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
+  new Store(root).save('settings',{id:'installation',timezone:'America/Sao_Paulo',language});return root;};
+ const jobs=root=>[{id:'b',script:BRIEF_SCRIPT,workdir:root,schedule:{kind:'cron',expr:'0 6 * * *'},timezone:'America/Sao_Paulo'}];
+ const env=root=>({GODSPEED_NOW:'2026-12-10T10:00:00Z',GODSPEED_ASSISTANT_CONFIG:path.join(root,'none.json')});
+ const lateStartEn=words('en','late',{due:'\u0000',written:'\u0000'}).split('\u0000')[0];
+ // 07:00 in Sao Paulo, one hour after the due time, as the routine's second run starts.
+ const again=day('again');
+ const second=await runMorningBrief({root:again,provider,env:{...env(again),GODSPEED_NOW:'2026-12-10T10:00:00Z'},late:{jobs:jobs(again)},again:true});
+ assert.ok(!second.text.includes(lateStartEn),'the second run: '+second.text);
+ for(const kind of ['timeout','ai-credit','ai-key','no-ai']){
+  const root=day('without-'+kind);
+  const built=await runMorningBrief({root,env:env(root),late:{jobs:jobs(root)},withoutAI:kind});
+  assert.ok(built.text&&!built.text.includes(lateStartEn),kind+': '+built.text);
+ }
+ // The AI failing inside the scheduled run, then the brief built without it, is no catch-up either.
+ const failing=day('failing');
+ const fell=await runMorningBrief({root:failing,provider:async()=>{throw new Error('The AI did not answer');},env:env(failing),late:{jobs:jobs(failing)},pauseMs:0});
+ assert.ok(fell.text&&!fell.text.includes(lateStartEn),fell.text);
+ // The scheduled run itself, started late, still says it.
+ const scheduled=day('scheduled');
+ const first=await runMorningBrief({root:scheduled,provider,env:env(scheduled),late:{jobs:jobs(scheduled)}});
+ assert.ok(first.text.startsWith(words('en','late',{due:'06:00',written:'07:00'})),first.text);
+});
+
 // A BRIEF A PERSON STARTED NEVER SAYS THE COMPUTER WAS OFF (ticket 40, #1532). Scenario 24 on #1512 ran
 // the brief by hand at 11:18 with its hour at 07:00, and every language's brief opened with "This brief is
 // late ... because the computer was off or asleep". Here the brief's hour is 07:00 in Sao Paulo and every
