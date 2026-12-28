@@ -60,11 +60,12 @@ test('the short rule: two days for the machine\'s own bookkeeping, the newest 3 
   const store=new Store(temp(t)),note=store.save('notifications',{title:'N'}),prefs=store.save('settings',{id:'ui-preferences',preferences:{}}),job=store.save('jobs',{id:'a-job',kind:'x'});
   const age=k=>k<=5?(5-k)*3600000*60+3*DAY:(10-k)*3600000;
   for(const [type,source] of [['notifications',note],['settings',prefs],['jobs',job]])versions(store,{type,source,count:10,age});
-  // Versions 1 to 5 are 3 days and more old; 6 to 10 are 4 hours and less.
+  // Versions 1 to 5 were written 3 days ago and more, 6 to 10 in the last 4 hours. Version 5 was the current
+  // one until 4 hours ago, so a save that started from it still finds it.
   await clearAll(store);
-  assert.deepEqual(left(store,note),[6,7,8,9,10]);
-  assert.deepEqual(left(store,job),[6,7,8,9,10]);
-  assert.deepEqual(left(store,prefs),[6,7,8,9,10],'a setting keeps its recent versions too');
+  assert.deepEqual(left(store,note),[5,6,7,8,9,10]);
+  assert.deepEqual(left(store,job),[5,6,7,8,9,10]);
+  assert.deepEqual(left(store,prefs),[5,6,7,8,9,10],'a setting keeps its recent versions too');
   const old=store.save('settings',{id:'old-setting',x:1});
   versions(store,{type:'settings',source:old,count:6,age:k=>(30-k)*DAY});
   await clearAll(store);
@@ -89,19 +90,30 @@ test('a version something still points at is never cleared',async t=>{
 });
 
 test('the Activity Log stays true after versions are cleared',()=>{
-  const note=(revision,extra={})=>({type:'notes',id:'n',uid:'u',revision,title:'Title '+revision,content:'c'+revision,created_at:'2026-01-01T00:00:00.000Z',updated_at:iso(NOW-(40-revision)*DAY),...extra});
+  // Version r was saved (140-r) days ago: 40 and all before it are older than the 90 days everything is kept.
+  const note=(revision,extra={})=>({type:'notes',id:'n',uid:'u',revision,title:'Title '+revision,content:'c'+revision,created_at:'2026-01-01T00:00:00.000Z',updated_at:iso(NOW-(140-revision)*DAY),...extra});
   const history=revisions=>revisions.map(r=>({source_type:'notes',snapshot:note(r)}));
+  const log=(record,revisions=[])=>activityRows({records:[record],history:history(revisions),corrections:[],find:()=>null,now:NOW});
   // Revisions 1 to 14 were cleared: 15 to 39 remain beside the current 40.
-  const rows=activityRows({records:[note(40)],history:history(Array.from({length:25},(_,i)=>i+15)),corrections:[],find:()=>null});
+  const rows=log(note(40),Array.from({length:25},(_,i)=>i+15));
   assert.equal(rows.filter(r=>r.action==='create').length,0,'the oldest version left is a starting point, never "created"');
   assert.equal(rows.length,25,'one update for every version after the starting point');
   // A gap in the middle (a pinned version left behind): the version after the gap says nothing about a change.
-  const gap=activityRows({records:[note(40)],history:history([30,31,32,36,37,38,39]),corrections:[],find:()=>null});
+  const gap=log(note(40),[30,31,32,36,37,38,39]);
   assert.equal(gap.filter(r=>r.action==='create').length,0);
   assert.equal(gap.length,2+3+1,'31,32 | 37,38,39 | 40: the changes between the versions that follow each other');
   // A record that was never cleared still starts with its creation.
-  const whole=activityRows({records:[note(3)],history:history([1,2]),corrections:[],find:()=>null});
-  assert.deepEqual(whole.map(r=>r.action),['create','update','update']);
+  assert.deepEqual(log(note(3),[1,2]).map(r=>r.action),['create','update','update']);
+});
+
+test('the Activity Log leaves out only what can have been cleared',()=>{
+  const day=n=>iso(NOW-n*DAY),log=(record,versions=[])=>activityRows({records:[record],history:versions.map(snapshot=>({source_type:record.type,snapshot})),corrections:[],find:()=>null,now:NOW}).map(r=>r.action);
+  const person=(revision,updated_at,extra={})=>({type:'contacts',id:'p',uid:'p',revision,name:'Name '+revision,created_at:'2025-05-01T00:00:00.000Z',updated_at,...extra});
+  assert.deepEqual(log(person(7,day(10))),['create'],'an imported record may begin above revision 1; nothing of the last 90 days is ever cleared');
+  assert.deepEqual(log(person(7,day(10)),[person(3,day(20)),person(4,day(15))]),['create','update','update'],'nor is a gap in the last 90 days a cleared one');
+  assert.deepEqual(log(person(7,day(200),{created_at:day(200)})),['create'],'created and saved in the same moment is the creation, however old');
+  const purged={type:'collections',id:'c',uid:'c',revision:31,created_at:day(400),updated_at:day(200),removed_at:day(200),purged:true};
+  assert.deepEqual(log(purged),['delete'],'a purge keeps no earlier version and is still told');
 });
 
 test('a save that began from an earlier version, still inside the window, is merged field by field',async t=>{

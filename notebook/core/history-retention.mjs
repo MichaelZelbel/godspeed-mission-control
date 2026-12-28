@@ -40,18 +40,13 @@ export function historyToClear(store,now=Date.now()){
     all.sort((a,b)=>revisionOf(a)-revisionOf(b)||at(a.recorded_at)-at(b.recorded_at));
     const type=all[0].source_type,short=SHORT_KEPT.get(type),n=all.length;
     let first=n;
-    if(short!==undefined){
-      // As before: two days after the version was written, and the newest few of a record that has any.
-      all.forEach((h,i)=>{if(i>=n-short||at(h.recorded_at||h.updated_at)>=now-SHORT_MS)first=Math.min(first,i);});
-    }else{
-      // A version was current until the next one was saved: that moment, not the day it was written,
-      // says whether it is still inside the 90 days.
-      const live=current(uid);
-      all.forEach((h,i)=>{
-        const until=i<n-1?at(all[i+1].recorded_at):at(live?.updated_at)||at(h.recorded_at);
-        if(i>=n-KEEP_NEWEST||until>=now-KEEP_MS)first=Math.min(first,i);
-      });
-    }
+    // A version was current until the next one was saved: that moment, not the day it was written, says
+    // how old it is. So a save that started from it a minute ago still finds it.
+    const live=current(uid),newest=short??KEEP_NEWEST,keep=short===undefined?KEEP_MS:SHORT_MS;
+    all.forEach((h,i)=>{
+      const until=i<n-1?at(all[i+1].recorded_at):at(live?.updated_at)||at(h.recorded_at);
+      if(i>=n-newest||until>=now-keep)first=Math.min(first,i);
+    });
     if(first===0)continue;
     // The first version with the note's newest processed_at is the text its last processing read (suggestion-filter.mjs).
     let reads=null;
