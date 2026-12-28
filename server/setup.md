@@ -151,7 +151,7 @@ itself. Paste this as root; the file it downloads is a tagged, unchangeable vers
 of that code, kept in a file only root can write:
 
 ```
-LIB=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/v2.20/lib.sh -o "$LIB"
+LIB=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/v2.21/lib.sh -o "$LIB"
 bash -c 'KB_TAG=setup; . "$1"; KB_HERMES_BIN=/home/ai/.local/bin/hermes kb_install_gateway ai' _ "$LIB"
 rm -f "$LIB"
 systemctl show hermes-gateway.service -p LoadState,ActiveState,SubState
@@ -238,8 +238,8 @@ repository's **Settings**, **Deploy keys** with write access, and
 ## 7. Wire the folder the way the laptop is wired
 
 ```
-git clone --depth 1 --branch v2.20 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
-KB_BRANCH=v2.20 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
+git clone --depth 1 --branch v2.21 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
+KB_BRANCH=v2.21 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
 ```
 
 This is the same script the laptop installer runs. It tops the folder up with
