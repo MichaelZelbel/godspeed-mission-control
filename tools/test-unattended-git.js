@@ -32,7 +32,7 @@ function violations(file, text) {
     return out;
   }
   lines.forEach((line, i) => {
-    if (marked(i)) return;
+    if (marked(i) || (js && /\bgitEnv\(/.test(line + (lines[i + 1] || '')))) return; // an add-on's own helper sets the same two variables
     if (python ? (PY_ARGV.test(line) && !/unattended-git\.cjs/.test(line + (lines[i - 1] || ''))) : js && (JS_SPAWN.test(line) || JS_ARGV.test(line))) out.push(file + ':' + (i + 1));
   });
   return out;
@@ -45,9 +45,13 @@ assert.strictEqual(violations('a.js', "const m = ['git', ['x']];").length, 1);
 assert.strictEqual(violations('a.sh', '#!/bin/sh\ngit -C x push').length, 1);
 assert.strictEqual(violations('a.py', 'subprocess.run(["git", "-C", d])').length, 1);
 assert.strictEqual(violations('a.js', "// A person is present: Connect.\nspawnSync('git', ['x'])").length, 0);
+assert.strictEqual(violations('a.mjs', 'spawnSync("git", ["x"], { env: gitEnv() })').length, 0);
+assert.strictEqual(violations('a.mjs', 'spawnSync("git", ["x"],\n  { env: gitEnv() })').length, 0);
+assert.strictEqual(violations('a.mjs', 'spawnSync("git", ["x"], { env: process.env })').length, 1);
 assert.strictEqual(violations('a.sh', '#!/bin/sh\ngit() { node "$HERE/unattended-git.cjs" "$@"; }\ngit -C x push').length, 0);
 
-// 2. Every spawn in tools/ and notebook/ goes through the helper or says why a person is present.
+// 2. Every spawn in tools/, notebook/ and the add-ons carried in third-party/addons goes through the helper (an
+//    add-on has its own gitEnv with the same two variables) or says why a person is present.
 const SKIP_DIRS = new Set(['node_modules', 'ui', 'test', '.git']);
 function walk(dir, found) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -57,7 +61,7 @@ function walk(dir, found) {
   return found;
 }
 const found = [];
-for (const top of ['tools', 'notebook']) walk(path.join(ROOT, top), found);
+for (const top of ['tools', 'notebook', 'third-party/addons']) walk(path.join(ROOT, top), found);
 const bad = [];
 for (const file of found) {
   const rel = path.relative(ROOT, file).split(path.sep).join('/');
