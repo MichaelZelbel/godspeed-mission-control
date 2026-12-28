@@ -67,8 +67,9 @@ export KB_SELF_URL
 # Windows files, so a server runs the same code as before), again the same as its Windows setup.
 # 2.0.0-beta.41 pins the tag v2.19 (its commit): the only change from the commit before is that
 # kb_install_hermes honours KB_HERMES_COMMIT, which this installer does not set because it installs
-# Hermes itself, pinned, a few lines into phase 1.
-KB_PIN="5d5071eb5b26c148a4b25d7c77357c84f803aa50"
+# Hermes itself, pinned, a few lines into phase 1. Since 28 December 2026 it pins main as merged for
+# #11: when the setup goes on as the assistant's account, root no longer writes in that account's home.
+KB_PIN="512cac77fc19432af1d03a2b50294eef54792c54"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
 
 # The Hermes this Godspeed was tested with: the one file notebook/core/hermes-tested.json names it,
@@ -167,6 +168,9 @@ telegram_write() {   # $1 env file  $2 owner  $3 token  $4 user id  $5 chat id
     | as_owner "$2" bash -c "$(declare -f telegram_write_file); telegram_write_file \"\$1\"" _ "$1"
 }
 
+# Never "connected" when nothing was written: the assistant would start without its bot.
+telegram_not_saved() { warn "the Telegram settings could not be saved in $1, so the assistant is not connected to Telegram yet. Check that the disk is not full, then run this one line again."; }
+
 # A one-time code for the start link: 32 letters and digits, unguessable, never kept on disk.
 telegram_start_code() { head -c 16 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n'; }
 
@@ -178,7 +182,7 @@ telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owne
     ''|*[!0-9]*) named="" ;;
   esac
   if [ -n "$named" ]; then
-    telegram_write "$env_file" "$owner" "$token" "$named" "$named"
+    telegram_write "$env_file" "$owner" "$token" "$named" "$named" || { telegram_not_saved "$env_file"; return 1; }
     ok "Telegram: @$bot answers the person who made it (id $named) and nobody else; a stranger gets a pairing code and waits for you"
     log "One last thing: open @$bot in Telegram and press Start (or send it \"hi\") once. A bot can only write to someone who has opened it, and the morning brief and the watchdog's alerts arrive in that chat."
     return 0
@@ -190,7 +194,7 @@ telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owne
   code="$(telegram_start_code)" || code=""
   if [ -z "$code" ]; then
     warn "could not make a one-time code for the start link, so nobody can be paired safely. The token is kept. Run this one line again."
-    telegram_write "$env_file" "$owner" "$token" "" ""
+    telegram_write "$env_file" "$owner" "$token" "" "" || telegram_not_saved "$env_file"
     return 1
   fi
   cat <<HOW
@@ -212,13 +216,13 @@ HOW
   done
   if [ -z "$last" ]; then
     warn "the start code has not reached @$bot yet, so the server does not know your number and nobody can talk to it. The token is kept. Open the link, press Start, then run this one line again; it makes a new link and picks up here."
-    telegram_write "$env_file" "$owner" "$token" "" ""
+    telegram_write "$env_file" "$owner" "$token" "" "" || telegram_not_saved "$env_file"
     return 1
   fi
   uid="$(printf '%s' "$last" | jq -r '.from.id')"
   cid="$(printf '%s' "$last" | jq -r '.chat.id')"
   who="$(printf '%s' "$last" | jq -r '.from.first_name // .from.username // "you"')"
-  telegram_write "$env_file" "$owner" "$token" "$uid" "$cid"
+  telegram_write "$env_file" "$owner" "$token" "$uid" "$cid" || { telegram_not_saved "$env_file"; return 1; }
   ok "Telegram: @$bot answers $who (id $uid) and nobody else; a stranger gets a pairing code and waits for you"
   ok "the morning brief and the watchdog's alerts land in that same chat"
   return 0
