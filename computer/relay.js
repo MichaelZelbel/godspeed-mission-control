@@ -12,6 +12,7 @@
 //
 // The door opens only once someone asked for a connection code (godspeed-computer pair).
 // "Stop using my computer" (godspeed-computer off) turns every helper away until "on".
+// A removed computer (godspeed-computer remove) is cut off, and turned away from then on.
 // Jobs that waited for the computer run when it connects; a day-old one is dropped with a line.
 const https = require('https');
 const http = require('http');
@@ -168,6 +169,13 @@ function startRelay(opts = {}) {
       try { h.ws.send(JSON.stringify({ t: 'off' })); } catch { /* gone */ }
       drop(h, 'switched off with "stop using my computer"');
       setTimeout(() => h.ws.terminate(), 200);
+      return;
+    }
+    // Removed while it was connected (a lost or stolen computer): its key is gone, so it goes too.
+    if (!S.devices(dir).some(d => d.id === helper.dev.id && d.keyHash === helper.dev.keyHash)) {
+      const h = helper;
+      drop(h, 'it was removed');
+      h.ws.terminate();
       return;
     }
     if (Date.now() - helper.lastSeen > C.SILENCE_MS) {

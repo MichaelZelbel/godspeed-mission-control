@@ -203,6 +203,24 @@ const RELAY_APART = `const [root, dir] = process.argv.slice(1);
     return (t.expired.length === 1 && t.expired[0].task === 'old job' && t.due.length === 1 && t.due[0].task === 'new job' && S.listWaiting(sdir).length === 0) || t;
   });
 
+  await check('"godspeed-computer remove" names what it removed, and lists the computers when the name is unknown or fits several', async () => {
+    const cdir = path.join(TMP, 'remove-test');
+    const command = (...args) => new Promise(resolve => {
+      const p = spawn(process.execPath, [path.join(ROOT, 'godspeed-computer'), ...args], { env: { ...process.env, GODSPEED_COMPUTER_DIR: cdir }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = ''; p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; }); p.on('close', code => resolve({ code, out }));
+    });
+    const none = await command('remove', 'anything');
+    const [work, twin] = ['Work laptop', 'home', 'home'].map(name => S.redeemPairCode(cdir, S.newPairCode(cdir), name));
+    const left = () => S.devices(cdir).map(d => d.name).join();
+    const unknown = await command('remove', 'tablet'), nameless = await command('remove'), several = await command('remove', 'home'), before = left();
+    const one = await command('remove', 'work', 'laptop'), after = left();   // a name with a space, and other capitals
+    const byId = await command('remove', twin.id), last = S.devices(cdir);
+    const lists = r => r.code === 1 && /Work laptop/.test(r.out) && r.out.includes(twin.id);
+    return (none.code === 1 && /no computer is paired/.test(none.out) && lists(unknown) && /"tablet"/.test(unknown.out) && lists(nameless) && lists(several) && /2 paired computers are called "home"/.test(several.out)
+      && before === 'Work laptop,home,home' && one.code === 0 && /Removed Work laptop/.test(one.out) && !S.checkDevice(cdir, work.id, work.key) && after === 'home,home'
+      && byId.code === 0 && /Removed home/.test(byId.out) && last.length === 1 && last[0].id !== twin.id) || { none, unknown, nameless, several, before, one, after, byId, last };
+  });
+
   // ---------------------------------------------------------------------------------------------
   console.log('== the relay, with a stand-in computer');
   const rdir = path.join(TMP, 'relay');
@@ -346,6 +364,22 @@ const RELAY_APART = `const [root, dir] = process.argv.slice(1);
     const ok = await until(() => back.open, 3000);
     h1 = back;
     return (!!told && again.refused && again.refused.reason === 'off' && /switched off/.test(tools.text) && ok) || { told: !!told, refused: again.refused, tools: tools.text };
+  });
+  await check('a computer that is removed is cut off, turned away for good, and the others stay paired', async () => {
+    const other = S.redeemPairCode(rdir, S.newPairCode(rdir), 'desk computer');
+    const lost = S.redeemPairCode(rdir, S.newPairCode(rdir), 'stolen laptop');
+    const thief = fakeHelper({ ...dev, device: lost.id, key: lost.key });
+    await until(() => thief.open && relay.status().computer === 'stolen laptop', 3000);
+    const gone = S.removeDevice(rdir, lost.id), twice = S.removeDevice(rdir, lost.id);
+    const cut = await until(() => !thief.open && !relay.status().connected, 3000);
+    const again = fakeHelper({ ...dev, device: lost.id, key: lost.key });
+    await until(() => again.refused || again.open, 3000);
+    const mine = fakeHelper({ ...dev, device: other.id, key: other.key });
+    const back = await until(() => mine.open, 3000);
+    await sleep(500);
+    const stays = mine.open && relay.status().computer === 'desk computer';
+    mine.ws.terminate(); thief.ws.terminate(); again.ws.terminate();
+    return (gone && gone.name === 'stolen laptop' && twice === null && cut && again.refused && again.refused.status === 401 && back && stays) || { gone, twice, cut, refused: again.refused, back, stays };
   });
   await relay.close();
   await check('after a server restart the computer reconnects with its key, no new pairing', async () => {
@@ -535,6 +569,12 @@ else process.stdout.write('AB ' + a.join(' '));`);
     const off = /SWITCHED OFF/.test(await tool('computer_browser_read')) && S.isOff(mdir);
     await tool('computer_switch', { on: true });
     return (off && !S.isOff(mdir)) || 'wrong';
+  });
+  await check('the assistant can remove a lost computer, by its name', async () => {
+    const list = await tool('computer_remove', { name: 'no such laptop' }), before = S.devices(mdir).length;
+    const out = await tool('computer_remove', { name: 'mcp laptop 2' });
+    const cut = await until(() => !mh.open, 3000);
+    return (/Nothing was removed/.test(list) && /mcp laptop 2/.test(list) && before === 2 && /Removed mcp laptop 2/.test(out) && cut && S.devices(mdir).map(d => d.name).join() === 'mcp laptop') || { list, before, out, cut };
   });
   mcp.stdin.end();
   await mrelay.close();
