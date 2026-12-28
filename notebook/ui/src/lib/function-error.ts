@@ -26,7 +26,7 @@ export interface FunctionErrorDetails {
   network: boolean;
 }
 
-const NETWORK_TEXT = /failed to fetch|failed to send|fetch failed|networkerror|network request failed|load failed|timeout|timed out/i;
+const NETWORK_TEXT = /could not reach the server|failed to fetch|failed to send|fetch failed|networkerror|network request failed|load failed|timeout|timed out/i;
 
 /** True for failures where the request never reached the server or never got an answer back. */
 export function isNetworkError(error: unknown): boolean {

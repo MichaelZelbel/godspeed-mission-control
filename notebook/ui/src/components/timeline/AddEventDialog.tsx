@@ -394,7 +394,7 @@ export default function AddEventDialog({ people, onCreated, editEvent, open: con
   };
 
   const dialogContent = (
-    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto" dirty={open && !saving && (title !== (editEvent?.title ?? "") || description !== (editEvent?.description || ""))}>
       <DialogHeader><DialogTitle>{isEditMode ? "Edit Moment" : "Add Moment"}</DialogTitle></DialogHeader>
       <div className="space-y-4">
         <Textarea value={description} onChange={(e) => { setDescription(e.target.value); if (suggestionApplied) setSuggestionApplied(false); }} placeholder="Describe what happened…" aria-label="Describe what happened" rows={4} />

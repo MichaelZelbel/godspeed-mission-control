@@ -22,6 +22,7 @@ import io
 import importlib.machinery
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -243,17 +244,91 @@ def main():
     print(json.dumps(result))
 
 
+# THE CAUSE OF AN HTTP ANSWER: the same table as answerCause in core/ai-outcome.mjs (JavaScript), kept
+# small on purpose. test/fixtures/ai-answer-cases.json is the list both must agree on, and both tests
+# read it. Status first, then the provider's own codes, then wording, and wording only on a 4xx.
+_REFUSED_CODES = re.compile(r"^(?:invalid_api_key|authentication_error|invalid_authentication|unauthorized|unauthenticated|api_key_invalid|permission_denied_key)$", re.I)
+_NO_CREDIT_CODES = re.compile(r"^(?:insufficient_quota|billing_error|insufficient_credits?|payment_required)$", re.I)
+_NOT_FOUND_CODES = re.compile(r"^(?:model_not_found|not_found|not_found_error)$", re.I)
+_TOO_LONG_CODES = re.compile(r"^(?:context_length_exceeded|string_above_max_length|request_too_large)$", re.I)
+_KEY_WORDS = re.compile(r"invalid[ _-]?api[ _-]?key|incorrect api key|api[ _-]?key (?:is |was )?(?:not valid|invalid|missing|expired|revoked)|valid api key|invalid x-api-key|unauthori[sz]ed|authentication[ _](?:error|failed|required)|invalid (?:authentication|credentials)|invalid_authentication", re.I)
+_NO_CREDIT_WORDS = re.compile(r"\bcredit balance is too low\b|insufficient[ _-]?(?:credits?|funds|balance|quota)|\bout of credits?\b|\bno credits? left\b|payment required", re.I)
+_LIMIT_WORDS = re.compile(r"\breached your specified (?:workspace )?API usage limits?\b", re.I)
+_MODEL_WORDS = re.compile(r"model.{0,80}(?:does not exist|not found|not supported|is not available|unknown)|unknown model|no such model|invalid model|model_not_found", re.I)
+_TOO_LONG_WORDS = re.compile(r"context[ _]length|maximum context|too many tokens|prompt is too long|input is too long|request too large|payload too large|reduce the length", re.I)
+_CODE_KEYS = ("code", "type", "status", "reason")
+
+
+def answer_body(body):
+    """The codes the provider named and all its words as one line, from any shape of body."""
+    codes, words = [], []
+
+    def walk(value, key, depth):
+        if depth > 4 or value is None:
+            return
+        if isinstance(value, str):
+            if key in _CODE_KEYS:
+                codes.append(value[:500])
+                if len(value) > 40:
+                    words.append(value[:500])
+            else:
+                words.append(value[:500])
+        elif isinstance(value, (list, tuple)):
+            for item in list(value)[:8]:
+                walk(item, key, depth + 1)
+        elif isinstance(value, dict):
+            for k, v in list(value.items())[:20]:
+                walk(v, k, depth + 1)
+
+    walk(body, "", 0)
+    return codes, re.sub(r"\s+", " ", " ".join(words))[:1000]
+
+
+def answer_cause(status, body):
+    codes, said = answer_body(body)
+    has = lambda pattern: any(pattern.search(code) for code in codes)
+    status = int(status or 0)
+    if status >= 500 or status == 408 or not 400 <= status < 500:
+        return "unavailable"
+    if status == 401 or has(_REFUSED_CODES) or _KEY_WORDS.search(said):
+        return "refused"
+    if status == 402 or has(_NO_CREDIT_CODES) or _NO_CREDIT_WORDS.search(said):
+        return "no-credit"
+    if status == 403:
+        return "forbidden"
+    if status == 429 or _LIMIT_WORDS.search(said):
+        return "busy"
+    if status == 404 or has(_NOT_FOUND_CODES) or _MODEL_WORDS.search(said):
+        return "unknown-model"
+    if status == 413 or has(_TOO_LONG_CODES) or _TOO_LONG_WORDS.search(said):
+        return "too-long"
+    return "rejected"
+
+
 def reason(error):
     """Which everyday failure this was, as a fixed word, never the provider's own text (it can
-    name accounts or carry a key's prefix): "runtime" (Hermes did not load), "limit", "sign-in"
-    or None."""
-    import re
+    name accounts or carry a key's prefix): "runtime" (Hermes did not load), "limit", "sign-in",
+    "no-credit", "rejected" or None."""
     if isinstance(error, HermesNotLoaded):
         return "runtime"
     text = "%s %s" % (type(error).__name__, error)
-    if re.search(r"rate.?limit|too many requests|usage limit|quota|insufficient_quota|\b429\b", text, re.I):
+    status = getattr(error, "status_code", None)
+    if not status:
+        found = re.search(r"\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)([45]\d\d)\b", text, re.I)
+        status = int(found.group(1)) if found else None
+    body = getattr(error, "body", None)
+    if body is None:
+        body = text
+    if status:
+        cause = answer_cause(status, body)
+        return {"refused": "sign-in", "forbidden": "sign-in", "no-credit": "no-credit", "busy": "limit",
+                "unknown-model": "rejected", "too-long": "rejected", "rejected": "rejected"}.get(cause)
+    # No status in sight: the exception's own name or words.
+    if re.search(r"insufficient_quota|insufficient credits|credit balance is too low", text, re.I):
+        return "no-credit"
+    if re.search(r"rate.?limit|too many requests|usage limit|quota|\b429\b", text, re.I):
         return "limit"
-    if re.search(r"authenticat|invalid.?api.?key|incorrect api key|unauthori[sz]ed|token expired|permission denied|\b40[13]\b", text, re.I):
+    if re.search(r"authenticat|invalid.?api.?key|incorrect api key|unauthori[sz]ed|token expired|permission denied", text, re.I):
         return "sign-in"
     return None
 

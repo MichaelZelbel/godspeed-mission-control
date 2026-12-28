@@ -1,3 +1,4 @@
+import {localRequest} from '@/lib/local-request';
 import {useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 
@@ -7,7 +8,7 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 // where Telegram is connected, since a sticker is sent there and nowhere else.
 type Set={id:string;label:string;words:string};
 export type StickerStatus={available:boolean;choice?:'speedy'|'bit'|'mochi'|'off'|'own';set?:string;sets?:Set[]};
-async function call(route:string,body?:unknown){const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw new Error(data.error);return data;}
+const call=localRequest;
 
 export function Stickers(){
   const qc=useQueryClient();

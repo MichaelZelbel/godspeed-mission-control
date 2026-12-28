@@ -1,3 +1,4 @@
+import {localRequest} from '@/lib/local-request';
 import {useEffect, useMemo, useState} from 'react';
 import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {useNavigate, useSearchParams} from 'react-router-dom';
@@ -20,7 +21,7 @@ export const telegramUnavailable='Telegram cannot be connected on this notebook;
 export const telegramSwitchedOff='The person who runs this server has switched Telegram off; asking them to switch it on is the way to get it here.';
 function record(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value);}
 function stringOrNull(value:unknown):string|null|undefined{if(typeof value==='string')return value;if(value===null)return null;}
-async function call(route:string,body?:unknown):Promise<unknown>{const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data:unknown=await r.json(),message=record(data)&&typeof data.error==='string'?data.error:'Telegram did not answer as expected.';if(!r.ok)throw new Error(message);return data;}
+const call=(route:string,body?:unknown):Promise<unknown>=>localRequest(route,body,{fallback:'Telegram did not answer as expected.'});
 function status(value:unknown):Status{
   const data=record(value)?value:null,bot=data&&record(data.bot)?data.bot:null;
   const owner=stringOrNull(data?.owner);

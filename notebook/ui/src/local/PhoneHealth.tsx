@@ -1,3 +1,4 @@
+import {localRequest} from '@/lib/local-request';
 import {useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Button} from '@/components/ui/button';
@@ -7,10 +8,7 @@ import {Input} from '@/components/ui/input';
 // install takes the uploads of the iPhone app Health Auto Export at a private address; a Windows or
 // Mac notebook cannot be reached by the phone and says so in one line.
 type Status={available:boolean;address?:string|null;damaged?:boolean};
-async function call(route:string,body?:unknown):Promise<Status>{
-  const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
-  const data=await r.json();if(!r.ok)throw new Error(data.error||'Something went wrong');return data;
-}
+const call=(route:string,body?:unknown):Promise<Status>=>localRequest(route,body,{fallback:'Something went wrong'});
 
 export function PhoneHealth(){
   const client=useQueryClient(),[error,setError]=useState('');

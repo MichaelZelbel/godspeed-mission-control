@@ -53,7 +53,9 @@ export function failureKind(error,{nothingRead=false}={}){
  if(status>=500&&status<600)return 'ai-unreachable';
  const cause=error?.aiCause,text=textOf(error);
  if(cause==='no-credit')return 'ai-credit';
- if(cause==='refused')return 'ai-key';
+ if(cause==='refused'||cause==='forbidden')return 'ai-key';
+ // The service answered and said no to the request itself: not an outage, not the key (28 December 2026).
+ if(cause==='rejected'||cause==='unknown-model'||cause==='too-long')return nothingRead?'no-sources':'failed';
  if(cause==='stalled')return 'timeout';
  if(cause==='unavailable'||cause==='busy')return TIMEOUT.test(text)?'timeout':'ai-unreachable';
  if(CREDIT.test(text))return 'ai-credit';

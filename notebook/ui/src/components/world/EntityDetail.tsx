@@ -76,15 +76,17 @@ export function EntityDetail({ entity, onDeleted }: EntityDetailProps) {
         <div className="min-w-0 space-y-1">
           {editing ? (
             <div className="space-y-2">
-              <Input value={name} onChange={(e) => setName(e.target.value)} className="h-9 text-lg font-semibold" />
+              <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} className="h-9 text-lg font-semibold" />
               <div className="flex flex-wrap gap-2">
                 <Input
+                  aria-label="Type"
                   value={entityType}
                   onChange={(e) => setEntityType(e.target.value)}
                   placeholder="place, organization, project…"
                   className="h-8 w-48 text-sm"
                 />
                 <Input
+                  aria-label="Also known as"
                   value={aliases}
                   onChange={(e) => setAliases(e.target.value)}
                   placeholder="Also known as (comma separated)"
@@ -92,6 +94,7 @@ export function EntityDetail({ entity, onDeleted }: EntityDetailProps) {
                 />
               </div>
               <Textarea
+                aria-label="Description"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="What is this?"
@@ -118,7 +121,7 @@ export function EntityDetail({ entity, onDeleted }: EntityDetailProps) {
         <div className="flex shrink-0 items-center gap-1">
           {editing ? (
             <>
-              <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
+              <Button variant="ghost" size="sm" aria-label="Cancel editing" onClick={() => setEditing(false)}>
                 <X className="h-4 w-4" />
               </Button>
               <Button size="sm" onClick={save} disabled={!name.trim() || updateEntity.isPending}>
@@ -127,7 +130,7 @@ export function EntityDetail({ entity, onDeleted }: EntityDetailProps) {
             </>
           ) : (
             <>
-              <Button variant="ghost" size="icon" onClick={startEditing} title="Edit">
+              <Button variant="ghost" size="icon" onClick={startEditing} title="Edit" aria-label="Edit">
                 <Pencil className="h-4 w-4" />
               </Button>
               <AlertDialog>
