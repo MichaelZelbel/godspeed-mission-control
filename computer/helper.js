@@ -197,7 +197,8 @@ async function run() {
       });
       g.on('message', raw => {
         resolve();
-        let m; try { m = JSON.parse(raw.toString()); } catch { return; }
+        const m = C.parseCommand(raw.toString());
+        if (!m) return;
         const info = m.params && m.params.targetInfo;
         // A page showing a file of this computer is closed at once. Chrome itself keeps web pages and
         // the server's scripts away from files (tested 2026-10-02); this is the second lock.
@@ -268,7 +269,8 @@ async function run() {
     });
     sock.on('message', async raw => {
       lastSeen = Date.now();
-      let m; try { m = JSON.parse(raw.toString()); } catch { return; }
+      const m = C.parseCommand(raw.toString());
+      if (!m) return;
       if (m.t === 'hb') { try { sock.send('{"t":"hb"}'); } catch { /* */ } return; }
       if (m.t === 'replaced') { logLine('another connection to the server took over; waiting half an hour'); holdUntil = Date.now() + 1800000; return; }
       if (m.t === 'off') { logLine('switched off in Telegram'); state = 'off'; holdUntil = Date.now() + OFF_RETRY_MS; writeStatus(); return; }

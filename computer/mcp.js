@@ -178,7 +178,7 @@ function cdpCall(steps) {
         const ws = new WebSocket(v.webSocketDebuggerUrl);
         let id = 0; const wait = new Map();
         const send = (method, params = {}) => new Promise((ok, no) => { const n = ++id; wait.set(n, { ok, no }); ws.send(JSON.stringify({ id: n, method, params })); });
-        ws.on('message', m => { const x = JSON.parse(m.toString()); const w = wait.get(x.id); if (w) { wait.delete(x.id); x.error ? w.no(new Error(x.error.message)) : w.ok(x.result); } });
+        ws.on('message', m => { const x = C.parseCommand(m.toString()), w = x && wait.get(x.id); if (w) { wait.delete(x.id); x.error ? w.no(new Error(x.error.message)) : w.ok(x.result); } });
         ws.on('error', reject);
         ws.on('open', async () => { try { resolve(await steps(send)); } catch (e) { reject(e); } finally { ws.close(); } });
       });

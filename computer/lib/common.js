@@ -190,6 +190,7 @@ function serverDir() {
 // A command must be a JSON object that JavaScript can read. Chrome's own reader is looser (it takes
 // raw control characters inside strings), so a message JavaScript cannot read could hide a command
 // from every check; such a message is refused, never passed on. Null when it is not acceptable.
+// Everything else the two halves and the browser say to each other is read with it too.
 function parseCommand(text) {
   try {
     const m = JSON.parse(text);
