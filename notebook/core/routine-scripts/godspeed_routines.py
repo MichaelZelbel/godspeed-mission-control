@@ -1180,6 +1180,45 @@ def one_at_a_time(path):
                 msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+@contextlib.contextmanager
+def notices_lock(path, wait=30.0):
+    """The lock the notebook's own writer takes on the queued notices (notices.json.lock, made with an
+    exclusive create and holding {pid, at, token}), so that a program queueing a notice at the same moment
+    waits instead of both writing the list each read. One whose holder is gone, or older than a minute (a
+    change here takes milliseconds), is taken over."""
+    import uuid
+    token = uuid.uuid4().hex
+    deadline = time.time() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError) as error:
+            # PermissionError: Windows answers so for a lock its holder is deleting this very moment.
+            if time.time() > deadline:
+                if isinstance(error, PermissionError):
+                    raise
+                raise TimeoutError("The queued notices are still being written")
+            try:
+                if time.time() - os.path.getmtime(path) > 60:
+                    os.unlink(path)
+            except OSError:
+                pass
+            time.sleep(0.03)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"pid": os.getpid(), "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", "token": token}))
+    try:
+        yield
+    finally:
+        try:
+            with open(path, encoding="utf-8") as f:
+                mine = json.loads(f.read()).get("token") == token
+            if mine:
+                os.unlink(path)
+        except (OSError, ValueError):
+            pass
+
+
 def mark_said(n, said_file):
     """Adds the notice to what this machine has said, on top of what is there now (the caller holds
     the notices lock, since runs saying different notices all write this one file)."""
@@ -1273,21 +1312,22 @@ def held_ids(c):
         if not os.path.exists(marker):
             at = now_ms()
             ids = []
-            try:
-                with open(queued, encoding="utf-8") as f:
-                    data = json.loads(f.read())
-            except FileNotFoundError:
-                data = None
-            if data is not None:
-                if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
-                    raise ValueError("the queued notices cannot be read")
-                ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str)]
-                held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and not n.get("not_sent") else n for n in data["notices"]]
-                if held != data["notices"]:
-                    tmp = "%s.%d.tmp" % (queued, os.getpid())
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        f.write(json.dumps(dict(data, notices=held), indent=2) + "\n")
-                    os.replace(tmp, queued)
+            with notices_lock(queued + ".lock"):
+                try:
+                    with open(queued, encoding="utf-8") as f:
+                        data = json.loads(f.read())
+                except FileNotFoundError:
+                    data = None
+                if data is not None:
+                    if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
+                        raise ValueError("the queued notices cannot be read")
+                    ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str)]
+                    held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and not n.get("not_sent") else n for n in data["notices"]]
+                    if held != data["notices"]:
+                        tmp = "%s.%d.tmp" % (queued, os.getpid())
+                        with open(tmp, "w", encoding="utf-8") as f:
+                            f.write(json.dumps(dict(data, notices=held), indent=2) + "\n")
+                        os.replace(tmp, queued)
             tmp = "%s.%d.tmp" % (marker, os.getpid())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"at": at, "ids": ids}, f)
