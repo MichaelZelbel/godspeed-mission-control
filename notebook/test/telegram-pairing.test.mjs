@@ -215,3 +215,34 @@ test('a token handed over in KB_TELEGRAM_TOKEN skips the QR way',{skip:!bash&&'b
  const r=installer(t,{python:`echo '{"token":"${KEY}"}'`,token:KEY});
  assert.equal(fs.existsSync(r.marker),false,'Hermes\' Python was never started');assert.match(r.all,/the token is good: your bot is @fictional_godspeed_bot/);
 });
+
+// The BotFather way: the owner is the one who sends "/start <code>", never whoever writes first.
+function hello(t,updates){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-telegram-hello-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const envFile=path.join(root,'env'),feed=path.join(root,'updates.json');
+ fs.writeFileSync(feed,JSON.stringify({ok:true,result:updates}));
+ const script=`set -u
+ok(){ echo "OK $*"; }; warn(){ echo "WARN $*"; }; log(){ echo "LOG $*"; }; say(){ :; }; chown(){ :; }
+ask(){ :; }; sleep(){ :; }
+eval "$(sed -n '/^telegram_api() {/,/^# PHASE 1/p' "${toPosix(path.join(here,'..','..','server','install.sh'))}")"
+telegram_start_code(){ printf 'abc123code'; }
+telegram_api(){ cat "$FEED"; }
+telegram_hello "$ENVFILE" nobody '${KEY}' fictional_godspeed_bot; echo "RESULT $?"`;
+ const run=spawnSync('bash',['-c',script],{encoding:'utf8',env:{...process.env,ENVFILE:toPosix(envFile),FEED:toPosix(feed)}});
+ return {run,envFile,all:run.stdout+run.stderr};
+}
+const priv=(id,text)=>({message:{chat:{type:'private',id},from:{id,first_name:'Fictional'},text}});
+
+test('a stranger who writes first does not become the owner; only /start with the code does',{skip:!bash&&'bash and jq are needed'},t=>{
+ const r=hello(t,[priv(666,'/start'),priv(555,'/start abc123code'),priv(666,'hi there'),priv(666,'/start wrongcode')]);
+ assert.match(r.run.stdout,/RESULT 0/);assert.match(r.all,/https:\/\/t\.me\/fictional_godspeed_bot\?start=abc123code/);
+ const env=fs.readFileSync(r.envFile,'utf8');
+ assert.match(env,/TELEGRAM_ALLOWED_USERS=555\n/);assert.match(env,/TELEGRAM_HOME_CHANNEL=555\n/);assert.equal(env.includes('666'),false);
+});
+
+test('with only strangers\' messages nobody is paired and the allowlist stays empty',{skip:!bash&&'bash and jq are needed'},t=>{
+ const r=hello(t,[priv(666,'hi'),priv(666,'/start'),priv(666,'/start nottherightcode')]);
+ assert.match(r.run.stdout,/RESULT 1/);
+ const env=fs.readFileSync(r.envFile,'utf8');
+ assert.match(env,/TELEGRAM_ALLOWED_USERS=\n/);assert.equal(env.includes('666'),false);
+});

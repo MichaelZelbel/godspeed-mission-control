@@ -149,8 +149,11 @@ telegram_write() {   # $1 env file  $2 owner  $3 token  $4 user id  $5 chat id
 
 # Waits for the reader's first message to the bot and writes the three lines.
 # Returns 0 when connected, 1 when no message came.
+# A one-time code for the start link: 32 letters and digits, unguessable, never kept on disk.
+telegram_start_code() { head -c 16 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n'; }
+
 telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owner's Telegram id, when the QR way named it
-  local env_file="$1" owner="$2" token="$3" bot="$4" named="${5:-}" upd="" last="" uid="" cid="" who="" i
+  local env_file="$1" owner="$2" token="$3" bot="$4" named="${5:-}" upd="" last="" uid="" cid="" who="" code="" i
   # The onboarding service named the person who tapped "Create Bot": in a private chat their
   # chat id is their own id, so there is no first message to wait for.
   case "$named" in
@@ -162,21 +165,35 @@ telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owne
     log "One last thing: open @$bot in Telegram and press Start (or send it \"hi\") once. A bot can only write to someone who has opened it, and the morning brief and the watchdog's alerts arrive in that chat."
     return 0
   fi
+  # Not "whoever writes first": a bot's name can be found in Telegram's search by anybody, so a
+  # stranger who writes in that minute would own the assistant. The owner is the one who sends
+  # "/start <code>", the code made here and shown only on this screen (the link form of it is what
+  # the Docker setup, docker/rootfs/usr/local/bin/godspeed-telegram-setup, shows too).
+  code="$(telegram_start_code)" || code=""
+  if [ -z "$code" ]; then
+    warn "could not make a one-time code for the start link, so nobody can be paired safely. The token is kept. Run this one line again."
+    telegram_write "$env_file" "$owner" "$token" "" ""
+    return 1
+  fi
   cat <<HOW
-   Now open @$bot in Telegram and send it any message; "hi" will do. A bot can
-   only see a chat somebody has written to, and that first message is how the
-   server learns your own Telegram number, so that only you may talk to it.
+   Now open this link on your phone and press Start:
+
+     https://t.me/$bot?start=$code
+
+   No Start button? Send @$bot this message instead: /start $code
+   Only the person who sends that code can talk to your assistant, so a
+   stranger who finds the bot gets nothing. The code works on this server only.
 HOW
-  ask "Press Enter once you have sent it" "" >/dev/null
+  ask "Press Enter once you have pressed Start" "" >/dev/null
   for i in $(seq 1 20); do
     upd="$(telegram_api "$token" 'getUpdates?timeout=0')" || upd=""
-    last="$(printf '%s' "$upd" | jq -c '[.result[]? | select(.message.chat.type=="private") | .message] | last // empty' 2>/dev/null)"
+    last="$(printf '%s' "$upd" | jq -c --arg code "$code" '[.result[]? | select(.message.chat.type=="private") | select(((.message.text // "") | gsub("^\\s+|\\s+$";"")) == "/start " + $code) | .message] | last // empty' 2>/dev/null)"
     [ -n "$last" ] && break
-    [ "$i" -eq 1 ] && log "Waiting for your message to @$bot..."
+    [ "$i" -eq 1 ] && log "Waiting for your Start in @$bot..."
     sleep 3
   done
   if [ -z "$last" ]; then
-    warn "no message has reached @$bot yet, so the server does not know your number and nobody can talk to it. The token is kept. Write to the bot, then run this one line again; it picks up here."
+    warn "the start code has not reached @$bot yet, so the server does not know your number and nobody can talk to it. The token is kept. Open the link, press Start, then run this one line again; it makes a new link and picks up here."
     telegram_write "$env_file" "$owner" "$token" "" ""
     return 1
   fi
