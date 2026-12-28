@@ -433,15 +433,35 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     try { pipeline(stream, res, error => { if (error) res.destroy(); }); }
     catch { stream.destroy(); res.destroy(); await handle.close().catch(() => {}); }
   }
+  // A body over the route's limit is given up at the limit. The request itself stays open, so that
+  // refuseTooLarge can still answer it (leaving the loop would end the request otherwise).
   async function body(req, limit = 2 * 1024 * 1024) {
     let size = 0; const chunks = [];
-    for await (const chunk of req) { size += chunk.length; if (size > limit) throw new Error('Request is too large'); chunks.push(chunk); }
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > limit) throw Object.assign(new Error('Request is too large'), { status: 413, tooLarge: 'That is too large to send. The limit here is ' + (limit >= 1048576 ? Math.floor(limit / 1048576) + ' MB.' : limit >= 1024 ? Math.floor(limit / 1024) + ' KB.' : limit + ' bytes.') });
+      chunks.push(chunk);
+    }
     return Buffer.concat(chunks);
+  }
+  // The answer goes out at once, and the rest of the body is read and thrown away before the
+  // connection closes. Closing one that still has unread data resets it, and until 28 December 2026
+  // the browser then often said the connection failed instead of showing what was wrong. A sender
+  // that pauses for three seconds, or goes on for a minute, is cut off.
+  async function refuseTooLarge(req, res, sentence) {
+    const text = JSON.stringify({ error: sentence });
+    res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Length': Buffer.byteLength(text), Connection: 'close' });
+    res.write(text);
+    let over; const read = new Promise(done => { over = done; }), pause = setTimeout(over, 3000), longest = setTimeout(over, 60000), more = () => pause.refresh();
+    for (const event of ['end', 'close', 'error']) req.once(event, over);
+    req.on('data', more); req.resume();
+    await read;
+    req.off('data', more); clearTimeout(pause); clearTimeout(longest); res.end();
   }
   async function multipartFile(req,tooLarge){
     let bytes;
     try{bytes=await body(req,MEDIA_UPLOAD_MAX_BYTES+MEDIA_UPLOAD_REQUEST_EXTRA_BYTES);}
-    catch(error){if(error.message==='Request is too large')throw Object.assign(new Error(tooLarge),{status:413});throw error;}
+    catch(error){if(error.message==='Request is too large')throw Object.assign(new Error(tooLarge),{status:413,tooLarge});throw error;}
     let form;
     try{
       if(!/^multipart\/form-data(?:;|$)/i.test(req.headers['content-type']||''))throw new Error();
@@ -1063,7 +1083,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(req.method!=='POST')return send(res,405,{error:'Use GET or POST'});
         let input;
         try{input=JSON.parse(await body(req,65536));}
-        catch(error){const tooLarge=error?.message==='Request is too large';return send(res,tooLarge?413:400,{error:tooLarge?'The request is too large.':'The request was not valid JSON.'});}
+        catch(error){if(error?.tooLarge)throw error;return send(res,400,{error:'The request was not valid JSON.'});}
         // A preview searches for minutes: a page that is closed stops it.
         const stop=new AbortController();res.once('close',()=>{if(!res.writableEnded)stop.abort();});
         const answer=await briefSettingsOperation(input,{store,scheduler,provider:domains.provider,signal:stop.signal});
@@ -1328,6 +1348,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       // A reply already under way cannot carry an error; it is cut off instead
       // (writing headers twice stopped the server until 6 October 2026).
       if (res.headersSent) { console.error('Godspeed Mission Control: '+req.method+' '+String(req.url).split('?')[0]+' failed after the reply started:', e); res.destroy(); return; }
+      if (e?.tooLarge) return refuseTooLarge(req, res, e.tooLarge);
       // Every AI failure left says its one plain sentence here, for the routes whose errors do not
       // pass through Domains.invoke: the browser chat, and the connection tests above (#861).
       const shown = userFacing(plainAIError(e), [store.root, store.state, mediaRoot, uiRoot, os.homedir(), os.tmpdir()]);

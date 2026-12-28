@@ -1,6 +1,14 @@
 export const IMAGE = 'ghcr.io/michaelzelbel/godspeed-mission-control@sha256:70a07e63bad57ee9cf114a86be3261db533191af28927453a81d5ea8fc330291';
 export const CADDY = 'caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d';
 
+// What the server's container may do: only what the image's start-up needs (fixing the ownership of the volume
+// and dropping from root to the assistant's own account), and no new privileges after that. The same walls as
+// docker/compose.yaml; notebook/test/container-walls.test.mjs keeps every file that starts this image the same.
+export const WALLS = `    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+`;
+
 // Private per-installation configuration. No public or user-chosen setup key.
 // Since 6 October 2026 the server makes its own setup code on first start (kept
 // in its data volume) and hands it to the coordinator with the authenticated
@@ -36,7 +44,7 @@ services:
     image: ${IMAGE}
     restart: unless-stopped
     init: true
-    environment:
+${WALLS}    environment:
 ${job.bootstrap ? `      GODSPEED_ACCESS_TOKEN: ${JSON.stringify(job.bootstrap)}\n` : ''}      GODSPEED_INSTALL_CALLBACK: ${JSON.stringify(job.callback)}
       GODSPEED_DEVICE: vps
       GODSPEED_COMPUTER: "off"

@@ -38,6 +38,7 @@ const TOOLS = [
   { name: 'computer_status', description: 'Whether the user\'s own computer is connected and lending its browser (Godspeed Chrome), so their logged-in sites can be used.', inputSchema: { type: 'object', properties: {} } },
   { name: 'computer_connect_code', description: 'Make a one-time connection code (valid half an hour) for when the user says "connect my computer". While no computer is paired this makes no code and answers that using a browser on their own computer is not available yet. Send the user a code exactly as returned.', inputSchema: { type: 'object', properties: {} } },
   { name: 'computer_switch', description: 'Switch the use of the user\'s computer off ("stop using my computer") or back on ("use my computer again").', inputSchema: { type: 'object', properties: { on: { type: 'boolean', description: 'true to switch on, false to switch off' } }, required: ['on'] } },
+  { name: 'computer_remove', description: 'Remove a paired computer for good, when the user says it was lost, stolen, sold or is not theirs any more. Only when they ask for it. It is cut off within seconds and needs a new connection code to come back. To stop using a computer for a while, use computer_switch. With an unknown name, or one that two computers share, nothing is removed and the answer lists the paired computers.', inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'the name of the computer, or its id from the list' } }, required: ['name'] } },
   { name: 'computer_browser_open', description: 'Open a web page in Godspeed Chrome on the user\'s own computer, where they are logged in to their own sites. ' + OPEN_RULES + ' Returns the page title and address.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
   { name: 'computer_browser_snapshot', description: 'The page open in Godspeed Chrome on the user\'s computer, as a list of its parts with refs like @e3 to click or fill.', inputSchema: { type: 'object', properties: {} } },
   { name: 'computer_browser_read', description: 'The visible text of the page open in Godspeed Chrome on the user\'s computer.', inputSchema: { type: 'object', properties: {} } },
@@ -178,7 +179,7 @@ function cdpCall(steps) {
         const ws = new WebSocket(v.webSocketDebuggerUrl);
         let id = 0; const wait = new Map();
         const send = (method, params = {}) => new Promise((ok, no) => { const n = ++id; wait.set(n, { ok, no }); ws.send(JSON.stringify({ id: n, method, params })); });
-        ws.on('message', m => { const x = JSON.parse(m.toString()); const w = wait.get(x.id); if (w) { wait.delete(x.id); x.error ? w.no(new Error(x.error.message)) : w.ok(x.result); } });
+        ws.on('message', m => { const x = C.parseCommand(m.toString()), w = x && wait.get(x.id); if (w) { wait.delete(x.id); x.error ? w.no(new Error(x.error.message)) : w.ok(x.result); } });
         ws.on('error', reject);
         ws.on('open', async () => { try { resolve(await steps(send)); } catch (e) { reject(e); } finally { ws.close(); } });
       });
@@ -202,6 +203,7 @@ async function call(name, a = {}) {
       S.setOff(dir, !a.on);
       return text(a.on ? 'Switched on. The user\'s computer reconnects within a minute when it is on.'
         : 'Switched off. The user\'s computer is disconnected within seconds and stays off until they say "use my computer again".');
+    case 'computer_remove': return text(K.removeComputer(a.name, dir).text);
     case 'computer_browser_open': {
       const why = C.refuseUrl(a.url);
       if (why) return text('Not opened: ' + why + '. Godspeed never opens addresses inside the user\'s home network, nor files or browser settings.', true);

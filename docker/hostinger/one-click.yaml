@@ -9,6 +9,9 @@ services:
     image: ghcr.io/michaelzelbel/godspeed-mission-control@sha256:70a07e63bad57ee9cf114a86be3261db533191af28927453a81d5ea8fc330291
     restart: unless-stopped
     init: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       GODSPEED_DEVICE: vps
       GODSPEED_COMPUTER: "off"

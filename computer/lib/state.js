@@ -99,6 +99,16 @@ function checkDevice(dir, id, key) {
 
 const devices = dir => readJson(path.join(dir, 'devices.json'), []);
 
+// A computer that was lost, stolen or sold: its key is forgotten, so the door turns it away, and
+// the relay cuts the connection it has open (relay.js looks for this). Returns the computer that
+// was removed, or null when there is none with this id.
+function removeDevice(dir, id) {
+  const all = devices(dir), gone = all.find(d => d.id === id);
+  if (!gone) return null;
+  writeJson(path.join(dir, 'devices.json'), all.filter(d => d.id !== id));
+  return gone;
+}
+
 // --- What the assistant opened ---------------------------------------------------------------
 
 function appendPage(dir, url) {
@@ -149,6 +159,6 @@ function expireWaiting(dir) {
 }
 
 module.exports = {
-  serverCert, isEnabled, enable, isOff, setOff, newPairCode, redeemPairCode, checkDevice, devices,
+  serverCert, isEnabled, enable, isOff, setOff, newPairCode, redeemPairCode, checkDevice, devices, removeDevice,
   appendPage, readPages, addWaiting, listWaiting, takeWaiting, expireWaiting, readJson, writeJson, ensureDir,
 };

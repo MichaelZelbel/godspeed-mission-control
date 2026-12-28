@@ -9,6 +9,9 @@ export function radarWords(message){
  if(['verdict','result','method','prepare','allow','rollback'].includes(command)){const value=tail.match(/^(\S+)\s+([\s\S]+)$/);if(!value)throw Error('Supply a proposal ID and one JSON object');return ['/radar',command,value[1],value[2]];}
  return ['/radar',command,...(tail?[tail]:[])];
 }
+// The commands that only show radar records. The others decide, file a result, read a whole workflow or
+// change one, so another program's key gets these alone (personal-operations.mjs).
+export const RADAR_READS=['help','queue','history','trials'];
 export function radarCommand({store,query},args){
  const [command='help',id,...tail]=args;
  if(command==='help')return answer('/radar queue|history|trials\n/radar verdict PROPOSAL_ID JSON {verdict:Adopt|Trial|Assess|Caution,reason,expected_hash?}\n/radar result PROPOSAL_ID JSON {passed:boolean,evidence_note_id,quote,observed_at}\n/radar method PROPOSAL_ID JSON {file:skills/NAME/SKILL.md}\n/radar prepare PROPOSAL_ID JSON {file,file_hash,proposal_hash}\n/radar allow PROPOSAL_ID JSON {draft_id,draft_hash,file_hash,proposal_hash}\n/radar rollback PROPOSAL_ID JSON {file_hash,proposal_hash,work_id?}\nAdopt and Trial retain your verdict and queue separate approval. Prepare reads one installed workflow and drafts checked exact edits without changing the workflow. Allow grants one-hour permission for that exact reviewed draft and current file. The controlled scheduled worker applies only those bytes and retains rollback. No shell, installation, send or purchase is supported here. A reported trial result is your evidence, not automatic verification of its benefit.');

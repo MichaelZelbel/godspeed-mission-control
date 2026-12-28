@@ -7,6 +7,10 @@
 //   - failure: no open issue "Nightly scenario failed: <name>": open one, labelled
 //     bug, scenario-failure, and archon-triage. One is open already: add the night to it as a comment.
 //   - success, with such an issue open: say so in a comment with the run link, and close it.
+// A scenario that stopped because the tests' own AI account answers nothing (a used-up limit, no credit,
+// a refused key) says nothing about the product, so all of those share ONE issue (AI_TITLE), closed by
+// the first run without one. From 24 to 27 December 2026 the account's monthly limit was used up, and
+// one empty account opened 23 "Nightly scenario failed" and "Weekly test failed" issues.
 // One run never opens more than one issue per scenario. Node built-ins only; GitHub's REST API with
 // the workflow's token.
 //
@@ -38,6 +42,10 @@ const STAGE_TITLE = 'Nightly shared stage failed: stage';
 // `archon-triage`, which is what puts the night's failures at the front of the factory's order.
 const weeklyTitleOf = (name) => `Weekly test failed: ${name}`;
 const WEEKLY_STAGE_TITLE = 'Weekly shared stage failed: stage';
+const AI_TITLE = "The scenarios' own AI account does not answer";
+// What Settings says for a limit, no credit and a refused key (notebook/core/no-ai.mjs AI_REQUEST_LIMITED,
+// CONNECT_NO_CREDIT, KEY_REFUSED), behind the scenarios' own "refused the model"; the test keeps them equal.
+const AI_ACCOUNT = /refused the model .*(?:turned the request away for now|has no credit left|did not accept this key)/;
 const GATE_FILE = fileURLToPath(new URL('./scenario-gate.tsv', import.meta.url));
 
 // The jobs scenario-gate.tsv marks weekly ("<job> TAB <release|weekly>" rows; # starts a comment).
@@ -89,6 +97,10 @@ export function verdictLines(text) {
   }
   return lines;
 }
+
+// A scenario's own last FAIL line, out of a whole job log. The log's last lines are GitHub's clean-up.
+export const failLine = (log, name) =>
+  lastLines(log, Infinity).split('\n').filter((l) => l.startsWith(`FAIL ${name}: `)).pop() || '';
 
 export const lastLines = (log, n = LAST_LINES) =>
   String(log)
@@ -189,7 +201,8 @@ export async function reportNight(env = process.env, log = console.log) {
       const job = jobs.list.find((j) => j.name === display);
       if (!job) return null;
       if (job.conclusion === 'skipped') return { skipped: true };
-      return { text: lastLines(await (await call('GET', `/actions/jobs/${job.id}/logs`)).text()) };
+      const log = await (await call('GET', `/actions/jobs/${job.id}/logs`)).text();
+      return { text: lastLines(log), fail: failLine(log, jobName) };
     } catch {
       return null;
     }
@@ -251,6 +264,7 @@ export async function reportNight(env = process.env, log = console.log) {
   }
 
   const failures = [];
+  const aiAccount = []; // [name, its FAIL line]
   for (const [name, result] of scenarios) {
     const title = titleFor(name);
     const number = open.get(title);
@@ -270,13 +284,16 @@ export async function reportNight(env = process.env, log = console.log) {
     const exactVerdict = verdicts.get(name);
     const why = result === 'failure' ? 'failed' : `could not run (its job ended ${result || 'with no result'})`;
     let lines;
+    let fail = exactVerdict || '';
     if (exactVerdict) lines = exactVerdict;
     else {
       const got = await jobLog(name);
-      if (got && got.text) lines = got.text;
+      fail = got?.fail || '';
+      if (got && got.text) lines = fail && !got.text.includes(fail) ? `${fail}\n...\n${got.text}` : got.text;
       else if (got && got.skipped) lines = `The job did not run.`;
       else lines = `The job's log could not be read; the run link has it.`;
     }
+    if (AI_ACCOUNT.test(fail)) { aiAccount.push([name, fail]); failures.push(name); log(`ai     ${name}: the tests' AI account did not answer, no issue of its own`); continue; }
     const body = `${when} of ${night}: ${name} ${why}.${provedNote}\n\nRun: ${runLink}\n\nThe last lines:\n\n\`\`\`\n${lines}\n\`\`\`\n`;
     if (number) {
       await call('POST', `/issues/${number}/comments`, { body });
@@ -287,6 +304,21 @@ export async function reportNight(env = process.env, log = console.log) {
       log(`opened ${name}: issue #${res.number}`);
     }
     failures.push(name);
+  }
+  const aiIssue = open.get(AI_TITLE);
+  if (aiAccount.length) {
+    const body = `${when} of ${night}: ${aiAccount.length} scenario(s) stopped because the AI account the tests use did not answer. That says nothing about the product. Check the account behind the secret GODSPEED_SCENARIO_AI_KEY: its limit, its credit, its key.\n\nRun: ${runLink}\n\n\`\`\`\n${aiAccount.map(([, line]) => line).join('\n')}\n\`\`\`\n`;
+    if (aiIssue) {
+      await call('POST', `/issues/${aiIssue}/comments`, { body });
+      log(`commented on the tests' AI account: ${when.toLowerCase()} added to #${aiIssue}`);
+    } else {
+      const res = await (await call('POST', '/issues', { title: AI_TITLE, labels: ['bug', LABEL], body })).json();
+      log(`opened the tests' AI account: issue #${res.number}`);
+    }
+  } else if (aiIssue && scenarios.size) {
+    await call('POST', `/issues/${aiIssue}/comments`, { body: `No scenario met it in the run of ${night}: ${runLink}\n\nClosing.` });
+    await call('PATCH', `/issues/${aiIssue}`, { state: 'closed', state_reason: 'completed' });
+    log(`closed the tests' AI account: issue #${aiIssue} closed`);
   }
   return { failures };
 }

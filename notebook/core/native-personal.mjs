@@ -78,14 +78,41 @@ export function nativeOperation(store,input){
 // plain sentence for the person, never "Personal command failed". charm-operation.mjs answers with
 // it; /charm shows the add-on's own {ok:false,reply,state} (personal-operations.mjs).
 const refusal=(reply,state=null,output=JSON.stringify({ok:false,reply,state}))=>Object.assign(Error(reply),{refusal:{reply,state},output});
+// THE OPTIONS A PERSONAL COMMAND MAY CARRY, as each add-on's own bin file reads them. Anything not named
+// here is refused, so an option an add-on gets later stays shut until someone adds it. Left out on
+// purpose are the ones that name a file, a folder or a program (--words-file, --opening-file,
+// --prepared-file, --from-prep, --extra-skills-dir, --model-command and the like): the add-on opens them
+// as the server, so until 28 December 2026 a key that may only use personal commands could file the
+// assistant's own key as a journal note and read it back. `bare` options take no value. An add-on
+// reads every argument that begins with two dashes as an option, exactly as written: it knows no
+// --name=value, no short form, and no `--` that ends the options.
+const addonOptions={
+ journal:{value:['words','done-means','met','missed','impact','when','task','days','source'],bare:['json','no-hermes']},
+ headache:{value:['at','from','to','pain','side','quality','symptom','trigger','med','dose','taken','episode','days','words','source'],bare:['json','csv']},
+ charm:{value:['conversation','words','language','asked-when','asked-seq'],bare:['json','scheduled','no-write','stickers','program-asks','no-model']},
+ coach:{value:['date','title','rhythm','time','starts','style','tone','serves','opening','prepared','read','words','done-means','days','agreed','auto','answer','source','display','from','to'],bare:['json','all','scheduled','remove','shown']},
+};
+// The plain words of a command line, without its options, as the add-on will see them.
+function plainWords(addon,args){
+ const {value,bare}=addonOptions[addon],words=[];
+ for(let i=0;i<args.length;i++){
+  if(!args[i].startsWith('--')){words.push(args[i]);continue;}
+  const name=args[i].slice(2);
+  if(value.includes(name)){if(!args[i+1]?.startsWith('--'))i++;}
+  else if(!bare.includes(name))throw Error('This personal command cannot take "'+args[i].slice(0,60)+'" through the notebook. Give the words themselves, not beginning with two dashes, and never a file or a program to run.');
+ }
+ return words;
+}
 // The checked command line of an add-on and how to run it; addonCommand runs it and waits, a caller
-// that must not block the server runs it itself. `judge` takes a command to run (--model-command), so
-// only charm-judgement.mjs, which fixes that command, may ask for it.
-export function addonInvocation(store,{addon,args},{judge=false}={}){
+// that must not block the server runs it itself. The last argument is for the notebook's own code
+// alone, never filled from a request: `judge` allows the charm's judgement, `wordsFile` is a file the
+// notebook just wrote the person's words to, `modelCommand` the program that judgement may run.
+export function addonInvocation(store,{addon,args},{judge=false,wordsFile=null,modelCommand=null}={}){
  if(!['coach','journal','headache','charm'].includes(addon)||!Array.isArray(args)||args.some(a=>typeof a!=='string'||a.length>20000)||args.some(a=>['--godspeed','--evidence-script'].includes(a)))throw Error('Invalid personal command');
  const allowed=addon==='charm'?['help','start','status','asked','answer','slip','stop','brief','context','config']:addon==='headache'?['help','start','log','end','set','med','cancel','open','list','show','patterns','daily','context','config']:addon==='coach'?['help','areas','show','area','brief','talk','habit','habits','context','config']:['help','start','define','note','done','drop','reopen','check','status','context','report','week','words','open','met','config'];
  if(!allowed.includes(args[0])&&!(judge&&addon==='charm'&&args[0]==='judge'))throw Error('This personal command is not available through the notebook');
  if(args.some(a=>/^(?:evidence[.]script|--hook|--command|--script)$/.test(a)))throw Error('Executable hooks require a separately reviewed installation');
+ const [command,...words]=plainWords(addon,args);
  const autoIndex=args.indexOf('--auto');if(autoIndex!==-1&&!parseAuto(args[autoIndex+1]))throw Error('Automatic habit evidence needs a numeric measurement comparison');
  const timezone=store.get('settings','installation')?.timezone||'UTC',load=addon==='charm'?charmSettings:addon==='headache'?headacheSettings:addon==='coach'?coachSettings:journalSettings,save=addon==='charm'?saveCharm:addon==='headache'?saveHeadache:addon==='coach'?saveCoach:saveJournal;
  // The charm's settings name the day boundary of its count, so a file it cannot read stops it
@@ -94,7 +121,8 @@ export function addonInvocation(store,{addon,args},{judge=false}={}){
  let settings;try{settings=load(store.root);}catch(error){if(addon!=='charm')throw error;const said=refusal('The Charm Challenge cannot read its settings file, so nothing was changed.');said.refusal.language='en';throw said;}
  if(settings.timezone!==timezone)save(store.root,{...settings,timezone});
  if(addon==='coach'&&settings.daily_table)localPath(store.root,settings.daily_table);
- if(args[0]==='config'&&args[1]==='set'&&args[2]==='daily_table'&&args[3])localPath(store.root,args[3]);
+ // The add-on joins the words of a value with spaces, wherever an option stands between them.
+ const table=command==='config'&&words[0]==='set'&&words[1]==='daily_table'?words.slice(2).join(' ').trim():'';if(table)localPath(store.root,table);
  if(addon==='journal'&&settings.evidence?.script&&args[0]==='check')throw Error('Executable journal evidence requires a separately reviewed installation');
  fs.mkdirSync(path.join(store.root,'observations'),{recursive:true});
  if(!fs.existsSync(path.join(store.root,'AGENTS.md')))atomic(path.join(store.root,'AGENTS.md'),'# Personal workspace\n\nKeep durable state in user files. Outward actions require exact approval.\n');
@@ -108,10 +136,10 @@ export function addonInvocation(store,{addon,args},{judge=false}={}){
   for(const day of health.days){const row={date:day.date};for(const [metric,column] of Object.entries(day.columns)){const name=metric.replaceAll(' ','_');if(wanted.has(name)&&isAutomaticHealthColumn(column))row[name]=column.value;}if(Object.keys(row).length>1)rows.push(row);}
   const text=JSON.stringify(rows);if(Buffer.byteLength(text)>NOTEBOOK_DAILY_ROWS_MAX_BYTES)throw Error('The headache comparison has too much daily health data for this command. Choose fewer daily columns or fewer days.');env.GODSPEED_HEADACHE_DAILY_ROWS=text;
  }
- return {command:process.execPath,argv:[script,...args,'--godspeed',store.root,'--json'],cwd:store.root,env};
+ return {command:process.execPath,argv:[script,...args,...(wordsFile?['--words-file',wordsFile]:[]),...(modelCommand?['--model-command',modelCommand]:[]),'--godspeed',store.root,'--json'],cwd:store.root,env};
 }
-export function addonCommand(store,{addon,args}){
- const {command,argv,cwd,env}=addonInvocation(store,{addon,args});
+export function addonCommand(store,{addon,args},{wordsFile=null}={}){
+ const {command,argv,cwd,env}=addonInvocation(store,{addon,args},{wordsFile});
  const run=spawnSync(command,argv,{cwd,windowsHide:true,shell:false,timeout:15000,encoding:'utf8',env});
  if(addon==='charm'&&run.status===2){let said=null;try{said=JSON.parse(run.stdout.trim());}catch{}if(said&&said.ok===false&&typeof said.reply==='string')throw refusal(said.reply,said.state??null,run.stdout.trim());}
  if(run.status!==0)throw Error('Personal command failed: '+String(run.stderr||'No result').slice(0,300));return {result:run.stdout.trim()};
