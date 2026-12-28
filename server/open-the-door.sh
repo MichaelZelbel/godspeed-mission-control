@@ -134,6 +134,9 @@ ok "the door has a username and a password, kept in $ENV_FILE"
 # `hermes dashboard` is the web page AND the backend the Hermes app connects to,
 # on one port. Bound to the private address, Hermes' own auth gate is on and
 # asks for the username and password above. Shaped like the author's own unit.
+# The unit has no EnvironmentFile line on purpose: systemd would read that file as
+# root, and the account can swap it for a link to a root-only file. Hermes loads
+# the account's own ~/.hermes/.env itself, as the account.
 say "Running Hermes' web page as a service on the private address"
 cat > /etc/systemd/system/hermes-dashboard.service <<UNIT
 [Unit]
@@ -148,7 +151,6 @@ Group=$AI_USER
 WorkingDirectory=$AI_HOME
 Environment=HOME=$AI_HOME
 Environment=PATH=$AI_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-EnvironmentFile=$ENV_FILE
 ExecStart=$HERMES_BIN dashboard --host $DOOR_HOST --port $PORT --no-open
 Restart=on-failure
 RestartSec=10

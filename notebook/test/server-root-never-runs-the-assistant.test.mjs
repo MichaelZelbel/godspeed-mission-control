@@ -46,6 +46,11 @@ test('server/open-the-door.sh writes the login file only as the account, with th
   assert.ok(!lines.some(l=>/DOOR_PASSWORD/.test(l)&&/kb_as_account_fed/.test(l)),'the password is not on a command line');
 });
 
+test('the dashboard unit has no EnvironmentFile line (systemd would read the account\'s file as root)',()=>{
+  assert.deepEqual(code('server/open-the-door.sh').filter(l=>/EnvironmentFile/.test(l)),[],'no EnvironmentFile in the unit text');
+  for(const f of ['server/setup.md','server/steps/build-the-server.md'])assert.ok(!/`EnvironmentFile=\/home/.test(read(f)),f+' does not tell people to add it');
+});
+
 test('the door\'s login file: three lines once, the others kept, mode 600',bashOptions,()=>{
   const source=read('server/open-the-door.sh');
   const start=source.indexOf('door_write_env() {'),end=source.indexOf('\n}\n',start);

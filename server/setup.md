@@ -333,10 +333,9 @@ then `tailscale up` (prints a sign-in address), then `tailscale ip -4` for the p
 The three lines Hermes' documentation names, appended to `/home/ai/.hermes/.env` (mode 600,
 owned by `ai`): `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`,
 `HERMES_DASHBOARD_BASIC_AUTH_SECRET` (`openssl rand -base64 32`). A unit
-`/etc/systemd/system/hermes-dashboard.service` with `User=ai`,
-`EnvironmentFile=/home/ai/.hermes/.env` and
+`/etc/systemd/system/hermes-dashboard.service` with `User=ai` and
 `ExecStart=/home/ai/.local/bin/hermes dashboard --host <private address> --port 9119 --no-open`,
-and the protections a service on a network address should have (`NoNewPrivileges=true`,
+and no `EnvironmentFile` line (systemd would read that file as root; Hermes loads `/home/ai/.hermes/.env` itself, as `ai`), and the protections a service on a network address should have (`NoNewPrivileges=true`,
 `ProtectSystem=full`, `ProtectHome=read-only` with `ReadWritePaths=/home/ai`, `PrivateTmp=true`,
 `ProtectKernelTunables=true`, `ProtectKernelModules=true`, `ProtectControlGroups=true`),
 enabled and started. And the check: `curl -s http://<private address>:9119/api/status` must
