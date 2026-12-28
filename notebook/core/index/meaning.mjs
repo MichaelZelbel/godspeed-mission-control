@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {hash} from '../records/store.mjs';
 import {QueryService} from '../query.mjs';
-import {visibleRows} from '../visibility.mjs';
+import {visibleRowsOf} from '../visibility.mjs';
+import {UNSEARCHED} from './search.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
 import {PAST_CHATS,PAST_CHAT_PREFIX,CHATS_FTS,meaningText} from './past-chats.mjs';
 
@@ -18,6 +19,34 @@ import {PAST_CHATS,PAST_CHAT_PREFIX,CHATS_FTS,meaningText} from './past-chats.mj
 // so no record visibility applies to them.
 export const MEANING_TYPES = new Set(['notes', 'contacts', 'moments', 'entities', 'claims', 'collection_items', 'media_analysis', 'note_chunks', 'contact_topics']);
 const CHUNK = 1500, OVERLAP = 200, MAX_CHUNKS = 40, BATCH = 64;
+// What a round knows of a document: what it is, whether it has vectors (MADE),
+// and whether these are missing or older than its text (WAITS). Mission
+// Control's own files are covered too, never the verbatim prompt archive or the
+// assistant's state as whole files: the archive's exchanges come one by one, as
+// past chats.
+const RECORD = 1, FILE = 2, CHAT = 4, MADE = 8, WAITS = 16;
+const APART = /^(prompts|assistant-state)\//i;
+function markOf(doc, made) {
+  const kind = !doc ? 0 : MEANING_TYPES.has(doc.type) ? RECORD : doc.type === PAST_CHATS ? CHAT : doc.type === 'workspace_file' && !APART.test(doc.id) ? FILE : 0;
+  return kind | (made === undefined ? 0 : MADE) | (kind && made !== doc.digest ? WAITS : 0);
+}
+// Among the names of changed rows: any row may have changed.
+const ALL = '*';
+// The records that decide what may be sent: every kind but the bookkeeping no
+// visibility rule reads, so a kind of a later version counts too. Whether
+// sensitive things are hidden, and a correction that hides a moment, are filed
+// under bookkeeping and count.
+export const decides = type => !UNSEARCHED.has(type) || type === 'mcp_preferences' || type === 'event_corrections';
+function sameDeciders(before, after) {
+  let more = 0;
+  for (const [key, record] of after) {
+    if (!decides(record.type)) continue;
+    const old = before.get(key); more++;
+    if (old !== record && old?._hash !== record._hash) return false;
+  }
+  for (const record of before.values()) if (decides(record.type)) more--;
+  return more === 0;
+}
 
 export function embeddingConfig(state) {
   const file = path.join(state, 'embeddings.json');
@@ -94,10 +123,10 @@ export class VectorStore {
     this.cache = null;
   }
   // uid -> digest the stored vectors were made from, for one model.
-  digests(model) { return new Map(this.db.prepare('SELECT uid, digest FROM vectors WHERE model=? AND chunk=0').all(model).map(r => [r.uid, r.digest])); }
+  digests(model) { const found = new Map(); for (const r of this.db.prepare('SELECT uid, digest FROM vectors WHERE model=? AND chunk=0').iterate(model)) found.set(r.uid, r.digest); return found; }
   // How many numbers each stored vector of the space has (0 when none is stored).
   size(model) { const row = this.db.prepare('SELECT length(vec) AS bytes FROM vectors WHERE model=? LIMIT 1').get(model); return row ? row.bytes / 4 : 0; }
-  clear(model) { if (this.db.prepare('DELETE FROM vectors WHERE model=?').run(model).changes) this.cache = null; this.worker?.notify({kind: 'clear', space: model}); }
+  clear(model) { if (this.db.prepare('DELETE FROM vectors WHERE model=?').run(model).changes) this.cache = null; this.changed?.add(ALL); this.worker?.notify({kind: 'clear', space: model}); }
   put(uid, digest, model, vectors) {
     const size = this.size(model);
     if (vectors.some(v => v.length !== (size || vectors[0].length))) throw new Error('Vectors of different sizes cannot be kept together');
@@ -108,11 +137,11 @@ export class VectorStore {
       vectors.forEach((v, i) => insert.run(uid, i, model, digest, Buffer.from(v.buffer, v.byteOffset, v.byteLength)));
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
-    this.cache = null;
+    this.cache = null; this.changed?.add(uid);
     this.worker?.notify({kind: 'put', uid, space: model, vectors});
   }
-  remove(uids) { if (!uids.length) return; const del = this.db.prepare('DELETE FROM vectors WHERE uid=?'); this.db.exec('BEGIN'); try { for (const uid of uids) del.run(uid); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } this.cache = null; this.worker?.notify({kind: 'remove', uids}); }
-  dropOtherModels(model) { const n = this.db.prepare('DELETE FROM vectors WHERE model<>?').run(model).changes; if (n) this.cache = null; this.worker?.notify({kind: 'keep', space: model}); return n; }
+  remove(uids) { if (!uids.length) return; const del = this.db.prepare('DELETE FROM vectors WHERE uid=?'); this.db.exec('BEGIN'); try { for (const uid of uids) del.run(uid); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } this.cache = null; for (const uid of uids) this.changed?.add(uid); this.worker?.notify({kind: 'remove', uids}); }
+  dropOtherModels(model) { const n = this.db.prepare('DELETE FROM vectors WHERE model<>?').run(model).changes; if (n) this.cache = null; this.changed?.add(ALL); this.worker?.notify({kind: 'keep', space: model}); return n; }
   count(model) { return this.db.prepare('SELECT COUNT(DISTINCT uid) n, COUNT(*) c FROM vectors WHERE model=?').get(model); }
   // Every vector of the model in one block of memory, read once and kept
   // until something changes: a scan of 30,000 is a fraction of a second.
@@ -148,38 +177,55 @@ export class MeaningIndex {
     this.worker = new MeaningWorker(index.file); this.vectors.worker = this.worker;
     (index.meaningWorkers ||= new Set()).add(this.worker);
     this.abort = new AbortController(); this.closed = false;
+    // The rows of the index changed since the last round.
+    this.changed = this.vectors.changed = new Set(); if (embed) index.listeners.add(this.changed);
     this.status = {configured: !!config, model: config?.model || null, dimensions: config?.dimensions || null, indexed: 0, pending: 0, last_error: null, last_run: null};
     // Another model, size or service: what was embedded before cannot be compared, and is made again.
     if (config) this.vectors.dropOtherModels(this.space);
-    this.queryCache = new Map(); this.empty = new Set();
+    this.queryCache = new Map();
     // Preparing the cache is background work, including after a restart.
     // HTTP readiness and the first word matches never wait for this promise.
     if (embed) void this.worker.request({kind: 'warm', space: this.space}).catch(error => {if (!this.closed) this.status.last_error = error.message;});
   }
   get ready() { return !!this.embed; }
   // The records whose text may go to the embeddings service: what may reach
-  // a model (visibleRows), worked out again only when the notebook changed.
+  // a model (visibleRows), worked out again only when a record that decides
+  // about it changed: a run receipt, written every few minutes, is none.
   // Until 7 October 2026 every record the word index holds was sent, notes
   // hidden from assistants, sensitive ones and private facts included. Word
   // search, which stays on this machine, still holds them all.
   shared() {
     const store = this.index.store; store.scan();
     if (this.sharedFor === store.records) return this.sharedUids;
-    const query = new QueryService(store), uids = query.withSnapshot(() => new Set([...MEANING_TYPES].flatMap(type => visibleRows(query, type).map(r => r.uid))));
-    this.sharedFor = store.records; this.sharedUids = uids; return uids;
+    if (!this.sharedFor || !sameDeciders(this.sharedFor, store.records)) this.sharedUids = new Set(Object.values(visibleRowsOf(new QueryService(store), [...MEANING_TYPES])).flatMap(rows => rows.map(r => r.uid)));
+    this.sharedFor = store.records; return this.sharedUids;
   }
-  // Documents the index holds that meaning search covers, without their text:
-  // text(doc) reads one when it is embedded. Until 7 October 2026 every round
-  // read every text (65 million characters for 9,000 documents on the developer's
-  // laptop, over a second) to learn which few had changed, twice a round,
-  // every 20 seconds, on the thread that answers the browser; on a busy
-  // machine the dashboard waited 50 seconds for a page.
-  documents() {
-    // Mission Control's own files too, never the verbatim prompt archive or the
-    // assistant's state as whole files. The archive's exchanges come one by one,
-    // as past chats.
-    const shared = this.shared();
-    return this.index.db.prepare(`SELECT d.rowid, d.uid, d.type, d.digest FROM docs d WHERE d.type IN (${[...MEANING_TYPES].map(() => '?').join(',')}) OR d.type=? OR (d.type='workspace_file' AND d.id NOT LIKE 'prompts/%' AND d.id NOT LIKE 'assistant-state/%')`).all(...MEANING_TYPES, PAST_CHATS).filter(d => d.type === 'workspace_file' || d.type === PAST_CHATS || shared.has(d.uid));
+  // The marks (markOf) of every document and vector of the index, level with
+  // the file. It is read whole once, and again only when another program wrote
+  // to it, which SQLite's data_version tells; what this program changed is read
+  // row by row. Held in memory only and for one model and service, so a new
+  // start, an index built again and a changed setting read everything.
+  // Until 28 December 2026 every round read every document and every digest,
+  // twice, also when nothing had changed: gigabytes of memory an hour, and
+  // about a second every 20 in which no page was answered. (Until 7 October
+  // 2026 it read every text too: text(doc) reads one when it is embedded.)
+  look() {
+    const db = this.index.db, {data_version: version} = db.prepare('PRAGMA data_version').get();
+    // After a large import one read of everything costs less than thousands of single ones.
+    if (!this.marks || version !== this.version || this.changed.has(ALL) || this.changed.size * 4 > this.marks.size) {
+      const marks = new Map(), made = this.vectors.digests(this.space);
+      for (const doc of db.prepare('SELECT uid, type, id, digest FROM docs').iterate()) { const mark = markOf(doc, made.get(doc.uid)); if (mark) marks.set(doc.uid, mark); made.delete(doc.uid); }
+      for (const uid of made.keys()) marks.set(uid, MADE);
+      this.marks = marks; this.version = version; this.changed.clear(); return marks;
+    }
+    if (!this.changed.size) return this.marks;
+    const find = db.prepare('SELECT type, id, digest FROM docs WHERE uid=?'), made = db.prepare('SELECT digest FROM vectors WHERE model=? AND uid=? AND chunk=0');
+    for (const uid of this.changed) {
+      const mark = markOf(find.get(uid), made.get(this.space, uid)?.digest);
+      if (mark) this.marks.set(uid, mark); else this.marks.delete(uid);
+      this.changed.delete(uid);
+    }
+    return this.marks;
   }
   text(doc) {
     const text = this.index.db.prepare(`SELECT title, body FROM ${doc.type === PAST_CHATS ? CHATS_FTS : 'docs_fts'} WHERE rowid=?`).get(doc.rowid) || {};
@@ -187,27 +233,36 @@ export class MeaningIndex {
     const row = this.index.db.prepare('SELECT question_length FROM chat_rows WHERE uid=?').get(doc.uid);
     return {title: text.title, body: meaningText(text.body, row?.question_length)};
   }
-  pending() {
-    const have = this.vectors.digests(this.space), docs = this.documents();
-    const live = new Set(docs.map(d => d.uid)), stale = [...have.keys()].filter(uid => !live.has(uid));
+  // The documents without vectors of their present text (how many, and the first
+  // `limit` of them), and the vectors whose document is gone or may not be sent.
+  // The store is asked first: what it finds changed reaches the index with it.
+  pending(limit) {
+    const shared = this.shared(), fresh = [], chats = [], stale = []; let total = 0, waiting = 0;
+    this.look().forEach((mark, uid) => {
+      if (mark & RECORD ? !shared.has(uid) : !(mark & (FILE | CHAT))) { if (mark & MADE) stale.push(uid); return; }
+      total++; if (!(mark & WAITS)) return;
+      waiting++; const list = mark & CHAT ? chats : fresh; if (list.length < limit) list.push(uid);
+    });
     // A new note is embedded before the backlog of past chats a first connection brings.
-    const todo = docs.filter(d => have.get(d.uid) !== d.digest && !this.empty.has(d.uid + '\0' + d.digest)).sort((a, b) => (a.type === PAST_CHATS) - (b.type === PAST_CHATS));
-    return {todo, stale, total: docs.length};
+    return {todo: [...fresh, ...chats].slice(0, limit), stale, total, waiting};
   }
   // One round: remove vectors of documents gone, embed up to `budget` passages.
   async step({budget = 512, signal} = {}) {
     if (!this.embed || this.running || this.closed) return 0;
     this.running = true;
     try {
-      const {todo, stale, total} = this.pending();
+      const {todo, stale} = this.pending(budget), find = this.index.db.prepare('SELECT rowid, uid, type, digest FROM docs WHERE uid=?');
       this.vectors.remove(stale);
       let used = 0, done = 0;
       for (let i = 0; i < todo.length && used < budget;) {
         const batch = [], owners = [];
         for (; i < todo.length && batch.length < BATCH && used < budget; i++) {
-          const {title, body} = this.text(todo[i]), parts = passages(title, body);
-          if (!parts.length) { this.empty.add(todo[i].uid + '\0' + todo[i].digest); continue; }
-          owners.push({doc: todo[i], from: batch.length, count: parts.length}); batch.push(...parts); used += parts.length;
+          // As it is now: it may have changed while the service answered.
+          const doc = find.get(todo[i]); if (!doc) continue;
+          const {title, body} = this.text(doc), parts = passages(title, body);
+          // Without text it waits for nothing until it changes.
+          if (!parts.length) { this.marks.set(doc.uid, this.marks.get(doc.uid) & ~WAITS); continue; }
+          owners.push({doc, from: batch.length, count: parts.length}); batch.push(...parts); used += parts.length;
         }
         if (!batch.length) continue;
         const {vectors} = await this.embed(batch, {signal: signal ? AbortSignal.any([signal, this.abort.signal]) : this.abort.signal});
@@ -215,8 +270,8 @@ export class MeaningIndex {
         this.checkSize(vectors);
         for (const o of owners) { this.vectors.put(o.doc.uid, o.doc.digest, this.space, vectors.slice(o.from, o.from + o.count)); done++; }
       }
-      const left = this.pending();
-      Object.assign(this.status, {indexed: left.total - left.todo.length, pending: left.todo.length, last_error: null, last_run: new Date().toISOString()});
+      const {total, waiting} = this.pending(0);
+      Object.assign(this.status, {indexed: total - waiting, pending: waiting, last_error: null, last_run: new Date().toISOString()});
       return done;
     } catch (error) {
       Object.assign(this.status, {last_error: error.message, last_run: new Date().toISOString()});
@@ -229,7 +284,7 @@ export class MeaningIndex {
     const asked = this.config.dimensions, stored = this.vectors.size(this.space), wrong = vectors.find(v => v.length !== (asked || stored || vectors[0].length));
     if (!wrong) return;
     if (asked) throw new Error('The embeddings service answered with ' + wrong.length + ' numbers per text; the setting asks for ' + asked + '. Change the setting or the service.');
-    this.vectors.clear(this.space); this.empty.clear(); this.queryCache.clear();
+    this.vectors.clear(this.space); this.queryCache.clear();
     throw new Error('The embeddings service changed the size of its answers; meaning search is being built again');
   }
   async queryVector(text, {signal} = {}) {
@@ -249,7 +304,7 @@ export class MeaningIndex {
     // Past chats are found only when their type is asked for.
     return this.worker.search(this.space, vector, {limit, uids: allowed, skip: allowed ? null : PAST_CHAT_PREFIX, signal});
   }
-  close() {this.closed = true; this.abort.abort(); this.index.meaningWorkers?.delete(this.worker); return this.worker.close();}
+  close() {this.closed = true; this.abort.abort(); this.index.listeners.delete(this.changed); this.index.meaningWorkers?.delete(this.worker); return this.worker.close();}
 }
 
 // Word and meaning results as one list: reciprocal rank fusion, so a note
