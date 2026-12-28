@@ -1,6 +1,7 @@
 import {visibleRows} from './visibility.mjs';
 import {QueryService} from './query.mjs';
 import {COPY_TYPES} from './copy-types.mjs';
+import {scopedQuery} from './api-keys.mjs';
 
 // Validate current records and their complete reference graph, rather than a
 // previously supplied prompt or the patch's replacement owner fields.
@@ -138,6 +139,9 @@ export function assistantMutationContext({store,query,domains,scopes},input,tool
  // value filed under another name of the same kind; one it may not change is
  // left to the owner's daily closing, core/fact-closing.mjs).
  const mayChange=(type,record)=>{try{assertAssistantRecord(guardedQuery,type,record.id);}catch{return false;}const supplied=expected[type+'/'+record.id]||expected[record.id];return typeof supplied==='string'&&supplied===ownerStore.get(type,record.id)?._hash;};
- const guardedDomains=Object.assign(Object.create(Object.getPrototypeOf(domains)),domains,{store:guard,query:guardedQuery,assistant:true,mayChange});
- return {store:guard,query:guardedQuery,domains:guardedDomains};
+ // What a tool reads while it writes, and what its answer shows, is the key's own view as well
+ // (capture_note names the notes that look alike). The checks above keep the whole notebook.
+ const view=scopedQuery(guardedQuery,scopes);
+ const guardedDomains=Object.assign(Object.create(Object.getPrototypeOf(domains)),domains,{store:guard,query:view,assistant:true,mayChange});
+ return {store:guard,query:view,domains:guardedDomains};
 }
