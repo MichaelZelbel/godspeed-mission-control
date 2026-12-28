@@ -7,7 +7,7 @@ import {dueCommand,dueRows,addDueObligation,localDay} from './native-due.mjs';
 import {subscriptionCommand} from './subscriptions.mjs';
 import {watchCommand,addWatchTopic} from './watch-commands.mjs';
 import {leadCommand} from './lead-commands.mjs';
-import {radarCommand} from './radar-lifecycle.mjs';
+import {radarCommand,RADAR_READS} from './radar-lifecycle.mjs';
 import {localParts,addDays,zonedToUtc,now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {trackerOperation,TRACKER_OPERATIONS} from './tracker-operations.mjs';
 import {proposalState,card,findTracker} from './trackers.mjs';
@@ -145,10 +145,12 @@ export function personalOperation(domains,input){
  if(type==='goal-reading')return goalReading(domains,input);
  // A key the owner gave another program (domains.delegated, set by mcp.mjs) acts
  // within its scopes and never as the owner: it does not run a work item's
- // check, give a radar verdict, allow a file or note change, or approve. The
- // owner and the installation's own assistant keep those (card-commands.mjs).
+ // check, approve, or use the radar for more than looking. The owner and the
+ // installation's own assistant keep those (card-commands.mjs). Until 28 December
+ // 2026 only the verdict and allowing a change were refused, and such a key could
+ // put an earlier version of an approved skill back, or read a skill whole.
  const delegated=domains.delegated===true;
- if(delegated&&type==='radar-command'&&['verdict','allow'].includes(input.args?.[0]))throw Error('A radar verdict and allowing a change stay with the owner. Tell them what you recommend instead.');
+ if(delegated&&type==='radar-command'&&!RADAR_READS.includes(input.args?.[0]??'help'))throw Error('With this key you can only look at the radar ('+RADAR_READS.join(', ')+'). Its verdicts, results and changes to a skill stay with the owner. Tell them what you recommend instead.');
  if(type==='routine-change'&&domains.nativeScheduler)return domains.nativeScheduler.control(input);
  if(process.env.GODSPEED_ORIGINAL_RUNTIME==='on'&&['goal-add','goal-change','goal-outcome','forecast-settle'].includes(type)){
   let card='goals',args;

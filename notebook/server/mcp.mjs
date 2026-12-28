@@ -106,8 +106,11 @@ export function rememberRead(store,notes){const seen=versionsOf(store);for(const
 // Until 7 October 2026 an assistant was handed the raw text of any error.
 export async function mcp(input,{store,query,index,domains,scopes,delegated=false,explain=error=>error.message}){
   const id=input.id??null,owner=store,seen=notes=>rememberRead(owner,notes);let result;
-  // A key reads through its own view: what its scopes cover (api-keys.mjs).
+  // A key reads through its own view: what its scopes cover (api-keys.mjs). The functions a tool
+  // calls read through it too: until 28 December 2026 they had the whole notebook, so retrieve_memory
+  // gave a key for notes the passages of the coach's and the headache tracker's notes.
   query=scopedQuery(query,scopes);
+  if(scopes&&domains)domains=Object.assign(Object.create(Object.getPrototypeOf(domains)),domains,{query});
   try{
     if(input.method==='initialize')result={protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'godspeed-mission-control',version:VERSION}};
     else if(input.method==='notifications/initialized')return null;

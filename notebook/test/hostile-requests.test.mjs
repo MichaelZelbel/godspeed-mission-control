@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';import net from 'node:net';
 import {createService} from '../server/main.mjs';
 import {WebAuth,limitKey} from '../server/web-auth.mjs';
+import {MEDIA_UPLOAD_MAX_MB} from '../shared/media-limits.mjs';
 
 // The review of 9 December 2026: one odd request must not stop the notebook, a form post from a
 // page on the notebook's own address must not change its settings, and wrong passwords from many
@@ -167,4 +168,40 @@ test('a form post to the MCP door is refused and creates nothing',async t=>{
  // A program that sends no Sec-Fetch headers still reaches it.
  const list=await fetch(base+'/mcp',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/list'})});
  assert.equal(list.status,200);
+});
+
+// Sends the whole request before it looks at the answer, as a browser does.
+const sendsFirst=(port,route,size,type='application/json')=>new Promise(resolve=>{
+ const socket=net.connect(port,'127.0.0.1');let got='';socket.pause();
+ socket.on('error',e=>resolve(got||'the connection failed: '+e.code));socket.on('data',d=>got+=d);socket.on('close',()=>resolve(got||'closed without an answer'));
+ socket.on('connect',()=>{
+  socket.write(`POST ${route} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: ${type}\r\nContent-Length: ${size}\r\n\r\n`);
+  socket.write(Buffer.alloc(size,'a'),()=>setTimeout(()=>socket.resume(),20));
+ });
+});
+
+test('a request over the limit is answered with 413 and the limit, and the answer always arrives',async t=>{
+ const {service,base}=await start(t),port=service.address.port;
+ for(const [route,size,limit] of [['/api/pair/claim',20_000,'1 KB'],['/api/query',3*1024*1024,'2 MB'],['/mcp',3*1024*1024,'2 MB'],['/api/rpc',9*1024*1024,'2 MB']])for(let i=0;i<8;i++){
+  const answer=await sendsFirst(port,route,size),[head,text]=answer.split('\r\n\r\n');
+  assert.match(head,/^HTTP\/1\.1 413 /,`${route}, try ${i+1}: ${answer.slice(0,200)}`);assert.match(head,/^connection: close$/mi);
+  assert.deepEqual(JSON.parse(text),{error:`That is too large to send. The limit here is ${limit}.`});
+ }
+ // A program that reads the answer while it is still sending gets the same one.
+ const r=await fetch(base+'/api/query',{method:'POST',headers:{'Content-Type':'application/json'},body:Buffer.alloc(3*1024*1024,'a')});
+ assert.equal(r.status,413);assert.match((await r.json()).error,/The limit here is 2 MB/);
+ assert.equal((await fetch(base+'/health')).status,200);
+});
+
+test('a file over the upload limit gets its own sentence, however it is sent',async t=>{
+ const {service}=await start(t),answer=await sendsFirst(service.address.port,'/api/media/upload',(MEDIA_UPLOAD_MAX_MB+10)*1024*1024,'multipart/form-data; boundary=x');
+ assert.match(answer,/^HTTP\/1\.1 413 /);assert.match(answer,new RegExp(`This file is too large\\. Max is ${MEDIA_UPLOAD_MAX_MB} MB\\.`));
+});
+
+test('a sender that goes over the limit and then stops is answered at once and cut off soon after',async t=>{
+ const {service}=await start(t),socket=net.connect(service.address.port,'127.0.0.1'),began=Date.now();let got='',answered=0;
+ socket.on('error',()=>{});socket.on('data',d=>{got+=d;answered||=Date.now()-began;});
+ socket.write('POST /api/query HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 9000000\r\n\r\n');socket.write(Buffer.alloc(2_200_000,'a'));
+ await new Promise(resolve=>{socket.on('close',resolve);setTimeout(resolve,12000);});
+ assert.match(got,/^HTTP\/1\.1 413 /);assert.ok(answered<2500,'answered after '+answered+' ms');assert.ok(socket.destroyed&&Date.now()-began<11000,'the connection was closed');
 });

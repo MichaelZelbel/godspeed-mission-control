@@ -49,7 +49,11 @@ function startProxy({ port = 0, onBlocked = () => {} } = {}) {
     const up = http.request({
       host: r.address, port: u.port || 80, method: req.method, path: u.pathname + u.search, headers,
       setHost: false,
-    }, upRes => { res.writeHead(upRes.statusCode, upRes.headers); upRes.pipe(res); });
+    }, upRes => {
+      res.writeHead(upRes.statusCode, upRes.headers);
+      upRes.on('error', () => res.destroy());   // the site broke off in the middle: so does the answer
+      upRes.pipe(res);
+    });
     up.on('error', e => {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Godspeed: ' + u.host + ' did not answer (' + (e.code || e.message) + ').');
@@ -58,6 +62,9 @@ function startProxy({ port = 0, onBlocked = () => {} } = {}) {
   });
 
   server.on('connect', async (req, client, head) => {
+    // First, because the browser can give up while the name is still being looked up.
+    let up = null;
+    client.on('error', () => { if (up) up.destroy(); });
     const m = String(req.url).match(/^\[?([^\]]+?)\]?:(\d+)$/);
     if (!m) { client.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return; }
     const r = await resolvePublic(m[1]);
@@ -66,13 +73,13 @@ function startProxy({ port = 0, onBlocked = () => {} } = {}) {
       client.end(`HTTP/1.1 ${r.blocked ? '403 Forbidden' : '502 Bad Gateway'}\r\nX-Godspeed: blocked\r\nContent-Length: 0\r\n\r\n`);
       return;
     }
-    const up = net.connect(Number(m[2]), r.address, () => {
+    if (client.destroyed) return;
+    up = net.connect(Number(m[2]), r.address, () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head && head.length) up.write(head);
       up.pipe(client); client.pipe(up);
     });
     up.on('error', () => client.destroy());
-    client.on('error', () => up.destroy());
   });
   server.on('clientError', (e, sock) => sock.destroy());
 

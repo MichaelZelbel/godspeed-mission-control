@@ -22,9 +22,9 @@ export const charmConversation=id=>{const s=String(id??'').trim();return !s?'':s
 const spoken=value=>{const l=String(value??'').trim().slice(0,2).toLowerCase();return ['en','de'].includes(l)?l:null;};
 const wordsOf=input=>String(input.words??input.source_quote??'').trim();
 // The command line the add-on is given: the action, the answer, this chat's conversation, their
-// words verbatim and the language. `wordsFile` replaces the words when they cannot travel as an
-// argument (charmOperation).
-export function charmArgs(input,conversation,{wordsFile}={}){
+// words verbatim and the language. `inFile` leaves the words out: they cannot travel as an argument,
+// so charmOperation hands them over in a file.
+export function charmArgs(input,conversation,{inFile=false}={}){
  const action=input.action;if(!CHARM_ACTIONS.includes(action))throw Error('Say what to do with the Charm Challenge: start, status, asked, answer, slip or stop');
  const conv=String(conversation??'').trim(),words=wordsOf(input);
  if(['asked','answer'].includes(action)&&!conv)throw Error('Only a chat in the notebook can ask or answer the Charm Challenge question; elsewhere the person says "charm slip"');
@@ -33,7 +33,7 @@ export function charmArgs(input,conversation,{wordsFile}={}){
  if(action==='answer')args.push(input.answer);
  if(action!=='status'){
   if(conv)args.push('--conversation',conv);
-  if(wordsFile)args.push('--words-file',wordsFile);else if(words)args.push('--words',words);
+  if(words&&!inFile)args.push('--words',words);
  }
  const language=spoken(input.language);if(language)args.push('--language',language);
  return args;
@@ -74,7 +74,7 @@ export function charmOperation(domains,input){
  const language=spoken(input.language)||pickLanguage((()=>{try{return loadSettings(store.root).language;}catch{return 'en';}})());
  try{
   if(long&&input.action!=='status'){file=path.join(store.state,'charm-words',randomUUID()+'.txt');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,words);}
-  const saved=JSON.parse(addonCommand(store,{addon:'charm',args:charmArgs(input,conversation,{wordsFile:file})}).result);
+  const saved=JSON.parse(addonCommand(store,{addon:'charm',args:charmArgs(input,conversation,{inFile:!!file})},{wordsFile:file}).result);
   return {ok:true,reply:saved.reply,state:saved.state,language};
  }catch(error){
   // A refusal (R4): nothing was written, and its reply is a plain sentence for the person, in the

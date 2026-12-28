@@ -197,7 +197,8 @@ async function run() {
       });
       g.on('message', raw => {
         resolve();
-        let m; try { m = JSON.parse(raw.toString()); } catch { return; }
+        const m = C.parseCommand(raw.toString());
+        if (!m) return;
         const info = m.params && m.params.targetInfo;
         // A page showing a file of this computer is closed at once. Chrome itself keeps web pages and
         // the server's scripts away from files (tested 2026-10-02); this is the second lock.
@@ -268,7 +269,8 @@ async function run() {
     });
     sock.on('message', async raw => {
       lastSeen = Date.now();
-      let m; try { m = JSON.parse(raw.toString()); } catch { return; }
+      const m = C.parseCommand(raw.toString());
+      if (!m) return;
       if (m.t === 'hb') { try { sock.send('{"t":"hb"}'); } catch { /* */ } return; }
       if (m.t === 'replaced') { logLine('another connection to the server took over; waiting half an hour'); holdUntil = Date.now() + 1800000; return; }
       if (m.t === 'off') { logLine('switched off in Telegram'); state = 'off'; holdUntil = Date.now() + OFF_RETRY_MS; writeStatus(); return; }
@@ -276,7 +278,7 @@ async function run() {
         let status = 502, body = '';
         try {
           const b = await theBrowser();
-          const r = await fetch(b.base + m.path);
+          const r = await fetch(C.browserAddress('http', b.port, m.path));
           status = r.status; body = await r.text();
         } catch (e) { body = JSON.stringify({ error: String(e.message || e) }); }
         try { sock.send(JSON.stringify({ t: 'http-res', id: m.id, status, body })); } catch { /* */ }
@@ -289,13 +291,13 @@ async function run() {
         try {
           const b = await theBrowser();
           if (gone) return;
-          c = new WebSocket(`ws://127.0.0.1:${b.port}${m.path}`, { maxPayload: 256 << 20 });
+          c = new WebSocket(C.browserAddress('ws', b.port, m.path), { maxPayload: 256 << 20 });
           c.on('open', () => { for (const d of queue.splice(0)) c.send(d); });
           c.on('message', d => { try { const out = C.cleanBrowserEvent(d.toString()); if (out !== null) sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: out })); } catch { /* */ } });
           c.on('close', () => { chans.delete(m.ch); try { sock.send(JSON.stringify({ t: 'close', ch: m.ch })); } catch { /* */ } });
           c.on('error', () => {});
         } catch (e) {
-          logLine('Godspeed Chrome could not start:', e.message);
+          logLine('no connection to Godspeed Chrome:', e.message);
           chans.delete(m.ch);
           try { sock.send(JSON.stringify({ t: 'close', ch: m.ch })); } catch { /* */ }
         }
