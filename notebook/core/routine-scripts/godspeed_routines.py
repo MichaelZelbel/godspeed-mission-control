@@ -1194,15 +1194,17 @@ def notices_lock(path, wait=30.0):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError) as error:
+            # PermissionError: Windows answers so for a lock its holder is deleting this very moment.
+            if time.time() > deadline:
+                if isinstance(error, PermissionError):
+                    raise
+                raise TimeoutError("The queued notices are still being written")
             try:
                 if time.time() - os.path.getmtime(path) > 60:
                     os.unlink(path)
-                    continue
             except OSError:
-                continue
-            if time.time() > deadline:
-                raise TimeoutError("The queued notices are still being written")
+                pass
             time.sleep(0.03)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps({"pid": os.getpid(), "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", "token": token}))

@@ -109,13 +109,24 @@ test('a balance below zero is a balance: the spending is still judged and the lo
  assert.equal(store.get('spend_guard_runs','latest').status,'ok');
  assert.match(store.list('notifications').find(n=>/credit/.test(n.title)).body,/-\$0\.50/);
 });
-test('credit that cannot be read does not hide the spending, and the failure is told once a day',async()=>{
- const store=setup();connect(store);let at=Date.parse('2026-12-28T10:00:00Z');
+test('a key that may not see the balance still has its spending judged, and nobody is bothered about the balance',async()=>{
+ const store=setup();connect(store);const at=Date.parse('2026-12-28T10:00:00Z');
  const fetcher=async url=>String(url).endsWith('/key')?json({data:{usage_daily:40}}):refused();
- const first=await runSpendGuard({store,fetcher,now:()=>at});
- assert.deepEqual(first.notices,['daily-spend','check-failed']);
- assert.equal((await runSpendGuard({store,fetcher,now:()=>at+3600000})).notices.includes('check-failed'),false,'not again within the day');
- assert.equal((await runSpendGuard({store,fetcher,now:()=>at+25*3600000})).notices.includes('check-failed'),true,'again the next day');
+ assert.deepEqual((await runSpendGuard({store,fetcher,now:()=>at})).notices,['daily-spend']);
+ assert.deepEqual((await runSpendGuard({store,fetcher,now:()=>at+30*3600000})).notices,['daily-spend'],'a day later too: only the spending');
+ assert.match(spendGuardStatus(store).provider_message,/may not see the credit balance/);
+ await runSpendGuard({store,fetcher:reply(),now:()=>at+31*3600000});
+ assert.doesNotMatch(spendGuardStatus(store).provider_message,/credit balance/);
+});
+test('spending that cannot be read is told after a whole day, once, and again only after it could be read',async()=>{
+ const store=setup();connect(store);const at=Date.parse('2026-12-28T10:00:00Z'),hour=3600000,down=reply({fail:true});
+ const run=(fetcher,hours)=>runSpendGuard({store,fetcher,now:()=>at+hours*hour}).then(r=>r.notices);
+ assert.deepEqual(await run(down,0),[]);assert.deepEqual(await run(down,1),[],'one hiccup is nobody\'s business');
+ assert.deepEqual(await run(down,24),['check-failed']);
+ assert.match(store.list('notifications')[0].body,/since 2026-12-28, so it cannot warn you/);
+ assert.deepEqual(await run(down,60),[],'said once for one outage');
+ assert.deepEqual(await run(reply({daily:1}),61),[]);assert.equal(store.get('spend_guard_runs','latest').unread_since,null);
+ assert.deepEqual(await run(down,62),[]);assert.deepEqual(await run(down,86),['check-failed'],'a new outage is a new notice');
 });
 test('one key that fails does not hide what the other key spent',async()=>{
  const store=setup();connect(store,'sk-fixture-a');atomic(path.join(store.state,'provider-backup.json'),'{}');
