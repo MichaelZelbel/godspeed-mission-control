@@ -70,8 +70,9 @@ export KB_SELF_URL
 # Hermes itself, pinned, a few lines into phase 1. Since 28 December 2026 it pins main as merged for
 # #11: when the setup goes on as the assistant's account, root no longer writes in that account's home.
 # Later the same day it pins the tag v2.20 (its commit, #12): root never starts the assistant's program
-# either (the gateway service file is written from text the account produced, after a check).
-KB_PIN="0f4e782dc60e1e3de20380973f48708b6f918c25"
+# either (the gateway service file is written from text the account produced, after a check). Then the
+# tag v2.21 (its commit, #13): a download that goes silent ends after two minutes instead of never.
+KB_PIN="42c25fa5019a1e37ee518be89b511cf06f1bcf92"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
 
 # The Hermes this Godspeed was tested with: the one file notebook/core/hermes-tested.json names it,
