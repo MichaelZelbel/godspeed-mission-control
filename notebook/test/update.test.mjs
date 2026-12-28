@@ -266,3 +266,18 @@ test('settling an update start.mjs took over starts the chat again when its add-
   assert.deepEqual(asked,[{root:path.resolve(root),status:'updated'}],'the update is recorded as done before the chat is restarted');
   assert.equal((await settle({root,chat:async()=>{throw Error('no Hermes here');}})).state,'updated');
 });
+
+// 28 December 2026: a lock file left from before a reboot named a number that another program now uses, and
+// blocked every later update. updateBusy now asks the same question the Hermes update asks.
+test('an update lock older than the longest update can take is stale, even when its number is alive',async()=>{
+  const {updateBusy}=await import('../core/update.mjs');
+  const root=temporary('lock'),dir=path.join(root,'.godspeed','update'),lock=path.join(dir,'lock');
+  try{
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(lock,String(process.pid));
+    assert.equal(updateBusy(root),true,'a fresh lock of a live program blocks');
+    const old=new Date(Date.now()-30*86400000);fs.utimesSync(lock,old,old);
+    assert.equal(updateBusy(root),false,'a lock 30 days old does not');
+    fs.rmSync(lock);assert.equal(updateBusy(root),false);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
