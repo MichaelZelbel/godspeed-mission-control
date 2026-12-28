@@ -48,6 +48,12 @@ export const AI_UNREACHABLE='Your AI could not be reached. Check its connection 
 export const AI_STALLED=AI_STALLED_STATUS+'. Try again in a moment, or check it in Settings, Your AI.';
 export const AI_NO_CREDIT=AI_NO_CREDIT_STATUS+'. Add credit with the service, or choose another service in Settings, Your AI, then try again.';
 export const AI_BUSY=AI_BUSY_STATUS+'. Try again in a few minutes, or check your account with the service.';
+// The answers of a service that WAS reached and said no (28 December 2026). Until then each was
+// read as an outage and a person was told to check that the computer is online.
+export const AI_FORBIDDEN='Your AI key is not allowed to do this. Check what the key may use with your AI service, or replace it in Settings, Your AI, then try again.';
+export const AI_UNKNOWN_MODEL='Your AI service does not know this model or address. Check the model name and the address in Settings, Your AI, then try again.';
+export const AI_TOO_LONG='This text is too long for your AI. Use less text, or choose a model that takes more text in Settings, Your AI.';
+export const AI_REJECTED='Your AI service did not accept the request. Try again. If it keeps failing, check the model in Settings, Your AI.';
 
 // What an AI action says when the AI answered but its answer is not in the shape the action needs
 // (#792): Suggest said "The assistant returned an invalid proposal list", Create collection with AI
@@ -74,5 +80,5 @@ export const KEY_REFUSED=AI_REFUSED_STATUS+'. The service did not accept this ke
 export const CONNECT_UNREACHABLE=AI_UNREACHABLE_STATUS+'. Nothing answered at its address. Check that this computer is online and that the address is right, then try again.';
 export const AI_SERVICE_FAILED='Your AI service had a problem on its side and did not answer. Your key was not refused. Try again in a few minutes.';
 export const AI_REQUEST_LIMITED='Your AI service turned the request away for now, often because of a usage limit or no credit left. Check your account with the service, then try again.';
-export const AI_REQUEST_REJECTED='Your AI service did not accept the request. Check the model name and the address, then try again.';
+export const AI_REQUEST_REJECTED=AI_REJECTED;
 export const CONNECT_NO_CREDIT=AI_NO_CREDIT_STATUS+'. Add credit with the service, then try again.';

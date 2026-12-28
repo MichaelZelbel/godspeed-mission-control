@@ -1,5 +1,5 @@
 import {runChild} from './child-process.mjs';
-import {aiFailed,answerCause,diagnosticCause,STATUS_LINE} from './ai-outcome.mjs';
+import {aiFailed,answerCause,answerBody,diagnosticCause,STATUS_LINE} from './ai-outcome.mjs';
 import { fileContext } from './context.mjs';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -180,7 +180,9 @@ export function hermesResponse(output){
 export const AI_SIGN_IN=/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i;
 export function hermesFailureMessage(diagnostic,secrets=[]){
   if(/context length exceeded|context_length_exceeded|maximum context length|cannot compress further|(?:model )?input exceeds (?:the )?context (?:window|limit)/i.test(diagnostic))return 'The AI request exceeded the model context limit. Reduce the selected source scope before retrying.';
-  if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded|insufficient_quota|reached your specified (?:workspace )?API usage limit/i.test(diagnostic))return 'The connected AI account reached a usage limit. Retry after its limit resets.';
+  const cause=diagnosticCause(diagnostic);
+  if(cause==='no-credit')return 'The connected AI account has no credit left. Add credit with the service before retrying.';
+  if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded|reached your specified (?:workspace )?API usage limit/i.test(diagnostic))return 'The connected AI account reached a usage limit. Retry after its limit resets.';
   if(AI_SIGN_IN.test(diagnostic))return 'The connected AI account needs sign-in. Check the account in Settings before retrying.';
   // Issue #127: a reader met only "The AI request failed" and could do nothing with it. The provider's own
   // one-line reason (an HTTP status and its message) is said too, with anything key-shaped taken out, and
@@ -292,8 +294,8 @@ export function modelProvider({ url, key, model, maxTokens = 4096, retryWaits = 
       }
       // The cause is decided here, where the status and the answer's structured fields are in hand;
       // the message stays the provider's raw words for the log (ai-outcome.mjs).
-      if(!response.ok){let body=null;try{body=await response.json();}catch{}
-        const reason=String(body?.error?.message||body?.message||'').replace(/\s+/g,' ').slice(0,200);
+      if(!response.ok){let body=null;try{const raw=await response.text();try{body=JSON.parse(raw);}catch{body=raw.replace(/<[^>]*>/g,' ').slice(0,1000);}}catch{}
+        const reason=answerBody(body).said.slice(0,200);
         throw aiFailed(answerCause(response.status,body),'Model provider failed with HTTP '+response.status+(reason?': '+reason:''),{status:response.status});}
       let result;try{result=await response.json();}catch(error){throw aiFailed('unusable','Model provider answered with something that is not JSON',{detail:error});}
       const text=result.choices?.[0]?.message?.content;if(typeof text!=='string')throw aiFailed('unusable','Model provider returned no text');

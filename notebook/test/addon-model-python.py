@@ -177,6 +177,27 @@ class HermesDidNotLoadTests(unittest.TestCase):
         self.assertEqual(module.reason(module.HermesNotLoaded("ruamel")), "runtime")
 
 
+class AnswerCauseTests(unittest.TestCase):
+    """The Python table must say what the JavaScript one says (core/ai-outcome.mjs answerCause): both
+    read test/fixtures/ai-answer-cases.json. 28 December 2026: an account with no credit read as a wrong
+    model name, and a wrong Google key as "could not be reached"."""
+    def test_every_answer_in_the_shared_list_has_the_cause_it_names(self):
+        cases = json.loads((Path(__file__).parent / "fixtures" / "ai-answer-cases.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(cases), 20)
+        for case in cases:
+            self.assertEqual(module.answer_cause(case["status"], case["body"]), case["cause"], case["note"])
+
+    def test_reason_words_the_helper_answers_with(self):
+        class Refused(Exception):
+            status_code = 400
+            body = {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}}
+        self.assertEqual(module.reason(Refused("Error code: 400")), "no-credit")
+        self.assertEqual(module.reason(RuntimeError("HTTP 429: usage limit reached")), "limit")
+        self.assertEqual(module.reason(RuntimeError("HTTP 401 Unauthorized")), "sign-in")
+        self.assertEqual(module.reason(RuntimeError("HTTP 400: Input should be a valid dictionary")), "rejected")
+        self.assertIsNone(module.reason(RuntimeError("HTTP 500 invalid_api_key mentioned")))
+
+
 class BackupTests(unittest.TestCase):
     """A backup AI the person connected (discussion #20): Hermes' first fallback entry, tried only
     when the selected model failed, only for that request, and named in the answer."""
