@@ -69,7 +69,9 @@ export KB_SELF_URL
 # kb_install_hermes honours KB_HERMES_COMMIT, which this installer does not set because it installs
 # Hermes itself, pinned, a few lines into phase 1. Since 28 December 2026 it pins main as merged for
 # #11: when the setup goes on as the assistant's account, root no longer writes in that account's home.
-KB_PIN="512cac77fc19432af1d03a2b50294eef54792c54"
+# Later the same day it pins the tag v2.20 (its commit, #12): root never starts the assistant's program
+# either (the gateway service file is written from text the account produced, after a check).
+KB_PIN="0f4e782dc60e1e3de20380973f48708b6f918c25"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
 
 # The Hermes this Godspeed was tested with: the one file notebook/core/hermes-tested.json names it,
@@ -276,7 +278,7 @@ telegram_pairing_helper() {
 }
 # Sets QUICK_TOKEN, QUICK_BOT and QUICK_OWNER (the last may be empty); returns 1 when the quick way did not work.
 telegram_quick() {
-  local py helper src out="" token="" me="" bot=""
+  local py helper src out="" token="" me="" bot="" owner="${1:-}" hd="" rc=0
   QUICK_TOKEN=""; QUICK_BOT=""; QUICK_OWNER=""
   py="$(hermes_python)" || return 1
   helper="$(telegram_pairing_helper)" || return 1
@@ -284,7 +286,20 @@ telegram_quick() {
   [ -f "$src/hermes_cli/__init__.py" ] || src="${HERMES_DIR:-$HOME/.hermes}/hermes-agent"
   log "Making your bot the quick way: scan the code below with your phone's camera."
   # Hermes draws its code and progress on standard error (the screen); the one answer line is on standard output.
-  out="$("$py" -B -I "$helper" "$src" terminal)" || return 1
+  if kb_is_root; then
+    # Hermes' Python and its source belong to the assistant's account, which can change them, so
+    # root never runs them. The account runs them; root hands it a copy of the helper that the
+    # account cannot change. Three minutes for the scan, and the account gets no input.
+    [ -n "$owner" ] || return 1
+    hd="$(mktemp -d)" || return 1
+    chmod 755 "$hd" && cp "$helper" "$hd/telegram-pairing.py" && chmod 644 "$hd/telegram-pairing.py" || { rm -rf "$hd"; return 1; }
+    # Read through a pipe with a limit, so a child of the account that keeps the output open cannot hold root for ever.
+    out="$(kb_as_account "$owner" 200 "$py" -B -I "$hd/telegram-pairing.py" "$src" terminal | timeout 215 head -c 65536; exit "${PIPESTATUS[0]}")"; rc=$?
+    rm -rf "$hd"
+    [ "$rc" -eq 0 ] || return 1
+  else
+    out="$("$py" -B -I "$helper" "$src" terminal)" || return 1
+  fi
   token="$(printf '%s' "$out" | tail -n1 | jq -r '.token // empty' 2>/dev/null)"
   [ -n "$token" ] || return 1
   if me="$(telegram_api "$token" getMe)" && printf '%s' "$me" | grep -q '"ok":true'; then
@@ -313,7 +328,7 @@ connect_telegram() {   # $1 env file  $2 owner
     as_owner "$owner" bash -c 'sed -i "/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d" "$1"' _ "$env_file" 2>/dev/null || true
   fi
   # The quick way first, unless a token was handed over in the environment (KB_TELEGRAM_TOKEN).
-  if [ -z "${KB_TELEGRAM_TOKEN:-}" ] && telegram_quick; then
+  if [ -z "${KB_TELEGRAM_TOKEN:-}" ] && telegram_quick "$owner"; then
     ok "your bot is made: @$QUICK_BOT"
     telegram_hello "$env_file" "$owner" "$QUICK_TOKEN" "$QUICK_BOT" "$QUICK_OWNER"
     local rc=$?; QUICK_TOKEN=""; return $rc

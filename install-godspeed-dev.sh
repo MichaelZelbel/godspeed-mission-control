@@ -8,9 +8,9 @@
 set -euo pipefail
 # The shared installer adds Hermes here; keep it visible to the notebook hook.
 export PATH="$HOME/.local/bin:$PATH"
-ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/512cac77fc19432af1d03a2b50294eef54792c54/setup-godspeed.sh
+ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/0f4e782dc60e1e3de20380973f48708b6f918c25/setup-godspeed.sh
 STARTER=https://github.com/MichaelZelbel/godspeed-mission-control.git
-KB_BRANCH=512cac77fc19432af1d03a2b50294eef54792c54
+KB_BRANCH=0f4e782dc60e1e3de20380973f48708b6f918c25
 export KB_BRANCH
 root=${GODSPEED_V2_INSTALL_DIR:-$HOME/godspeed-v2}
 args=("$@")

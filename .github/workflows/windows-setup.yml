@@ -40,7 +40,9 @@ env:
   # the commit before, by a Hermes pin the Windows setup does not use.
   # 512cac77fc19432af1d03a2b50294eef54792c54 (main as merged for #11, 28 December 2026): only lib.sh
   # differs again, in how a server's setup goes on as the assistant's account; Windows does not run that part.
-  KIT_BOOTSTRAP_COMMIT: 512cac77fc19432af1d03a2b50294eef54792c54
+  # 0f4e782dc60e1e3de20380973f48708b6f918c25 (the tag v2.20, 28 December 2026): only lib.sh differs again,
+  # in how a server's root part treats the assistant's program; Windows does not run that part.
+  KIT_BOOTSTRAP_COMMIT: 0f4e782dc60e1e3de20380973f48708b6f918c25
 jobs:
   setup:
     name: windows setup
