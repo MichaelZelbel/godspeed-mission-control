@@ -77,6 +77,13 @@ export const deletableTypes=new Set(['job_receipts','record_history']);
 // no role). A real message has a role and is never bookkeeping.
 export const isSnapshotCopy=r=>r?.type==='conversation_messages'&&r.state_snapshot!==undefined&&r.role===undefined;
 export const isDeletable=r=>deletableTypes.has(r?.type)||isSnapshotCopy(r);
+// The one-file-per-skipped-message notes "remember what you said" wrote until 28 December 2026
+// (routines/remember-what-you-said/runs/<day>/refused-<18 hex>.json; 173,736 of them on one notebook). Nothing
+// reads them, and the job now removes them in portions a night. Their removal is plain bookkeeping, like a
+// pruned receipt: sync never counts it as a mass removal that needs a person's decision, does not count them
+// among the files a removal is measured against, and never asks about it.
+const skippedReceiptName=/^routines\/remember-what-you-said\/runs\/\d{4}-\d{2}-\d{2}\/refused-[0-9a-f]{18}\.json$/;
+export const isSkippedReceipt=name=>skippedReceiptName.test(String(name).split('\\').join('/'));
 // A path Windows cannot hold: a part with <>:"\|?* or a control character,
 // one ending in a dot or a space, or a device name (CON, PRN, AUX, NUL, COM1
 // to COM9, LPT1 to LPT9, with any extension). The notebook names its own

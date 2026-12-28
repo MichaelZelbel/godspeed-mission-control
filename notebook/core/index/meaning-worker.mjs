@@ -25,12 +25,23 @@ function load(space) {
   }
   documents = next; model = space; loads++;
 }
-// skip: a uid prefix left out (past chats, when their type was not asked for).
-function search({space, vector, limit, allowed, skip}) {
+// The kind of every document of the index, read again only after another
+// connection wrote to it: this one never writes, so SQLite's data_version says so.
+// Until 28 December 2026 the thread that answers the browser listed the
+// documents of the asked kinds for every search.
+let kinds = null, kindsAt = null, kindReads = 0;
+function kindsNow() {
+  const {data_version: at} = db.prepare('PRAGMA data_version').get();
+  if (at !== kindsAt) {kinds = new Map(); for (const row of db.prepare('SELECT uid, type FROM docs').iterate()) kinds.set(row.uid, row.type); kindsAt = at; kindReads++;}
+  return kinds;
+}
+// types: only documents of these kinds. skip: a uid prefix left out (past
+// chats, when their type was not asked for).
+function search({space, vector, limit, allowed, types, skip}) {
   load(space);
-  const permitted = allowed ? new Set(allowed) : null, best = [];
+  const permitted = allowed ? new Set(allowed) : null, asked = types ? new Set(types) : null, kindOf = asked && kindsNow(), best = [];
   for (const [uid, passages] of documents) {
-    if (permitted && !permitted.has(uid) || skip && uid.startsWith(skip)) continue;
+    if (permitted && !permitted.has(uid) || asked && !asked.has(kindOf.get(uid)) || skip && uid.startsWith(skip)) continue;
     let score = -Infinity;
     for (const passage of passages) {
       if (passage.length !== vector.length) continue;
@@ -63,7 +74,7 @@ parentPort.on('message', message => {
     else if (kind === 'put' && model === message.space) documents.set(message.uid, message.vectors);
     else if (kind === 'remove') for (const uid of message.uids) documents.delete(uid);
     else if (kind === 'clear' && model === message.space || kind === 'keep' && model !== message.space) {model = null; documents = new Map();}
-    else if (kind === 'stats') value = {loads, documents: documents.size, model};
+    else if (kind === 'stats') value = {loads, documents: documents.size, model, kindReads};
     if (id) parentPort.postMessage({id, value});
   } catch (error) { if (id) parentPort.postMessage({id, error: error.message}); }
 });

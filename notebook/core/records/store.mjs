@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { threadId } from 'node:worker_threads';
 import { randomUUID, createHash } from 'node:crypto';
-import { durable,durableRoots,durableFiles,devicePrivate,recordsFolder,legacyRecordsFolder,isRecordPath } from '../file-policy.mjs';
+import { durable,durableRoots,durableFiles,recordsFolder,legacyRecordsFolder,isRecordPath } from '../file-policy.mjs';
+import { walkBackup } from '../backup-walk.mjs';
 import { watchTree } from '../watch-tree.mjs';
 import { touchesSuggestions, suggestionChanges } from '../review-sources.mjs';
 import { encode as encodeFile, decode as decodeFile, safe as safeName, candidate, fits, folderFor, nameFor, candidateName, systemPath, isReadable, key as nameKey, childrenOf, own } from './layout.mjs';
@@ -264,19 +265,20 @@ const referenceProblems=checked=>checked.problems.filter(p=>p.error==='Missing o
 // assistant-state/history) is never copied. It grows without a bound, reached
 // several gigabytes on a server, nothing reads it back, and seven nightly
 // backups were each holding a full copy of it.
-function copyInto(root,destination,name,copied,seen=null){
-  if(devicePrivate(name))return;
-  const source=path.join(root,...name.split('/')),target=path.join(destination,...name.split('/'));let info;
-  try{info=fs.lstatSync(source,{bigint:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;throw error;}
-  if(info.isSymbolicLink())throw new Error('Archive cannot follow symbolic links');
-  if(info.isDirectory()){fs.mkdirSync(target,{recursive:true});for(const child of fs.readdirSync(source))copyInto(root,destination,name+'/'+child,copied,seen);return;}
-  if(!info.isFile())return;
-  seen?.add(name);
-  if(sameFile(copied.get(name),info))return;
-  fs.copyFileSync(source,target);
-  // A file that changed while it was copied is copied again on the next look.
-  let after=null;try{after=fs.lstatSync(source,{bigint:true});}catch{}
-  copied.set(name,sameFile(info,after)?info:null);
+function copyInto(root,destination,name,copied,seen=null,links=null){
+  walkBackup(root,name,{
+    directory:folder=>fs.mkdirSync(path.join(destination,...folder.split('/')),{recursive:true}),
+    link:link=>links?.add(link),
+    file:(file,info)=>{
+      const source=path.join(root,...file.split('/')),target=path.join(destination,...file.split('/'));
+      seen?.add(file);
+      if(sameFile(copied.get(file),info))return;
+      fs.copyFileSync(source,target);
+      // A file that changed while it was copied is copied again on the next look.
+      let after=null;try{after=fs.lstatSync(source,{bigint:true});}catch{}
+      copied.set(file,sameFile(info,after)?info:null);
+    }
+  });
 }
 const sameFile=(a,b)=>!!a&&!!b&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 // A file's bytes, or null when there is none.
@@ -619,7 +621,9 @@ export class Store {
   applyDirty(){
     if(!this.dirty.size)return false;
     const names=[...this.dirty];this.dirty.clear();
-    const byKey=new Map();for(const [file,entry] of this.entries){const k=nameKey(entry.name);byKey.set(k,[...(byKey.get(k)||[]),file]);}
+    // Only the files these names mean are listed: every save of the notebook's own comes back here
+    // as an event, and until 28 December 2026 each one listed every file it holds.
+    const byKey=new Map(names.map(name=>[nameKey(name),[]]));for(const [file,entry] of this.entries)byKey.get(nameKey(entry.name))?.push(file);
     // A name as its folder spells it now, or null. On a file system that
     // ignores case, plan.md still opens after another program renamed it
     // Plan.md, so a name only counts once its folder lists it that way: until
@@ -1341,15 +1345,15 @@ export class Store {
   backup(destination,{finalize}={}) {
     if (fs.existsSync(destination)) throw new Error('Backup destination already exists');
     fs.mkdirSync(destination, { recursive: true });
-    const roots=[...durableRoots,...durableFiles,'conflicts'],copied=new Map();let at;
+    const roots=[...durableRoots,...durableFiles,'conflicts'],copied=new Map();let at,links=new Set();
     for(const name of roots)copyInto(this.root,destination,name,copied);
     this.withLockSoon(()=>{
-      this.recover();const seen=new Set();
-      for(const name of roots)copyInto(this.root,destination,name,copied,seen);
+      this.recover();const seen=new Set();links=new Set();
+      for(const name of roots)copyInto(this.root,destination,name,copied,seen,links);
       for(const name of copied.keys())if(!seen.has(name)){fs.rmSync(path.join(destination,...name.split('/')),{force:true});copied.delete(name);}
       at=new Date().toISOString();
     });
-    atomic(path.join(destination, 'backup.json'), JSON.stringify({ format: 1, at, records: Store.inspect(destination).records.size }));
+    atomic(path.join(destination, 'backup.json'), JSON.stringify({ format: 1, at, records: Store.inspect(destination).records.size, ...(links.size?{links_not_copied:[...links].sort()}:{}) }));
     finalize?.(destination);
     return destination;
   }

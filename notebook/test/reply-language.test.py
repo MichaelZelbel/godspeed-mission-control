@@ -70,6 +70,9 @@ class Reply(unittest.TestCase):
         with open(command, "w", encoding="utf-8") as f:
             f.write(STAND_IN % sys.executable)
         os.chmod(command, 0o755)
+        if os.name == "nt":  # no shebangs here: the notebook installs a .cmd twin beside a shell file, so does the test
+            with open(command + ".cmd", "w", encoding="utf-8") as f:
+                f.write('@"%s" "%%~dp0godspeed-model" %%*\r\n' % sys.executable)
         with open(os.path.join(self.plugin, "model-command.txt"), "w", encoding="utf-8") as f:
             f.write(command + "\n")
         self.table = {}
@@ -316,6 +319,37 @@ class Reply(unittest.TestCase):
         for name in ("Call Jörg", "Email Müller", "Meet Günter tomorrow"):
             self.assertEqual(decide(name, [JOURNAL[0]] * 3), "en", name)
         self.assertEqual(decide("Call Jörg", [GERMAN_MESSAGE]), "de")
+
+    # -- a third language is left alone
+    SPANISH = "Hola, ¿es verdad que el pedido de mi madre ya llegó a la tienda?"
+    SPANISH_DRAFT = "No lo sé, pero me parece que sí; a mí me llegó una nota de la tienda esta mañana."
+    FRENCH = "Bonjour, as-tu reçu des nouvelles de la commande pour le magasin ?"
+    FRENCH_DRAFT = "Je ne sais pas, mais il me semble que oui; je vais le vérifier pour vous."
+
+    def test_a_spanish_or_french_message_keeps_its_answer_in_that_language(self):
+        self.teach(self.SPANISH_DRAFT, "WRONG: translated")
+        self.teach(self.FRENCH_DRAFT, "WRONG: translated")
+        # Earlier English and German messages of the person must not pull the answer into their language.
+        for session, message, draft in (("es", self.SPANISH, self.SPANISH_DRAFT), ("fr", self.FRENCH, self.FRENCH_DRAFT)):
+            for earlier in (JOURNAL[0], GERMAN_MESSAGE):
+                self.say(session, earlier)
+            self.say(session, message)
+            self.assertEqual(self.send(session, draft), draft, message)
+        self.assertEqual(self.requests(), [])
+        self.assertEqual([e["result"] for e in self.log()], ["other-language", "other-language"])
+
+    def test_a_reply_in_a_third_language_is_not_a_language_of_ours(self):
+        decide = self.mod._language
+        self.assertTrue(decide.is_other_language(self.SPANISH_DRAFT))
+        self.assertTrue(decide.is_other_language(self.FRENCH))
+        self.assertIsNone(decide.reply_language(self.SPANISH_DRAFT))
+        self.assertIsNone(decide.reply_language(self.FRENCH_DRAFT))
+        # English and German, very short messages and names included, are as sure as before.
+        for text in ("Danke", "Thanks", "Ok", "Did my tests pass?", "Call Jörg", "Check Alice's invoice for March",
+                     "Meet Günter tomorrow", GERMAN_MESSAGE, JOURNAL[1], DRAFT, SENT, "Plan A, B or C, I'd say"):
+            self.assertFalse(decide.is_other_language(text), text)
+        self.assertEqual(decide.reply_language("Gern geschehen!"), "de")
+        self.assertEqual(decide.reply_language("You're welcome!"), "en")
 
     def test_names_numbers_urls_and_quotes_survive_a_correction(self):
         draft = ('Ich habe "Projekt Nordlicht" mit Anna Schmidt auf 14 Aufgaben gesetzt, siehe '

@@ -123,7 +123,10 @@ main() {
   tag="$(latest_tag)"
   [ -n "$tag" ] || stop "GitHub could not be reached to see whether a newer version exists."
   work="$(mktemp -d)" || stop "Could not make a temporary folder, so nothing was changed."
-  trap 'rm -rf "$work"' EXIT
+  # The folder's name goes into the trap now: `work` is local to this function and is gone when the
+  # shell exits, so a trap that looked it up then found nothing, left the folder behind and ended with
+  # "work: unbound variable".
+  trap "rm -rf $(printf '%q' "$work")" EXIT
   read_release_stage "$tag" "$work"
 
   installed="$(cat "$DIR/version" 2>/dev/null)"

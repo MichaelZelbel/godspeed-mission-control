@@ -90,8 +90,8 @@ test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the teste
   }
 });
 
-test('every kit-bootstrap pin that runs on a Mac, Linux or server is v2.19\'s commit',()=>{
-  const v219='5d5071eb5b26c148a4b25d7c77357c84f803aa50';
+test('every kit-bootstrap pin that runs on a Mac, Linux or server is the same commit',()=>{
+  const pin='512cac77fc19432af1d03a2b50294eef54792c54';
   const pins={
     'server/install.sh':/^KB_PIN="([0-9a-f]{40})"$/m,
     'server/open-the-door.sh':/^KB_PIN="([0-9a-f]{40})"$/m,
@@ -103,7 +103,7 @@ test('every kit-bootstrap pin that runs on a Mac, Linux or server is v2.19\'s co
     if(!fs.existsSync(path.join(repo,file)) && file.startsWith(".github/"))continue;
     const found=read(file).match(pattern);
     assert.ok(found,file+' names a kit-bootstrap commit');
-    assert.equal(found[1],v219,file);
+    assert.equal(found[1],pin,file);
   }
   // The Docker image has no pin of its own: it reads install.sh's KB_PIN line.
   assert.match(read('docker/Dockerfile'),/sed -n 's\/\^KB_PIN=/);

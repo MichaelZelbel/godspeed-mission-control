@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {localParts,addDays,daysBetween} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
+import {readNumber} from './numbers.mjs';
 import {setupQuestion,lang,PERIOD_FLOWS} from './cycle.mjs';
 import {setupQuestion as foodQuestion,questionText as foodAmounts,lang as foodLang} from './food.mjs';
 export const HOLD_MS=86400000,REST_DAYS=30;
@@ -182,7 +183,8 @@ export const entries=(store,c,items=store.list('collection_items'))=>items.filte
 const dayMs=day=>Date.parse(day+'T00:00:00Z');
 export function trackerStatus(store,c,now=new Date(),its=entries(store,c)){const last=its.at(-1),day=String(last?.data?.when||c.created_at||'').slice(0,10);return (now-dayMs(day))/86400000>REST_DAYS?'resting':'active';}
 // "92,5" is how a German keyboard, and German dictation, writes 92.5.
-export function toNumber(value){const n=typeof value==='number'?value:Number(String(value??'').trim().replace(/^(-?\d+),(\d+)$/,'$1.$2'));if(String(value??'').trim()===''||!Number.isFinite(n))throw Error('Expected a number, got "'+value+'"');return n;}
+// The one number reader (numbers.mjs). `hint` is what decides "10,250": {language, earlier, min, max}.
+export function toNumber(value,hint){return readNumber(value,hint);}
 export const dayOf=(now,tz)=>localParts(now,tz).date;
 export function whenFor({on,at,cadence},now,tz){
  const today=dayOf(now,tz),day=on?resolveOn(on,today):today;
@@ -235,10 +237,17 @@ function choice(f,v){
  for(const x of items)if(!f.options.includes(x))throw Error(f.label+' is one of: '+f.options.join(', '));
  return f.type==='multiselect'?[...new Set(items)]:v;
 }
-export function entryData(c,{value,data,note}){
- const fields=own(c),out={};
- if(value!==undefined&&value!==null&&value!==''){const f=fields.length===1?fields[0]:null;if(!f)throw Error('Say which column '+value+' belongs to');out[f.key]=f.type==='number'?toNumber(value):value;}
- for(const [k,v] of Object.entries(data||{})){const f=fields.find(x=>x.key===k);if(!f)throw Error('No column "'+k+'" in '+c.name+'; its columns are '+fields.map(x=>x.key).join(', '));out[k]=f.type==='number'?toNumber(v):choice(f,v);}
+// What decides an unclear number such as "10,250" (numbers.mjs): the notebook's language and the numbers this
+// tracker already holds, column by column.
+export function numberHint(store,c){
+ const language=store.get('settings','installation')?.language,earlier={};
+ if(c?.id)for(const e of entries(store,c).slice(-30))for(const [k,v] of Object.entries(e.data||{}))if(typeof v==='number')(earlier[k]??=[]).push(v);
+ return {language,earlier};
+}
+export function entryData(c,{value,data,note},hint={}){
+ const fields=own(c),out={},read=(f,v)=>toNumber(v,{...hint,min:f.min,max:f.max,earlier:hint.earlier?.[f.key]});
+ if(value!==undefined&&value!==null&&value!==''){const f=fields.length===1?fields[0]:null;if(!f)throw Error('Say which column '+value+' belongs to');out[f.key]=f.type==='number'?read(f,value):value;}
+ for(const [k,v] of Object.entries(data||{})){const f=fields.find(x=>x.key===k);if(!f)throw Error('No column "'+k+'" in '+c.name+'; its columns are '+fields.map(x=>x.key).join(', '));out[k]=f.type==='number'?read(f,v):choice(f,v);}
  // A number column with a range takes only that range ("quality from 1 to 5").
  for(const f of fields)if(f.type==='number'&&out[f.key]!==undefined&&(f.min!==undefined&&out[f.key]<f.min||f.max!==undefined&&out[f.key]>f.max))throw Error(f.label+' is '+(f.min!==undefined&&f.max!==undefined?'from '+fmt(f.min)+' to '+fmt(f.max):f.min!==undefined?'at least '+fmt(f.min):'at most '+fmt(f.max)));
  if(fields.some(f=>f.type==='number')&&!fields.some(f=>out[f.key]!==undefined))throw Error('Say the value for '+c.name);

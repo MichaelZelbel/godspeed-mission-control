@@ -17,6 +17,7 @@ import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import {atomic} from './records/store.mjs';
 import {installedRelease,productRoot as ownProduct} from './about.mjs';
+import {updateLockLive} from './hermes-update.mjs';
 import {VERSION} from './version.mjs';
 import {NAMES} from '../scripts/native-start-script.mjs';
 
@@ -135,18 +136,29 @@ export function writeStatus(root,status,now=()=>new Date()){
   const next={...status,at:now().toISOString()};atomic(file(root,'status.json'),JSON.stringify(next,null,2)+'\n');return next;
 }
 const readSmall=name=>{try{return fs.readFileSync(name,'utf8').trim();}catch{return '';}};
-const alive=pid=>{try{process.kill(pid,0);return true;}catch(error){return error.code==='EPERM';}};
 // An update that is running, or one handed over to start.mjs that has not finished.
 export function updateBusy(root){
   if(['switch.json','trial.json'].some(name=>fs.existsSync(file(root,name))))return true;
-  const pid=Number(readSmall(file(root,'lock')));
-  return Number.isInteger(pid)&&pid>0&&alive(pid);
+  // The same test the Hermes update uses: a lock older than the longest update can take is stale whatever number
+  // it holds (a number from before a reboot belongs to some other program now, and used to block every update).
+  return updateLockLive(file(root,'lock'));
 }
 function takeLock(root){
   fs.mkdirSync(updateFolder(root),{recursive:true});
   if(updateBusy(root))throw Error('An update is already running. It says how it went in Settings, About.');
-  fs.writeFileSync(file(root,'lock'),String(process.pid));
-  return ()=>fs.rmSync(file(root,'lock'),{force:true});
+  // Exclusive create: of two updates that both found the old lock dead, only one gets to write its own.
+  const lock=file(root,'lock');
+  const busy=()=>Error('An update is already running. It says how it went in Settings, About.');
+  for(let tries=0;;tries++){
+    try{fs.writeFileSync(lock,String(process.pid),{flag:'wx'});break;}
+    catch(error){
+      if(error.code!=='EEXIST')throw error;
+      // A lock that is no longer live (updateBusy said so just above) is removed once, then created again.
+      if(tries||updateLockLive(lock))throw busy();
+      fs.rmSync(lock,{force:true});
+    }
+  }
+  return ()=>{if(readSmall(lock)===String(process.pid))fs.rmSync(lock,{force:true});};
 }
 
 // Downloads one file of the release and keeps it only when its SHA256 is the one the release's

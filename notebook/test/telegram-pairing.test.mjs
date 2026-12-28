@@ -190,7 +190,7 @@ ask(){ printf '%s' "$ANSWER"; }
 kb_hermes_bin(){ echo /nonexistent; }; sleep(){ :; }
 eval "$(sed -n '/^telegram_api() {/,/^# PHASE 1/p' "${toPosix(path.join(here,'..','..','server','install.sh'))}")"
 telegram_api(){ printf '{"ok":true,"result":{"username":"fictional_godspeed_bot"}}'; }
-connect_telegram "$ENVFILE" nobody; echo "RESULT $?"`;
+connect_telegram "$ENVFILE" "$(id -un)"; echo "RESULT $?"`;
  const run=spawnSync('bash',['-c',script],{encoding:'utf8',env:{...process.env,ENVFILE:toPosix(envFile),ANSWER:answer,KB_HERMES_PYTHON:toPosix(stand),KB_TELEGRAM_PAIRING_HELPER:toPosix(path.join(root,'helper.py')),KB_HERMES_SOURCE:toPosix(root),...(token?{KB_TELEGRAM_TOKEN:token}:{})}});
  return {run,envFile,marker,all:run.stdout+run.stderr};
 }
@@ -214,4 +214,41 @@ test('when the QR way fails, today\'s BotFather text and prompt follow unchanged
 test('a token handed over in KB_TELEGRAM_TOKEN skips the QR way',{skip:!bash&&'bash and jq are needed'},t=>{
  const r=installer(t,{python:`echo '{"token":"${KEY}"}'`,token:KEY});
  assert.equal(fs.existsSync(r.marker),false,'Hermes\' Python was never started');assert.match(r.all,/the token is good: your bot is @fictional_godspeed_bot/);
+});
+
+// The BotFather way: the owner is the one who sends "/start <code>", never whoever writes first.
+function hello(t,updates,environment={}){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-telegram-hello-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const envFile=path.join(root,'env'),feed=path.join(root,'updates.json');
+ fs.writeFileSync(feed,JSON.stringify({ok:true,result:updates}));
+ const script=`set -u
+ok(){ echo "OK $*"; }; warn(){ echo "WARN $*"; }; log(){ echo "LOG $*"; }; say(){ :; }; chown(){ :; }
+ask(){ :; }; sleep(){ :; }
+eval "$(sed -n '/^telegram_api() {/,/^# PHASE 1/p' "${toPosix(path.join(here,'..','..','server','install.sh'))}")"
+telegram_start_code(){ printf 'abc123code'; }
+telegram_api(){ cat "$FEED"; }
+telegram_hello "$ENVFILE" "$(id -un)" '${KEY}' fictional_godspeed_bot; echo "RESULT $?"`;
+ const run=spawnSync('bash',['-c',script],{encoding:'utf8',env:{...process.env,ENVFILE:toPosix(envFile),FEED:toPosix(feed),...environment}});
+ return {run,envFile,all:run.stdout+run.stderr};
+}
+const priv=(id,text)=>({message:{chat:{type:'private',id},from:{id,first_name:'Fictional'},text}});
+
+test('a stranger who writes first does not become the owner; only /start with the code does',{skip:!bash&&'bash and jq are needed'},t=>{
+ const r=hello(t,[priv(666,'/start'),priv(555,'/start abc123code'),priv(666,'hi there'),priv(666,'/start wrongcode')]);
+ assert.match(r.run.stdout,/RESULT 0/);assert.match(r.all,/https:\/\/t\.me\/fictional_godspeed_bot\?start=abc123code/);
+ const env=fs.readFileSync(r.envFile,'utf8');
+ assert.match(env,/TELEGRAM_ALLOWED_USERS=555\n/);assert.match(env,/TELEGRAM_HOME_CHANNEL=555\n/);assert.equal(env.includes('666'),false);
+});
+
+test('settings that could not be saved are never called connected',{skip:!bash&&'bash and jq are needed'},t=>{
+ // As root in the server image (28 December 2026) the account could not write the file, and the installer still said "answers you".
+ const r=hello(t,[priv(555,'/start abc123code')],{ENVFILE:'/dev/null/no-folder/env'});
+ assert.match(r.run.stdout,/RESULT 1/);assert.match(r.all,/could not be saved/);assert.doesNotMatch(r.all,/answers Fictional/);
+});
+
+test('with only strangers\' messages nobody is paired and the allowlist stays empty',{skip:!bash&&'bash and jq are needed'},t=>{
+ const r=hello(t,[priv(666,'hi'),priv(666,'/start'),priv(666,'/start nottherightcode')]);
+ assert.match(r.run.stdout,/RESULT 1/);
+ const env=fs.readFileSync(r.envFile,'utf8');
+ assert.match(env,/TELEGRAM_ALLOWED_USERS=\n/);assert.equal(env.includes('666'),false);
 });

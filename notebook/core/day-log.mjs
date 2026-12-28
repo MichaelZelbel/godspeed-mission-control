@@ -181,9 +181,11 @@ export function openItems(store,day){
 // A reading older than two hours is unknown, and the caps already bound the cost, so the night goes ahead.
 export const SPEND_FRESH_MS=2*3600000;
 export function overSpendLimit(store,now=new Date()){
- const settings=spendGuardSettings(store),latest=store.get('spend_guard_runs','latest'),checked=Date.parse(latest?.checked_at);
+ // The reading of today's spending has its own time (reading_at): a check that failed afterwards, or that could read
+ // the balance but not the spending, does not turn an over-limit reading from the last two hours into "not over".
+ const settings=spendGuardSettings(store),latest=store.get('spend_guard_runs','latest'),checked=Date.parse(latest?.reading_at||(latest?.status==='ok'?latest?.checked_at:''));
  const fresh=Number.isFinite(checked)&&now.getTime()-checked<=SPEND_FRESH_MS&&checked<=now.getTime()+60000;
- return !!settings.enabled&&latest?.status==='ok'&&fresh&&typeof latest.daily_spend==='number'&&latest.daily_spend>settings.daily_limit;
+ return !!settings.enabled&&fresh&&typeof latest.daily_spend==='number'&&latest.daily_spend>settings.daily_limit;
 }
 
 // One day: ask for each piece (three attempts each), check, merge, write. Returns the items or null.
