@@ -8,6 +8,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as P from "./paths.mjs";
+import { gitEnv } from "./sync.mjs";
 import { loadSettings, saveSettings, settingsFile, setSetting, validateSettings, DEFAULTS } from "./settings.mjs";
 import { readEntries } from "./store.mjs";
 import { recordNeeds, readRecord } from "./evidence.mjs";
@@ -22,7 +23,7 @@ const say = (m) => console.log(`\n${m}`);
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", shell: isWin, windowsHide: true, ...opts });
 // git is a real executable everywhere (never a .cmd shim), so it never needs the shell wrapper;
 // running it through one breaks quoting for any multi-word argument, such as a commit message.
-const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false });
+const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false, env: gitEnv() });
 
 // The bare form only ever appears in the manual-fix message now; a bare hook still counts as
 // "already there" so setup never doubles up on a hook a reader added by hand or an older

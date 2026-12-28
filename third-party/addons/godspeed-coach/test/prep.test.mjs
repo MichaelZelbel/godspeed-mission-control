@@ -483,7 +483,8 @@ test("the recipe says never to claim how long or how widely research ran, and ha
 // #359: on 1 November 2026 the weekly Sunday health talk became a talk every two weeks without anyone
 // asking, the dropped Sunday was prepared by nothing, and the talk the person started that day opened
 // unprepared. prep-due --rhythm-changes finds the change in git and lists the dropped day as well.
-const GIT_ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.org", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.org", GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: "1" };
+// "/dev/null", not os.devNull: git reads it on Windows too, where it refuses "\\.\nul".
+const GIT_ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.org", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.org", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const git = (mc, when, ...args) => {
   const r = spawnSync("git", ["-C", mc, ...args], { encoding: "utf8", env: { ...process.env, ...GIT_ENV, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } });
   assert.equal(r.status, 0, r.stderr);
