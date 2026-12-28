@@ -104,7 +104,9 @@ jobs:
 
   full:
     if: github.event_name == 'workflow_dispatch' && inputs.edition == 'full'
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04, named: Playwright 1.56.1 cannot install a browser on ubuntu-latest (26.04) since
+    # November 2026, so this check failed on every run (v2-integrated.yml says the same).
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -155,7 +157,9 @@ jobs:
 
   hostinger:
     if: github.event_name == 'workflow_dispatch' && (inputs.edition == 'hostinger' || inputs.edition == 'hostinger-automatic')
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04, named: Playwright 1.56.1 cannot install a browser on ubuntu-latest (26.04) since
+    # November 2026, so this check failed on every run (v2-integrated.yml says the same).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
