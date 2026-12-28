@@ -117,9 +117,7 @@ def _model_command():
             command = f.read().strip()
     except OSError:
         return None
-    if os.name == "nt" and os.path.exists(command + ".cmd"):
-        command += ".cmd"
-    return command or None
+    return (_language.tool_command(command) or command) if command else None
 
 
 NAMES = {"en": "English", "de": "German"}

@@ -70,6 +70,16 @@ MEDIA = re.compile(r"^[ \t]*MEDIA:[^\n]*$", re.M)
 STICKER = re.compile(r"\[\[\s*sticker\s*:\s*[A-Za-z0-9_-]+\s*\]\]", re.I)
 
 
+def tool_command(path):
+    """What to start for a command file the notebook installs, or None when it is not there. On Windows a
+    file without an extension cannot be started, so its .cmd twin (written beside it) is the program; a
+    twin that is missing falls back to the plain file, as on every other system. One place for every
+    command this plugin runs (the model command, today's brief, the brief's options)."""
+    if os.name == "nt" and os.path.isfile(path + ".cmd"):
+        return path + ".cmd"
+    return path if os.path.isfile(path) else None
+
+
 def _plain(text, keep=()):
     """The text without its protected parts: code, links, media lines and quotes, except the `keep` patterns."""
     for pattern in (CODE, STICKER, URL, MEDIA, QUOTE):

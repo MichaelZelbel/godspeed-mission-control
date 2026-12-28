@@ -14,6 +14,7 @@ uses (language.py, #505): "Briefing" alone tells none, so the person's recent me
 today's brief could not be written, --none-today says nothing and the message goes to the model, which
 writes the brief again: the failure sentence asks the person to ask for it.
 """
+import asyncio
 import importlib.util
 import json
 import os
@@ -70,11 +71,12 @@ def asks_for_brief(text):
 
 def saved_brief(home, run=subprocess.run):
     """Today's saved briefing ("" when none is saved), or None when it could not be read."""
-    command = os.path.join(home or "", "bin", "godspeed-brief")
-    if not home or not os.path.isfile(command):
+    command = _language.tool_command(os.path.join(home or "", "bin", "godspeed-brief"))
+    if not home or not command:
         return None
     try:
-        done = run([command, "--saved"], capture_output=True, text=True, timeout=READ_SECONDS)
+        done = run([command, "--saved"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                   timeout=READ_SECONDS)
     except Exception:
         return None
     if done.returncode != 0:
@@ -85,11 +87,12 @@ def saved_brief(home, run=subprocess.run):
 def none_today(home, run=subprocess.run):
     """The brief's own sentence that none is saved today, "" when today's brief could not be written (the
     model writes it again), or None when it could not be read."""
-    command = os.path.join(home or "", "bin", "godspeed-brief")
-    if not home or not os.path.isfile(command):
+    command = _language.tool_command(os.path.join(home or "", "bin", "godspeed-brief"))
+    if not home or not command:
         return None
     try:
-        done = run([command, "--none-today"], capture_output=True, text=True, encoding="utf-8", timeout=READ_SECONDS)
+        done = run([command, "--none-today"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                   timeout=READ_SECONDS)
     except Exception:
         return None
     if done.returncode != 0:
@@ -131,7 +134,8 @@ def answer(event, home, run=subprocess.run):
 def make_hook(home_of):
     async def on_dispatch(event=None, gateway=None, **_):
         try:
-            text = answer(event, home_of())
+            # Reading the brief starts a program: not on the gateway's event loop, or the chat stands still.
+            text = await asyncio.to_thread(answer, event, home_of())
             if not text:
                 return None
             adapter = None
