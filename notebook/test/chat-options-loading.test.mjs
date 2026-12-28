@@ -192,7 +192,7 @@ test('refused keys (401, 403), outages (500, closed port) and a stall are told a
  assert.equal(connected.status,200,await connected.clone().text());
  const chat=async()=>{const reply=await fetch(base+'/api/functions/conversation-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:crypto.randomUUID(),message:'Hello'})});return {status:reply.status,text:await reply.text()};};
  const ready=await readOptions();assert.equal(ready.usable,true);assert.equal(ready.availability,'ready');assert.equal(ready.current,'fictional-model');
- for(const [code,expected,said] of [[401,'refused',/Your AI key or sign-in was refused.*Settings, Your AI/],[200,'ready',/Stand-in answer/],[403,'refused',/Your AI key or sign-in was refused.*Settings, Your AI/],[500,'unreachable',/Your AI could not be reached.*Settings, Your AI/],[200,'ready',/Stand-in answer/]]){
+ for(const [code,expected,said] of [[401,'refused',/Your AI key or sign-in was refused.*Settings, Your AI/],[200,'ready',/Stand-in answer/],[403,'refused',/Your AI key is not allowed to do this.*Settings, Your AI/],[500,'unreachable',/Your AI could not be reached.*Settings, Your AI/],[200,'ready',/Stand-in answer/]]){
   mode=code;now+=5000;
   const options=await readOptions();assert.equal(options.availability,expected,'HTTP '+code);assert.equal(options.usable,expected==='ready');
   const status=await readStatus();
