@@ -33,6 +33,25 @@ case "$OUT" in *"could not find your mission control"*) bad "mc-work-run did not
 LEFT="$(grep -l "tr -d '\"'\"'\"' '" "$HERE"/mc-coach-prep "$HERE"/mc-decide "$HERE"/mc-research "$HERE"/mc-run "$HERE"/mc-work-run 2>/dev/null)"
 check "no program deletes spaces from the value any more" "$LEFT" ""
 
+echo "== a secret with an apostrophe =="
+mkdir -p "$TMP/mc/secrets" "$TMP/fakebin" "$TMP/home2/.godspeed"
+: > "$TMP/mc/secrets/mc-secrets.env.age"; : > "$TMP/home2/.godspeed/age-key.txt"
+printf 'GODSPEED_DIR=%s\n' "$TMP/mc" > "$TMP/home2/.godspeed/device.env"
+cat > "$TMP/fakebin/age" <<'AGE'
+#!/bin/sh
+printf '%s\n' "MENERIO_API_KEY=ab'cd\"; touch $TEST_MARK; echo '" "PLAIN_ONE=simple value" "not a line"
+AGE
+chmod +x "$TMP/fakebin/age"
+export TEST_MARK="$TMP/ran-something"
+EXPORTS="$(HOME="$TMP/home2" PATH="$TMP/fakebin:$PATH" sh "$HERE/mc-notebook-env" 2>&1)"
+GOT="$(unset MENERIO_API_KEY PLAIN_ONE; eval "$EXPORTS" 2>&1; printf '%s|%s' "${MENERIO_API_KEY:-}" "${PLAIN_ONE:-}")"
+check "mc-notebook-env gives the value back whole" "$GOT" "ab'cd\"; touch $TMP/ran-something; echo '|simple value"
+check "  and nothing inside the value ran" "$([ -e "$TMP/ran-something" ] && echo ran || echo quiet)" "quiet"
+# mc-notebook-sync reads the same store. The copy to the notebook is switched off here, so nothing is sent; look at what it says.
+OUT="$(HOME="$TMP/home2" PATH="$TMP/fakebin:$PATH" sh "$HERE/mc-notebook-sync" --verbose 2>&1)"
+case "$OUT" in *"no notebook is connected"*) bad "mc-notebook-sync did not read a key that holds an apostrophe" "$OUT";; *) ok "mc-notebook-sync reads a key that holds an apostrophe";; esac
+check "  and nothing inside the value ran there either" "$([ -e "$TMP/ran-something" ] && echo ran || echo quiet)" "quiet"
+
 echo "== a rebase in the middle =="
 R="$TMP/repo"; mkdir -p "$R"; g() { git -C "$R" -c user.name=T -c user.email=t@example.com "$@"; }
 g init -q -b main; printf 'one\n' > "$R/a.txt"; g add a.txt; g commit -q -m first

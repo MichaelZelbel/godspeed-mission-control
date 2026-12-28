@@ -40,5 +40,5 @@ STORE="$GODSPEED/secrets/mc-secrets.env.age"
 command -v age >/dev/null 2>&1 || exit 0
 
 age -d -i "$KEY" "$STORE" 2>/dev/null \
-  | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)$/export \1='\2'/p"
+  | mc_shell_exports
 exit 0

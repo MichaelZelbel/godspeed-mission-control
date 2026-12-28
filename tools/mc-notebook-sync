@@ -128,7 +128,7 @@ fi
 KEY="${GODSPEED_AGE_KEY:-$HOMEDIR/.godspeed/age-key.txt}"
 STORE="$GODSPEED/secrets/mc-secrets.env.age"
 if [ -z "${MENERIO_API_KEY:-}" ] && [ -r "$KEY" ] && [ -f "$STORE" ] && command -v age >/dev/null 2>&1; then
-  eval "$(age -d -i "$KEY" "$STORE" 2>/dev/null | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)$/export \1='"'"'\2'"'"'/p')" 2>/dev/null || true
+  eval "$(age -d -i "$KEY" "$STORE" 2>/dev/null | mc_shell_exports)" 2>/dev/null || true
 fi
 if [ -z "${MENERIO_API_KEY:-}" ]; then
   say "no notebook is connected on this computer, nothing to do"
