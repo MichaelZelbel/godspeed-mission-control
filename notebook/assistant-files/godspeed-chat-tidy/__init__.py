@@ -14,12 +14,13 @@ the gateway.
     /godspeed-chat-tidy <chat session key> <session id>
 
 It acts only on the owner's private chat key (agent:main:<chat app>:dm:<id>), when the runner's routing entry for the key routes to exactly that session id, the
-entry's origin is a chat app's platform, and no turn for that chat runs or is being set up. The routine's
-control process has no runner: there the command leaves the request in HERMES_HOME/
-godspeed-chat-tidy-requests, which this plugin's thread in the gateway process answers. Its
-answer goes to the caller only: ok: <session id>, or refused: <why>; it answers refused: route moved when the key routes to another session after the summary.
+entry's origin is a chat app's platform, and no turn for that chat runs or is being set up. The routine
+leaves its request as a file in HERMES_HOME/godspeed-chat-tidy-requests, which this plugin's thread in
+the gateway process answers. Its answer goes to the caller only: ok: <session id>, or refused: <why>; it
+answers refused: route moved when the key routes to another session after the summary.
 """
 import asyncio
+import contextlib
 import dataclasses
 import json
 import os
@@ -27,7 +28,6 @@ import re
 import sqlite3
 import threading
 import time
-import uuid
 from pathlib import Path
 
 COMMAND = "godspeed-chat-tidy"
@@ -38,23 +38,16 @@ CHAT_KEY_LIKE = "agent:main:%:dm:%"
 NOT_A_CHAT_APP = ("local", "cli", "tui", "cron", "webhook", "api_server")
 
 
-# The command runs in whichever process dispatches it. The night routine dispatches it in its own
-# control process, where there is no gateway runner; the gateway process (which loads this plugin
-# too) is the only one that has one. So a process without a runner leaves the request in a folder
-# of the assistant's home and the gateway's copy of this plugin answers it.
-CLAIM_WAIT = 20
-ANSWER_WAIT = 880
+# How often the thread in the gateway looks for a request. Every process of the assistant loads this
+# plugin; only the gateway has a runner, so only its copy answers.
 POLL = 0.5
 
 
 @dataclasses.dataclass(frozen=True)
 class TidyRequest:
-    """The request a runner-less process leaves for the gateway: the one owner of its stored shape."""
+    """The request the night routine leaves for the gateway (godspeed_routines.py, ask_for_the_summary)."""
     key: str
     session_id: str
-
-    def dump(self, handle):
-        json.dump(dataclasses.asdict(self), handle)
 
     @classmethod
     def load(cls, handle):
@@ -92,7 +85,8 @@ def _owner_chat_key():
     """The one chat the night routine may tidy, as the assistant routes it now."""
     try:
         database = (Path(_home()) / "state.db").resolve()
-        with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2) as connection:
+        # closing: "with" alone ends a transaction and leaves the file open.
+        with contextlib.closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)) as connection:
             rows = connection.execute(
                 "select session_key from gateway_routing where scope = ? and session_key like ?",
                 (str(Path(_home()) / "sessions"), CHAT_KEY_LIKE)).fetchall()
@@ -110,44 +104,9 @@ def tidy(raw_args="", **_context):
     if not re.match(CHAT_KEY, key):
         return "refused: %s is not the owner's private chat in a chat app" % key
     runner = _runner()
-    if runner is not None:
-        return _tidy_with(runner, key, session_id)
-    return _ask_the_gateway(key, session_id)
-
-
-def _ask_the_gateway(key, session_id):
-    folder, name = _requests(), uuid.uuid4().hex
-    request, claimed, answer = (os.path.join(folder, name + ext) for ext in (".json", ".work", ".out"))
-    try:
-        os.makedirs(folder, exist_ok=True)
-        with open(request + ".tmp", "w", encoding="utf-8") as handle:
-            TidyRequest(key, session_id).dump(handle)
-        os.replace(request + ".tmp", request)
-    except OSError as error:
-        return "refused: the gateway could not be asked (%s)" % error
-    try:
-        end = time.time() + CLAIM_WAIT
-        while os.path.exists(request):
-            if time.time() > end:
-                try:
-                    os.remove(request)
-                except OSError:
-                    continue  # the gateway claimed it just now
-                return "refused: the gateway runner is not running"
-            time.sleep(POLL)
-        end = time.time() + ANSWER_WAIT
-        while not os.path.exists(answer):
-            if time.time() > end:
-                return "refused: the gateway gave no answer"
-            time.sleep(POLL)
-        with open(answer, encoding="utf-8") as handle:
-            return handle.read().strip() or "refused: the gateway gave an empty answer"
-    finally:
-        for leftover in (request, claimed, answer):
-            try:
-                os.remove(leftover)
-            except OSError:
-                pass
+    if runner is None:
+        return "refused: only the assistant's running gateway can summarise a chat app's chat"
+    return _tidy_with(runner, key, session_id)
 
 
 def _answer_requests():
