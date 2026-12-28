@@ -8,8 +8,9 @@
 // The six causes, the issue's own words:
 //   refused      the key or sign-in was refused (HTTP 401 or 403, or the provider's own
 //                refused-key code on another 4xx answer),
-//   no-credit    the account is out of credit (HTTP 402, or the provider's own code for it),
-//   busy         the service is busy or has reached a usage limit (HTTP 429),
+//   no-credit    the account is out of credit (HTTP 402, or the provider's own code or sentence for it),
+//   busy         the service is busy or has reached a usage limit (HTTP 429, or the provider's own
+//                sentence for a limit the owner set),
 //   unavailable  an outage: any 5xx whatever its body says, a network failure, a timeout,
 //   stalled      the AI took the request and has not answered it,
 //   unusable     an answer came but is not the shape asked for or not valid JSON.
@@ -35,10 +36,17 @@ const PLAIN=/^(?:No AI is connected yet|Your AI is connected only to the noteboo
 export const STATUS_LINE=/\b(?:HTTP\s*|Error code:?\s*|status(?:_code)?[=: ]\s*)[45]\d\d\b/i;
 
 // The provider's own codes that name the cause, read only from the answer's structured fields,
-// never from its message prose: prose matching is what read a 500 that mentions invalid_api_key as
-// a refusal (#833).
+// never from its message prose (two exact sentences below are the exception): prose matching is what
+// read a 500 that mentions invalid_api_key as a refusal (#833).
 const REFUSED_CODES=/^(?:invalid_api_key|authentication_error|invalid_authentication|unauthorized)$/;
-const NO_CREDIT_CODES=/^(?:insufficient_quota)$/;
+const NO_CREDIT_CODES=/^(?:insufficient_quota|billing_error)$/;
+// TWO SENTENCES THAT ARE A CODE IN ALL BUT NAME (28 December 2026). Anthropic answers an account with
+// no credit, and one that reached the spending limit its owner set, with HTTP 400 and the code
+// invalid_request_error, the same as for a wrong model name. Only the message tells them apart, so
+// Settings told people with a used-up account to check the model name and the address. Read only
+// under 500, like the codes: an outage stays an outage whatever its body says.
+const NO_CREDIT_SENTENCE=/\bcredit balance is too low\b/i;
+const LIMIT_SENTENCE=/\breached your specified (?:workspace )?API usage limits?\b/i;
 
 // THE CAUSE OF AN HTTP ANSWER, from the status first, the body's structured fields second.
 // body is the parsed JSON object, or null when the body was not JSON.
@@ -52,6 +60,9 @@ export function answerCause(status,body){
   if(status>=500)return 'unavailable';
   if(REFUSED_CODES.test(code))return 'refused';
   if(NO_CREDIT_CODES.test(code))return 'no-credit';
+  const said=String(body?.error?.message||'');
+  if(NO_CREDIT_SENTENCE.test(said))return 'no-credit';
+  if(LIMIT_SENTENCE.test(said))return 'busy';
   // Any other status (including a 408 and the 4xx the provider refused for a reason that is not
   // the key) is an outage too: today's wording calls those an outage as well.
   return 'unavailable';
@@ -71,11 +82,12 @@ export function diagnosticCause(text){
     if(status===402)return 'no-credit';
     if(status===429)return /insufficient_quota/i.test(diagnostic)?'no-credit':'busy';
     if(status<500&&/invalid_api_key|incorrect api key|authentication|unauthorized/i.test(diagnostic))return 'refused';
-    if(status<500&&/insufficient_quota/i.test(diagnostic))return 'no-credit';
+    if(status<500&&(/insufficient_quota/i.test(diagnostic)||NO_CREDIT_SENTENCE.test(diagnostic)))return 'no-credit';
+    if(status<500&&LIMIT_SENTENCE.test(diagnostic))return 'busy';
     return 'unavailable';
   }
-  if(/insufficient_quota|insufficient credits/i.test(diagnostic))return 'no-credit';
-  if(/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
+  if(/insufficient_quota|insufficient credits/i.test(diagnostic)||NO_CREDIT_SENTENCE.test(diagnostic))return 'no-credit';
+  if(LIMIT_SENTENCE.test(diagnostic)||/rate_limit_exceeded|rate limit exceeded|too many requests|usage limit reached|quota exceeded/i.test(diagnostic))return 'busy';
   if(/authenticationerror|invalid_api_key|incorrect api key|token expired|unauthorized|authentication failed/i.test(diagnostic))return 'refused';
   return 'unavailable';
 }
