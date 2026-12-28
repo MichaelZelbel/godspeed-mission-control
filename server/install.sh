@@ -16,8 +16,8 @@
 #   - installs what the machine is missing (git, curl, xz, jq, the GitHub tool)
 #   - makes a separate account for your assistant, so it is never root
 #   - installs Hermes for that account, tells it where your folder will be,
-#     connects a Telegram bot of yours to it (one token pasted, one "hi" from
-#     your phone; the id is read from the bot's own message log), and installs
+#     connects a Telegram bot of yours to it (one token pasted, one Start press from
+#     your phone on a link with a one-time code; the id is read from the bot's own message log), and installs
 #     its gateway as a system service (root's one job, done once)
 #   - signs Hermes in to your ChatGPT account with a code you type on any device
 #   - fetches your folder from GitHub, or starts a fresh one and creates its
@@ -67,8 +67,9 @@ export KB_SELF_URL
 # Windows files, so a server runs the same code as before), again the same as its Windows setup.
 # 2.0.0-beta.41 pins the tag v2.19 (its commit): the only change from the commit before is that
 # kb_install_hermes honours KB_HERMES_COMMIT, which this installer does not set because it installs
-# Hermes itself, pinned, a few lines into phase 1.
-KB_PIN="5d5071eb5b26c148a4b25d7c77357c84f803aa50"
+# Hermes itself, pinned, a few lines into phase 1. Since 28 December 2026 it pins main as merged for
+# #11: when the setup goes on as the assistant's account, root no longer writes in that account's home.
+KB_PIN="512cac77fc19432af1d03a2b50294eef54792c54"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
 
 # The Hermes this Godspeed was tested with: the one file notebook/core/hermes-tested.json names it,
@@ -134,56 +135,94 @@ unset LIB
 # a curl call whose errors are discarded.
 telegram_api() { curl -fsS -m 15 "https://api.telegram.org/bot$1/$2" 2>/dev/null; }
 
-telegram_write() {   # $1 env file  $2 owner  $3 token  $4 user id  $5 chat id
-  local env_file="$1" owner="$2"
-  touch "$env_file"
-  sed -i '/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d' "$env_file"
-  {
-    printf 'TELEGRAM_BOT_TOKEN=%s\n' "$3"
-    printf 'TELEGRAM_ALLOWED_USERS=%s\n' "$4"
-    printf 'TELEGRAM_HOME_CHANNEL=%s\n' "$5"
-  } >> "$env_file"
-  chown "$owner":"$owner" "$env_file"
-  chmod 600 "$env_file"
+# Everything in the assistant's own folder is written BY the assistant's account, never by root.
+# That account can replace any file or folder in its home with a link to somewhere else; a root
+# that writes, chowns or chmods there would follow the link and change a system file. So root
+# starts the account and hands it the work. Runs a command as $1 (the account), or at once when
+# this already is that account.
+as_owner() {   # $1 account  then the command and its arguments; standard input is passed on
+  local who="$1"; shift
+  if [ "$(id -u)" = 0 ] && [ "$who" != "$(id -un)" ]; then
+    su -s /bin/bash "$who" -c "$(printf '%q ' "$@")"
+  else
+    "$@"
+  fi
 }
 
-# Waits for the reader's first message to the bot and writes the three lines.
-# Returns 0 when connected, 1 when no message came.
+# Runs as the account that owns the file. Standard input: the token, the user id and the chat id, one per line.
+telegram_write_file() {   # $1 env file
+  local env_file="$1" token="" uid="" cid=""
+  IFS= read -r token; IFS= read -r uid; IFS= read -r cid
+  mkdir -p "$(dirname "$env_file")" && touch "$env_file" || return 1
+  chmod 600 "$env_file"
+  sed -i '/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d' "$env_file"
+  {
+    printf 'TELEGRAM_BOT_TOKEN=%s\n' "$token"
+    printf 'TELEGRAM_ALLOWED_USERS=%s\n' "$uid"
+    printf 'TELEGRAM_HOME_CHANNEL=%s\n' "$cid"
+  } >> "$env_file"
+}
+
+telegram_write() {   # $1 env file  $2 owner  $3 token  $4 user id  $5 chat id
+  printf '%s\n%s\n%s\n' "$3" "$4" "$5" \
+    | as_owner "$2" bash -c "$(declare -f telegram_write_file); telegram_write_file \"\$1\"" _ "$1"
+}
+
+# Never "connected" when nothing was written: the assistant would start without its bot.
+telegram_not_saved() { warn "the Telegram settings could not be saved in $1, so the assistant is not connected to Telegram yet. Check that the disk is not full, then run this one line again."; }
+
+# A one-time code for the start link: 32 letters and digits, unguessable, never kept on disk.
+telegram_start_code() { head -c 16 /dev/urandom 2>/dev/null | od -An -tx1 | tr -d ' \n'; }
+
 telegram_hello() {   # $1 env file  $2 owner  $3 token  $4 bot username  $5 owner's Telegram id, when the QR way named it
-  local env_file="$1" owner="$2" token="$3" bot="$4" named="${5:-}" upd="" last="" uid="" cid="" who="" i
+  local env_file="$1" owner="$2" token="$3" bot="$4" named="${5:-}" upd="" last="" uid="" cid="" who="" code="" i
   # The onboarding service named the person who tapped "Create Bot": in a private chat their
   # chat id is their own id, so there is no first message to wait for.
   case "$named" in
     ''|*[!0-9]*) named="" ;;
   esac
   if [ -n "$named" ]; then
-    telegram_write "$env_file" "$owner" "$token" "$named" "$named"
+    telegram_write "$env_file" "$owner" "$token" "$named" "$named" || { telegram_not_saved "$env_file"; return 1; }
     ok "Telegram: @$bot answers the person who made it (id $named) and nobody else; a stranger gets a pairing code and waits for you"
     log "One last thing: open @$bot in Telegram and press Start (or send it \"hi\") once. A bot can only write to someone who has opened it, and the morning brief and the watchdog's alerts arrive in that chat."
     return 0
   fi
+  # Not "whoever writes first": a bot's name can be found in Telegram's search by anybody, so a
+  # stranger who writes in that minute would own the assistant. The owner is the one who sends
+  # "/start <code>", the code made here and shown only on this screen (the link form of it is what
+  # the Docker setup, docker/rootfs/usr/local/bin/godspeed-telegram-setup, shows too).
+  code="$(telegram_start_code)" || code=""
+  if [ -z "$code" ]; then
+    warn "could not make a one-time code for the start link, so nobody can be paired safely. The token is kept. Run this one line again."
+    telegram_write "$env_file" "$owner" "$token" "" "" || telegram_not_saved "$env_file"
+    return 1
+  fi
   cat <<HOW
-   Now open @$bot in Telegram and send it any message; "hi" will do. A bot can
-   only see a chat somebody has written to, and that first message is how the
-   server learns your own Telegram number, so that only you may talk to it.
+   Now open this link on your phone and press Start:
+
+     https://t.me/$bot?start=$code
+
+   No Start button? Send @$bot this message instead: /start $code
+   Only the person who sends that code can talk to your assistant, so a
+   stranger who finds the bot gets nothing. The code works on this server only.
 HOW
-  ask "Press Enter once you have sent it" "" >/dev/null
+  ask "Press Enter once you have pressed Start" "" >/dev/null
   for i in $(seq 1 20); do
     upd="$(telegram_api "$token" 'getUpdates?timeout=0')" || upd=""
-    last="$(printf '%s' "$upd" | jq -c '[.result[]? | select(.message.chat.type=="private") | .message] | last // empty' 2>/dev/null)"
+    last="$(printf '%s' "$upd" | jq -c --arg code "$code" '[.result[]? | select(.message.chat.type=="private") | select(((.message.text // "") | gsub("^\\s+|\\s+$";"")) == "/start " + $code) | .message] | last // empty' 2>/dev/null)"
     [ -n "$last" ] && break
-    [ "$i" -eq 1 ] && log "Waiting for your message to @$bot..."
+    [ "$i" -eq 1 ] && log "Waiting for your Start in @$bot..."
     sleep 3
   done
   if [ -z "$last" ]; then
-    warn "no message has reached @$bot yet, so the server does not know your number and nobody can talk to it. The token is kept. Write to the bot, then run this one line again; it picks up here."
-    telegram_write "$env_file" "$owner" "$token" "" ""
+    warn "the start code has not reached @$bot yet, so the server does not know your number and nobody can talk to it. The token is kept. Open the link, press Start, then run this one line again; it makes a new link and picks up here."
+    telegram_write "$env_file" "$owner" "$token" "" "" || telegram_not_saved "$env_file"
     return 1
   fi
   uid="$(printf '%s' "$last" | jq -r '.from.id')"
   cid="$(printf '%s' "$last" | jq -r '.chat.id')"
   who="$(printf '%s' "$last" | jq -r '.from.first_name // .from.username // "you"')"
-  telegram_write "$env_file" "$owner" "$token" "$uid" "$cid"
+  telegram_write "$env_file" "$owner" "$token" "$uid" "$cid" || { telegram_not_saved "$env_file"; return 1; }
   ok "Telegram: @$bot answers $who (id $uid) and nobody else; a stranger gets a pairing code and waits for you"
   ok "the morning brief and the watchdog's alerts land in that same chat"
   return 0
@@ -266,12 +305,12 @@ connect_telegram() {   # $1 env file  $2 owner
   if [ -n "$token" ]; then
     if me="$(telegram_api "$token" getMe)" && printf '%s' "$me" | grep -q '"ok":true'; then
       bot="$(printf '%s' "$me" | jq -r '.result.username // empty')"
-      ok "a bot token is already here: @$bot. What is missing is your first message to it."
+      ok "a bot token is already here: @$bot. What is missing is your Start on its link."
       telegram_hello "$env_file" "$owner" "$token" "$bot"
       return $?
     fi
     warn "the bot token kept here from an earlier run is no longer accepted by Telegram; asking for a fresh one"
-    sed -i "/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d" "$env_file"
+    as_owner "$owner" bash -c 'sed -i "/^TELEGRAM_BOT_TOKEN=/d;/^TELEGRAM_ALLOWED_USERS=/d;/^TELEGRAM_HOME_CHANNEL=/d" "$1"' _ "$env_file" 2>/dev/null || true
   fi
   # The quick way first, unless a token was handed over in the environment (KB_TELEGRAM_TOKEN).
   if [ -z "${KB_TELEGRAM_TOKEN:-}" ] && telegram_quick; then
@@ -412,10 +451,11 @@ WHY
     [ -n "$HERMES_COMMIT" ] || die "could not read which Hermes version this Godspeed was tested with
    (notebook/core/hermes-tested.json), so Hermes was not installed. Check the machine has
    internet, then run this one line again."
-    su - "$AI_USER" -c "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --commit $HERMES_COMMIT" > "$HERMES_LOG" 2>&1 \
+    # The redirect is made by the assistant's account, inside su: made by this shell (root) it would
+    # follow a link the account left at that name and overwrite whatever it points to.
+    su - "$AI_USER" -c "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --commit $HERMES_COMMIT > $(printf '%q' "$HERMES_LOG") 2>&1" \
       || die "the Hermes installer did not finish for '$AI_USER'. Its output is in
    $HERMES_LOG; the last lines say why. Fix that, then run this one line again."
-    chown "$AI_USER":"$AI_USER" "$HERMES_LOG" 2>/dev/null || true
     [ -x "$HERMES_BIN" ] || die "the Hermes installer ran but left no program at $HERMES_BIN.
    Its output is in $HERMES_LOG; the last lines say what it still needed."
     ok "installed: $(su - "$AI_USER" -c "'$HERMES_BIN' --version" 2>/dev/null | head -1)"
@@ -442,7 +482,7 @@ WHY
   # reader at a time) and started again when the lines are written.
   say "Connecting your Telegram bot"
   AI_ENV="$AI_HOME/.hermes/.env"
-  mkdir -p "$AI_HOME/.hermes" && chown "$AI_USER":"$AI_USER" "$AI_HOME/.hermes"
+  as_owner "$AI_USER" mkdir -p "$AI_HOME/.hermes"
   if grep -q '^TELEGRAM_BOT_TOKEN=.' "$AI_ENV" 2>/dev/null && grep -q '^TELEGRAM_ALLOWED_USERS=[0-9]' "$AI_ENV" 2>/dev/null; then
     ok "Telegram is already connected on this server; not asking again"
   elif [ "${KB_TELEGRAM_SKIP:-}" = "1" ]; then
@@ -492,6 +532,7 @@ WHY
    machine's own services.
 WHY
   CAGE_TMP="$(mktemp)"
+  CAGE_LOG="$(mktemp)"   # not a name made up in /tmp: any account on the machine could have left a link there
   if ! curl -fsSL "$AGENT_CAGE_URL" -o "$CAGE_TMP" 2>/dev/null || [ ! -s "$CAGE_TMP" ]; then
     warn "could not download the agent cage from $AGENT_CAGE_URL.
    Everything else still runs, without the cage. Run this one line again later."
@@ -508,17 +549,18 @@ WHY
       bash /usr/local/sbin/agent-cage.sh watch-unit 'hermes-gateway*.service' >/dev/null || true
       bash /usr/local/sbin/agent-cage.sh watch-unit 'hermes-dashboard*.service' >/dev/null || true
       ok "agent cage $AGENT_CAGE_PIN installed and watching the gateway and the dashboard"
-      if bash /usr/local/sbin/agent-cage.sh selftest >/tmp/agent-cage-selftest.log 2>&1; then
+      if bash /usr/local/sbin/agent-cage.sh selftest >"$CAGE_LOG" 2>&1; then
         ok "the cage stopped a runaway test command, as it should"
+        rm -f "$CAGE_LOG"
       else
         warn "the agent cage's self-test did not pass. Everything else still runs.
-   What it said is in /tmp/agent-cage-selftest.log; run 'agent-cage.sh selftest' as root to see it again."
+   What it said is in $CAGE_LOG; run 'agent-cage.sh selftest' as root to see it again."
       fi
     else
       warn "the agent cage did not install (read what it printed above). Everything else still runs."
     fi
   fi
-  rm -f "$CAGE_TMP"
+  rm -f "$CAGE_TMP"   # $CAGE_LOG stays, the warning above names it
 
   # --- The watchdog ------------------------------------------------------------
   # Root's half lives in its own script, so a server built by hand can add it
@@ -562,9 +604,7 @@ WHY
     for v in KB_BRIEF_HOUR KB_BRIEF_ZONE KB_BRIEF_LANGUAGE KB_BRIEF_AREA KB_BRIEF_STAKE; do
       [ -n "${!v+x}" ] && printf '%s=%q\n' "$v" "${!v}"
     done
-  } > "$CARRY"
-  chown "$AI_USER":"$AI_USER" "$CARRY"
-  chmod 0600 "$CARRY"
+  } | as_owner "$AI_USER" bash -c 'umask 077; cat > "$1"' _ "$CARRY"   # written by the account, not by root
 
   # Hands the rest of this script to that account and does not come back.
   reexec_as_user "$AI_USER"
@@ -1321,8 +1361,8 @@ T
   nohello) cat <<'T'
 
    Your assistant is running, but nobody can talk to it yet: the bot token is
-   here and your first message to the bot never arrived. Write to the bot on
-   Telegram, then paste this one line again; it picks up at that step.
+   here and your Start on the bot's link never arrived. Paste this one line again;
+   it shows a new link, you press Start on it, and it picks up at that step.
 T
   ;;
   *) cat <<'T'

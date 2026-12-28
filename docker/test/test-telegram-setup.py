@@ -986,6 +986,46 @@ INVITE = ("In about ten minutes I will write to you here so you can tell me a li
 NO_CONTEXT_QUESTIONS = ("Which city", "Tell me a little about yourself", "Last question", "your briefing", "your goal")
 
 
+def test_key_message_deleted_or_not():
+    print("== the message that holds a key: said as it is")
+    m = load("tg_setup_key_delete", PROGRAM)
+    key = "sk-or-fictional-key-0123456789"
+
+    class Chat:
+        def __init__(self, deleted):
+            self.deleted, self.said = deleted, []
+
+        def ask(self, prompt, buttons, free_text=False):
+            return key
+
+        def delete_last_text(self):
+            return self.deleted
+
+        def send(self, text, buttons=None):
+            self.said.append(text)
+
+        def working(self, fn, *args):
+            return True, ""
+
+    for name, ask_for_key in (("the AI", lambda c: m.brain_key(c, "openrouter")), ("the backup AI", lambda c: m.backup_key(c, "openrouter"))):
+        with patch.object(m, "check_key", lambda *a, **k: (True, "")), patch.object(m, "backup_try", lambda *a, **k: (True, "")):
+            gone, kept = Chat(True), Chat(False)
+            ask_for_key(gone)
+            ask_for_key(kept)
+        check("%s: a message that was deleted is said to be deleted" % name, gone.said[0].startswith("Thanks, I deleted your message."))
+        check("%s: a message that could not be deleted is not called deleted, and the reader is asked to delete it" % name,
+              "I deleted" not in kept.said[0] and "could not delete your message" in kept.said[0] and "please delete it yourself" in kept.said[0])
+    # The chat's own method says False when Telegram refused, and when there was nothing to delete.
+    c = m.Chat({"chat_id": 1})
+    check("nothing to delete is False", c.delete_last_text() is False)
+    c.last_text_id = 7
+    with patch.object(m, "tg", side_effect=m.TelegramError("refused", 400)):
+        check("a refused deletion is False and forgets the message", c.delete_last_text() is False and c.last_text_id is None)
+    c.last_text_id = 8
+    with patch.object(m, "tg", return_value=True):
+        check("an accepted deletion is True", c.delete_last_text() is True)
+
+
 def test_one_click_names():
     print("== the browser's time zone")
     m = load("tg_setup_names", PROGRAM)
@@ -1526,6 +1566,7 @@ if __name__ == "__main__":
     test_one_click_old_state()
     test_one_click_links()
     test_backup_key()
+    test_key_message_deleted_or_not()
     test_backup_chatgpt_and_remove()
     test_backup_time_up()
     test_nothing_to_do()

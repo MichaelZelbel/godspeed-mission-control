@@ -9,8 +9,10 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import threading
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assistant-files", "godspeed-reply", "todays_brief.py")
@@ -22,6 +24,13 @@ OWNER = "31415"
 SAVED = "One of your saved goals is Plant the fictional garden.\n\nNext: review the work Godspeed verified."
 
 
+def twin(command):
+    """On Windows a file without an extension cannot be started: the notebook writes a .cmd beside it, so the stand-ins do too."""
+    if os.name == "nt":
+        with open(command + ".cmd", "w", encoding="utf-8") as f:
+            f.write('@"%s" "%%~dp0godspeed-brief" %%*\r\n' % sys.executable)
+
+
 def home_with(output, code=0):
     home = tempfile.mkdtemp(prefix="godspeed-todays-brief-")
     os.makedirs(os.path.join(home, "bin"))
@@ -30,6 +39,7 @@ def home_with(output, code=0):
         f.write("#!%s\nimport sys\nassert sys.argv[1:] == ['--saved'], sys.argv\nsys.stdout.write(%r)\nsys.exit(%d)\n"
                 % (sys.executable, output, code))
     os.chmod(command, os.stat(command).st_mode | stat.S_IEXEC)
+    twin(command)
     return home
 
 
@@ -42,6 +52,7 @@ def home_answering(saved, none_today):
         f.write("#!%s\nimport sys\nsys.stdout.reconfigure(encoding='utf-8')\nanswers = {'--saved': %r, '--none-today': %r}\n"
                 "sys.stdout.write(answers[sys.argv[1]])\n" % (sys.executable, saved, none_today))
     os.chmod(command, os.stat(command).st_mode | stat.S_IEXEC)
+    twin(command)
     return home
 
 
@@ -148,6 +159,38 @@ class TodaysBrief(unittest.TestCase):
         self.assertEqual(adapter.sent, [(OWNER, SAVED)])
         self.assertIsNone(asyncio.run(hook(event=event("hello"), gateway=gateway, session_store=None)))
         self.assertEqual(len(adapter.sent), 1)
+
+    def test_windows_starts_the_cmd_twin_and_reads_the_words_as_utf8(self):
+        home = home_with(SAVED)
+        calls = []
+
+        def run(command, **kw):
+            calls.append((command, kw))
+            return types.SimpleNamespace(returncode=0, stdout=SAVED, stderr="")
+        plain = os.path.join(home, "bin", "godspeed-brief")
+        with mock.patch.object(brief._language.os, "name", "nt"):
+            open(plain + ".cmd", "w").close()
+            self.assertEqual(brief.saved_brief(home, run), SAVED)
+            self.assertEqual(brief.none_today(home, run), SAVED)
+            os.remove(plain + ".cmd")
+            self.assertEqual(brief.saved_brief(home, run), SAVED)  # no twin: the plain file, as everywhere else
+        self.assertEqual([c[0] for c, _ in calls], [plain + ".cmd", plain + ".cmd", plain])
+        for _, kw in calls:
+            self.assertEqual(kw["encoding"], "utf-8")
+
+    def test_the_brief_is_read_off_the_event_loop(self):
+        home, adapter, seen = home_with(SAVED), Adapter(), []
+        platform = type("Platform", (), {"value": "telegram"})()
+        gateway = types.SimpleNamespace(adapters={platform: adapter})
+        real = brief.answer
+        brief.answer = lambda *a, **k: (seen.append(threading.current_thread()), real(*a, **k))[1]
+        try:
+            asyncio.run(brief.make_hook(lambda: home)(event=event("today's brief"), gateway=gateway))
+        finally:
+            brief.answer = real
+        self.assertEqual(adapter.sent, [(OWNER, SAVED)])
+        self.assertNotEqual(seen, [threading.main_thread()], "the read ran on the event loop's own thread")
+        self.assertEqual(len(seen), 1)
 
 
 if __name__ == "__main__":
