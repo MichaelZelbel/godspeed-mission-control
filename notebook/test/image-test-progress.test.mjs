@@ -225,7 +225,7 @@ test('test.sh runs server tests at the committed limits with executable scratch 
  const boundary=tokens.find(token=>token.kind==='positional');
  assert.deepEqual(launch.slice(boundary?.index??launch.length),[image],'the fixture image is the only argument after Docker launch options');
  assert.equal(values.cpus,'2','the server launch is limited to 2 CPUs');
- assert.equal(values.memory,'2g','the server launch is limited to 2 GiB');
+ assert.equal(values.memory,'3g','the server launch is limited to 3 GiB, 2 of them for the test folders');
  const exec=readArgs('exec-argv');
  assert.deepEqual(exec.slice(-6,-1),['-w','/opt/godspeed/kit/notebook',values.name,'sh','-c'],
   'the runner uses the notebook workdir in the launched container');
