@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Store, atomic, decode, encode, hash, identityIds } from '../records/store.mjs';
 import { identityPlan, identities, readBlobs } from './identity.mjs';
 // What a copy made in Settings carries: syncedFiles, the list 2.0.0-beta.10 has too (file-policy.mjs).
-import { shared,durableRoots,syncedFiles,devicePrivatePaths,recordsFolder,isRecordPath,deletableTypes,isDeletable,windowsInvalid,notebookNote,retiredNotebookNote } from '../file-policy.mjs';
+import { shared,durableRoots,syncedFiles,devicePrivatePaths,recordsFolder,isRecordPath,deletableTypes,isDeletable,isSkippedReceipt,windowsInvalid,notebookNote,retiredNotebookNote } from '../file-policy.mjs';
 import { candidate, key as nameKey } from '../records/layout.mjs';
 import {validateAssistantFiles} from '../assistant-files.mjs';
 import {CARRIED_FOLDER,CARRY_LIMIT,isCarriedPath} from '../media-store.mjs';
@@ -774,15 +774,27 @@ export class FileSync {
       // only records carried removals: a deleted rule or skill stayed on every
       // other machine, and the next upload from any of them put it back. A
       // file changed here meanwhile is a modify/delete conflict above instead.
-      const gone=this.names(['diff','--name-only','-z','--no-renames','--diff-filter=D',localHead,'HEAD'],dir).filter(n=>{if(!shared(n)||held.has(n)||localRecords.has(n)||mergedRecords.has(n)||windowsInvalid(n))return false;try{return fs.lstatSync(path.join(this.store.root,n)).isFile();}catch{return false;}})
-        .filter(n=>this.git(['hash-object','--',n])===this.git(['rev-parse',localHead+':'+n]));
-      const tracked=this.blobFiles(dir).filter(n=>shared(n)&&!mergedRecords.has(n)).length;
-      if(gone.length>25&&gone.length*5>tracked+gone.length)throw new Error('Remote removal of '+gone.length+' files needs review');
-      if(documents.length||gone.length)this.store.publishFiles([...documents,...gone.map(file=>({file,delete:true}))]);
+      const gone=this.names(['diff','--name-only','-z','--no-renames','--diff-filter=D',localHead,'HEAD'],dir).filter(n=>{if(!shared(n)||held.has(n)||localRecords.has(n)||mergedRecords.has(n)||windowsInvalid(n))return false;try{return fs.lstatSync(path.join(this.store.root,n)).isFile();}catch{return false;}});
+      // The notes remember-what-you-said left (isSkippedReceipt) go like any other file but are not the "many files at
+      // once" this guard is for: the job removes them on purpose, in portions, and counting 170,000 of them would stop
+      // every other computer for a person's decision about nothing.
+      const unchanged=this.unchangedSince(localHead,gone),real=unchanged.filter(n=>!isSkippedReceipt(n));
+      const tracked=this.blobFiles(dir).filter(n=>shared(n)&&!mergedRecords.has(n)&&!isSkippedReceipt(n)).length;
+      if(real.length>25&&real.length*5>tracked+real.length)throw new Error('Remote removal of '+real.length+' files needs review');
+      if(documents.length||unchanged.length)this.store.publishFiles([...documents,...unchanged.map(file=>({file,delete:true}))]);
       const commit=this.git(['rev-parse','HEAD'],dir);
       // Files are already published through the recoverable transaction. Move only Git's head/index.
       this.git(['reset','--mixed',commit]);
     } finally {this.git(['worktree','remove','--force',dir]);}
+  }
+  // Of these names, the ones whose file here is exactly what `commit` holds: one Git run for a batch of them,
+  // not two for every file (a night's removal of 10,000 notes needs 10,000 of them).
+  unchangedSince(commit,names){
+    const here=new Map(),then=new Map(),plain=names.filter(n=>!/[\r\n]/.test(n));
+    if(plain.length){const ids=this.git(['hash-object','--stdin-paths'],undefined,{input:plain.join('\n')+'\n',timeout:120000}).split('\n');plain.forEach((n,i)=>here.set(n,ids[i]));}
+    for(const n of names.filter(n=>/[\r\n]/.test(n)))here.set(n,this.git(['hash-object','--',n]));
+    for(let i=0;i<names.length;i+=200)for(const entry of this.names(['--literal-pathspecs','ls-tree','-z',commit,'--',...names.slice(i,i+200)],undefined,{timeout:120000})){const m=entry.match(/^\d+ \w+ ([0-9a-f]+)\t([\s\S]+)$/);if(m)then.set(m[2],m[1]);}
+    return names.filter(n=>here.get(n)&&here.get(n)===then.get(n));
   }
   resolve(id,choice,mergedText=null,expectedHash){
     return resolveSavedConflict(this.store,{id,choice,text:mergedText,expected_hash:expectedHash},{legacyLocalCheck:true});
