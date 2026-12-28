@@ -1,4 +1,5 @@
-import {useId,useState} from 'react';
+import {localRequest} from '@/lib/local-request';
+import {useId,useRef,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import ReactMarkdown from 'react-markdown';
@@ -28,7 +29,7 @@ type Brief={updated:string;limit:string|null;text:string};
 type Goal={id:string;kind:string;status:string;title:string;own_words:string;measure:string;deadline:string;lead:{what:string;kind:string;where:string}|null;readings:Reading[];bets:Bet[];due_now:string[];next_verdict:string|null;progress:{date:string;text:string}[];research:{state:string;last:string|null;brief:Brief|null}|null;decision:string;work:Work[];_hash?:string};
 type Routine={next_run:string|null;last_run:string|null;last_status:string|null;paused:boolean};
 type Overview={today:string;decision:{day:string;today:boolean;finished:boolean;for_you:string}|null;routines:Record<string,Routine>;going_out:{n:number;id:string;what:string;goal:string;at:string;shown:boolean}[];goals:Goal[];ai:{available:boolean;source?:string;key?:boolean|null;check?:{ok:boolean;error?:string}|null}};
-async function request(route:string,body?:unknown){const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw new Error(data.error);return data;}
+const request=localRequest;
 
 const day=(d?:string|null)=>{if(!d)return '';return showDate(d,'day');};
 const shortDay=(d:string)=>showDate(d,'day');
@@ -77,7 +78,7 @@ export function Readings({goal}:{goal:Goal}){
   </div>;
 }
 
-export function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;operation:(input:any)=>Promise<boolean>;busy:boolean}){
+export function GoalCard({goal,data,operation,busy,said}:{goal:Goal;data:Overview;operation:(input:any)=>Promise<boolean>;busy:boolean;said?:{error:string;saved:string}}){
   const [value,setValue]=useState(''),[where,setWhere]=useState(''),[editing,setEditing]=useState(false);
   const active=goal.status==='adopted',decide=data.routines.decide;
   const wentOut=goal.work.filter(w=>w.outward&&w.status==='verified');
@@ -164,6 +165,10 @@ export function GoalCard({goal,data,operation,busy}:{goal:Goal;data:Overview;ope
         <p className="text-sm text-muted-foreground">Saving sets aside the steps planned for the old version; the next decision plans new ones.</p>
         <Button className="min-h-11" disabled={busy}>Save the change</Button>
       </form>}
+      {/* What a press of this card's buttons came to, said on the card (28 December 2026), not at the top of the page. */}
+      {busy&&said&&<p role="status" className="text-sm">Working...</p>}
+      {said?.error&&<p role="alert" className="text-sm text-red-500">{said.error}</p>}
+      {said?.saved&&<p role="status" className="text-sm">{said.saved}</p>}
     </CardContent>
   </Card>;
 }
@@ -195,10 +200,11 @@ function FirstOrNextGoal({first,operation,busy,onFirst}:{first:boolean;operation
 }
 
 export default function Goals(){
-  const qc=useQueryClient(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState('');
+  const qc=useQueryClient(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(''),[scope,setScope]=useState('');
   const overview=useQuery({queryKey:['goals-overview'],queryFn:()=>request('goals/overview') as Promise<Overview>,refetchInterval:30000});
-  const operation=async(input:any)=>{setBusy(true);setError('');setSaved('');try{await request('functions/personal-operation',input);setSaved(input.type==='goal-reading'?'Saved as this week\'s number.':'Saved.');await qc.invalidateQueries({queryKey:['goals-overview']});return true;}catch(e:any){setError(e.message);return false;}finally{setBusy(false);}};
-  const first=async(goal:string)=>{setBusy(true);setError('');try{await request('setup',{goal,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,delivery:'notebook'});await qc.invalidateQueries();return true;}catch(e:any){setError(e.message);return false;}finally{setBusy(false);}};
+  const lock=useRef(false);
+  const operation=async(input:any)=>{if(lock.current)return false;lock.current=true;setScope(typeof input?.id==='string'?input.id:'');setBusy(true);setError('');setSaved('');try{await request('functions/personal-operation',input);setSaved(input.type==='goal-reading'?'Saved as this week\'s number.':'Saved.');await qc.invalidateQueries({queryKey:['goals-overview']});return true;}catch(e:any){setError(e.message);return false;}finally{lock.current=false;setBusy(false);}};
+  const first=async(goal:string)=>{setScope('');setBusy(true);setError('');try{await request('setup',{goal,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,delivery:'notebook'});await qc.invalidateQueries();return true;}catch(e:any){setError(e.message);return false;}finally{setBusy(false);}};
   const data=overview.data;
   const order=(g:Goal)=>['adopted','provisional','paused','achieved','retired'].indexOf(g.status);
   const goals=(data?.goals||[]).filter(g=>['outcome','strategy','project','commitment'].includes(g.kind)).sort((a,b)=>order(a)-order(b));
@@ -209,8 +215,8 @@ export default function Goals(){
       <h1 className="text-2xl font-bold font-display">Goals</h1>
       <p className="text-muted-foreground">What each goal aims at, what was done for it, and whether the number moved.</p>
     </header>
-    {error&&<p role="alert" className="text-red-500">{error}</p>}
-    {saved&&<p role="status" className="text-sm">{saved}</p>}
+    {error&&!goals.some(g=>g.id===scope)&&<p role="alert" className="text-red-500">{error}</p>}
+    {saved&&!goals.some(g=>g.id===scope)&&<p role="status" className="text-sm">{saved}</p>}
     {aiProblem&&<p className="flex gap-2 items-start rounded border border-amber-500/40 p-3" role="alert"><AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" aria-hidden="true"/><span>Your daily routines cannot reach the AI, so nothing here moves on its own. <Link className="underline" to="/dashboard/settings#connect-ai">Connect your AI in Settings</Link>.</span></p>}
     {overview.isLoading&&<p role="status">Reading your goals…</p>}
     {overview.isError&&<p role="alert">Your goals could not be read. <button className="underline" onClick={()=>overview.refetch()}>Try again</button></p>}
@@ -227,7 +233,7 @@ export default function Goals(){
         <ol className="list-decimal pl-5 text-sm space-y-1">{data.going_out.map(g=><li key={g.id} value={g.n}>{g.what}, {goesOut(g.at)}</li>)}</ol>
         <p className="text-sm text-muted-foreground">Say "stop" in the chat to keep all of them back, or "stop" and a number for one.</p>
       </CardContent></Card>}
-      {goals.map(g=><GoalCard key={g.id} goal={g} data={data} operation={operation} busy={busy}/>)}
+      {goals.map(g=><GoalCard key={g.id} goal={g} data={data} operation={operation} busy={busy} said={scope===g.id?{error,saved}:undefined}/>)}
       <FirstOrNextGoal first={!goals.length} operation={operation} busy={busy} onFirst={first}/>
     </>}
   </div>;

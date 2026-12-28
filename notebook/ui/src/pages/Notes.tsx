@@ -88,7 +88,7 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 import { supabase } from "@/integrations/supabase/client";
 import { showToast } from "@/lib/toast";
-import { dbErrorMessage, functionErrorMessage } from "@/lib/function-error";
+import { dbErrorMessage, functionErrorMessage, isNetworkError } from "@/lib/function-error";
 import { useSearchParams, useParams, useNavigate, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { brandLogo } from "@/lib/brand-assets";
@@ -262,7 +262,7 @@ export default function Notes() {
    */
   const folderErrorMessage = useCallback((err: unknown, action: string) => {
     const message = err instanceof Error ? err.message : String(err ?? "");
-    if (/failed to fetch|network|timeout|fetch failed/i.test(message)) {
+    if (isNetworkError(message) || /network/i.test(message)) {
       return `Couldn't reach the server, so ${action} was not applied. Please try again.`;
     }
     return message || `Could not ${action}`;

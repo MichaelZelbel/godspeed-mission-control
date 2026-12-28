@@ -1,6 +1,7 @@
 // Compatibility vocabulary for reused screens. All requests reach the local file service.
 import {createRecordWrites} from './record-writes.mjs';
 import {noticeServerAnswer} from '@/lib/unsaved-notes';
+import {askErrorMessage} from '@/lib/local-request';
 export const SUPABASE_URL = location.origin;
 export const SUPABASE_PUBLISHABLE_KEY = '';
 async function request(route:string,body?:any,signal?:AbortSignal) {
@@ -11,7 +12,7 @@ async function request(route:string,body?:any,signal?:AbortSignal) {
     if(response.ok)noticeServerAnswer();
     if(!response.ok)return {data:null,error:{message:result.error||'Request failed',code:result.code,context}};
     return result;
-  }catch(e:any){return {data:null,error:{message:e.message}};}
+  }catch(e:any){return {data:null,error:{message:askErrorMessage(e)}};}
 }
 const writes = createRecordWrites({send:(state:any)=>request(state.rpc?'rpc':'query',state)});
 // The version of a record this screen holds, and pinning an older one for text kept on this device

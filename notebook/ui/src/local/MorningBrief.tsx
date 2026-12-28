@@ -1,3 +1,4 @@
+import {localRequest} from '@/lib/local-request';
 import {useEffect,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Button} from '@/components/ui/button';
@@ -29,12 +30,7 @@ type Settings={available:boolean;here?:boolean;owner?:string|null;
   observed_state?:{on:boolean;site:string;author:string;link:string};
   setup_times?:{gmail_app_password_minutes:number|null;calendar_link_minutes:number|null;telegram_qr_minutes:number|null};search_seconds?:number};
 
-async function call(route:string,body?:unknown){
-  const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
-  const data=await r.json().catch(()=>({}));
-  if(!r.ok)throw new Error(data.error||'Something went wrong');
-  return data;
-}
+const call=(route:string,body?:unknown)=>localRequest(route,body,{fallback:'Something went wrong'});
 const brief=(body:Record<string,unknown>)=>call('brief/settings',body);
 
 const KIND_NAMES:Record<string,string>={watch:'Your watch topics',mail:'Email',linkedin:'LinkedIn',calendar:'Calendar',feed:'News from a site',search:'News search'};

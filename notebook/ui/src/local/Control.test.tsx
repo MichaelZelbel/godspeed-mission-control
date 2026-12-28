@@ -19,8 +19,8 @@ vi.mock("./PersonalControl", () => ({ PersonalControl: () => null }));
 vi.mock("./MeaningSearch", () => ({ MeaningSearch: () => null }));
 // The Telegram status the mocked ConnectTelegram module answers with; tests that need a reason
 // in it (issue #919) set telegramStatusData.value before rendering.
-const telegramStatusData = vi.hoisted(() => ({ value: { available: false } as Record<string, unknown>, delayMs: 0 }));
-vi.mock("./ConnectTelegram", () => ({ TelegramConnect: () => null, telegramStatus: async () => { await new Promise(resolve => setTimeout(resolve, telegramStatusData.delayMs)); return telegramStatusData.value; }, telegramUnavailable: "Telegram cannot be connected on this notebook.", telegramSwitchedOff: "The person who runs this server has switched Telegram off; asking them to switch it on is the way to get it here." }));
+const telegramStatusData = vi.hoisted(() => ({ value: { available: false } as Record<string, unknown>, delayMs: 0, fail: false }));
+vi.mock("./ConnectTelegram", () => ({ TelegramConnect: () => null, telegramStatus: async () => { await new Promise(resolve => setTimeout(resolve, telegramStatusData.delayMs)); if (telegramStatusData.fail) throw new Error("down"); return telegramStatusData.value; }, telegramUnavailable: "Telegram cannot be connected on this notebook.", telegramSwitchedOff: "The person who runs this server has switched Telegram off; asking them to switch it on is the way to get it here." }));
 vi.mock("./RecordSync", () => ({ RecordSyncForm: () => null }));
 const scrolled: string[] = [];
 Element.prototype.scrollIntoView = function () { scrolled.push((this as Element).id); };
@@ -169,5 +169,37 @@ describe("Run now in Routines", () => {
     expect(msg.closest("li")).toBe(button.closest("li"));
     fireEvent.click(button);
     await waitFor(() => expect(document.querySelectorAll("li [role=alert]").length).toBe(1), WAIT);
+  });
+
+  // 28 December 2026: a section whose status cannot be read said nothing at all and a button's error showed
+  // only at the top of a very long page.
+  it("says when Telegram's status cannot be read, and reads it again on Try again", async () => {
+    telegramStatusData.fail = true;
+    try {
+      const { findByText, container } = settings("/dashboard/settings");
+      expect(await findByText(/Telegram's status could not be read\./, undefined, WAIT)).toBeVisible();
+      telegramStatusData.fail = false;
+      telegramStatusData.value = { available: true };
+      fireEvent.click(container.querySelector("#telegram button")!);
+      await waitFor(() => expect(container.querySelector("#telegram [role=alert]")).toBeNull(), WAIT);
+    } finally { telegramStatusData.fail = false; telegramStatusData.value = { available: false }; }
+  });
+
+  it("shows a failed press next to its own button, and the result of a good one", async () => {
+    const { findByRole, findByText } = settings("/dashboard/settings", { schedules: [], kinds: ["radar"], configured: true });
+    let refuse = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).endsWith("/api/delivery")
+      ? new Response(JSON.stringify(refuse ? { error: "The delivery could not be changed." } : { ok: true }), { status: refuse ? 500 : 200, headers: { "Content-Type": "application/json" } })
+      : new Response(JSON.stringify({ data: [], schedules: [], kinds: [], problems: [], conflicts: [] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    const details = (await findByText("Routine delivery", undefined, WAIT)).closest("details")!;
+    details.open = true;
+    const button = await findByRole("button", { name: "Keep results here" }, WAIT);
+    fireEvent.click(button);
+    const refusal = await findByText("The delivery could not be changed.", undefined, WAIT);
+    expect(refusal.closest("details")).toBe(details);
+    expect(refusal.previousElementSibling).toBe(button);
+    refuse = false;
+    fireEvent.click(button);
+    await findByText("Done.", undefined, WAIT);
   });
 });
