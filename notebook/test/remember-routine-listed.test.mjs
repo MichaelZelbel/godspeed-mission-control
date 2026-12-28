@@ -29,7 +29,10 @@ test('setup lists Remember what you said and Run now shows the shared no-AI stat
  await service.scheduler.started;
  const job=service.store.get('jobs','memory-daily');
  assert.equal(job.last_outcome,NO_AI_CONNECT);assert.equal(lastRunWords(job),'Last run: '+NO_AI_CONNECT);assert.ok(job.last_run);
- assert.equal(service.store.list('job_receipts').at(-1).state,'failed');
+ // No AI yet is not a failure of the routine (28 December 2026): it waits for its next usual time, no try is used up
+ // and no failed run is kept for the weekly check to repair.
+ assert.equal(job.state,'pending');assert.ok(!job.retry_count);assert.ok(Date.parse(job.next_run)>Date.now());
+ assert.deepEqual(service.store.list('job_receipts').filter(r=>r.job_id==='memory-daily'),[]);
 }));
 
 test('Run now on another routine row runs that routine and answers its result',t=>withService(t,async({service,post})=>{

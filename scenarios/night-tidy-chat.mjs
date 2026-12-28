@@ -177,7 +177,10 @@ function routing(){
  process.stdout.write(stable(db.prepare('select * from gateway_routing where scope = ? order by session_key').all(SCOPE)));
 }
 function count(){
- const messages=db.prepare('select count(*) as n from messages where session_id = ?').get(CHAT).n;
+ // Only what the assistant still sends: Hermes 1.0 keeps summarised messages in the table, marked.
+ const columns=db.prepare('pragma table_info(messages)').all().map(column=>column.name);
+ const live=[['active',1],['compacted',0]].filter(([name])=>columns.includes(name)).map(([name,value])=>` and coalesce(${name}, ${value}) = ${value}`).join('');
+ const messages=db.prepare('select count(*) as n from messages where session_id = ?'+live).get(CHAT).n;
  let tokens='none';
  try{tokens=String(JSON.parse(db.prepare('select model_config from sessions where id = ?').get(CHAT)?.model_config||'{}')?._usage_anchor?.prompt_tokens??'none');}catch{tokens='none';}
  process.stdout.write('messages='+messages+' tokens='+tokens+'\n');

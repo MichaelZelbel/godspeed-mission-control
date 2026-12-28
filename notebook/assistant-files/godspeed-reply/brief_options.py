@@ -14,10 +14,17 @@ failing or taking longer than 10 seconds, all leave the message exactly as writt
 recorded.
 """
 import asyncio
+import importlib.util
 import json
 import os
 import re
 import subprocess
+
+# The one decision about language and about starting a command file (language.py), loaded by path.
+_spec = importlib.util.spec_from_file_location("godspeed_reply_language",
+                                               os.path.join(os.path.dirname(os.path.abspath(__file__)), "language.py"))
+_language = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_language)
 
 MATCH_SECONDS = 10
 
@@ -42,8 +49,8 @@ def own_message(event):
 
 def chosen(text, home, run=subprocess.run):
     """Godspeed's words for the owner's choice, or None when the message is no answer or the command failed."""
-    command = os.path.join(home or "", "bin", "godspeed-brief-option")
-    if not home or not os.path.isfile(command):
+    command = _language.tool_command(os.path.join(home or "", "bin", "godspeed-brief-option"))
+    if not home or not command:
         return None
     try:
         done = run([command, "match"], input=text, capture_output=True, text=True, encoding="utf-8", errors="replace",

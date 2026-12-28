@@ -115,3 +115,20 @@ test('a view of the store a transaction makes is never served from the per-type 
     assert.deepEqual(store.list('notes').map(n=>n.id).sort(),['t1','t2']);
   }finally{store.unwatch();}
 });
+
+// Every save of the notebook's own comes back from the watcher as an event. Until 28 December
+// 2026 each such event listed every file of the notebook to find the one it named.
+test('an event for one file lists that file, not every file of the notebook',()=>{
+  const dir=root(),store=new Store(dir,{watch:true});
+  try{
+    store.commit(Array.from({length:200},(_,i)=>store.prepare('notes',{id:'n'+i,title:'Note '+i,content:'body'})));store.scan();store.dirty.clear();
+    const file=store.fileOf.get('notes/n7'),name=path.relative(store.recordsRoot,file),set=Map.prototype.set;let listed=0;
+    store.touched(name);
+    Map.prototype.set=function(key,value){listed++;return set.call(this,key,value);};
+    try{store.scan();}finally{Map.prototype.set=set;}
+    assert.ok(listed<20,'one file changed, and '+listed+' were listed');
+    // Whatever it is called in the event, a changed file is still read.
+    fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('body','changed words'));store.touched(name.toUpperCase());store.scan();
+    assert.match(store.get('notes','n7').content,/changed words/);
+  }finally{store.unwatch();}
+});

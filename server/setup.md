@@ -110,11 +110,15 @@ telegram`, the morning brief's delivery and the watchdog's alerts their address 
 1. In Telegram, **BotFather**, `/newbot`, a display name and a username ending in `bot`; it
    answers with the token, `123456789:ABC...`. Check it: `curl -s
    https://api.telegram.org/bot<token>/getMe` answers `"ok":true` and the bot's username.
-2. Send the new bot any message from your own Telegram, then read your id from the bot's own
-   message log: `curl -s https://api.telegram.org/bot<token>/getUpdates` carries
-   `"from":{"id":<you>` and `"chat":{"id":<the chat>` (the same number for a private chat).
-   Do this while the gateway is not running: a running gateway holds that log and Telegram hands
-   it to one reader at a time (`systemctl stop hermes-gateway` first, `start` after).
+2. Make a one-time code (`head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'`), open
+   `https://t.me/<bot username>?start=<code>` on your own phone and press Start (or send the
+   bot `/start <code>`). Never rely on "the first message wins": anybody can find a bot by its
+   name. Then read your id from the bot's own message log: `curl -s
+   https://api.telegram.org/bot<token>/getUpdates`, in the message whose text is exactly
+   `/start <code>`: `"from":{"id":<you>` and `"chat":{"id":<the chat>` (the same number for a
+   private chat). Do this while the gateway is not running: a running gateway holds that log
+   and Telegram hands it to one reader at a time (`systemctl stop hermes-gateway` first,
+   `start` after).
 3. Three lines in `/home/ai/.hermes/.env` (mode 600, owned by `ai`):
 
 ```

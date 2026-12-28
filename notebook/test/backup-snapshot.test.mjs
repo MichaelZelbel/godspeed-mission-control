@@ -91,3 +91,31 @@ test('a backup leaves out the undo archive and keeps the rest of assistant-state
   assert.equal(fs.existsSync(path.join(destination,'assistant-state','history')),false,'the undo archive is not in the backup');
   assert.equal(Store.inspect(destination).records.size,1);
 });
+
+// 28 December 2026: one link anywhere in a saved folder stopped every backup ("Archive cannot follow symbolic links").
+// A package manager makes them in work/ and skills/ (node_modules/.bin, a junction), a Python virtual environment too.
+test('a link in a saved folder does not stop the backup: it is left out, listed, and never followed',()=>{
+  const root=temp(),store=new Store(path.join(root,'live')),media=path.join(root,'media');fs.mkdirSync(media);
+  store.save('notes',{title:'Life',content:'x'});
+  const outside=path.join(root,'outside');fs.mkdirSync(outside);fs.writeFileSync(path.join(outside,'secret.txt'),'not part of the notebook');
+  const site=path.join(store.root,'work','site');fs.mkdirSync(path.join(site,'node_modules','.pnpm','left-pad'),{recursive:true});
+  fs.writeFileSync(path.join(site,'node_modules','.pnpm','left-pad','index.js'),'1');fs.writeFileSync(path.join(site,'readme.md'),'kept');
+  // a junction that package managers make on Windows (an ordinary link elsewhere), inside and outside node_modules
+  fs.symlinkSync(path.join(site,'node_modules','.pnpm','left-pad'),path.join(site,'node_modules','left-pad'),'junction');
+  fs.mkdirSync(path.join(store.root,'skills','tool'),{recursive:true});fs.symlinkSync(outside,path.join(store.root,'skills','tool','linked'),'junction');
+  const destination=path.join(root,'backup');backup(store,media,destination);
+  const manifest=JSON.parse(fs.readFileSync(path.join(destination,'backup.json'),'utf8'));
+  assert.deepEqual(manifest.links_not_copied,['skills/tool/linked'],'the link is listed; node_modules is left out whole');
+  assert.equal(fs.readFileSync(path.join(destination,'work','site','readme.md'),'utf8'),'kept');
+  assert.equal(fs.existsSync(path.join(destination,'work','site','node_modules')),false,'node_modules is not copied');
+  assert.equal(fs.existsSync(path.join(destination,'skills','tool','linked')),false,'a link is never followed out of the folder');
+  assert.deepEqual(manifest.files.map(f=>f.path).filter(p=>p.includes('secret')),[]);
+  // restore copes: the same backup restores, and the separate copy says what was not saved
+  const copy=restoreSeparateCopy(new Store(path.join(root,'second')),destination);
+  assert.equal(copy.verified,true);assert.deepEqual(copy.links_not_copied,['skills/tool/linked']);
+  const target=new Store(path.join(root,'third'));assert.equal(restore(target,path.join(target.state,'media'),destination),1);
+  assert.equal(fs.readFileSync(path.join(target.root,'work','site','readme.md'),'utf8'),'kept');
+  // a backup with no link has no such entry
+  fs.rmSync(path.join(store.root,'skills','tool','linked'),{force:true,recursive:false});
+  const clean=path.join(root,'backup-clean');backup(store,media,clean);assert.equal(JSON.parse(fs.readFileSync(path.join(clean,'backup.json'),'utf8')).links_not_copied,undefined);
+});

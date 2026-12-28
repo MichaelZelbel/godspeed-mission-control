@@ -6,6 +6,7 @@
 // German. The model only turns her sentence into items and grams; a number in a reply is never its.
 import {addDays,daysBetween} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {schemaFor} from './trackers.mjs';
+import {convertUnit} from './units.mjs';
 
 export const MEALS=['breakfast','lunch','dinner','snack','none'];
 export const FOOD_TOTAL_COLUMNS=Object.freeze({food_kcal:'kcal',protein_g:'protein_g',carbs_g:'carbs_g',fat_g:'fat_g'});
@@ -143,7 +144,7 @@ export function weightsFrom(observations,table,zoneDay){
  const out=new Map();
  for(const o of observations||[]){
   if(!/^(?:weight|weight_kg|body[_ -]?weight|body[_ -]?mass|bodymass|gewicht|current-weight)$/i.test(String(o.metric||'')))continue;
-  let kg=Number(o.value);if(!Number.isFinite(kg))continue;if(/^lbs?$/i.test(String(o.unit||'')))kg=kg*0.45359237;
+  let kg=Number(o.value);if(!Number.isFinite(kg))continue;kg=convertUnit(kg,o.unit,'kg');if(kg===null)continue;
   const day=o.observed_on||zoneDay(o.observed_at);if(day&&kg>20&&kg<400)out.set(day,r2(kg));
  }
  for(const [day,row] of Object.entries(table||{})){const kg=Number(row.weight_kg);if(/^\d{4}-\d\d-\d\d$/.test(day)&&kg>20&&kg<400&&!out.has(day))out.set(day,kg);}

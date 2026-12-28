@@ -38,7 +38,9 @@ env:
   # release that changes it changes it here, together with KB_PIN in server/install.sh.
   # 5d5071eb5b26c148a4b25d7c77357c84f803aa50 (the tag v2.19, 2.0.0-beta.41): only lib.sh differs from
   # the commit before, by a Hermes pin the Windows setup does not use.
-  KIT_BOOTSTRAP_COMMIT: 5d5071eb5b26c148a4b25d7c77357c84f803aa50
+  # 512cac77fc19432af1d03a2b50294eef54792c54 (main as merged for #11, 28 December 2026): only lib.sh
+  # differs again, in how a server's setup goes on as the assistant's account; Windows does not run that part.
+  KIT_BOOTSTRAP_COMMIT: 512cac77fc19432af1d03a2b50294eef54792c54
 jobs:
   setup:
     name: windows setup

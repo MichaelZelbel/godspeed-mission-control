@@ -1,19 +1,21 @@
 """godspeed-chat-tidy: the plugin command against a fake gateway runner."""
-import asyncio
+import dataclasses
 import importlib.util
+import json
 import os
 import re
 import shutil
 import sqlite3
 import sys
 import tempfile
-import threading
+import time
 import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "..", "assistant-files", "godspeed-chat-tidy", "__init__.py")
 KEY = "agent:main:telegram:dm:4242"
+LOADED = []
 
 
 class Platform:
@@ -58,6 +60,7 @@ def load(runner):
     spec = importlib.util.spec_from_file_location("godspeed_chat_tidy_under_test", FILE)
     plugin = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(plugin)
+    LOADED.append(plugin)
     return plugin
 
 
@@ -79,6 +82,10 @@ class ChatTidy(unittest.TestCase):
         self.owner_routes(KEY)
 
     def tearDown(self):
+        # A registered plugin's thread runs on: without a runner it answers nothing of the next test.
+        for plugin in LOADED:
+            plugin._runner = lambda: None
+        LOADED.clear()
         shutil.rmtree(self.home)
 
     def owner_routes(self, *keys, home=None, scope=None):
@@ -97,13 +104,15 @@ class ChatTidy(unittest.TestCase):
         self.assertTrue(load(runner).tidy(group + " group-1").startswith("refused:"))
         self.assertEqual(runner.events, [])
 
-    def test_the_routine_and_the_plugin_agree_on_the_command_the_route_and_the_answers(self):
+    def test_the_routine_and_the_plugin_agree_on_the_request_the_route_and_the_answers(self):
         source = open(ROUTINES, encoding="utf-8").read()
         plugin = load(Runner({KEY: Entry("chat-1")}))
         ctx = Ctx()
         plugin.register(ctx)
         self.assertEqual([name for name, _ in ctx.registered], [plugin.COMMAND])
-        self.assertIn('CHAT_TIDY_COMMAND = "%s"' % plugin.COMMAND, source)
+        self.assertIn('CHAT_TIDY_REQUESTS = "%s"' % os.path.basename(plugin._requests()), source)
+        fields = ", ".join('"%s": %s' % (field.name, field.name) for field in dataclasses.fields(plugin.TidyRequest))
+        self.assertIn("json.dump({%s}, handle)" % fields, source)
         self.assertIn('CHAT_KEY = re.compile(r"%s")' % plugin.CHAT_KEY, source)
         # the routine reads the first line: "ok:" tidied, "refused:" logged, anything else fails
         self.assertIn('line.startswith("refused:")', source)
@@ -165,28 +174,39 @@ class ChatTidy(unittest.TestCase):
         self.assertEqual(runner.events, [])
 
     def test_a_missing_runner_is_refused(self):
-        plugin = load(None)
-        plugin.CLAIM_WAIT, plugin.POLL = 0.2, 0.05
-        self.assertEqual(plugin.tidy(KEY + " chat-1"), "refused: the gateway runner is not running")
-        self.assertEqual(os.listdir(plugin._requests()), [])
+        self.assertTrue(load(None).tidy(KEY + " chat-1").startswith("refused: only the assistant's running gateway"))
 
-    def test_a_process_without_a_runner_gets_its_answer_from_the_gateways_copy(self):
-        # the routine's control process (no runner) and the gateway process (the runner) are two
-        # loads of the plugin that share only the assistant's home
+    def ask(self, plugin, text, wait=5):
+        os.makedirs(plugin._requests(), exist_ok=True)
+        with open(os.path.join(plugin._requests(), "one.json"), "w", encoding="utf-8") as handle:
+            handle.write(text)
+        answer, end = os.path.join(plugin._requests(), "one.out"), time.time() + wait
+        while not os.path.exists(answer) and time.time() < end:
+            time.sleep(0.02)
+        return open(answer, encoding="utf-8").read() if os.path.exists(answer) else None
+
+    def test_registration_alone_answers_a_request_left_in_the_folder(self):
         runner = Runner({KEY: Entry("chat-1")})
-        control = load(None)
         gateway = load(runner)
-        gateway._runner, control._runner = (lambda: runner), (lambda: None)
-        gateway.POLL = control.POLL = 0.05
-        gateway.register(Ctx())  # registration alone starts the worker that serves the control copy
-        answers = []
-        asking = threading.Thread(target=lambda: answers.append(control.tidy(KEY + " chat-1")))
-        asking.start()
-        asking.join(5)
-        self.assertEqual(answers, ["ok: chat-1"])
-        self.assertEqual(len(runner.events), 1)
-        self.assertEqual(runner.events[0].text, "/compress")
-        self.assertEqual(os.listdir(control._requests()), [])
+        gateway._runner, gateway.POLL = (lambda: runner), 0.05
+        gateway.register(Ctx())
+        self.assertEqual(self.ask(gateway, json.dumps({"key": KEY, "session_id": "chat-1"})), "ok: chat-1")
+        self.assertEqual([event.text for event in runner.events], ["/compress"])
+
+    def test_a_request_nobody_can_read_is_refused(self):
+        runner = Runner({KEY: Entry("chat-1")})
+        gateway = load(runner)
+        gateway._runner, gateway.POLL = (lambda: runner), 0.05
+        gateway.register(Ctx())
+        self.assertTrue(self.ask(gateway, "no request").startswith("refused: the request could not be read"))
+        self.assertEqual(runner.events, [])
+
+    def test_a_process_that_is_not_the_gateway_leaves_a_request_alone(self):
+        plugin = load(None)
+        plugin._runner, plugin.POLL = (lambda: None), 0.05
+        plugin.register(Ctx())
+        self.assertIsNone(self.ask(plugin, json.dumps({"key": KEY, "session_id": "chat-1"}), wait=0.4))
+        self.assertEqual(os.listdir(plugin._requests()), ["one.json"])
 
     def test_an_unknown_key_and_bad_arguments_are_refused(self):
         plugin = load(Runner({}))

@@ -117,9 +117,7 @@ def _model_command():
             command = f.read().strip()
     except OSError:
         return None
-    if os.name == "nt" and os.path.exists(command + ".cmd"):
-        command += ".cmd"
-    return command or None
+    return (_language.tool_command(command) or command) if command else None
 
 
 NAMES = {"en": "English", "de": "German"}
@@ -315,6 +313,10 @@ def language_step(text, **hook):
             entry["result"] = "scheduled"
         elif known is not None:
             out, entry["result"] = known
+        elif not asked_language(message) and _language.is_other_language(message):
+            # A message in a third language (Spanish, French, ...) has no "en" or "de" to answer in;
+            # turning its answer into English or German would be wrong (the person asked in Spanish).
+            entry["result"] = "other-language"
         else:
             asked = asked_language(message)
             target = _language.message_language(message, earlier, _language.person_language())

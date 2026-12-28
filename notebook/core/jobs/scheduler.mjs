@@ -8,6 +8,8 @@ import {beatWhile,HEARTBEAT_EVERY} from '../supervisor-health.mjs';
 import {LEGACY_DEVICE} from '../device-id.mjs';
 import {STARTING_ROUTINES} from '../starting-routines.mjs';
 import {cronCalendar} from '../routine-times.mjs';
+import {NO_AI_CONNECT} from '../no-ai.mjs';
+import {queueNotice} from '../notices.mjs';
 // No goal-decision or goal-work (18 October 2026): a goal's loop is the original assistant's
 // (mc-research, mc-decide, mc-work-run, run by Hermes' routines), the one every installation runs.
 export const kinds = ['habit-check', 'coaching', 'deadline-reminder', 'profiling', 'review', 'morning-brief', 'audit', 'memory-review', 'watch',...procedureKinds];
@@ -134,6 +136,19 @@ export class Scheduler {
   // The setup asks for its first run the way it asks the assistant's scheduler, with options
   // ({raise:true}); until 13 November 2026 those options were read as the time, so the first
   // setup ran every routine at once and each said "Invalid time value".
+  // Routines that an older version stopped for good after three failed tries (no AI connected, a
+  // busy night) start again at their next usual time. A routine whose delivery was uncertain, one
+  // that sends outward, or one with an attempt still open is left for review: resumeChanges refuses those.
+  async restartGivenUp(jobs,settings,now){
+    const stopped=jobs.filter(j=>j.owner===this.device&&j.state==='needs_review'&&j.paused&&!j.outward&&(j.retry_count||0)>=(j.max_retries||3)&&(!this.only||this.only.has(j.kind)));
+    if(!stopped.length)return;
+    const {resumeChanges}=await import('./routine-control.mjs');
+    for(const old of stopped)try{
+      await this.store.withLockAsync(()=>{const current=this.store.get('jobs',old.id);if(!current||current.state!=='needs_review'||!current.paused)return;
+        const changes=resumeChanges(this.store,settings,current,now);let next;try{next=nextCalendarRun(current,settings.timezone,now);}catch{next=changes.next_run;}
+        this.store.commit([this.store.prepare('jobs',{...changes,paused:false,...(next?{next_run:next}:{})},current)]);});
+    }catch{}
+  }
   async tick(at = Date.now()) {
     const now=typeof at==='number'?at:at instanceof Date?at.getTime():Date.now();
     if (this.running) return [];
@@ -145,7 +160,9 @@ export class Scheduler {
       if(settings?.owner===LEGACY_DEVICE&&this.claimLegacy){try{await this.claimLegacy();}catch{}settings=this.store.get('settings','installation');}
       if (!settings || settings.owner !== this.device) return [];
       for(const finish of [...this.unfinished.values()])try{await finish();}catch{}
-      for (const snapshot of this.store.list('jobs')) {
+      const jobs=this.store.list('jobs');
+      await this.restartGivenUp(jobs,settings,now);
+      for (const snapshot of jobs) {
         // An inactive snapshot cannot authorize execution. A later activation
         // is picked up on the next tick; active work still rechecks current state.
         if(!this.eligible(snapshot,now))continue;
@@ -229,12 +246,23 @@ export class Scheduler {
         await this.store.withLockAsync(()=>{const current=this.store.get('jobs',job.id);if(current){let next=null;if(!(Date.parse(current.next_run)>Date.parse(job.next_run)))try{next=nextCalendarRun(current,settings.timezone,now);}catch{}this.store.commit([this.store.prepare('jobs',{state:'failed',last_outcome:'One message may not have reached Telegram. It stays in your notebook and is not sent again; the messages after it are sent on the next run.',last_run:new Date(now).toISOString(),...(next?{next_run:next}:{})},current)]);}});
         return {id:job.id,state:'failed',error:e.message};
       }catch{}
-      const retry=(job.retry_count||0)+1,needsReview=e.code==='OUTWARD_UNCERTAIN'||retry>=(job.max_retries||3);
+      // No AI connected yet is not a failure of the routine: nothing ran, so no try is used up and
+      // no failed receipt is kept. The routine waits for its next usual time. Until 28 December
+      // 2026 three such nights stopped it for good, and a person who connected an AI later found
+      // the routine paused.
+      if(e?.message===NO_AI_CONNECT)try{
+        await this.store.waitForWriter();
+        await this.store.withLockAsync(()=>{const current=this.store.get('jobs',job.id);if(!current)return;let next=null;try{next=nextCalendarRun(current,settings.timezone,now);}catch{}
+          this.store.commit([this.store.prepare('jobs',{state:'pending',last_outcome:e.message,last_run:new Date(now).toISOString(),...(current._hash===job._hash?{next_run:next||new Date(now+3600000).toISOString()}:{})},current)],{removeKeys:['job_receipts/'+receipt.id]});});
+        return {id:job.id,state:'waiting',error:e.message};
+      }catch{}
+      const retry=(job.retry_count||0)+1,exhausted=retry>=(job.max_retries||3),needsReview=e.code==='OUTWARD_UNCERTAIN';
       try{
         await this.store.waitForWriter();
         await this.store.saveAsync('job_receipts',{id:receipt.id,state:'failed',error:e.message,finished_at:new Date().toISOString()});
         if(recovery)await this.store.saveAsync('work_items',{id:'routine-recovery-'+hash(receiptId),state:'needs_review',error:e.message});
-        await this.store.withLockAsync(()=>{const current=this.store.get('jobs',job.id);if(current)this.store.commit([this.store.prepare('jobs',{state:needsReview?'needs_review':'failed',paused:needsReview||current.paused,retry_count:retry,last_outcome:e.message,last_run:new Date(now).toISOString(),...(current._hash===job._hash?{next_run:new Date(now+Math.min(60000*2**retry,3600000)).toISOString()}:{})},current)]);});
+        await this.store.withLockAsync(()=>{const current=this.store.get('jobs',job.id);if(current)this.store.commit([this.store.prepare('jobs',{state:needsReview?'needs_review':'failed',paused:needsReview||current.paused,retry_count:exhausted&&!needsReview?0:retry,last_outcome:e.message,last_run:new Date(now).toISOString(),...(current._hash===job._hash?{next_run:exhausted&&!needsReview?(()=>{try{return nextCalendarRun(current,settings.timezone,now);}catch{return new Date(now+86400000).toISOString();}})():new Date(now+Math.min(60000*2**retry,3600000)).toISOString()}:{})},current)]);});
+        if(exhausted&&!needsReview)try{queueNotice(this.store,{id:'routine-gave-up-'+receipt.id,text:'The routine "'+(job.title||job.kind)+'" failed '+retry+' times in a row. It tries again at its next usual time. The last problem was: '+String(e.message).slice(0,200),about:job.title||job.kind});}catch{}
       }catch{}
       return {id:job.id,state:'failed',error:e.message};
     }

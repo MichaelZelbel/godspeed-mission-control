@@ -34,9 +34,11 @@ for a human reading along, or for finding which step broke.
    its ear attached. The reader makes a bot with BotFather and pastes the token
    (Enter skips; `KB_TELEGRAM_TOKEN` in the environment answers once,
    `KB_TELEGRAM_SKIP=1` skips without asking). `getMe` checks the token and names
-   the bot. Then the reader sends the bot any message and presses Enter; the
-   installer reads the bot's message log (`getUpdates`, up to a minute) for the
-   last private message and writes three lines into `/home/ai/.hermes/.env`:
+   the bot. Then the installer makes a one-time code and shows the link
+   `https://t.me/<bot>?start=<code>`; the reader opens it and presses Start, then
+   presses Enter. The installer reads the bot's message log (`getUpdates`, up to a
+   minute) for the private message that says exactly `/start <code>`, so a
+   stranger who writes to the bot first is ignored, and writes three lines into `/home/ai/.hermes/.env`:
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS` (the sender's id) and
    `TELEGRAM_HOME_CHANNEL` (the chat's id, what `/sethome` would write). Hermes
    enables Telegram from the token's presence alone (`gateway/config_env.py`).

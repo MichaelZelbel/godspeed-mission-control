@@ -23,7 +23,7 @@ const FORMAT = '2';
 // Bookkeeping nobody searches for: earlier versions of records, receipts,
 // schedules, settings. Their words would only push the notes and people
 // they belong to further down.
-const UNSEARCHED = new Set(['record_history','jobs','job_receipts','command_receipts','work_tool_receipts','import_mappings','settings','connector_status','embeddings','review_queue_bulk_jobs','note_ai_jobs','gdrive_imports','approvals','mcp_api_tokens','mcp_preferences','notification_preferences','user_roles','github_sync_log','event_corrections','supervisor_state']);
+export const UNSEARCHED = new Set(['record_history','jobs','job_receipts','command_receipts','work_tool_receipts','import_mappings','settings','connector_status','embeddings','review_queue_bulk_jobs','note_ai_jobs','gdrive_imports','approvals','mcp_api_tokens','mcp_preferences','notification_preferences','user_roles','github_sync_log','event_corrections','supervisor_state']);
 const SKIPPED_KEYS = new Set(['id','uid','type','format','revision','device','user_id','references','metadata','embedding','embeddings','structured_fields','_hash','share_token','token','request_hash']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The words of a record a person would search for: every text it holds,
@@ -78,6 +78,8 @@ export class SearchIndex {
     this.store = store; this.file = path.join(store.state, 'search.sqlite'); this.background = background;
     // How long the rows of a missing archive file are kept (chatPass).
     this.chatGrace = 60 * 1000;
+    // Sets that hear the uid of every row written or dropped here (meaning.mjs).
+    this.listeners = new Set();
     const open = () => {
       this.db = new DatabaseSync(this.file);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
@@ -151,13 +153,14 @@ export class SearchIndex {
     this.drop(uid);
     const { lastInsertRowid } = this.insertDoc.run(uid, type, id, title, digest);
     (type === PAST_CHATS ? this.insertChatText : this.insertText).run(lastInsertRowid, title, body);
-    this.indexed.set(uid, digest);
+    this.indexed.set(uid, digest); this.changed(uid);
   }
   drop(uid) {
     const row = this.find.get(uid);
     if (row) { (row.type === PAST_CHATS ? this.deleteChatText : this.deleteText).run(row.rowid); this.deleteDoc.run(row.rowid); }
-    this.indexed.delete(uid);
+    this.indexed.delete(uid); this.changed(uid);
   }
+  changed(uid) { for (const names of this.listeners) names.add(uid); }
   // Records straight from the store's view: no file is read.
   recordDocuments() {
     this.store.scan(); const documents = [];
