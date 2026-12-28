@@ -51,8 +51,14 @@ function findBin(n) {
   }
   return spawnSync(n, ["--version"]).error ? "" : n;
 }
-const keygen = findBin("age-keygen");
-if (!keygen) { console.log("SKIP: age-keygen is not on this computer, so the locked store cannot be tested"); process.exit(1); }
+let keygen = process.env.GODSPEED_MAIL_AGE_ONLY_FETCHED ? "" : findBin("age-keygen");
+if (!keygen) {
+  // No age on this machine (GitHub's have none): the pinned copy mc-mail fetches for a person, checked the same way.
+  const fetched = spawnSync(process.execPath, ["-e", 'require("./mc-mail-age.js").ensure().catch(e => { console.log(e.message); process.exit(1); })'],
+    { cwd: __dirname, env: { ...process.env, GODSPEED_MAIL_HOME: HOME }, stdio: "inherit", windowsHide: true });
+  keygen = path.join(HOME, ".godspeed", "mail", "age", "age-keygen" + (process.platform === "win32" ? ".exe" : ""));
+  if (fetched.status !== 0 || !fs.existsSync(keygen)) { console.log("FAIL: age is not on this computer and its pinned copy could not be fetched, so the locked store cannot be tested"); process.exit(1); }
+}
 spawnSync(keygen, ["-o", path.join(HOME, ".godspeed", "age-key.txt")]);
 fs.writeFileSync(path.join(HOME, ".godspeed", "device.env"), "GODSPEED_DIR=" + GODSPEED + "\n");
 Object.assign(process.env, { GODSPEED_MAIL_HOME: HOME, GODSPEED_DIR: GODSPEED, GODSPEED_ROOT: GODSPEED, GODSPEED_AGE_KEY: path.join(HOME, ".godspeed", "age-key.txt") });
