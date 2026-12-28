@@ -205,8 +205,8 @@ atomic(path.join(home,'plugins','godspeed-reply','model-command.txt'),modelComma
  fs.rmSync(stickers,{recursive:true,force:true});
  fs.renameSync(fresh,stickers);
 }
-// THE NIGHT CHAT TIDY-UP'S COMMAND (assistant-files/godspeed-chat-tidy): /godspeed-chat-tidy runs the
-// gateway's own /compress for the owner's chat, which the night routine dispatches.
+// THE NIGHT CHAT TIDY-UP'S PLUGIN (assistant-files/godspeed-chat-tidy): in the gateway it runs the
+// gateway's own /compress for the owner's chat when the night routine leaves it a request.
 fs.cpSync(path.join(kit,'notebook','assistant-files','godspeed-chat-tidy'),path.join(home,'plugins','godspeed-chat-tidy'),{recursive:true,filter:source=>!/__pycache__/.test(source)});
 // THE CHAT GUARD (assistant-files/godspeed-chat-guard, issue #384): inside the gateway it restarts the
 // chat when the Hermes code under it changed, and a message it could not answer gets a plain sentence

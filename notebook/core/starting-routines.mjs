@@ -166,13 +166,12 @@ export function chatAppInHermes(home){return telegramInHermes(home)||routedOwner
 const kit=fileURLToPath(new URL('../../',import.meta.url));
 const runner=fileURLToPath(new URL('./routine-scripts/godspeed_routines.py',import.meta.url));
 
-// THE PYTHON HERMES ITSELF RUNS ON, and Hermes' own folder (runtime.mjs, hermesPython): the night
-// chat tidy-up speaks Hermes' own control channel (python -m tui_gateway.entry), so it needs the
-// interpreter that can import Hermes' modules, not the one Hermes runs a script with. It is looked
-// for the way the model picker and the add-ons look for it, from this machine's own Hermes
+// THE PYTHON HERMES ITSELF RUNS ON, and Hermes' own folder (runtime.mjs, hermesPython), kept in the
+// routines' settings for whoever starts one of their scripts by hand or in a test with the same
+// Python. No routine needs it since the night chat tidy-up stopped speaking Hermes' control channel
+// (28 December 2026). It is looked for the way the model picker and the add-ons look for it, from this machine's own Hermes
 // (.godspeed/assistant.json names the source folder when it knows one), never from a path written
-// by hand. Both are null on a machine where it was not found; the routine then says so in one
-// sentence and does nothing.
+// by hand. Both are null on a machine where it was not found.
 function hermesRuntime({home,state,hermes}){
  let sourceRoot;try{sourceRoot=JSON.parse(fs.readFileSync(path.join(state,'assistant.json'),'utf8').replace(/^﻿/,'')).sourceRoot;}catch{}
  if(typeof sourceRoot!=='string'||!path.isAbsolute(sourceRoot))sourceRoot=undefined;
