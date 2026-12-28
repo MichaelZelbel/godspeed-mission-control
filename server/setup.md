@@ -133,20 +133,67 @@ step. Never paste the token anywhere else; `hermes send` and the watchdog reuse 
 
 ## 5. The folder's path first, then the gateway, as root
 
-Two commands, in this order, and the order is the point. The gateway copies
+Two steps, in this order, and the order is the point. The gateway copies
 `terminal.cwd` into its own environment once, when it starts, so the folder's
 path is written before the service exists:
 
 ```
 sudo -u ai -H /home/ai/.local/bin/hermes config set terminal.cwd /home/ai/godspeed
-sudo /home/ai/.local/bin/hermes gateway install --system --run-as-user ai --start-on-login --force
 ```
+
+Then the service. Root never starts Hermes: `ai` owns it and can change every
+file of it, so a Hermes started by root would run whatever `ai` left there. So
+`ai` writes the text of the service file with Hermes' own generator, you read it,
+and only then root puts it in place. First the text, as `ai`, into a file of
+yours (this is one paste; it uses Hermes' own Python):
+
+```
+UNIT=$(mktemp); PYF=$(mktemp); cat > "$PYF" <<'PY'
+import contextlib, sys
+sys.path.insert(0, "/home/ai/.hermes/hermes-agent")
+with contextlib.redirect_stdout(sys.stderr):
+    from hermes_cli import gateway as g
+    text = g.generate_systemd_unit(system=True, run_as_user="ai")
+    g._prepare_service_launcher(system=True, run_as_user="ai")
+sys.stdout.write(text)
+PY
+chmod 644 "$PYF"
+setsid -w timeout 120 runuser -u ai -- env -i HOME=/home/ai PATH=/home/ai/.local/bin:/usr/bin:/bin \
+  /home/ai/.hermes/hermes-agent/venv/bin/python3 -I "$PYF" > "$UNIT" < /dev/null
+cat "$UNIT"
+```
+
+`setsid`, `env -i` and `< /dev/null` keep root's terminal and environment away from
+the program. Read the text it printed. It is right when all of this is true, and if
+one thing is not, stop and do not install it:
+
+- `User=ai` and `Group=ai` each appear once.
+- Every `ExecStart`, `ExecStop` and `ExecStopPost` line starts with a program under
+  `/home/ai/` (an optional single `-` in front is fine), and `ExecReload` is
+  `/bin/kill -USR1 $MAINPID`. Nothing has `+`, `!` or `@` in front of a program.
+- `StandardOutput` and `StandardError` are `journal`, and there is no
+  `EnvironmentFile` line.
+
+Then root writes it and asks systemd whether it runs:
+
+```
+install -m 0644 -o root -g root "$UNIT" /etc/systemd/system/hermes-gateway.service
+rm -f "$UNIT" "$PYF"
+loginctl enable-linger ai
+systemctl daemon-reload
+systemctl enable hermes-gateway.service
+systemctl restart hermes-gateway.service
+systemctl show hermes-gateway.service -p LoadState,ActiveState,SubState
+```
+
+`ActiveState=active` is running. (Never `hermes gateway status` as root: that would
+start Hermes as root. As `ai`, `hermes gateway status` is fine.)
 
 Hermes writes a better unit than you would by hand (it carries `HERMES_HOME`,
 `PATH`, its self-update flag, `WantedBy=multi-user.target`, and pins
 `WorkingDirectory` to its own home on purpose, because a movable folder
 crash-loops the unit before Python loads). It starts with the machine, no login
-and no lingering needed, and came back fourteen seconds after a reboot on the
+needed, and came back fourteen seconds after a reboot on the
 test server. One system gateway per machine: do not also install a user unit,
 or `hermes gateway status` reports the wrong one.
 
@@ -219,8 +266,8 @@ repository's **Settings**, **Deploy keys** with write access, and
 ## 7. Wire the folder the way the laptop is wired
 
 ```
-git clone --depth 1 --branch v2.19 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
-KB_BRANCH=v2.19 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
+git clone --depth 1 --branch v2.20 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
+KB_BRANCH=v2.20 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
 ```
 
 This is the same script the laptop installer runs. It tops the folder up with

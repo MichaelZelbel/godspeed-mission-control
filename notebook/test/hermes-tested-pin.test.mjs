@@ -65,8 +65,8 @@ test('both server scripts run Hermes\' installer with the commit from the tested
   }
 });
 
-test('server/install-hermes.sh loads kit-bootstrap v2.19, the first version that takes KB_HERMES_COMMIT',()=>{
-  assert.match(read('server/install-hermes.sh'),/kit-bootstrap\/v2\.19\/lib\.sh/);
+test('server/install-hermes.sh loads kit-bootstrap v2.20, the first version in which root never starts Hermes',()=>{
+  assert.match(read('server/install-hermes.sh'),/kit-bootstrap\/v2\.20\/lib\.sh/);
 });
 
 test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the tested-version file',()=>{
@@ -91,7 +91,7 @@ test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the teste
 });
 
 test('every kit-bootstrap pin that runs on a Mac, Linux or server is the same commit',()=>{
-  const pin='512cac77fc19432af1d03a2b50294eef54792c54';
+  const pin='a26a80e25a7a3def41a2369c9aabf48024a3281c';
   const pins={
     'server/install.sh':/^KB_PIN="([0-9a-f]{40})"$/m,
     'server/open-the-door.sh':/^KB_PIN="([0-9a-f]{40})"$/m,

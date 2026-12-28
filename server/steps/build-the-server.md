@@ -47,12 +47,26 @@ for a human reading along, or for finding which step broke.
    gateway is stopped while the log is read and started again after, because
    Telegram hands the log to one reader at a time. The token is never printed.
 
-5. **The gateway as a system service.** `hermes gateway install --system
-   --run-as-user ai --start-on-login --force`, through `kb_install_gateway`,
-   which then asks Hermes whether the service is RUNNING rather than trusting the
-   install command's exit status. It starts with the machine, no login needed,
-   and came back fourteen seconds after a reboot on the test server. There is
-   one system gateway per machine, named `hermes-gateway.service`.
+5. **The gateway as a system service.** `kb_install_gateway`, which never starts
+   Hermes as root: `ai` is the account that owns Hermes and can change every file
+   of it, so a Hermes started by root would run whatever `ai` had left there. The
+   account asks Hermes' own generator (`generate_systemd_unit(system=True,
+   run_as_user="ai")` in `hermes_cli/gateway.py`) for the text of the service file,
+   as `ai`, with no terminal of root's, no input, none of root's environment and a time
+   limit (`kb_as_account`). Root then treats that text as untrusted and checks it line
+   by line (`kb_gateway_unit_check`): only the sections and settings the generator
+   writes, `User=` and `Group=` exactly once and exactly `ai`, programs only from
+   `ai`'s own home or `/bin/kill`, no `+`, `!`, `@` or `:` in front of a program,
+   `StandardOutput` and `StandardError` only `journal`, no `EnvironmentFile`, no
+   continued lines, no control characters, at most 16 KB. Anything else is refused in
+   one sentence and nothing changes. Only then root writes
+   `/etc/systemd/system/hermes-gateway.service` (owner root, mode 0644, through a
+   temporary file in the same folder), reloads systemd, enables the service and
+   restarts it, and asks systemd, not Hermes, whether it runs. It starts with the
+   machine, no login needed, and came back fourteen seconds after a reboot on the test
+   server. A second run changes nothing. There is one system gateway per machine,
+   named `hermes-gateway.service`. A Hermes with no generator gets a service file root
+   writes itself with the same content.
 5b. **The agent cage** (added 2026-09-27). Downloads `agent-cage.sh` from
    `kit-bootstrap` at the tag `AGENT_CAGE_PIN` names, checks its SHA-256 against
    `AGENT_CAGE_SHA256` (both at the top of `install.sh`) and refuses to run a file
