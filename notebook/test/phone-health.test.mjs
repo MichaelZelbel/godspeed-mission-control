@@ -8,13 +8,13 @@ import net from 'node:net';
 import {EventEmitter} from 'node:events';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {Store,hash} from '../core/records/store.mjs';
+import {Store,hash,withFileLockAsync} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
 import {backup} from '../core/archives.mjs';
 import {createService,startupTrace} from '../server/main.mjs';
-import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE} from '../core/phone-health.mjs';
+import {tokenState,tokenDamaged,isUploadShape,appendRaw,encodeRawLine,parseRawLine,readRaw,acceptUpload,importFolder,buildDays,instantOf,pruneRaw,rawFolder,tokenFile,ensureToken,renewToken,tokenMatches,SOURCE,BODY_LIMIT} from '../core/phone-health.mjs';
 import {checkConnections,phoneProbe} from '../core/connection-check.mjs';
 import {addonDeadlines} from '../core/addon-deadlines.mjs';
 
@@ -31,6 +31,7 @@ const D='2026-11-04';
 // The receiver stamps an upload with the time it arrives. These uploads are dated D, so the server's clock is
 // frozen the day after, as the quiet-phone test below does; on the real date D falls out of the 30-day raw window.
 const UPLOAD_NOW='2026-11-05T12:00:00Z';
+const oversizedMessage='This upload is larger than 20 MB, so it was not kept. In Health Auto Export, turn on Summarize Data for this automation, or choose a shorter Date Range.';
 
 test('overlapping windows count each point once, and kJ becomes kcal',()=>{
  const store=setup(),steps=[[D+' 08:00:00 +0100',100],[D+' 09:00:00 +0100',200],[D+' 10:00:00 +0100',300]];
@@ -307,6 +308,7 @@ test('the receiver on a server: a wrong token stores nothing, the right one keep
  const body={data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',stepCount])])};
  assert.equal((await request(port,'/ingest/'+token,{method:'POST',body})).status,200);
  assert.equal(days(service.store)['2026-11-04 steps'],stepCount);
+ assert.deepEqual(readRaw(service.store.state,D).map(entry=>entry.data),[body.data]);
  if(process.platform!=='win32'){
   assert.equal(fs.statSync(raw).mode&0o777,0o700);
   for(const file of fs.readdirSync(raw))assert.equal(fs.statSync(path.join(raw,file)).mode&0o777,0o600);
@@ -440,12 +442,38 @@ test('a day of raw uploads is kept for 30 UTC calendar days after receipt and re
  assert.equal(files().length,0);
 });
 
-test('equal metric and date points from two sources are both counted in a summed metric',()=>{
+test('a summed minute adds sources from the same upload and replaces them together on the next upload',()=>{
  const point=(qty,source)=>({date:D+' 08:00:00 +0100',qty,source});
  const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone'),point(200,'Fictional Watch')]}])}]);
  assert.equal(built.get(D).get('steps'),300);
- const again=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone'),point(200,'Fictional Watch')]}])},{received_at:'2026-11-04T10:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone')]}])}]);
- assert.equal(again.get(D).get('steps'),300,'a re-sent point of one source still counts once');
+ const again=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(100,'Fictional Phone'),point(200,'Fictional Watch')]}])},{received_at:'2026-11-04T10:00:00Z',data:upload([{name:'step_count',units:'count',data:[point(125,'Fictional Phone')]}])}]);
+ assert.equal(again.get(D).get('steps'),125);
+});
+
+test('a later full phone upload replaces overlapping minutes even when the source label changes',()=>{
+ const day='2026-12-19',energy=(...points)=>upload([metric('active_energy','kcal',...points)]);
+ const point=(time,qty,source)=>[day+' '+time+':00 +0100',qty,{source}];
+ const early={received_at:day+'T03:17:00Z',data:energy(point('00:47',10,'iPhone'))};
+ const later={received_at:day+'T22:19:00Z',data:energy(point('00:47',15,'iPhone|Watch'))};
+ assert.equal(buildDays([early,later]).get(day).get('active_kcal'),15);
+
+ const full={...later,data:energy(point('00:47',15,'iPhone|Watch'),point('00:48',3,'Watch'),point('00:48',2,'iPhone'))};
+ const expected=buildDays([full]).get(day);
+ assert.deepEqual(buildDays([early,full]).get(day),expected);
+ const live=setup(),imported=setup(),folder=tmp('godspeed-phone-overlap-');
+ for(const line of [early,full])acceptUpload(live,line.data,{now:at(line.received_at)});
+ fs.writeFileSync(path.join(folder,'overlap.jsonl'),[full,early].map(line=>JSON.stringify(line)).join('\n')+'\n');
+ importFolder(imported,folder,{now:at(full.received_at)});
+ assert.deepEqual(days(live),{[day+' active_kcal']:20});
+ assert.deepEqual(days(imported),days(live));
+});
+
+test('a summed minute uses the timestamp offset to distinguish the repeated hour',()=>{
+ const day='2026-10-25';
+ const first=upload([metric('step_count','count',[day+' 02:30:00 +0200',10])]);
+ const second=upload([metric('step_count','count',[day+' 02:30:00 +0100',20])]);
+ const correction=upload([metric('step_count','count',[day+' 01:30:00Z',25,{source:'Watch'}])]);
+ assert.equal(build(first,second,correction).get(day).get('steps'),35);
 });
 
 test('an import whose records cannot be written keeps none of its raw lines, and leaves the lines it found alone',()=>{
@@ -708,7 +736,33 @@ test('against a real local peer that stops reading and then closes, a writer tha
  assert.equal(blocked,true,'it really did backpressure first');
 });
 
-test('an oversized upload whose body never ends gets a real 413 with Connection: close, the peer is closed, and the service shuts down',async t=>{
+test('an oversized declared length is refused with no body sent, and a wrong token still gets 404',async t=>{
+ const root=serverRoot('godspeed-phone-length-'),service=await createService({root,port:0,webPort:0});
+ t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim();
+ const headOnly=address=>new Promise((resolve,reject)=>{
+  const req=http.request({host:'127.0.0.1',port:service.address.port,path:'/ingest/'+address,method:'POST',
+   headers:{'Content-Length':BODY_LIMIT+1}},res=>{
+   let text='';
+   res.setEncoding('utf8');
+   res.on('data',chunk=>{text+=chunk;});
+   res.on('error',reject);
+   res.on('end',()=>{req.destroy();resolve({status:res.statusCode,connection:res.headers.connection,text});});
+  });
+  const timer=setTimeout(()=>req.destroy(new Error('No response to the request headers alone')),2000);
+  req.once('close',()=>clearTimeout(timer));
+  req.on('error',reject);
+  req.flushHeaders();
+ });
+ const oversized=await headOnly(token);
+ assert.equal(oversized.status,413);
+ assert.equal(oversized.connection,'close');
+ assert.deepEqual(JSON.parse(oversized.text),{error:oversizedMessage});
+ assert.equal((await headOnly(token.slice(1))).status,404);
+ assert.equal(fs.existsSync(rawFolder(service.store.state)),false,'nothing was kept');
+});
+
+test('an oversized chunked upload whose body never ends gets a real 413 with Connection: close, the peer is closed, and the service shuts down',async t=>{
  const root=serverRoot('godspeed-phone-oversize-'),service=await createService({root,port:0,webPort:0});
  const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),socket=net.connect(service.address.port,'127.0.0.1');
  let received='',closed=false,closedService=false;
@@ -716,20 +770,21 @@ test('an oversized upload whose body never ends gets a real 413 with Connection:
  const until=async(condition,what,ms=15000)=>{const end=Date.now()+ms;while(!condition()){if(Date.now()>end)throw new Error('timed out waiting for '+what);await new Promise(r=>setTimeout(r,20));}};
  try{
   await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
-  // Valid headers that promise more than the limit, then a little over the limit, and never the rest.
-  socket.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: '+(40*1024*1024)+'\r\n\r\n');
-  const chunk=Buffer.alloc(64*1024,'x');
+  // Send a little over the limit without declaring a length or finishing the chunked body.
+  socket.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n');
+  const payloadSize=64*1024;
+  const chunk=Buffer.from(payloadSize.toString(16)+'\r\n'+'x'.repeat(payloadSize)+'\r\n');
   let sent=0;
   while(!received.includes('\r\n\r\n')&&sent<22*1024*1024&&!closed){
    await writeOrClose(socket,chunk);
-   sent+=chunk.length;
+   sent+=payloadSize;
   }
   await until(()=>received.includes('\r\n\r\n'),'the answer to the oversized upload');
   const [head]=received.split('\r\n\r\n');
   assert.match(head,/^HTTP\/1\.1 413 /,'a real 413 answer, not a reset');
   assert.match(head,/^connection: close$/mi,'the answer says the connection ends');
-  await until(()=>/"error":"Too large"/.test(received),'the answer body');
-  assert.ok(sent>=20*1024*1024&&sent<40*1024*1024,'it answered after the limit and before the body was complete');
+  await until(()=>received.includes(JSON.stringify({error:oversizedMessage})),'the answer body');
+  assert.ok(sent>BODY_LIMIT,'it answered after the limit and before the body was complete');
   await until(()=>closed,'the server to close its side');
   assert.equal(service.store.list('health_observations').length,0);
   assert.equal(fs.existsSync(rawFolder(service.store.state)),false,'nothing was kept');
@@ -741,4 +796,113 @@ test('an oversized upload whose body never ends gets a real 413 with Connection:
   if(!closedService)await within(service.close().catch(()=>{}),3000);
   fs.rmSync(root,{recursive:true,force:true});
  }
+});
+
+// What the first version of this test proved and #1641 gave up: with a LENGTH declared (not chunked), the server
+// itself closes the connection of an unfinished upload, and can shut down while that client is still open.
+test('an oversized upload with a declared length and an unfinished body: the server answers 413, closes its side, and shuts down with the client still open',async t=>{
+ const root=serverRoot('godspeed-phone-declared-'),service=await createService({root,port:0,webPort:0});
+ const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),socket=net.connect(service.address.port,'127.0.0.1');
+ let received='',closed=false,closedService=false;
+ socket.on('data',chunk=>{received+=chunk.toString('latin1');});socket.on('close',()=>{closed=true;});socket.on('error',()=>{});
+ const until=async(condition,what,ms=15000)=>{const end=Date.now()+ms;while(!condition()){if(Date.now()>end)throw new Error('timed out waiting for '+what);await new Promise(r=>setTimeout(r,20));}};
+ try{
+  await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
+  // Valid headers that promise more than the limit, then a first piece of the body, and never the rest. The client does not hang up.
+  socket.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: '+(40*1024*1024)+'\r\n\r\n');
+  socket.write(Buffer.alloc(64*1024,'x'));
+  await until(()=>received.includes('\r\n\r\n'),'the answer to the oversized upload');
+  const [head]=received.split('\r\n\r\n');
+  assert.match(head,/^HTTP\/1\.1 413 /,'a real 413 answer, not a reset');
+  assert.match(head,/^connection: close$/mi,'the answer says the connection ends');
+  await until(()=>received.includes(JSON.stringify({error:oversizedMessage})),'the answer body');
+  await until(()=>closed,'the server to close its side while the client waits');
+  assert.equal(service.store.list('health_observations').length,0);
+  assert.equal(fs.existsSync(rawFolder(service.store.state)),false,'nothing was kept');
+  // Shutdown with another unfinished upload still open: nothing may hold the service up.
+  const second=net.connect(service.address.port,'127.0.0.1');second.on('error',()=>{});
+  await new Promise(resolve=>second.once('connect',resolve));
+  second.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: '+(40*1024*1024)+'\r\n\r\n');
+  const stopped=await within(service.close(),5000);
+  closedService=stopped;second.destroy();
+  assert.equal(stopped,true,'the service shuts down: no connection is left open');
+ }finally{
+  socket.destroy();
+  if(!closedService)await within(service.close().catch(()=>{}),3000);
+  fs.rmSync(root,{recursive:true,force:true});
+ }
+});
+
+// Issue #1611: another program (the sync, a command, the backup) holds the writer lock for a moment.
+test('an upload that arrives while another program saves the workspace waits for it, and is told to retry when it stays busy',async t=>{
+ process.env.GODSPEED_NOW=UPLOAD_NOW;const root=serverRoot('godspeed-phone-busy-'),service=await createService({root,port:0,webPort:0}),logged=[];
+ const originals={error:console.error,log:console.log,warn:console.warn};
+ for(const name of Object.keys(originals))console[name]=(...args)=>logged.push(args.join(' '));
+ t.after(async()=>{delete process.env.GODSPEED_NOW;Object.assign(console,originals);await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const port=service.address.port,token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),lock=path.join(service.store.state,'workspace.lock');
+ const body=steps=>({data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',steps])])});
+ // Held for 0.7 seconds: the upload waits and is kept.
+ const brief=withFileLockAsync(lock,()=>new Promise(resolve=>setTimeout(resolve,700)));await new Promise(resolve=>setTimeout(resolve,50));
+ const waited=await request(port,'/ingest/'+token,{method:'POST',body:body(111)});await brief;
+ assert.equal(waited.status,200);assert.equal(days(service.store)['2026-11-04 steps'],111);
+ // Held for longer than the receiver waits: 503 with Retry-After, nothing stored, nothing logged as lost.
+ const rawBefore=fs.readFileSync(path.join(rawFolder(service.store.state),UPLOAD_NOW.slice(0,10)+'.jsonl'),'utf8');
+ const long=withFileLockAsync(lock,()=>new Promise(resolve=>setTimeout(resolve,4500)));await new Promise(resolve=>setTimeout(resolve,50));
+ const refused=await fetch('http://127.0.0.1:'+port+'/ingest/'+token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body(222))});
+ assert.equal(refused.status,503);assert.equal(refused.headers.get('retry-after'),'3');
+ assert.match((await refused.json()).error,/try again in a few seconds/i);
+ await long;
+ assert.equal(fs.readFileSync(path.join(rawFolder(service.store.state),UPLOAD_NOW.slice(0,10)+'.jsonl'),'utf8'),rawBefore,'nothing was appended');
+ assert.equal(days(service.store)['2026-11-04 steps'],111);
+ assert.equal(logged.some(line=>/not kept/i.test(line)),false,'a busy workspace is not a lost upload');
+ assert.equal((await request(port,'/ingest/'+token,{method:'POST',body:body(333)})).status,200,'without contention it works as before');
+ assert.equal(days(service.store)['2026-11-04 steps'],333);
+});
+
+// Units (28 December 2026): a US phone sends pounds, inches and miles. They were kept as kg, cm and km.
+test('pounds, inches, miles and stones become kg, cm and km; a unit nobody knows is left out and said',()=>{
+ const us=upload([metric('weight_body_mass','lb',[D+' 08:00:00 +0100',165.3]),metric('lean_body_mass','lb',[D+' 08:00:00 +0100',130]),metric('waist_circumference','in',[D+' 08:00:00 +0100',34]),metric('walking_running_distance','mi',[D+' 08:00:00 +0100',5]),metric('body_fat_percentage','%',[D+' 08:00:00 +0100',21.5])]);
+ const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:us}]).get(D);
+ assert.equal(built.get('weight_kg'),74.98);assert.equal(built.get('lean_kg'),58.97);assert.equal(built.get('waist_cm'),86.36);assert.equal(built.get('distance_km'),8.05);assert.equal(built.get('body_fat_pct'),21.5);
+ assert.equal(buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric('weight_body_mass','st',[D+' 08:00:00 +0100',12])])}]).get(D).get('weight_kg'),76.2);
+ const same=upload([metric('weight_body_mass','kg',[D+' 08:00:00 +0100',70.5]),metric('waist_circumference','cm',[D+' 08:00:00 +0100',80]),metric('walking_running_distance','km',[D+' 08:00:00 +0100',3.5]),metric('dietary_energy','kcal',[D+' 08:00:00 +0100',500]),metric('protein','g',[D+' 08:00:00 +0100',30])]);
+ const kept=buildDays([{received_at:'2026-11-04T09:00:00Z',data:same}]).get(D);
+ assert.deepEqual([kept.get('weight_kg'),kept.get('waist_cm'),kept.get('distance_km'),kept.get('food_kcal'),kept.get('protein_g')],[70.5,80,3.5,500,30],'kg, cm, km, kcal and g stay as they are');
+ const none=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([{name:'weight_body_mass',data:[{date:D+' 08:00:00 +0100',qty:71,source:'Fictional Phone'}]}])}]).get(D);
+ assert.equal(none.get('weight_kg'),71,'a number with no unit behaves as before');
+ const odd=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric('weight_body_mass','furlongs',[D+' 08:00:00 +0100',12]),metric('step_count','count',[D+' 08:00:00 +0100',100])])}]);
+ assert.equal(odd.get(D).has('weight_kg'),false,'an unknown unit is not guessed');assert.equal(odd.get(D).get('steps'),100);
+ assert.deepEqual(odd.leftOut.map(x=>[x.what,x.units]),[['weight_body_mass','furlongs']]);
+});
+
+test('a run in miles is a run or a walk by its real pace, and the receiver says what it left out',()=>{
+ const run=(miles,minutes)=>buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([],[{name:'Running',start:D+' 07:00:00 +0100',duration:{qty:minutes,units:'min'},distance:{qty:miles,units:'mi'}}])}]).get(D);
+ const fast=run(3.1,28);assert.equal(fast.get('run_km'),4.99);assert.equal(fast.has('walk_km'),false,'9 minutes a mile is 5.6 minutes a kilometre: a run');
+ const slow=run(2,50);assert.equal(slow.get('walk_km'),3.22);assert.equal(slow.get('walk_min'),50);
+ const store=setup();
+ const result=acceptUpload(store,upload([metric('weight_body_mass','furlongs',[D+' 08:00:00 +0100',12]),metric('step_count','count',[D+' 08:00:00 +0100',100])],[{name:'Running',start:D+' 07:00:00 +0100',duration:{qty:30,units:'fortnights'},distance:{qty:5,units:'km'}}]),{now:at('2026-11-04T09:30:00Z')});
+ assert.deepEqual(result.left_out,[{metric:'weight_body_mass',units:'furlongs',points:1},{metric:'workout duration',units:'fortnights',points:1}]);
+ assert.equal(days(store)[D+' run_km'],5);assert.equal(Object.hasOwn(days(store),D+' run_min'),false,'the unknown duration is left out, the distance is kept');
+ assert.equal(acceptUpload(setup(),upload([metric('step_count','count',[D+' 08:00:00 +0100',100])]),{now:at('2026-11-04T09:30:00Z')}).left_out,undefined,'nothing to say when nothing was left out');
+});
+
+test('every summed and last-value metric is either converted by the unit table or named as unitless',async()=>{
+ const {PHONE_SUM_METRICS}=await import('../core/phone-health-columns.mjs'),{UNITLESS_METRICS}=await import('../core/phone-health.mjs');
+ const probes={weight_body_mass:'lb',lean_body_mass:'lb',waist_circumference:'in',walking_running_distance:'mi',active_energy:'kJ',basal_energy_burned:'kJ',dietary_energy:'kJ',protein:'oz',carbohydrates:'oz',total_fat:'oz'};
+ for(const name of [...Object.keys(PHONE_SUM_METRICS),'weight_body_mass','lean_body_mass','waist_circumference','body_fat_percentage']){
+  const converted=name in probes;assert.ok(converted||UNITLESS_METRICS.includes(name),name+' has no unit rule');
+  if(converted){const built=buildDays([{received_at:'2026-11-04T09:00:00Z',data:upload([metric(name,probes[name],[D+' 08:00:00 +0100',100])])}]).get(D),value=[...built.values()][0];assert.notEqual(value,100,name+' in '+probes[name]+' was converted');}
+ }
+});
+
+test('the newest upload decides a minute even when an older source label comes back in it (#1612)',()=>{
+ const day='2026-12-19',energy=(...points)=>upload([metric('active_energy','kcal',...points)]),point=(qty,source)=>[day+' 00:47:00 +0100',qty,{source}];
+ const line=(n,data)=>({received_at:day+'T0'+n+':00:00Z',data});
+ // iPhone, then iPhone|Watch, then iPhone again with a new value: the third upload alone is the answer.
+ assert.equal(buildDays([line(1,energy(point(10,'iPhone'))),line(2,energy(point(15,'iPhone|Watch'))),line(3,energy(point(12,'iPhone')))]).get(day).get('active_kcal'),12);
+ // Two minutes in different uploads are both kept; a later upload only replaces the minutes it carries.
+ const second=[day+' 00:48:00 +0100',4,{source:'iPhone'}];
+ assert.equal(buildDays([line(1,energy(point(10,'iPhone'),second)),line(2,energy(point(15,'iPhone|Watch')))]).get(day).get('active_kcal'),19);
+ // A later upload that carries no usable number for the minute does not erase the earlier one.
+ assert.equal(buildDays([line(1,energy(point(10,'iPhone'))),line(2,energy(point('not a number','iPhone|Watch')))]).get(day).get('active_kcal'),10);
 });

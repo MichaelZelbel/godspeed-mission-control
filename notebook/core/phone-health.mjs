@@ -4,6 +4,7 @@ import {hash,atomic} from './records/store.mjs';
 import {phoneFeedId} from './health-feed-id.mjs';
 import {PHONE_SOURCE,PHONE_VIA} from './health-inputs.mjs';
 import {PHONE_SUM_METRICS} from './phone-health-columns.mjs';
+import {convertUnit} from './units.mjs';
 import {addDays,zonedToUtc,now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 
 // A phone's health data (issue #214, 4 November 2026). The iPhone app Health Auto Export posts its
@@ -132,26 +133,30 @@ const round=n=>Math.round(n*100)/100;
 const number=value=>{const n=value===null||typeof value==='boolean'||typeof value==='string'&&value.trim()===''?NaN:Number(value);return Number.isFinite(n)?n:null;};
 const hhmm=text=>/^\d{2}:\d{2}$/.test(String(text).slice(11,16))?String(text).slice(11,16):null;
 
+// What each metric is kept in (units.mjs has the table). A count (steps, flights) or a percentage is not converted. A
+// number whose unit the table does not know is left out of the day, never guessed: it is noted (leftOut below) and
+// the receiver says so.
+const KEPT_IN={weight_body_mass:'kg',lean_body_mass:'kg',waist_circumference:'cm',walking_running_distance:'km',active_energy:'kcal',basal_energy_burned:'kcal',dietary_energy:'kcal',protein:'g',carbohydrates:'g',total_fat:'g'};
+export const UNITLESS_METRICS=Object.freeze(['step_count','flights_climbed','body_fat_percentage','sleep_analysis']);
+function quantityOf(name,units,point){const qty=number(point?.qty);if(qty===null)return null;return KEPT_IN[name]?convertUnit(qty,units,KEPT_IN[name]):qty;}
+// Minutes, or null for a unit that is not known. Without a unit a plain number is seconds and a quantity is minutes, as before.
 function minutesOf(duration){
- if(duration&&typeof duration==='object'){
-  const qty=number(duration.qty);if(qty===null)return 0;const units=String(duration.units||'min').toLowerCase();
-  return /^s(ec)?/.test(units)?qty/60:/^h/.test(units)?qty*60:qty;
- }
+ if(duration&&typeof duration==='object'){const qty=number(duration.qty);return qty===null?0:convertUnit(qty,duration.units,'min');}
  return (number(duration)??0)/60;
 }
 function kilometresOf(distance){
  const qty=number(distance?.qty);if(qty===null)return 0;
- return String(distance.units||'km').toLowerCase()==='m'?qty/1000:qty;
+ return convertUnit(qty,distance.units,'km');
 }
 
 // Whole-minute points keep the latest copy per metric, date and source. Sub-minute points retain
 // their metric-payload boundary so summed metrics can choose one coherent samples window.
 function pointsOf(uploads){
  const seen=new Map();let at=0,payload=0;
- for(const {data} of uploads)for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){const payloadAt=payload++;for(const point of Array.isArray(metric?.data)?metric.data:[]){
+ for(const [upload,{data}] of uploads.entries())for(const metric of Array.isArray(data?.metrics)?data.metrics:[]){const payloadAt=payload++;for(const point of Array.isArray(metric?.data)?metric.data:[]){
   const timestamp=timestampOf(point?.date);if(!timestamp)continue;
   const sample=timestamp.hms.slice(6)!=='00';
-  seen.set(JSON.stringify([metric.name,point.date,point.source,sample?payloadAt:null]),{name:metric.name,units:metric.units,point,day:timestamp.day,instant:timestamp.instant,hms:timestamp.hms,at:at++,payload:payloadAt});
+  seen.set(JSON.stringify([metric.name,point.date,point.source,sample?payloadAt:null]),{name:metric.name,units:metric.units,quantity:quantityOf(metric.name,metric.units,point),point,day:timestamp.day,instant:timestamp.instant,hms:timestamp.hms,at:at++,payload:payloadAt,upload});
  }}
  return [...seen.values()];
 }
@@ -165,7 +170,7 @@ function workoutsOf(uploads){
  return kept;
 }
 const later=(a,b)=>b.instant>a.instant||b.instant===a.instant&&b.at>a.at?b:a;
-const sumQuantity=p=>{const qty=number(p.point.qty);return qty===null?null:String(p.units).toLowerCase()==='kj'?qty/4.184:qty;};
+const sumQuantity=p=>p.quantity;
 function summedMetric(group){
  const payloads=new Map(),minute=[],samples=[];
  for(const point of group)(payloads.get(point.payload)||payloads.set(point.payload,[]).get(point.payload)).push(point);
@@ -173,12 +178,14 @@ function summedMetric(group){
  const byMinute=new Map();
  for(const p of minute.flat()){
   if(sumQuantity(p)===null)continue;
-  const key=p.hms.slice(0,5),kept=byMinute.get(key)||[];
+  const key=Math.floor(p.instant/60000),previous=byMinute.get(key);
+  if(previous&&previous.upload>p.upload)continue;
+  const kept=previous?.upload===p.upload?previous.points:[];
   const source=String(p.point.source||'');
-  if(source)byMinute.set(key,[...kept.filter(old=>String(old.point.source||'')),p]);
-  else if(!kept.some(old=>old.point.source))byMinute.set(key,[p]);
+  if(source)byMinute.set(key,{upload:p.upload,points:[...kept.filter(old=>String(old.point.source||'')),p]});
+  else if(!kept.some(old=>old.point.source))byMinute.set(key,{upload:p.upload,points:[p]});
  }
- const kept=[...byMinute.values()].flat(),perMinute=kept.reduce((sum,p)=>sum+sumQuantity(p),0);
+ const kept=[...byMinute.values()].flatMap(({points})=>points),perMinute=kept.reduce((sum,p)=>sum+sumQuantity(p),0);
  if(!samples.length)return kept.length?perMinute:null;
  const lastMinute=kept.length?Math.max(...kept.map(p=>p.instant)):-Infinity;
  const candidates=samples.map(points=>{
@@ -194,7 +201,9 @@ export function buildDays(uploads){
  const days=new Map(),dataUntil=new Map(),put=(day,metric,value)=>{if(!days.has(day))days.set(day,new Map());days.get(day).set(metric,typeof value==='number'?round(value):value);};
  const groups=new Map(),points=pointsOf(uploads);
  for(const p of points){const key=p.name+'\n'+p.day;(groups.get(key)||groups.set(key,[]).get(key)).push(p);}
- for(const point of points)if(point.name!=='sleep_analysis'&&number(point.point.qty)!==null&&Number.isFinite(point.instant)){
+ const leftOut=[];
+ for(const p of points)if(number(p.point.qty)!==null&&p.quantity===null)leftOut.push({what:p.name,units:p.units,day:p.day});
+ for(const point of points)if(point.name!=='sleep_analysis'&&point.quantity!==null&&Number.isFinite(point.instant)){
   const previous=dataUntil.get(point.day);if(!previous||later(previous,point)===point)dataUntil.set(point.day,point);
  }
  for(const group of groups.values()){
@@ -202,8 +211,8 @@ export function buildDays(uploads){
   if(PHONE_SUM_METRICS[name]){
    const sum=summedMetric(group);if(sum!==null)put(day,PHONE_SUM_METRICS[name],sum);
   }else if(LAST[name]){
-   const winner=group.filter(p=>number(p.point.qty)!==null).reduce((a,b)=>a?later(a,b):b,null);
-   if(winner)put(day,LAST[name],number(winner.point.qty));
+   const winner=group.filter(p=>p.quantity!==null).reduce((a,b)=>a?later(a,b):b,null);
+   if(winner)put(day,LAST[name],winner.quantity);
   }
  }
  // Sleep: the day's longest structured record, else the day's largest plain total.
@@ -220,17 +229,27 @@ export function buildDays(uploads){
  }
  const totals=new Map();
  for(const workout of workoutsOf(uploads).sort((a,b)=>(when(a.start)>when(b.start))-(when(a.start)<when(b.start)))){
-  const day=timestampOf(workout.start).day,minutes=minutesOf(workout.duration),km=kilometresOf(workout.distance),sum=totals.get(day)||totals.set(day,{}).get(day);
-  const add=(metric,value)=>{sum[metric]=(sum[metric]||0)+value;};
+  const day=timestampOf(workout.start).day,sum=totals.get(day)||totals.set(day,{}).get(day);
+  const minutes=minutesOf(workout.duration),km=kilometresOf(workout.distance);
+  // A duration or distance in a unit nobody knows is left out (null); the rest of the workout still counts.
+  if(minutes===null)leftOut.push({what:'workout duration',units:workout.duration.units,day});if(km===null)leftOut.push({what:'workout distance',units:workout.distance.units,day});
+  const add=(metric,value)=>{if(value!==null)sum[metric]=(sum[metric]||0)+value;};
   if(RUNS.has(String(workout.name).trim().toLowerCase())){
-   const walk=km>0&&minutes/km>=WALK_PACE;add(walk?'walk_km':'run_km',km);add(walk?'walk_min':'run_min',minutes);
+   const walk=km>0&&minutes!==null&&minutes/km>=WALK_PACE;add(walk?'walk_km':'run_km',km);add(walk?'walk_min':'run_min',minutes);
   }else{add('workout_min',minutes);(sum.types||=[]);if(!sum.types.includes(workout.name))sum.types.push(workout.name);}
  }
  for(const [day,{types,...numbers}] of totals){for(const [metric,value] of Object.entries(numbers))put(day,metric,value);if(types)put(day,'workout_types',types.join('+'));}
+ Object.defineProperty(days,'leftOut',{value:leftOut});
  Object.defineProperty(days,'dataUntil',{value:new Map([...dataUntil].map(([day,point])=>[day,point.hms]))});
  return days;
 }
 
+// What was left out of the given days because its unit is not known: [{metric, units, points}], most first.
+export function leftOutOf(built,days){
+ const wanted=new Set(days),counts=new Map();
+ for(const {what,units,day} of built.leftOut||[])if(wanted.has(day)){const key=JSON.stringify([String(what).slice(0,40),String(units).slice(0,40)]);counts.set(key,(counts.get(key)||0)+1);}
+ return [...counts].map(([key,points])=>{const [metric,units]=JSON.parse(key);return {metric,units,points};}).sort((a,b)=>b.points-a.points||a.metric.localeCompare(b.metric));
+}
 // Writes the built days as day records. A day whose raw files may be gone (a point dated D reaches
 // the notebook in a file of UTC day D-1 or later, and those still exist for the last KEEP_DAYS-1
 // days) keeps the records it has: a rebuild may add a metric there, never change or lose one.
@@ -262,23 +281,24 @@ function rebuild(store,touched,{now}){
  if(!touched.length)return {days:[],written:0};
  const wanted=new Set(touched),built=buildDays(readRaw(store.state,addDays(touched[0],-1)));
  for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
- return {days:touched,...writeDays(store,built,{now})};
+ const left_out=leftOutOf(built,touched);
+ return {days:touched,...writeDays(store,built,{now}),...(left_out.length?{left_out}:{})};
 }
 
-export function acceptUpload(store,data,{now=clockNow()}={}){
- return store.withLock(()=>{
-  const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
-  // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
-  try{
-   pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
-   try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
-   return result;
-  }catch(error){
-   if(error.retained)throw error;
-   try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
-   throw error;
-  }
- });
+// The receiver waits for the writer itself (server/main.mjs, withLockAsync) and calls this with the lock already held.
+export const acceptUpload=(store,data,options)=>store.withLock(()=>acceptUploadUnderLock(store,data,options));
+export function acceptUploadUnderLock(store,data,{now=clockNow()}={}){
+ const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
+ // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
+ try{
+  pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
+  try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
+  return result;
+ }catch(error){
+  if(error.retained)throw error;
+  try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+  throw error;
+ }
 }
 
 // One-time import of another receiver's lines: {received_at, remote, data}, one JSON per line.
@@ -302,7 +322,8 @@ export function importFolder(store,folder,{now=clockNow()}={}){
    }
    const touched=[...new Set(lines.flatMap(l=>touchedDays(l.data)))].sort(),wanted=new Set(touched),built=buildDays(inReceiveOrder([...pool.values()]));
    for(const day of [...built.keys()])if(!wanted.has(day))built.delete(day);
-   return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now})};
+   const left_out=leftOutOf(built,touched);
+   return {lines:total,skipped,days:touched.length,...writeDays(store,built,{now}),...(left_out.length?{left_out}:{})};
   }catch(error){
    try{for(const undo of undos.reverse())undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
    throw error;
