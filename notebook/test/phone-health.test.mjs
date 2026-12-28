@@ -772,6 +772,41 @@ test('an oversized chunked upload whose body never ends gets a real 413 with Con
  }
 });
 
+// What the first version of this test proved and #1641 gave up: with a LENGTH declared (not chunked), the server
+// itself closes the connection of an unfinished upload, and can shut down while that client is still open.
+test('an oversized upload with a declared length and an unfinished body: the server answers 413, closes its side, and shuts down with the client still open',async t=>{
+ const root=serverRoot('godspeed-phone-declared-'),service=await createService({root,port:0,webPort:0});
+ const token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),socket=net.connect(service.address.port,'127.0.0.1');
+ let received='',closed=false,closedService=false;
+ socket.on('data',chunk=>{received+=chunk.toString('latin1');});socket.on('close',()=>{closed=true;});socket.on('error',()=>{});
+ const until=async(condition,what,ms=15000)=>{const end=Date.now()+ms;while(!condition()){if(Date.now()>end)throw new Error('timed out waiting for '+what);await new Promise(r=>setTimeout(r,20));}};
+ try{
+  await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('error',reject);});
+  // Valid headers that promise more than the limit, then a first piece of the body, and never the rest. The client does not hang up.
+  socket.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: '+(40*1024*1024)+'\r\n\r\n');
+  socket.write(Buffer.alloc(64*1024,'x'));
+  await until(()=>received.includes('\r\n\r\n'),'the answer to the oversized upload');
+  const [head]=received.split('\r\n\r\n');
+  assert.match(head,/^HTTP\/1\.1 413 /,'a real 413 answer, not a reset');
+  assert.match(head,/^connection: close$/mi,'the answer says the connection ends');
+  await until(()=>received.includes(JSON.stringify({error:oversizedMessage})),'the answer body');
+  await until(()=>closed,'the server to close its side while the client waits');
+  assert.equal(service.store.list('health_observations').length,0);
+  assert.equal(fs.existsSync(rawFolder(service.store.state)),false,'nothing was kept');
+  // Shutdown with another unfinished upload still open: nothing may hold the service up.
+  const second=net.connect(service.address.port,'127.0.0.1');second.on('error',()=>{});
+  await new Promise(resolve=>second.once('connect',resolve));
+  second.write('POST /ingest/'+token+' HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: '+(40*1024*1024)+'\r\n\r\n');
+  const stopped=await within(service.close(),5000);
+  closedService=stopped;second.destroy();
+  assert.equal(stopped,true,'the service shuts down: no connection is left open');
+ }finally{
+  socket.destroy();
+  if(!closedService)await within(service.close().catch(()=>{}),3000);
+  fs.rmSync(root,{recursive:true,force:true});
+ }
+});
+
 // Units (28 December 2026): a US phone sends pounds, inches and miles. They were kept as kg, cm and km.
 test('pounds, inches, miles and stones become kg, cm and km; a unit nobody knows is left out and said',()=>{
  const us=upload([metric('weight_body_mass','lb',[D+' 08:00:00 +0100',165.3]),metric('lean_body_mass','lb',[D+' 08:00:00 +0100',130]),metric('waist_circumference','in',[D+' 08:00:00 +0100',34]),metric('walking_running_distance','mi',[D+' 08:00:00 +0100',5]),metric('body_fat_percentage','%',[D+' 08:00:00 +0100',21.5])]);

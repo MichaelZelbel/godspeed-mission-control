@@ -386,9 +386,31 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // A file is opened before the reply starts, so a missing one is a 404, and a
   // read that fails halfway ends that one reply. Until 6 October 2026 either
   // stopped the whole server (an 'error' nobody listened for).
+  // The phone's upload, read to its limit. Unlike body(), a body over the limit does not destroy the connection (a
+  // for-await loop that throws does, and the phone then gets no answer at all, which on Windows is every time): what is
+  // over the limit is dropped as it arrives, and rejectOversizedPhoneUpload answers and ends the connection.
+  function phoneUploadBody(req, limit) {
+    return new Promise((resolve, reject) => {
+      let size = 0, finished = false; const chunks = [];
+      req.on('data', chunk => { if (finished) return; size += chunk.length; if (size > limit) { finished = true; chunks.length = 0; return reject(new Error('Request is too large')); } chunks.push(chunk); });
+      req.once('end', () => { if (!finished) { finished = true; resolve(Buffer.concat(chunks)); } });
+      req.once('error', error => { if (!finished) { finished = true; reject(error); } });
+      req.once('aborted', () => { if (!finished) { finished = true; reject(new Error('The upload was cut off')); } });
+    });
+  }
   function rejectOversizedPhoneUpload(req, res) {
-    // Close after sending the answer so the unfinished upload cannot hold the server open.
-    res.once('finish', () => req.socket?.destroy());
+    // The answer goes out, then the connection ends, so the unfinished upload cannot hold the server open. The phone
+    // is still sending, and Node closes a connection after a "Connection: close" answer at once: with unread bytes in
+    // it that is a reset, and the phone never reads the answer (on Windows it never does). So this socket is only
+    // half-closed after the answer, what arrives is read and thrown away, and it is destroyed after two seconds.
+    const socket = req.socket;
+    if (socket) socket.destroySoon = () => socket.end();
+    res.once('finish', () => {
+      if (!socket) return;
+      req.resume();
+      const timer = setTimeout(() => socket.destroy(), 2000); timer.unref?.();
+      socket.once('close', () => clearTimeout(timer));
+    });
     return send(res, 413, {
       error: 'This upload is larger than 20 MB, so it was not kept. In Health Auto Export, turn on Summarize Data for this automation, or choose a shorter Date Range.',
     }, {Connection: 'close'});
@@ -595,7 +617,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(Number(req.headers['content-length'])>UPLOAD_LIMIT)return rejectOversizedPhoneUpload(req,res);
           if(menerioImport.mutating)return send(res,503,{error:'Try again soon'});
           let upload;
-          try{upload=JSON.parse(await body(req,UPLOAD_LIMIT));}
+          try{upload=JSON.parse(await phoneUploadBody(req,UPLOAD_LIMIT));}
           catch(error){
             if(error.message==='Request is too large')return rejectOversizedPhoneUpload(req,res);
             return send(res,400,{error:'Not JSON'});
