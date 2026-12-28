@@ -22,10 +22,14 @@ HOMEDIR="${HOME:-}"
 # exists only in the shells of Windows, and the C:/ form it gives works in sh there too.
 winpath() { if [ -n "$1" ] && command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
 HOMEDIR="$(winpath "$HOMEDIR")"
+# The few helpers the mc-* programs share live in mc-lib.sh, beside this program.
+MC_LIB="$(cd "$(dirname "$0")" && pwd)/mc-lib.sh"
+[ -r "$MC_LIB" ] || exit 0
+. "$MC_LIB"
 
 GODSPEED="${1:-}"
 if [ -z "$GODSPEED" ] && [ -r "$HOMEDIR/.godspeed/device.env" ]; then
-  GODSPEED="$(sed -n 's/^[[:space:]]*GODSPEED_DIR=//p' "$HOMEDIR/.godspeed/device.env" | head -1)"
+  GODSPEED="$(mc_env_value "$HOMEDIR/.godspeed/device.env" GODSPEED_DIR)"
 fi
 GODSPEED="$(winpath "$GODSPEED")"
 [ -n "$GODSPEED" ] && [ -d "$GODSPEED" ] || exit 0
@@ -36,5 +40,5 @@ STORE="$GODSPEED/secrets/mc-secrets.env.age"
 command -v age >/dev/null 2>&1 || exit 0
 
 age -d -i "$KEY" "$STORE" 2>/dev/null \
-  | sed -n "s/^\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)$/export \1='\2'/p"
+  | mc_shell_exports
 exit 0

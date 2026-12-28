@@ -88,7 +88,7 @@ fi
 mkdir -p "$W/home-nomirror/.godspeed" "$W/mc-nomirror" "$W/bin-nomirror"
 printf 'GODSPEED_DIR=%s
 ' "$W/mc-nomirror" > "$W/home-nomirror/.godspeed/device.env"
-cp "$HERE/mc-notebook-sync" "$W/bin-nomirror/mc-notebook-sync"
+cp "$HERE/mc-notebook-sync" "$HERE/mc-lib.sh" "$W/bin-nomirror/"
 printf 'print("UP RAN")
 ' > "$W/bin-nomirror/notebook-sync.py"
 rc=0; out="$(HOME="$W/home-nomirror" USERPROFILE="$W/home-nomirror" GODSPEED_NOTEBOOK_MIRROR="" MENERIO_API_KEY="test-key" sh "$W/bin-nomirror/mc-notebook-sync" --verbose 2>&1)" || rc=$?
@@ -448,6 +448,37 @@ GUARDEOF
 )"
 echo "$guard" | grep -q "^MASS 0$"   && ok "a cache that no longer matches the folder throws nothing away"   || bad "the mass-trash guard did not hold" "$guard"
 echo "$guard" | grep -q "^FEW 2$"   && ok "two deleted files still retire their two notes"   || bad "ordinary deletions stopped working" "$guard"
+
+# The guard must hold in run_sync too: the loop that really calls the notebook may only
+# throw away what the plan names.
+rs="$("$PY" - "$HERE/notebook-sync.py" <<'RSEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ns", sys.argv[1])
+ns = importlib.util.module_from_spec(spec); spec.loader.exec_module(ns)
+
+class Notebook:
+    def __init__(self): self.trashed = []
+    def trash_note(self, note_id): self.trashed.append(note_id)
+
+many = {"observations/gone%d.md" % i: {"note_id": "n%d" % i, "hash": "h",
+        "folder": "godspeed/observations"} for i in range(100)}
+book = Notebook()
+new_state = ns.run_sync([], dict(many), book, apply=True)
+print("MASS", len(book.trashed), len(new_state))
+
+docs = [ns.Document(doc_id="observations/o%d.md" % i, title="o%d" % i, body="b",
+                    source_path="observations/o%d.md" % i) for i in range(97)]
+few = {d.doc_id: {"note_id": "k%d" % i, "hash": ns.content_hash(ns.build_note_body(d)),
+                  "folder": ns.folder_for(d.source_path)} for i, d in enumerate(docs)}
+few["observations/deleted-1.md"] = {"note_id": "x1", "hash": "h", "folder": "godspeed/observations"}
+few["observations/deleted-2.md"] = {"note_id": "x2", "hash": "h", "folder": "godspeed/observations"}
+book = Notebook()
+new_state = ns.run_sync(docs, few, book, apply=True)
+print("FEW", sorted(book.trashed), len(new_state))
+RSEOF
+)"
+echo "$rs" | grep -q "^MASS 0 100$" && ok "run_sync throws nothing away when the guard refuses" || bad "run_sync trashed notes the guard had refused to trash" "$rs"
+echo "$rs" | grep -q "^FEW \['x1', 'x2'\] 97$" && ok "run_sync still retires exactly the two deleted files" || bad "run_sync did not retire the planned notes" "$rs"
 
 # ---- many resends ask the notebook first ----------------------------------------------
 # Every computer keeps its own record of what it last sent. When one line of the note

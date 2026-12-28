@@ -72,6 +72,10 @@ done
 # and an assistant told to work in /c/... looks in C:\c\.... cygpath exists only in the shells of
 # Windows, and the C:/ form it gives works in bash there too.
 winpath() { if [ -n "$1" ] && command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+# The few helpers the mc-* programs share live in mc-lib.sh, beside this program.
+MC_LIB="$(cd "$(dirname "$0")" && pwd)/mc-lib.sh"
+[ -r "$MC_LIB" ] || { echo "mc-run: mc-lib.sh is missing next to this program, so it cannot start. Install the kit again." >&2; exit 2; }
+. "$MC_LIB"
 
 # WHERE IS MY GODSPEED? The same three answers the rest of these programs give, in the same order, so
 # that two programs can never disagree about which folder they are working on.
@@ -85,7 +89,7 @@ if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
   done
 fi
 if [ -z "$GODSPEED" ] && [ -r "$HOME/.godspeed/device.env" ]; then
-  GODSPEED="$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)\{0,1\}GODSPEED_DIR=//p' "$HOME/.godspeed/device.env" | tail -1 | tr -d '"'"'"' ' | tr -d '\r')"
+  GODSPEED="$(mc_env_value "$HOME/.godspeed/device.env" GODSPEED_DIR)"
 fi
 if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
   echo "mc-run: I could not find your mission control. Run this inside it, or pass --godspeed /path/to/godspeed." >&2
@@ -118,7 +122,7 @@ SKILL_FILE="$(skill_file "$SKILL")" || {
 RUNNER="${GODSPEED_RUNNER:-}"
 for f in "$GODSPEED/scripts/config/mc-runner.env" "$HOME/.godspeed/device.env"; do
   [ -n "$RUNNER" ] && break
-  [ -r "$f" ] && RUNNER="$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)\{0,1\}GODSPEED_RUNNER=//p' "$f" | tail -1 | tr -d '"'"'"' ' | tr -d '\r')"
+  [ -r "$f" ] && RUNNER="$(mc_env_value "$f" GODSPEED_RUNNER)"
 done
 if [ -z "$RUNNER" ]; then
   for c in hermes claude codex; do command -v "$c" >/dev/null 2>&1 && { RUNNER="$c"; break; }; done

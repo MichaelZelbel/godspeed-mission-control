@@ -1295,6 +1295,29 @@ FAKE
   node "$HERE/test-unattended-git.js" >/dev/null 2>"$R90/ug.err" \
     && ok "90e every git call in tools/ and notebook/ goes through the helper, and the helper holds" \
     || bad "90e test-unattended-git.js failed" "$(head -20 "$R90/ug.err")"
+
+  # 91. A rebase the person is in the middle of is theirs. The harvest must neither pull into it nor
+  #     abort it (before: its pull failed, and it then ran `git rebase --abort` on the person's rebase).
+  R91="$W/midrebase91"; mkdir -p "$R91/home/.godspeed" "$R91/home/.claude/projects/p" "$R91/mc/prompts/archive"
+  cp "$J7" "$R91/home/.claude/projects/p/s.jsonl"
+  printf 'GODSPEED_PROMPT_SOURCES=claude\n' > "$R91/home/.godspeed/device.env"
+  g91() { git -C "$R91/mc" -c user.name=T -c user.email=t@example.com "$@"; }
+  git init -q --bare "$R91/backup.git"
+  git -C "$R91/mc" init -q -b main
+  printf 'one\n' > "$R91/mc/a.txt"; g91 add a.txt; g91 commit -q -m first
+  g91 remote add origin "$R91/backup.git"; g91 push -q origin main 2>/dev/null
+  g91 checkout -q -b topic; printf 'topic\n' > "$R91/mc/a.txt"; g91 commit -q -am topic
+  g91 checkout -q main; printf 'main\n' > "$R91/mc/a.txt"; g91 commit -q -am main
+  g91 checkout -q topic; g91 rebase main >/dev/null 2>&1
+  if [ -d "$R91/mc/.git/rebase-merge" ] || [ -d "$R91/mc/.git/rebase-apply" ]; then
+    O91="$( export HOME="$R91/home" USERPROFILE="$R91/home" GODSPEED_HOME="$R91/home" GODSPEED_DIR="$R91/mc" GODSPEED_MACHINE=midrebase
+      node "$HERE/prompt-harvest.js" --verbose 2>&1 )"; RC91=$?
+    { [ -d "$R91/mc/.git/rebase-merge" ] || [ -d "$R91/mc/.git/rebase-apply" ]; } && [ "$RC91" -eq 0 ] \
+      && ok "91 a rebase the person is in the middle of is left alone by the harvest" \
+      || bad "91 the harvest aborted or broke the person's rebase" "rc=$RC91 $O91"
+  else
+    bad "91 the test could not start a rebase that stops on a conflict"
+  fi
 else
   echo "  --   83-88 skipped: node is not on this machine"
 fi

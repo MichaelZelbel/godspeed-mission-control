@@ -520,7 +520,31 @@ async function readDraft(c, draftId, wrap) {
 
 // ============================================================ building a message
 function encWord(s) { return /^[\x20-\x7e]*$/.test(s) ? s : "=?UTF-8?B?" + Buffer.from(s, "utf8").toString("base64") + "?="; }
-function addrList(v) { return [].concat(v || []).flatMap(x => String(x).split(",")).map(x => x.trim()).filter(Boolean); }
+// A list of addresses, as an array or as one text. The comma between two addresses splits them; a comma
+// inside a quoted name ("Miller, Ann" <ann@example.com>) or inside <...> does not. mc-mail-imap.js uses this too.
+function addrList(v) {
+  const out = [];
+  for (const text of [].concat(v || [])) {
+    let cur = "", quoted = false, angle = false;
+    const s = String(text);
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (quoted) {
+        cur += ch;
+        if (ch === "\\" && i + 1 < s.length) cur += s[++i];
+        else if (ch === '"') quoted = false;
+        continue;
+      }
+      if (ch === '"') quoted = true;
+      else if (ch === "<") angle = true;
+      else if (ch === ">") angle = false;
+      else if (ch === "," && !angle) { out.push(cur); cur = ""; continue; }
+      cur += ch;
+    }
+    out.push(cur);
+  }
+  return out.map(x => x.trim()).filter(Boolean);
+}
 function checkAddr(list, field) {
   for (const a of list) {
     const bare = (a.match(/<([^>]+)>/) || [null, a])[1].trim();
@@ -947,5 +971,5 @@ async function status() {
   }
 }
 
-module.exports = { findAge, readDeviceEnv, shareStore, findGodspeed, credentials, state, attachment, openBrowser, search, headerSearch, read, briefRead, draft, listDrafts, proposeSend, approve, reject, pending, tidy, connect, disconnect, status,
+module.exports = { addrList, findAge, readDeviceEnv, shareStore, findGodspeed, credentials, state, attachment, openBrowser, search, headerSearch, read, briefRead, draft, listDrafts, proposeSend, approve, reject, pending, tidy, connect, disconnect, status,
   authorize, writeStore, readStore, storePaths, readyAge, adoptOldHome, buildRaw, SCOPE_READ, SCOPE_COMPOSE };

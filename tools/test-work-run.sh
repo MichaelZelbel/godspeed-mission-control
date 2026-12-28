@@ -21,7 +21,7 @@ trap 'rm -rf "$TMP" "$OUTSIDE" "$TEST_GUARD_HOME"' EXIT
 mkdir -p "$TMP/rules" "$TMP/bin" "$TMP/goals/playbooks" "$TMP/skills/work-item" "$TMP/skills/work-result-review" "$TMP/research"
 : > "$TMP/AGENTS.md"
 printf 'receipt\n' > "$TMP/rules/machine-words.txt"
-for f in work.js run-log-folders.js goals.js mc-cards.js mc-work-run check-written.js; do cp "$HERE/$f" "$TMP/bin/"; done
+for f in work.js run-log-folders.js goals.js mc-cards.js mc-work-run check-written.js mc-lib.sh; do cp "$HERE/$f" "$TMP/bin/"; done
 cp "$HERE/../starter-godspeed/skills/work-item/SKILL.md" "$TMP/skills/work-item/SKILL.md"
 cp "$HERE/../starter-godspeed/skills/work-result-review/SKILL.md" "$TMP/skills/work-result-review/SKILL.md"
 chmod +x "$TMP/bin/mc-work-run"
@@ -291,6 +291,13 @@ if command -v git >/dev/null 2>&1; then
   contains "a program the item repaired is saved with the run" "$(git -C "$TMP" show --stat --format= HEAD 2>/dev/null)" "tool.sh"
   missing "  and a file that was already changed before the run is left alone" "$(git -C "$TMP" show --stat --format= HEAD 2>/dev/null)" "already-dirty.txt"
 
+  # A file the item made, with an umlaut and a space in its name, is saved under its real name (git writes such
+  # a name as a quoted escape unless it is asked for -z; the run then looked for a file that does not exist).
+  hw file --learn "Does the runner save a file with an umlaut in its name?" --path research/umlaut.md --check "$NODE $TMP/bin/check-written.js research/umlaut.md --min-words 50" --key umlaut --source test >/dev/null
+  UID1="$(grep -l 'KEY: umlaut' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
+  OUT="$(FAKE_TOUCH="Prüfung Übersicht.sh" run --only "$UID1" 2>&1)"
+  contains "a program with an umlaut and a space in its name, made by the item, is saved with the run" "$(git -C "$TMP" -c core.quotepath=off show --stat --format= HEAD 2>/dev/null)" "Prüfung Übersicht.sh"
+
   # The file an item named is committed by the name mc-work reads in its DONE WHEN (#571), not by a
   # pattern of the runner's own that missed backslashes and cut a path at a space. ideas/ is not a
   # folder the run adds whole, so only the item's own name can bring these files in.
@@ -336,6 +343,26 @@ if command -v git >/dev/null 2>&1; then
   contains "  an edit by the item is still saved" "$(git -C "$TMP" log -3 --name-only --format=)" "tool.sh"
   missing "  and what someone else staged is not swept into the commit" "$(git -C "$TMP" log -3 --name-only --format=)" "stray.txt"
   rm -rf "$SYNCSRC"
+
+  # --- a rebase the person is in the middle of is theirs (2026-12-28) ----------------------------------------------
+  # Before, the run's pull failed inside the person's rebase and the run then aborted that rebase.
+  git init -q --bare "$OUTSIDE/backup.git"
+  MAIN="$(git -C "$TMP" rev-parse --abbrev-ref HEAD)"
+  ( cd "$TMP" && git remote add origin "$OUTSIDE/backup.git" && git push -q origin "$MAIN" \
+    && git checkout -q -b topic && printf 'topic\n' > clash.txt && git add clash.txt && git commit -q -m topic \
+    && git checkout -q "$MAIN" && printf 'main\n' > clash.txt && git add clash.txt && git commit -q -m main \
+    && git checkout -q topic && { git rebase --autostash "$MAIN" >/dev/null 2>&1 || true; } ) >/dev/null 2>&1
+  hw file --learn "Does the runner leave a rebase alone?" --path research/mid-rebase.md --check "$NODE $TMP/bin/check-written.js research/mid-rebase.md --min-words 50" --key mid-rebase --source test >/dev/null
+  MRID="$(grep -l 'KEY: mid-rebase' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
+  if [ -d "$TMP/.git/rebase-merge" ] || [ -d "$TMP/.git/rebase-apply" ]; then
+    OUT="$(FAKE_TOUCH="tool.sh" run --only "$MRID" 2>&1)"
+    check "a rebase the person is in the middle of is still there after the run" \
+      "$([ -d "$TMP/.git/rebase-merge" ] || [ -d "$TMP/.git/rebase-apply" ] && echo yes || echo aborted)" "yes"
+    contains "  and the run says it did not pull" "$OUT" "I did not pull"
+  else
+    bad "the test could not start a rebase that stops on a conflict"
+  fi
+  git -C "$TMP" rebase --abort >/dev/null 2>&1; git -C "$TMP" checkout -q "$MAIN" >/dev/null 2>&1
 fi
 
 # --- a machine repair may reach outside the folder, keeping a copy first (2026-10-27) -----------------------------

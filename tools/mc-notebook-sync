@@ -43,6 +43,10 @@ HOMEDIR="${HOME:-}"
 # exists only in the shells of Windows, and the C:/ form it gives works in sh there too.
 winpath() { if [ -n "$1" ] && command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
 HOMEDIR="$(winpath "$HOMEDIR")"
+# The few helpers the mc-* programs share live in mc-lib.sh, beside this program.
+MC_LIB="$(cd "$(dirname "$0")" && pwd)/mc-lib.sh"
+[ -r "$MC_LIB" ] || { echo "mc-notebook-sync: mc-lib.sh is missing next to this program, so it cannot start. Install the kit again." >&2; exit 2; }
+. "$MC_LIB"
 
 LOG="$HOMEDIR/.godspeed/notebook-sync.log"
 mkdir -p "$HOMEDIR/.godspeed" 2>/dev/null || true
@@ -51,7 +55,7 @@ say() { [ -n "$VERBOSE" ] && echo "$*"; echo "$(date 2>/dev/null) $*" >> "$LOG" 
 # Where the mission control is was written down when this computer was joined, because a job started
 # by the schedule cannot look around and guess.
 if [ -z "$GODSPEED" ] && [ -r "$HOMEDIR/.godspeed/device.env" ]; then
-  GODSPEED="$(sed -n 's/^[[:space:]]*GODSPEED_DIR=//p' "$HOMEDIR/.godspeed/device.env" | head -1)"
+  GODSPEED="$(mc_env_value "$HOMEDIR/.godspeed/device.env" GODSPEED_DIR)"
 fi
 GODSPEED="$(winpath "$GODSPEED")"
 if [ -z "$GODSPEED" ] || [ ! -d "$GODSPEED" ]; then
@@ -105,9 +109,7 @@ BRANCH="$(git -C "$GODSPEED" symbolic-ref --quiet --short HEAD 2>/dev/null || tr
 if [ -n "$BRANCH" ] \
    && git -C "$GODSPEED" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
    && git -C "$GODSPEED" remote get-url origin >/dev/null 2>&1 \
-   && [ ! -e "$(git -C "$GODSPEED" rev-parse --git-path rebase-merge 2>/dev/null)" ] \
-   && [ ! -e "$(git -C "$GODSPEED" rev-parse --git-path rebase-apply 2>/dev/null)" ] \
-   && [ ! -e "$(git -C "$GODSPEED" rev-parse --git-path MERGE_HEAD 2>/dev/null)" ] \
+   && ! mc_git_busy "$GODSPEED" \
    && [ -z "$(git -C "$GODSPEED" status --porcelain 2>/dev/null)" ]; then
   PULL_OUT="$(GIT_TERMINAL_PROMPT=0 git -C "$GODSPEED" pull --rebase origin "$BRANCH" 2>&1)"
   PULL_RC=$?
@@ -126,7 +128,7 @@ fi
 KEY="${GODSPEED_AGE_KEY:-$HOMEDIR/.godspeed/age-key.txt}"
 STORE="$GODSPEED/secrets/mc-secrets.env.age"
 if [ -z "${MENERIO_API_KEY:-}" ] && [ -r "$KEY" ] && [ -f "$STORE" ] && command -v age >/dev/null 2>&1; then
-  eval "$(age -d -i "$KEY" "$STORE" 2>/dev/null | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=\(.*\)$/export \1='"'"'\2'"'"'/p')" 2>/dev/null || true
+  eval "$(age -d -i "$KEY" "$STORE" 2>/dev/null | mc_shell_exports)" 2>/dev/null || true
 fi
 if [ -z "${MENERIO_API_KEY:-}" ]; then
   say "no notebook is connected on this computer, nothing to do"

@@ -257,7 +257,7 @@ check "  said once" "$(grep -c 'not held' "$G2/routines/research/2026-10-20/summ
 # AN mc-run OLDER THAN mc-research cannot hold the night to its list; the summary says so instead of
 # staying silent. A copy of the tools whose mc-run binds the list but approves every edit (no dontAsk).
 OLD="$TMP/old"; mkdir -p "$OLD"
-cp "$HERE/mc-research" "$HERE/goals.js" "$HERE/mc-cards.js" "$HERE/check-research.js" "$OLD/"
+cp "$HERE/mc-research" "$HERE/mc-lib.sh" "$HERE/goals.js" "$HERE/mc-cards.js" "$HERE/check-research.js" "$OLD/"
 sed 's/dontAsk/oldMode/g' "$HERE/mc-run" > "$OLD/mc-run"
 export GODSPEED_TODAY=2026-10-21
 OUT="$(HOME="$TMP/home" PATH="$B2:$PATH" GODSPEED_RUNNER=claude bash "$OLD/mc-research" --godspeed "$G2" --date 2026-10-21 --only money 2>&1)"
@@ -358,7 +358,7 @@ night3() { # tools-folder date
 }
 # Before the fix: mc-research's plain paths, and an mc-run that passed them on as written.
 OLD3="$TMP/old3"; NEWRES="$TMP/newres"; NEWRUN="$TMP/newrun"; mkdir -p "$OLD3" "$NEWRES" "$NEWRUN"
-for d in "$OLD3" "$NEWRES" "$NEWRUN"; do cp "$HERE/goals.js" "$HERE/mc-cards.js" "$HERE/check-research.js" "$d/"; done
+for d in "$OLD3" "$NEWRES" "$NEWRUN"; do cp "$HERE/mc-lib.sh" "$HERE/goals.js" "$HERE/mc-cards.js" "$HERE/check-research.js" "$d/"; done
 sed 's#Edit(/goals/research/\*\*) Edit(/ideas/\*\*)#Edit(goals/research/**) Edit(ideas/**)#' "$HERE/mc-research" > "$OLD3/mc-research"
 sed '/^  anchor_rules$/d' "$HERE/mc-run" > "$OLD3/mc-run"
 grep -q 'Edit(goals/research/\*\*) Edit(ideas/\*\*)' "$OLD3/mc-research" && ! grep -q '^  anchor_rules$' "$OLD3/mc-run" \

@@ -628,8 +628,10 @@ def run_sync(docs: list, state: dict, client, apply: bool,
         except Exception as err:
             failures.append((doc.doc_id, str(err)))
 
-    seen = {doc.doc_id for doc in docs}
-    for doc_id in [k for k in new_state if k not in seen]:
+    # Only what the plan names may be thrown away. The plan has already passed the
+    # mass-trash guard; looking at the state again here would undo that guard.
+    to_trash = set(plan["trash"])
+    for doc_id in [k for k, v in new_state.items() if v.get("note_id") in to_trash]:
         try:
             client.trash_note(new_state[doc_id]["note_id"])
             del new_state[doc_id]

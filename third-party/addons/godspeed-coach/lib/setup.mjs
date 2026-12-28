@@ -8,6 +8,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as P from "./paths.mjs";
+import { gitEnv } from "./sync.mjs";
 import { loadSettings, saveSettings, settingsFile, validateSettings, setSetting, DEFAULTS } from "./settings.mjs";
 
 const PKG = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,7 +23,7 @@ const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { encoding: "utf8", shell: isWin, windowsHide: true, timeout: 120000, stdio: ["ignore", "pipe", "pipe"], ...opts });
   return { ...r, stdout: r.stdout || "", stderr: r.stderr || "" };
 };
-const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false });
+const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false, env: gitEnv() });
 
 const HOOK_MATCH = "godspeed-coach";
 export const TALK_JOB = "coach-talks";

@@ -105,6 +105,17 @@ function claude(make, rows, opts = {}) {
   check("claude: a new entry tracked by git at HEAD (arrived by pull) passes", allowed(c.first), JSON.stringify(c.first));
 }
 {
+  // git writes a non-ASCII name as a quoted escape unless asked for -z: a folder with an umlaut that
+  // arrived by pull was reported as new and unasked for.
+  const c = claude((root, g) => { fs.mkdirSync(path.join(root, "Prüfung Übersicht")); fs.writeFileSync(path.join(root, "Prüfung Übersicht", "x.md"), "x"); g("add", "."); g("commit", "-qm", "pulled"); },
+    [cUser("pull the latest")]);
+  check("claude: a new tracked folder with umlauts (arrived by pull) passes", allowed(c.first), JSON.stringify(c.first));
+}
+{
+  const c = claude((root) => fs.mkdirSync(path.join(root, "Prüfung Übersicht")), [cUser("tidy up")]);
+  check("claude: an untracked new folder with umlauts is still reported, under its real name", blocked(c.first) && c.first.reason.includes('"Prüfung Übersicht"'), JSON.stringify(c.first));
+}
+{
   const c = claude((root) => fs.mkdirSync(path.join(root, "garden")), [cUser("make a folder called `garden` at the top")]);
   check("claude: a new folder the person named in a message passes", allowed(c.first), JSON.stringify(c.first));
 }
