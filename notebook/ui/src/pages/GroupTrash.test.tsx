@@ -54,8 +54,11 @@ describe("a group moved to trash", { timeout: 30_000 }, () => {
     await waitFor(() => expect(toasts.success).toHaveBeenCalledWith("Group moved to trash", expect.objectContaining({ action: expect.objectContaining({ label: "Undo" }) })), WAIT);
     expect(fake.current.queries.find((q: RecordedQuery) => q.op === "update")?.payload).toEqual({ is_trashed: true });
     const options = toasts.success.mock.calls.find((c) => c[0] === "Group moved to trash")![1];
+    // The group's page is gone when Undo is pressed; the answer has to come all the same.
+    expect(await screen.findByText("Groups list", undefined, WAIT)).toBeVisible();
     options.action.onClick();
     await waitFor(() => expect(fake.current.queries.filter((q: RecordedQuery) => q.op === "update").at(-1)?.payload).toEqual({ is_trashed: false, archived_at: null }), WAIT);
+    await waitFor(() => expect(toasts.success.mock.calls.map((c) => c[0])).toContain("Group brought back"), WAIT);
   });
 
   it("is listed under Trash on Groups, with a button that brings it back", async () => {

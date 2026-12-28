@@ -58,7 +58,7 @@ export function useGroups() {
   });
 }
 
-// The groups moved to trash, newest first, for Groups, Trash: the way back from "Move group to trash".
+// The groups moved to trash, by name, for Groups, Trash: the way back from "Move group to trash".
 export function useTrashedGroups(enabled = true) {
   const { user } = useAuth();
 

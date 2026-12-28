@@ -182,7 +182,10 @@ export default function GroupDetail() {
                 <AlertDialogAction
                   onClick={() => trashGroup.mutate(group.id, { onSuccess: () => {
                     // Until 28 December 2026 there was no way back from here. Undo restores it at once; Groups, Trash lists it later.
-                    toast.success("Group moved to trash", { action: { label: "Undo", onClick: () => restoreGroup.mutate(group.id, { onSuccess: () => showToast.success("Group brought back") }) } });
+                    toast.success("Group moved to trash", { action: { label: "Undo", onClick: () => {
+                      // This page is gone by then, and a callback given to mutate dies with it; the promise does not. A refusal is said by the hook.
+                      restoreGroup.mutateAsync(group.id).then(() => showToast.success("Group brought back"), () => undefined);
+                    } } });
                     navigate("/dashboard/groups");
                   } })}
                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
