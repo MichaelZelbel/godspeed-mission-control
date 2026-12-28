@@ -98,3 +98,41 @@ test('the status line says the spending checks are off whenever they are saved o
  const bare=setup();assert.equal(spendGuardStatus(bare).provider_message,none);
  saveSpendGuardSettings(bare,{enabled:false});assert.equal(spendGuardStatus(bare).provider_message,off);assert.doesNotMatch(spendGuardStatus(bare).provider_message,/checked hourly|starts automatically/);
 });
+
+// 28 December 2026: the guard went silent when it was needed.
+const json=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+const refused=()=>new Response('{}',{status:403});
+test('a balance below zero is a balance: the spending is still judged and the low credit is told',async()=>{
+ const store=setup();connect(store);
+ const result=await runSpendGuard({store,fetcher:async url=>String(url).endsWith('/key')?json({data:{usage_daily:40}}):json({data:{total_credits:100,total_usage:100.5}})});
+ assert.deepEqual(result.notices,['daily-spend','low-balance']);
+ assert.equal(store.get('spend_guard_runs','latest').status,'ok');
+ assert.match(store.list('notifications').find(n=>/credit/.test(n.title)).body,/-\$0\.50/);
+});
+test('credit that cannot be read does not hide the spending, and the failure is told once a day',async()=>{
+ const store=setup();connect(store);let at=Date.parse('2026-12-28T10:00:00Z');
+ const fetcher=async url=>String(url).endsWith('/key')?json({data:{usage_daily:40}}):refused();
+ const first=await runSpendGuard({store,fetcher,now:()=>at});
+ assert.deepEqual(first.notices,['daily-spend','check-failed']);
+ assert.equal((await runSpendGuard({store,fetcher,now:()=>at+3600000})).notices.includes('check-failed'),false,'not again within the day');
+ assert.equal((await runSpendGuard({store,fetcher,now:()=>at+25*3600000})).notices.includes('check-failed'),true,'again the next day');
+});
+test('one key that fails does not hide what the other key spent',async()=>{
+ const store=setup();connect(store,'sk-fixture-a');atomic(path.join(store.state,'provider-backup.json'),'{}');
+ // the second key is held in the backup file
+ const {BACKUP_FILE}=await import('../core/backup-ai.mjs');
+ atomic(path.join(store.state,BACKUP_FILE),JSON.stringify({url:'https://openrouter.ai/api/v1/chat/completions',key:'sk-fixture-b',model:'fixture/model'}));
+ const fetcher=async(url,init)=>init.headers.Authorization.endsWith('-b')?refused():String(url).endsWith('/key')?json({data:{usage_daily:40}}):json({data:{balance:20}});
+ const result=await runSpendGuard({store,fetcher});
+ assert.ok(result.notices.includes('daily-spend'));
+});
+test('the day log still sees an over-limit reading after a later check failed',async()=>{
+ const {overSpendLimit}=await import('../core/day-log.mjs');
+ const store=setup();connect(store);const at=Date.parse('2026-12-28T10:00:00Z');
+ await runSpendGuard({store,fetcher:reply({daily:40,balance:20}),now:()=>at});
+ assert.equal(overSpendLimit(store,new Date(at+60000)),true);
+ await runSpendGuard({store,fetcher:reply({fail:true}),now:()=>at+30*60000});
+ assert.equal(store.get('spend_guard_runs','latest').status,'failed');
+ assert.equal(overSpendLimit(store,new Date(at+31*60000)),true,'the reading from half an hour ago still counts');
+ assert.equal(overSpendLimit(store,new Date(at+3*3600000)),false,'a reading older than two hours is unknown');
+});
