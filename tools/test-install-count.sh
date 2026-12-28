@@ -61,7 +61,7 @@ check "and the three pins (windows-setup.yml, install.sh, open-the-door.sh) are 
   "$([ -n "$PIN_WIN" ] && [ "$PIN_WIN" = "$PIN_SRV" ] && [ "$PIN_SRV" = "$PIN_DOOR" ] && echo equal || echo "differ: [$PIN_WIN] [$PIN_SRV] [$PIN_DOOR]")" "equal"
 # This release's kit-bootstrap commit. Each release step moves it together with the three pins
 # (.github/workflows/windows-setup.yml, server/install.sh, server/open-the-door.sh).
-EXPECTED_KB_PIN=a26a80e25a7a3def41a2369c9aabf48024a3281c
+EXPECTED_KB_PIN=0f4e782dc60e1e3de20380973f48708b6f918c25
 check "and that common pin is this release's expected kit-bootstrap commit" "$PIN_WIN" "$EXPECTED_KB_PIN"
 
 # --- A server set up before 27 October 2026 loses the job on its next run -------------------

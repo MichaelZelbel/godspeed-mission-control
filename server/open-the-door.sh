@@ -32,7 +32,7 @@ KB_TAG="door"
 export KB_TAG
 # The same pin as server/install.sh's KB_PIN line (a full commit or a tag; the raw address takes
 # either), moved together with it.
-KB_PIN="a26a80e25a7a3def41a2369c9aabf48024a3281c"
+KB_PIN="0f4e782dc60e1e3de20380973f48708b6f918c25"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
 AI_USER="${AI_USER:-ai}"
 PORT=9119
