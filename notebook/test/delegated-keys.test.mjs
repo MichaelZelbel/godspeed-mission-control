@@ -39,14 +39,18 @@ test('a delegated key cannot plant or run a work check, lease work or approve; t
  assert.equal(fs.readFileSync(proof,'utf8').trim(),'ran');
 });
 
-test('a delegated key cannot give a radar verdict or allow a change; the server tells it from the assistant key',async t=>{
+test('a delegated key can only look at the radar; the server tells it from the assistant key',async t=>{
  const root=temporary(),service=await createService({root,port:0});t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
  const keys=new ApiKeys(service.store),scopes=['notes','contacts','world','collections','media','profile','actions','stats'];
  const given=keys.invoke('mc-api-keys/generate',{name:'Another program',scopes}).api_key,own=keys.invoke('mc-api-keys/generate',{name:'Candidate assistant',scopes}).api_key;
  fs.writeFileSync(path.join(service.store.state,'assistant-mcp.json'),JSON.stringify({key:own}));
  const call=async(key,args)=>{const r=await fetch('http://127.0.0.1:'+service.address.port+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+key},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'personal_operation',arguments:{type:'radar-command',args}}})});assert.equal(r.status,200);return (await r.json()).result.content[0].text;};
  for(const args of [['verdict','fictional-proposal','{"verdict":"Adopt","reason":"Fictional reason"}'],['allow','fictional-proposal','{"draft_id":"fictional"}']])assert.match(await call(given,args),/stay with the owner/,args[0]);
+ // The other commands too, and one that does not exist yet: rollback put an earlier version of an approved skill back, and method read a skill whole.
+ for(const args of [['rollback','fictional-proposal','{}'],['method','fictional-proposal','{"file":"skills/fictional/SKILL.md"}'],['prepare','fictional-proposal','{}'],['result','fictional-proposal','{}'],['a-later-command','fictional-proposal','{}'],[['rollback'],'fictional-proposal','{}'],['Queue']])assert.match(await call(given,args),/stay with the owner/,String(args[0]));
+ for(const args of [[],['help'],['queue'],['history'],['trials']])assert.doesNotMatch(await call(given,args),/stay with the owner|went wrong/,String(args[0]));
  // The assistant's own key passes that rule, and is then told what is really missing.
+ for(const command of ['rollback','method','prepare'])assert.doesNotMatch(await call(own,[command,'fictional-proposal','{}']),/stay with the owner/,command);
  assert.match(await call(own,['verdict','fictional-proposal','{"verdict":"Adopt","reason":"Fictional reason"}']),/radar proposal/);
  assert.doesNotMatch(await call(own,['verdict','fictional-proposal','{"verdict":"Adopt","reason":"Fictional reason"}']),/stay with the owner/);
 });
