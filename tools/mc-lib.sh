@@ -19,3 +19,13 @@ mc_git_busy() {
   done
   return 1
 }
+
+# One value from a KEY=value file such as ~/.godspeed/device.env. Takes the last line that
+# sets it, drops the carriage return of a Windows file, the spaces at both ends and one pair
+# of quotes around the whole value. The spaces and quotes inside stay: a folder such as
+# "/Users/ann/My Godspeed" is one name. Usage: mc_env_value "$HOME/.godspeed/device.env" GODSPEED_DIR
+mc_env_value() {
+  [ -r "$1" ] || return 0
+  sed -n "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$2=//p" "$1" | tail -1 | tr -d '\r' \
+    | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}

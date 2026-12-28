@@ -32,6 +32,7 @@ mkdir -p "$G/rules" "$G/skills/big" "$B" "$L" "$TMP/home"
 # are) comes before those folders.
 MCRUN="$TMP/mc-run"
 sed 's#^export PATH="\$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:\$PATH"#export PATH="$HOME/.local/bin:$PATH:/usr/local/bin:/usr/bin:/bin"#' "$HERE/mc-run" > "$MCRUN"
+cp "$HERE/mc-lib.sh" "$TMP/mc-lib.sh"
 cmp -s "$MCRUN" "$HERE/mc-run" && { echo "FAIL: the PATH line of mc-run was not found to copy"; exit 1; }
 
 PASS=0; FAIL=0

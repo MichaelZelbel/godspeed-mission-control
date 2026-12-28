@@ -15,6 +15,24 @@ bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "wanted [$3], got [$2]"; fi; }
 . "$HERE/mc-lib.sh"
 
+echo "== GODSPEED_DIR keeps the spaces inside the path =="
+printf 'GODSPEED_DIR="%s/My Godspeed"\r\nOTHER=x\r\n' "$TMP" > "$TMP/dev1.env"
+check "spaces inside, quotes and carriage return around" "$(mc_env_value "$TMP/dev1.env" GODSPEED_DIR)" "$TMP/My Godspeed"
+printf "export GODSPEED_DIR='%s/Ann's Godspeed'  \n" "$TMP" > "$TMP/dev2.env"
+check "an apostrophe inside, an export in front, spaces at the end" "$(mc_env_value "$TMP/dev2.env" GODSPEED_DIR)" "$TMP/Ann's Godspeed"
+printf 'GODSPEED_DIR=/old\nGODSPEED_DIR=/new\n' > "$TMP/dev3.env"
+check "the last line that sets it wins" "$(mc_env_value "$TMP/dev3.env" GODSPEED_DIR)" "/new"
+
+# End to end: a program started from elsewhere finds a mission control whose folder has a space in its name.
+G="$TMP/My Godspeed"; mkdir -p "$G/rules" "$TMP/home/.godspeed" "$TMP/away"
+printf 'GODSPEED_DIR=%s\n' "$G" > "$TMP/home/.godspeed/device.env"
+OUT="$(cd "$TMP/away" && HOME="$TMP/home" timeout 120 bash "$HERE/mc-work-run" --dry-run 2>&1)"
+case "$OUT" in *"could not find your mission control"*) bad "mc-work-run did not find a folder with a space in its name" "$OUT";;
+  *) ok "mc-work-run finds a mission control whose folder has a space in its name";; esac
+# None of the five programs strips the spaces any more.
+LEFT="$(grep -l "tr -d '\"'\"'\"' '" "$HERE"/mc-coach-prep "$HERE"/mc-decide "$HERE"/mc-research "$HERE"/mc-run "$HERE"/mc-work-run 2>/dev/null)"
+check "no program deletes spaces from the value any more" "$LEFT" ""
+
 echo "== a rebase in the middle =="
 R="$TMP/repo"; mkdir -p "$R"; g() { git -C "$R" -c user.name=T -c user.email=t@example.com "$@"; }
 g init -q -b main; printf 'one\n' > "$R/a.txt"; g add a.txt; g commit -q -m first

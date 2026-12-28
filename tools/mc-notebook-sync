@@ -55,7 +55,7 @@ say() { [ -n "$VERBOSE" ] && echo "$*"; echo "$(date 2>/dev/null) $*" >> "$LOG" 
 # Where the mission control is was written down when this computer was joined, because a job started
 # by the schedule cannot look around and guess.
 if [ -z "$GODSPEED" ] && [ -r "$HOMEDIR/.godspeed/device.env" ]; then
-  GODSPEED="$(sed -n 's/^[[:space:]]*GODSPEED_DIR=//p' "$HOMEDIR/.godspeed/device.env" | head -1)"
+  GODSPEED="$(mc_env_value "$HOMEDIR/.godspeed/device.env" GODSPEED_DIR)"
 fi
 GODSPEED="$(winpath "$GODSPEED")"
 if [ -z "$GODSPEED" ] || [ ! -d "$GODSPEED" ]; then

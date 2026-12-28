@@ -100,6 +100,10 @@ if [ -n "$AREA$TALK" ]; then
 fi
 
 winpath() { if [ -n "$1" ] && command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+# The few helpers the mc-* programs share live in mc-lib.sh, beside this program.
+MC_LIB="$(cd "$(dirname "$0")" && pwd)/mc-lib.sh"
+[ -r "$MC_LIB" ] || { echo "mc-coach-prep: mc-lib.sh is missing next to this program, so it cannot start. Install the kit again." >&2; exit 2; }
+. "$MC_LIB"
 looks_like_godspeed() { [ -d "${1:-}/rules" ] || [ -d "${1:-}/observations" ]; }
 if [ -z "$GODSPEED" ]; then GODSPEED="${GODSPEED_ROOT:-}"; fi
 if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
@@ -110,7 +114,7 @@ if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
   done
 fi
 if [ -z "$GODSPEED" ] && [ -r "$HOME/.godspeed/device.env" ]; then
-  GODSPEED="$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)\{0,1\}GODSPEED_DIR=//p' "$HOME/.godspeed/device.env" | tail -1 | tr -d '"'"'"' ' | tr -d '\r')"
+  GODSPEED="$(mc_env_value "$HOME/.godspeed/device.env" GODSPEED_DIR)"
 fi
 looks_like_godspeed "$GODSPEED" || { echo "mc-coach-prep: I could not find your mission control; pass --godspeed DIR." >&2; exit 2; }
 GODSPEED="$(winpath "$GODSPEED")"
