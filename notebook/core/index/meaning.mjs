@@ -300,9 +300,8 @@ export class MeaningIndex {
     if (!this.embed || !String(text || '').trim()) return [];
     const vector = await this.queryVector(String(text).slice(0, 2000), {signal});
     this.checkSize([vector]);
-    const allowed = types?.length ? new Set(this.index.db.prepare(`SELECT uid FROM docs WHERE type IN (${types.map(() => '?').join(',')})`).all(...types).map(r => r.uid)) : null;
     // Past chats are found only when their type is asked for.
-    return this.worker.search(this.space, vector, {limit, uids: allowed, skip: allowed ? null : PAST_CHAT_PREFIX, signal});
+    return this.worker.search(this.space, vector, types?.length ? {limit, types, signal} : {limit, skip: PAST_CHAT_PREFIX, signal});
   }
   close() {this.closed = true; this.abort.abort(); this.index.listeners.delete(this.changed); this.index.meaningWorkers?.delete(this.worker); return this.worker.close();}
 }

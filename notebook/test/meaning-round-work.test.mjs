@@ -163,3 +163,28 @@ test('a note written while the service answers is never sent in place of a delet
   do await index.meaning.step();while(index.meaning.status.pending);
   assert.ok(!sent.join('\n').includes('Secret'),'the hidden note was sent');assert.equal(sent.length,69);
 });
+
+// Until 28 December 2026 every search listed the documents of the asked kinds
+// on the thread that answers the browser, and sent the list to the search's own.
+test('a search among some kinds lists no documents, and its own thread lists them once until they change',async t=>{
+  const {store,index,settle}=fixture(t,30);
+  store.save('contacts',{id:'p1',name:'Fictional Person'});await settle();
+  const search=async types=>(await index.meaning.search('words',{limit:100,types})).map(r=>r.uid),uids=type=>[...store.records.values()].filter(r=>r.type===type).map(r=>r.uid);
+  const reads=async()=>(await index.meaning.worker.request({kind:'stats'})).kindReads;
+  await search(['notes']);const first=await reads();
+  const {rows}=await work(index,async()=>{
+    assert.deepEqual(new Set(await search(['notes'])),new Set(uids('notes')));
+    assert.deepEqual(await search(['contacts']),uids('contacts'));
+    assert.equal((await search(['notes','contacts'])).length,31);
+    assert.deepEqual(await search(['moments']),[]);
+    assert.equal((await search(null)).length,31);
+  });
+  assert.ok(rows<=5,'five searches read '+rows+' rows on the thread that answers the browser');
+  assert.equal(await reads(),first);
+  // A new note is found, one that is gone is not, before the next round made or removed a vector.
+  store.commit([],{removeKeys:['notes/n3']});
+  assert.equal((await search(['notes'])).length,29);
+  store.save('notes',{id:'new',title:'New',content:'New words'});await index.meaning.step();
+  assert.ok((await search(['notes'])).includes(store.records.get('notes/new').uid));
+  assert.ok(await reads()>first);
+});
