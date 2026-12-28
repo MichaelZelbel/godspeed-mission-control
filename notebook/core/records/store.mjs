@@ -619,7 +619,9 @@ export class Store {
   applyDirty(){
     if(!this.dirty.size)return false;
     const names=[...this.dirty];this.dirty.clear();
-    const byKey=new Map();for(const [file,entry] of this.entries){const k=nameKey(entry.name);byKey.set(k,[...(byKey.get(k)||[]),file]);}
+    // Only the files these names mean are listed: every save of the notebook's own comes back here
+    // as an event, and until 28 December 2026 each one listed every file it holds.
+    const byKey=new Map(names.map(name=>[nameKey(name),[]]));for(const [file,entry] of this.entries)byKey.get(nameKey(entry.name))?.push(file);
     // A name as its folder spells it now, or null. On a file system that
     // ignores case, plan.md still opens after another program renamed it
     // Plan.md, so a name only counts once its folder lists it that way: until
