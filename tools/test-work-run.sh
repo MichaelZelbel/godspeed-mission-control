@@ -291,6 +291,13 @@ if command -v git >/dev/null 2>&1; then
   contains "a program the item repaired is saved with the run" "$(git -C "$TMP" show --stat --format= HEAD 2>/dev/null)" "tool.sh"
   missing "  and a file that was already changed before the run is left alone" "$(git -C "$TMP" show --stat --format= HEAD 2>/dev/null)" "already-dirty.txt"
 
+  # A file the item made, with an umlaut and a space in its name, is saved under its real name (git writes such
+  # a name as a quoted escape unless it is asked for -z; the run then looked for a file that does not exist).
+  hw file --learn "Does the runner save a file with an umlaut in its name?" --path research/umlaut.md --check "$NODE $TMP/bin/check-written.js research/umlaut.md --min-words 50" --key umlaut --source test >/dev/null
+  UID1="$(grep -l 'KEY: umlaut' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
+  OUT="$(FAKE_TOUCH="Prüfung Übersicht.sh" run --only "$UID1" 2>&1)"
+  contains "a program with an umlaut and a space in its name, made by the item, is saved with the run" "$(git -C "$TMP" -c core.quotepath=off show --stat --format= HEAD 2>/dev/null)" "Prüfung Übersicht.sh"
+
   # The file an item named is committed by the name mc-work reads in its DONE WHEN (#571), not by a
   # pattern of the runner's own that missed backslashes and cut a path at a space. ideas/ is not a
   # folder the run adds whole, so only the item's own name can bring these files in.
@@ -336,13 +343,6 @@ if command -v git >/dev/null 2>&1; then
   contains "  an edit by the item is still saved" "$(git -C "$TMP" log -3 --name-only --format=)" "tool.sh"
   missing "  and what someone else staged is not swept into the commit" "$(git -C "$TMP" log -3 --name-only --format=)" "stray.txt"
   rm -rf "$SYNCSRC"
-fi
-
-# --- a machine repair may reach outside the folder, keeping a copy first (2026-10-27) -----------------------------
-# From 9 to 26 October 2026 five runs found the server's broken upgrade and its one-line fix, and
-# could only write the fix into a note, because every run was held inside the folder.
-hw file --what "Put the fixed nightly upgrade script back in place" --done-when "the upgrade's own check passes again on this machine" --kind repair --key upgrade --source test >/dev/null
-RID="$(grep -l 'KEY: upgrade$' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
 
   # --- a rebase the person is in the middle of is theirs (2026-12-28) ----------------------------------------------
   # Before, the run's pull failed inside the person's rebase and the run then aborted that rebase.
@@ -363,6 +363,13 @@ RID="$(grep -l 'KEY: upgrade$' "$TMP/work"/W-*.md | head -1 | xargs basename | s
     bad "the test could not start a rebase that stops on a conflict"
   fi
   git -C "$TMP" rebase --abort >/dev/null 2>&1; git -C "$TMP" checkout -q "$MAIN" >/dev/null 2>&1
+fi
+
+# --- a machine repair may reach outside the folder, keeping a copy first (2026-10-27) -----------------------------
+# From 9 to 26 October 2026 five runs found the server's broken upgrade and its one-line fix, and
+# could only write the fix into a note, because every run was held inside the folder.
+hw file --what "Put the fixed nightly upgrade script back in place" --done-when "the upgrade's own check passes again on this machine" --kind repair --key upgrade --source test >/dev/null
+RID="$(grep -l 'KEY: upgrade$' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
 OUT="$(FAKE_KEEP="etc/example/job.conf" run --only "$RID" 2>&1)"
 contains "a repair item is taken as a repair" "$OUT" "$RID taken (repair)"
 PS="$(cat "$TMP/routines/work/2026-09-15/$RID/prompt-seen.txt")"

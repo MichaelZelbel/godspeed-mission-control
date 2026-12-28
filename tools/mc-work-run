@@ -390,8 +390,10 @@ while IFS=$'\t' read -r ID KIND WHAT; do
   # else, and blocking every later pull on that machine (2026-09-19, 2026-09-20 and 2026-09-21,
   # three days running). So the folder's state is read before and after, and what THIS item
   # touched is added by name. What was already changed before it started is left alone.
+  # The state is read with -z: without it git writes a name with an umlaut (or a space) as a quoted
+  # escape, and the file was then looked for under a name it does not have and never saved.
   BEFORE_STATE=""
-  [ -d "$GODSPEED/.git" ] && BEFORE_STATE="$(git -C "$GODSPEED" status --porcelain --untracked-files=all 2>/dev/null | sort)"
+  [ -d "$GODSPEED/.git" ] && BEFORE_STATE="$(git -C "$GODSPEED" status --porcelain -z --no-renames --untracked-files=all 2>/dev/null | tr '\0' '\n' | sort)"
 
   bash "$RUNNER" work-item --godspeed "$GODSPEED" --cwd "$GODSPEED" --prompt-file "$ITEMDIR/prompt.txt" \
     --timeout "$ITEM_TIMEOUT" --out "$ITEMDIR/answer.txt" \
@@ -403,7 +405,7 @@ while IFS=$'\t' read -r ID KIND WHAT; do
     log "$ID kept $(find "$KEPT" -type f 2>/dev/null | wc -l | tr -d ' ') file(s) as they were before the repair, on this computer only, under .godspeed/repairs/$TODAY/$ID/"
   fi
   if [ -d "$GODSPEED/.git" ]; then
-    git -C "$GODSPEED" status --porcelain --untracked-files=all 2>/dev/null | sort > "$ITEMDIR/.after-state"
+    git -C "$GODSPEED" status --porcelain -z --no-renames --untracked-files=all 2>/dev/null | tr '\0' '\n' | sort > "$ITEMDIR/.after-state"
     printf '%s\n' "$BEFORE_STATE" | sort > "$ITEMDIR/.before-state"
     # lines that are new or different after the item: " M path", "?? path", "A  path" ...
     comm -13 "$ITEMDIR/.before-state" "$ITEMDIR/.after-state" | cut -c4- | sed 's/^"//; s/"$//' \

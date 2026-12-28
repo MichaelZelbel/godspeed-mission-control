@@ -64,8 +64,12 @@ function findRoot(p) {
 
 const topNames = (root) => fs.readdirSync(root).sort();
 
+// `-z`: without it git writes a name with an umlaut (or any non-ASCII letter) as a quoted escape
+// like "\303\234bersicht", which never equals the real folder name, so a folder that arrived by
+// pull was reported as new. Names are also compared in one Unicode form (macOS spells letters apart).
+const nfc = (s) => String(s).normalize("NFC");
 function trackedNames(root) {
-  try { return new Set(git(root, ["ls-tree", "--name-only", "HEAD"]).split(/\r?\n/).filter(Boolean)); }
+  try { return new Set(git(root, ["ls-tree", "-z", "--name-only", "HEAD"]).split("\0").filter(Boolean).map(nfc)); }
   catch (_) { return new Set(); } // no commit yet: nothing is tracked
 }
 
@@ -154,7 +158,7 @@ function main() {
   if (!fresh.length) return allow();
   const tracked = trackedNames(root);
   const texts = personTexts(st, p.transcript_path || p.transcriptPath);
-  const unasked = fresh.filter((n) => !tracked.has(n) && !named(n, texts));
+  const unasked = fresh.filter((n) => !tracked.has(nfc(n)) && !named(n, texts));
   if (!unasked.length) return allow();
 
   // Whatever is raised (or still there after a stop already fired) joins the record now, so the
