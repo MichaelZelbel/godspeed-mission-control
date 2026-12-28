@@ -23,6 +23,7 @@ act() {
   cp "$installed/mc-work-run" "$installed/work.js" "$installed/run-log-folders.js" "$installed/mc-cards.js" "$bin/" ||
     fail "the installed work programs could not be copied for the local stand-in run"
   [ ! -f "$installed/unattended-git.cjs" ] || cp "$installed/unattended-git.cjs" "$bin/"
+  [ ! -f "$installed/mc-lib.sh" ] || cp "$installed/mc-lib.sh" "$bin/"
   work_js=$bin/work.js
   [ -f "$work_js" ] || fail "the installed work register is not beside mc-work-run"
   trap '[ -z "${fixture_pid:-}" ] || kill "$fixture_pid" 2>/dev/null || true' EXIT

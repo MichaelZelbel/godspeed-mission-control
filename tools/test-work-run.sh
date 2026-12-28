@@ -21,7 +21,7 @@ trap 'rm -rf "$TMP" "$OUTSIDE" "$TEST_GUARD_HOME"' EXIT
 mkdir -p "$TMP/rules" "$TMP/bin" "$TMP/goals/playbooks" "$TMP/skills/work-item" "$TMP/skills/work-result-review" "$TMP/research"
 : > "$TMP/AGENTS.md"
 printf 'receipt\n' > "$TMP/rules/machine-words.txt"
-for f in work.js run-log-folders.js goals.js mc-cards.js mc-work-run check-written.js; do cp "$HERE/$f" "$TMP/bin/"; done
+for f in work.js run-log-folders.js goals.js mc-cards.js mc-work-run check-written.js mc-lib.sh; do cp "$HERE/$f" "$TMP/bin/"; done
 cp "$HERE/../starter-godspeed/skills/work-item/SKILL.md" "$TMP/skills/work-item/SKILL.md"
 cp "$HERE/../starter-godspeed/skills/work-result-review/SKILL.md" "$TMP/skills/work-result-review/SKILL.md"
 chmod +x "$TMP/bin/mc-work-run"
@@ -343,6 +343,26 @@ fi
 # could only write the fix into a note, because every run was held inside the folder.
 hw file --what "Put the fixed nightly upgrade script back in place" --done-when "the upgrade's own check passes again on this machine" --kind repair --key upgrade --source test >/dev/null
 RID="$(grep -l 'KEY: upgrade$' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
+
+  # --- a rebase the person is in the middle of is theirs (2026-12-28) ----------------------------------------------
+  # Before, the run's pull failed inside the person's rebase and the run then aborted that rebase.
+  git init -q --bare "$OUTSIDE/backup.git"
+  MAIN="$(git -C "$TMP" rev-parse --abbrev-ref HEAD)"
+  ( cd "$TMP" && git remote add origin "$OUTSIDE/backup.git" && git push -q origin "$MAIN" \
+    && git checkout -q -b topic && printf 'topic\n' > clash.txt && git add clash.txt && git commit -q -m topic \
+    && git checkout -q "$MAIN" && printf 'main\n' > clash.txt && git add clash.txt && git commit -q -m main \
+    && git checkout -q topic && { git rebase --autostash "$MAIN" >/dev/null 2>&1 || true; } ) >/dev/null 2>&1
+  hw file --learn "Does the runner leave a rebase alone?" --path research/mid-rebase.md --check "$NODE $TMP/bin/check-written.js research/mid-rebase.md --min-words 50" --key mid-rebase --source test >/dev/null
+  MRID="$(grep -l 'KEY: mid-rebase' "$TMP/work"/W-*.md | head -1 | xargs basename | sed 's/.md$//')"
+  if [ -d "$TMP/.git/rebase-merge" ] || [ -d "$TMP/.git/rebase-apply" ]; then
+    OUT="$(FAKE_TOUCH="tool.sh" run --only "$MRID" 2>&1)"
+    check "a rebase the person is in the middle of is still there after the run" \
+      "$([ -d "$TMP/.git/rebase-merge" ] || [ -d "$TMP/.git/rebase-apply" ] && echo yes || echo aborted)" "yes"
+    contains "  and the run says it did not pull" "$OUT" "I did not pull"
+  else
+    bad "the test could not start a rebase that stops on a conflict"
+  fi
+  git -C "$TMP" rebase --abort >/dev/null 2>&1; git -C "$TMP" checkout -q "$MAIN" >/dev/null 2>&1
 OUT="$(FAKE_KEEP="etc/example/job.conf" run --only "$RID" 2>&1)"
 contains "a repair item is taken as a repair" "$OUT" "$RID taken (repair)"
 PS="$(cat "$TMP/routines/work/2026-09-15/$RID/prompt-seen.txt")"

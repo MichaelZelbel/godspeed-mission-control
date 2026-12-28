@@ -88,7 +88,7 @@ fi
 mkdir -p "$W/home-nomirror/.godspeed" "$W/mc-nomirror" "$W/bin-nomirror"
 printf 'GODSPEED_DIR=%s
 ' "$W/mc-nomirror" > "$W/home-nomirror/.godspeed/device.env"
-cp "$HERE/mc-notebook-sync" "$W/bin-nomirror/mc-notebook-sync"
+cp "$HERE/mc-notebook-sync" "$HERE/mc-lib.sh" "$W/bin-nomirror/"
 printf 'print("UP RAN")
 ' > "$W/bin-nomirror/notebook-sync.py"
 rc=0; out="$(HOME="$W/home-nomirror" USERPROFILE="$W/home-nomirror" GODSPEED_NOTEBOOK_MIRROR="" MENERIO_API_KEY="test-key" sh "$W/bin-nomirror/mc-notebook-sync" --verbose 2>&1)" || rc=$?

@@ -397,6 +397,10 @@ function main() {
 
   /* Pull first. The harvester skips a prompt whose exact text is already in ANY machine's
    * file, so a current clone is what stops two machines archiving the same thing twice. */
+  if (unattended.gitBusy(GODSPEED)) {
+    say('a rebase, merge or cherry-pick is going on in this folder; leaving it alone, the next run archives');
+    return 0;
+  }
   const pulled = pullOrUndo();
   if (!pulled || pulled.status !== 0) say('pull failed (offline is fine): ' + String((pulled && pulled.stderr) || '').slice(0, 200));
 
@@ -506,11 +510,11 @@ function commitEnv() {
 }
 
 function pullOrUndo() {
+  // A rebase, merge or cherry-pick the person is in the middle of is theirs: do not pull into it
+  // and never abort it. Only a rebase this very pull started is undone.
+  if (unattended.gitBusy(GODSPEED)) return null;
   const pulled = git(['pull', '--rebase', '--autostash', 'origin', 'main'], { env: commitEnv() });
-  if (pulled && pulled.status !== 0) {
-    const gitDir = path.join(GODSPEED, '.git');
-    if (fs.existsSync(path.join(gitDir, 'rebase-merge')) || fs.existsSync(path.join(gitDir, 'rebase-apply'))) git(['rebase', '--abort']);
-  }
+  if (pulled && pulled.status !== 0 && unattended.gitBusy(GODSPEED)) git(['rebase', '--abort']);
   return pulled;
 }
 
