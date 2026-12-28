@@ -198,6 +198,18 @@ function parseCommand(text) {
   } catch { return null; }
 }
 
+// An address on Godspeed Chrome's own control port, from a path the server asks for. Until 28 December
+// 2026 the path was written straight behind the port, so "@192.168.1.1/x" led to another device in the
+// home network. The path must begin with "/", and what comes out must still be this computer and this
+// port ("//192.168.1.1/x" is not); anything else throws.
+function browserAddress(scheme, port, pathName) {
+  const own = new URL(`${scheme}://127.0.0.1:${port}`);
+  let u = null;
+  try { if (typeof pathName === 'string' && pathName.startsWith('/')) u = new URL(pathName, own); } catch { /* refused below */ }
+  if (!u || u.protocol !== own.protocol || u.host !== own.host || u.username || u.password) throw new Error('that is not an address of Godspeed Chrome');
+  return u.href;
+}
+
 // Browser commands the server may never send through the home computer, beyond the plain list.
 // Returns the method name to report when the command is refused, or null.
 function refusedCdpCommand(p) {
@@ -248,6 +260,6 @@ function cleanBrowserEvent(text) {
 
 module.exports = {
   PROTOCOL, VERSION, DOOR_PORT, CDP_PORT, PAIR_CODE_MINUTES, WAIT_HOURS, HEARTBEAT_MS, SILENCE_MS,
-  log, parseCommand, refusedCdpCommand, cleanBrowserEvent, isHomeNetworkIp, isHomeNetworkHost, refuseUrl, navTarget, encodePairLine, decodePairLine,
+  log, parseCommand, browserAddress, refusedCdpCommand, cleanBrowserEvent, isHomeNetworkIp, isHomeNetworkHost, refuseUrl, navTarget, encodePairLine, decodePairLine,
   normFingerprint, fingerprintOfPem, sha256, sameSecret, randomCode, homeDir, serverDir,
 };

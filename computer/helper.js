@@ -278,7 +278,7 @@ async function run() {
         let status = 502, body = '';
         try {
           const b = await theBrowser();
-          const r = await fetch(b.base + m.path);
+          const r = await fetch(C.browserAddress('http', b.port, m.path));
           status = r.status; body = await r.text();
         } catch (e) { body = JSON.stringify({ error: String(e.message || e) }); }
         try { sock.send(JSON.stringify({ t: 'http-res', id: m.id, status, body })); } catch { /* */ }
@@ -291,13 +291,13 @@ async function run() {
         try {
           const b = await theBrowser();
           if (gone) return;
-          c = new WebSocket(`ws://127.0.0.1:${b.port}${m.path}`, { maxPayload: 256 << 20 });
+          c = new WebSocket(C.browserAddress('ws', b.port, m.path), { maxPayload: 256 << 20 });
           c.on('open', () => { for (const d of queue.splice(0)) c.send(d); });
           c.on('message', d => { try { const out = C.cleanBrowserEvent(d.toString()); if (out !== null) sock.send(JSON.stringify({ t: 'd', ch: m.ch, data: out })); } catch { /* */ } });
           c.on('close', () => { chans.delete(m.ch); try { sock.send(JSON.stringify({ t: 'close', ch: m.ch })); } catch { /* */ } });
           c.on('error', () => {});
         } catch (e) {
-          logLine('Godspeed Chrome could not start:', e.message);
+          logLine('no connection to Godspeed Chrome:', e.message);
           chans.delete(m.ch);
           try { sock.send(JSON.stringify({ t: 'close', ch: m.ch })); } catch { /* */ }
         }

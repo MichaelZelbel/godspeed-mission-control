@@ -152,6 +152,13 @@ const RELAY_APART = `const [root, dir] = process.argv.slice(1);
     return (C.parseCommand(tab) === null && C.parseCommand('null') === null && C.parseCommand('[1]') === null && C.parseCommand('nope') === null
       && C.parseCommand('{"id":1,"method":"Page.enable"}').id === 1) || 'wrong';
   });
+  await check('a path from the server only ever leads to Godspeed Chrome itself', () => {
+    const at = (p, scheme = 'http') => { try { return C.browserAddress(scheme, 9222, p); } catch { return null; } };
+    const good = at('/json/version') === 'http://127.0.0.1:9222/json/version' && at('/devtools/page/AB12?x=1', 'ws') === 'ws://127.0.0.1:9222/devtools/page/AB12?x=1' && at('/@192.168.1.1/x') === 'http://127.0.0.1:9222/@192.168.1.1/x';
+    const through = ['@192.168.1.1/x', 'x@192.168.1.1/x', '//192.168.1.1/x', '/\\192.168.1.1/x', '\\\\192.168.1.1/x', '/\t/192.168.1.1/x', '0/x', ':80/x', 'http://192.168.1.1/x', 'json/version', '', undefined, null, 7, ['/x'], {}]
+      .flatMap(p => [at(p), at(p, 'ws')]).filter(Boolean);
+    return (good && through.length === 0) || { good, through };
+  });
   await check('names: nas.local, a single word, fritz.box are home; github.com is not', () =>
     C.isHomeNetworkHost('nas.local') && C.isHomeNetworkHost('router') && C.isHomeNetworkHost('fritz.box') && C.isHomeNetworkHost('localhost')
       && !C.isHomeNetworkHost('github.com') || 'wrong');
@@ -638,6 +645,51 @@ else process.stdout.write('AB ' + a.join(' '));`);
     const back = secret.load(d);
     secret.remove(d);
     return (back === 'k-123_ABC' && secret.load(d) === null) || back;
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  console.log('== the helper, with a stand-in server and a stand-in Chrome');
+  await check('a path that would lead to another device never leaves the helper; Chrome\'s own paths do', async () => {
+    const reached = [], asked = [];
+    const web = (list, answer) => new Promise(r => {
+      const s = http.createServer((req, res) => { list.push(req.url); res.end(answer); });
+      const w = new WebSocket.WebSocketServer({ server: s }); w.on('connection', (c, req) => { list.push('ws ' + req.url); c.on('message', d => c.send(d.toString())); });
+      s.listen(0, '127.0.0.1', () => r(s));
+    });
+    const router = await web(reached, 'router'), chrome = await web(asked, '{"Browser":"Fake/1"}');
+    const home = path.join(TMP, 'path-home'), profile = path.join(home, 'profile'), cert = S.serverCert(path.join(TMP, 'path-server'));
+    const server = https.createServer({ key: cert.keyPem, cert: cert.certPem }), wss = new WebSocket.WebSocketServer({ server });
+    const joined = new Promise(r => wss.on('connection', r));
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    // Paired, with a Godspeed Chrome that is already open: the files the helper itself would have written.
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(path.join(profile, 'godspeed-port'), String(chrome.address().port));
+    fs.writeFileSync(path.join(profile, 'godspeed-filter-port'), String(await freePort()));
+    secret.store(home, 'k');
+    fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ host: '127.0.0.1', port: server.address().port, fingerprint: cert.fingerprint, certPem: cert.certPem, device: 'c1' }));
+    const helper = spawn(process.execPath, [path.join(ROOT, 'helper.js'), 'run'], { env: { ...process.env, GODSPEED_COMPUTER_HOME: home, GODSPEED_COMPUTER_PROFILE: profile }, stdio: 'ignore' });
+    try {
+      const sock = await Promise.race([joined, sleep(10000)]);
+      if (!sock) return 'the helper did not connect';
+      const got = []; sock.on('message', raw => got.push(JSON.parse(raw.toString())));
+      const beat = setInterval(() => sock.send('{"t":"hb"}'), 300);
+      const say = m => sock.send(JSON.stringify(m)), heard = (t, k, v) => until(() => got.find(m => m.t === t && m[k] === v), 6000);
+      const other = '127.0.0.1:' + router.address().port;
+      let n = 0; const refused = [];
+      for (const p of ['@' + other + '/reboot', '//' + other + '/reboot', '/\\' + other + '/reboot']) {
+        say({ t: 'http', id: ++n, path: p }); const page = await heard('http-res', 'id', n);
+        say({ t: 'open', ch: ++n, path: p }); const closed = await heard('close', 'ch', n);
+        refused.push(!!page && page.status === 502 && !page.body.includes('router') && !!closed);
+      }
+      say({ t: 'http', id: 100, path: '/json/version' }); const own = await heard('http-res', 'id', 100);
+      say({ t: 'open', ch: 101, path: '/devtools/browser/abc' }); say({ t: 'd', ch: 101, data: '{"id":1,"method":"Page.enable"}' }); const echo = await heard('d', 'ch', 101);
+      clearInterval(beat);
+      return (refused.every(Boolean) && reached.length === 0 && own && own.status === 200 && echo && /Page.enable/.test(echo.data) && asked.includes('ws /devtools/browser/abc')) || { refused, reached, own, echo, asked };
+    } finally {
+      const over = new Promise(r => helper.once('exit', r)); helper.kill(); await over; secret.remove(home);
+      for (const s of [server, router, chrome]) { s.closeAllConnections(); s.close(); }
+      for (const c of wss.clients) c.terminate();
+    }
   });
 
   // ---------------------------------------------------------------------------------------------
