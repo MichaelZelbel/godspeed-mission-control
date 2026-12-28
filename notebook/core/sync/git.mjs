@@ -599,8 +599,11 @@ export class FileSync {
     // runs in, whatever commitLocal did or skipped before it.
     this.store.scan(true);
     const held=this.heldPaths(),heldKey=key=>held.has(posix(path.relative(this.store.root,this.store.fileOf.get(key))));
-    this.git(['worktree','add','--detach',dir,'HEAD'],undefined,{timeout:this.limits.heavy});
+    // Under the lock no other round is merging, so every checkout left in this folder is from a round that was stopped
+    // (its limit, a crash, a shutdown): each is a whole copy of the notebook. They go before a new one is made.
+    this.clearOldWorktrees(integrationRoot);
     try {
+      this.git(['worktree','add','--detach',dir,'HEAD'],undefined,{timeout:this.limits.heavy});
       // Independently created profiles can look like renames to Git. Their paths
       // are durable identities, so merging must never infer a move from content.
       // The first join of an adopted mission control meets a knowledge
@@ -792,7 +795,20 @@ export class FileSync {
       const commit=this.git(['rev-parse','HEAD'],dir);
       // Files are already published through the recoverable transaction. Move only Git's head/index.
       this.git(['reset','--mixed',commit]);
-    } finally {this.git(['worktree','remove','--force',dir]);}
+    } finally {
+      // The add can be what failed (Git made the folder, then stopped): this must not hide the first error.
+      try{this.git(['worktree','remove','--force',dir]);}catch{}
+      this.removeInside(integrationRoot,dir);
+    }
+  }
+  // Only ever inside `folder`: a path that resolves anywhere else is left alone.
+  removeInside(folder,target){
+    if(path.resolve(target).startsWith(path.resolve(folder)+path.sep))fs.rmSync(target,{recursive:true,force:true,maxRetries:3});
+  }
+  clearOldWorktrees(folder){
+    let old=[];try{old=fs.readdirSync(folder);}catch{}
+    for(const name of old)try{this.removeInside(folder,path.join(folder,name));}catch{}
+    try{this.git(['worktree','prune']);}catch{}
   }
   // Of these names, the ones whose file here is exactly what `commit` holds: one Git run for a batch of them,
   // not two for every file (a night's removal of 10,000 notes needs 10,000 of them).
