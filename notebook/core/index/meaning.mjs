@@ -255,10 +255,11 @@ export class MeaningIndex {
       this.vectors.remove(stale);
       let used = 0, done = 0;
       for (let i = 0; i < todo.length && used < budget;) {
-        const batch = [], owners = [];
+        // Asked again for every batch: what was hidden while the service answered is not sent.
+        const batch = [], owners = [], shared = this.shared();
         for (; i < todo.length && batch.length < BATCH && used < budget; i++) {
           // As it is now: it may have changed while the service answered.
-          const doc = find.get(todo[i]); if (!doc) continue;
+          const doc = find.get(todo[i]); if (!doc || MEANING_TYPES.has(doc.type) && !shared.has(doc.uid)) continue;
           const {title, body} = this.text(doc), parts = passages(title, body);
           // Without text it waits for nothing until it changes.
           if (!parts.length) { this.marks.set(doc.uid, this.marks.get(doc.uid) & ~WAITS); continue; }

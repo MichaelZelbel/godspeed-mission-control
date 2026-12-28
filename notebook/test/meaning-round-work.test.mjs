@@ -164,6 +164,21 @@ test('a note written while the service answers is never sent in place of a delet
   assert.ok(!sent.join('\n').includes('Secret'),'the hidden note was sent');assert.equal(sent.length,69);
 });
 
+// Who may be sent was asked once, when the round began. With a slow service a round takes a
+// while, and what was hidden in that time was still sent with a later part of it.
+test('a note hidden while the service answers is not sent with a later part of the round',async t=>{
+  const {store,index,sent,service,has}=fixture(t,70);
+  store.save('contacts',{id:'p1',name:'Fictional Person'});store.save('notes',{id:'named',title:'Lunch',content:'Lunch with Fictional Person'});
+  service.answering=()=>{
+    service.answering=null;assert.equal(sent.length,64);assert.ok(!sent.join('\n').includes('number 69')&&!sent.join('\n').includes('Fictional Person'),'they still wait');
+    store.save('notes',{id:'n69',ai_visibility:'hidden'});store.save('contacts',{id:'p1',ai_visibility:'hidden'});
+  };
+  await index.meaning.step();
+  for(const words of ['number 69','Fictional Person'])assert.ok(!sent.join('\n').includes(words),words+' was sent');
+  assert.equal(sent.length,69);assert.ok(sent.join('\n').includes('number 68'));
+  assert.equal(has(store.records.get('notes/n69')),false);assert.equal(index.meaning.status.pending,0);assert.equal(index.meaning.status.indexed,69);
+});
+
 // Until 28 December 2026 every search listed the documents of the asked kinds
 // on the thread that answers the browser, and sent the list to the search's own.
 test('a search among some kinds lists no documents, and its own thread lists them once until they change',async t=>{
