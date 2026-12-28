@@ -8,7 +8,7 @@ import net from 'node:net';
 import {EventEmitter} from 'node:events';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {Store,hash} from '../core/records/store.mjs';
+import {Store,hash,withFileLockAsync} from '../core/records/store.mjs';
 import {QueryService} from '../core/query.mjs';
 import {currentHealth} from '../core/health-inputs.mjs';
 import {healthFeedId,phoneFeedId} from '../core/health-feed-id.mjs';
@@ -805,6 +805,32 @@ test('an oversized upload with a declared length and an unfinished body: the ser
   if(!closedService)await within(service.close().catch(()=>{}),3000);
   fs.rmSync(root,{recursive:true,force:true});
  }
+});
+
+// Issue #1611: another program (the sync, a command, the backup) holds the writer lock for a moment.
+test('an upload that arrives while another program saves the workspace waits for it, and is told to retry when it stays busy',async t=>{
+ process.env.GODSPEED_NOW=UPLOAD_NOW;const root=serverRoot('godspeed-phone-busy-'),service=await createService({root,port:0,webPort:0}),logged=[];
+ const originals={error:console.error,log:console.log,warn:console.warn};
+ for(const name of Object.keys(originals))console[name]=(...args)=>logged.push(args.join(' '));
+ t.after(async()=>{delete process.env.GODSPEED_NOW;Object.assign(console,originals);await service.close();fs.rmSync(root,{recursive:true,force:true});});
+ const port=service.address.port,token=fs.readFileSync(tokenFile(service.store.state),'utf8').trim(),lock=path.join(service.store.state,'workspace.lock');
+ const body=steps=>({data:upload([metric('step_count','count',['2026-11-04 08:00:00 +0100',steps])])});
+ // Held for 0.7 seconds: the upload waits and is kept.
+ const brief=withFileLockAsync(lock,()=>new Promise(resolve=>setTimeout(resolve,700)));await new Promise(resolve=>setTimeout(resolve,50));
+ const waited=await request(port,'/ingest/'+token,{method:'POST',body:body(111)});await brief;
+ assert.equal(waited.status,200);assert.equal(days(service.store)['2026-11-04 steps'],111);
+ // Held for longer than the receiver waits: 503 with Retry-After, nothing stored, nothing logged as lost.
+ const rawBefore=fs.readFileSync(path.join(rawFolder(service.store.state),UPLOAD_NOW.slice(0,10)+'.jsonl'),'utf8');
+ const long=withFileLockAsync(lock,()=>new Promise(resolve=>setTimeout(resolve,4500)));await new Promise(resolve=>setTimeout(resolve,50));
+ const refused=await fetch('http://127.0.0.1:'+port+'/ingest/'+token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body(222))});
+ assert.equal(refused.status,503);assert.equal(refused.headers.get('retry-after'),'3');
+ assert.match((await refused.json()).error,/try again in a few seconds/i);
+ await long;
+ assert.equal(fs.readFileSync(path.join(rawFolder(service.store.state),UPLOAD_NOW.slice(0,10)+'.jsonl'),'utf8'),rawBefore,'nothing was appended');
+ assert.equal(days(service.store)['2026-11-04 steps'],111);
+ assert.equal(logged.some(line=>/not kept/i.test(line)),false,'a busy workspace is not a lost upload');
+ assert.equal((await request(port,'/ingest/'+token,{method:'POST',body:body(333)})).status,200,'without contention it works as before');
+ assert.equal(days(service.store)['2026-11-04 steps'],333);
 });
 
 // Units (28 December 2026): a US phone sends pounds, inches and miles. They were kept as kg, cm and km.

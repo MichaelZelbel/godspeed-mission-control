@@ -72,7 +72,7 @@ import {routineSwitches,setRoutineSwitch} from '../core/routine-switches.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 import {latestPerDayMetric} from '../core/health-inputs.mjs';
 import {PHONE_HEALTH_STATUS,PHONE_HEALTH_RENEW,phoneHealthAnswer} from '../core/phone-health-protocol.mjs';
-import {BODY_LIMIT as UPLOAD_LIMIT,ensureToken,renewToken,tokenMatches,tokenDamaged,isUploadShape,pruneRaw,acceptUpload} from '../core/phone-health.mjs';
+import {BODY_LIMIT as UPLOAD_LIMIT,ensureToken,renewToken,tokenMatches,tokenDamaged,isUploadShape,pruneRaw,acceptUploadUnderLock} from '../core/phone-health.mjs';
 import {recoverPhoneConnection} from '../core/connection-check.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {about} from '../core/about.mjs';
@@ -626,7 +626,14 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
           if(!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
           const data=upload?.data;
           if(!isUploadShape(data))return send(res,400,{error:'Not a Health Auto Export upload'});
-          const {left_out=[]}=acceptUpload(store,data);
+          // Another program (the sync, a command, the backup) may be saving the workspace for a moment. The receiver waits up to
+          // 2.5 seconds for it; if it is still busy the phone is told to try again soon (503), and nothing is stored or logged as lost.
+          // The address is checked again once the lock is ours: a renewal while this waited revokes it.
+          let entered=false,result;
+          try{result=await store.withLockAsync(()=>{entered=true;return tokenMatches(store.state,route.slice(8))?acceptUploadUnderLock(store,data):null;},{timeoutMs:2500});}
+          catch(error){if(!entered)return send(res,503,{error:'The notebook is busy saving something else, so this upload was not kept. Please try again in a few seconds.'},{'Retry-After':'3'});throw error;}
+          if(!result)return send(res,404,{error:'Not found'});
+          const {left_out=[]}=result;
           const now=clockNow(),timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
           try{await recoverPhoneConnection({store,day,now:()=>now});}catch{console.error('Godspeed Mission Control: the phone health connection could not be marked recovered; the daily check will try again');}
           // Numbers whose unit is not known are left out, never guessed; the phone's answer and this line say which kind (no value, no address).

@@ -283,20 +283,20 @@ function rebuild(store,touched,{now}){
  return {days:touched,...writeDays(store,built,{now}),...(left_out.length?{left_out}:{})};
 }
 
-export function acceptUpload(store,data,{now=clockNow()}={}){
- return store.withLock(()=>{
-  const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
-  // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
-  try{
-   pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
-   try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
-   return result;
-  }catch(error){
-   if(error.retained)throw error;
-   try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
-   throw error;
-  }
- });
+// The receiver waits for the writer itself (server/main.mjs, withLockAsync) and calls this with the lock already held.
+export const acceptUpload=(store,data,options)=>store.withLock(()=>acceptUploadUnderLock(store,data,options));
+export function acceptUploadUnderLock(store,data,{now=clockNow()}={}){
+ const undo=appendRaw(store.state,{received_at:now.toISOString(),data});
+ // An upload that could not become day records is not kept either, so the phone's retry is the only copy.
+ try{
+  pruneRaw(store.state,now);const result=rebuild(store,touchedDays(data),{now});
+  try{rememberAcceptedUpload(store.state,now.toISOString());}catch(error){throw Object.assign(error,{retained:true,receiptFailed:true});}
+  return result;
+ }catch(error){
+  if(error.retained)throw error;
+  try{undo();}catch(rollback){throw Object.assign(error,{retained:true,rollbackMessage:rollback.message});}
+  throw error;
+ }
 }
 
 // One-time import of another receiver's lines: {received_at, remote, data}, one JSON per line.
