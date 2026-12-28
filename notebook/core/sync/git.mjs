@@ -798,7 +798,7 @@ export class FileSync {
     } finally {
       // The add can be what failed (Git made the folder, then stopped): this must not hide the first error.
       try{this.git(['worktree','remove','--force',dir]);}catch{}
-      this.removeInside(integrationRoot,dir);
+      try{this.removeInside(integrationRoot,dir);}catch{}
     }
   }
   // Only ever inside `folder`: a path that resolves anywhere else is left alone.
