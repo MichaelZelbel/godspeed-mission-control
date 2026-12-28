@@ -86,6 +86,21 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
   return h;
 }
 
+// A program of its own, for faults that would end the whole process: `script` runs in it and prints
+// "PORT <number>" lines; `ended` holds how it ended, or null while it runs.
+async function apart(script, args = [], ports = 1) {
+  const p = spawn(process.execPath, ['-e', script, ROOT, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const c = { ended: null, ports: [], said: '', stop: () => new Promise(r => { if (c.ended) return r(); p.once('exit', () => r()); p.kill(); }) };
+  p.stdout.on('data', d => { c.said += d; c.ports = [...c.said.matchAll(/PORT (\d+)/g)].map(m => Number(m[1])); });
+  p.stderr.on('data', d => { c.said += d; });
+  p.on('exit', (code, signal) => { c.ended = { code, signal, said: c.said.slice(-400) }; });
+  await until(() => c.ended || c.ports.length >= ports, 10000);
+  return c;
+}
+const RELAY_APART = `const [root, dir] = process.argv.slice(1);
+  const relay = require(root + '/relay.js').startRelay({ dir, doorPort: 0, cdpPort: 0, doorHost: '127.0.0.1', log: () => {}, runWaiting: () => {} });
+  relay.ready.then(() => { const t = setInterval(() => { if (relay.doorPort()) { clearInterval(t); console.log('PORT ' + relay.doorPort() + '\\nPORT ' + relay.cdpPort()); } }, 20); });`;
+
 (async () => {
   // ---------------------------------------------------------------------------------------------
   console.log('== home network and the connection code');
@@ -137,6 +152,13 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
     return (C.parseCommand(tab) === null && C.parseCommand('null') === null && C.parseCommand('[1]') === null && C.parseCommand('nope') === null
       && C.parseCommand('{"id":1,"method":"Page.enable"}').id === 1) || 'wrong';
   });
+  await check('a path from the server only ever leads to Godspeed Chrome itself', () => {
+    const at = (p, scheme = 'http') => { try { return C.browserAddress(scheme, 9222, p); } catch { return null; } };
+    const good = at('/json/version') === 'http://127.0.0.1:9222/json/version' && at('/devtools/page/AB12?x=1', 'ws') === 'ws://127.0.0.1:9222/devtools/page/AB12?x=1' && at('/@192.168.1.1/x') === 'http://127.0.0.1:9222/@192.168.1.1/x';
+    const through = ['@192.168.1.1/x', 'x@192.168.1.1/x', '//192.168.1.1/x', '/\\192.168.1.1/x', '\\\\192.168.1.1/x', '/\t/192.168.1.1/x', '0/x', ':80/x', 'http://192.168.1.1/x', 'json/version', '', undefined, null, 7, ['/x'], {}]
+      .flatMap(p => [at(p), at(p, 'ws')]).filter(Boolean);
+    return (good && through.length === 0) || { good, through };
+  });
   await check('names: nas.local, a single word, fritz.box are home; github.com is not', () =>
     C.isHomeNetworkHost('nas.local') && C.isHomeNetworkHost('router') && C.isHomeNetworkHost('fritz.box') && C.isHomeNetworkHost('localhost')
       && !C.isHomeNetworkHost('github.com') || 'wrong');
@@ -186,6 +208,24 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
     const t = S.takeWaiting(sdir);
     delete process.env.GODSPEED_COMPUTER_NOW;
     return (t.expired.length === 1 && t.expired[0].task === 'old job' && t.due.length === 1 && t.due[0].task === 'new job' && S.listWaiting(sdir).length === 0) || t;
+  });
+
+  await check('"godspeed-computer remove" names what it removed, and lists the computers when the name is unknown or fits several', async () => {
+    const cdir = path.join(TMP, 'remove-test');
+    const command = (...args) => new Promise(resolve => {
+      const p = spawn(process.execPath, [path.join(ROOT, 'godspeed-computer'), ...args], { env: { ...process.env, GODSPEED_COMPUTER_DIR: cdir }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = ''; p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { out += d; }); p.on('close', code => resolve({ code, out }));
+    });
+    const none = await command('remove', 'anything');
+    const [work, twin] = ['Work laptop', 'home', 'home'].map(name => S.redeemPairCode(cdir, S.newPairCode(cdir), name));
+    const left = () => S.devices(cdir).map(d => d.name).join();
+    const unknown = await command('remove', 'tablet'), nameless = await command('remove'), several = await command('remove', 'home'), before = left();
+    const one = await command('remove', 'work', 'laptop'), after = left();   // a name with a space, and other capitals
+    const byId = await command('remove', twin.id), last = S.devices(cdir);
+    const lists = r => r.code === 1 && /Work laptop/.test(r.out) && r.out.includes(twin.id);
+    return (none.code === 1 && /no computer is paired/.test(none.out) && lists(unknown) && /"tablet"/.test(unknown.out) && lists(nameless) && lists(several) && /2 paired computers are called "home"/.test(several.out)
+      && before === 'Work laptop,home,home' && one.code === 0 && /Removed Work laptop/.test(one.out) && !S.checkDevice(cdir, work.id, work.key) && after === 'home,home'
+      && byId.code === 0 && /Removed home/.test(byId.out) && last.length === 1 && last[0].id !== twin.id) || { none, unknown, nameless, several, before, one, after, byId, last };
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -332,6 +372,22 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
     h1 = back;
     return (!!told && again.refused && again.refused.reason === 'off' && /switched off/.test(tools.text) && ok) || { told: !!told, refused: again.refused, tools: tools.text };
   });
+  await check('a computer that is removed is cut off, turned away for good, and the others stay paired', async () => {
+    const other = S.redeemPairCode(rdir, S.newPairCode(rdir), 'desk computer');
+    const lost = S.redeemPairCode(rdir, S.newPairCode(rdir), 'stolen laptop');
+    const thief = fakeHelper({ ...dev, device: lost.id, key: lost.key });
+    await until(() => thief.open && relay.status().computer === 'stolen laptop', 3000);
+    const gone = S.removeDevice(rdir, lost.id), twice = S.removeDevice(rdir, lost.id);
+    const cut = await until(() => !thief.open && !relay.status().connected, 3000);
+    const again = fakeHelper({ ...dev, device: lost.id, key: lost.key });
+    await until(() => again.refused || again.open, 3000);
+    const mine = fakeHelper({ ...dev, device: other.id, key: other.key });
+    const back = await until(() => mine.open, 3000);
+    await sleep(500);
+    const stays = mine.open && relay.status().computer === 'desk computer';
+    mine.ws.terminate(); thief.ws.terminate(); again.ws.terminate();
+    return (gone && gone.name === 'stolen laptop' && twice === null && cut && again.refused && again.refused.status === 401 && back && stays) || { gone, twice, cut, refused: again.refused, back, stays };
+  });
   await relay.close();
   await check('after a server restart the computer reconnects with its key, no new pairing', async () => {
     const r2 = startRelay({ dir: rdir, doorPort: door, cdpPort: 0, doorHost: '127.0.0.1', log: quietLog, runWaiting: () => {} });
@@ -355,6 +411,50 @@ function fakeHelper({ port, certPem, device, key, answerHb = true }) {
     const after = await until(() => r3.doorPort(), 5000, 100);
     await r3.close();
     return (whileBusy === null && after === busyPort) || { whileBusy, after };
+  });
+
+  await check('a stranger who asks for an upgrade and resets the connection does not end the relay', async () => {
+    const adir = path.join(TMP, 'resets'); S.enable(adir); S.serverCert(adir);
+    const ask = (route, host) => `GET ${route} HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`;
+    // Reset at once, or a few milliseconds later, so some resets meet the relay before its answer and some after it.
+    const reset = (port, secure, request, wait) => new Promise(done => {
+      const raw = net.connect(port, '127.0.0.1'); raw.on('error', () => {}); raw.on('close', () => done());
+      const go = s => { s.write(request); setTimeout(() => raw.resetAndDestroy(), wait); };
+      if (secure) { const s = require('tls').connect({ socket: raw, rejectUnauthorized: false }, () => go(s)); s.on('error', () => {}); } else raw.on('connect', () => go(raw));
+    });
+    const ended = {};
+    for (const [name, i, secure, request] of [['door', 0, true, ask('/v1/helper', 'x')], ['local', 1, false, ask('/devtools/browser/x', 'evil.example')]]) {
+      const c = await apart(RELAY_APART, [adir], 2);
+      for (let n = 0; n < 120 && !c.ended; n++) await reset(c.ports[i], secure, request, n % 4);
+      const answers = !c.ended && (await getJson(`http://127.0.0.1:${c.ports[1]}/godspeed/status`)).status === 200;
+      if (!answers) ended[name] = c.ended ? c.ended.said : 'does not answer';
+      await c.stop();
+    }
+    return Object.keys(ended).length === 0 || ended;
+  });
+  await check('nothing a paired computer says can end the relay', async () => {
+    const adir = path.join(TMP, 'odd-messages'), one = S.redeemPairCode(adir, S.newPairCode(adir), 'odd laptop'); S.serverCert(adir);
+    const c = await apart(RELAY_APART, [adir], 2);
+    const h = fakeHelper({ port: c.ports[0], certPem: S.serverCert(adir).certPem, device: one.id, key: one.key });
+    await until(() => h.open, 3000);
+    h.ws.removeAllListeners('message');
+    h.ws.on('message', raw => { const m = JSON.parse(raw.toString()); if (m.t === 'http') h.ws.send(JSON.stringify({ t: 'http-res', id: m.id, status: 'fine', body: '{}' })); if (m.t === 'hb') h.ws.send('{"t":"hb"}'); });
+    for (const odd of ['null', '7', '"hb"', 'true', '[]', 'not json', '{}']) h.ws.send(odd);
+    const asked = await getJson(`http://127.0.0.1:${c.ports[1]}/json/version`);
+    const tool = new WebSocket(`ws://127.0.0.1:${c.ports[1]}/devtools/browser/abc`); tool.on('error', () => {});
+    const opened = new Promise(r => h.ws.on('message', raw => { const m = JSON.parse(raw.toString()); if (m.t === 'open') r(m.ch); }));
+    const ch = await Promise.race([opened, sleep(3000)]);
+    if (h.open) h.ws.send(JSON.stringify({ t: 'd', ch, data: { not: 'text' } }));
+    await sleep(300);
+    const st = c.ended ? null : (await getJson(`http://127.0.0.1:${c.ports[1]}/godspeed/status`)).body;
+    const ended = c.ended; tool.terminate(); h.ws.terminate(); await c.stop();
+    return (st && st.connected && asked.status === 502) || { ended, st, asked };
+  });
+  await check('a program that ends before it has read its text does not end the relay', async () => {
+    const c = await apart(`process.env.GODSPEED_COMPUTER_HERMES = '"' + process.execPath + '" -e process.exit(3)';
+      require(process.argv[1] + '/relay.js').deliver('x'.repeat(8e6), () => {}).then(sent => setTimeout(() => console.log('sent ' + sent + ' PORT 1'), 200));`);
+    const said = c.said; await until(() => c.ended, 5000);
+    return (/sent false/.test(said) && c.ended && c.ended.code === 0) || { said: said.slice(-300), ended: c.ended };
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -477,6 +577,12 @@ else process.stdout.write('AB ' + a.join(' '));`);
     await tool('computer_switch', { on: true });
     return (off && !S.isOff(mdir)) || 'wrong';
   });
+  await check('the assistant can remove a lost computer, by its name', async () => {
+    const list = await tool('computer_remove', { name: 'no such laptop' }), before = S.devices(mdir).length;
+    const out = await tool('computer_remove', { name: 'mcp laptop 2' });
+    const cut = await until(() => !mh.open, 3000);
+    return (/Nothing was removed/.test(list) && /mcp laptop 2/.test(list) && before === 2 && /Removed mcp laptop 2/.test(out) && cut && S.devices(mdir).map(d => d.name).join() === 'mcp laptop') || { list, before, out, cut };
+  });
   mcp.stdin.end();
   await mrelay.close();
 
@@ -511,6 +617,24 @@ else process.stdout.write('AB ' + a.join(' '));`);
     process.env.GODSPEED_COMPUTER_ALLOW_HOSTS = prev;
     return /403/.test(r) || /name not found|502/.test(r) && 'DNS not available here: ' + r || r;
   });
+  await check('a site that breaks off in the middle ends the page instead of leaving it waiting', async () => {
+    const cut = http.createServer((req, res) => { res.writeHead(200, { 'content-length': '1000' }); res.write('part'); setTimeout(() => res.destroy(), 50); });
+    await new Promise(r => cut.listen(0, '127.0.0.1', r));
+    const how = await Promise.race([sleep(4000).then(() => 'still waiting'), new Promise(resolve => {
+      http.get({ host: '127.0.0.1', port: filter.port, path: `http://127.0.0.1:${cut.address().port}/` }, res => { res.resume(); res.on('error', () => resolve('broken off')); res.on('end', () => resolve('ended')); }).on('error', () => resolve('broken off'));
+    })]);
+    cut.close();
+    return how === 'broken off' || how;
+  });
+  await check('a browser that gives up while a name is looked up does not end the filter', async () => {
+    const c = await apart(`require(process.argv[1] + '/lib/proxy.js').startProxy({}).then(p => {
+      require('dns').lookup = (name, o, done) => setTimeout(() => done(null, [{ address: '192.168.1.1' }]), 400);   // a slow name server
+      console.log('PORT ' + p.port); });`);
+    await new Promise(done => { const s = net.connect(c.ports[0], '127.0.0.1', () => { s.write('CONNECT slow.example:443 HTTP/1.1\r\nHost: slow.example:443\r\n\r\n'); setTimeout(() => s.resetAndDestroy(), 100); }); s.on('error', () => {}); s.on('close', done); });
+    await sleep(700);
+    const ended = c.ended; await c.stop();
+    return ended === null || ended;
+  });
   await filter.close();
 
   // ---------------------------------------------------------------------------------------------
@@ -521,6 +645,51 @@ else process.stdout.write('AB ' + a.join(' '));`);
     const back = secret.load(d);
     secret.remove(d);
     return (back === 'k-123_ABC' && secret.load(d) === null) || back;
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  console.log('== the helper, with a stand-in server and a stand-in Chrome');
+  await check('a path that would lead to another device never leaves the helper; Chrome\'s own paths do', async () => {
+    const reached = [], asked = [];
+    const web = (list, answer) => new Promise(r => {
+      const s = http.createServer((req, res) => { list.push(req.url); res.end(answer); });
+      const w = new WebSocket.WebSocketServer({ server: s }); w.on('connection', (c, req) => { list.push('ws ' + req.url); c.on('message', d => c.send(d.toString())); });
+      s.listen(0, '127.0.0.1', () => r(s));
+    });
+    const router = await web(reached, 'router'), chrome = await web(asked, '{"Browser":"Fake/1"}');
+    const home = path.join(TMP, 'path-home'), profile = path.join(home, 'profile'), cert = S.serverCert(path.join(TMP, 'path-server'));
+    const server = https.createServer({ key: cert.keyPem, cert: cert.certPem }), wss = new WebSocket.WebSocketServer({ server });
+    const joined = new Promise(r => wss.on('connection', r));
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    // Paired, with a Godspeed Chrome that is already open: the files the helper itself would have written.
+    fs.mkdirSync(profile, { recursive: true });
+    fs.writeFileSync(path.join(profile, 'godspeed-port'), String(chrome.address().port));
+    fs.writeFileSync(path.join(profile, 'godspeed-filter-port'), String(await freePort()));
+    secret.store(home, 'k');
+    fs.writeFileSync(path.join(home, 'server.json'), JSON.stringify({ host: '127.0.0.1', port: server.address().port, fingerprint: cert.fingerprint, certPem: cert.certPem, device: 'c1' }));
+    const helper = spawn(process.execPath, [path.join(ROOT, 'helper.js'), 'run'], { env: { ...process.env, GODSPEED_COMPUTER_HOME: home, GODSPEED_COMPUTER_PROFILE: profile }, stdio: 'ignore' });
+    try {
+      const sock = await Promise.race([joined, sleep(10000)]);
+      if (!sock) return 'the helper did not connect';
+      const got = []; sock.on('message', raw => got.push(JSON.parse(raw.toString())));
+      const beat = setInterval(() => sock.send('{"t":"hb"}'), 300);
+      const say = m => sock.send(JSON.stringify(m)), heard = (t, k, v) => until(() => got.find(m => m.t === t && m[k] === v), 6000);
+      const other = '127.0.0.1:' + router.address().port;
+      let n = 0; const refused = [];
+      for (const p of ['@' + other + '/reboot', '//' + other + '/reboot', '/\\' + other + '/reboot']) {
+        say({ t: 'http', id: ++n, path: p }); const page = await heard('http-res', 'id', n);
+        say({ t: 'open', ch: ++n, path: p }); const closed = await heard('close', 'ch', n);
+        refused.push(!!page && page.status === 502 && !page.body.includes('router') && !!closed);
+      }
+      say({ t: 'http', id: 100, path: '/json/version' }); const own = await heard('http-res', 'id', 100);
+      say({ t: 'open', ch: 101, path: '/devtools/browser/abc' }); say({ t: 'd', ch: 101, data: '{"id":1,"method":"Page.enable"}' }); const echo = await heard('d', 'ch', 101);
+      clearInterval(beat);
+      return (refused.every(Boolean) && reached.length === 0 && own && own.status === 200 && echo && /Page.enable/.test(echo.data) && asked.includes('ws /devtools/browser/abc')) || { refused, reached, own, echo, asked };
+    } finally {
+      const over = new Promise(r => helper.once('exit', r)); helper.kill(); await over; secret.remove(home);
+      for (const s of [server, router, chrome]) { s.closeAllConnections(); s.close(); }
+      for (const c of wss.clients) c.terminate();
+    }
   });
 
   // ---------------------------------------------------------------------------------------------

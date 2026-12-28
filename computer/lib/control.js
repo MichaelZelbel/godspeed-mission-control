@@ -1,6 +1,7 @@
 'use strict';
 // What the server half does on request, shared by the command (godspeed-computer) and the
-// assistant's tools (mcp.js): the connection code, the status, off and on, the page list.
+// assistant's tools (mcp.js): the connection code, the status, off and on, the page list, and
+// removing a paired computer.
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
@@ -63,4 +64,20 @@ async function statusText(dir = C.serverDir()) {
   return 'No computer connected right now: it is off, asleep, paused or offline.';
 }
 
-module.exports = { publicHost, pairLine, localStatus, statusText };
+// Forgets a paired computer, by its name, or by its id when two have the same name. Says what
+// was removed; with a name that is unknown or fits several, nothing is removed and the paired
+// computers are listed.
+function removeComputer(name, dir = C.serverDir()) {
+  const wanted = String(name || '').trim(), all = S.devices(dir), same = s => String(s).trim().toLowerCase() === wanted.toLowerCase();
+  const hits = all.some(d => d.id === wanted) ? all.filter(d => d.id === wanted) : all.filter(d => same(d.name));
+  const line = d => `${d.name} (id ${d.id}, paired on ${String(d.paired).slice(0, 10)})`;
+  if (wanted && hits.length === 1) {
+    const gone = S.removeDevice(dir, hits[0].id);
+    if (gone) return { removed: true, text: `Removed ${line(gone)}. It is disconnected within seconds and cannot connect again without a new connection code.` };
+  }
+  if (!all.length) return { removed: false, text: 'Nothing was removed: no computer is paired.' };
+  const why = !wanted ? 'Say which computer to remove.' : hits.length > 1 ? `Nothing was removed: ${hits.length} paired computers are called "${wanted}". Use the id of the one you mean.` : `Nothing was removed: no paired computer is called "${wanted}".`;
+  return { removed: false, text: why + ' Paired computers:\n' + all.map(d => '- ' + line(d)).join('\n') };
+}
+
+module.exports = { publicHost, pairLine, localStatus, statusText, removeComputer };

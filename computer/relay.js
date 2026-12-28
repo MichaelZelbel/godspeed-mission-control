@@ -12,6 +12,7 @@
 //
 // The door opens only once someone asked for a connection code (godspeed-computer pair).
 // "Stop using my computer" (godspeed-computer off) turns every helper away until "on".
+// A removed computer (godspeed-computer remove) is cut off, and turned away from then on.
 // Jobs that waited for the computer run when it connects; a day-old one is dropped with a line.
 const https = require('https');
 const http = require('http');
@@ -93,7 +94,13 @@ function startRelay(opts = {}) {
 
   const wss = new WebSocket.WebSocketServer({ noServer: true, maxPayload: 256 << 20 });
 
+  // From an upgrade request on, Node leaves the socket's faults to this program, and a fault nobody
+  // listens for ends it. Until 28 December 2026 a stranger who asked for an upgrade and then reset
+  // the connection ended the whole relay. So this comes first in both upgrade handlers.
+  const outliveResets = sock => sock.on('error', () => { /* the connection is gone; nothing to answer */ });
+
   function onDoorUpgrade(req, sock, head) {
+    outliveResets(sock);
     let url;
     try { url = new URL(req.url, 'https://door'); } catch { return refuseUpgrade(sock, 400, 'Bad Request', 'address'); }
     if (url.pathname !== '/v1/helper') return refuseUpgrade(sock, 404, 'Not Found', 'path');
@@ -116,11 +123,11 @@ function startRelay(opts = {}) {
     log('door: computer connected:', dev.name, 'from', addr);
     ws.on('message', raw => {
       h.lastSeen = Date.now();
-      let m;
-      try { m = JSON.parse(raw.toString()); } catch { return; }
+      const m = C.parseCommand(raw.toString());
+      if (!m) return;
       if (m.t === 'hb') return;
       if (m.t === 'hello') { h.hello = m; return; }
-      if (m.t === 'd') { const c = chans.get(m.ch); if (c && c.readyState === 1) c.send(m.data); return; }
+      if (m.t === 'd') { const c = chans.get(m.ch); if (c && c.readyState === 1 && typeof m.data === 'string') c.send(m.data); return; }
       if (m.t === 'close') { const c = chans.get(m.ch); chans.delete(m.ch); if (c) c.close(); return; }
       if (m.t === 'refused') { log('computer refused:', short(m.url), '-', m.why || ''); return; }
       if (m.t === 'http-res') {
@@ -129,7 +136,7 @@ function startRelay(opts = {}) {
         clearTimeout(w.timer);
         const body = String(m.body || '').replace(/ws:\/\/127\.0\.0\.1:\d+/g, `ws://127.0.0.1:${cdpLocalPort()}`)
           .replace(/ws=127\.0\.0\.1:\d+/g, `ws=127.0.0.1:${cdpLocalPort()}`);
-        w.res.writeHead(m.status || 502, { 'content-type': 'application/json' });
+        w.res.writeHead(Number.isInteger(m.status) && m.status >= 200 && m.status <= 599 ? m.status : 502, { 'content-type': 'application/json' });
         w.res.end(body);
       }
     });
@@ -162,6 +169,13 @@ function startRelay(opts = {}) {
       try { h.ws.send(JSON.stringify({ t: 'off' })); } catch { /* gone */ }
       drop(h, 'switched off with "stop using my computer"');
       setTimeout(() => h.ws.terminate(), 200);
+      return;
+    }
+    // Removed while it was connected (a lost or stolen computer): its key is gone, so it goes too.
+    if (!S.devices(dir).some(d => d.id === helper.dev.id && d.keyHash === helper.dev.keyHash)) {
+      const h = helper;
+      drop(h, 'it was removed');
+      h.ws.terminate();
       return;
     }
     if (Date.now() - helper.lastSeen > C.SILENCE_MS) {
@@ -232,6 +246,7 @@ function startRelay(opts = {}) {
 
   const local = new WebSocket.WebSocketServer({ noServer: true, maxPayload: 256 << 20 });
   cdp.on('upgrade', (req, sock, head) => {
+    outliveResets(sock);
     if (!hostOk(req)) return refuseUpgrade(sock, 403, 'Forbidden', 'host');
     if (req.headers.origin !== undefined) return refuseUpgrade(sock, 403, 'Forbidden', 'origin');
     if (!helper) return refuseUpgrade(sock, 503, 'Service Unavailable', 'not-connected');
@@ -301,6 +316,7 @@ function run(cmd, args, input, timeoutMs, env) {
     p.stderr.on('data', d => { err += d; });
     p.on('error', e => { clearTimeout(timer); resolve({ code: -1, out, err: e.message }); });
     p.on('close', code => { clearTimeout(timer); resolve({ code, out, err }); });
+    p.stdin.on('error', () => { /* it ended before it read everything; its exit code tells */ });
     if (input !== null) p.stdin.end(input); else p.stdin.end();
   });
 }
