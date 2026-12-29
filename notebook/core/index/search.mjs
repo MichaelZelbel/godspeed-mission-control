@@ -92,8 +92,8 @@ export function typeClause(types) {
 }
 
 export class SearchIndex {
-  constructor(store, { background = false, space = {}, diskFree = null, diskSpeed = null } = {}) {
-    this.space = { ...SPACE, ...space }; this.diskFree = diskFree; this.diskSpeed = diskSpeed;
+  constructor(store, { background = false, space = {}, diskFree = null, diskSpeed = null, diskProbe = {} } = {}) {
+    this.space = { ...SPACE, ...space }; this.diskFree = diskFree; this.diskSpeed = diskSpeed; this.diskProbe = diskProbe;
     this.store = store; this.file = path.join(store.state, 'search.sqlite'); this.background = background;
     // How long the rows of a missing archive file are kept (chatPass).
     this.chatGrace = 60 * 1000;
@@ -104,6 +104,8 @@ export class SearchIndex {
       this.db = new DatabaseSync(this.file);
       // Only a file without a table yet takes this setting; every other index gets it through spaceBackOnce.
       if (isNew) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
+      // A command-line program waits up to 5 s for a step or a write of the server; the server's own thread never waits.
+      if (!background) this.db.exec('PRAGMA busy_timeout=5000');
       this.db.exec(`PRAGMA journal_size_limit=${this.space.walLimitBytes}`);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
       const format = this.db.prepare("SELECT value FROM meta WHERE key='format'").get()?.value;
@@ -162,12 +164,18 @@ export class SearchIndex {
     const size = one('page_size'), pages = one('page_count'), free = one('freelist_count');
     return { size, pages, free, fileBytes: size * pages, freeBytes: size * free, mode: one('auto_vacuum') };
   }
-  // Bytes per second the disk writes and syncs, from a 64 MB file beside the index that is removed again, also when it fails (0 when it cannot be measured).
+  // Bytes per second the disk writes and syncs, from a file beside the index (64 MB in pieces of 4 MB) that is removed again, also when it fails.
+  // It stops once it has taken 2 seconds: a disk that slow is slow, whatever the rest would have shown. 0 when it cannot be measured.
   measureDisk() {
     if (this.diskSpeed) return this.diskSpeed();
-    const file = path.join(path.dirname(this.file), 'disk-speed-' + process.pid + '.tmp'), size = 64 * 1024 * 1024;
-    try { const start = process.hrtime.bigint(), fd = fs.openSync(file, 'w'); try { fs.writeSync(fd, Buffer.alloc(size, 1)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } return size / (Number(process.hrtime.bigint() - start) / 1e9 || 1e-9); }
-    catch { return 0.0001; } finally { try { fs.rmSync(file, {force: true}); } catch {} }
+    const write = this.diskProbe.write || ((fd, piece) => { fs.writeSync(fd, piece); fs.fsyncSync(fd); }), now = this.diskProbe.now || (() => Number(process.hrtime.bigint()) / 1e6);
+    const file = path.join(path.dirname(this.file), 'disk-speed-' + process.pid + '.tmp'), piece = Buffer.alloc(4 * 1024 * 1024, 1);
+    let written = 0; const start = now();
+    try {
+      const fd = fs.openSync(file, 'w');
+      try { while (written < 64 * 1024 * 1024 && now() - start < 2000) { write(fd, piece); written += piece.length; } } finally { fs.closeSync(fd); }
+      return written / Math.max((now() - start) / 1000, 1e-3);
+    } catch { return 0; } finally { try { fs.rmSync(file, {force: true}); } catch {} }
   }
   roomOnDisk() {
     try { return this.diskFree ? this.diskFree() : (s => s.bavail * s.bsize)(fs.statfsSync(path.dirname(this.file))); } catch { return 0; }
@@ -175,8 +183,8 @@ export class SearchIndex {
   // The log goes back to its limit: after one large write it stays as large as
   // that write until something truncates it. A busy file (a reader holds the
   // log) is left for the next time.
-  shrinkLog() {
-    try { if (fs.statSync(this.file + '-wal').size > this.space.walLimitBytes) this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+  shrinkLog(force = false) {
+    try { if (force || fs.statSync(this.file + '-wal').size > this.space.walLimitBytes) this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
   }
   // The one-time step, in open(): an index made without auto_vacuum, with a
   // lot of its file empty, is written anew once and gives space back from then
@@ -191,11 +199,11 @@ export class SearchIndex {
         // step the notebook waits for. A larger one waits for a start after
         // its rows were dropped, when what it holds has become small.
         const trial = fs.existsSync(path.join(this.store.state, 'update', 'trial.json')), live = used.fileBytes - used.freeBytes;
+        if (live > this.space.maxLiveBytes) this.skippedTooLarge = true;
+        else if (this.roomOnDisk() < 2 * live) this.skippedForRoom = true;
         // In the start after an update, content over the lower bound is compacted only when this disk writes it about four times (copy, log, file) within 40 s.
-        const slow = trial && live > this.space.trialLiveBytes && live <= this.space.maxLiveBytes && 4 * live / this.measureDisk() > 40;
-        if (live > this.space.maxLiveBytes || slow) this.skippedTooLarge = true;
-        else if (this.roomOnDisk() >= 2 * (used.fileBytes - used.freeBytes)) { this.db.exec('PRAGMA auto_vacuum=INCREMENTAL'); this.db.exec('VACUUM'); this.vacuumed = true; }
-        else this.skippedForRoom = true;
+        else if (trial && live > this.space.trialLiveBytes && !(4 * live / this.measureDisk() <= 40)) this.skippedTooLarge = true;
+        else { this.db.exec('PRAGMA auto_vacuum=INCREMENTAL'); this.db.exec('VACUUM'); this.vacuumed = true; }
       }
     } catch { this.skippedBusy = true; }
     this.shrinkLog();
@@ -209,16 +217,18 @@ export class SearchIndex {
     this.giving = true; let freed = 0, steps = 0;
     try {
       while (!this.closed) {
+        if (this.db.isTransaction) { await this.pause(); continue; }
         const used = this.spaceUsed();
         if (used.mode !== 2 || used.freeBytes <= this.space.reserveBytes + this.space.stepPages * used.size) break;
         this.db.exec('PRAGMA incremental_vacuum(' + this.space.stepPages + ')'); freed += this.space.stepPages;
         if (++steps % 16 === 0) this.shrinkLog();
-        await new Promise(resolve => setTimeout(resolve, this.space.pauseMs));
+        await this.pause();
       }
-      if (!this.closed) this.shrinkLog();
+      if (!this.closed) this.shrinkLog(freed > 0); // the file itself gets smaller when the log is copied back
     } catch {} finally { this.giving = false; }
     return freed;
   }
+  pause() { return new Promise(resolve => setTimeout(resolve, this.space.pauseMs).unref?.()); }
   // After a write: look at the space once the writing has paused.
   scheduleSpaceBack() {
     if (!this.background || this.closed || this.spaceTimer) return;
@@ -271,7 +281,7 @@ export class SearchIndex {
   }
   write(changed, removed) {
     if (!changed.length && !removed.length) return 0;
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE'); // takes the write lock at once, so busy_timeout can wait for it (a read that upgrades never waits)
     try { for (const uid of removed) this.drop(uid); for (const document of changed) this.put(document); this.db.exec('COMMIT'); }
     catch (error) { this.db.exec('ROLLBACK'); this.indexed = new Map(this.db.prepare('SELECT uid, digest FROM docs').all().map(row => [row.uid, row.digest])); throw error; }
     this.scheduleSpaceBack();
@@ -555,7 +565,7 @@ export class SearchIndex {
   writeChats({ put = [], own = [], remove = [], files = [], forget = [] } = {}) {
     if (!put.length && !own.length && !remove.length && !files.length && !forget.length) return 0;
     const keep = chat => this.keepChat.run(chat.uid, chat.file, chat.at, chat.machine, chat.tool, chat.project, chat.question_length, chat.preview);
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const uid of remove) { this.drop(uid); this.forgetChat.run(uid); }
       for (const chat of put) { this.put([chat.uid, PAST_CHATS, chat.id, chat.title, chat.body, chat.digest]); keep(chat); }
@@ -564,6 +574,7 @@ export class SearchIndex {
       for (const name of forget) this.forgetFile.run(name);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); this.indexed = new Map(this.db.prepare('SELECT uid, digest FROM docs').all().map(row => [row.uid, row.digest])); throw error; }
+    this.scheduleSpaceBack();
     return put.length + remove.length;
   }
   // The foreground pass: every changed archive file, read and written now.

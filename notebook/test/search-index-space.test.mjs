@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, {after} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,9 +6,13 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {Store} from '../core/records/store.mjs';
 import {SearchIndex} from '../core/index/search.mjs';
+import {MeaningIndex} from '../core/index/meaning.mjs';
+import {spawn} from 'node:child_process';
 
 // The search index gives empty space back (issue 1719): a new one by itself,
 // an old one after one start, and the write-ahead log stays small.
+// The steps' pauses do not keep a process alive (a server has other work); a test waiting on them needs something that does.
+const keepAlive = setInterval(() => {}, 1000); after(() => clearInterval(keepAlive));
 const SMALL = {minBytes: 1024 * 1024, minShare: 0.3, reserveBytes: 256 * 1024, stepPages: 64, pauseMs: 1, walLimitBytes: 256 * 1024};
 const workspace = t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-index-space-')); const opened = [];
@@ -88,8 +92,9 @@ test('a busy file skips the step, never fails the start and never sets the index
   // ... a writer that holds the file does: the step is skipped and the index is still there.
   const again = w.open(); const other = new DatabaseSync(w.file); other.exec('BEGIN IMMEDIATE');
   try {
-    again.background = true; again.space = {...again.space, minBytes: 0, minShare: 0}; again.db.exec('PRAGMA auto_vacuum=NONE');
+    again.background = true; again.space = {...again.space, minBytes: 0, minShare: 0}; again.db.exec('PRAGMA busy_timeout=0'); again.spaceUsed = () => ({mode: 0, freeBytes: 1e9, fileBytes: 1.1e9, size: 4096}); again.roomOnDisk = () => 1e12;
     assert.doesNotThrow(() => again.spaceBackOnce());
+    assert.equal(again.skippedBusy, true, 'the compacting was tried and refused'); assert.equal(again.vacuumed, undefined);
   } finally { other.exec('ROLLBACK'); other.close(); }
   assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('.corrupt-')), []);
   assert.ok(again.db.prepare('SELECT count(*) AS n FROM docs').get().n >= 0);
@@ -159,4 +164,59 @@ for (const [name, speed, compacted] of [['a fast disk', 1e9, true], ['a slow dis
 test('the disk measurement leaves no file behind', async t => {
   const w = workspace(t), index = w.open(); assert.ok(index.measureDisk() > 0);
   assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('disk-speed')), []);
+});
+
+const until = async (check, ms = 5000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (check()) return true; await new Promise(r => setTimeout(r, 20)); } return check(); };
+const AUTO = {...SMALL, delayMs: 20};
+
+test('rows written and removed through the ordinary path make the file smaller by themselves', async t => {
+  const w = workspace(t), index = w.open({background: true, space: AUTO}); await index.ready;
+  fill(index, 400, 'a'); index.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); const grown = fs.statSync(w.file).size;
+  index.write([], Array.from({length: 380}, (_, i) => 'u' + (i + 20)));
+  assert.ok(await until(() => fs.statSync(w.file).size < grown / 2), 'smaller without a direct call');
+});
+
+test('vectors removed the way the meaning index removes them make the file smaller by themselves', async t => {
+  const w = workspace(t), index = w.open({background: true, space: AUTO}); await index.ready;
+  index.meaning = new MeaningIndex(index, {config: {model: 'm', dimensions: 1024, url: 'https://x.example/v1'}, embed: null});
+  const vectors = index.meaning.vectors, uids = Array.from({length: 400}, (_, i) => 'v' + i);
+  for (const uid of uids) vectors.put(uid, 'd', 'space', [new Float32Array(1024)]);
+  index.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); await new Promise(r => setTimeout(r, 100)); const grown = fs.statSync(w.file).size;
+  assert.ok(grown > 512 * 1024);
+  vectors.remove(uids);
+  assert.ok(await until(() => fs.statSync(w.file).size < grown / 2), 'smaller without a direct call');
+});
+
+test('chat writes start the steps as well', async t => {
+  const w = workspace(t), index = w.open({background: true, space: AUTO}); await index.ready; let scheduled = 0;
+  index.scheduleSpaceBack = () => { scheduled++; };
+  index.writeChats({put: [{uid: 'c1', file: 'f', id: 'c1', title: 't', body: 'lighthouse', digest: 'x', at: null, machine: null, tool: null, project: null, question_length: 0, preview: ''}]});
+  assert.equal(scheduled, 1);
+});
+
+test('the disk measurement stops after 2 seconds on a very slow disk, and leaves no file', async t => {
+  const w = workspace(t); let clock = 0, pieces = 0;
+  const index = w.open({diskProbe: {now: () => clock, write: () => { pieces++; clock += 700; }}});
+  const speed = index.measureDisk();
+  assert.ok(pieces <= 3, 'it stopped in time'); assert.ok(speed < 10 * 1024 * 1024);
+  assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('disk-speed')), []);
+  const failing = w.open({diskProbe: {now: () => 0, write: () => { throw new Error('disk full'); }}});
+  assert.equal(failing.measureDisk(), 0); assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('disk-speed')), []);
+});
+
+test('the room is checked before the disk is measured', async t => {
+  const w = workspace(t), live = olderIndex(w);
+  fs.mkdirSync(path.join(w.store.state, 'update'), {recursive: true}); fs.writeFileSync(path.join(w.store.state, 'update', 'trial.json'), '{}'); let measured = 0;
+  const index = w.open({background: true, diskFree: () => 1024, diskSpeed: () => { measured++; return 1e9; }, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await index.ready;
+  assert.equal(measured, 0); assert.equal(index.skippedForRoom, true);
+});
+
+test('a command-line connection waits for a short lock; the server\'s own does not', async t => {
+  const w = workspace(t), cli = w.open(), server = w.open({background: true}); await server.ready;
+  assert.equal(cli.db.prepare('PRAGMA busy_timeout').get().timeout, 5000); assert.equal(server.db.prepare('PRAGMA busy_timeout').get().timeout, 0);
+  const holder = spawn(process.execPath, ['-e', `const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);db.exec('BEGIN IMMEDIATE');console.log('locked');setTimeout(()=>{db.exec('ROLLBACK');db.close()},700)`, w.file], {stdio: ['ignore', 'pipe', 'inherit']});
+  t.after(() => holder.kill());
+  await new Promise(resolve => holder.stdout.once('data', resolve));
+  const start = Date.now(); cli.write([['k1', 'note', 'k1', 'Title', 'lighthouse', 'x']], []);
+  assert.ok(Date.now() - start >= 300, 'it waited for the lock'); assert.equal(cli.db.prepare('SELECT count(*) AS n FROM docs').get().n, 1);
 });
