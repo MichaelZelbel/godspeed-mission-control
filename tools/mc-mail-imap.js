@@ -276,9 +276,11 @@ function trouble(r, doing) {
   else if (/AUTHENTICAT|LOGIN failed|Invalid credentials|Application-specific password|Web login required|\[ALERT\]/i.test(text)) {
     kind = "auth";
     msg = "Gmail did not accept the app password. It may have been removed at Google, or the Google account password changed, which removes every app password. Reconnect: ask your assistant to connect Gmail again, or type mc-mail connect gmail-imap";
+  } else if (/unexpected argument|unrecognized (option|argument|subcommand)|a value is required for|invalid value .* for '--|^\s*usage:/im.test(text)) {
+    kind = "usage"; msg = "the mail program did not understand the request (" + text.split(/\r?\n/)[0].slice(0, 160) + ")";
   } else if (/dns|resolve|lookup|connect|network|unreachable|refused|reset|broken pipe|tls|certificate|handshake|os error|timed out/i.test(text)) {
     kind = "network"; msg = "Gmail could not be reached from this computer (" + text.split(/\r?\n/)[0].slice(0, 160) + ")";
-  } else if (/mailbox|NONEXISTENT|TRYCREATE|not exist|unknown folder/i.test(text)) {
+  } else if (/NONEXISTENT|TRYCREATE|unknown (mailbox|folder)|no such (mailbox|folder)|(mailbox|folder)\s+("[^"]*"|'[^']*'|\S+)?\s*(does not exist|doesn't exist|not found)/i.test(text)) {
     kind = "mailbox"; msg = "Gmail does not have the folder the mission control expected (" + text.split(/\r?\n/)[0].slice(0, 160) + ")";
   } else msg = (text.split(/\r?\n/)[0] || "the mail program stopped without saying why").slice(0, 240);
   return Object.assign(new Error(msg), { kind });
@@ -459,19 +461,21 @@ async function search(args) {
   if (!box) throw new Error(`gmail: no ${BOXES[k]} folder was found in this mailbox`);
   const flags = [];
   const one = v => String(v).replace(/[\r\n]/g, " ").trim().slice(0, 200);
-  if (args.from) flags.push("--from", one(args.from));
-  if (args.subject) flags.push("--subject", one(args.subject));
+  // Every value from outside goes in the --name=value form, so a value that starts with a dash is
+  // never read as an option of the mail program (issue #1716).
+  if (args.from) flags.push("--from=" + one(args.from));
+  if (args.subject) flags.push("--subject=" + one(args.subject));
   for (const [key, v] of [["after", args.after], ["before", args.before]]) {
     if (!v) continue;
     if (!/^\d{4}-\d{2}-\d{2}/.test(String(v))) throw new Error(`${key}: use a date like 2026-09-21`);
-    flags.push(key === "after" ? "--since" : "--before", String(v).slice(0, 10));
+    flags.push((key === "after" ? "--since=" : "--before=") + String(v).slice(0, 10));
   }
   if (args.unread) flags.push("--unseen");
   const words = String(args.query || "").split(/\s+/).map(w => w.replace(/[\r\n]/g, "")).filter(Boolean);
   const used = words.slice(0, 4);
   const uv = await uidValidity(box);
-  let uids = await uidsMatching(box, flags.concat(used.length ? ["--text", used[0]] : []));
-  for (const w of used.slice(1)) { const more = new Set(await uidsMatching(box, ["--text", w])); uids = uids.filter(u => more.has(u)); }
+  let uids = await uidsMatching(box, flags.concat(used.length ? ["--text=" + used[0]] : []));
+  for (const w of used.slice(1)) { const more = new Set(await uidsMatching(box, ["--text=" + w])); uids = uids.filter(u => more.has(u)); }
   uids.sort((x, y) => y - x);
   const pageUids = uids.slice((page - 1) * limit, page * limit);
   const messages = (await envelopesOf(box, pageUids)).map(m => envOut(st, k, uv, m));
@@ -492,7 +496,7 @@ async function headerSearch({ senders, after, refs }) {
   // refs (the brief's LinkedIn source, 2.0.0-beta.44): also hand back each message's reference, so briefRead can open it.
   const uv = refs ? await uidValidity(box) : 0;
   const found = new Set();
-  for (const sender of senders) for (const u of await uidsMatching(box, ["--from", String(sender).replace(/[\r\n]/g, " ").trim().slice(0, 200), "--since", String(after).slice(0, 10)])) found.add(u);
+  for (const sender of senders) for (const u of await uidsMatching(box, ["--from=" + String(sender).replace(/[\r\n]/g, " ").trim().slice(0, 200), "--since=" + String(after).slice(0, 10)])) found.add(u);
   const uids = [...found].sort((x, y) => y - x), out = [];
   for (let i = 0; i < uids.length; i += 50) {
     const r = await himalaya(["imap", "fetch", uids.slice(i, i + 50).join(","), "-m", box, "--envelope"], { doing: "reading the list" });
@@ -833,7 +837,7 @@ function secretMain(argv) {
   process.stdout.write(pw + "\n");
 }
 
-module.exports = { writeConfig, status, check, search, headerSearch, read, briefRead, listDrafts, draft, install, connectHere, openWindow, terminalCommand, haveDesktop, disconnect,
+module.exports = { trouble, writeConfig, status, check, search, headerSearch, read, briefRead, listDrafts, draft, install, connectHere, openWindow, terminalCommand, haveDesktop, disconnect,
   supported, readState, locked: () => fs.existsSync(file("password.age")), base, parsePart, textOfPart, attachmentsOfPart, decodeWords, buildDraft, untarOne, MANIFEST };
 if (require.main === module) {
   const argv = process.argv.slice(2);
