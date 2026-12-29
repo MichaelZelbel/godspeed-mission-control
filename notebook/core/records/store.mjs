@@ -322,15 +322,24 @@ async function readWithIdentityAsync(file){
 // How many files are read at once when the store reads ahead. 16 is where the measured gain on Windows
 // (10 ms alone, 1.0 to 1.4 ms each with 8 to 32 at once, because a virus scanner looks at each open) stops.
 export const READ_AHEAD_LIMIT=16;
+// For each folder: the files the store holds directly in it (name -> file path) and the subfolders it knows.
+function folderKids(entries,folders){
+  const kids=new Map(),of=dir=>{let k=kids.get(dir);if(!k)kids.set(dir,k={files:new Map(),dirs:new Set()});return k;};
+  for(const [file,entry] of entries){const at=entry.name.lastIndexOf('/');of(at<0?'':entry.name.slice(0,at)).files.set(entry.name.slice(at+1),file);}
+  for(const name of folders.keys()){const at=name.lastIndexOf('/');of(at<0?'':name.slice(0,at)).dirs.add(name.slice(at+1));}
+  return kids;
+}
+// A folder's inode, kept to tell the same folder from another put in its place; none when it is 0 or cannot be read.
+function rememberFolder(folders,name,dir){try{const ino=fs.lstatSync(dir,{bigint:true}).ino;if(ino!==0n)folders.set(name,ino);}catch{}}
 // Every record file under the notebook folder, at any depth: [file, name] pairs. Dot folders (an editor's
 // own settings, its trash) and linked folders are not the notebook's.
-function listRecordFiles(recordsRoot){
+function listRecordFiles(recordsRoot,folders=null){
   const files=[],walk=(dir,relative)=>{
     let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;throw error;}
     for(const entry of entries){
       if(entry.name.startsWith('.')||entry.isSymbolicLink())continue;
       const name=relative?relative+'/'+entry.name:entry.name,file=path.join(dir,entry.name);
-      if(entry.isDirectory())walk(file,name);else if(entry.isFile()&&candidate(name))files.push([file,name]);
+      if(entry.isDirectory()){if(folders)rememberFolder(folders,name,file);walk(file,name);}else if(entry.isFile()&&candidate(name))files.push([file,name]);
     }
   };
   walk(recordsRoot,'');
@@ -482,15 +491,24 @@ export class Store {
     // workspace (16,000 files, 114 MB) a read took longer than the two
     // seconds it was allowed to be reused, so an open dashboard kept the
     // server reading for 138 of 240 seconds and the health check waited 30.
-    if (!force && this.watching && this.records) { this.readJournal(); if (this.checking && this.holding) this.dirtyAll = true; if (!this.dirtyAll) { this.applyDirty(); this.settlePages(); return this.records; } force = true; }
+    if (!force && this.watching && this.records) { this.readJournal(); if (this.checking && this.holding && this.checkEpoch === this.checkingEpoch) this.dirtyAll = true; if (!this.dirtyAll) { this.applyDirty(); this.settlePages(); return this.records; } force = true; }
     if (!force && this.reuseFor && this.records && !this.holding && !this.stale && Date.now() - this.scannedAt < this.reuseFor) return this.records;
+    // If the look below throws (a folder that cannot be listed for a moment), nothing is lost: the next scan
+    // looks again, and the names that were waiting are still waiting.
+    const waiting = this.dirty ? [...this.dirty] : [], waitingExact = this.mustRead ? [...this.mustRead] : [];
     this.stale = false; this.scannedAt = Date.now(); this.dirtyAll = false; this.dirty?.clear(); this.checkEpoch = (this.checkEpoch || 0) + 1;
     // How often the vault was actually read, which is what a save costs.
     this.reads = (this.reads || 0) + 1;
-    const files=listRecordFiles(this.recordsRoot);
-    const prior=this.entries||new Map(),entries=new Map();
-    for(const [file,name] of files){const entry=this.readEntry(file,name,prior.get(file));if(entry)entries.set(file,entry);}
-    this.entries=entries;this.ahead=null;
+    const folders=new Map(),prior=this.entries||new Map(),entries=new Map();
+    try{
+      const files=listRecordFiles(this.recordsRoot,folders);
+      for(const [file,name] of files){const entry=this.readEntry(file,name,prior.get(file));if(entry)entries.set(file,entry);}
+    }catch(error){
+      this.dirtyAll=true;if(this.dirty)for(const name of waiting)this.dirty.add(name);
+      if(waitingExact.length){this.mustRead||=new Set();for(const name of waitingExact)this.mustRead.add(name);}
+      throw error;
+    }
+    this.entries=entries;this.folderIds=folders;this.ahead=null;
     this.derive();
     this.settlePages();
     return this.records;
@@ -499,7 +517,7 @@ export class Store {
   // that it is an owner's own page, or the problem that keeps it from being
   // read. The text is kept so that a file reported as changed but holding the
   // same bytes costs one read and nothing more. A file whose identity is the one
-  // held (see "Reading is not a change") is not read at all; `fresh` makes it read
+  // held (see "Reading is not a change") is not read at all; `exact` makes it read
   // the actual bytes whatever the identity says.
   readEntry(file,name,previous,stat=null,exact=false){
     const ahead=this.ahead?.get(file);if(ahead)this.ahead.delete(file);
@@ -716,7 +734,7 @@ export class Store {
     if(!this.watching||!this.entries){this.dirtyAll=true;return;}
     if(this.checking){this.checkAgain=true;return;}
     this.checkAgain=false;
-    const epoch=this.checkEpoch||0;
+    const epoch=this.checkEpoch||0;this.checkingEpoch=epoch;
     this.checking=this.lookAround(epoch).then(()=>false,()=>{this.dirtyAll=true;return false;}).then(()=>{
       this.checking=null;
       if(this.watching&&this.checkAgain){this.checkAgain=false;this.flood();}
@@ -766,8 +784,9 @@ export class Store {
     // a duplicate.
     const listings=new Map(),listing=dir=>{if(!listings.has(dir)){let list=null;try{list=fs.readdirSync(dir);}catch{}listings.set(dir,list&&{list,set:new Set(list)});}return listings.get(dir);};
     const spelled=name=>{let dir=this.recordsRoot;const out=[];for(const part of name.split('/')){const list=listing(dir),real=list&&(list.set.has(part)?part:list.list.find(n=>nameKey(n)===nameKey(part)));if(!real)return null;out.push(real);dir=path.join(dir,real);}return out.join('/');};
-    const absolute=name=>path.join(this.recordsRoot,...name.split('/')),affected=new Map(),stats=new Map();
-    const walk=(dir,relative)=>{let list;try{list=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}for(const e of list){if(e.name.startsWith('.')||e.isSymbolicLink())continue;const n=relative+'/'+e.name,f=path.join(dir,e.name);if(e.isDirectory())walk(f,n);else if(e.isFile()&&candidate(n))affected.set(f,n);}};
+    const absolute=name=>path.join(this.recordsRoot,...name.split('/')),affected=new Map(),stats=new Map();let kids=null;
+    this.folderIds||=new Map();
+    const walk=(dir,relative)=>{let list;try{list=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}for(const e of list){if(e.name.startsWith('.')||e.isSymbolicLink())continue;const n=relative+'/'+e.name,f=path.join(dir,e.name);if(e.isDirectory()){rememberFolder(this.folderIds,n,f);walk(f,n);}else if(e.isFile()&&candidate(n))affected.set(f,n);}};
     for(const name of names){
       // The file as kept, spelled as its folder spells it, with the identity it was read with: nothing to do.
       // (Most events of a mass read name files like this; each costs one stat and a look into a set.)
@@ -780,10 +799,35 @@ export class Store {
       let stat=null;if(real)try{stat=fs.lstatSync(absolute(real),{bigint:true});}catch(error){if(error.code!=='ENOENT'&&error.code!=='ENOTDIR')throw error;}
       if(stat?.isFile()){if(candidate(real)){affected.set(absolute(real),real);if(mustRead.has(name))exact.add(absolute(real));else stats.set(absolute(real),stat);}continue;}
       if(stat?.isSymbolicLink())continue;
+      // A folder that is known, spelled as it is kept and still the same folder (the same inode; a folder put in
+      // its place by a rename has another): only what its listing adds or loses is looked at. A file that was
+      // there and still is there is not touched: an edit of it raises its own event, a flood has its own check.
+      // Every file of a folder of 24,506 history copies used to be read, or at best stat-ed, after each save.
+      if(stat?.isDirectory()&&real===name&&stat.ino!==0n&&this.folderIds.get(name)===stat.ino&&!mustRead.has(name)){
+        let list=null;try{list=fs.readdirSync(absolute(name),{withFileTypes:true});}catch{}
+        if(list){
+          kids||=folderKids(this.entries,this.folderIds);
+          const known=kids.get(name)||{files:new Map(),dirs:new Set()},nowFiles=new Set(),nowDirs=new Set();
+          for(const e of list){
+            if(e.name.startsWith('.')||e.isSymbolicLink())continue;
+            const child=name+'/'+e.name;
+            if(e.isDirectory()){nowDirs.add(e.name);if(!known.dirs.has(e.name)){rememberFolder(this.folderIds,child,absolute(child));walk(absolute(child),child);}}
+            else if(e.isFile()&&candidate(child)){nowFiles.add(e.name);if(!known.files.has(e.name))affected.set(absolute(child),child);}
+          }
+          for(const [child,file] of known.files)if(!nowFiles.has(child))affected.set(file,this.entries.get(file).name);
+          for(const child of known.dirs)if(!nowDirs.has(child)){
+            const gone=name+'/'+child+'/';this.folderIds.delete(gone.slice(0,-1));
+            for(const k of [...this.folderIds.keys()])if(k.startsWith(gone))this.folderIds.delete(k);
+            for(const [file,entry] of this.entries)if(nameKey(entry.name).startsWith(nameKey(gone)))affected.set(file,entry.name);
+          }
+          continue;
+        }
+      }
       // A folder: renamed, moved, deleted or new. Everything known under it
       // and everything now in it is read again.
       const prefix=key+'/';for(const [file,entry] of this.entries)if(nameKey(entry.name).startsWith(prefix))affected.set(file,entry.name);
-      if(stat?.isDirectory())walk(absolute(real),real);
+      if(this.folderIds){const gone=real+'/';for(const k of [...this.folderIds.keys()])if(k.startsWith(gone)||k===real)this.folderIds.delete(k);}
+      if(stat?.isDirectory()){if(stat.ino!==0n)this.folderIds.set(real,stat.ino);walk(absolute(real),real);}
     }
     let changed=false;
     const read=(file,name)=>{const previous=this.entries.get(file),entry=this.readEntry(file,name,previous,stats.get(file),exact.has(file));if(entry===previous)return;changed=true;if(entry)this.entries.set(file,entry);else this.entries.delete(file);};
@@ -797,7 +841,7 @@ export class Store {
     if(changed){this.dirtyChanges=(this.dirtyChanges||0)+1;this.derive();}
     return changed;
   }
-  // A watching store learns of an edit made outside the notebook (Obsidian,
+  // A store (watching or not) learns of an edit made outside the notebook (Obsidian,
   // the assistant editing a file) only once the watcher's event has been
   // handled, which can be after a save of the same record arrived. Under the
   // lock, exactly the files a write will overwrite or delete are read again
@@ -805,7 +849,7 @@ export class Store {
   // it replaces goes into the history (until 6 October 2026 such an edit was
   // overwritten, with no conflict and no history copy). True if any changed.
   freshen(files){
-    if(!this.watching||!this.entries)return false;
+    if(!this.entries)return false;
     let changed=false,vanished=false;
     for(const file of new Set(files)){
       const previous=file&&this.entries.get(file);if(!previous)continue;
@@ -1040,7 +1084,7 @@ export class Store {
     // the copies of its earlier versions go too (D-321, "delete my cycle tracker").
     const purged=new Set(records.filter(r=>r.removed_at&&r.purged===true).map(r=>r.uid));
     if(purged.size)removeKeys=[...removeKeys,...[...this.records.values()].filter(r=>r.type==='record_history'&&purged.has(r.source_uid)).map(r=>'record_history/'+r.id)];
-    if(this.watching)this.freshen([...records.flatMap(r=>[this.fileOf.get(r.type+'/'+r.id),this.fileOf.get(this.keyOfUid?.get(r.uid))]),...removeKeys.map(k=>this.fileOf.get(k))]);
+    this.freshen([...records.flatMap(r=>[this.fileOf.get(r.type+'/'+r.id),this.fileOf.get(this.keyOfUid?.get(r.uid))]),...removeKeys.map(k=>this.fileOf.get(k))]);
     records=this.withSuggestionChanges(records);
     const history=[];
     for(const record of records){

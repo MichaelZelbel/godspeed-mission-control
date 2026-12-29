@@ -336,3 +336,132 @@ test('/health answers within 500 ms during a check on a large made-up folder',as
     assert.ok(worst<500,'/health took '+worst+' ms during the check');
   }finally{await service.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });
+
+// ---- An event that names a folder -------------------------------------------------------------------------------
+// notebook/_system/record_history holds 24,506 files in one folder and every save adds one, so the system names
+// the folder after every save. Only what the folder's listing adds or loses is looked at.
+const recordsIn=(store,dir,folder,count,tag='a')=>{
+  const base=path.join(dir,recordsFolder,...folder.split('/'));fs.mkdirSync(base,{recursive:true});
+  for(let i=0;i<count;i++){const record=store.prepare('notes',{id:folder.replace(/\W/g,'')+tag+i,title:'T'+i,content:tag+' body '+i});fs.writeFileSync(path.join(base,'r'+i+'.md'),encode(record));}
+};
+const touching=folder=>{
+  const inside=file=>typeof file==='string'&&path.resolve(file).startsWith(folder+path.sep),calls=[],originals={};
+  for(const fn of ['lstatSync','statSync','openSync','readFileSync']){originals[fn]=fs[fn];fs[fn]=function(file,...rest){if(inside(file))calls.push(path.basename(String(file)));return originals[fn].call(this,file,...rest);};}
+  return {calls,stop(){for(const fn of Object.keys(originals))fs[fn]=originals[fn];}};
+};
+const folderStore=async(count,name='Big')=>{
+  const dir=temporary(),seeded=new Store(dir);recordsIn(seeded,dir,name,count);await settle();
+  return {dir,store:new Store(dir,{watch:true}),folder:path.join(dir,recordsFolder,name)};
+};
+
+test('a new file in a folder of 3,000 files costs no stat or read of the others, and appears; a deleted one goes',async()=>{
+  const {dir,store,folder}=await folderStore(3000);
+  try{
+    quiet(store);
+    assert.equal(store.entries.size>=3000,true);
+    fs.writeFileSync(path.join(folder,'new.md'),encode(store.prepare('notes',{id:'brandnew',title:'New',content:'arrived'})));
+    store.touched('Big');
+    let spy=touching(folder);try{store.scan();}finally{spy.stop();}
+    assert.deepEqual([...new Set(spy.calls)],['new.md'],'other files of the folder were looked at: '+[...new Set(spy.calls)].slice(0,4));
+    assert.equal(store.get('notes','brandnew')?.content,'arrived');
+    fs.unlinkSync(path.join(folder,'r17.md'));store.touched('Big');
+    spy=touching(folder);try{store.scan();}finally{spy.stop();}
+    assert.deepEqual(spy.calls,[]);
+    assert.equal(store.get('notes','Big'+'a17'),undefined);
+  }finally{store.unwatch();}
+});
+
+test('an edit of an existing file in the same batch as a folder event is seen through its own event',async()=>{
+  const {dir,store,folder}=await folderStore(40);
+  try{
+    quiet(store);
+    const f=path.join(folder,'r5.md'),was=fs.statSync(f),text=fs.readFileSync(f,'utf8');
+    fs.writeFileSync(f,text.replace('a body 5','a body X'));fs.utimesSync(f,was.atime,was.mtime);
+    fs.writeFileSync(path.join(folder,'extra.md'),encode(store.prepare('notes',{id:'extra1',title:'E',content:'e'})));
+    store.touched('Big');store.touched('Big/r5.md');store.scan();
+    assert.equal(store.get('notes','Biga5').content,'a body X');assert.equal(store.get('notes','extra1').content,'e');
+  }finally{store.unwatch();}
+});
+
+test('a folder swapped by rename for another with the same file names and other contents is seen',async()=>{
+  const {dir,store,folder}=await folderStore(8,'Sw');
+  try{
+    quiet(store);
+    const swapped=folder+'-old';fs.renameSync(folder,swapped);
+    recordsIn(new Store(dir),dir,'Sw',8,'b');   // the same names r0..r7, other contents (and other record ids)
+    store.touched('Sw');store.scan();
+    assert.equal(store.get('notes','Swb3')?.content,'b body 3');assert.equal(store.get('notes','Swa3'),undefined);
+  }finally{store.unwatch();}
+});
+
+test('a folder renamed only in case keeps its records, once',async()=>{
+  const {dir,store,folder}=await folderStore(6,'Case');
+  try{
+    quiet(store);const count=store.records.size;
+    fs.renameSync(folder,folder+'-t');fs.renameSync(folder+'-t',path.join(dir,recordsFolder,'CASE'));
+    store.touched('Case');store.touched('CASE');store.scan();
+    assert.equal(store.records.size,count);assert.deepEqual(store.problems.filter(p=>/Duplicate/.test(p.error||'')),[]);
+    assert.ok([...store.fileOf.values()].filter(f=>/Case|CASE/i.test(f)).every(f=>f.includes(path.sep+'CASE'+path.sep)),'the records are not under the new spelling');
+  }finally{store.unwatch();}
+});
+
+test('a subfolder moved in is walked, and a folder whose access time is 3 h old costs nothing when it is only listed',async()=>{
+  const {dir,store,folder}=await folderStore(300);
+  try{
+    quiet(store);
+    const outside=path.join(dir,'moving');fs.mkdirSync(outside,{recursive:true});
+    for(let i=0;i<3;i++)fs.writeFileSync(path.join(outside,'m'+i+'.md'),encode(store.prepare('notes',{id:'moved'+i,title:'M',content:'moved '+i})));
+    fs.renameSync(outside,path.join(folder,'inner'));
+    store.touched('Big');store.scan();
+    assert.equal(store.get('notes','moved2')?.content,'moved 2');
+    // listed only
+    const old=new Date(Date.now()-3*3600*1000),was=fs.statSync(folder);fs.utimesSync(folder,old,was.mtime);
+    store.touched('Big');
+    const spy=touching(folder);try{store.scan();}finally{spy.stop();}
+    assert.deepEqual(spy.calls,[],'a listed folder cost '+spy.calls.length+' calls');
+    // and its subfolder is known now: a file added in it is found by the subfolder's own event
+    fs.writeFileSync(path.join(folder,'inner','m9.md'),encode(store.prepare('notes',{id:'moved9',title:'M',content:'nine'})));
+    store.touched('Big/inner');store.scan();assert.equal(store.get('notes','moved9')?.content,'nine');
+  }finally{store.unwatch();}
+});
+
+// ---- from the re-check ------------------------------------------------------------------------------------------
+test('a program that does not watch also judges the files it overwrites by their bytes (old attributes simulated)',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir);
+  const note=store.get('notes','n5'),f=notePath(store,'n5'),stat=fs.lstatSync(f,{bigint:true}),t=fs.readFileSync(f,'utf8');
+  fs.writeFileSync(f,t.replace(note.content,note.content.slice(0,-1)+'#'));
+  const lstat=fs.lstatSync;fs.lstatSync=(file,...rest)=>String(file)===f?stat:lstat(file,...rest);
+  try{assert.throws(()=>store.save('notes',{...note,content:'mine'},note._hash),error=>error.code==='CONFLICT');}finally{fs.lstatSync=lstat;}
+});
+
+test('a save during a check does the full look once, and so do three saves in one request',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true}),restore=slowLstat(4);
+  try{
+    quiet(store);
+    store.touched(null);let reads=store.reads;
+    const n0=store.get('notes','n0');store.save('notes',{...n0,content:'one'},n0._hash);
+    assert.equal(store.reads-reads,1,'one save did '+(store.reads-reads)+' full looks');
+    await store.checking;
+    store.touched(null);reads=store.reads;
+    for(const id of ['n1','n2','n3']){const n=store.get('notes',id);store.save('notes',{...n,content:'again '+id},n._hash);}
+    assert.equal(store.reads-reads,1,'three saves did '+(store.reads-reads)+' full looks');
+    await store.checking;
+  }finally{restore();store.unwatch();}
+});
+
+test('a full look that throws keeps the names that were waiting and is tried again',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true});
+  try{
+    quiet(store);
+    const name=path.relative(path.join(dir,recordsFolder),notePath(store,'n2')).split(path.sep).join('/');
+    store.touched(name);store.dirtyAll=true;
+    const readdir=fs.readdirSync;let thrown=false;
+    fs.readdirSync=function(dirName,...rest){if(!thrown&&path.resolve(String(dirName))===path.resolve(store.recordsRoot)){thrown=true;throw Object.assign(new Error('EPERM: simulated'),{code:'EPERM'});}return readdir.call(this,dirName,...rest);};
+    try{assert.throws(()=>store.scan(),/EPERM/);}finally{fs.readdirSync=readdir;}
+    assert.equal(store.dirtyAll,true,'the next scan would not look again');assert.equal(store.dirty.has(name),true,'a waiting name was lost');
+    assert.ok(store.scan().size>0);assert.equal(store.dirtyAll,false);
+  }finally{store.unwatch();}
+});
