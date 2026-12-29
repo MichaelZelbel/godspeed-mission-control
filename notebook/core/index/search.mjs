@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {durableRoots,durableFiles,shared,recordsFolder,devicePrivate} from '../file-policy.mjs';
-import {hash,decode,encode,readWithIdentity,identityNow,unchangedFile,sameIdentity} from '../records/store.mjs';
+import {hash,decode,encode,readWithIdentity,identityNow,unchangedFile,sameFile} from '../records/store.mjs';
 import {candidate} from '../records/layout.mjs';
 import {mergeRanked} from './meaning.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
@@ -190,9 +190,10 @@ export class SearchIndex {
   // or the ten-minute pass for a file that only was read again costs one stat (#1720).
   get files() { return this.fileIdentity ||= new Map(); }
   // True when the file is the one the index last read or decided about.
-  unchangedFile(relative) {
+  // `stat`: the file's stat (bigint), when the caller has it already.
+  unchangedFile(relative, stat = null) {
     const absolute = path.join(this.store.root, ...relative.split('/')), id = this.files.get(relative)?.id || this.store.entries?.get(absolute)?.id;
-    return !!id && unchangedFile(absolute, id);
+    return !!id && (stat ? sameFile(id, stat) : unchangedFile(absolute, id));
   }
   readFile(relative, absolute) { this.files.delete(relative); const found = readWithIdentity(absolute); if (found.id) this.files.set(relative, { id: found.id, digest: hash(found.text) }); return found.text; }
   fileDocument(relative, text) { return ['file-' + hash(relative), 'workspace_file', relative, relative, text, hash(text)]; }
@@ -368,7 +369,7 @@ export class SearchIndex {
       else if (stat.size <= BigInt(limit) && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) {
         seen.add(relative);
         const uid = 'file-' + hash(relative), kept = known.get(relative);
-        if (kept && kept.digest !== null && sameIdentity(kept.id, stat) && this.indexed.get(uid) === kept.digest) { documents.push(Object.assign([uid, 'workspace_file', relative, relative, '', this.indexed.get(uid)], { unchanged: true })); return; }
+        if (kept && kept.digest !== null && sameFile(kept.id, stat) && this.indexed.get(uid) === kept.digest) { documents.push(Object.assign([uid, 'workspace_file', relative, relative, '', this.indexed.get(uid)])); return; }
         await this.breathe();
         let text; try { text = this.readFile(relative, absolute); } catch (error) { if (error.code === 'ENOENT') return; if (!isUnreadable(error)) throw error; unreadable.add(top); return; }
         documents.push(this.fileDocument(relative, text));

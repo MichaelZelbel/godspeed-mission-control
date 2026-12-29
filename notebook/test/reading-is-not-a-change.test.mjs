@@ -75,12 +75,12 @@ test('a change is seen: edit in place, old write time put back, replaced by a fi
     await service.index.initialPublication;await sleep(500);
     const file=path.join(root,'profile','a.md'),before=fs.statSync(file);
     const events=()=>service.workspaceEvent('profile')('change','a.md');
-    assert.equal(events(),'unchanged');
+    events();assert.equal(events(),'unchanged');
     // Obsidian saves in place, and a tool puts the old write time back: the change time still moves.
     fs.writeFileSync(file,'# alpha\n\nzebraprofilx');fs.utimesSync(file,before.atime,before.mtime);
     assert.notEqual(events(),'unchanged','an edit with its old write time put back was taken for a read');
     // Replaced by another file with the same size and times (rename): another identity.
-    await settle();service.index.refreshFiles(['profile/a.md']);assert.equal(events(),'unchanged');
+    await settle();service.index.refreshFiles(['profile/a.md']);events();assert.equal(events(),'unchanged');
     const other=file+'.new';fs.writeFileSync(other,'# alpha\n\nzebraprofilz');fs.utimesSync(other,before.atime,before.mtime);fs.renameSync(other,file);
     assert.equal(fs.statSync(file).size,before.size);assert.notEqual(events(),'unchanged','a file replaced by rename was taken for a read');
     service.index.refreshFiles(['profile/a.md']);
@@ -185,4 +185,69 @@ test('the bounded reader gives the same records as the sequential one, unreadabl
   assert.equal(bounded.ahead,null,'the read-ahead texts were not given back');
   // And what the reader found is what scan() uses instead of reading.
   const ahead=await readAheadOf(path.join(dir,recordsFolder));assert.ok(ahead.size>=55);
+});
+
+// A note save must never wait for an open handle of the server's own: on Windows the rename behind a save fails
+// while a file is open, and the wait for it runs on the thread that would have to close the handle. So the
+// server reads ahead only at start, before anything can save, and releases what it read.
+for(const [kind,count] of [['a journal that says everything changed',12],['a watcher that overflowed',60]])
+test('a note saved right after '+kind+' succeeds, and nothing read ahead is held',async()=>{
+  const tmp=temporary(),root=path.join(tmp,'ws');fs.mkdirSync(root);
+  {const s=new Store(root);for(let i=0;i<count;i++)s.save('notes',{id:'n'+i,title:'Note '+i,content:'body '+i});}
+  await settle();
+  const service=await createService({root,port:0,token:'t'}),store=service.store;
+  try{
+    await service.index.initialPublication;await sleep(500);
+    assert.equal(store.ahead,null,'the start\'s read-ahead texts were not given back');
+    let current=store.get('notes','n0');store.save('notes',{...current,content:'first edit'},current._hash);
+    current=store.get('notes','n0');
+    if(kind.startsWith('a journal'))new Store(root).journal(['*']);else store.touched(null);
+    await new Promise(r=>setImmediate(r));
+    const started=Date.now();
+    store.save('notes',{...current,content:'second edit'},current._hash);
+    assert.ok(Date.now()-started<1000,'the save waited '+(Date.now()-started)+' ms');
+    assert.equal(new Store(root).get('notes','n0').content,'second edit');
+    assert.equal(store.ahead,null);
+  }finally{await service.close();fs.rmSync(tmp,{recursive:true,force:true});}
+});
+
+test('under the writer lock the actual bytes are read, whatever the file system says about the file (a network drive may show old attributes)',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true});
+  try{
+    const file=path.join(dir,recordsFolder,fs.readdirSync(path.join(dir,recordsFolder)).find(n=>n.endsWith('.md'))),original=fs.readFileSync(file,'utf8'),stat=fs.lstatSync(file,{bigint:true});
+    const key=[...store.fileOf].find(([,f])=>f===file)[0],body=store.records.get(key).content;
+    // Another machine's edit: same size, and every attribute this machine is shown is the earlier one.
+    fs.writeFileSync(file,original.replace(body,body.slice(0,-1)+'Q'));
+    const lstat=fs.lstatSync;fs.lstatSync=(f,...rest)=>String(f)===file?stat:lstat(f,...rest);
+    try{
+      assert.equal(store.withLock(()=>store.freshen([file])),true,'freshen trusted the attributes');
+      assert.equal(store.records.get(key).content,body.slice(0,-1)+'Q');
+      // The same through the change journal (another program's save, named for this store).
+      fs.writeFileSync(file,original.replace(body,body.slice(0,-1)+'R'));
+      store.touched(path.relative(path.join(dir,recordsFolder),file).split(path.sep).join('/'),true);store.scan();
+      assert.equal(store.records.get(key).content,body.slice(0,-1)+'R','a file named by the journal was judged by its attributes');
+    }finally{fs.lstatSync=lstat;}
+  }finally{store.unwatch();}
+});
+
+test('an edit the index read before its event came is still acted on once; a pure read afterwards starts nothing',async()=>{
+  const tmp=temporary(),root=path.join(tmp,'ws');fs.mkdirSync(root);seed(root);
+  fs.mkdirSync(path.join(root,'assistant'),{recursive:true});fs.writeFileSync(path.join(root,'assistant','extra-instructions.md'),'# Extra\n\nbe brief');
+  await settle();
+  const service=await createService({root,port:0,token:'t'});
+  try{
+    await service.index.initialPublication;await sleep(500);
+    for(const [top,name,relative] of [['assistant','extra-instructions.md','assistant/extra-instructions.md'],['profile','a.md','profile/a.md']]){
+      service.workspaceEvent(top)('change',name);        // acted on: the start's own reading
+      await sleep(1000);
+      const file=path.join(root,relative),was=fs.statSync(file);
+      fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace(/.$/,'!'));fs.utimesSync(file,was.atime,was.mtime);
+      await settle();
+      service.index.refreshFiles([relative]);            // the index reads the edit before the event is handled
+      assert.equal(service.index.unchangedFile(relative),true);
+      assert.notEqual(service.workspaceEvent(top)('change',name),'unchanged','the edit was lost to the identity the index read: '+relative);
+      assert.equal(service.workspaceEvent(top)('change',name),'unchanged','a pure read was acted on again: '+relative);
+    }
+  }finally{await service.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });
