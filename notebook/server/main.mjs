@@ -159,7 +159,9 @@ function unconnectedAssistant(file,assistant){
 export async function createService({ root, mediaRoot, host = '127.0.0.1', port = 47831, webPort, localPort, token, uiRoot, provider, device = 'local', authNow } = {}) {
   // The store keeps every record in memory and re-reads only the files its
   // watcher names; the index follows the store's changes row by row.
-  const store = new Store(root,{device,watch:true}), index = new SearchIndex(store,{background:true}), query = new QueryService(store), sync = new FileSync(store);
+  const store = await Store.open(root,{device,watch:true}), index = new SearchIndex(store,{background:true}), query = new QueryService(store), sync = new FileSync(store);
+  // A watcher that overflowed or failed means the next full read comes soon: read what changed side by side first.
+  store.onOverflow=()=>{void store.readAhead();};
   index.onUnreadable=(entered,cleared)=>{
     for(const name of entered)console.error('Godspeed Mission Control: search cannot read '+name+'; the other folders are still indexed');
     for(const name of cleared)console.error('Godspeed Mission Control: search can read '+name+' again');
@@ -1487,6 +1489,9 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if(menerioImport.mutating)return;
     const relative=name==null?null:(root?root+'/':'')+String(name).replaceAll('\\','/');
     if(relative!==null&&(relative.split('/').some(part=>part.startsWith('.'))||relative.endsWith('.tmp')))return;
+    // A file that was only read (a backup, a scanner, the index's own pass; on Windows the system reports a
+    // changed access time as a change) is the same file as the index last read: one stat, nothing else (#1720).
+    if(relative!==null&&index.unchangedFile(relative))return 'unchanged';
     changedFiles.add(relative===null?'*':relative);
     // The extra instructions changed by anything: the assistant's own identity file follows them.
     if(root==='assistant')followPersona();
@@ -1594,7 +1599,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     workouts=new WorkoutsAddon({root:store.root,address:()=>{const address=(localServer||server).address();return address&&typeof address==='object'?'http://127.0.0.1:'+address.port:null;}});
     scheduler.setWorkouts(workouts);
   }
-  return { pages, server, store, index, query, domains, scheduler, sync, mediaSync, timelineRepair, address: server.address(), webAddress: webServer?.address() || null, localAddress: localServer?.address() || null, close };
+  return { workspaceEvent: changed, pages, server, store, index, query, domains, scheduler, sync, mediaSync, timelineRepair, address: server.address(), webAddress: webServer?.address() || null, localAddress: localServer?.address() || null, close };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = process.env.GODSPEED_WORKSPACE;
