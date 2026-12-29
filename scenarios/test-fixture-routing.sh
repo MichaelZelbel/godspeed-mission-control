@@ -15,7 +15,7 @@ fail_if_found() { # <what is wrong> <command that lists it>
 }
 fail_if_found 'a scenario script picks the stand-in by the event' grep -ln 'GITHUB_EVENT_NAME.*pull_request' $(ls scenarios/*.sh | grep -v 'scenarios/test-')
 [[ ! -e scenarios/free-first.sh ]]
-fail_if_found 'the free-model attempt is still mentioned' grep -rIl -e 'GODSPEED_SCENARIO_AI_FREE_MODEL' -e 'free-first' .github/workflows scenarios --exclude=test-fixture-routing.sh
+fail_if_found 'the free-model attempt is still mentioned' grep -rIl -e 'GODSPEED_SCENARIO_AI_FREE_MODEL' -e 'free-first' .github/workflows scenarios --exclude=test-fixture-routing.sh --exclude=test-paid-ai-routing.mjs
 for journey in update-keeps-everything briefing-breaks-a-rule brief-asked-in-chat talk-prep-honest telegram-language telegram-stickers plain-yes what-was-that first-day no-question-he-cannot-judge day-becomes-facts; do
   grep -q 'fixture_ai_requested' "scenarios/$journey.sh" || { echo "$journey cannot ask for the stand-in" >&2; exit 1; }
   grep -q 'fixture_ai_clear_inputs' "scenarios/$journey.sh" || { echo "$journey keeps a key when the stand-in is asked for" >&2; exit 1; }
