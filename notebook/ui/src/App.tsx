@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { onThisComputer } from '@/lib/on-this-computer';
 import { BrowserRouter, Routes, Route, Navigate, Link, Outlet, useLocation } from 'react-router-dom';
 import { BRAIN_PAGE } from '@/lib/brain-page';
@@ -68,8 +68,16 @@ function SetupRoute(){
   if(!user&&authError&&onThisComputer())return <Reconnect error={authError} refreshSession={refreshSession}/>;
   return <AuthScreen/>;
 }
+// An add-on's own page (/addons/<id>/) is served by the server and is no part of this app. The sign-in
+// and every link in the app change the address without asking the server, so this screen asks it. A
+// reload, because the address is already right and going to the same address with a # part loads nothing.
+export const serverPage={load:()=>window.location.reload()};
+function ServerPage(){
+  useEffect(()=>{serverPage.load();},[]);
+  return <AuthShell><h2>Opening the page</h2><p role="status">One moment…</p></AuthShell>;
+}
 // The notebook's addresses; App puts them in the browser's router, the tests in a memory router.
-export function AppRoutes(){return <Routes><Route path="/setup" element={<SetupRoute/>}/><Route path="/shared/:token" element={<Suspense fallback={<p>Opening...</p>}><SharedNote/></Suspense>}/><Route element={<Layout/>}>
+export function AppRoutes(){return <Routes><Route path="/setup" element={<SetupRoute/>}/><Route path="/addons/*" element={<ServerPage/>}/><Route path="/shared/:token" element={<Suspense fallback={<p>Opening...</p>}><SharedNote/></Suspense>}/><Route element={<Layout/>}>
   <Route path="/" element={<Navigate to="/dashboard" replace/>}/><Route path="/dashboard" element={<Home/>}/>
   <Route path="/dashboard/chat" element={<GlobalAIChatFAB page/>}/><Route path="/dashboard/control" element={<Navigate to="/dashboard" replace/>}/><Route path="/dashboard/notes/*" element={<Notes/>}/>
   <Route path="/dashboard/goals" element={<Goals/>}/>
