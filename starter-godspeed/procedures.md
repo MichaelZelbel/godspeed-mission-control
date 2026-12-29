@@ -195,18 +195,21 @@ Does: early every morning it makes one harmless call to each network connection 
 your routines and chat use, Telegram, the GitHub sync, Gmail, and the mission control's own mailbox
 when a tracker rule uses it. An AI you connected for the notebook alone, with "Use it for the daily
 routines and the chat too" unticked, is not called. After Health Auto Export has sent its first
-accepted upload, it also reads that local receipt; it does not call your phone. When a sign-in or
-key is refused, it tells you once and sets a deadline, and that deadline closes itself the first
+accepted upload, it also reads that local receipt; it does not call your phone. When a sign-in,
+key or credit is refused, it tells you once and sets a deadline, and that deadline closes itself the first
 morning the connection works again. If the phone has sent no health data for 36 hours, it tells you
-once and sets a deadline; the next accepted upload closes it. Any other failure is reported only
-when it happens two mornings in a row. It also reads Hermes' local jobs list and tells you once
-when an enabled routine on an interval or a cron schedule Godspeed creates missed its time, or
-failed twice in a row; a successful run closes that notice. Other Hermes cron schedules do not
-create a missed-run notice, though their repeated failures still do. When everything works, it
-sends nothing. It runs no AI of its own. On a server it also reads how full the local disk is; at
-80% full it frees space at once the way the nightly cleanup does, and if the disk is still 85% full
-after that, it tells you once a week what it already freed, what holds the space now and that the
-one thing left is a bigger disk. It sets no deadline for it.
+once and sets a deadline; the next accepted upload closes it. Any other failure (the network, a service
+being down) sends you nothing: from the second morning in a row it is one repair item, shown in
+Settings, which the first working check closes. It also reads Hermes' local jobs list. An enabled routine on
+an interval or a cron schedule Godspeed creates that missed its time is noted as broken and shown in
+Settings > Routines, and you get no message about it. So is a routine that failed: the daily round,
+the nightly goal research and the coaching talk preparation after one failed run, any other after two
+in a row. Its next good run clears that. Other Hermes cron schedules are not noted for a missed run,
+only for failed ones. When everything works, it sends nothing. It runs no AI of its own.
+On a server it also reads how full the local disk is; at 80% full it frees space at once the way the
+nightly cleanup does, and if the disk is still 85% full after that, it tells you once a week what it
+already freed, what holds the space now and that the one thing left is a bigger disk. It sets no
+deadline for it.
 Rhythm: it joins the ten starting routines and the nightly cleanup at the notebook's next scheduling round after your first goal.
 Every day at 05:00 your time, earlier when a morning brief set before 05:30 needs it first.
 It starts running when Telegram or Gmail is connected, a tracker has a mail rule, Health Auto

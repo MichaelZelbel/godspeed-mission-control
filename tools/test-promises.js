@@ -116,6 +116,18 @@ check("kept, due now and not yet due add nothing", promiseLines(checkPromises(mi
 check("the fallback drops the promise's own words", promiseSayings({ promises: [{ state: "missed", what: "x", lastKept: "2026-11-01" }], unreadable: [] })[0].fallback,
   "A promise was not kept. Last kept 2026-11-01.");
 
+// ---- a starting routine's promise is never said (#1666) ----
+const routineRoot = mission({
+  "r-missed.md": promise({ ROUTINE: "brief" }), "r-never.md": promise({ ROUTINE: "decide", PROOF: "dates-in routines/ran/decide.txt" }),
+  "own.md": promise({ PROMISE: "letter", "WHAT YOU GET": "a weekly letter", PROOF: "dates-in routines/ran/letter.txt" }),
+}, { "routines/ran/brief.txt": "2026-11-01" });
+const routineResult = checkPromises(routineRoot, { now: new Date("2026-11-10T09:00:00Z") });
+check("a routine's promise keeps its true state", routineResult.promises.map((p) => [p.name, p.routine, p.state]),
+  [["letter", null, "never run"], ["the-brief", "brief", "missed"], ["the-brief", "decide", "never run"]]);
+check("only the assistant's own promise is said", promiseLines(routineResult).length, 1);
+check("and it is the one without a ROUTINE line", promiseLines(routineResult)[0].startsWith("A promise has never been kept: a weekly letter"), true);
+check("an unreadable file is still said beside routine promises", promiseLines({ promises: routineResult.promises, unreadable: [{ file: "x.md", why: "no PROOF" }] }).length, 2);
+
 // ---- it only reads ----
 const touched = mission({ "a.md": promise(), "w.md": promise(weekly), "z.md": promise({ DUE: "never" }) }, { "routines/ran/brief.txt": "2026-11-01" });
 const old = new Date("2026-01-01T00:00:00Z");

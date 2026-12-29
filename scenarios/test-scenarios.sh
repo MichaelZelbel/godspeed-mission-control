@@ -5528,57 +5528,64 @@ refuses 'a chat under the limit that the log says was tidied' chat-tidy-at-night
 # ---------------------------------------------------------------------------------- missed-routine
 section missed-routine
 MR=$TMP/mr
-MR_TEXT='Two of your routines need a look: Scenario missed has not run since it was due, and Scenario failing twice failed on its last two runs. Open Settings to see them.'
+MR_STEPS='fail-twice-1=bad fail-twice-2=bad fail-once-1=bad move-the-clock=ok check-1=ok check-2=ok good-missed=ok good-failing=ok check-3=ok'
+mr_items() { # <file> <id|state|title>...
+  local file=$1 item joined=''
+  shift
+  for item in "$@"; do
+    joined=${joined:+$joined,}$(printf '{"id":"%s","kind":"repair","routine":"r","state":"%s","title":"The routine \\"%s\\" %s"}' "${item%%|*}" "$(cut -d'|' -f2 <<<"$item")" "$(cut -d'|' -f3 <<<"$item")" "${item##*|}")
+  done
+  printf '[%s]\n' "$joined" >"$file"
+}
+mr_open=('a|needs_review|Scenario missed|did not run when it was due' 'b|needs_review|Scenario failing twice|failed')
 mr_good() { # <folder>
   local f=$1
   rm -rf "$f"
   mkdir -p "$f"
-  OUTBOX=$(msg check-1 "$MR_TEXT") steps_json "$f" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad move-the-clock=ok check-1=ok check-2=ok good-missed=ok good-failing=ok check-3=ok
+  # shellcheck disable=SC2086  # the steps are words
+  OUTBOX='' steps_json "$f" $MR_STEPS
   printf '[{"name":"Daily connection check"},{"name":"Scenario missed"},{"name":"Scenario failing twice"},{"name":"Scenario failing once"}]\n' >"$f/routines.json"
-  printf '[]\n' >"$f/due-before.json"
-  printf '[{"slug":"routine-missed","title":"Scenario missed did not run","state":"open"},{"slug":"routine-failing","title":"Scenario failing twice keeps failing","state":"open"}]\n' >"$f/due-check-1.json"
-  cp "$f/due-check-1.json" "$f/due-check-2.json"
-  printf '[{"slug":"routine-missed","title":"Scenario missed did not run","state":"closed"},{"slug":"routine-failing","title":"Scenario failing twice keeps failing","state":"closed"}]\n' >"$f/due-check-3.json"
+  # The install has no AI, so one of its own routines may have an item too.
+  mr_items "$f/repairs-check-1.json" "${mr_open[@]}" 'c|needs_review|Daily round|failed'
+  cp "$f/repairs-check-1.json" "$f/repairs-check-2.json"
+  mr_items "$f/repairs-check-3.json" "${mr_open[@]/needs_review/verified}" 'c|needs_review|Daily round|failed'
   printf 'getMe valid\n' >"$f/telegram-fixture-calls.log"
 }
 mr_good "$MR/good"
-passes 'one message naming both, nothing the second time, both closed by good runs' missed-routine "$MR/good" 'sent one message naming the first two'
+passes 'silence in the chat, one item each for the first two, both closed by good runs' missed-routine "$MR/good" 'the owner was sent nothing'
 copy "$MR/good" "$MR/missing-routine"
 printf '[{"name":"Daily connection check"},{"name":"Scenario missed"}]\n' >"$MR/missing-routine/routines.json"
 refuses 'a scenario whose routines were not made' missed-routine "$MR/missing-routine" 'has no routine named'
 copy "$MR/good" "$MR/does-not-fail"
-OUTBOX=$(msg check-1 "$MR_TEXT") steps_json "$MR/does-not-fail" fail-twice-1=bad fail-twice-2=ok fail-once-1=bad check-1=ok
+OUTBOX='' steps_json "$MR/does-not-fail" fail-twice-1=bad fail-twice-2=ok fail-once-1=bad check-1=ok
 refuses 'a failing routine that did not fail' missed-routine "$MR/does-not-fail" 'did not fail'
 copy "$MR/good" "$MR/step-broke"
-OUTBOX=$(msg check-1 "$MR_TEXT") steps_json "$MR/step-broke" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=bad
+OUTBOX='' steps_json "$MR/step-broke" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=bad
 refuses 'a step of the run that broke' missed-routine "$MR/step-broke" 'step check-1 of the run did not work'
-copy "$MR/good" "$MR/silent"
-OUTBOX='' steps_json "$MR/silent" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=ok
-refuses 'a check that says nothing' missed-routine "$MR/silent" 'in 0 messages'
-copy "$MR/good" "$MR/two-messages"
-OUTBOX="$(msg check-1 "$MR_TEXT"),$(msg check-1 'Scenario failing twice failed.')" steps_json "$MR/two-messages" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=ok
-refuses 'two messages' missed-routine "$MR/two-messages" 'in 2 messages'
-copy "$MR/good" "$MR/names-one"
-OUTBOX=$(msg check-1 'Scenario missed has not run.') steps_json "$MR/names-one" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=ok
-refuses 'a message that names only the missed routine' missed-routine "$MR/names-one" 'does not name the routine that failed twice'
-copy "$MR/good" "$MR/names-three"
-OUTBOX=$(msg check-1 "$MR_TEXT Scenario failing once failed too.") steps_json "$MR/names-three" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=ok
-refuses 'a message that also names the routine that failed once' missed-routine "$MR/names-three" 'failed only once'
-copy "$MR/good" "$MR/speaks-again"
-OUTBOX="$(msg check-1 "$MR_TEXT"),$(msg check-2 "$MR_TEXT")" steps_json "$MR/speaks-again" fail-twice-1=bad fail-twice-2=bad fail-once-1=bad check-1=ok check-2=ok
-refuses 'a second run that says it again' missed-routine "$MR/speaks-again" 'sent a message again'
-copy "$MR/good" "$MR/no-deadline"
-printf '[]\n' >"$MR/no-deadline/due-check-1.json"
-refuses 'no deadline opened' missed-routine "$MR/no-deadline" 'opened no deadline'
-copy "$MR/good" "$MR/more-deadlines"
-printf '[{"slug":"routine-missed","title":"Scenario missed did not run","state":"open"},{"slug":"routine-failing","title":"Scenario failing twice keeps failing","state":"open"},{"slug":"c","title":"again","state":"open"}]\n' >"$MR/more-deadlines/due-check-2.json"
-refuses 'a second run that opens another deadline' missed-routine "$MR/more-deadlines" 'opened 1 more deadlines'
+for step in fail-twice-2 check-1 check-2 check-3; do
+  copy "$MR/good" "$MR/says-$step"
+  # shellcheck disable=SC2086  # the steps are words
+  OUTBOX=$(msg "$step" 'Two of your routines need a look: Scenario missed and Scenario failing twice.') steps_json "$MR/says-$step" $MR_STEPS
+  refuses "a message to the owner in the step $step" missed-routine "$MR/says-$step" 'was sent a message about a routine'
+done
+copy "$MR/good" "$MR/none-filed"
+printf '[]\n' >"$MR/none-filed/repairs-check-1.json"
+refuses 'no repair item filed' missed-routine "$MR/none-filed" 'has 0 open repair items'
+copy "$MR/good" "$MR/only-missed"
+mr_items "$MR/only-missed/repairs-check-1.json" "${mr_open[0]}"
+refuses 'an item for the missed routine only' missed-routine "$MR/only-missed" '"Scenario failing twice" failed, not one'
+copy "$MR/good" "$MR/item-for-once"
+mr_items "$MR/item-for-once/repairs-check-1.json" "${mr_open[@]}" 'd|needs_review|Scenario failing once|failed'
+refuses 'an item for the routine that failed once' missed-routine "$MR/item-for-once" 'about the routine that failed only once'
+copy "$MR/good" "$MR/two-items"
+mr_items "$MR/two-items/repairs-check-1.json" "${mr_open[@]}" 'd|needs_review|Scenario failing twice|failed'
+refuses 'two items for one routine' missed-routine "$MR/two-items" 'has 2 open repair items'
+copy "$MR/good" "$MR/files-again"
+mr_items "$MR/files-again/repairs-check-2.json" "${mr_open[@]}" 'd|needs_review|Scenario missed|did not run when it was due'
+refuses 'a second run that files another item' missed-routine "$MR/files-again" 'changed the repair items'
 copy "$MR/good" "$MR/still-open"
-printf '[{"slug":"routine-missed","title":"Scenario missed did not run","state":"closed"},{"slug":"routine-failing","title":"x","state":"open"}]\n' >"$MR/still-open/due-check-3.json"
-refuses 'a deadline still open after the good runs' missed-routine "$MR/still-open" 'not closed, after each routine had a good run'
-copy "$MR/good" "$MR/deadline-for-once"
-printf '[{"slug":"routine-missed","title":"Scenario missed","state":"open"},{"slug":"x","title":"Scenario failing once failed","state":"open"}]\n' >"$MR/deadline-for-once/due-check-1.json"
-refuses 'a deadline about the routine that failed once' missed-routine "$MR/deadline-for-once" 'about the routine that failed only once'
+mr_items "$MR/still-open/repairs-check-3.json" "${mr_open[0]/needs_review/verified}" "${mr_open[1]}"
+refuses 'an item still open after the good runs' missed-routine "$MR/still-open" 'is not closed after each routine had a good run'
 
 # ------------------------------------------------------------------------- deadline-closes-itself
 section deadline-closes-itself

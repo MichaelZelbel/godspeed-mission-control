@@ -104,15 +104,37 @@ test('a refused mail sign-in is pending in Settings and resolved on recovery, li
  assert.equal(bell(store,'mail').status,'resolved');
 });
 
-test('a network failure is said only on the second failure in a row',async t=>{
+const outageItems=(store,name)=>store.list('work_items').filter(w=>w.kind==='repair'&&w.connection===name);
+test('an ordinary outage is one repair item from its second day in a row, never a notice, closed by the first working check',async t=>{
  const {store}=fixture(t);
  await checkConnections({store,day:D1,probes:stubs({telegram:down})});
  await checkConnections({store,day:D1,probes:stubs({telegram:down})});
- assert.deepEqual(readNotices(store),[],'once, even run twice the same day');
+ assert.deepEqual(outageItems(store,'telegram'),[],'nothing on the first day, even run twice');
  await checkConnections({store,day:D2,probes:stubs({telegram:down})});
- assert.equal(readNotices(store).length,1);assert.match(readNotices(store)[0].text,/could not reach Telegram yesterday or today/);assert.deepEqual(deadlines(store),[],'nothing needs a sign-in');
+ assert.deepEqual(readNotices(store),[],'no notice in the chat');assert.deepEqual(deadlines(store),[],'nothing needs a sign-in');
+ const [item]=outageItems(store,'telegram');assert.equal(outageItems(store,'telegram').length,1);
+ assert.equal(item.state,'needs_review');assert.match(item.title,/Telegram/);assert.match(item.error,/Nothing needs your sign-in/);
  await checkConnections({store,day:D3,probes:stubs({telegram:down})});
- assert.equal(readNotices(store).length,1,'then no more');
+ assert.equal(outageItems(store,'telegram').length,1,'a third day files no second item');assert.deepEqual(readNotices(store),[]);
+ await checkConnections({store,day:'2026-11-07',probes:stubs()});
+ assert.equal(store.get('work_items',item.id).state,'verified','the first working check closes it');assert.deepEqual(readNotices(store),[]);
+});
+
+test('an outage an older version told in the chat still gets its repair item, and the old record stays readable',async t=>{
+ const {store}=fixture(t);
+ fs.mkdirSync(store.state,{recursive:true});
+ fs.writeFileSync(path.join(store.state,RECORD_FILE),JSON.stringify({at:'x',day:D2,connections:{github:{set_up:true,ok:false,kind:'other',failing_since:D1,failed_days:2,last_failed_day:D2,told:true}}}));
+ await checkConnections({store,day:D3,probes:stubs({github:down})});
+ assert.equal(outageItems(store,'github').length,1);assert.deepEqual(readNotices(store),[]);
+});
+
+test('a connection that needs the owner cancels its outage item and is said once; one no longer set up cancels it too',async t=>{
+ const {store}=fixture(t);
+ for(const day of [D1,D2])await checkConnections({store,day,probes:stubs({telegram:down,github:down})});
+ assert.equal(outageItems(store,'telegram').length,1);assert.equal(outageItems(store,'github').length,1);
+ await checkConnections({store,day:D3,probes:stubs({telegram:refused,github:async()=>({set_up:false})})});
+ assert.equal(outageItems(store,'telegram')[0].state,'cancelled');assert.equal(outageItems(store,'github')[0].state,'cancelled');
+ assert.equal(readNotices(store).length,1,'only the sign-in is said');assert.match(readNotices(store)[0].text,/Telegram refused/);
 });
 
 test('a working day in between starts the count again',async t=>{
@@ -379,17 +401,17 @@ test('a sign-in still refused after its notice could not be stored queues the no
  assert.equal(deadlines(store).find(d=>/telegram/.test(d.key)).state,'open');
 });
 
-test('a notice that cannot be stored does not stop the connections after it, and is retried',async t=>{
+test('a notice that cannot be stored does not stop the connections after it; an outage needs no notice, only its item',async t=>{
  const {store}=fixture(t);
  await checkConnections({store,day:D1,probes:stubs({ai:down,telegram:refused})}).catch(()=>{});
  const file=path.join(store.state,'notices.json');
  fs.rmSync(file,{force:true});fs.mkdirSync(file);
  const called=[],spy=name=>async()=>{called.push(name);return {set_up:true,ok:true};};
- await assert.rejects(checkConnections({store,day:D2,probes:{...probesFor(spy),ai:async()=>{called.push('ai');return {set_up:true,ok:false,kind:'other'};}}}));
+ await checkConnections({store,day:D2,probes:{...probesFor(spy),ai:async()=>{called.push('ai');return {set_up:true,ok:false,kind:'other'};}}});
  assert.deepEqual(called,SOURCES);
  fs.rmSync(file,{recursive:true});
- await checkConnections({store,day:D2,probes:stubs({ai:down,telegram:refused})});
- assert.equal(readNotices(store).filter(n=>/ai-other/.test(n.id)).length,1);
+ assert.equal(outageItems(store,'ai').length,1,'the outage is an item, which needs no notice to be stored');
+ assert.deepEqual(readNotices(store).filter(n=>/ai-other/.test(n.id)),[]);
 });
 
 test('a recovery marker that cannot be written does not stop the connections after it, and the routine fails',async t=>{
@@ -538,16 +560,37 @@ test('Telegram may write to the owner: one typing signal to the owner\'s chat, a
 
 // 28 December 2026: the warning read "so your routines and your chat cannot think may not be working",
 // and an AI account with no credit was said to be a sign-in problem.
-test('the connection warning is plain English for every connection, and an empty AI account has its own notice',async()=>{
- const {otherWordsFor,AI_NO_CREDIT_NOTICE}=await import('../core/connection-check.mjs');
+test('the outage item is plain English for every connection, and an empty AI account has its own notice',async()=>{
+ const {outageWordsFor,AI_NO_CREDIT_NOTICE}=await import('../core/connection-check.mjs');
  for(const name of Object.keys(CONNECTIONS)){
-  const text=otherWordsFor(name);
-  assert.doesNotMatch(text,/may not be working|cannot think/,name);
-  assert.match(text,/If this goes on, /,name);
+  const {title,error}=outageWordsFor(name);
+  assert.doesNotMatch(title+error,/may not be working|cannot think/,name);
+  assert.match(error,/If this goes on, /,name);
  }
- assert.equal(otherWordsFor('ai'),"Your mission control could not reach your AI yesterday or today. If this goes on, your routines and your chat cannot answer. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.");
+ assert.equal(outageWordsFor('ai').error,"If this goes on, your routines and your chat cannot answer. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.");
  assert.equal(aiKind({reason:'no-credit'}),'no-credit');
  assert.match(AI_NO_CREDIT_NOTICE,/no credit left/);assert.doesNotMatch(AI_NO_CREDIT_NOTICE,/sign-in|key/);
  const next=nextState({},{set_up:true,ok:false,kind:'no-credit'},D1);
  assert.deepEqual(next.actions.map(a=>a.do),['no-credit','deadline'],'it needs the owner and opens a deadline like a refused key');
+});
+
+test('a day without a check restarts the count but never files a second item while this machine\'s first is open',async t=>{
+ const {store}=fixture(t);
+ for(const day of [D1,D2])await checkConnections({store,day,probes:stubs({telegram:down})});
+ for(const day of ['2026-11-10','2026-11-11','2026-11-12'])await checkConnections({store,day,probes:stubs({telegram:down})});
+ assert.equal(outageItems(store,'telegram').length,1,'one long outage, one item');
+ await checkConnections({store,day:'2026-11-13',probes:stubs()});
+ assert.equal(outageItems(store,'telegram').filter(w=>w.state==='verified').length,1);
+ for(const day of ['2026-11-14','2026-11-15'])await checkConnections({store,day,probes:stubs({telegram:down})});
+ assert.equal(outageItems(store,'telegram').length,2,'a new outage after a working day is a new item');
+});
+
+test('an outage item that cannot be saved does not fail the run, and is filed the next day',async t=>{
+ const {store}=fixture(t);
+ await checkConnections({store,day:D1,probes:stubs({telegram:down,github:refused})});
+ const broken=Object.create(store);broken.saveAsync=(type,...rest)=>type==='work_items'?Promise.reject(new Error('made-up disk trouble')):store.saveAsync(type,...rest);
+ await checkConnections({store:broken,day:D2,probes:stubs({telegram:down,github:refused})});
+ assert.deepEqual(outageItems(store,'telegram'),[],'nothing could be filed');assert.equal(readNotices(store).filter(n=>/github/.test(n.id)).length,1,'a real request is not delayed');
+ await checkConnections({store,day:D3,probes:stubs({telegram:down,github:refused})});
+ assert.equal(outageItems(store,'telegram').length,1);
 });

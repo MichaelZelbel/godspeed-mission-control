@@ -67,7 +67,7 @@ test('every starting routine\'s schedule is a promise the checker can read, and 
 // makes them, under the same rule as the starting routines.
 const {NativeScheduler}=await import('../core/native-scheduler.mjs');const {Store}=await import('../core/records/store.mjs');
 const {writeMachineRecord}=await import('../core/starting-routines.mjs');const {QueryService}=await import('../core/query.mjs');const {jobExecutor}=await import('../core/runtime.mjs');
-const {execFileSync}=await import('node:child_process');
+const {execFileSync,spawnSync}=await import('node:child_process');
 // A Hermes stand-in that keeps its jobs as Hermes does (cron/jobs.json); every other command succeeds.
 function standIn(home,jobs=[]){
  let serial=0;const file=path.join(home,'cron','jobs.json'),read=()=>fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).jobs:[],write=list=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify({jobs:list}));};
@@ -166,15 +166,21 @@ test('the hourly workouts import promises a run each day',()=>{
  assert.equal(promiseDue('60 * * * *'),null);
 });
 
-test('a connection check that stopped running is told as missed by mc-due today and at the top of the morning brief',async t=>{
+test('a connection check that stopped running is not told by mc-due today or the morning brief, and promises.js still lists it',async t=>{
  const {root,store,scheduler}=ticked(t,{now:()=>Date.parse('2026-11-01T12:00:00Z')});
  await scheduler.followConnectionCheck();
  fs.mkdirSync(path.join(root,'routines','ran'),{recursive:true});fs.writeFileSync(path.join(root,'routines','ran','connection-check.txt'),'2026-11-05\n');
- const due=execFileSync(process.execPath,[fileURLToPath(new URL('../../tools/due.js',import.meta.url)),'today','--godspeed',root],{encoding:'utf8',env:{...process.env,GODSPEED_ROOT:root}});
- assert.match(due.split('\n')[0],/^A promise was not kept: Early every morning, before your morning brief, it checks each connection you set up .*\. Last kept 2026-11-05\.$/);
+ // A promise the assistant made in its own words (no ROUTINE: line), missed beside it, is still said.
+ fs.writeFileSync(path.join(folder(root),'my-letter.md'),'PROMISE: letter\nWHAT YOU GET: a weekly letter\nCADENCE: weekly\nDUE: monday 09:00 UTC\nSTARTED: 2020-01-01\nRUNS IT: the assistant\nPROOF: dates-in routines/ran/letter.txt\n');
+ const tools=rel=>fileURLToPath(new URL('../../tools/'+rel,import.meta.url)),env={...process.env,GODSPEED_ROOT:root};
+ const due=execFileSync(process.execPath,[tools('due.js'),'today','--godspeed',root],{encoding:'utf8',env});
+ assert.doesNotMatch(due,/checks each connection/);assert.match(due.split('\n')[0],/^A promise has never been kept: a weekly letter\./);
+ const listed=spawnSync(process.execPath,[tools('promises.js'),'--godspeed',root],{encoding:'utf8',env}).stdout;
+ assert.match(listed,/missed\s+.*routine-connection-check|missed\s+\S*connection/i,'promises.js lists the routine promise with its true state');
  const OK='No fresh health observations are recorded. Your day is open.',query=new QueryService(store);
  const provider=async input=>input.kind==='brief-verification'?{passed:true,reason:'Fictional sources checked.'}:asDraft(OK);
  const result=await jobExecutor(provider,query)({kind:'morning-brief',id:'brief-missed-check'},{store,settings:{}});
  const content=sentNote(store,result).content;
- assert.match(content.split('\n')[0],/^A promise was not kept: .*Last kept 2026-11-05\.$/);assert.ok(content.replace(CLOSE,'').endsWith(OK));
+ assert.doesNotMatch(content,/checks each connection|Last kept 2026-11-05/);assert.match(content.split('\n')[0],/^A promise has never been kept: a weekly letter\./);assert.ok(content.replace(CLOSE,'').endsWith(OK));
 });
+

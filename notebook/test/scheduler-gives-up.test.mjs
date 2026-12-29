@@ -35,7 +35,7 @@ test('a routine with no AI connected waits: no try used up, no failed receipt, n
  await s.scheduler.tick(day+6*DAY);assert.equal(ran,1,'once an AI is connected the routine runs');
 });
 
-test('a routine that failed its quick tries tries again at its next usual time and says so once',async t=>{
+test('a routine that failed its quick tries tries again at its next usual time and says nothing in the chat',async t=>{
  const s=await fixture(t),id=routine(s);
  s.scheduler.executor=async()=>{throw new Error('Fictional model answered nothing');};
  let at=Date.parse('2020-01-01T10:00:00Z');
@@ -44,7 +44,7 @@ test('a routine that failed its quick tries tries again at its next usual time a
  assert.equal(job.paused,false);assert.equal(job.state,'failed');assert.equal(job.retry_count,0);
  assert.ok(Date.parse(job.next_run)>at-3700000+3600000,'next try is at the next usual time, not in minutes');
  assert.equal(new Date(job.next_run).toISOString().slice(11,16),'09:00');
- const notices=readNotices(s.store);assert.equal(notices.length,1);assert.match(notices[0].text,/Fictional morning note/);assert.match(notices[0].text,/next usual time/);
+ assert.deepEqual(readNotices(s.store),[],'no notice in the chat');assert.match(job.last_outcome,/Fictional model answered nothing/,'the routine\'s row in Settings says it');
  let ran=0;s.scheduler.executor=async()=>{ran++;return {verified:true,silent:true};};
  await s.scheduler.tick(Date.parse(job.next_run)+1000);assert.equal(ran,1);
 });

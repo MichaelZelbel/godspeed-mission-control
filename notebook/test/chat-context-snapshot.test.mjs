@@ -34,3 +34,11 @@ test('meaning expansion ends its snapshot before waiting and rechecks changed vi
  });
  assert.equal(context.notes.some(n=>n.id===note.id),false);assert.equal(query.snapshotDepth,0);
 });
+
+test("the chat is given the person's work and none of Godspeed's repair items",()=>{
+ const store=new Store(fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-chat-repairs-'))),query=new QueryService(store);
+ const work=store.save('work_items',{kind:'draft',title:'Fictional outline',state:'verified'});
+ for(let i=0;i<20;i++)store.save('work_items',{kind:'repair',title:'The routine "Fictional '+i+'" failed',state:'needs_review',error:'The fictional disk is full.'});
+ const context=chatContext(query,{message:'What did you finish?'});
+ assert.deepEqual(context.personal.work.map(w=>w.id),[work.id]);assert.doesNotMatch(JSON.stringify(context),/fictional disk is full/);
+});

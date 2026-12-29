@@ -742,7 +742,7 @@ function sayOutOfStep() {
 }
 
 // A promise of your mission control's that was missed, never kept or cannot be read comes first in
-// the day's list (promises.js). The list goes on even when the promises could not be checked.
+// the day's list (promises.js); a starting routine's (a ROUTINE: line) is never said, #1666. The list goes on even when the promises could not be checked.
 function promiseSaying() {
   try { const promises = require("./promises.js"); return promises.promiseLines(promises.checkPromises(godspeed)); }
   catch (_) { return ["Your promises could not be checked today."]; }

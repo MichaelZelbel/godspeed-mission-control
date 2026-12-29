@@ -202,6 +202,8 @@ export function hermesFailure(diagnostic,secrets=[]){
 export function scrubCredentials(text,secrets=[]){
   let out=String(text||'');
   for(const secret of secrets)if(typeof secret==='string'&&secret.length>=6)out=out.split(secret).join('***');
+  // user:password@ in an address goes first, however short the password (a repair item is synced, 29 December 2026).
+  out=out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s\/@:]+:[^\s\/@]*@/gi,'$1');
   return out.replace(/[\w.-]*(?:authorization|api[_-]?key|token|secret|password|passwd)[\w.-]*[\"']?\s*[:=]\s*[\"']?(?:(?:Bearer|Basic|Token)\s+)?[^\s\"',;&}]+/gi,'$1***'.replace('$1','credential: ')).replace(/\b(?:Bearer|Basic)\s+\S+/gi,'***').replace(/\b(?:sk|or|key|tok)[-_][A-Za-z0-9_-]{8,}/gi,'***').replace(/\b[A-Za-z0-9_+\/=-]{20,}\b/g,'***');
 }
 // The provider's own reason out of what the AI program printed: the last line naming an HTTP 4xx or

@@ -19,6 +19,8 @@ import {jsonWriter} from './brief-draft.mjs';
 import {assertNoErrorSentence} from './no-error-sentence.mjs';
 
 const OK='No fresh health observations are recorded. Review the fictional list today.';
+// No brief of this file reads the mail set up on the computer the tests run on.
+const noMail=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-no-mail-'));process.env.GODSPEED_MAIL_HOME=noMail;test.after(()=>fs.rmSync(noMail,{recursive:true,force:true}));
 function workspace(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'godspeed-brief-sources-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:5}));
@@ -88,6 +90,18 @@ test('a source that changes during both writings still ends in a brief built fro
  // What the routine's script does when even that brief cannot be built (scripts/morning-brief.mjs).
  const store=new Store(root),failed=recordFailedBrief({store,error:Object.assign(Error('sources changed'),{code:'sources-changed'})});
  assert.equal(failed.kept,true,'the brief of the day stays the one that went out');
+});
+
+// A repair item is Godspeed's report about itself (a routine that failed, an update it undid), so it is no
+// source of the brief (#1618): 20 of them, newer than the finished work, and one closes during the writing.
+test('repair items never reach the brief, push out no finished work, and cost nothing when one closes meanwhile',async t=>{
+ const {root,store,note}=workspace(t),finished=[1,2,3].map(n=>store.save('work_items',{kind:'draft',title:'Fictional finished work '+n,state:'verified',verified_at:new Date().toISOString()}));
+ const repairs=Array.from({length:20},(_,i)=>store.save('work_items',{kind:'repair',title:'The routine "Fictional '+i+'" failed',state:'needs_review',error:'The fictional disk is full.',...(i%2?{routine:'fictional-'+i}:{})}));
+ const {provider}=writer(note.id,()=>new Store(root).save('work_items',{id:repairs.at(-1).id,state:'verified'})),given=[];
+ const {text}=await runMorningBrief({root,provider:input=>{if(input.kind==='morning-brief')given.push(input.context);return provider(input);}});
+ assert.equal(given.length,1,'written once');assert.equal(receipts(root,'brief-sources-changed').length,0);assert.match(text,/Review the fictional list today\./);
+ assert.deepEqual(given[0].work.map(w=>w.id).sort(),finished.map(w=>w.id).sort());for(const {title} of finished)assert.ok(given[0].done_line.includes(title),title);
+ assert.doesNotMatch(JSON.stringify(given[0]),/fictional disk is full/);
 });
 
 test('what the brief read of a note is its words and what it is, of a watch topic what decides its news',t=>{
