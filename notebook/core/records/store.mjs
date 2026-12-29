@@ -301,7 +301,11 @@ export class Store {
   // waitMs: when set, every lock this store takes, the one the constructor takes included, waits up to that long
   // for the writer instead of failing at once as 'Workspace is being written by another process'. The nightly
   // scripts ask for it (since 22 December 2026, #1657); everyone else keeps the immediate failure.
-  constructor(root, { device = 'local', failAfter = null, watch = false, waitMs = 0 } = {}) {
+  // A store given no waitMs reads GODSPEED_LOCK_WAIT_MS, which the routine runner sets for every routine
+  // (routine-scripts/godspeed_routines.py, #1717); an explicit waitMs, 0 included, always wins. The
+  // setting is capped, so a wrong value cannot hold a program for longer than a routine's own limit.
+  constructor(root, { device = 'local', failAfter = null, watch = false, waitMs } = {}) {
+    if (waitMs === undefined) waitMs = Math.min(Number(process.env.GODSPEED_LOCK_WAIT_MS) || 0, 5 * NIGHTLY_LOCK_WAIT_MS);
     this.lockWaitMs = waitMs > 0 ? waitMs : 0;
     this.root = path.resolve(root); this.device = safe(device); this.failAfter = failAfter;
     this.recordsRoot = path.join(this.root, recordsFolder); this.state = path.join(this.root, '.godspeed');
