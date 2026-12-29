@@ -263,6 +263,46 @@ async function main() {
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "mail_search", arguments: { query: "cards" } } }]);
   ok("41 the assistant sees no send, attachment or approval tool on this connection", /"mail_draft"/.test(o) && /"mail_connect"/.test(o) && !/mail_send"|"mail_attachment"|"mail_propose_send"|"mail_pending"/.test(o), o.slice(0, 400));
   ok("42 mail_search without an account searches Gmail", /imap:[0-9a-f]+:i:1234:41/.test(o) && /"account\\":\s*\\"gmail\\"|account.: .gmail/.test(o), o.slice(-500));
+  // ---- the typed search (issue #1716): options, pages, words that look like options, plain errors
+  for (let n = 1; n <= 58; n++) f.boxes.INBOX.messages.push({ uid: 99 + n, flags: [], raw: [`From: Bulk <bulk@example.invalid>`, `To: ${F.USER}`, `Subject: Bulk ${n}`,
+    "Date: Wed, 23 Sep 2026 08:00:00 +0000", `Message-ID: <bulk${n}@example.invalid>`, "MIME-Version: 1.0", "Content-Type: text/plain; charset=utf-8", "", "Bulk mail " + n, ""].join("\r\n") });
+  f.boxes.INBOX.uidnext = 158;
+  // Asynchronous on purpose: the stand-in mailbox lives in this same process and must keep answering while the program runs.
+  const typed = args => new Promise(res => { const c = spawn(process.execPath, [path.join(__dirname, "mc-mail.js"), "search", ...args], { env: process.env }); let out = "", err = "";
+    c.stdout.on("data", d => out += d); c.stderr.on("data", d => err += d);
+    c.on("close", code => { let json = null; try { json = JSON.parse(out); } catch (e) { /* */ } res({ code, out, err, json }); }); });
+  const last = await typed(["--limit", "25", "--page", "3"]);
+  ok("42a 60 mails, --limit 25 --page 3 shows the last ten and no more pages", last.code === 0 && last.json && last.json.count === 10 && last.json.total_matches === 60 && last.json.next_page_token === null && !last.json.more && /:41$/.test(last.json.messages[9].message_id), last.out.slice(0, 300) + last.err);
+  const mid = await typed(["--limit=25", "--page=2"]);
+  ok("42b the --name=value form works too, and a middle page says in words how to see the next one", mid.code === 0 && mid.json.count === 25 && /--page 3/.test(mid.json.more || "") && mid.json.next_page_token === "3", mid.out.slice(0, 300) + mid.err);
+  const first = await typed(["bulk", "--limit", "5"]);
+  ok("42c words and options together; the first page offers page 2", first.code === 0 && first.json.count === 5 && /--page 2/.test(first.json.more || ""), first.out.slice(0, 300) + first.err);
+  const filt = await typed(["--from", "nadia", "--subject", "cards", "--after", "2026-09-21", "--before", "2026-09-22", "--unread", "--in", "all"]);
+  ok("42d --from --subject --after --before --unread --in are all honoured", filt.code === 0 && filt.json.count === 1 && filt.json.folder === "all" && /:41$/.test(filt.json.messages[0].message_id), filt.out.slice(0, 300) + filt.err);
+  const dash = await typed(["--", "--help"]);
+  ok("42e a lone -- lets a word that starts with a dash be searched: no mails, no error", dash.code === 0 && dash.json && dash.json.count === 0, dash.out + dash.err);
+  const nCmd = f.commands.length, nLog = f.logins;
+  const refuse = [["--nonsense"], ["--page"], ["--page", "abc"], ["--page", "0"], ["--limit", "26"], ["--limit", "0"], ["--limit", "x"], ["--after", "2026-02-30"], ["--after", "yesterday"],
+    ["--in", "trash"], ["--from"], ["--limit", "--page", "2"], ["--unread=yes"], ["--help"]];
+  const refused = []; for (const a of refuse) refused.push([a, await typed(a)]);
+  ok("42f every unknown option, missing value and nonsense value ends with exit code 1, one plain sentence and the usage",
+     refused.every(([a, r]) => r.code === 1 && r.out === "" && /^mc-mail: [^\n]+\n[^\n]*usage: mc-mail search/.test(r.err) && !/\u2014/.test(r.err)), JSON.stringify(refused.map(([a, r]) => [a, r.code, r.err])));
+  ok("42g the sentence names what was wrong", /--nonsense/.test(refused[0][1].err) && /--page/.test(refused[1][1].err) && /--limit/.test(refused[4][1].err) && /2026-02-30/.test(refused[7][1].err) && /trash/.test(refused[9][1].err), refused.map(([a, r]) => r.err).join("|"));
+  ok("42h the mail program was not started and the mailbox was not asked for any of them", f.commands.length === nCmd && f.logins === nLog);
+  const ghost = await typed(["--gmail", "cards"]);
+  ok("42i search --gmail words works as before", ghost.code === 0 && ghost.json.count === 1);
+  const tokBad = await mcp([{ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "mail_search", arguments: { query: "--help" } } }]);
+  ok("42j mail_search with the query --help answers with no mails and no error", /count\\":\s*0|"count\\": 0/.test(tokBad) && !/isError":\s*true/.test(tokBad), tokBad.slice(-400));
+  const dashHs = await I.headerSearch({ senders: ["--help", "--version"], after: "2026-01-01" });
+  ok("42k a sender that starts with dashes in a header search is a value, not an option", Array.isArray(dashHs) && dashHs.length === 0);
+  const sub = await I.search({ from: "--help", subject: "--version", query: "--help --x" });
+  ok("42l from, subject and every word that starts with dashes are values too", sub.count === 0 && sub.total_matches === 0);
+  const usageErr = I.trouble({ stderr: "error: unexpected argument '--page' found\n\nUsage: himalaya imap search" }, "searching");
+  ok("42m a usage error of the mail program is not called a missing folder", usageErr.kind === "usage" && !/folder/.test(usageErr.message) && /unexpected argument/.test(usageErr.message), usageErr.message);
+  const noFolder = I.trouble({ stderr: "NO [NONEXISTENT] Unknown Mailbox" }, "searching"), noFolder2 = I.trouble({ stderr: "NO [TRYCREATE] no such mailbox" }, "searching");
+  ok("42n when the server says the folder is missing, it says so", noFolder.kind === "mailbox" && noFolder2.kind === "mailbox" && /does not have the folder/.test(noFolder.message));
+  const lockText = I.trouble({ stderr: "cannot lock the mailbox cache: file does not exist" }, "searching");
+  ok("42o other talk of a mailbox or of something not existing is not a missing folder", lockText.kind !== "mailbox", lockText.message);
   I.disconnect();
   const o2 = await mcp([{ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "mail_search", arguments: { query: "cards" } } }]);
   ok("43 with Gmail not connected, a search for Gmail says so and is never answered from the mission control's own address", /gmail: not connected/.test(o2) && /account \\"godspeed\\" only when/.test(o2), o2);
