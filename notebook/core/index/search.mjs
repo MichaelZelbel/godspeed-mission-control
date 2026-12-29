@@ -30,7 +30,8 @@ const FORMAT = '2';
 export const SPACE = {
   minBytes: 128 * 1024 * 1024,   // the one-time VACUUM only for at least this much empty space ...
   minShare: 0.3,                 // ... that is at least this share of the file
-  maxLiveBytes: 1024 * 1024 * 1024, // the one-time VACUUM only when at most this much is really in the index: its time follows that, not the file's size
+  maxLiveBytes: 2 * 1024 * 1024 * 1024, // the one-time VACUUM only when at most this much is really in the index: its time follows that, not the file's size
+  trialLiveBytes: 512 * 1024 * 1024,   // the same, in the start that follows an update: that start must answer /health within 120 s or the update is put back
   reserveBytes: 16 * 1024 * 1024,// empty pages kept for rows about to be written; the steps give back only what is above this
   stepPages: 512,                // pages given back per step (2 MiB at 4 KiB pages)
   pauseMs: 25,                   // between two steps, so the thread answers in between
@@ -182,7 +183,8 @@ export class SearchIndex {
         // A VACUUM writes what the index really holds and nothing else, in one
         // step the notebook waits for. A larger one waits for a start after
         // its rows were dropped, when what it holds has become small.
-        if (used.fileBytes - used.freeBytes > this.space.maxLiveBytes) this.skippedTooLarge = true;
+        const trial = fs.existsSync(path.join(this.store.state, 'update', 'trial.json'));
+        if (used.fileBytes - used.freeBytes > (trial ? this.space.trialLiveBytes : this.space.maxLiveBytes)) this.skippedTooLarge = true;
         else if (this.roomOnDisk() >= 2 * (used.fileBytes - used.freeBytes)) { this.db.exec('PRAGMA auto_vacuum=INCREMENTAL'); this.db.exec('VACUUM'); this.vacuumed = true; }
         else this.skippedForRoom = true;
       }

@@ -120,3 +120,31 @@ test('a start does not wait for a large index; the steps keep the log small and 
   assert.ok(freed > 0);
   assert.equal(index.giving, false);
 });
+
+// The two known cases (a server with 1.34 GB of 3.12 GB in use, a PC that keeps about 1 to 1.5 GB) must be compacted:
+// content just under the bound, with most of the file empty, is.
+const olderIndex = w => {
+  const seed = w.open(); seed.close(); fs.rmSync(w.file); for (const s of ['-wal', '-shm']) fs.rmSync(w.file + s, {force: true});
+  const db = new DatabaseSync(w.file); db.exec('CREATE TABLE zz(x)'); db.close();
+  const base = w.open(); fill(base, 400, 'a'); base.write([], Array.from({length: 380}, (_, i) => 'u' + (i + 20))); base.close();
+  const s = stats(w.file); return s.bytes - s.free;
+};
+test('content just under the bound with a large empty share is compacted', async t => {
+  const w = workspace(t), live = olderIndex(w);
+  const index = w.open({background: true, space: {...SMALL, maxLiveBytes: live + 64 * 1024}}); await index.ready;
+  assert.equal(index.vacuumed, true); assert.equal(index.skippedTooLarge, undefined);
+});
+test('content just over the bound is left for a later start', async t => {
+  const w = workspace(t), live = olderIndex(w);
+  const index = w.open({background: true, space: {...SMALL, maxLiveBytes: live - 64 * 1024}}); await index.ready;
+  assert.equal(index.vacuumed, undefined); assert.equal(index.skippedTooLarge, true);
+});
+test('the start that follows an update uses the lower bound', async t => {
+  const w = workspace(t), live = olderIndex(w);
+  fs.mkdirSync(path.join(w.store.state, 'update'), {recursive: true}); fs.writeFileSync(path.join(w.store.state, 'update', 'trial.json'), '{}');
+  const index = w.open({background: true, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await index.ready;
+  assert.equal(index.vacuumed, undefined); assert.equal(index.skippedTooLarge, true);
+  index.close(); fs.rmSync(path.join(w.store.state, 'update', 'trial.json'));
+  const later = w.open({background: true, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await later.ready;
+  assert.equal(later.vacuumed, true);
+});
