@@ -322,6 +322,9 @@ async function readWithIdentityAsync(file){
 // How many files are read at once when the store reads ahead. 16 is where the measured gain on Windows
 // (10 ms alone, 1.0 to 1.4 ms each with 8 to 32 at once, because a virus scanner looks at each open) stops.
 export const READ_AHEAD_LIMIT=16;
+// The short rule for a folder event (see applyDirty) is used only where it is known to be right: Windows names
+// the folder after a file is added in it and gives a change for it. Elsewhere a folder event is walked as ever.
+const SHORT_FOLDER_RULE=process.platform==='win32';
 // For each folder: the files the store holds directly in it (name -> file path) and the subfolders it knows.
 function folderKids(entries,folders){
   const kids=new Map(),of=dir=>{let k=kids.get(dir);if(!k)kids.set(dir,k={files:new Map(),dirs:new Set()});return k;};
@@ -333,9 +336,9 @@ function folderKids(entries,folders){
 function rememberFolder(folders,name,dir){try{const ino=fs.lstatSync(dir,{bigint:true}).ino;if(ino!==0n)folders.set(name,ino);}catch{}}
 // Every record file under the notebook folder, at any depth: [file, name] pairs. Dot folders (an editor's
 // own settings, its trash) and linked folders are not the notebook's.
-function listRecordFiles(recordsRoot,folders=null){
+function listRecordFiles(recordsRoot,folders=null,failed=null){
   const files=[],walk=(dir,relative)=>{
-    let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;throw error;}
+    let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;if(failed&&relative){failed.push(relative);return;}throw error;}
     for(const entry of entries){
       if(entry.name.startsWith('.')||entry.isSymbolicLink())continue;
       const name=relative?relative+'/'+entry.name:entry.name,file=path.join(dir,entry.name);
@@ -501,8 +504,18 @@ export class Store {
     this.reads = (this.reads || 0) + 1;
     const folders=new Map(),prior=this.entries||new Map(),entries=new Map();
     try{
-      const files=listRecordFiles(this.recordsRoot,folders);
+      // A watching store that already holds entries does not fail because one folder cannot be listed for a
+      // moment: what it holds under that folder stays, the rest is looked at, and the folder is looked at again
+      // later. (The very first read throws, as ever; a save would otherwise meet the same error every time.)
+      const failed=this.watching&&this.entries?[]:null;
+      const files=listRecordFiles(this.recordsRoot,folders,failed);
       for(const [file,name] of files){const entry=this.readEntry(file,name,prior.get(file));if(entry)entries.set(file,entry);}
+      if(failed?.length){
+        const under=name=>failed.some(f=>name===f||name.startsWith(f+'/'));
+        for(const [file,entry] of prior)if(!entries.has(file)&&under(entry.name))entries.set(file,entry);
+        for(const [name,ino] of this.folderIds||[])if(!folders.has(name)&&under(name))folders.set(name,ino);
+        this.lookLater();
+      }
     }catch(error){
       this.dirtyAll=true;if(this.dirty)for(const name of waiting)this.dirty.add(name);
       if(waitingExact.length){this.mustRead||=new Set();for(const name of waitingExact)this.mustRead.add(name);}
@@ -621,7 +634,7 @@ export class Store {
     // in between is at worst read twice, never missed.
     const start=()=>{
       try{
-        this.watcher=watchTree(this.recordsRoot,(event,name)=>this.touched(name==null?null:String(name)));
+        this.watcher=watchTree(this.recordsRoot,(event,name)=>this.touched(name==null?null:String(name),false,event));
         this.watcher.on('error',()=>{this.flood();try{this.watcher.close();}catch{}this.watcher=null;this.rewatch=setTimeout(start,1000);this.rewatch.unref?.();});
         // A recovery re-arm is not a startup: the watcher starts without
         // announcing what is already there, so whatever was written while the
@@ -637,7 +650,7 @@ export class Store {
     // here (a page that arrived while the notebook was stopped becomes a note now).
     this.watching=true;this.scan(true);
   }
-  unwatch(){this.watching=false;this.checkEpoch=(this.checkEpoch||0)+1;clearTimeout(this.rewatch);try{this.watcher?.close();}catch{}this.watcher=null;if(this.pagesDirty)this.persistPages();}
+  unwatch(){this.watching=false;this.checkEpoch=(this.checkEpoch||0)+1;clearTimeout(this.rewatch);clearTimeout(this.retryLook);this.retryLook=null;try{this.watcher?.close();}catch{}this.watcher=null;if(this.pagesDirty)this.persistPages();}
   // A page (a Markdown file without a record's frontmatter) the notebook would make a note of:
   // one the person or a tool wrote into the notes folder, never one in the system folder and
   // never a page of the retired Lexicon, which stays the owner's own page for good.
@@ -716,12 +729,17 @@ export class Store {
   // say what" (an overflowing watcher), which costs one full read.
   // `exact`: another program named it in the change journal, so its bytes are read whatever its attributes say
   // (a network drive may keep showing the attributes it had).
-  touched(name,exact=false){
+  // `kind`: the watcher's event type ('change' or 'rename'); a name without a known type counts as a rename (the
+  // journal, verify(), the check, other callers). A folder named by a change only has its listing compared with
+  // what is held (see applyDirty); one named by a rename, or by a rename and a change in one batch, is walked.
+  touched(name,exact=false,kind=null){
     if(name==null){this.flood();return;}
     const relative=name.split('\\').join('/').replace(/^\/+/,'');
     if(!relative){this.flood();return;}
     if(relative.split('/').some(part=>part.startsWith('.')))return;
     this.dirty.add(relative);if(exact)(this.mustRead||=new Set()).add(relative);
+    if(kind==='change'){if(!this.renamed?.has(relative))(this.changeOnly||=new Set()).add(relative);}
+    else{(this.renamed||=new Set()).add(relative);this.changeOnly?.delete(relative);}
   }
   // The watcher said "something changed, I cannot say what" (a read of the whole folder by a backup or a scanner
   // overflows it), or it was lost and came back. A watching store then looks at every file's attributes in the
@@ -742,10 +760,12 @@ export class Store {
       if(this.watching&&!this.checking&&(this.dirty.size||this.dirtyAll)){try{this.scan();}catch{}}
     });
   }
+  // A folder that could not be listed is looked at again after a pause, by one more background check.
+  lookLater(){if(this.retryLook||!this.watching)return;this.retryLook=setTimeout(()=>{this.retryLook=null;if(this.watching)this.flood();},10000);this.retryLook.unref?.();}
   async lookAround(epoch){
-    const io=fs.promises,files=[],here=()=>this.watching&&(this.checkEpoch||0)===epoch;
+    const io=fs.promises,files=[],unlistable=[],here=()=>this.watching&&(this.checkEpoch||0)===epoch;
     const walk=async(dir,relative)=>{
-      let entries;try{entries=await io.readdir(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;throw error;}
+      let entries;try{entries=await io.readdir(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;if(relative){unlistable.push(relative);return;}throw error;}
       const folders=[];
       for(const entry of entries){
         if(entry.name.startsWith('.')||entry.isSymbolicLink())continue;
@@ -769,11 +789,13 @@ export class Store {
     await Promise.all(Array.from({length:Math.max(1,Math.min(READ_AHEAD_LIMIT,files.length))},worker));
     if(!here())return;
     for(const name of named)this.touched(name);
-    for(const [file,entry] of this.entries)if(!seen.has(file))this.touched(entry.name);
+    const kept=name=>unlistable.some(f=>name===f||name.startsWith(f+'/'));
+    for(const [file,entry] of this.entries)if(!seen.has(file)&&!kept(entry.name))this.touched(entry.name);
+    if(unlistable.length)this.lookLater();
   }
   applyDirty(){
     if(!this.dirty.size)return false;
-    const names=[...this.dirty],mustRead=this.mustRead||new Set(),exact=new Set();this.dirty.clear();this.mustRead=null;
+    const names=[...this.dirty],mustRead=this.mustRead||new Set(),exact=new Set(),changeOnly=SHORT_FOLDER_RULE?(this.changeOnly||new Set()):new Set();this.dirty.clear();this.mustRead=null;this.changeOnly=null;this.renamed=null;
     // Only the files these names mean are listed: every save of the notebook's own comes back here
     // as an event, and until 28 December 2026 each one listed every file it holds.
     const byKey=new Map(names.map(name=>[nameKey(name),[]]));for(const [file,entry] of this.entries)byKey.get(nameKey(entry.name))?.push(file);
@@ -803,7 +825,7 @@ export class Store {
       // its place by a rename has another): only what its listing adds or loses is looked at. A file that was
       // there and still is there is not touched: an edit of it raises its own event, a flood has its own check.
       // Every file of a folder of 24,506 history copies used to be read, or at best stat-ed, after each save.
-      if(stat?.isDirectory()&&real===name&&stat.ino!==0n&&this.folderIds.get(name)===stat.ino&&!mustRead.has(name)){
+      if(stat?.isDirectory()&&real===name&&stat.ino!==0n&&this.folderIds.get(name)===stat.ino&&!mustRead.has(name)&&changeOnly.has(name)){
         let list=null;try{list=fs.readdirSync(absolute(name),{withFileTypes:true});}catch{}
         if(list){
           kids||=folderKids(this.entries,this.folderIds);
@@ -826,7 +848,9 @@ export class Store {
       // A folder: renamed, moved, deleted or new. Everything known under it
       // and everything now in it is read again.
       const prefix=key+'/';for(const [file,entry] of this.entries)if(nameKey(entry.name).startsWith(prefix))affected.set(file,entry.name);
-      if(this.folderIds){const gone=real+'/';for(const k of [...this.folderIds.keys()])if(k.startsWith(gone)||k===real)this.folderIds.delete(k);}
+      // What is kept about this folder and everything under it is forgotten under the name the event gave (`real`
+      // is null when the folder is gone under that name): it is walked again, or it is gone.
+      for(const k of [...this.folderIds.keys()]){const nk=nameKey(k);if(nk===key||nk.startsWith(prefix))this.folderIds.delete(k);}
       if(stat?.isDirectory()){if(stat.ino!==0n)this.folderIds.set(real,stat.ino);walk(absolute(real),real);}
     }
     let changed=false;

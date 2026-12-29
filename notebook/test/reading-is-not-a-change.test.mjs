@@ -354,31 +354,31 @@ const folderStore=async(count,name='Big')=>{
   return {dir,store:new Store(dir,{watch:true}),folder:path.join(dir,recordsFolder,name)};
 };
 
-test('a new file in a folder of 3,000 files costs no stat or read of the others, and appears; a deleted one goes',async()=>{
+test('a new file in a folder of 3,000 files costs no stat or read of the others, and appears; a deleted one goes',{skip:process.platform!=='win32'},async()=>{
   const {dir,store,folder}=await folderStore(3000);
   try{
     quiet(store);
     assert.equal(store.entries.size>=3000,true);
     fs.writeFileSync(path.join(folder,'new.md'),encode(store.prepare('notes',{id:'brandnew',title:'New',content:'arrived'})));
-    store.touched('Big');
+    store.touched('Big',false,'change');
     let spy=touching(folder);try{store.scan();}finally{spy.stop();}
     assert.deepEqual([...new Set(spy.calls)],['new.md'],'other files of the folder were looked at: '+[...new Set(spy.calls)].slice(0,4));
     assert.equal(store.get('notes','brandnew')?.content,'arrived');
-    fs.unlinkSync(path.join(folder,'r17.md'));store.touched('Big');
+    fs.unlinkSync(path.join(folder,'r17.md'));store.touched('Big',false,'change');
     spy=touching(folder);try{store.scan();}finally{spy.stop();}
     assert.deepEqual(spy.calls,[]);
     assert.equal(store.get('notes','Big'+'a17'),undefined);
   }finally{store.unwatch();}
 });
 
-test('an edit of an existing file in the same batch as a folder event is seen through its own event',async()=>{
+test('an edit of an existing file in the same batch as a folder event is seen through its own event',{skip:process.platform!=='win32'},async()=>{
   const {dir,store,folder}=await folderStore(40);
   try{
     quiet(store);
     const f=path.join(folder,'r5.md'),was=fs.statSync(f),text=fs.readFileSync(f,'utf8');
     fs.writeFileSync(f,text.replace('a body 5','a body X'));fs.utimesSync(f,was.atime,was.mtime);
     fs.writeFileSync(path.join(folder,'extra.md'),encode(store.prepare('notes',{id:'extra1',title:'E',content:'e'})));
-    store.touched('Big');store.touched('Big/r5.md');store.scan();
+    store.touched('Big',false,'change');store.touched('Big/r5.md',false,'change');store.scan();
     assert.equal(store.get('notes','Biga5').content,'a body X');assert.equal(store.get('notes','extra1').content,'e');
   }finally{store.unwatch();}
 });
@@ -405,7 +405,7 @@ test('a folder renamed only in case keeps its records, once',async()=>{
   }finally{store.unwatch();}
 });
 
-test('a subfolder moved in is walked, and a folder whose access time is 3 h old costs nothing when it is only listed',async()=>{
+test('a subfolder moved in is walked, and a folder whose access time is 3 h old costs nothing when it is only listed',{skip:process.platform!=='win32'},async()=>{
   const {dir,store,folder}=await folderStore(300);
   try{
     quiet(store);
@@ -416,12 +416,12 @@ test('a subfolder moved in is walked, and a folder whose access time is 3 h old 
     assert.equal(store.get('notes','moved2')?.content,'moved 2');
     // listed only
     const old=new Date(Date.now()-3*3600*1000),was=fs.statSync(folder);fs.utimesSync(folder,old,was.mtime);
-    store.touched('Big');
+    store.touched('Big',false,'change');
     const spy=touching(folder);try{store.scan();}finally{spy.stop();}
     assert.deepEqual(spy.calls,[],'a listed folder cost '+spy.calls.length+' calls');
     // and its subfolder is known now: a file added in it is found by the subfolder's own event
     fs.writeFileSync(path.join(folder,'inner','m9.md'),encode(store.prepare('notes',{id:'moved9',title:'M',content:'nine'})));
-    store.touched('Big/inner');store.scan();assert.equal(store.get('notes','moved9')?.content,'nine');
+    store.touched('Big/inner',false,'change');store.scan();assert.equal(store.get('notes','moved9')?.content,'nine');
   }finally{store.unwatch();}
 });
 
@@ -464,4 +464,99 @@ test('a full look that throws keeps the names that were waiting and is tried aga
     assert.equal(store.dirtyAll,true,'the next scan would not look again');assert.equal(store.dirty.has(name),true,'a waiting name was lost');
     assert.ok(store.scan().size>0);assert.equal(store.dirtyAll,false);
   }finally{store.unwatch();}
+});
+
+// ---- folders that go away and come back ---------------------------------------------------------------------------
+const nested=async()=>{
+  const dir=temporary(),seeded=new Store(dir);
+  for(const [folder,id] of [['Trips','t0'],['Trips/Rome','t1'],['Trips/Rome/Old','t2'],['Other','o0']]){
+    const base=path.join(dir,recordsFolder,...folder.split('/'));fs.mkdirSync(base,{recursive:true});
+    fs.writeFileSync(path.join(base,id+'.md'),encode(seeded.prepare('notes',{id,title:id,content:id+' body 000'})));
+  }
+  await settle();
+  return {dir,store:new Store(dir,{watch:true}),nb:path.join(dir,recordsFolder)};
+};
+const ids=store=>[...store.records.keys()].map(k=>k.split('/')[1]).sort().join(',');
+const viewIs=async(store,expected)=>until(()=>{store.scan();return ids(store)===expected;});
+
+test('a folder with subfolders renamed away and back, with a scan in between, keeps every note (real watcher)',async()=>{
+  const {dir,store,nb}=await nested();
+  try{
+    fs.renameSync(path.join(nb,'Trips'),path.join(nb,'Away'));
+    const where=id=>String(store.fileOf.get('notes/'+id));
+    assert.equal(await until(()=>{store.scan();return ['t0','t1','t2'].every(id=>where(id).includes(path.sep+'Away'+path.sep));}),true,'the move was not seen: '+where('t2'));
+    assert.equal(ids(store),'o0,t0,t1,t2');
+    fs.renameSync(path.join(nb,'Away'),path.join(nb,'Trips'));
+    assert.equal(await until(()=>{store.scan();return ['t0','t1','t2'].every(id=>where(id).includes(path.sep+'Trips'+path.sep));}),true,'the notes of the subfolders did not come back: '+where('t2'));
+    assert.equal(ids(store),'o0,t0,t1,t2');
+    const fresh=new Store(dir);assert.equal(ids(store),ids(fresh));
+  }finally{store.unwatch();}
+});
+
+test('a nested folder moved out of the notebook and back keeps every note (real watcher)',async()=>{
+  const {dir,store,nb}=await nested();
+  try{
+    const outside=path.join(dir,'outside');
+    fs.renameSync(path.join(nb,'Trips','Rome'),outside);
+    assert.equal(await viewIs(store,'o0,t0'),true,ids(store));
+    fs.renameSync(outside,path.join(nb,'Trips','Rome'));
+    assert.equal(await viewIs(store,'o0,t0,t1,t2'),true,ids(store));
+  }finally{store.unwatch();}
+});
+
+test('a folder renamed away, edited inside and renamed back in one batch: the edit is seen (real watcher)',async()=>{
+  const {dir,store,nb}=await nested();
+  try{
+    fs.renameSync(path.join(nb,'Trips'),path.join(nb,'Away'));
+    const f=path.join(nb,'Away','Rome','t1.md'),was=fs.statSync(f);
+    fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('t1 body 000','t1 body 111'));fs.utimesSync(f,was.atime,was.mtime);
+    fs.renameSync(path.join(nb,'Away'),path.join(nb,'Trips'));
+    assert.equal(await until(()=>{store.scan();return store.get('notes','t1')?.content==='t1 body 111';}),true,'the edit made while the folder was away was missed');
+    assert.equal(ids(store),'o0,t0,t1,t2');
+  }finally{store.unwatch();}
+});
+
+test('a folder named by a change and a rename in one batch is walked: the rename wins',async()=>{
+  const {dir,store,nb}=await nested();
+  try{
+    quiet(store);
+    const f=path.join(nb,'Trips','Rome','t1.md'),was=fs.statSync(f);
+    fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('t1 body 000','t1 body 222'));fs.utimesSync(f,was.atime,was.mtime);
+    store.touched('Trips/Rome',false,'change');store.touched('Trips/Rome',false,'rename');store.scan();
+    assert.equal(store.get('notes','t1').content,'t1 body 222');
+    // and a name without a known type counts as a rename
+    fs.writeFileSync(f,fs.readFileSync(f,'utf8').replace('t1 body 222','t1 body 333'));fs.utimesSync(f,was.atime,was.mtime);
+    store.touched('Trips/Rome');store.scan();
+    assert.equal(store.get('notes','t1').content,'t1 body 333');
+  }finally{store.unwatch();}
+});
+
+test('a move out that a flood hid is found by the check, and so is the move back',async()=>{
+  const {dir,store,nb}=await nested();
+  try{
+    quiet(store);
+    const outside=path.join(dir,'outside');
+    fs.renameSync(path.join(nb,'Trips'),outside);store.touched(null);await store.checking;store.scan();
+    assert.equal(ids(store),'o0');
+    fs.renameSync(outside,path.join(nb,'Trips'));store.touched(null);await store.checking;store.scan();
+    assert.equal(ids(store),'o0,t0,t1,t2');
+  }finally{store.unwatch();}
+});
+
+test('a save succeeds while a folder cannot be listed, and what is held under that folder stays',async()=>{
+  const {dir,store,nb}=await nested();
+  const readdir=fs.readdirSync;
+  try{
+    quiet(store);
+    const locked=path.join(nb,'Trips','Rome');
+    fs.readdirSync=function(d,...rest){if(path.resolve(String(d))===locked)throw Object.assign(new Error('EPERM: simulated'),{code:'EPERM'});return readdir.call(this,d,...rest);};
+    store.touched(null);await store.checking;           // the background check meets the folder too
+    store.dirtyAll=true;
+    const other=store.get('notes','o0');
+    store.save('notes',{...other,content:'saved meanwhile'},other._hash);
+    assert.equal(store.get('notes','o0').content,'saved meanwhile');
+    for(const id of ['t0','t1','t2'])assert.ok(store.get('notes',id),id+' was lost with the unlistable folder');
+    store.save('notes',{...store.get('notes','o0'),content:'and again'},store.get('notes','o0')._hash);
+    assert.ok(store.retryLook,'the folder is not looked at again later');
+  }finally{fs.readdirSync=readdir;store.unwatch();}
 });
