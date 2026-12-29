@@ -188,8 +188,8 @@ fixed tag, and you check its fingerprint before you run it. Do this before the w
 (section 9a), because the watchdog's AI lines are written to run through it.
 
 ```bash
-curl -fsSL -o /usr/local/sbin/agent-cage.sh https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/agent-cage-v1.0.2/agent-cage.sh
-echo "8b995b52a76220c94d9d8f25e9a406a0164e06c0a4da6cd0afd048353379bc9e  /usr/local/sbin/agent-cage.sh" | sha256sum -c -
+curl -fsSL -o /usr/local/sbin/agent-cage.sh https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/agent-cage-v1.0.3/agent-cage.sh
+echo "2e3457ebe209f8dd0a5c44b32011dc2afc825082b7c9cce5d5afffa0e8f9606f  /usr/local/sbin/agent-cage.sh" | sha256sum -c -
 bash /usr/local/sbin/agent-cage.sh install
 bash /usr/local/sbin/agent-cage.sh watch-unit 'hermes-gateway*.service'
 bash /usr/local/sbin/agent-cage.sh watch-unit 'hermes-dashboard*.service'
