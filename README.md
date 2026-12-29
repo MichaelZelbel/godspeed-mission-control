@@ -40,6 +40,7 @@ Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Worko
 - Numbers such as 10,250 and 1.234,5 are read correctly. Pounds, inches and miles from your phone's health data are converted.
 - When your AI account has no credit left, Settings says so, instead of asking you to check the model name.
 - The spending check speaks up again when a balance cannot be read, and the long chat with your assistant is tidied at night again.
+- After signing in, a link to an add-on's page opens that page instead of saying it is unavailable.
 - Security repairs from a full review of the code: for servers, for keys you give to other programs, and for paired computers. A lost or stolen computer can be removed.
 
 ## New in 2.0.4
