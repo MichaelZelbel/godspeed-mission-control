@@ -13,7 +13,7 @@
 // diff of the same files has the same patch id, the scenario is left out of `picked`, and the step
 // summary says "passed on <sha>, own change unchanged since". Anything else (no earlier pass, only a
 // failed, skipped or cancelled one, a different own diff, a commit that cannot be fetched, any error)
-// leaves the scenario in `picked`, so it runs as before. Nothing is ever reused outside a pull request.
+// leaves the scenario in `picked`, so it runs as before. Nothing is reused outside a pull request or a candidate's run (below).
 //
 // A candidate (a hand-started run whose `stage` is candidate/<version>, started on that tag) is the one run that
 // pays for the AI: its key is capped, and the account must still have something left when a version is about

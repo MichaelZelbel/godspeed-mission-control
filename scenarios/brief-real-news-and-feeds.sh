@@ -153,21 +153,12 @@ brief_job_id() { # <job name>
   server_table jobs "$EVIDENCE/.jobs.json"
   server_job_id "$1" "$EVIDENCE/.jobs.json"
 }
-# A second try on the same machine (a repeat after a failure) would find the first try's server (its areas,
-# items, briefs and Telegram state) still there. Take it away, with its volumes, so the next try starts from nothing.
-server_start_clean() {
-  [ -d "$SERVER_DIR" ] || return 0
-  say "A server from an earlier try is taken away first: $SERVER_DIR"
-  server_compose down -v --remove-orphans >&2 || true
-  sudo rm -rf "$SERVER_DIR" || fail "the server of an earlier try could not be removed"
-}
 act() {
   local area stake langs id n=0 row lang chosen ref
   local -a area_rows languages
   fresh_evidence
   install_paths
   need_node
-  server_start_clean
   brief_phase 'fresh Docker server installed the frozen stage'
   server_install
   step_passed 'fresh Docker server installed the frozen stage'

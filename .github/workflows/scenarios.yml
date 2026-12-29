@@ -195,7 +195,7 @@ jobs:
       # A pull request run that built no image runs no server scenario, so the ancestor-image guard does not apply to it.
       GODSPEED_SCENARIO_ANCESTOR_OK: ${{ github.event_name == 'pull_request' && '1' || '' }}
     outputs:
-      # The reuse step only runs on a pull request, and only when this checkout has its script; otherwise the pick stands.
+      # The reuse step only runs on a pull request or a candidate, and only when this checkout has its script; otherwise the pick stands.
       picked: ${{ steps.reuse.outputs.picked || steps.pick.outputs.picked }}
       proof: ${{ steps.night.outputs.proof || env.PROOF_SHA }}
       version: ${{ steps.read.outputs.version }}
@@ -551,7 +551,7 @@ jobs:
     timeout-minutes: 120
     # The owner's chat history is a conversation with the assistant, which needs an AI.
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -757,10 +757,9 @@ jobs:
     timeout-minutes: 150
     # The owner's own chat is answered by a model, the one update-keeps-everything uses.
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -835,7 +834,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -903,7 +902,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -941,7 +940,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -979,7 +978,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1037,7 +1036,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1074,7 +1073,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1109,7 +1108,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1144,7 +1143,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1241,7 +1240,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1306,7 +1305,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
@@ -1371,13 +1370,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
-      # One brief in each of the 13 languages when a candidate's stage is proved; English, Japanese and
-      # Korean otherwise, so the night and a pull request spend the capped key on three briefs.
-      GODSPEED_SCENARIO_BRIEF_LANGUAGES: ${{ inputs.stage && 'all' || '' }}
+      # This job runs on a candidate only: one brief in each of the 13 languages.
+      GODSPEED_SCENARIO_BRIEF_LANGUAGES: all
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1579,7 +1576,12 @@ jobs:
             [ "$name" != mac-install ] || [ "$WANT_MAC" = true ] || [[ "$PICKED" == *",mac-install,"* ]] || continue
             [ "$name" != windows-old-names-move ] || [ "$IS_CANDIDATE" = true ] || [[ "$PICKED" == *",windows-old-names-move,"* ]] || continue
             # Off a candidate there is no paid key: these are left out, said once, and never count as passed.
-            if [ "$IS_CANDIDATE" != true ] && [[ " $NEEDS_REAL_AI " == *" $name "* ]]; then left_out="$left_out $name"; continue; fi
+            if [ "$IS_CANDIDATE" != true ] && [[ " $NEEDS_REAL_AI " == *" $name "* ]]; then
+              # Named by hand (`only`) it would test nothing and pass: it fails, as the Windows job does. Picked by a pull request's
+              # changed files, or part of `all` or the week, it is left out, said once.
+              if [ "$EVENT" = workflow_dispatch ] && [[ "$PICKED" == *",$name,"* ]]; then echo "FAIL $name: it needs the real AI and runs on a candidate only, so nothing was tested" | tee -a "$GITHUB_STEP_SUMMARY"; bad=1; else left_out="$left_out $name"; fi
+              continue
+            fi
             case $result in
               success) ;;
               failure) bad=1 ;; # its own FAIL line is in the summary already

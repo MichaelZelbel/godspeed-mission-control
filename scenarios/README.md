@@ -177,8 +177,8 @@ Set live credentials in the job environment.
 | `brief-asked-in-chat` | optional in the builder's copy | the Morning brief is written by the configured model when a key is supplied; without one, a local stand-in makes the public saved-brief route executable |
 | `talk-preparation-installed` | `GODSPEED_SCENARIO_AI_KEY` | the installed assistant writes the preparation with the model Settings connects; `GODSPEED_SCENARIO_AI_URL` and `GODSPEED_SCENARIO_AI_MODEL` say which. No stand-in: a missing key fails |
 | `talk-prep-honest` | `GODSPEED_SCENARIO_AI_KEY` | the talk the owner asks for in the chat is opened by a model; the same two say which. Coverage is never judged by it: the preparations, the run records and the reviews are fixtures sealed by the coach's own commands |
-| `telegram-language` | `GODSPEED_SCENARIO_AI_KEY` | optional in the builder's copy: when a key is supplied the seven texts of `telegram-language-cases.json` are translated by that model, and then `GODSPEED_SCENARIO_AI_URL` and `GODSPEED_SCENARIO_AI_MODEL` are required as well (missing either fails); without a key the builder's copy uses its local stand-in on 127.0.0.1 |
-| `telegram-stickers` | `GODSPEED_SCENARIO_AI_KEY` | optional in the builder's copy, as for `telegram-language`: the one German draft of `telegram-stickers-cases.json` is translated by the connected model when a key is supplied, else by a local stand-in on 127.0.0.1 |
+| `telegram-language` | `GODSPEED_SCENARIO_AI_KEY` | required, as for every scenario that runs the real model; the seven texts of `telegram-language-cases.json` are translated by that model (the stand-in answers only when `GODSPEED_SCENARIO_AI_FIXTURE=1`; with neither the key nor the flag it fails) |
+| `telegram-stickers` | `GODSPEED_SCENARIO_AI_KEY` | the one German draft of `telegram-stickers-cases.json` is translated by the connected model; the stand-in only with `GODSPEED_SCENARIO_AI_FIXTURE=1`, and with neither key nor flag it fails |
 | `incomplete-day` | `GODSPEED_SCENARIO_AI_KEY` | a model writes the briefings the scenario reads; it judges only what a briefing says of a day, never the numbers |
 | `mail-count` | `GODSPEED_SCENARIO_AI_KEY` | the chat that sets the rule up is the real assistant, so it needs a model |
 | `talk-on-talk-day` | `GODSPEED_SCENARIO_AI_KEY` | the talk the owner asks for is opened by a model; the preparations are fixtures sealed by the coach's own commands |
@@ -215,7 +215,7 @@ starting a provider.
 
 The paid test account is capped, and it has to have something left when a version is about to be
 released, the one moment its answers decide anything. So `.github/workflows/scenarios.yml` hands the key
-`GODSPEED_SCENARIO_AI_KEY` to a job only in a run whose `stage` input is a candidate (`candidate/...`).
+`GODSPEED_SCENARIO_AI_KEY` (read from the repository secret `GODSPEED_CANDIDATE_AI_KEY`) to a job only in a run whose `stage` input is a candidate (`candidate/...`).
 Every other run (the night, the week, a pull request, a hand-started run on a branch, on main or on another
 stage) gives the jobs no key at all and `GODSPEED_SCENARIO_AI_FIXTURE=1`, so they run on the stand-in AI
 above and cannot spend anything. `scenarios/test-paid-ai-routing.mjs` fails when a job in the workflow holds

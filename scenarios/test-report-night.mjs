@@ -886,10 +886,10 @@ test('every scenario job is in exactly one group, and the groups are the approve
   const jobs = workflowJobs(workflowText.slice(workflowText.indexOf('\njobs:\n'))).map((j) => j.id).filter((id) => !INFRASTRUCTURE.has(id));
   assert.deepEqual(groupProblems(jobs, rows), [], 'every job of scenarios.yml must be on exactly one row of scenarios/scenario-gate.tsv, release or weekly');
   const release = rows.filter((r) => r.gate === 'release').map((r) => r.id);
-  assert.equal(release.length, 22, 'the release gate is the 17 jobs approved on 2026-11-22 and the brief scenarios approved on 2026-12-10 (all five are in now); changing it is the owner\'s decision');
-  assert.equal(rows.length - release.length, 16);
+  assert.equal(release.length, 23, 'the release gate is the 17 jobs approved on 2026-11-22 and the brief scenarios approved on 2026-12-10 (all five are in now); changing it is the owner\'s decision');
+  assert.equal(rows.length - release.length, 15);
   // The approved list itself, pinned so that swapping one job between the groups cannot pass unseen.
-  assert.deepEqual([...release].sort(), ['brief-a-week-of-mornings', 'brief-after-the-computer-was-off', 'brief-asked-in-chat', 'brief-failures-say-so', 'brief-mornings-in-six-cities', 'brief-real-news-and-feeds', 'briefing-breaks-a-rule', 'docker-server', 'first-day', 'linux-install', 'linux-update', 'mac-install', 'plain-yes', 'reminder-closed-elsewhere', 'reminder-from-settings', 'server-update-keeps-everything', 'settings-on-install', 'talk-prep-honest', 'telegram-language', 'update-keeps-everything', 'what-was-that', 'windows-old-names-move']);
+  assert.deepEqual([...release].sort(), ['brief-a-week-of-mornings', 'brief-after-the-computer-was-off', 'brief-asked-in-chat', 'brief-failures-say-so', 'brief-mornings-in-six-cities', 'brief-real-news-and-feeds', 'briefing-breaks-a-rule', 'charm-challenge', 'docker-server', 'first-day', 'linux-install', 'linux-update', 'mac-install', 'plain-yes', 'reminder-closed-elsewhere', 'reminder-from-settings', 'server-update-keeps-everything', 'settings-on-install', 'talk-prep-honest', 'telegram-language', 'update-keeps-everything', 'what-was-that', 'windows-old-names-move']);
   for (const id of ['linux-install', 'docker-server', 'first-day', 'plain-yes', 'reminder-closed-elsewhere', 'windows-old-names-move']) assert.ok(release.includes(id), `${id} holds up a release`);
   for (const id of ['voice', 'connection-check', 'late-reminder-file', 'hermes-update-rollback', 'media-travels']) assert.ok(!release.includes(id), `${id} is weekly only`);
 });
@@ -913,7 +913,8 @@ test('the night and a default candidate run pick exactly the release gate, and t
   assert.deepEqual(pickedSet(night.out), everyday, 'the night is not exactly the release gate without Mac and Windows');
   assert.ok(night.out.startsWith('picked=,') && night.out.endsWith(','), 'a pick is a comma-wrapped list, as `contains` reads it');
   const candidate = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'candidate/2.0.0-beta.30', MAC: 'false' });
-  assert.deepEqual(pickedSet(candidate.out), new Set([...everyday, 'windows-old-names-move', 'brief-real-news-and-feeds']), 'a default candidate runs the gate with Windows and the real-AI brief, and no Mac');
+  assert.deepEqual(pickedSet(candidate.out), new Set([...everyday, 'windows-old-names-move', 'brief-real-news-and-feeds', 'charm-challenge']), 'a default candidate runs the gate with Windows and the two scenarios that need the real AI, and no Mac');
+  for (const id of ['charm-challenge', 'brief-real-news-and-feeds']) assert.ok(!pickedSet(night.out).has(id), `${id} needs the real AI and is not picked at night`);
   const withMac = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'candidate/2.0.0-beta.30', MAC: 'true' });
   assert.deepEqual(pickedSet(withMac.out), new Set(gate.map((r) => r.id)), 'a candidate with mac=true runs the whole gate');
   const beta = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'beta' });

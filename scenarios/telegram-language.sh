@@ -22,9 +22,9 @@
 #   bash scenarios/telegram-language.sh --check <folder>
 #
 # THE AI that translates is the one connected in Settings. On a candidate that is the job's:
-#   GODSPEED_SCENARIO_AI_KEY (and _URL, _MODEL), without which it FAILS. In the builder's copy without
-#   that key, a stand-in on 127.0.0.1 translates the seven texts of telegram-language-cases.json, and the
-#   verdict says "stand-in AI".
+#   GODSPEED_SCENARIO_AI_KEY (and _URL, _MODEL), without which it FAILS. With GODSPEED_SCENARIO_AI_FIXTURE=1
+#   a stand-in on 127.0.0.1 translates the seven texts of telegram-language-cases.json, and the verdict
+#   says "stand-in AI".
 #
 # What it keeps for its checking part:
 #   turns.json   per case: the message, the draft, the text the hook made, whether it was delivered, the
@@ -79,7 +79,7 @@ local_hermes() { # sets PYTHON and SOURCE
     { [ -f "$SOURCE/persistence_assembly.py" ] || [ -f "$SOURCE/hermes_state.py" ]; }; } || fail "the Hermes launcher leads to no Hermes source folder ($SOURCE)"
 }
 
-# The AI the person connected, for the builder's copy: a stand-in endpoint when there is no key.
+# The AI the person connected, for the builder's copy: the stand-in when it is asked for, else the key's AI (no key fails).
 # The notebook's own record of it (.godspeed/provider.json) is what godspeed-model reads where no
 # Hermes descriptor was installed.
 connect_the_local_ai() {
@@ -87,24 +87,11 @@ connect_the_local_ai() {
   if fixture_ai_requested; then
     fixture_ai_start "$CASES"
     url="$AI_URL/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
-  elif [ -n "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
-    check_the_ai_settings
+  else
+    # No key and no stand-in flag: the scenario fails (a candidate without the key must never pass on a stand-in).
+    need_the_ai_key "the translation of a reply"
     url="${AI_URL%/}/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
     echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
-  else
-    "$NODE" -e '
-const fs=require("fs");const table={};
-for(const c of JSON.parse(fs.readFileSync(process.argv[1],"utf8")))table[c.draft]=c.translation;
-fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/stand-in-table.json" ||
-      fail "the stand-in AI's table could not be made"
-    python3 "$HERE/telegram-through-hermes.py" serve --port "$STAND_IN_PORT" --table "$EVIDENCE/stand-in-table.json" \
-      2>"$EVIDENCE/stand-in.log" &
-    STAND_IN_PID=$!
-    # shellcheck disable=SC2064
-    trap "kill $STAND_IN_PID 2>/dev/null" EXIT
-    url="http://127.0.0.1:$STAND_IN_PORT/v1/chat/completions" key=stand-in model=stand-in
-    echo "stand-in AI" >"$EVIDENCE/ai.txt"
-    sleep 1
   fi
   "$NODE" -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({url:process.argv[2],key:process.argv[3],model:process.argv[4]}),{mode:0o600})' \
     "$STATE/provider.json" "$url" "$key" "$model" || fail "the AI could not be connected in the builder's copy"
