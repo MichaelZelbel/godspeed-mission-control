@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream';
 import os from 'node:os';
-import { Store, atomic, hash } from '../core/records/store.mjs';
+import { Store, atomic, hash, sameFile, identityNow } from '../core/records/store.mjs';
 import { seed } from '../core/seeds.mjs';
 import { SearchIndex, isUnreadable } from '../core/index/search.mjs';
 import { MeaningIndex, embeddingConfig, saveEmbeddingConfig, embedder } from '../core/index/meaning.mjs';
@@ -159,7 +159,7 @@ function unconnectedAssistant(file,assistant){
 export async function createService({ root, mediaRoot, host = '127.0.0.1', port = 47831, webPort, localPort, token, uiRoot, provider, device = 'local', authNow } = {}) {
   // The store keeps every record in memory and re-reads only the files its
   // watcher names; the index follows the store's changes row by row.
-  const store = new Store(root,{device,watch:true}), index = new SearchIndex(store,{background:true}), query = new QueryService(store), sync = new FileSync(store);
+  const store = await Store.open(root,{device,watch:true}), index = new SearchIndex(store,{background:true}), query = new QueryService(store), sync = new FileSync(store);
   index.onUnreadable=(entered,cleared)=>{
     for(const name of entered)console.error('Godspeed Mission Control: search cannot read '+name+'; the other folders are still indexed');
     for(const name of cleared)console.error('Godspeed Mission Control: search can read '+name+' again');
@@ -1479,7 +1479,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   const telegram=!originalRuntime&&process.env.GODSPEED_TELEGRAM==='on'&&process.env.GODSPEED_CANDIDATE_BOT_TOKEN&&process.env.GODSPEED_CANDIDATE_BOT_OWNER?new Telegram({store,domains,token:process.env.GODSPEED_CANDIDATE_BOT_TOKEN,owner:process.env.GODSPEED_CANDIDATE_BOT_OWNER,loginLink:process.env.GODSPEED_BROWSER_ORIGIN?destination=>{const code=randomBytes(32).toString('hex');loginLinks.set(code,Date.now()+300000);return process.env.GODSPEED_BROWSER_ORIGIN+'/login/'+code+'?next='+encodeURIComponent(destination);}:undefined}):null;
   const telegramTimer=telegram?setInterval(()=>{if(!menerioImport.mutating)telegram.tick().catch(()=>{});},3000):null;
   scheduler.deliver=telegram?(id,result)=>telegram.deliver(id,result):null;
-  let debounce,indexDebounce;const watchers=new Map(),rewatches=new Map(),changedFiles=new Set();
+  let debounce,indexDebounce;const watchers=new Map(),rewatches=new Map(),changedFiles=new Set(),acted=new Map();
   // A changed workspace file is read into the index on its own; the store
   // watches its records itself. An owner's page in the notebook folder is a
   // file to the index too. Any change schedules a sync round.
@@ -1487,15 +1487,28 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     if(menerioImport.mutating)return;
     const relative=name==null?null:(root?root+'/':'')+String(name).replaceAll('\\','/');
     if(relative!==null&&(relative.split('/').some(part=>part.startsWith('.'))||relative.endsWith('.tmp')))return;
-    changedFiles.add(relative===null?'*':relative);
+    // A file that was only read (a backup, a scanner, the index's own pass; on Windows the system reports a
+    // changed access time as a change) is the file this handler last acted on: one stat, nothing else (#1720).
+    // It is never judged by what the index or the store read: they may have read an edit before its event came,
+    // and the assistant's identity file and the sync round still have to follow that edit. A file is acted on
+    // once for each identity; the index is asked to read it only if it does not hold these bytes already.
+    let held=false;
+    if(relative!==null){
+      let stat=null;try{stat=fs.lstatSync(path.join(store.root,...relative.split('/')),{bigint:true});}catch{}
+      const id=stat?identityNow(stat):null;
+      if(id&&sameFile(acted.get(relative),id))return 'unchanged';
+      if(id)acted.set(relative,id);else acted.delete(relative);
+      held=!!stat&&index.unchangedFile(relative,stat);
+    }
+    if(!held)changedFiles.add(relative===null?'*':relative);
     // The extra instructions changed by anything: the assistant's own identity file follows them.
     if(root==='assistant')followPersona();
-    clearTimeout(indexDebounce);indexDebounce=setTimeout(()=>{
+    if(changedFiles.size){clearTimeout(indexDebounce);indexDebounce=setTimeout(()=>{
       if(menerioImport.mutating)return;
       const names=[...changedFiles];changedFiles.clear();
       if(names.includes('*')){void index.rebuildBackground().catch(()=>{});return;}
       try{store.scan();index.refreshFiles(names);}catch{}
-    },750);
+    },750);}
     if(fs.existsSync(path.join(store.state,'sync-config.json'))){clearTimeout(debounce);debounce=setTimeout(()=>{if(!menerioImport.mutating)void syncRunner.run();},5000);}
   };
   // Private backups and Git merge workspaces are outside the watched knowledge.
@@ -1594,7 +1607,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     workouts=new WorkoutsAddon({root:store.root,address:()=>{const address=(localServer||server).address();return address&&typeof address==='object'?'http://127.0.0.1:'+address.port:null;}});
     scheduler.setWorkouts(workouts);
   }
-  return { pages, server, store, index, query, domains, scheduler, sync, mediaSync, timelineRepair, address: server.address(), webAddress: webServer?.address() || null, localAddress: localServer?.address() || null, close };
+  return { workspaceEvent: changed, pages, server, store, index, query, domains, scheduler, sync, mediaSync, timelineRepair, address: server.address(), webAddress: webServer?.address() || null, localAddress: localServer?.address() || null, close };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = process.env.GODSPEED_WORKSPACE;

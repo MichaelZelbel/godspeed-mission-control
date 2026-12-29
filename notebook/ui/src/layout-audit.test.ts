@@ -64,6 +64,8 @@ const ADDON_PAGE = "/dashboard/addons/wingman/layout";
 const ADDON_FIELD_PAGE = "/dashboard/addons/wingman/field-layout";
 const ROUTES: RouteCheck[] = [
   { pattern: "/setup", urls: () => ["/setup"] },
+  // An add-on's own page: the server sends it and its look belongs to the add-on, so there is nothing of the app to check.
+  { pattern: "/addons/*", urls: () => [] },
   { pattern: "/shared/:token", urls: (s) => (s ? [`/shared/${s.sharedToken}`] : [`/shared/${MISSING}`]) },
   { pattern: "/", urls: () => ["/"], redirectsTo: "/dashboard" },
   { pattern: "/dashboard", urls: () => ["/dashboard"] },

@@ -126,7 +126,7 @@ export class VectorStore {
   digests(model) { const found = new Map(); for (const r of this.db.prepare('SELECT uid, digest FROM vectors WHERE model=? AND chunk=0').iterate(model)) found.set(r.uid, r.digest); return found; }
   // How many numbers each stored vector of the space has (0 when none is stored).
   size(model) { const row = this.db.prepare('SELECT length(vec) AS bytes FROM vectors WHERE model=? LIMIT 1').get(model); return row ? row.bytes / 4 : 0; }
-  clear(model) { if (this.db.prepare('DELETE FROM vectors WHERE model=?').run(model).changes) this.cache = null; this.changed?.add(ALL); this.worker?.notify({kind: 'clear', space: model}); }
+  clear(model) { if (this.db.prepare('DELETE FROM vectors WHERE model=?').run(model).changes) this.cache = null; this.changed?.add(ALL); this.worker?.notify({kind: 'clear', space: model}); this.afterWrite?.(); }
   put(uid, digest, model, vectors) {
     const size = this.size(model);
     if (vectors.some(v => v.length !== (size || vectors[0].length))) throw new Error('Vectors of different sizes cannot be kept together');
@@ -138,10 +138,10 @@ export class VectorStore {
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     this.cache = null; this.changed?.add(uid);
-    this.worker?.notify({kind: 'put', uid, space: model, vectors});
+    this.worker?.notify({kind: 'put', uid, space: model, vectors}); this.afterWrite?.();
   }
-  remove(uids) { if (!uids.length) return; const del = this.db.prepare('DELETE FROM vectors WHERE uid=?'); this.db.exec('BEGIN'); try { for (const uid of uids) del.run(uid); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } this.cache = null; for (const uid of uids) this.changed?.add(uid); this.worker?.notify({kind: 'remove', uids}); }
-  dropOtherModels(model) { const n = this.db.prepare('DELETE FROM vectors WHERE model<>?').run(model).changes; if (n) this.cache = null; this.changed?.add(ALL); this.worker?.notify({kind: 'keep', space: model}); return n; }
+  remove(uids) { if (!uids.length) return; const del = this.db.prepare('DELETE FROM vectors WHERE uid=?'); this.db.exec('BEGIN'); try { for (const uid of uids) del.run(uid); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } this.cache = null; for (const uid of uids) this.changed?.add(uid); this.worker?.notify({kind: 'remove', uids}); this.afterWrite?.(); }
+  dropOtherModels(model) { const n = this.db.prepare('DELETE FROM vectors WHERE model<>?').run(model).changes; if (n) this.cache = null; this.changed?.add(ALL); this.worker?.notify({kind: 'keep', space: model}); this.afterWrite?.(); return n; }
   count(model) { return this.db.prepare('SELECT COUNT(DISTINCT uid) n, COUNT(*) c FROM vectors WHERE model=?').get(model); }
   // Every vector of the model in one block of memory, read once and kept
   // until something changes: a scan of 30,000 is a fraction of a second.
@@ -178,7 +178,7 @@ export class MeaningIndex {
     (index.meaningWorkers ||= new Set()).add(this.worker);
     this.abort = new AbortController(); this.closed = false;
     // The rows of the index changed since the last round.
-    this.changed = this.vectors.changed = new Set(); if (embed) index.listeners.add(this.changed);
+    this.changed = this.vectors.changed = new Set(); this.vectors.afterWrite = () => index.scheduleSpaceBack?.(); if (embed) index.listeners.add(this.changed);
     this.status = {configured: !!config, model: config?.model || null, dimensions: config?.dimensions || null, indexed: 0, pending: 0, last_error: null, last_run: null};
     // Another model, size or service: what was embedded before cannot be compared, and is made again.
     if (config) this.vectors.dropOtherModels(this.space);

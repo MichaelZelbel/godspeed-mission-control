@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {durableRoots,durableFiles,shared,recordsFolder,devicePrivate} from '../file-policy.mjs';
-import {hash,decode,encode} from '../records/store.mjs';
+import {hash,decode,encode,readWithIdentity,identityNow,unchangedFile,sameFile} from '../records/store.mjs';
 import {candidate} from '../records/layout.mjs';
 import {mergeRanked} from './meaning.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
@@ -20,6 +20,24 @@ export const isUnreadable = error => error?.code === 'EACCES' || error?.code ===
 // whose words appear nowhere as words is looked for inside words as well, so
 // "termin" still finds "Arzttermin".
 const FORMAT = '2';
+// Giving space back (issue 1719). Rows replaced or removed leave empty pages
+// inside the file, and the write-ahead log keeps the size of its largest write.
+// `auto_vacuum=INCREMENTAL` lets the server hand pages back in small steps; an
+// index made without it needs one VACUUM, tried at a start when a lot of its
+// file is empty, the disk has room for a second copy, and this is the server's
+// own index. Anything that goes wrong skips the step: it is tried again at a
+// later start and never stops the notebook from starting.
+export const SPACE = {
+  minBytes: 128 * 1024 * 1024,   // the one-time VACUUM only for at least this much empty space ...
+  minShare: 0.3,                 // ... that is at least this share of the file
+  maxLiveBytes: 2 * 1024 * 1024 * 1024, // the one-time VACUUM only when at most this much is really in the index: its time follows that, not the file's size
+  trialLiveBytes: 512 * 1024 * 1024,   // the same, in the start that follows an update: that start must answer /health within 120 s or the update is put back
+  reserveBytes: 16 * 1024 * 1024,// empty pages kept for rows about to be written; the steps give back only what is above this
+  stepPages: 512,                // pages given back per step (2 MiB at 4 KiB pages)
+  pauseMs: 25,                   // between two steps, so the thread answers in between
+  walLimitBytes: 64 * 1024 * 1024,
+  delayMs: 5000,                 // after a write, before the steps begin
+};
 // Bookkeeping nobody searches for: earlier versions of records, receipts,
 // schedules, settings. Their words would only push the notes and people
 // they belong to further down.
@@ -40,6 +58,9 @@ export function searchText(record) {
   return parts.join('\n');
 }
 export const SEARCH_ONLY_ROOTS = ['archives', 'brief', 'investigations', 'reviews', 'watch', 'video', 'routines'];
+// The run logs of a routine are never searched, in whichever root they lie (a durable root such as
+// routines/remember-what-you-said is read with `shared`, which does not know them).
+export const notRunLog = relative => !/^routines\/[^/]+\/runs(\/|$)/.test(relative);
 export const searchOnly = relative => !relative.split('/').some(p => p.startsWith('.') || p === 'node_modules') && !/^routines\/(memory-bench|[^/]+\/runs)(\/|$)/.test(relative) && !devicePrivate(relative);
 export function documentOf(record) {
   if (!record?.uid || !record.type || record.removed_at || UNSEARCHED.has(record.type)) return null;
@@ -74,14 +95,21 @@ export function typeClause(types) {
 }
 
 export class SearchIndex {
-  constructor(store, { background = false } = {}) {
+  constructor(store, { background = false, space = {}, diskFree = null, diskSpeed = null, diskProbe = {} } = {}) {
+    this.space = { ...SPACE, ...space }; this.diskFree = diskFree; this.diskSpeed = diskSpeed; this.diskProbe = diskProbe;
     this.store = store; this.file = path.join(store.state, 'search.sqlite'); this.background = background;
     // How long the rows of a missing archive file are kept (chatPass).
     this.chatGrace = 60 * 1000;
     // Sets that hear the uid of every row written or dropped here (meaning.mjs).
     this.listeners = new Set();
     const open = () => {
+      const isNew = !fs.existsSync(this.file) || fs.statSync(this.file).size === 0;
       this.db = new DatabaseSync(this.file);
+      // Only a file without a table yet takes this setting; every other index gets it through spaceBackOnce.
+      if (isNew) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
+      // A command-line program waits up to 5 s for a step or a write of the server; the server's own thread never waits.
+      if (!background) this.db.exec('PRAGMA busy_timeout=5000');
+      this.db.exec(`PRAGMA journal_size_limit=${this.space.walLimitBytes}`);
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
       const format = this.db.prepare("SELECT value FROM meta WHERE key='format'").get()?.value;
       if (format !== FORMAT) {
@@ -92,7 +120,7 @@ export class SearchIndex {
           CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, tokenize='unicode61 remove_diacritics 2', prefix='2 3');`);
         this.db.prepare("INSERT OR REPLACE INTO meta VALUES('format',?)").run(FORMAT);
         this.fresh = true;
-        if (format) try { this.db.exec('VACUUM'); } catch {}
+        if (format) try { this.db.exec('PRAGMA auto_vacuum=INCREMENTAL'); this.db.exec('VACUUM'); } catch {}
       }
       // Past chats (past-chats.mjs): their text, what each item shows besides
       // its words, the archive file it came from, and each file's size and time
@@ -106,6 +134,7 @@ export class SearchIndex {
       // reading every row: with an archive's past chats the table holds many
       // thousand rows more than the notebook.
       this.db.exec('CREATE INDEX IF NOT EXISTS docs_title ON docs(title COLLATE NOCASE)');
+      if (background) this.spaceBackOnce();
     };
     // The index holds nothing the notebook does not, so one that cannot be
     // opened or read is set aside and built again. Until 7 October 2026 only
@@ -131,6 +160,83 @@ export class SearchIndex {
       this.ready = this.initialPublication.catch(() => false);
     }
     else this.rebuild();
+  }
+  // Pages that hold nothing, and the file's size, in bytes.
+  spaceUsed() {
+    const one = name => Object.values(this.db.prepare('PRAGMA ' + name).get())[0];
+    const size = one('page_size'), pages = one('page_count'), free = one('freelist_count');
+    return { size, pages, free, fileBytes: size * pages, freeBytes: size * free, mode: one('auto_vacuum') };
+  }
+  // Bytes per second the disk writes and syncs, from a file beside the index (64 MB in pieces of 4 MB) that is removed again, also when it fails.
+  // It stops once it has taken 2 seconds: a disk that slow is slow, whatever the rest would have shown. 0 when it cannot be measured.
+  measureDisk() {
+    if (this.diskSpeed) return this.diskSpeed();
+    const write = this.diskProbe.write || ((fd, piece) => { fs.writeSync(fd, piece); fs.fsyncSync(fd); }), now = this.diskProbe.now || (() => Number(process.hrtime.bigint()) / 1e6);
+    const file = path.join(path.dirname(this.file), 'disk-speed-' + process.pid + '.tmp'), piece = Buffer.alloc(4 * 1024 * 1024, 1);
+    let written = 0; const start = now();
+    try {
+      const fd = fs.openSync(file, 'w');
+      try { while (written < 64 * 1024 * 1024 && now() - start < 2000) { write(fd, piece); written += piece.length; } } finally { fs.closeSync(fd); }
+      return written / Math.max((now() - start) / 1000, 1e-3);
+    } catch { return 0; } finally { try { fs.rmSync(file, {force: true}); } catch {} }
+  }
+  roomOnDisk() {
+    try { return this.diskFree ? this.diskFree() : (s => s.bavail * s.bsize)(fs.statfsSync(path.dirname(this.file))); } catch { return 0; }
+  }
+  // The log goes back to its limit: after one large write it stays as large as
+  // that write until something truncates it. A busy file (a reader holds the
+  // log) is left for the next time.
+  shrinkLog(force = false) {
+    try { if (force || fs.statSync(this.file + '-wal').size > this.space.walLimitBytes) this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {}
+  }
+  // The one-time step, in open(): an index made without auto_vacuum, with a
+  // lot of its file empty, is written anew once and gives space back from then
+  // on. Skipped (never an error) when a part is not met: little is empty, the
+  // disk has less room than a VACUUM needs (a copy of what the index really
+  // holds, and its log), or another process or thread has the file busy.
+  spaceBackOnce() {
+    try {
+      const used = this.spaceUsed();
+      if (used.mode !== 2 && used.freeBytes >= this.space.minBytes && used.freeBytes >= used.fileBytes * this.space.minShare) {
+        // A VACUUM writes what the index really holds and nothing else, in one
+        // step the notebook waits for. A larger one waits for a start after
+        // its rows were dropped, when what it holds has become small.
+        const trial = fs.existsSync(path.join(this.store.state, 'update', 'trial.json')), live = used.fileBytes - used.freeBytes;
+        if (live > this.space.maxLiveBytes) this.skippedTooLarge = true;
+        else if (this.roomOnDisk() < 2 * live) this.skippedForRoom = true;
+        // In the start after an update, content over the lower bound is compacted only when this disk writes it about four times (copy, log, file) within 40 s.
+        else if (trial && live > this.space.trialLiveBytes && !(4 * live / this.measureDisk() <= 40)) this.skippedTooLarge = true;
+        else { this.db.exec('PRAGMA auto_vacuum=INCREMENTAL'); this.db.exec('VACUUM'); this.vacuumed = true; }
+      }
+    } catch { this.skippedBusy = true; }
+    this.shrinkLog();
+  }
+  // Small steps from the background work: the pages above a reserve go back to
+  // the disk a few at a time, with a pause between steps so searches and note
+  // saves are answered in between. Only while a lot is empty, so the pages the
+  // index is about to reuse are not given back and taken again all the time.
+  async giveSpaceBack() {
+    if (!this.background || this.closed || this.giving) return 0;
+    this.giving = true; let freed = 0, steps = 0;
+    try {
+      while (!this.closed) {
+        if (this.db.isTransaction) { await this.pause(); continue; }
+        const used = this.spaceUsed();
+        if (used.mode !== 2 || used.freeBytes <= this.space.reserveBytes + this.space.stepPages * used.size) break;
+        this.db.exec('PRAGMA incremental_vacuum(' + this.space.stepPages + ')'); freed += this.space.stepPages;
+        if (++steps % 16 === 0) this.shrinkLog();
+        await this.pause();
+      }
+      if (!this.closed) this.shrinkLog(freed > 0); // the file itself gets smaller when the log is copied back
+    } catch {} finally { this.giving = false; }
+    return freed;
+  }
+  pause() { return new Promise(resolve => setTimeout(resolve, this.space.pauseMs).unref?.()); }
+  // After a write: look at the space once the writing has paused.
+  scheduleSpaceBack() {
+    if (!this.background || this.closed || this.spaceTimer) return;
+    this.spaceTimer = setTimeout(() => { this.spaceTimer = null; void this.giveSpaceBack(); }, this.space.delayMs);
+    this.spaceTimer.unref?.();
   }
   statements() {
     this.find = this.db.prepare('SELECT rowid, type FROM docs WHERE uid=?');
@@ -178,11 +284,22 @@ export class SearchIndex {
   }
   write(changed, removed) {
     if (!changed.length && !removed.length) return 0;
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE'); // takes the write lock at once, so busy_timeout can wait for it (a read that upgrades never waits)
     try { for (const uid of removed) this.drop(uid); for (const document of changed) this.put(document); this.db.exec('COMMIT'); }
     catch (error) { this.db.exec('ROLLBACK'); this.indexed = new Map(this.db.prepare('SELECT uid, digest FROM docs').all().map(row => [row.uid, row.digest])); throw error; }
+    this.scheduleSpaceBack();
     return changed.length + removed.length;
   }
+  // What the index knows of a file: its identity when it was read (store.mjs, readWithIdentity), so that an event
+  // or the ten-minute pass for a file that only was read again costs one stat (#1720).
+  get files() { return this.fileIdentity ||= new Map(); }
+  // True when the file is the one the index last read or decided about.
+  // `stat`: the file's stat (bigint), when the caller has it already.
+  unchangedFile(relative, stat = null) {
+    const absolute = path.join(this.store.root, ...relative.split('/')), id = this.files.get(relative)?.id || this.store.entries?.get(absolute)?.id;
+    return !!id && (stat ? sameFile(id, stat) : unchangedFile(absolute, id));
+  }
+  readFile(relative, absolute) { this.files.delete(relative); const found = readWithIdentity(absolute); if (found.id) this.files.set(relative, { id: found.id, digest: hash(found.text) }); return found.text; }
   fileDocument(relative, text) { return ['file-' + hash(relative), 'workspace_file', relative, relative, text, hash(text)]; }
   // A folder the process may not read is skipped, so the folders it can read
   // are still indexed; `onUnreadable(entered, cleared)` hears each change of
@@ -198,7 +315,7 @@ export class SearchIndex {
     const documents = this.recordDocuments(), seen = new Set();
     const unreadable = new Set();
     let top = '';
-    const visit = (relative, allowed = shared, limit = 512 * 1024) => { try { const absolute = path.join(this.store.root, relative); if (!fs.existsSync(absolute)) return; const stat = fs.lstatSync(absolute); if (stat.isSymbolicLink()) return; if (stat.isDirectory()) { for (const name of fs.readdirSync(absolute)) if (allowed(relative + '/' + name)) visit(relative + '/' + name, allowed, limit); } else if (stat.size <= limit && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) { seen.add(relative); documents.push(this.fileDocument(relative, fs.readFileSync(absolute, 'utf8'))); } } catch (error) { if (!isUnreadable(error)) throw error; unreadable.add(top); } };
+    const visit = (relative, allowed = shared, limit = 512 * 1024) => { try { const absolute = path.join(this.store.root, relative); if (!fs.existsSync(absolute)) return; const stat = fs.lstatSync(absolute); if (stat.isSymbolicLink()) return; if (stat.isDirectory()) { for (const name of fs.readdirSync(absolute)) if (allowed(relative + '/' + name) && notRunLog(relative + '/' + name)) visit(relative + '/' + name, allowed, limit); } else if (stat.size <= limit && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) { seen.add(relative); documents.push(this.fileDocument(relative, this.readFile(relative, absolute))); } } catch (error) { if (!isUnreadable(error)) throw error; unreadable.add(top); } };
     for (const name of [...durableRoots.filter(r => r !== recordsFolder), ...durableFiles]) { top = name; visit(name); }
     // An owner's own pages in the notebook folder are searched like any file.
     for (const file of this.store.documents || []) { const relative = path.relative(this.store.root, file).split(path.sep).join('/'); top = relative.split('/')[0]; visit(relative); }
@@ -276,17 +393,23 @@ export class SearchIndex {
     const changed = [], removed = [];
     for (const relative of names) {
       const uid = 'file-' + hash(relative), absolute = path.join(this.store.root, ...relative.split('/'));
-      let stat = null; try { stat = fs.lstatSync(absolute); } catch {}
+      let stat = null; try { stat = fs.lstatSync(absolute, { bigint: true }); } catch {}
       // In the notebook folder only an owner's own page is a file; records
       // reach the index through the store.
       const page = !relative.startsWith(recordsFolder + '/') || this.store.documents?.has(absolute);
-      if (stat?.isFile() && page && shared(relative) && stat.size <= 512 * 1024 && /\.(md|json|jsonl|txt)$/.test(relative)) {
+      if (stat?.isFile() && page && shared(relative) && notRunLog(relative) && stat.size <= 512n * 1024n && /\.(md|json|jsonl|txt)$/.test(relative)) {
         // One file the notebook may not read must not lose its neighbours.
-        let text = null; try { text = fs.readFileSync(absolute, 'utf8'); } catch {}
-        if (text === null) { if (this.indexed.has(uid)) removed.push(uid); continue; }
+        let text = null; try { text = this.readFile(relative, absolute); } catch {}
+        if (text === null) { this.files.delete(relative); if (this.indexed.has(uid)) removed.push(uid); continue; }
         const document = this.fileDocument(relative, text);
         if (this.indexed.get(uid) !== document[5]) changed.push(document);
-      } else if (this.indexed.has(uid)) removed.push(uid);
+      } else {
+        // Decided about from its name and size alone: remembered by identity, so that a read of it by a
+        // backup or a scanner costs one stat.
+        const id = stat?.isFile() || stat?.isDirectory() ? identityNow(stat) : null;
+        if (id) this.files.set(relative, { id, digest: null }); else this.files.delete(relative);
+        if (this.indexed.has(uid)) removed.push(uid);
+      }
     }
     this.touch(changed, removed);
     // A changed archive file brings its new and changed past chats in, in the background.
@@ -336,23 +459,30 @@ export class SearchIndex {
       for (const r of records.values()) { const d = documentOf(r); if (d) documents.push(d); }
     }
     const seen = new Set();
+    // A file whose identity is the one the index last read (and whose row is still there) is not read again:
+    // it only gets a placeholder that carries its row's uid and digest, so that replace() leaves the row as it
+    // is. The ten-minute pass used to read every file, which on Windows also made the system report each as
+    // changed (#1720).
+    const known = this.files;
     const visit = async (relative, allowed = shared, limit = 512 * 1024) => {
       if (this.closed) return;
       const absolute = path.join(this.store.root, relative); let stat;
-      try { stat = await io.lstat(absolute); } catch (error) { if (error.code === 'ENOENT') return; if (isUnreadable(error)) { unreadable.add(top); return; } throw error; }
+      try { stat = await io.lstat(absolute, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') return; if (isUnreadable(error)) { unreadable.add(top); return; } throw error; }
       if (stat.isSymbolicLink()) return;
-      if (stat.isDirectory()) { for (const entry of await entries(absolute)) if (allowed(relative + '/' + entry.name)) await visit(relative + '/' + entry.name, allowed, limit); }
-      else if (stat.size <= limit && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) {
+      if (stat.isDirectory()) { for (const entry of await entries(absolute)) if (allowed(relative + '/' + entry.name) && notRunLog(relative + '/' + entry.name)) await visit(relative + '/' + entry.name, allowed, limit); }
+      else if (stat.size <= BigInt(limit) && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) {
         seen.add(relative);
+        const uid = 'file-' + hash(relative), kept = known.get(relative);
+        if (kept && kept.digest !== null && sameFile(kept.id, stat) && this.indexed.get(uid) === kept.digest) { documents.push(Object.assign([uid, 'workspace_file', relative, relative, '', this.indexed.get(uid)])); return; }
         await this.breathe();
-        let text; try { text = this.readText(absolute); } catch (error) { if (!isUnreadable(error)) throw error; unreadable.add(top); return; }
-        if (text !== null) documents.push(this.fileDocument(relative, text));
+        let text; try { text = this.readFile(relative, absolute); } catch (error) { if (error.code === 'ENOENT') return; if (!isUnreadable(error)) throw error; unreadable.add(top); return; }
+        documents.push(this.fileDocument(relative, text));
       }
     };
     for (const name of [...durableRoots.filter(r => r !== recordsFolder), ...durableFiles]) { top = name; await visit(name); }
     for (const name of pages) { top = name; await visit(name); }
     for (const name of SEARCH_ONLY_ROOTS) { top = name; await visit(name, searchOnly, 300 * 1024); }
-    if (!this.closed) this.reportUnreadable(unreadable);
+    if (!this.closed) { this.reportUnreadable(unreadable); for (const [name, kept] of [...known]) if (kept.digest !== null && !seen.has(name)) known.delete(name); }
     return documents;
   }
   // Past chats (past-chats.mjs). An archive file is read again only when its
@@ -461,7 +591,7 @@ export class SearchIndex {
   writeChats({ put = [], own = [], remove = [], files = [], forget = [] } = {}) {
     if (!put.length && !own.length && !remove.length && !files.length && !forget.length) return 0;
     const keep = chat => this.keepChat.run(chat.uid, chat.file, chat.at, chat.machine, chat.tool, chat.project, chat.question_length, chat.preview);
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const uid of remove) { this.drop(uid); this.forgetChat.run(uid); }
       for (const chat of put) { this.put([chat.uid, PAST_CHATS, chat.id, chat.title, chat.body, chat.digest]); keep(chat); }
@@ -470,6 +600,7 @@ export class SearchIndex {
       for (const name of forget) this.forgetFile.run(name);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); this.indexed = new Map(this.db.prepare('SELECT uid, digest FROM docs').all().map(row => [row.uid, row.digest])); throw error; }
+    this.scheduleSpaceBack();
     return put.length + remove.length;
   }
   // The foreground pass: every changed archive file, read and written now.
@@ -607,5 +738,5 @@ export class SearchIndex {
     }
     return out;
   }
-  close() { if (this.closed) return this.closing; this.closed = true; const current = this.meaning?.close(), closing = [...(this.meaningWorkers || [])].map(worker => worker.close()); this.meaningWorkers?.clear(); this.db.close(); return this.closing = Promise.all([current, this.expansionWorker?.close(), ...closing]); }
+  close() { if (this.closed) return this.closing; this.closed = true; clearTimeout(this.spaceTimer); const current = this.meaning?.close(), closing = [...(this.meaningWorkers || [])].map(worker => worker.close()); this.meaningWorkers?.clear(); this.db.close(); return this.closing = Promise.all([current, this.expansionWorker?.close(), ...closing]); }
 }
