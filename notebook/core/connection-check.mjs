@@ -133,7 +133,19 @@ export const phoneProbe=({store,now=clockNow})=>async()=>{
 };
 export const defaultProbes=deps=>Object.fromEntries(NAMES.map(name=>[name,CONNECTIONS[name].probe(deps)]));
 
-export const otherWordsFor=name=>`Your mission control could not reach ${CONNECTIONS[name].label} yesterday or today. If this goes on, ${CONNECTIONS[name].stops}. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.`;
+// An ordinary outage (kind 'other') is never said in the chat (23 December 2026, #1618; the notice "could not
+// reach ... yesterday or today" is gone). From its second day in a row it is one repair item for the
+// connection and its spell, which the first working check closes. What only the owner can fix (kind
+// sign-in, no-credit, quiet) is still said once, below.
+export const outageWordsFor=name=>({title:`Your mission control could not reach ${CONNECTIONS[name].label} on two days in a row`,error:`If this goes on, ${CONNECTIONS[name].stops}. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.`});
+const outageId=(name,since)=>`repair-connection-${name}-${since}`;
+const isOpenItem=item=>!item.removed_at&&!['verified','cancelled'].includes(item.state);
+// The open repair items of ordinary outages, by connection.
+const openOutages=store=>{const by={};for(const w of store.list('work_items'))if(w.kind==='repair'&&w.connection&&isOpenItem(w))(by[w.connection]||=[]).push(w);return by;};
+async function fileOutage(store,name,since){
+ const id=outageId(name,since);if(store.get('work_items',id))return;
+ await store.saveAsync('work_items',{id,kind:'repair',...outageWordsFor(name),state:'needs_review',connection:name,failing_since:since,check:`The daily connection check reaches ${CONNECTIONS[name].label} again`,allowed_action:'inspect-and-retry',dependencies:[],max_attempts:3},undefined,{timeoutMs:30000});
+}
 const noticeWords=(name,store,now)=>{const notice=CONNECTIONS[name].notice;return typeof notice==='function'?notice({store,now}):CONNECTIONS[name].signIn;};
 const deadlineKey=(name,day)=>`${name}:${day}`;
 const deadlineSlug=(name,day)=>`connection-${name}-${day}`;
@@ -156,9 +168,10 @@ export function nextState(prev={},result,day){
  // A pending owner alert outlives a day of network trouble: only a working probe resolves it.
  if(needsOwner(prev.kind))return {entry:{...prev,set_up:true,ok:false},actions:prev.deadline?[]:[{do:'deadline'}]};
  const sameDay=prev.kind==='other'&&prev.last_failed_day===day,again=sameDay||prev.kind==='other'&&prev.last_failed_day===addDays(day,-1);
+ // `told` was "the notice was said" until 2.0.5 and is read from old records; it now means the repair item is filed. The action comes every day of the outage: filing is idempotent, and an outage an older version told in the chat still gets its item.
  const failedDays=again?prev.failed_days+(sameDay?0:1):1,told=again&&prev.told;
  return {entry:{set_up:true,ok:false,kind:'other',failing_since:again?prev.failing_since:day,failed_days:failedDays,last_failed_day:day,told:told||failedDays>=2,...carried},
-  actions:failedDays>=2&&!told?[{do:'other'}]:[]};
+  actions:failedDays>=2?[{do:'other'}]:[]};
 }
 
 // The one place the owner is told; #198's report in the chat's voice replaces this body.
@@ -215,8 +228,15 @@ export function readCheckRecord(store){
 // as a failure that needs no sign-in. Keeps its record in .godspeed/connection-check.json and, when a deadline could not be made or closed, throws after writing it so the next run retries and the routine reports the failure.
 export async function checkConnections({store,day,probes,due=runDue,now=()=>new Date()}){
  const before=readCheckRecord(store),connections={},failures=[];
+ let outages;try{outages=openOutages(store);}catch{outages={};}
  for(const name of NAMES.filter(n=>probes[n])){
   let result;try{result=await probes[name]();}catch{result=outcome(false,'other');}
+  // The first working check closes the connection's repair item; a connection no longer set up, or one that now needs the owner (said in its own notice), cancels it, but only on the machine that filed it.
+  for(const item of outages[name]||[]){
+   if(result.set_up&&!result.ok&&!needsOwner(result.kind))continue;
+   if(result.ok)try{await store.saveAsync('work_items',{id:item.id,state:'verified',evidence:`The check of ${day} reached ${CONNECTIONS[name].label}`},undefined,{timeoutMs:30000});}catch{failures.push(name);}
+   else if(item.device===store.device)try{await store.saveAsync('work_items',{id:item.id,state:'cancelled',reason:result.set_up?'It needs your sign-in now, which is said in its own notice':'The connection is no longer set up'},undefined,{timeoutMs:30000});}catch{failures.push(name);}
+  }
   const worked=path.join(store.state,WORKED_FOLDER,name+'.worked'),{entry,actions}=nextState(before.connections[name],result,day);
   connections[name]=entry;
   const label=CONNECTIONS[name].label;
@@ -229,7 +249,7 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
     await bell(store,{id:'connection-'+name,status:'resolved',resolved_at:now().toISOString()});
    }
    if(action.do==='other'){
-    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-other-${entry.failing_since}`,text:otherWordsFor(name)});}
+    try{await fileOutage(store,name,entry.failing_since);}
     catch{entry.told=false;failures.push(name);}
    }
    if(needsOwner(action.do)){

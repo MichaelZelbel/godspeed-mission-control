@@ -5,7 +5,9 @@ import {cronCalendar} from './routine-times.mjs';
 // The promise of a routine setup schedules, written beside the person's own in work/promises/ (the
 // format is that folder's README, the checker tools/promises.js). Its proof is the stamp the
 // routine runner writes after every run that ended well (godspeed_routines.py, stamp): a quiet
-// routine and one that never ran then look different.
+// routine and one that never ran then look different. The brief and `mc-due today` do not say a
+// routine's promise (its ROUTINE: line, #1666): a routine that stopped is a repair item (routine-check.mjs),
+// and only `node tools/promises.js` lists it with its true state.
 //
 // Never over a promise that is already there, whatever the person did to it: one named for the
 // routine, or one that says ROUTINE: <kind>, keeps every byte. A mission control without the

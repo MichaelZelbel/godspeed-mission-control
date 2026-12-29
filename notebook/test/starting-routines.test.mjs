@@ -658,7 +658,8 @@ test('every routine wrapper the notebook writes names a routine the Python runne
  assert.deepEqual(JSON.parse(run.stdout),[...new Set(wrapped)].sort());
 });
 
-for(const [kind,days,words] of [['sign-in',['2026-11-04'],/Telegram/],['other',['2026-11-04','2026-11-05'],/Telegram/]])test(`the daily connection check says the ${kind} notice the connection check really queued`,{skip:!havePython&&'no Python here'},async t=>{
+// An ordinary outage queues no notice any more, only a repair item (connection-check.test.mjs), so only a sign-in is said.
+for(const [kind,days,words] of [['sign-in',['2026-11-04'],/Telegram/]])test(`the daily connection check says the ${kind} notice the connection check really queued`,{skip:!havePython&&'no Python here'},async t=>{
  const {root,home}=scriptFixture(t),store=new Store(root,{device:'pc'}),said=path.join(home,'godspeed-notices-said.json');
  const ok=async()=>({set_up:true,ok:true});
  // Every source the check has gets a probe (taken from the check itself, so a new source cannot be missing here): all fine, except Telegram, which fails as the case says, and the phone, which this install does not have set up.

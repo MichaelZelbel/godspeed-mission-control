@@ -26,8 +26,8 @@ Each routine runs the original programs of the mission control, never a copy of 
               nothing, and nothing at all on a day a morning brief carries them.
   connection-check  the Daily connection check (notebook/scripts/connection-check.mjs): one harmless call
                to each connection that is set up and, on a server, its local disk; prints only the
-               notices it queued (a login or key refused, a quiet phone, a full disk, or a second
-               failed morning in a row).
+               notices it queued (a login, key or credit refused, a quiet phone, a full disk). A
+               connection that cannot be reached two mornings in a row is a repair item, not a notice.
   cleanup     the nightly cleanup (notebook/scripts/nightly-cleanup.mjs): files untouched for 30 days
               are removed from a fixed list of places (core/cleanup.mjs). It prints nothing for the
               person; what it freed and the disk before and after go to the error stream.
@@ -77,8 +77,9 @@ which the routine's next good run closes (remember, routine-check.mjs).
 
 A routine that has a promise in work/promises/ (a line ROUTINE: <kind>, which setup writes when it
 makes the routine) leaves the person's date in routines/ran/<kind>.txt after every run that ended
-well (stamp). That date is the promise's proof, so a routine that stopped running is told at the
-top of the next morning, where a quiet one is not.
+well (stamp). That date is the promise's proof. A routine that stopped running is not said in the
+brief or in the list of today's reminders (#1666): it is a repair item shown in Settings, Routines
+(routine-check.mjs), and only `node tools/promises.js` still lists the promise with its true state.
 """
 import argparse
 import hashlib

@@ -990,7 +990,7 @@ async function runBriefing(job,{store,query,provider,now,notices,promiseRoot=sto
   const own=new Set(codeGate(draft));
   if(!ruleRefusals(line,voice,{skipOpener:true}).length&&!codeGate(told).some(error=>!own.has(error)))draft=told;
  }
- // A promise that was missed, never kept or cannot be read opens the brief. It goes in after the
+ // A promise the assistant made that was missed, never kept or cannot be read opens the brief (a starting routine's, with a ROUTINE: line, is a repair item and never said, #1666). It goes in after the
  // writing and its checks, not among the required lines, which a repair puts back at the end.
  if(promises.length){
   const own=new Set(codeGate(draft)),added=text=>codeGate(text).filter(error=>!own.has(error));

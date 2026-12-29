@@ -17,7 +17,9 @@ So a promise that is not a file here is not a promise. Two checks keep it that w
   (`.claude/hooks/promise-needs-a-file.js`).
 - **Every morning.** Each file here is read, its last due time worked out, and its proof looked
   for. A missed promise is said at the top of your morning brief and of `mc-due today`, in plain
-  words, until a later one is kept. It is never moved forward quietly, and it never stops the brief.
+  words, until a later one is kept. A promise of one of Godspeed's own routines (a `ROUTINE:` line)
+  is not said there: a routine that fails or misses its time is a repair item in Settings,
+  Routines, and `node tools/promises.js` still lists the promise with its true state. It is never moved forward quietly, and it never stops the brief.
 
 When setup makes a routine for you (the morning brief, the daily round, the nightly research), it
 writes that routine's promise here itself, as `routine-<name>.md`, and never over a file that is

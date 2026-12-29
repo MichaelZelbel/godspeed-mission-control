@@ -195,11 +195,12 @@ Does: early every morning it makes one harmless call to each network connection 
 your routines and chat use, Telegram, the GitHub sync, Gmail, and the mission control's own mailbox
 when a tracker rule uses it. An AI you connected for the notebook alone, with "Use it for the daily
 routines and the chat too" unticked, is not called. After Health Auto Export has sent its first
-accepted upload, it also reads that local receipt; it does not call your phone. When a sign-in or
-key is refused, it tells you once and sets a deadline, and that deadline closes itself the first
+accepted upload, it also reads that local receipt; it does not call your phone. When a sign-in,
+key or credit is refused, it tells you once and sets a deadline, and that deadline closes itself the first
 morning the connection works again. If the phone has sent no health data for 36 hours, it tells you
-once and sets a deadline; the next accepted upload closes it. Any other failure is reported only
-when it happens two mornings in a row. It also reads Hermes' local jobs list. An enabled routine on
+once and sets a deadline; the next accepted upload closes it. Any other failure (the network, a service
+being down) sends you nothing: from the second morning in a row it is one repair item, shown in
+Settings, which the first working check closes. It also reads Hermes' local jobs list. An enabled routine on
 an interval or a cron schedule Godspeed creates that missed its time is noted as broken and shown in
 Settings > Routines, and you get no message about it. So is a routine that failed: the daily round,
 the nightly goal research and the coaching talk preparation after one failed run, any other after two
