@@ -141,7 +141,7 @@ export class SharedFiles {
     while (this.wrong.size > ADDRESSES_KEPT) this.wrong.delete(this.wrong.keys().next().value);
   }
 
-  // The file goes out in pieces. Before every piece the open file must still be the one that was
+  // The file goes out in pieces. Before a piece leaves, the open file must still be the one that was
   // checked (size, mtime, ctime) and the link must still be offered and not over; otherwise the
   // connection is cut, so a download that waits cannot end up delivering something else. A reader
   // that makes no progress for a minute is cut too.
@@ -173,9 +173,9 @@ export class SharedFiles {
     const buffer = Buffer.allocUnsafe(256 * 1024);
     try {
       for (let position = start; position <= end && !gone;) {
-        if (!await intact()) { res.destroy(); return 0; }
         const {bytesRead} = await file.handle.read(buffer, 0, Math.min(buffer.length, end - position + 1), position);
-        if (!bytesRead) { res.destroy(); return 0; }
+        // Looked at after the read and before the write, so what was read from a file changed in between never leaves.
+        if (!bytesRead || !await intact()) { res.destroy(); return 0; }
         position += bytesRead;
         if (!res.write(Buffer.from(buffer.subarray(0, bytesRead)))) {
           const drained = await new Promise(resolve => {
