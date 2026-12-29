@@ -366,6 +366,9 @@ mc-mail status [--check]       which mailboxes answer, through what, and what ea
 mc-mail connect gmail-imap     connect Gmail on this computer (the app password is typed in a window)
 mc-mail connect agentmail      give the mission control its own address
 mc-mail search [--godspeed] words   newest Gmail (or, with --godspeed, the mission control's own address)
+                               options: --from, --subject, --after/--before YYYY-MM-DD, --unread, --in inbox|all|drafts,
+                               --limit 1 to 25, --page N (the next_page_token the answer printed; the answer
+                               also says in words how to see the next ones). -- ends the options.
 mc-mail disconnect gmail       stop using Gmail on this computer
 mc-mail setup [--check]        tell every assistant on this computer about the tool (--check: start each one)
 ```
