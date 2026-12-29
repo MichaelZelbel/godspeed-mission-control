@@ -30,6 +30,19 @@ Version 2 is the current edition. The install lines on this page install the cur
 
 Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Workouts from Hevy**, make a Hevy developer key, and connect it there. The key stays in the add-on's private state; Settings shows the imported-row count and last run, and the one hourly **Workouts from Hevy** routine appears under **Settings** > **Routines**. When taking over a standalone add-on schedule, Godspeed first proves the carried routine can import; if setup fails, Settings names the safe reason and retry time while the existing schedule stays in place. If retiring that schedule fails after the proof, the carried routine keeps running and Settings reports the removal retry. Disconnect stops that routine while keeping the tracker and its rows.
 
+## New in 2.0.5
+
+- Your chat no longer tells you that one of Godspeed's own routines failed or missed its time, or that a service was down for a day or two. You see it in **Settings** > **Routines**. When only you can fix something, such as a sign-in, a key or an AI account without credit, you are still asked once.
+- Every routine waits up to a minute when Godspeed is saving something else at that moment, instead of failing at once.
+- A large notebook on Windows no longer stops answering. A file that was only read is no longer taken for a changed one.
+- The search index gives empty space back, so the first start after the update can take a few minutes with a large notebook. Old versions of your notes are cleared by themselves. Every version of the last 90 days stays, and always the newest 20 of each note.
+- Forms keep what you typed. A click beside a dialog asks before it throws words away, and a group in the trash can be brought back.
+- Numbers such as 10,250 and 1.234,5 are read correctly. Pounds, inches and miles from your phone's health data are converted.
+- When your AI account has no credit left, Settings says so, instead of asking you to check the model name.
+- The spending check speaks up again when a balance cannot be read, and the long chat with your assistant is tidied at night again.
+- After signing in, a link to an add-on's page opens that page instead of saying it is unavailable.
+- Security repairs from a full review of the code: for servers, for keys you give to other programs, and for paired computers. A lost or stolen computer can be removed.
+
 ## New in 2.0.4
 
 - **Remember what you said** works again in a notebook with many saved facts, where it had failed every night. The messages that waited are read over the next nights, oldest first.
