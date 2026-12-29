@@ -143,8 +143,9 @@ contains "14c a plain search with no option works as before" "$OUT" '<m1@x>'
 : > "$W/requests.log"
 OUT="$(typed --godspeed -- --help cards)"
 contains "15 a lone -- lets a word with a dash go to the search" "$(cat "$W/requests.log")" 'q=--help+cards'
-OUT="$("$NODE" "$HERE/mc-mail.js" mcp < /dev/null 2>&1 | head -c 0; printf '%s\n' '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mail_search","arguments":{"account":"godspeed","limit":1}}}' | { cat; sleep 2; } | "$NODE" "$HERE/mc-mail.js" mcp 2>&1)"
-lacks "16 the tool's own answer does not get the typed line" "$OUT" 'to see the next ones'
+OUT="$(printf '%s\n' '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mail_search","arguments":{"account":"godspeed","limit":1}}}' | { cat; sleep 2; } | "$NODE" "$HERE/mc-mail.js" mcp 2>&1)"
+contains "16 the tool's answer still carries the next page's token" "$OUT" 'next_page_token\": \"abc'
+lacks "16b the tool's own answer does not get the typed line" "$OUT" 'to see the next ones'
 
 echo "$PASS passed, $FAIL failed"
 echo
