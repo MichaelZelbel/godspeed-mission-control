@@ -93,8 +93,8 @@ hermes_tested_commit() {
 # The agent cage (see "The agent cage" in phase 1): one file from kit-bootstrap at its
 # own immutable tag, checked against this hash before it runs. A bump is these two lines;
 # server/test-agent-cage.sh checks they still describe the same file.
-AGENT_CAGE_PIN="agent-cage-v1.0.2"
-AGENT_CAGE_SHA256="8b995b52a76220c94d9d8f25e9a406a0164e06c0a4da6cd0afd048353379bc9e"
+AGENT_CAGE_PIN="agent-cage-v1.0.3"
+AGENT_CAGE_SHA256="2e3457ebe209f8dd0a5c44b32011dc2afc825082b7c9cce5d5afffa0e8f9606f"
 AGENT_CAGE_URL="${AGENT_CAGE_URL:-https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$AGENT_CAGE_PIN/agent-cage.sh}"
 KIT_REPO="https://github.com/MichaelZelbel/godspeed-mission-control.git"
 AI_USER="${AI_USER:-ai}"
