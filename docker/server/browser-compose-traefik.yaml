@@ -31,7 +31,7 @@ services:
       GODSPEED_HOST: ${GODSPEED_HOST:?Verified server hostname is required}
     entrypoint: ["/bin/sh", "-ec"]
     command:
-      - "printf '%s\n' '{' '  admin off' '}' \"$$GODSPEED_HOST {\" '  tls {' '    issuer acme {' '      disable_http_challenge' '    }' '  }' '  reverse_proxy godspeed:47831' '}' > /tmp/godspeed-Caddyfile; exec caddy run --adapter caddyfile --config /tmp/godspeed-Caddyfile"
+      - "printf '%s\n' '{' '  admin off' '  log {' '    format filter {' '      request>uri regexp \"/shared-file/.*\" \"/shared-file/-\"' '    }' '  }' '}' \"$$GODSPEED_HOST {\" '  tls {' '    issuer acme {' '      disable_http_challenge' '    }' '  }' '  reverse_proxy godspeed:47831' '}' > /tmp/godspeed-Caddyfile; exec caddy run --adapter caddyfile --config /tmp/godspeed-Caddyfile"
     expose: ["443"]
     labels:
       traefik.enable: "true"

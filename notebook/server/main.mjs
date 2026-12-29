@@ -458,12 +458,8 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     // were still loading. The reply is already beyond saving, so it only
     // ends here, and the server answers everyone else.
     if (res.destroyed) { await handle.close().catch(() => {}); return; }
-    if (req.method === 'HEAD') {
-      res.writeHead(ranged ? 206 : 200, { ...headers, ...(ranged ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}), 'Content-Length': ranged ? end - start + 1 : size, 'Accept-Ranges': 'bytes' });
-      res.end(); await handle.close().catch(() => {}); return;
-    }
     res.writeHead(ranged ? 206 : 200, { ...headers, ...(ranged ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}), 'Content-Length': ranged ? end - start + 1 : size, 'Accept-Ranges': 'bytes' });
-    const stream = ranged ? handle.createReadStream({ start, end }) : size > 0 ? handle.createReadStream({ start: 0, end: size - 1 }) : handle.createReadStream();
+    const stream = ranged ? handle.createReadStream({ start, end }) : handle.createReadStream();
     try { pipeline(stream, res, error => { if (error) res.destroy(); }); }
     catch { stream.destroy(); res.destroy(); await handle.close().catch(() => {}); }
   }
@@ -567,7 +563,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     return send(res,200,answer);
   }
   const sharedProxies = trustedProxies();
-  const sharedFiles = new SharedFiles({ root, sendFile, address: req => limitKey(clientAddress(req, sharedProxies)) });
+  const sharedFiles = new SharedFiles({ root, address: req => limitKey(clientAddress(req, sharedProxies)), stallMs: Number(process.env.GODSPEED_SHARED_FILE_STALL_MS) || undefined });
   uiRoot = path.resolve(uiRoot || fileURLToPath(new URL('../ui/dist', import.meta.url)));
   // The Host and Origin rules every door applies to a visit, the upgrade into an add-on's page included.
   const refusedVisit = (remote, req, route) => {

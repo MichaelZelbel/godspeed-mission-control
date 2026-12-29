@@ -409,10 +409,22 @@ The add-on offers it by writing `.godspeed/addons/<add-on>/shares.json`:
 Every refusal (never offered, ended, malformed, file missing or changed) is the same plain 404
 page, in about the same time. More than 30 wrong tokens in 10 minutes from one address (an IPv6
 address counts by its /64 block; behind Caddy the address Caddy reports) get a 429 for that address;
-nobody else is slowed, and a right token is not counted. The answer is `Content-Disposition:
+nobody else is slowed, and a right token always works, whatever else came from its address. The answer is `Content-Disposition:
 attachment`, `application/zip` or `application/pdf` for those two endings and
 `application/octet-stream` otherwise, with `no-store`, `nosniff`, `noindex` and `Referrer-Policy:
-no-referrer`. A byte range works, so a broken download can go on. Neither the token nor the path is
+no-referrer`. A byte range works, and the answer carries `ETag: "<sha256 of the file>"`, so a broken
+download goes on (a `Range` with a different `If-Range` gets the whole file). A download is cut
+at once when the file changes while it is sent, when its entry is taken out or its day passes, and
+after a minute without progress.
+
+**Caddy's own log.** The link carries its key in the address, and Caddy's log writes the address
+of a download that breaks off. Godspeed's own Caddy (`godspeed-https`, and the Docker servers) is
+configured to write `/shared-file/-` instead; an update writes that configuration again, so an
+existing installation gets it with the next update (a Docker server when its start file is
+written again). The server's own Caddy (`caddy.service`) is not Godspeed's to change: its owner
+who wants the same adds to the global options of the Caddyfile
+`log { format filter { request>uri regexp "/shared-file/.*" "/shared-file/-" } }`. Until then that
+log may hold working links. Neither the token nor the path is
 written to a log or an answer.
 
 **The web address to build the link from** is the environment variable `GODSPEED_WEB_ADDRESS` (the

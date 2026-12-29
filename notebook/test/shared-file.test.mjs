@@ -138,7 +138,7 @@ test('more than 30 wrong tokens in 10 minutes from one address get 429, other ad
   const from=ip=>({host:FOREIGN,headers:{'X-Forwarded-For':ip}});
   for(let i=0;i<30;i++)assert.equal((await request(s.web,'/shared-file/'+token(),from('198.51.100.9'))).status,404);
   assert.equal((await request(s.web,'/shared-file/'+token(),from('198.51.100.9'))).status,429);
-  assert.equal((await request(s.web,'/shared-file/'+a.secret,from('198.51.100.9'))).status,429,'a blocked address cannot use the right one to test guesses');
+  assert.equal((await request(s.web,'/shared-file/'+a.secret,from('198.51.100.9'))).status,200,'a right token always works, so a stranger cannot switch the links off for everybody behind one address');
   assert.equal((await request(s.web,'/shared-file/'+a.secret,from('203.0.113.5'))).status,200,'another address is not slowed');
   assert.equal((await request(s.web,'/shared-file/'+token(),from('2001:db8:1:2::7'))).status,404);
   // an address a visitor makes up is not believed: a visitor from outside the trusted proxy, or one that sends a made-up list, counts as the last hop
@@ -154,4 +154,77 @@ test('signed-in pages, add-on pages and the API stay closed',async t=>{
   assert.equal((await request(s.web,'/api/notes',{host:FOREIGN})).status,401);
   assert.equal((await request(s.web,'/shared-file/../addons/x/shares.json',{host:FOREIGN})).status,303,'a dotted path is the add-on path, which asks for a sign-in');
   assert.equal((await request(s.web,'/shared-file/'+a.secret+'/../../api/notes',{host:FOREIGN})).status,401);
+});
+
+function slowGet(port,route,{host=FOREIGN,headers={}}={}){
+  return new Promise((resolve,reject)=>{
+    const req=http.request({host:'127.0.0.1',port,path:route,headers:{Host:host,...headers}},res=>resolve({res,req}));
+    req.on('error',reject);req.end();
+  });
+}
+const BIG=40*1024*1024;
+const settle=ms=>new Promise(r=>setTimeout(r,ms));
+function drain(res){return new Promise(resolve=>{let n=0,old=false;res.on('data',c=>{n+=c.length;if(c.includes('NEWNEWNEW'))old=true;});const done=()=>resolve({n,sawNew:old});res.on('end',done);res.on('close',done);res.on('error',done);});}
+
+test('a download that waits is cut when the file changes, the entry goes or the day passes',async t=>{
+  for(const how of ['replaced','removed']){
+    const s=await start(t),old=Buffer.alloc(BIG,'o'),file=s.put('big.bin',old),a=s.offer(file,old);s.shares('x',[a.entry]);
+    const {res}=await slowGet(s.web,'/shared-file/'+a.secret);
+    assert.equal(res.statusCode,200);res.pause();
+    await settle(300);
+    if(how==='replaced'){fs.writeFileSync(file,Buffer.alloc(BIG,'NEWNEWNEW'));}else s.shares('x',[]);
+    await settle(300);res.resume();
+    const got=await drain(res);
+    assert.ok(got.n<BIG,how+': the download was cut ('+got.n+')');assert.ok(!got.sawNew,how+': nothing of the new file arrived');
+  }
+});
+
+test('a download that nobody reads is cut after its limit without progress',async t=>{
+  process.env.GODSPEED_SHARED_FILE_STALL_MS='400';t.after(()=>{delete process.env.GODSPEED_SHARED_FILE_STALL_MS;});
+  const s=await start(t),data=Buffer.alloc(BIG,'o'),a=s.offer(s.put('big.bin',data),data);s.shares('x',[a.entry]);
+  const {res}=await slowGet(s.web,'/shared-file/'+a.secret);res.pause();
+  await settle(1500);res.resume();
+  const got=await drain(res);assert.ok(got.n<BIG,'cut at '+got.n);
+});
+
+test('a broken download goes on only for the same file (ETag and If-Range)',async t=>{
+  const s=await start(t),data=Buffer.from('0123456789abcdefghij'),a=s.offer(s.put('r.bin',data),data);s.shares('x',[a.entry]);
+  const first=await request(s.web,'/shared-file/'+a.secret,{host:FOREIGN});
+  assert.equal(first.headers.etag,'"'+sha(data)+'"');
+  const ranged=ifRange=>request(s.web,'/shared-file/'+a.secret,{host:FOREIGN,headers:{Range:'bytes=5-9','If-Range':ifRange}});
+  let r=await ranged(first.headers.etag);assert.equal(r.status,206);assert.equal(r.body.toString(),'56789');
+  r=await ranged('"somethingelse"');assert.equal(r.status,200);assert.equal(r.body.length,20);
+  r=await ranged('Wed, 21 Oct 2015 07:28:00 GMT');assert.equal(r.status,200);
+});
+
+test('odd file names keep a valid link valid and the file is closed again',async t=>{
+  const s=await start(t),data=Buffer.from('x'),emoji=String.fromCodePoint(0x1F600);
+  const names=['a'.repeat(149)+emoji+'.zip','a'.repeat(300)+'.pdf','\ud83d.zip','x'.repeat(10)+'\ude00'+'y'.repeat(200),emoji.repeat(100)+'.tar.gz','   '];
+  const offers=names.map((name,i)=>{const o=s.offer(s.put('f'+i+'.bin',data),data,{name});return o;});
+  s.shares('x',offers.map(o=>o.entry));
+  for(const [i,o] of offers.entries()){
+    const r=await request(s.web,'/shared-file/'+o.secret,{host:FOREIGN});
+    assert.equal(r.status,200,names[i].slice(0,20));assert.deepEqual(r.body,data);
+    const name=decodeURIComponent(/filename\*=UTF-8''(.+)$/.exec(r.headers['content-disposition'])[1]);
+    assert.ok(Array.from(name).length<=150);assert.equal(name,name.toWellFormed());
+  }
+  assert.match(decodeURIComponent(/filename\*=UTF-8''(.+)$/.exec((await request(s.web,'/shared-file/'+offers[1].secret,{host:FOREIGN})).headers['content-disposition'])[1]),/\.pdf$/);
+  assert.match(decodeURIComponent(/filename\*=UTF-8''(.+)$/.exec((await request(s.web,'/shared-file/'+offers[0].secret,{host:FOREIGN})).headers['content-disposition'])[1]),/\.zip$/);
+  // the files are not held open: they can be deleted
+  for(let i=0;i<names.length;i++)fs.rmSync(path.join(s.root,'out','f'+i+'.bin'));
+});
+
+test('a changed list is read again, a big one is not read again and again, an empty file ends at once',async t=>{
+  const s=await start(t),data=Buffer.from('x'),a=s.offer(s.put('a.bin',data),data),b=s.offer(s.put('b.bin',data),data);
+  const filler=Array.from({length:700},()=>({token_sha256:fingerprint(token()),path:path.join(s.root,'out','nothing.bin'),name:'n',sha256:sha('n'),expires_at:iso(DAY)}));
+  s.shares('x',[...filler,a.entry]);
+  assert.ok(fs.statSync(path.join(s.root,'.godspeed','addons','x','shares.json')).size>100000);
+  assert.equal((await request(s.web,'/shared-file/'+a.secret,{host:FOREIGN})).status,200);
+  const begun=performance.now();for(let i=0;i<30;i++)await request(s.web,'/shared-file/'+token(),{host:FOREIGN,headers:{'X-Forwarded-For':'203.0.113.'+i}});
+  assert.ok(performance.now()-begun<30*40+2500,'30 visits');
+  s.shares('x',[...filler,b.entry]);
+  assert.equal((await request(s.web,'/shared-file/'+a.secret,{host:FOREIGN})).status,404);
+  assert.equal((await request(s.web,'/shared-file/'+b.secret,{host:FOREIGN})).status,200);
+  const empty=Buffer.alloc(0),z=s.offer(s.put('z.bin',empty),empty);s.shares('y',[z.entry]);
+  const r=await request(s.web,'/shared-file/'+z.secret,{host:FOREIGN});assert.equal(r.status,200);assert.equal(r.body.length,0);assert.equal(r.headers['content-length'],'0');
 });
