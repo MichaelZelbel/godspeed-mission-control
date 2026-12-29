@@ -251,3 +251,88 @@ test('an edit the index read before its event came is still acted on once; a pur
     }
   }finally{await service.close();fs.rmSync(tmp,{recursive:true,force:true});}
 });
+
+// A flood of "something changed" from the watcher (a backup or a scanner reading the whole folder) is answered by
+// a look at the files' attributes in the background; it opens no record file and holds the thread only briefly.
+const slowLstat=(ms=3)=>{const real=fs.promises.lstat;fs.promises.lstat=async(...a)=>{await sleep(ms);return real.apply(fs.promises,a);};return()=>{fs.promises.lstat=real;};};
+const notePath=(store,id)=>store.file(store.get('notes',id));
+const quiet=store=>{try{store.watcher.close();}catch{}};   // so that only the flood can tell the store what changed
+
+test('after a flood with outside edits, a new and a deleted file, the view and its listeners are right once the check is done',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true}),told={changed:new Set(),gone:new Set()};
+  try{
+    store.onChange(({changed,gone})=>{for(const r of changed)told.changed.add(r.id);for(const r of gone)told.gone.add(r.id);});
+    quiet(store);
+    const body=id=>store.get('notes',id).content,edit=id=>{const f=notePath(store,id),t=fs.readFileSync(f,'utf8');fs.writeFileSync(f,t.replace(body(id),body(id).slice(0,-1)+'#'));};
+    edit('n1');edit('n2');edit('n3');
+    fs.unlinkSync(notePath(store,'n4'));
+    const added=new Store(dir);added.save('notes',{id:'fresh',title:'Fresh',content:'arrived outside'});
+    const reads=store.reads;
+    store.touched(null);
+    assert.ok(store.checking,'no check was started');
+    await store.checking;
+    for(const id of ['n1','n2','n3'])assert.equal(body(id).endsWith('#'),true,id+' is not the outside edit');
+    assert.equal(store.get('notes','n4'),undefined);
+    assert.equal(store.get('notes','fresh')?.content,'arrived outside');
+    assert.equal(store.reads,reads,'the check did a full read');
+    assert.deepEqual([...told.changed].sort(),['fresh','n1','n2','n3']);assert.deepEqual([...told.gone],['n4']);
+  }finally{store.unwatch();}
+});
+
+test('an edit made while the check runs is not missed, and two floods during a check give one more check',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true}),restore=slowLstat(4);let runs=0;const look=store.lookAround.bind(store);store.lookAround=e=>{runs++;return look(e);};
+  try{
+    store.touched(null);store.touched(null);store.touched('');store.touched(null);
+    assert.equal(runs,1);
+    await sleep(60);
+    const f=notePath(store,'n7'),t=fs.readFileSync(f,'utf8'),body=store.get('notes','n7').content;
+    fs.writeFileSync(f,t.replace(body,body.slice(0,-1)+'!'));       // the real watcher reports this one while the check runs
+    while(store.checking)await store.checking;
+    assert.equal(runs,2,'three floods during a check should give exactly one more check');
+    assert.equal(await until(()=>store.scan()&&store.get('notes','n7').content.endsWith('!')),true,'an edit made during the check was missed');
+  }finally{restore();store.unwatch();}
+});
+
+test('a save made while the check runs succeeds and acts on an outside edit of the same note: the conflict is reported',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true}),restore=slowLstat(4);
+  try{
+    quiet(store);
+    const note=store.get('notes','n5'),f=notePath(store,'n5'),t=fs.readFileSync(f,'utf8');
+    fs.writeFileSync(f,t.replace(note.content,note.content.slice(0,-1)+'#'));
+    store.touched(null);assert.ok(store.checking);
+    assert.throws(()=>store.save('notes',{...note,content:'mine'},note._hash),error=>error.code==='CONFLICT','the save did not see the outside edit');
+    // and a save of another note goes through at once
+    const other=store.get('notes','n6');store.save('notes',{...other,content:'fine'},other._hash);
+    assert.equal(store.get('notes','n6').content,'fine');
+    await store.checking;
+  }finally{restore();store.unwatch();}
+});
+
+test('while a check runs, scan() answers from the view and the names it has, without a full look',async()=>{
+  const dir=temporary();seed(dir);await settle();
+  const store=new Store(dir,{watch:true}),restore=slowLstat(4);
+  try{
+    const reads=store.reads;store.touched(null);
+    for(let i=0;i<5;i++)store.scan();
+    assert.equal(store.reads,reads);
+    await store.checking;
+  }finally{restore();store.unwatch();}
+});
+
+test('/health answers within 500 ms during a check on a large made-up folder',async()=>{
+  const tmp=temporary(),root=path.join(tmp,'ws');fs.mkdirSync(root);
+  {const s=new Store(root);s.withLock(()=>s.commit(Array.from({length:2500},(_,i)=>s.prepare('notes',{id:'h'+i,title:'H '+i,content:'made up '+i}))));}
+  await settle();
+  const service=await createService({root,port:0,token:'t'});
+  try{
+    await service.index.initialPublication;await sleep(800);
+    const {default:http}=await import('node:http');
+    const ask=()=>new Promise(resolve=>{const started=Date.now();http.get({host:'127.0.0.1',port:service.address.port,path:'/health'},res=>{res.resume();res.on('end',()=>resolve(Date.now()-started));}).on('error',()=>resolve(Infinity));});
+    service.store.touched(null);assert.ok(service.store.checking);
+    let worst=0;while(service.store.checking){worst=Math.max(worst,await ask());await sleep(10);}
+    assert.ok(worst<500,'/health took '+worst+' ms during the check');
+  }finally{await service.close();fs.rmSync(tmp,{recursive:true,force:true});}
+});

@@ -482,9 +482,9 @@ export class Store {
     // workspace (16,000 files, 114 MB) a read took longer than the two
     // seconds it was allowed to be reused, so an open dashboard kept the
     // server reading for 138 of 240 seconds and the health check waited 30.
-    if (!force && this.watching && this.records) { this.readJournal(); if (!this.dirtyAll) { this.applyDirty(); this.settlePages(); return this.records; } force = true; }
+    if (!force && this.watching && this.records) { this.readJournal(); if (this.checking && this.holding) this.dirtyAll = true; if (!this.dirtyAll) { this.applyDirty(); this.settlePages(); return this.records; } force = true; }
     if (!force && this.reuseFor && this.records && !this.holding && !this.stale && Date.now() - this.scannedAt < this.reuseFor) return this.records;
-    this.stale = false; this.scannedAt = Date.now(); this.dirtyAll = false; this.dirty?.clear();
+    this.stale = false; this.scannedAt = Date.now(); this.dirtyAll = false; this.dirty?.clear(); this.checkEpoch = (this.checkEpoch || 0) + 1;
     // How often the vault was actually read, which is what a save costs.
     this.reads = (this.reads || 0) + 1;
     const files=listRecordFiles(this.recordsRoot);
@@ -604,14 +604,14 @@ export class Store {
     const start=()=>{
       try{
         this.watcher=watchTree(this.recordsRoot,(event,name)=>this.touched(name==null?null:String(name)));
-        this.watcher.on('error',()=>{this.dirtyAll=true;try{this.watcher.close();}catch{}this.watcher=null;this.rewatch=setTimeout(start,1000);this.rewatch.unref?.();});
+        this.watcher.on('error',()=>{this.flood();try{this.watcher.close();}catch{}this.watcher=null;this.rewatch=setTimeout(start,1000);this.rewatch.unref?.();});
         // A recovery re-arm is not a startup: the watcher starts without
         // announcing what is already there, so whatever was written while the
         // last watcher was dark is reported by no event and is reached only
         // when the next scan reads everything. At the first start the
         // scan(true) below reads everything anyway.
-        this.dirtyAll=true;
-      }catch{this.dirtyAll=true;this.rewatch=setTimeout(start,1000);this.rewatch.unref?.();}
+        this.flood();
+      }catch{this.flood();this.rewatch=setTimeout(start,1000);this.rewatch.unref?.();}
     };
     fs.mkdirSync(this.recordsRoot,{recursive:true});start();
     this.journalAt=this.journalPosition();
@@ -619,7 +619,7 @@ export class Store {
     // here (a page that arrived while the notebook was stopped becomes a note now).
     this.watching=true;this.scan(true);
   }
-  unwatch(){this.watching=false;clearTimeout(this.rewatch);try{this.watcher?.close();}catch{}this.watcher=null;if(this.pagesDirty)this.persistPages();}
+  unwatch(){this.watching=false;this.checkEpoch=(this.checkEpoch||0)+1;clearTimeout(this.rewatch);try{this.watcher?.close();}catch{}this.watcher=null;if(this.pagesDirty)this.persistPages();}
   // A page (a Markdown file without a record's frontmatter) the notebook would make a note of:
   // one the person or a tool wrote into the notes folder, never one in the system folder and
   // never a page of the retired Lexicon, which stays the owner's own page for good.
@@ -699,11 +699,59 @@ export class Store {
   // `exact`: another program named it in the change journal, so its bytes are read whatever its attributes say
   // (a network drive may keep showing the attributes it had).
   touched(name,exact=false){
-    if(name==null){this.dirtyAll=true;return;}
+    if(name==null){this.flood();return;}
     const relative=name.split('\\').join('/').replace(/^\/+/,'');
-    if(!relative){this.dirtyAll=true;return;}
+    if(!relative){this.flood();return;}
     if(relative.split('/').some(part=>part.startsWith('.')))return;
     this.dirty.add(relative);if(exact)(this.mustRead||=new Set()).add(relative);
+  }
+  // The watcher said "something changed, I cannot say what" (a read of the whole folder by a backup or a scanner
+  // overflows it), or it was lost and came back. A watching store then looks at every file's attributes in the
+  // background and names the ones that are new, missing or different; it opens no record file, so no save can
+  // meet an open handle, and the thread is never held for long (a synchronous look took 13 to 14 s on 46,780
+  // files). A flood during a check means one more check afterwards. A scan() with the writer lock held, or with
+  // `force`, does the full synchronous look as ever, so a save always acts on what is really there. A check that
+  // fails falls back to that look.
+  flood(){
+    if(!this.watching||!this.entries){this.dirtyAll=true;return;}
+    if(this.checking){this.checkAgain=true;return;}
+    this.checkAgain=false;
+    const epoch=this.checkEpoch||0;
+    this.checking=this.lookAround(epoch).then(()=>false,()=>{this.dirtyAll=true;return false;}).then(()=>{
+      this.checking=null;
+      if(this.watching&&this.checkAgain){this.checkAgain=false;this.flood();}
+      // What the check named is read now, as an ordinary event would be, so the index and the owner's pages follow.
+      if(this.watching&&!this.checking&&(this.dirty.size||this.dirtyAll)){try{this.scan();}catch{}}
+    });
+  }
+  async lookAround(epoch){
+    const io=fs.promises,files=[],here=()=>this.watching&&(this.checkEpoch||0)===epoch;
+    const walk=async(dir,relative)=>{
+      let entries;try{entries=await io.readdir(dir,{withFileTypes:true});}catch(error){if(error.code==='ENOENT'||error.code==='ENOTDIR')return;throw error;}
+      const folders=[];
+      for(const entry of entries){
+        if(entry.name.startsWith('.')||entry.isSymbolicLink())continue;
+        const name=relative?relative+'/'+entry.name:entry.name,file=path.join(dir,entry.name);
+        if(entry.isDirectory())folders.push([file,name]);else if(entry.isFile()&&candidate(name))files.push([file,name]);
+      }
+      for(const [file,name] of folders){if(!here())return;await walk(file,name);}
+    };
+    await walk(this.recordsRoot,'');
+    if(!here())return;
+    const seen=new Set(),named=[];let next=0;
+    const worker=async()=>{
+      while(next<files.length&&here()){
+        const [file,name]=files[next++];seen.add(file);
+        const entry=this.entries.get(file);
+        let stat=null;try{stat=await io.lstat(file,{bigint:true});}catch(error){if(error.code!=='ENOENT'&&error.code!=='ENOTDIR')throw error;}
+        if(!stat)continue;
+        if(!(entry&&entry.id&&entry.name===name&&sameFile(entry.id,stat)))named.push(name);
+      }
+    };
+    await Promise.all(Array.from({length:Math.max(1,Math.min(READ_AHEAD_LIMIT,files.length))},worker));
+    if(!here())return;
+    for(const name of named)this.touched(name);
+    for(const [file,entry] of this.entries)if(!seen.has(file))this.touched(entry.name);
   }
   applyDirty(){
     if(!this.dirty.size)return false;
@@ -716,11 +764,17 @@ export class Store {
     // Plan.md, so a name only counts once its folder lists it that way: until
     // 6 October 2026 the store then held the record under both spellings, as
     // a duplicate.
-    const listings=new Map(),listing=dir=>{if(!listings.has(dir)){let list=null;try{list=fs.readdirSync(dir);}catch{}listings.set(dir,list);}return listings.get(dir);};
-    const spelled=name=>{let dir=this.recordsRoot;const out=[];for(const part of name.split('/')){const list=listing(dir),real=list&&(list.includes(part)?part:list.find(n=>nameKey(n)===nameKey(part)));if(!real)return null;out.push(real);dir=path.join(dir,real);}return out.join('/');};
+    const listings=new Map(),listing=dir=>{if(!listings.has(dir)){let list=null;try{list=fs.readdirSync(dir);}catch{}listings.set(dir,list&&{list,set:new Set(list)});}return listings.get(dir);};
+    const spelled=name=>{let dir=this.recordsRoot;const out=[];for(const part of name.split('/')){const list=listing(dir),real=list&&(list.set.has(part)?part:list.list.find(n=>nameKey(n)===nameKey(part)));if(!real)return null;out.push(real);dir=path.join(dir,real);}return out.join('/');};
     const absolute=name=>path.join(this.recordsRoot,...name.split('/')),affected=new Map(),stats=new Map();
     const walk=(dir,relative)=>{let list;try{list=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}for(const e of list){if(e.name.startsWith('.')||e.isSymbolicLink())continue;const n=relative+'/'+e.name,f=path.join(dir,e.name);if(e.isDirectory())walk(f,n);else if(e.isFile()&&candidate(n))affected.set(f,n);}};
     for(const name of names){
+      // The file as kept, spelled as its folder spells it, with the identity it was read with: nothing to do.
+      // (Most events of a mass read name files like this; each costs one stat and a look into a set.)
+      if(!mustRead.has(name)){
+        const kept=this.entries.get(absolute(name));
+        if(kept&&kept.id&&kept.name===name&&spelled(name)===name){let st=null;try{st=fs.lstatSync(absolute(name),{bigint:true});}catch{}if(st&&sameFile(kept.id,st))continue;}
+      }
       const key=nameKey(name);for(const file of byKey.get(key)||[]){affected.set(file,this.entries.get(file).name);if(mustRead.has(name))exact.add(file);}
       const real=spelled(name);
       let stat=null;if(real)try{stat=fs.lstatSync(absolute(real),{bigint:true});}catch(error){if(error.code!=='ENOENT'&&error.code!=='ENOTDIR')throw error;}
