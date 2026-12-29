@@ -11,6 +11,9 @@
  * nothing checks. The first Sunday passes in silence and nobody notices, because a quiet job and a
  * job that never ran look the same from outside. So a promise is a file, and every morning this
  * reads every one: a missed one is said at the top of `mc-due today` and of the morning brief.
+ * A promise with a ROUTINE: line is a starting routine's (setup writes it). That routine's failure is
+ * a repair item shown in Settings, Routines, never a line in the brief or in `mc-due today` (#1666,
+ * 29 December 2026); running this file still lists it with its true state.
  *
  * IT ONLY READS. It never writes, moves or touches a file, and it never moves a missed date: a
  * promise stays missed every morning until a later one is kept.
@@ -203,7 +206,7 @@ function checkPromises(root, { now = new Date() } = {}) {
       if (!fs.statSync(full).isFile()) { result.unreadable.push({ file, why: "it is a folder, not a file" }); continue; }
       const { fields, errors } = parsePromise(fs.readFileSync(full, "utf8"));
       if (errors.length) { result.unreadable.push({ file, why: errors.join("; ") }); continue; }
-      result.promises.push({ file, name: fields.PROMISE, what: fields["WHAT YOU GET"], ...judge(root, fields, now) });
+      result.promises.push({ file, name: fields.PROMISE, what: fields["WHAT YOU GET"], routine: fields.ROUTINE || null, ...judge(root, fields, now) });
     } catch (_) {
       result.unreadable.push({ file, why: "it could not be read" });
     }
@@ -216,14 +219,16 @@ function plainWhat(what) {
   return String(what).replace(/\s*\u2014\s*/g, ", ").trim().slice(0, 140).trim().replace(/[.\s]+$/, "");
 }
 // Each line with its fallback, the same line without the promise's own words, for a brief whose
-// writing rules those words break.
+// writing rules those words break. A routine's promise (a ROUTINE: line) is never said, missed or
+// never kept: its failure is a repair item (#1666). A file that cannot be read is still said.
 function promiseSayings(result) {
   const out = [];
-  for (const p of result.promises.filter((x) => x.state === "missed")) {
+  const said = result.promises.filter((x) => !x.routine);
+  for (const p of said.filter((x) => x.state === "missed")) {
     out.push({ line: "A promise was not kept: " + plainWhat(p.what) + ". Last kept " + p.lastKept + ".",
       fallback: "A promise was not kept. Last kept " + p.lastKept + "." });
   }
-  for (const p of result.promises.filter((x) => x.state === "never run")) {
+  for (const p of said.filter((x) => x.state === "never run")) {
     out.push({ line: "A promise has never been kept: " + plainWhat(p.what) + ". It was first due " + p.firstDue + ".",
       fallback: "A promise has never been kept. It was first due " + p.firstDue + "." });
   }

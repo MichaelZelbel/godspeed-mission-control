@@ -9,7 +9,6 @@ import {LEGACY_DEVICE} from '../device-id.mjs';
 import {STARTING_ROUTINES} from '../starting-routines.mjs';
 import {cronCalendar} from '../routine-times.mjs';
 import {NO_AI_CONNECT} from '../no-ai.mjs';
-import {queueNotice} from '../notices.mjs';
 import {historyToClear} from '../history-retention.mjs';
 // No goal-decision or goal-work (18 October 2026): a goal's loop is the original assistant's
 // (mc-research, mc-decide, mc-work-run, run by Hermes' routines), the one every installation runs.
@@ -263,7 +262,7 @@ export class Scheduler {
         await this.store.saveAsync('job_receipts',{id:receipt.id,state:'failed',error:e.message,finished_at:new Date().toISOString()});
         if(recovery)await this.store.saveAsync('work_items',{id:'routine-recovery-'+hash(receiptId),state:'needs_review',error:e.message});
         await this.store.withLockAsync(()=>{const current=this.store.get('jobs',job.id);if(current)this.store.commit([this.store.prepare('jobs',{state:needsReview?'needs_review':'failed',paused:needsReview||current.paused,retry_count:exhausted&&!needsReview?0:retry,last_outcome:e.message,last_run:new Date(now).toISOString(),...(current._hash===job._hash?{next_run:exhausted&&!needsReview?(()=>{try{return nextCalendarRun(current,settings.timezone,now);}catch{return new Date(now+86400000).toISOString();}})():new Date(now+Math.min(60000*2**retry,3600000)).toISOString()}:{})},current)]);});
-        if(exhausted&&!needsReview)try{queueNotice(this.store,{id:'routine-gave-up-'+receipt.id,text:'The routine "'+(job.title||job.kind)+'" failed '+retry+' times in a row. It tries again at its next usual time. The last problem was: '+String(e.message).slice(0,200),about:job.title||job.kind});}catch{}
+        // Nothing is said in the chat when a routine gives up (#1618, 23 December 2026): its row in Settings shows the failure (last_outcome), and it tries again at its next usual time.
       }catch{}
       return {id:job.id,state:'failed',error:e.message};
     }

@@ -55,8 +55,8 @@ function madeRoutine(home,before,{name,script,skill}){
 export const pausedJob=job=>job.enabled===false||job.state==='paused'||!!job.paused_at;
 const briefSchedule=job=>job.schedule?.kind==='interval'&&Number.isFinite(job.schedule.minutes)?job.schedule.minutes+'m':cronOf(job).replace(/^every\s+/,'');
 // When a routine last ran and how it went is Hermes' own record (last_run_at, last_status,
-// last_error); until 8 October 2026 the Routines list showed neither. A daily round that told the
-// person it went wrong is shown as failed (starting-routines.mjs, routineStatus).
+// last_error); until 8 October 2026 the Routines list showed neither. A starting
+// routine whose script recorded a failure is shown as failed (starting-routines.mjs, routineStatus).
 export function nativeJobs(home,device='local'){
  return hermesJobs(home).map(j=>({id:j.id,title:j.name||j.id,kind:j.skill||j.name||'Hermes task',owner:device,paused:pausedJob(j),state:j.state||j.last_status||'pending',next_run:j.next_run_at,last_run_at:j.last_run_at||null,last_status:j.last_status||null,last_error:typeof j.last_error==='string'?j.last_error.slice(0,500):null,...routineStatus(home,j),schedule:j.schedule_display||null,...(cronCalendar(cronOf(j))&&!isTalkGate(j)&&!isCoachTick(j)?{calendar:cronCalendar(cronOf(j))}:{}),deliver:j.deliver||null,created_at:j.created_at,interval_ms:j.schedule?.seconds?j.schedule.seconds*1000:null,native:true,_hash:hash(j)}));
 }

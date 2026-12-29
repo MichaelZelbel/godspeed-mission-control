@@ -27,6 +27,9 @@
 //   mc-mail status                    each mailbox: connected or not, and what it may do
 //   mc-mail search [words]            newest received mail in the mission control's inbox, or matching mail
 //   mc-mail search --gmail [words]    the same in your Gmail
+//       options (as in the mail_search tool, also as --limit=25): --from <text> --subject <text>
+//       --after <YYYY-MM-DD> --before <YYYY-MM-DD> --unread --in inbox|all|drafts --limit <1 to 25>
+//       --page <the next_page_token the answer printed>. A lone -- ends the options.
 //   mc-mail read <id> [--gmail]       one message as text
 //   mc-mail attachment <id> [number|name]   fetch one Gmail attachment to a place outside the mission control
 //   mc-mail connect gmail-imap        connect your Gmail on this computer (a window asks for the app password)
@@ -501,6 +504,71 @@ function forgetBriefMail() {
   else console.log('The mail the morning brief had collected from Gmail is deleted.');
 }
 
+// ------------------------------------------------------------------ the typed search (issue #1716)
+// `mc-mail search` takes the same things the mail_search tool takes. A word or value that looks like an
+// option is never passed on as one: an unknown option, a missing value or a value that makes no sense
+// ends here with one sentence and the usage, before any mail program is started or any network call.
+const SEARCH_USAGE = 'usage: mc-mail search [--gmail|--godspeed] [options] [--] [words]\n' +
+  '  options: --from <text> --subject <text> --after <YYYY-MM-DD> --before <YYYY-MM-DD> --unread --in inbox|all|drafts --limit <1 to 25> --page <number from next_page_token>\n' +
+  '  --name=value works too. A lone -- ends the options, so a word that starts with a dash can be searched.';
+const searchError = msg => Object.assign(new Error(msg), { usage: true });
+const realDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+function parseSearch(argv) {
+  const out = { godspeed: false, words: [], opt: {} };
+  const TEXT = ['from', 'subject'], DATE = ['after', 'before'], VALUE = TEXT.concat(DATE, ['in', 'limit', 'page']);
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') { out.words.push(...argv.slice(i + 1)); break; }
+    if (!a.startsWith('--')) { out.words.push(a); continue; }
+    const eq = a.indexOf('=');
+    const name = a.slice(2, eq < 0 ? undefined : eq);
+    if (name === 'godspeed' || name === 'gmail') { if (eq >= 0) throw searchError(`${a} takes no value.`); if (name === 'godspeed') out.godspeed = true; continue; }
+    if (name === 'unread') { if (eq >= 0) throw searchError('--unread takes no value.'); out.opt.unread = true; continue; }
+    if (!VALUE.includes(name)) throw searchError(`${a.split('=')[0]} is not an option of mc-mail search. To search for it as a word, put -- before it.`);
+    if (name in out.opt) throw searchError(`--${name} was given twice.`);
+    let v;
+    if (eq >= 0) v = a.slice(eq + 1);
+    else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) v = argv[++i];
+    if (v === undefined || !v.trim()) throw searchError(`--${name} needs a value after it.`);
+    v = v.trim();
+    if (DATE.includes(name) && !realDate(v)) throw searchError(`--${name} needs a real date like 2026-09-21, not "${v}".`);
+    if (name === 'in' && !['inbox', 'all', 'drafts'].includes(v)) throw searchError(`--in knows inbox, all and drafts, not "${v}".`);
+    if (name === 'limit' && !(/^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 25)) throw searchError(`--limit needs a whole number from 1 to 25, not "${v}".`);
+    out.opt[name] = name === 'limit' ? Number(v) : v;
+  }
+  return out;
+}
+// What the chosen mailbox really honours. kind is 'godspeed', 'imap' or 'oauth'; '' (not connected) is left to box().
+function checkSearchFor(kind, opt, hasWords) {
+  const no = (what, why) => { throw searchError(`${what} ${why}`); };
+  if (kind === 'godspeed') {
+    if (opt.unread) no('--unread', 'does not work on the mission control\'s own address.');
+    if (opt.in) no('--in', 'does not work on the mission control\'s own address, which has one inbox.');
+    if (hasWords && opt.from) no('--from', 'cannot be combined with search words on the mission control\'s own address. Search with words or with --from, not both.');
+    if (hasWords && opt.subject) no('--subject', 'cannot be combined with search words on the mission control\'s own address. Search with words or with --subject, not both.');
+  } else if (kind === 'oauth') {
+    if (opt.unread) no('--unread', 'does not work on a Gmail connection made the older way.');
+    if (opt.in) no('--in', 'does not work on a Gmail connection made the older way.');
+  } else if (kind === 'imap' && opt.page !== undefined && !/^[1-9]\d*$/.test(opt.page)) {
+    no('--page', `needs a whole number from 1 up for Gmail, as next_page_token printed it, not "${opt.page}".`);
+  }
+}
+// The same arguments the tool takes. The typed command may take a date alone; AgentMail wants a time with it.
+function searchArgs(p, kind) {
+  const o = p.opt, a = { query: p.words.join(' ') };
+  for (const k of ['from', 'subject', 'in', 'limit', 'unread']) if (o[k] !== undefined) a[k] = o[k];
+  for (const k of ['after', 'before']) if (o[k]) a[k] = kind === 'godspeed' ? o[k] + 'T00:00:00Z' : o[k];
+  if (o.page !== undefined) a.page_token = o.page;
+  return a;
+}
+// The typed answer tells a person in words how to see the next ones. The tool's own answer is not changed.
+function withMore(res) {
+  if (!res || !res.next_page_token) return res;
+  const out = {};
+  for (const [k, v] of Object.entries(res)) { out[k] = v; if (k === 'next_page_token') out.more = `add --page ${v} to see the next ones, with the same words and options`; }
+  return out;
+}
+
 function flag(args, name) { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; }
 
 async function main(argv) {
@@ -510,6 +578,7 @@ async function main(argv) {
   if (cmd === 'mcp') { const r = require('./mc-mail-pair.js').route(); return r ? require('./mc-mail-pair.js').relay(r) : mcp(); }
   const print = o => console.log(typeof o === 'string' ? o : JSON.stringify(o, null, 1));
   try {
+    const search = cmd === 'search' ? parseSearch(args) : null;   // a bad option ends here, before anything starts
     if (cmd !== 'setup' && cmd !== 'pair' && cmd !== 'gmail-state') {
       await prepare({ connecting: cmd === 'connect' && ['agentmail', 'gmail-imap'].includes(args[0]), say: s => console.log(s) });
     }
@@ -525,8 +594,9 @@ async function main(argv) {
       for (const a of s) console.log(`${a.account}: ${a.state}${a.address ? ' (' + a.address + ')' : ''}${a.route && a.state !== 'not connected' ? ' via ' + a.route : ''}${a.error ? ' - ' + a.error : ''}${a.problem ? ' - ' + a.problem : ''}${a.note ? ' - ' + a.note : ''}${a.pending ? ` - ${a.pending} message(s) waiting for your approval: mc-mail pending` : ''}`);
       process.exitCode = s.some(a => /unreachable|reconnect needed|disconnected|degraded/.test(a.state)) ? 1 : 0;
     } else if (cmd === 'search') {
-      const godspeed = flag(args, '--godspeed'); flag(args, '--gmail');
-      print(await box(godspeed ? 'godspeed' : 'gmail').search({ query: args.join(' ') }));
+      const kind = search.godspeed ? 'godspeed' : gmailKind();
+      checkSearchFor(kind, search.opt, search.words.length > 0);
+      print(withMore(await box(search.godspeed ? 'godspeed' : 'gmail').search(searchArgs(search, kind))));
     } else if (cmd === 'read') {
       const godspeed = flag(args, '--godspeed'); flag(args, '--gmail');
       print(await box(godspeed ? 'godspeed' : 'gmail').read({ message_id: args[0] }));
@@ -628,15 +698,16 @@ async function main(argv) {
       for (const line of r.lines) console.log(line);
       process.exitCode = r.failed ? 1 : 0;
     } else {
-      console.error('usage: mc-mail status [--check] | search [--gmail|--godspeed] [words] | read <id> [--gmail|--godspeed] | connect gmail-imap | connect agentmail');
+      console.error('usage: mc-mail status [--check] | search [--gmail|--godspeed] [options] [words] | read <id> [--gmail|--godspeed] | connect gmail-imap | connect agentmail');
       console.error('       disconnect gmail|agentmail | pending | approve <code> | reject <code> | setup [--check] | mcp');
       process.exitCode = 2;
     }
   } catch (e) {
     console.error('mc-mail: ' + e.message);
+    if (e.usage) console.error(SEARCH_USAGE);
     process.exitCode = 1;
   }
 }
 
-module.exports = { main, TOOLS, terminalAsk, headerSearch, briefSearch, briefRead, gmailState, startConnect, godspeedStatus: () => GodspeedBox.status() };
+module.exports = { main, TOOLS, parseSearch, terminalAsk, headerSearch, briefSearch, briefRead, gmailState, startConnect, godspeedStatus: () => GodspeedBox.status() };
 if (require.main === module) main(process.argv.slice(2));
