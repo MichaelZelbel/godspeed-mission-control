@@ -6,6 +6,24 @@
 # installers/install-godspeed.sh attached to the release with its checksum, which names
 # one exact commit (README.md, "Linux or Mac"); install-godspeed.sh beside this file is that one too.
 set -euo pipefail
+
+# Root never installs into another account's folder. Where the assistant has its own account (an
+# `ai` that owns /home/ai/godspeed), an installer or update started as root with that folder, or
+# with a link that leads to it, would turn its files and its services into root's, and root would
+# then run programs the assistant can change. Only uid 0 is asked: nobody else is checked, so a Mac
+# or a normal account never reaches the part that reads the owner. `stat -L` follows links; GNU's
+# stat and the Mac's differ in their flags, so each is tried in turn.
+refuse_root_into_another_account() { # <folder>
+  [ "$(id -u)" = 0 ] && [ -e "$1" ] || return 0
+  local uid owner
+  uid=$(stat -L -c %u "$1" 2>/dev/null || stat -L -f %u "$1" 2>/dev/null) || return 0
+  case $uid in '' | 0 | *[!0-9]*) return 0 ;; esac
+  owner=$(stat -L -c %U "$1" 2>/dev/null || stat -L -f %Su "$1" 2>/dev/null) || owner=''
+  case $owner in '' | UNKNOWN) owner="#$uid" ;; esac
+  printf '\n%s\n\n' "Nothing was installed and nothing was changed, because the folder $1 belongs to the account $owner and this was started as root, which would hand its files and services to root. Run the same line as that account instead (for example: sudo -iu $owner, then paste the line again), or type godspeed-update as that account." >&2
+  exit 1
+}
+
 # The shared installer adds Hermes here; keep it visible to the notebook hook.
 export PATH="$HOME/.local/bin:$PATH"
 ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/42c25fa5019a1e37ee518be89b511cf06f1bcf92/setup-godspeed.sh
@@ -18,6 +36,7 @@ for ((i=0;i<$#;i++)); do
   if [ "${args[i]}" = --beside ]; then export GODSPEED_INTEGRATED_BESIDE=1; fi
   if [ "${args[i]}" = --godspeed ]; then root=${args[i+1]:?Name the Godspeed folder}; fi
 done
+refuse_root_into_another_account "$root"
 # main's newest commit (version 2 is developed on main since 9 October 2026), named exactly and resolved before anything is installed,
 # so the hook and the code it installs are the same version.
 GODSPEED_PRODUCT_REF=${GODSPEED_PRODUCT_REF:-$(git ls-remote https://github.com/MichaelZelbel/godspeed-mission-control.git refs/heads/main | cut -f1)}

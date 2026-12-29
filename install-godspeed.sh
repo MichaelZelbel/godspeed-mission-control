@@ -39,6 +39,33 @@ BREW
 fi
 stop() { printf '\n%s\n\n' "$1" >&2; exit 1; }
 
+# Root never installs into another account's folder. Where the assistant has its own account (an
+# `ai` that owns /home/ai/godspeed), an installer or update started as root with that folder, or
+# with a link that leads to it, would turn its files and its services into root's, and root would
+# then run programs the assistant can change. Only uid 0 is asked: nobody else is checked, so a Mac
+# or a normal account never reaches the part that reads the owner. `stat -L` follows links; GNU's
+# stat and the Mac's differ in their flags, so each is tried in turn.
+refuse_root_into_another_account() { # <folder>
+  [ "$(id -u)" = 0 ] && [ -e "$1" ] || return 0
+  local uid owner
+  uid=$(stat -L -c %u "$1" 2>/dev/null || stat -L -f %u "$1" 2>/dev/null) || return 0
+  case $uid in '' | 0 | *[!0-9]*) return 0 ;; esac
+  owner=$(stat -L -c %U "$1" 2>/dev/null || stat -L -f %Su "$1" 2>/dev/null) || owner=''
+  case $owner in '' | UNKNOWN) owner="#$uid" ;; esac
+  printf '\n%s\n\n' "Nothing was installed and nothing was changed, because the folder $1 belongs to the account $owner and this was started as root, which would hand its files and services to root. Run the same line as that account instead (for example: sudo -iu $owner, then paste the line again), or type godspeed-update as that account." >&2
+  exit 1
+}
+
+# The Godspeed folder is known first of all, so root can be turned away before anything is read or
+# installed (Git, Hermes, the shared installer, the notebook).
+root=${GODSPEED_V2_INSTALL_DIR:-$HOME/godspeed-v2}
+args=("$@")
+for ((i=0;i<$#;i++)); do
+  if [ "${args[i]}" = --beside ]; then export GODSPEED_INTEGRATED_BESIDE=1; fi
+  if [ "${args[i]}" = --godspeed ]; then root=${args[i+1]:?Name the Godspeed folder}; fi
+done
+refuse_root_into_another_account "$root"
+
 # ------------------------------------------------------------------------------ which stage
 STAGE_REF=${GODSPEED_STAGE_REF:-beta}
 PUBLIC_STAGE_REF=beta
@@ -165,12 +192,6 @@ ENGINE=https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$engine_com
 STARTER=https://github.com/MichaelZelbel/godspeed-mission-control.git
 KB_BRANCH=$engine_commit
 export KB_BRANCH
-root=${GODSPEED_V2_INSTALL_DIR:-$HOME/godspeed-v2}
-args=("$@")
-for ((i=0;i<$#;i++)); do
-  if [ "${args[i]}" = --beside ]; then export GODSPEED_INTEGRATED_BESIDE=1; fi
-  if [ "${args[i]}" = --godspeed ]; then root=${args[i+1]:?Name the Godspeed folder}; fi
-done
 SCRIPT=$(curl -fsSL "$ENGINE")
 bash -c "$SCRIPT" setup-godspeed --starter-repo "$STARTER" --godspeed "$root" "$@"
 hook=$(curl -fsSL "https://raw.githubusercontent.com/MichaelZelbel/godspeed-mission-control/$product/notebook/scripts/install-native-notebook.sh")

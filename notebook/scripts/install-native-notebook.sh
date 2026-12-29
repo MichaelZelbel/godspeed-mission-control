@@ -576,10 +576,28 @@ restore_kept_settings() {
   done
 }
 
+# Root never installs into another account's folder. Where the assistant has its own account (an
+# `ai` that owns /home/ai/godspeed), an installer or update started as root with that folder, or
+# with a link that leads to it, would turn its files and its services into root's, and root would
+# then run programs the assistant can change. Only uid 0 is asked: nobody else is checked, so a Mac
+# or a normal account never reaches the part that reads the owner. `stat -L` follows links; GNU's
+# stat and the Mac's differ in their flags, so each is tried in turn.
+refuse_root_into_another_account() { # <folder>
+  [ "$(id -u)" = 0 ] && [ -e "$1" ] || return 0
+  local uid owner
+  uid=$(stat -L -c %u "$1" 2>/dev/null || stat -L -f %u "$1" 2>/dev/null) || return 0
+  case $uid in '' | 0 | *[!0-9]*) return 0 ;; esac
+  owner=$(stat -L -c %U "$1" 2>/dev/null || stat -L -f %Su "$1" 2>/dev/null) || owner=''
+  case $owner in '' | UNKNOWN) owner="#$uid" ;; esac
+  printf '\n%s\n\n' "Nothing was installed and nothing was changed, because the folder $1 belongs to the account $owner and this was started as root, which would hand its files and services to root. Run the same line as that account instead (for example: sudo -iu $owner, then paste the line again), or type godspeed-update as that account." >&2
+  exit 1
+}
+
 # Lets a test load the functions above without installing anything.
 if [ "${GODSPEED_INSTALLER_FUNCTIONS_ONLY:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 
 root=${1:?The original installer must supply its Godspeed folder}
+refuse_root_into_another_account "$root"
 [ -f "$root/AGENTS.md" ] && [ -d "$root/rules" ] || { echo 'The original Godspeed installation did not finish.' >&2; exit 1; }
 root=$(cd "$root" && pwd -P)
 state="$root/.godspeed/integrated-runtime"
