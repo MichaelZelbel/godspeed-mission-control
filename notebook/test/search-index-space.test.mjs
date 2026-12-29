@@ -142,9 +142,21 @@ test('content just over the bound is left for a later start', async t => {
 test('the start that follows an update uses the lower bound', async t => {
   const w = workspace(t), live = olderIndex(w);
   fs.mkdirSync(path.join(w.store.state, 'update'), {recursive: true}); fs.writeFileSync(path.join(w.store.state, 'update', 'trial.json'), '{}');
-  const index = w.open({background: true, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await index.ready;
+  const index = w.open({background: true, diskSpeed: () => 1, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await index.ready;
   assert.equal(index.vacuumed, undefined); assert.equal(index.skippedTooLarge, true);
   index.close(); fs.rmSync(path.join(w.store.state, 'update', 'trial.json'));
   const later = w.open({background: true, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await later.ready;
   assert.equal(later.vacuumed, true);
+});
+
+for (const [name, speed, compacted] of [['a fast disk', 1e9, true], ['a slow disk', 1e3, false]])
+  test('in the start after an update, content over the lower bound follows the disk: ' + name, async t => {
+    const w = workspace(t), live = olderIndex(w);
+    fs.mkdirSync(path.join(w.store.state, 'update'), {recursive: true}); fs.writeFileSync(path.join(w.store.state, 'update', 'trial.json'), '{}');
+    const index = w.open({background: true, diskSpeed: () => speed, space: {...SMALL, maxLiveBytes: live * 10, trialLiveBytes: live - 64 * 1024}}); await index.ready;
+    assert.equal(index.vacuumed, compacted ? true : undefined); assert.equal(index.skippedTooLarge, compacted ? undefined : true);
+  });
+test('the disk measurement leaves no file behind', async t => {
+  const w = workspace(t), index = w.open(); assert.ok(index.measureDisk() > 0);
+  assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('disk-speed')), []);
 });

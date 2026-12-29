@@ -92,8 +92,8 @@ export function typeClause(types) {
 }
 
 export class SearchIndex {
-  constructor(store, { background = false, space = {}, diskFree = null } = {}) {
-    this.space = { ...SPACE, ...space }; this.diskFree = diskFree;
+  constructor(store, { background = false, space = {}, diskFree = null, diskSpeed = null } = {}) {
+    this.space = { ...SPACE, ...space }; this.diskFree = diskFree; this.diskSpeed = diskSpeed;
     this.store = store; this.file = path.join(store.state, 'search.sqlite'); this.background = background;
     // How long the rows of a missing archive file are kept (chatPass).
     this.chatGrace = 60 * 1000;
@@ -162,6 +162,13 @@ export class SearchIndex {
     const size = one('page_size'), pages = one('page_count'), free = one('freelist_count');
     return { size, pages, free, fileBytes: size * pages, freeBytes: size * free, mode: one('auto_vacuum') };
   }
+  // Bytes per second the disk writes and syncs, from a 64 MB file beside the index that is removed again, also when it fails (0 when it cannot be measured).
+  measureDisk() {
+    if (this.diskSpeed) return this.diskSpeed();
+    const file = path.join(path.dirname(this.file), 'disk-speed-' + process.pid + '.tmp'), size = 64 * 1024 * 1024;
+    try { const start = process.hrtime.bigint(), fd = fs.openSync(file, 'w'); try { fs.writeSync(fd, Buffer.alloc(size, 1)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } return size / (Number(process.hrtime.bigint() - start) / 1e9 || 1e-9); }
+    catch { return 0.0001; } finally { try { fs.rmSync(file, {force: true}); } catch {} }
+  }
   roomOnDisk() {
     try { return this.diskFree ? this.diskFree() : (s => s.bavail * s.bsize)(fs.statfsSync(path.dirname(this.file))); } catch { return 0; }
   }
@@ -183,8 +190,10 @@ export class SearchIndex {
         // A VACUUM writes what the index really holds and nothing else, in one
         // step the notebook waits for. A larger one waits for a start after
         // its rows were dropped, when what it holds has become small.
-        const trial = fs.existsSync(path.join(this.store.state, 'update', 'trial.json'));
-        if (used.fileBytes - used.freeBytes > (trial ? this.space.trialLiveBytes : this.space.maxLiveBytes)) this.skippedTooLarge = true;
+        const trial = fs.existsSync(path.join(this.store.state, 'update', 'trial.json')), live = used.fileBytes - used.freeBytes;
+        // In the start after an update, content over the lower bound is compacted only when this disk writes it about four times (copy, log, file) within 40 s.
+        const slow = trial && live > this.space.trialLiveBytes && live <= this.space.maxLiveBytes && 4 * live / this.measureDisk() > 40;
+        if (live > this.space.maxLiveBytes || slow) this.skippedTooLarge = true;
         else if (this.roomOnDisk() >= 2 * (used.fileBytes - used.freeBytes)) { this.db.exec('PRAGMA auto_vacuum=INCREMENTAL'); this.db.exec('VACUUM'); this.vacuumed = true; }
         else this.skippedForRoom = true;
       }
