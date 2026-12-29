@@ -78,19 +78,30 @@ export function PersonDocuments({ personId, personName }: { personId: string; pe
     }
   };
 
-  const saveDocument = async () => {
-    if (!selectedDoc) return;
+  const saveDocument = async (): Promise<boolean> => {
+    if (!selectedDoc) return false;
     setSaving(true);
     const { error } = await supabase.from("person_documents" as any).update({ title: editTitle, content: editContent, doc_type: editDocType }).eq("id", selectedDoc.id);
     if (error) {
       setSaving(false);
-      return toast({ variant: "destructive", title: "Failed to save", description: error.message });
+      toast({ variant: "destructive", title: "Failed to save", description: error.message });
+      return false;
     }
     if (selectedDoc.memory_type === "long_term" && editContent.trim()) await embedDocument(selectedDoc.id);
     toast({ title: "Saved" });
     setSaving(false);
     await loadDocuments();
     setSelectedDoc({ ...selectedDoc, title: editTitle, content: editContent, doc_type: editDocType, embedding_updated_at: selectedDoc.memory_type === "long_term" ? new Date().toISOString() : selectedDoc.embedding_updated_at });
+    return true;
+  };
+
+  // Back keeps what was written: until 28 December 2026 it dropped the page and the edit with it.
+  // When the save fails the page stays open, with the words in it, and the error says why.
+  const goBack = async () => {
+    if (selectedDoc && (editTitle !== selectedDoc.title || editContent !== selectedDoc.content || editDocType !== selectedDoc.doc_type)) {
+      if (!(await saveDocument())) return;
+    }
+    setSelectedDoc(null);
   };
 
   const deleteDocument = async () => {
@@ -110,8 +121,8 @@ export function PersonDocuments({ personId, personName }: { personId: string; pe
 
   if (selectedDoc) return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2"><Button variant="ghost" size="sm" onClick={() => setSelectedDoc(null)}><ArrowLeft className="mr-1 h-4 w-4" />Back</Button><Badge variant="outline">{selectedDoc.memory_type === "short_term" ? "Short-term" : "Long-term"}</Badge>{selectedDoc.memory_type === "long_term" && <Badge variant={selectedDoc.embedding_updated_at ? "default" : "secondary"}>{embedding ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <CheckCircle2 className="mr-1 h-3 w-3" />}{embedding ? "Indexing…" : selectedDoc.embedding_updated_at ? "Indexed" : "Pending"}</Badge>}</div>
-      <Card><CardContent className="space-y-4 pt-6"><div className="space-y-2"><Label>Title</Label><Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} /></div><div className="space-y-2"><Label>Type</Label><Select value={editDocType} onValueChange={setEditDocType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{DOC_TYPES.map((type) => <SelectItem key={type.value} value={type.value}>{type.label}</SelectItem>)}</SelectContent></Select></div><div className="space-y-2"><Label>Content</Label><Textarea value={editContent} onChange={(e) => setEditContent(e.target.value)} rows={14} /></div><div className="flex justify-between"><Button variant="ghost" className="text-destructive" onClick={() => setDeleteDocId(selectedDoc.id)}><Trash2 className="mr-2 h-4 w-4" />Delete</Button><Button onClick={saveDocument} disabled={saving || embedding}>{(saving || embedding) ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Save</Button></div></CardContent></Card>
+      <div className="flex items-center gap-2"><Button variant="ghost" size="sm" onClick={() => void goBack()}><ArrowLeft className="mr-1 h-4 w-4" />Back</Button><Badge variant="outline">{selectedDoc.memory_type === "short_term" ? "Short-term" : "Long-term"}</Badge>{selectedDoc.memory_type === "long_term" && <Badge variant={selectedDoc.embedding_updated_at ? "default" : "secondary"}>{embedding ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <CheckCircle2 className="mr-1 h-3 w-3" />}{embedding ? "Indexing…" : selectedDoc.embedding_updated_at ? "Indexed" : "Pending"}</Badge>}</div>
+      <Card><CardContent className="space-y-4 pt-6"><div className="space-y-2"><Label htmlFor="person-doc-title">Title</Label><Input id="person-doc-title" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} /></div><div className="space-y-2"><Label htmlFor="person-doc-type">Type</Label><Select value={editDocType} onValueChange={setEditDocType}><SelectTrigger id="person-doc-type"><SelectValue /></SelectTrigger><SelectContent>{DOC_TYPES.map((type) => <SelectItem key={type.value} value={type.value}>{type.label}</SelectItem>)}</SelectContent></Select></div><div className="space-y-2"><Label htmlFor="person-doc-content">Content</Label><Textarea id="person-doc-content" value={editContent} onChange={(e) => setEditContent(e.target.value)} rows={14} /></div><div className="flex justify-between"><Button variant="ghost" className="text-destructive" onClick={() => setDeleteDocId(selectedDoc.id)}><Trash2 className="mr-2 h-4 w-4" />Delete</Button><Button onClick={saveDocument} disabled={saving || embedding}>{(saving || embedding) ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Save</Button></div></CardContent></Card>
       <ConfirmDelete deleteDocument={deleteDocument} deleteDocId={deleteDocId} setDeleteDocId={setDeleteDocId} />
     </div>
   );

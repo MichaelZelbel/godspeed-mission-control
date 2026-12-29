@@ -152,8 +152,8 @@ export const NOTICES_WHAT='Every 15 minutes it says what Godspeed itself queued 
 // chat is long enough to be worth it (godspeed_routines.py, chat_tidy). It sends nothing to the
 // chat: its output is its log, which is why its results are kept here and never delivered
 // (followDelivery leaves this one alone).
-// The gateway refuses an outside summary of a chat app's chat (Hermes 0.22.5), so the script has the
-// gateway's own /compress run through the godspeed-chat-tidy plugin command and checks in the
+// The gateway refuses an outside summary of a chat app's chat (Hermes 0.22.5), so the script asks
+// the godspeed-chat-tidy plugin inside the gateway to run the gateway's own /compress, and checks in the
 // database that the chat got shorter (assistant-files/godspeed-chat-tidy). Made again for every
 // install with a chat app connected from 2.0.0-beta.19 (native-scheduler.mjs, followChatTidy).
 export const CHAT_TIDY_JOB='Night chat tidy-up';

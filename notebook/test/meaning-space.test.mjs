@@ -54,7 +54,7 @@ test('stored vectors of a size the service no longer gives are rebuilt instead o
 test('a round with nothing new reads no text, and a changed note reads only its own',async t=>{
  const {store,index,knee}=fixture(t);
  index.meaning=new MeaningIndex(index,{config:config(64),embed:embedOf(64)});await index.meaning.step();
- assert.ok(index.meaning.documents().every(d=>!('body' in d)),'the list of documents carries no text');
+ assert.equal(index.meaning.marks.size,2);assert.ok([...index.meaning.marks.values()].every(Number.isInteger),'what a round keeps of the documents carries no text');
  const read=[],text=index.meaning.text.bind(index.meaning);index.meaning.text=doc=>{read.push(doc.uid);return text(doc);};
  assert.equal(await index.meaning.step(),0);assert.deepEqual(read,[]);
  store.save('notes',{id:knee.id,content:'Montag 9 Uhr, MRT und Knie besprechen.'});index.update([store.get('notes',knee.id)]);

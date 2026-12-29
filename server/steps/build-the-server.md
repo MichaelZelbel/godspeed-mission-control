@@ -34,9 +34,11 @@ for a human reading along, or for finding which step broke.
    its ear attached. The reader makes a bot with BotFather and pastes the token
    (Enter skips; `KB_TELEGRAM_TOKEN` in the environment answers once,
    `KB_TELEGRAM_SKIP=1` skips without asking). `getMe` checks the token and names
-   the bot. Then the reader sends the bot any message and presses Enter; the
-   installer reads the bot's message log (`getUpdates`, up to a minute) for the
-   last private message and writes three lines into `/home/ai/.hermes/.env`:
+   the bot. Then the installer makes a one-time code and shows the link
+   `https://t.me/<bot>?start=<code>`; the reader opens it and presses Start, then
+   presses Enter. The installer reads the bot's message log (`getUpdates`, up to a
+   minute) for the private message that says exactly `/start <code>`, so a
+   stranger who writes to the bot first is ignored, and writes three lines into `/home/ai/.hermes/.env`:
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS` (the sender's id) and
    `TELEGRAM_HOME_CHANNEL` (the chat's id, what `/sethome` would write). Hermes
    enables Telegram from the token's presence alone (`gateway/config_env.py`).
@@ -45,12 +47,28 @@ for a human reading along, or for finding which step broke.
    gateway is stopped while the log is read and started again after, because
    Telegram hands the log to one reader at a time. The token is never printed.
 
-5. **The gateway as a system service.** `hermes gateway install --system
-   --run-as-user ai --start-on-login --force`, through `kb_install_gateway`,
-   which then asks Hermes whether the service is RUNNING rather than trusting the
-   install command's exit status. It starts with the machine, no login needed,
-   and came back fourteen seconds after a reboot on the test server. There is
-   one system gateway per machine, named `hermes-gateway.service`.
+5. **The gateway as a system service.** `kb_install_gateway`, which never starts
+   Hermes as root: `ai` is the account that owns Hermes and can change every file
+   of it, so a Hermes started by root would run whatever `ai` had left there. The
+   account asks Hermes' own generator (`generate_systemd_unit(system=True,
+   run_as_user="ai")` in `hermes_cli/gateway.py`) for the text of the service file,
+   as `ai`, with no terminal of root's, no input, none of root's environment and a time
+   limit (`kb_as_account`). Root then treats that text as untrusted and checks it line
+   by line (`kb_gateway_unit_check`): only the sections and settings the generator
+   writes, `User=` and `Group=` exactly once and exactly `ai`, programs only from
+   `ai`'s own home or `/bin/kill`, no `+`, `!`, `@` or `:` in front of a program,
+   `StandardOutput` and `StandardError` only `journal`, no `EnvironmentFile`, no
+   continued lines, no `;` and no second command, arguments only plain words, no
+   control characters, at most 16 KB. The account never gets a file root opened: root
+   reads the text through a pipe, with a size and time limit. Anything else is refused in
+   one sentence and nothing changes. Only then root writes
+   `/etc/systemd/system/hermes-gateway.service` (owner root, mode 0644, through a
+   temporary file in the same folder), reloads systemd, enables the service and
+   restarts it, and asks systemd, not Hermes, whether it runs. It starts with the
+   machine, no login needed, and came back fourteen seconds after a reboot on the test
+   server. A second run changes nothing. There is one system gateway per machine,
+   named `hermes-gateway.service`. A Hermes with no generator gets a service file root
+   writes itself with the same content.
 5b. **The agent cage** (added 2026-09-27). Downloads `agent-cage.sh` from
    `kit-bootstrap` at the tag `AGENT_CAGE_PIN` names, checks its SHA-256 against
    `AGENT_CAGE_SHA256` (both at the top of `install.sh`) and refuses to run a file
@@ -169,7 +187,7 @@ Run as root after the install. It installs Tailscale if it is missing and runs
 with `tailscale ip -4`, asks for a username (default `ai`), generates a password
 unless `DOOR_PASSWORD` is set, replaces the three `HERMES_DASHBOARD_BASIC_AUTH_*`
 lines in `/home/ai/.hermes/.env`, writes `/etc/systemd/system/hermes-dashboard.service`
-(`User=ai`, `EnvironmentFile`, `hermes dashboard --host <address> --port 9119 --no-open`, and
+(`User=ai`, no `EnvironmentFile` because systemd would read it as root and Hermes loads `.env` itself, `hermes dashboard --host <address> --port 9119 --no-open`, and
 since 2026-09-17 the same sandbox lines the author's own unit carries: no new privileges,
 the system read-only, `/home/ai` the only writable home, a private `/tmp`),
 enables and starts it, waits up to three minutes for `/api/status` (the first

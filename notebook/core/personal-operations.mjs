@@ -7,7 +7,7 @@ import {dueCommand,dueRows,addDueObligation,localDay} from './native-due.mjs';
 import {subscriptionCommand} from './subscriptions.mjs';
 import {watchCommand,addWatchTopic} from './watch-commands.mjs';
 import {leadCommand} from './lead-commands.mjs';
-import {radarCommand} from './radar-lifecycle.mjs';
+import {radarCommand,RADAR_READS} from './radar-lifecycle.mjs';
 import {localParts,addDays,zonedToUtc,now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {trackerOperation,TRACKER_OPERATIONS} from './tracker-operations.mjs';
 import {proposalState,card,findTracker} from './trackers.mjs';
@@ -22,6 +22,7 @@ import {CYCLE_WORDS,PERIOD_WORDS,OVER_WORDS,FLOW_WORDS,WHERE_WORDS,SYMPTOMS} fro
 import {nextCalendarRun} from './jobs/calendar.mjs';
 import {expectedHash} from './expected-hash.mjs';
 import {healthFeedId} from './health-feed-id.mjs';
+import {readNumber,readNumberOrNull} from './numbers.mjs';
 import {resumeChanges} from './jobs/routine-control.mjs';
 import {readTable} from '../../third-party/addons/godspeed-coach/lib/auto.mjs';
 import {visibleRows} from './visibility.mjs';
@@ -132,7 +133,7 @@ function goalReading(domains,input){
  const {store,query}=domains,id=required(input.id,'Goal');
  const goal=query.rows('goals').find(g=>g.id===id&&!g.removed_at);if(!goal)throw Error('Choose an existing goal');
  if(!leadOf(goal))throw Error('This goal has no weekly number yet, so there is nothing to read. Name what is counted first.');
- const value=typeof input.value==='string'?Number(input.value.replace(',','.')):input.value;
+ const value=typeof input.value==='string'?(()=>{try{return readNumber(input.value,{language:store.get('settings','installation')?.language});}catch(e){if(e.code==='NUMBER_UNCLEAR')throw e;return NaN;}})():input.value;
  if(typeof value!=='number'||!Number.isFinite(value)||!/^-?\d+(?:\.\d+)?$/.test(String(value)))throw Error('A reading is a plain number, as you read it');
  const quote=typeof input.source_quote==='string'?input.source_quote.replace(/\s+/g,' ').trim().slice(0,200):'';
  const where=(typeof input.where==='string'&&input.where.replace(/\s+/g,' ').trim().slice(0,300))||(quote?'you said: "'+quote.replace(/"/g,"'")+'"':'you entered it in the notebook');
@@ -145,10 +146,12 @@ export function personalOperation(domains,input){
  if(type==='goal-reading')return goalReading(domains,input);
  // A key the owner gave another program (domains.delegated, set by mcp.mjs) acts
  // within its scopes and never as the owner: it does not run a work item's
- // check, give a radar verdict, allow a file or note change, or approve. The
- // owner and the installation's own assistant keep those (card-commands.mjs).
+ // check, approve, or use the radar for more than looking. The owner and the
+ // installation's own assistant keep those (card-commands.mjs). Until 28 December
+ // 2026 only the verdict and allowing a change were refused, and such a key could
+ // put an earlier version of an approved skill back, or read a skill whole.
  const delegated=domains.delegated===true;
- if(delegated&&type==='radar-command'&&['verdict','allow'].includes(input.args?.[0]))throw Error('A radar verdict and allowing a change stay with the owner. Tell them what you recommend instead.');
+ if(delegated&&type==='radar-command'&&!RADAR_READS.includes(input.args?.[0]??'help'))throw Error('With this key you can only look at the radar ('+RADAR_READS.join(', ')+'). Its verdicts, results and changes to a skill stay with the owner. Tell them what you recommend instead.');
  if(type==='routine-change'&&domains.nativeScheduler)return domains.nativeScheduler.control(input);
  if(process.env.GODSPEED_ORIGINAL_RUNTIME==='on'&&['goal-add','goal-change','goal-outcome','forecast-settle'].includes(type)){
   let card='goals',args;
@@ -190,12 +193,14 @@ export function personalOperation(domains,input){
  if(type==='import-card-files')return importCardFiles(store,input.card);
  if(type==='health-import-csv'){
   required(input.content,'CSV health data');const content=input.content;if(content.length>1000000)throw Error('Health CSV exceeds one megabyte');const file=path.join(store.root,'observations/health-inputs',hash(content)+'.csv');atomic(file,content);const table=readTable(file),rows=[];
-  const timezone=store.get('settings','installation')?.timezone||'UTC',today=localParts(new Date(),timezone).date;let measurements=0;
+  const timezone=store.get('settings','installation')?.timezone||'UTC',today=localParts(new Date(),timezone).date;let measurements=0;const leftOut=[],language=store.get('settings','installation')?.language,earlier={};
   for(const [day,values] of Object.entries(table)){
    const parsed=Date.parse(day+'T00:00:00Z');if(!Number.isFinite(parsed)||new Date(parsed).toISOString().slice(0,10)!==day||day>today)throw Error('Health CSV needs actual current or earlier calendar dates');
-   for(const [metric,raw] of Object.entries(values)){if(metric==='date'||!raw||!Number.isFinite(Number(raw)))continue;if(!/^[a-zA-Z][a-zA-Z0-9_ -]{0,79}$/.test(metric))throw Error('Health column needs a clear measurement name');measurements++;const id=healthFeedId(input.source||'selected-csv',day,metric),previous=store.get('health_observations',id);if(previous?.value===Number(raw)&&previous?.date_precision==='day')continue;rows.push(store.prepare('health_observations',{id,metric,value:Number(raw),source:input.source||'Selected CSV',source_file:path.relative(store.root,file).replaceAll('\\','/'),observed_on:day,date_precision:'day',observed_at:zonedToUtc(day,'00:00',timezone).toISOString()},previous));}
+   for(const [metric,raw] of Object.entries(values)){if(metric==='date'||!raw)continue;
+    const number=readNumberOrNull(raw,{language,earlier:earlier[metric]??=store.list('health_observations').filter(o=>o.metric===metric).slice(-30).map(o=>o.value)});
+    if(number.value===null||!Number.isFinite(number.value)){if(leftOut.length<50)leftOut.push({day,column:metric,value:String(raw).slice(0,40)});else leftOut.more=(leftOut.more||0)+1;continue;}if(!/^[a-zA-Z][a-zA-Z0-9_ -]{0,79}$/.test(metric))throw Error('Health column needs a clear measurement name');measurements++;const id=healthFeedId(input.source||'selected-csv',day,metric),previous=store.get('health_observations',id);if(previous?.value===number.value&&previous?.date_precision==='day')continue;rows.push(store.prepare('health_observations',{id,metric,value:number.value,source:input.source||'Selected CSV',source_file:path.relative(store.root,file).replaceAll('\\','/'),observed_on:day,date_precision:'day',observed_at:zonedToUtc(day,'00:00',timezone).toISOString()},previous));}
   }
-  if(!Object.keys(table).length||!measurements)throw Error('CSV needs a date column with YYYY-MM-DD dates and numeric measurement columns');store.withLock(()=>store.commit(rows));return {imported:rows.length,source_file:path.relative(store.root,file)};
+  if(!Object.keys(table).length||!measurements)throw Error('CSV needs a date column with YYYY-MM-DD dates and numeric measurement columns');store.withLock(()=>store.commit(rows));return {imported:rows.length,source_file:path.relative(store.root,file),...(leftOut.length?{left_out:leftOut,left_out_count:leftOut.length+(leftOut.more||0),note:'Left out because they are not a number, or it is unclear if "8,250" means 8250 or 8.25: '+leftOut.slice(0,5).map(x=>x.day+' '+x.column+' "'+x.value+'"').join(', ')+(leftOut.length>5?', and more':'')+'. Write those as plain numbers and import again.'}:{})};
  }
  if(type==='watch-add'){
   // Never an address on this server or its network (6 October 2026: an actions key watched an internal one).

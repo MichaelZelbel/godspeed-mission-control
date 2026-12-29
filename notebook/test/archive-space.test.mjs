@@ -47,3 +47,16 @@ test('sufficient capacity performs a real separate restore and verifies exact du
  for(const entry of manifest.files){const copied=entry.path.startsWith('media/')?path.join(result.media,entry.path.slice(6)):path.join(result.workspace,entry.path);assert.deepEqual(fs.readFileSync(copied),fs.readFileSync(path.join(f.source,entry.path)));}
  assert.equal(fs.existsSync(path.join(result.workspace,'.godspeed','transactions')),true);
 });
+
+// 28 December 2026: the space check counted assistant-state/history, which is never copied, and refused a backup that fits.
+test('the space a backup needs does not include what it never copies',t=>{
+ const f=fixture(t),history=path.join(f.store.root,'assistant-state','history');fs.mkdirSync(history,{recursive:true});fs.writeFileSync(path.join(history,'big.bin'),'x');
+ const lstat=fs.lstatSync;
+ t.mock.method(fs,'lstatSync',(file,...rest)=>{const info=lstat(file,...rest);if(String(file).endsWith('big.bin')&&rest[0]?.bigint)Object.defineProperty(info,'size',{value:10n**13n});return info;});
+ const stat=fs.statSync;
+ t.mock.method(fs,'statSync',(file,...rest)=>{const info=stat(file,...rest);if(String(file).endsWith('big.bin'))Object.defineProperty(info,'size',{value:10**13});return info;});
+ t.mock.method(fs,'statfsSync',()=>({bavail:8n*1024n**3n,bsize:1n}));
+ const destination=path.join(f.root,'with-history');
+ backup(f.store,f.media,destination);
+ assert.equal(fs.existsSync(path.join(destination,'assistant-state','history')),false);
+});

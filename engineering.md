@@ -11,8 +11,9 @@ Read `AGENTS.md` first; it is the repository's own guide and wins where this fil
   would see the change, say in the pull request which guide page needs updating: the guide lives in
   a private website repository this factory cannot reach, so the owner updates it.
 - **Tests.** Every bug fix comes with a test that fails without the fix. The proving scenarios'
-  own gate is `bash scenarios/test-scenarios.sh`; the tool tests are the ones `.github/workflows/required.yml`
-  lists. Run the ones your change touches.
+  own gate is `bash scenarios/test-scenarios.sh`; the tool tests are every `tools/test-*`,
+  and a pull request runs all of them (`.github/workflows/tool-tests.sh`), so a new one needs no list. Run the
+  ones your change touches.
 - **Plain language.** Comments, messages a person reads, and pull request text are written in plain,
   everyday English, without em dashes.
 - **Running it.** `harness/RUNTIME.md` says how to start the notebook and run the checks on a server

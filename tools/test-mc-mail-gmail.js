@@ -51,8 +51,16 @@ function findBin(n) {
   }
   return spawnSync(n, ["--version"]).error ? "" : n;
 }
-const keygen = findBin("age-keygen");
-if (!keygen) { console.log("SKIP: age-keygen is not on this computer, so the locked store cannot be tested"); process.exit(1); }
+// --fetched-age tries it the way a machine without age has it, also on one that has age.
+if (process.argv.includes("--fetched-age")) process.env.GODSPEED_MAIL_AGE_ONLY_FETCHED = "1";
+let keygen = process.env.GODSPEED_MAIL_AGE_ONLY_FETCHED ? "" : findBin("age-keygen");
+if (!keygen) {
+  // No age on this machine (GitHub's have none): the pinned copy mc-mail fetches for a person, checked the same way.
+  const fetched = spawnSync(process.execPath, ["-e", 'require("./mc-mail-age.js").ensure().catch(e => { console.log(e.message); process.exit(1); })'],
+    { cwd: __dirname, env: { ...process.env, GODSPEED_MAIL_HOME: HOME }, stdio: "inherit", windowsHide: true });
+  keygen = path.join(HOME, ".godspeed", "mail", "age", "age-keygen" + (process.platform === "win32" ? ".exe" : ""));
+  if (fetched.status !== 0 || !fs.existsSync(keygen)) { console.log("FAIL: age is not on this computer and its pinned copy could not be fetched, so the locked store cannot be tested"); process.exit(1); }
+}
 spawnSync(keygen, ["-o", path.join(HOME, ".godspeed", "age-key.txt")]);
 fs.writeFileSync(path.join(HOME, ".godspeed", "device.env"), "GODSPEED_DIR=" + GODSPEED + "\n");
 Object.assign(process.env, { GODSPEED_MAIL_HOME: HOME, GODSPEED_DIR: GODSPEED, GODSPEED_ROOT: GODSPEED, GODSPEED_AGE_KEY: path.join(HOME, ".godspeed", "age-key.txt") });
@@ -179,7 +187,7 @@ async function main() {
   const r = await G.connect({ ask: async q => { if (/Is this the one/.test(q)) shown = q; return yes(q); }, say, open: browser });
   ok("3 one sign-in asks for reading and drafts together, with PKCE", /gmail\.readonly/.test(g.authScope) && /gmail\.compose/.test(g.authScope) && g.authChallenge === "S256");
   ok("4 the account Google names is shown before it is kept", /sam@example\.com/.test(shown) && r.address === "sam@example.com");
-  ok("5 the connection is in the locked store and in no plain file", /GMAIL_REFRESH_TOKEN=r3/.test(store()) && !fs.readFileSync(path.join(GODSPEED, "secrets", "mc-secrets.env.age")).toString("latin1").includes("r3"));
+  ok("5 the connection is in the locked store and in no plain file", /GMAIL_REFRESH_TOKEN=r3/.test(store()) && !fs.readFileSync(path.join(GODSPEED, "secrets", "mc-secrets.env.age")).toString("latin1").includes("GMAIL_REFRESH_TOKEN"));
   const st = await G.status();
   ok("6 status: connected, reading and drafting, and the person is the one who sends", st.state === "connected" && /you press Send in Gmail/.test(st.note) && !/approve/.test(st.note));
 
@@ -222,6 +230,8 @@ async function main() {
   const home0 = process.env.GODSPEED_MAIL_HOME;
   process.env.GODSPEED_MAIL_HOME = GODSPEED;                    // a home INSIDE the mission control: the copy would land in the mission control
   const keyIn = path.join(GODSPEED, ".godspeed"); fs.mkdirSync(keyIn, { recursive: true });
+  const fetchedAge = path.join(HOME, ".godspeed", "mail", "age");  // that home needs its own copy where the machine has no age
+  if (fs.existsSync(fetchedAge)) fs.cpSync(fetchedAge, path.join(keyIn, "mail", "age"), { recursive: true });
   err = await G.attachment({ message_id: "m2", number: 1 }, wrap).catch(e => e);
   process.env.GODSPEED_MAIL_HOME = home0;
   ok("8g a place inside the mission control folder is refused, and nothing is saved there", err instanceof Error && /inside your mission control folder/.test(err.message) && !fs.existsSync(path.join(GODSPEED, ".godspeed", "mail", "attachments", "m2")), err && err.message);
@@ -242,6 +252,14 @@ async function main() {
   g.drafts[d1.draft_id].message = { id: "dm-person", raw: edited, threadId: "t1" };
   const d1c = await G.draft({ draft_id: d1.draft_id, reply_to_message_id: "m1", body: "Godspeed version three" });
   ok("11 a draft the person edited is never written over", d1c.draft_id !== d1.draft_id && g.drafts[d1.draft_id].message.raw === edited && /left exactly as it is/.test(d1c.note));
+
+  // A name with a comma in quotes is one address, not two: the comma inside the quotes does not split it.
+  const dq = await G.draft({ to: '"Miller, Ann" <ann@example.com>, bob@example.com', subject: "Quoted comma", body: "x" });
+  const dqRaw = Buffer.from(g.drafts[dq.draft_id].message.raw, "base64url").toString("utf8");
+  ok("11b a sender such as \"Miller, Ann\" <ann@example.com> is kept whole in the draft", /\r\nTo: "Miller, Ann" <ann@example\.com>, bob@example\.com\r\n/.test(dqRaw), dqRaw.slice(0, 300));
+  ok("11c the list splitter keeps quoted commas, splits the rest, and takes arrays",
+    JSON.stringify(G.addrList(['"Miller, Ann" <ann@example.com>, bob@example.com', "cy@example.com"])) === JSON.stringify(['"Miller, Ann" <ann@example.com>', "bob@example.com", "cy@example.com"])
+    && G.addrList(undefined).length === 0 && G.addrList(" a@example.com ,, ").length === 1);
 
   // Reading the draft as the person left it, then changing it on top of their words.
   const seenDraft = await G.read({ draft_id: d1.draft_id }, wrap);

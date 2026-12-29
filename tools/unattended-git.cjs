@@ -30,6 +30,19 @@ function quietGit(args, options = {}, platform = process.platform) {
   return ['git', platform === 'win32' ? ['-c', 'core.longpaths=true', ...args] : args, Object.assign({ windowsHide: true }, options, { env })];
 }
 
+/* Is a rebase, merge, cherry-pick or revert already going on in this folder? Then it is the
+ * person's own work in the middle: a program running by itself must not pull, and must never
+ * abort it. `git rev-parse --git-path` answers right in a linked worktree too. */
+function gitBusy(dir) {
+  for (const name of ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+    const r = spawnSync(...quietGit(['rev-parse', '--git-path', name], { cwd: dir, encoding: 'utf8' }));
+    if (r.status !== 0) continue;
+    const found = String(r.stdout || '').trim();
+    if (found && fs.existsSync(path.resolve(dir, found))) return true;
+  }
+  return false;
+}
+
 function signInMissing(output) { return SIGN_IN_FAILURE.test(String(output || '')); }
 
 function signInNotice(now = new Date()) { return { id: 'git-sign-in-' + now.toISOString().slice(0, 10), text: SIGN_IN_WORDS }; }
@@ -57,6 +70,6 @@ async function main(argv) {
   if (tell && r.status !== 0 && signInMissing(r.stderr)) { try { await tellSignInMissing(tell); } catch (_) {} }
 }
 
-module.exports = { quietGit, signInMissing, signInNotice, tellSignInMissing, SIGN_IN_WORDS };
+module.exports = { quietGit, gitBusy, signInMissing, signInNotice, tellSignInMissing, SIGN_IN_WORDS };
 
 if (require.main === module) main(process.argv.slice(2));

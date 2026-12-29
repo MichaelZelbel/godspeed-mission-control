@@ -10,7 +10,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import http from 'node:http';
 import {aiRoutes,answerCause,diagnosticCause,plainAIError,connectionTestError} from '../core/ai-outcome.mjs';
 import {AI_DISPATCH} from '../core/domains.mjs';
-import {AI_REFUSED,AI_UNREACHABLE,AI_STALLED,AI_NO_CREDIT,AI_BUSY,AI_UNREADABLE,
+import {AI_FORBIDDEN,AI_UNKNOWN_MODEL,AI_REJECTED,AI_TOO_LONG,AI_REFUSED,AI_UNREACHABLE,AI_STALLED,AI_NO_CREDIT,AI_BUSY,AI_UNREADABLE,
   KEY_REFUSED,CONNECT_UNREACHABLE,AI_SERVICE_FAILED,AI_REQUEST_LIMITED,AI_REQUEST_REJECTED,CONNECT_NO_CREDIT} from '../core/no-ai.mjs';
 import {RETRY_WAITS,STALL_WATCH,CONNECTION_TEST_BUDGET} from '../core/runtime.mjs';
 import {mediaObjectName} from '../core/media-names.mjs';
@@ -42,6 +42,10 @@ function standIn(watch){
     // A plain 4xx with no provider code, the wrong model name Settings' own comment calls the most
     // common mistake: the routes say an outage, and the connection tests say what to check (#861 review R6).
     badModel:[400,{error:{message:'The model fictional-model does not exist, provider wording '+KEY}}],
+    // 28 December 2026: the answers a person read as "could not be reached" although the service had answered.
+    geminiKey:[400,[{error:{code:400,message:'API key not valid. Please pass a valid API key. '+KEY,status:'INVALID_ARGUMENT'}}]],
+    anthropicCredit:[400,{type:'error',error:{type:'invalid_request_error',message:'Your credit balance is too low to access the Anthropic API. provider wording '+KEY}}],
+    plainRefusal:[400,{detail:[{msg:'provider wording: Input should be a valid dictionary '+KEY}]}],
   };
   const server=http.createServer((req,res)=>{
     state.calls++;
@@ -160,10 +164,10 @@ function fixturesFor(seeded){
 // read what the model said, only that it answered. A suggestion whose AI never answers says the
 // module's stalled sentence like every other route: its form's 20-second budget is the shared one
 // (DRAFT_BUDGET_MS), and the timeout travels through the module as a stalled outcome (#861 review D3).
-const MODE_CAUSE={refused401:'refused',refused403:'refused',refusedCode:'refused',noCredit:'no-credit',busy:'busy',unavailable500:'unavailable',unavailable500key:'unavailable',unavailable502key:'unavailable',badModel:'unavailable',network:'unavailable',noText:'unusable',notJsonBody:'unusable',replyNotJson:'unusable',hang:'stalled'};
-const ROUTE_SAID={refused:AI_REFUSED,'no-credit':AI_NO_CREDIT,busy:AI_BUSY,unavailable:AI_UNREACHABLE,stalled:AI_STALLED,unusable:AI_UNREADABLE};
-const SETTINGS_SAID={refused:KEY_REFUSED,'no-credit':CONNECT_NO_CREDIT,busy:AI_REQUEST_LIMITED,stalled:AI_STALLED,unusable:AI_UNREADABLE};
-const settingsSaid=(cause,mode)=>cause==='unavailable'?(mode==='network'?CONNECT_UNREACHABLE:mode==='badModel'?AI_REQUEST_REJECTED:AI_SERVICE_FAILED):SETTINGS_SAID[cause];
+const MODE_CAUSE={refused401:'refused',refused403:'forbidden',refusedCode:'refused',noCredit:'no-credit',busy:'busy',unavailable500:'unavailable',unavailable500key:'unavailable',unavailable502key:'unavailable',badModel:'unknown-model',geminiKey:'refused',anthropicCredit:'no-credit',plainRefusal:'rejected',network:'unavailable',noText:'unusable',notJsonBody:'unusable',replyNotJson:'unusable',hang:'stalled'};
+const ROUTE_SAID={refused:AI_REFUSED,forbidden:AI_FORBIDDEN,'unknown-model':AI_UNKNOWN_MODEL,rejected:AI_REJECTED,'no-credit':AI_NO_CREDIT,busy:AI_BUSY,unavailable:AI_UNREACHABLE,stalled:AI_STALLED,unusable:AI_UNREADABLE};
+const SETTINGS_SAID={refused:KEY_REFUSED,forbidden:AI_FORBIDDEN,'unknown-model':AI_UNKNOWN_MODEL,rejected:AI_REQUEST_REJECTED,'no-credit':CONNECT_NO_CREDIT,busy:AI_REQUEST_LIMITED,stalled:AI_STALLED,unusable:AI_UNREADABLE};
+const settingsSaid=(cause,mode)=>cause==='unavailable'?(mode==='network'?CONNECT_UNREACHABLE:AI_SERVICE_FAILED):SETTINGS_SAID[cause];
 const saidFor=(route,mode)=>{
   const cause=MODE_CAUSE[mode];
   if(route==='/api/provider'||route==='/api/backup-ai')return mode==='replyNotJson'?null:settingsSaid(cause,mode);
@@ -306,7 +310,7 @@ test('a damaged provider file gives one plain log line per request, not a stack 
 
 test('the cause of an HTTP answer is read from its status first, its structured fields second',()=>{
   const body=message=>({error:{message}});
-  assert.equal(answerCause(401,null),'refused');assert.equal(answerCause(403,body('Forbidden')),'refused');
+  assert.equal(answerCause(401,null),'refused');assert.equal(answerCause(403,body('Forbidden')),'forbidden');
   assert.equal(answerCause(402,body('Insufficient credits')),'no-credit');
   assert.equal(answerCause(429,body('Rate limit exceeded')),'busy');
   assert.equal(answerCause(429,{error:{code:'insufficient_quota',message:'quota'}}),'no-credit');
@@ -320,7 +324,15 @@ test('the cause of an HTTP answer is read from its status first, its structured 
   assert.equal(answerCause(400,{error:{type:'authentication_error'}}),'refused');
   assert.equal(answerCause(400,{error:{code:'insufficient_quota'}}),'no-credit');
   assert.equal(answerCause(408,body('timed out')),'unavailable');
-  assert.equal(answerCause(400,body('The model does not exist')),'unavailable');
+  assert.equal(answerCause(400,body('The model does not exist')),'unknown-model');
+  // Anthropic says a used-up account with HTTP 400 and the code of a wrong model name; only its
+  // sentence tells them apart (both wordings met live, the second on 28 December 2026).
+  const anthropic=message=>({error:{code:'invalid_request_error',type:'invalid_request_error',message}});
+  assert.equal(answerCause(400,anthropic('Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.')),'no-credit');
+  assert.equal(answerCause(400,anthropic('You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')),'busy');
+  assert.equal(answerCause(400,anthropic('You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')),'busy');
+  assert.equal(answerCause(400,anthropic('model: fictional-model')),'rejected');
+  assert.equal(answerCause(529,anthropic('Your credit balance is too low')),'unavailable','an outage stays an outage');
 });
 
 test('the cause of what the AI program printed is read from its status line and its own codes',()=>{
@@ -334,6 +346,8 @@ test('the cause of what the AI program printed is read from its status line and 
   assert.equal(diagnosticCause('AuthenticationError: token expired'),'refused');
   assert.equal(diagnosticCause('Context length exceeded: 413,274 tokens. Cannot compress further.'),null,'a context limit is its own kind of problem');
   assert.equal(diagnosticCause('the process failed for no named reason'),'unavailable');
+  assert.equal(diagnosticCause("Error code: 400 - {'error': {'message': 'Your credit balance is too low to access the Anthropic API.'}}"),'no-credit');
+  assert.equal(diagnosticCause("Error code: 400 - {'error': {'message': 'You have reached your specified workspace API usage limits.'}}"),'busy');
 });
 
 test('a route that wrapped the provider\'s raw words in its own text is still worded by the module',()=>{
@@ -342,7 +356,7 @@ test('a route that wrapped the provider\'s raw words in its own text is still wo
   // (#861 review C2): the wrapped wording, the status number and the key never reach the person.
   const wrapped=plainAIError(new Error('raw provider said: Model provider failed with HTTP 401: Incorrect API key provided: '+KEY));
   assert.equal(wrapped.message,AI_REFUSED);assert.equal(wrapped.message.includes(KEY),false);
-  const outage=plainAIError(new Error('provider wording: HTTP 502 Bad Gateway'));assert.equal(outage.message,AI_UNREACHABLE);
+  const outage=plainAIError(new Error('raw provider said: Model provider failed with HTTP 502 Bad Gateway'));assert.equal(outage.message,AI_UNREACHABLE);
   // A reset leg: the boundary's own network-error wording carries the AI's address, so a route
   // that wraps it says the sentence alone, and the address never reaches the person (#861).
   const reset=plainAIError(new Error('raw provider said: The AI at 127.0.0.1:57000 could not be reached. Check that this computer is online and that the AI\'s address in Settings is right.'));
@@ -358,7 +372,9 @@ test('a route that wrapped the provider\'s raw words in its own text is still wo
   // Settings' connection tests pick their own sentence from the cause and the status the boundary
   // attached (#861 review R6): a plain 4xx, the wrong model name, says what to check.
   const settings=connectionTestError(Object.assign(new Error('Model provider failed with HTTP 400: The model fictional-model does not exist'),{aiStatus:400}));
-  assert.equal(settings.message,AI_REQUEST_REJECTED);
+  assert.equal(settings.message,AI_UNKNOWN_MODEL);
+  const limit=connectionTestError(Object.assign(new Error('Model provider failed with HTTP 400: You have reached your specified workspace API usage limits.'),{aiCause:'busy',aiStatus:400}));
+  assert.equal(limit.message,AI_REQUEST_LIMITED,'a used-up limit is never told to check the model name');
 });
 
 test('Test and connect gives up on an AI that never answers within its short budget and says so',async t=>{
@@ -372,4 +388,31 @@ test('Test and connect gives up on an AI that never answers within its short bud
     assert.equal(answer.status,400,route);
     assert.equal(JSON.parse(answer.text).error,AI_STALLED,route);
   }
+});
+
+// 28 December 2026. ONE list of answers, read by this test and by test/addon-model-python.py, so the
+// JavaScript function and the Python table cannot drift apart.
+test('every answer in the shared list has the cause it names',()=>{
+  const cases=JSON.parse(fs.readFileSync(new URL('./fixtures/ai-answer-cases.json',import.meta.url),'utf8'));
+  assert.ok(cases.length>=20);
+  for(const {status,body,cause,note} of cases)assert.equal(answerCause(status,body),cause,note+' (HTTP '+status+')');
+});
+
+test('another service\'s failure is never blamed on the AI key',()=>{
+  // The raw words of services that are not the AI. Until 28 December 2026 any text with "HTTP 4xx"
+  // in it read as "Your AI key or sign-in was refused".
+  for(const message of ['Connector failed with HTTP 401','Posting connector returned HTTP 403','Media transfer failed with HTTP 401','ElevenLabs refused it (HTTP 401). ElevenLabs says: invalid_api_key','Source returned HTTP 402','Open Food Facts did not answer (HTTP 429). Try again later.']){
+    const error=new Error(message);
+    assert.equal(plainAIError(error),error,message);
+    assert.equal(connectionTestError(error),error,message);
+  }
+  // The AI program's own wrapper words and an error that carries its cause are still worded.
+  assert.equal(plainAIError(new Error('Model provider failed with HTTP 401: x')).message,AI_REFUSED);
+  assert.equal(plainAIError(Object.assign(new Error('x'),{aiCause:'forbidden'})).message,AI_FORBIDDEN);
+});
+
+test('a request the service answered and refused is never said to be unreachable',()=>{
+  const rejected=plainAIError(Object.assign(new Error('Model provider failed with HTTP 400: nope'),{aiCause:answerCause(400,{detail:'nope'}),aiStatus:400}));
+  assert.equal(rejected.message,AI_REJECTED);assert.doesNotMatch(rejected.message,/online|reached/);
+  assert.equal(connectionTestError(Object.assign(new Error('x'),{aiCause:'too-long',aiStatus:413})).message,AI_TOO_LONG);
 });

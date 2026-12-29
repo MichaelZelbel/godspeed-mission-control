@@ -41,3 +41,27 @@ it('keeps which tree sections are open in this browser only, never in the notebo
  await vi.advanceTimersByTimeAsync(300);
  expect(queries.filter(q=>q.operation==='upsert')).toHaveLength(0);
 });
+
+it('keeps the text of an unsaved note in this browser only, and drops what older versions saved of it',async()=>{
+ // 4,360 of the 4,494 versions of one notebook's preferences were the draft of a note, one write per pause in typing.
+ vi.stubGlobal('fetch',vi.fn(async(_url:string,init:any)=>{
+  const body=JSON.parse(init.body);queries.push(body);
+  const data=body.operation==='upsert'?[{_hash:'h2'}]:[{preferences:{'theme-mode':'dark','godspeed:unsaved-note:abc':'{"content":"typed"}'},_hash:'h1'}];
+  return new Response(JSON.stringify({data}),{status:200});
+ }));
+ const {hydrateFilePreferences}=await import('./file-preferences');
+ await hydrateFilePreferences();
+ expect(localStorage.getItem('godspeed:unsaved-note:abc')).toBeNull();
+ vi.useFakeTimers();
+ localStorage.setItem('godspeed:unsaved-note:def','{"content":"more"}');
+ localStorage.removeItem('godspeed:unsaved-note:def');
+ await vi.advanceTimersByTimeAsync(300);
+ expect(queries.filter(q=>q.operation==='upsert')).toHaveLength(0);
+ localStorage.setItem('theme-mode','light');
+ await vi.advanceTimersByTimeAsync(300);
+ // (Storage's prototype still carries the hooks of the earlier tests' page copies, which save too.)
+ const saves=queries.filter(q=>q.operation==='upsert');
+ expect(saves.length).toBeGreaterThan(0);
+ expect(saves.every(q=>!JSON.stringify(q.values.preferences).includes('unsaved-note'))).toBe(true);
+ expect(saves.some(q=>JSON.stringify(q.values.preferences)===JSON.stringify({'theme-mode':'light'}))).toBe(true);
+});

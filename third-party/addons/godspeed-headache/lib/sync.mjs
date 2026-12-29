@@ -52,8 +52,17 @@ export const LIMITS = Object.freeze({
 const FAILED = new Set(["busy", "commit-failed", "push-failed"]);
 const LOST = new Error("The sync lock is no longer this sync's.");
 
+// Every git call here runs with nobody watching, so none may ask for anything. Git Credential Manager
+// opens a sign-in window when a credential is missing unless it is told not to (a push with no sign-in
+// showed one on a computer nobody sat at, 2026-11-03). Which credential is read does not change, only
+// the asking. The two names are replaced whatever case they were set in (Windows ignores case).
+export function gitEnv(extra) {
+  const env = { ...process.env, ...extra };
+  for (const k of Object.keys(env)) if (/^(GIT_TERMINAL_PROMPT|GCM_INTERACTIVE)$/i.test(k)) delete env[k];
+  return { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" };
+}
 const g = (mcDir, args, timeout = 60000, env) =>
-  spawnSync("git", ["-C", mcDir, ...args], { encoding: "utf8", timeout, windowsHide: true, env: env && { ...process.env, ...env } });
+  spawnSync("git", ["-C", mcDir, ...args], { encoding: "utf8", timeout, windowsHide: true, env: gitEnv(env) });
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const token = () => `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 // git prints these relative to the folder it ran in, or absolute (a linked worktree).

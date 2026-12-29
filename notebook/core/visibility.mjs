@@ -31,9 +31,15 @@ function mentions(people){
     const found=pattern.test(text);if(r._hash){if(seen.size>50000)seen.clear();seen.set(key,found);}return found;
   };
 }
-export function visibleRows(query,type){
-  return query.withSnapshot(()=>{
-  const rows=query.rows(type),hideSensitive=query.rows('mcp_preferences')[0]?.hide_sensitive_from_ai!==false;
+export function visibleRows(query,type){return visibleRowsOf(query,[type])[type];}
+// The visible rows of several kinds, by kind. Who and what is hidden is worked
+// out once for all of them: asked kind by kind, the nine kinds meaning search
+// covers copied every person, note and moment of the notebook nine times over
+// (28 December 2026).
+export function visibleRowsOf(notebook,types){
+  return notebook.withSnapshot(()=>{
+  const read=new Map(),query={rows:table=>{if(!read.has(table))read.set(table,notebook.rows(table));return read.get(table);}};
+  const hideSensitive=query.rows('mcp_preferences')[0]?.hide_sensitive_from_ai!==false;
   // A person merged into another (Menerio's merge, kept by the import) is not
   // a second person, and what is about them is as visible as the person they
   // went into. Until 7 October 2026 a merged person counted as hidden, so
@@ -55,14 +61,14 @@ export function visibleRows(query,type){
   const blockedCollections=new Set(query.rows('collections').filter(r=>r.ai_visibility==='hidden'||hideSensitive&&r.is_sensitive||r.visibility_scope==='private').map(r=>r.id));
   // A group's sensitivity is set on its About card (GroupDetail.tsx): normal, sensitive or private.
   const blockedGroups=new Set(query.rows('contact_groups').filter(r=>r.ai_visibility==='hidden'||r.sensitivity==='private'||hideSensitive&&(r.sensitivity==='sensitive'||r.is_sensitive)).map(r=>r.id));
-  const facts=['claims','fact_slots'].includes(type)?privateFacts(query):null;
-  return rows.filter(r=>r.ai_visibility!=='hidden'&&!(hideSensitive&&r.is_sensitive)&&r.visibility_scope!=='private'&&!blockedPeople.has(r.contact_id||r.person_id)&&!blockedNotes.has(r.note_id||r.source_note_id)&&!blockedMoments.has(r.moment_id)&&
+  const facts=types.some(type=>['claims','fact_slots'].includes(type))?privateFacts(query):null;
+  return Object.fromEntries(types.map(type=>[type,query.rows(type).filter(r=>r.ai_visibility!=='hidden'&&!(hideSensitive&&r.is_sensitive)&&r.visibility_scope!=='private'&&!blockedPeople.has(r.contact_id||r.person_id)&&!blockedNotes.has(r.note_id||r.source_note_id)&&!blockedMoments.has(r.moment_id)&&
     !blockedGoals.has(r.goal_id)&&!blockedCollections.has(r.collection_id)&&!blockedGroups.has(r.group_id)&&!(type==='contact_groups'&&(blockedGroups.has(r.id)||blockedGroups.has(r.parent_group_id)))&&
     !(type==='claims'&&facts.claim(r))&&!(type==='fact_slots'&&facts.slot(r))&&
     !(type==='contacts'&&(blockedPeople.has(r.id)||duplicates.has(r.id)))&&!(type==='entities'&&blockedEntities.has(r.id))&&!(type==='notes'&&blockedNotes.has(r.id))&&!(type==='moments'&&blockedMoments.has(r.id))&&
     !((r.subject_type==='contact'||r.subject_kind==='contact')&&blockedPeople.has(r.subject_id))&&!((r.subject_type==='entity'||r.subject_kind==='entity')&&blockedEntities.has(r.subject_id))&&
     !(type==='world_entities'&&((r.kind==='person'&&blockedPeople.has(r.id))||(r.kind!=='person'&&blockedEntities.has(r.id))))&&
-    !(r.source_type==='contact'&&blockedPeople.has(r.source_id))&&!(r.target_type==='contact'&&blockedPeople.has(r.target_id))&&!(r.source_type==='entity'&&blockedEntities.has(r.source_id))&&!(r.target_type==='entity'&&blockedEntities.has(r.target_id)));
+    !(r.source_type==='contact'&&blockedPeople.has(r.source_id))&&!(r.target_type==='contact'&&blockedPeople.has(r.target_id))&&!(r.source_type==='entity'&&blockedEntities.has(r.source_id))&&!(r.target_type==='entity'&&blockedEntities.has(r.target_id)))]));
   });
 }
-export function knowledgeContext(query){return query.withSnapshot(()=>{const types=['contacts','entities','world_claims','moments','collections','collection_items','contact_groups','contact_group_memberships','contact_topics','media_analysis','action_items','agent_instructions'];return Object.fromEntries(types.map(type=>[type,visibleRows(query,type)]));});}
+export function knowledgeContext(query){return visibleRowsOf(query,['contacts','entities','world_claims','moments','collections','collection_items','contact_groups','contact_group_memberships','contact_topics','media_analysis','action_items','agent_instructions']);}

@@ -1,5 +1,8 @@
+import {localRequest} from '@/lib/local-request';
 import {useEffect,useId,useRef,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
+import {useRefillWhileClean} from '@/hooks/useRefillWhileClean';
+import {LoadProblem} from './LoadProblem';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {AlertDialog,AlertDialogAction,AlertDialogCancel,AlertDialogContent,AlertDialogDescription,AlertDialogFooter,AlertDialogHeader,AlertDialogTitle,AlertDialogTrigger} from '@/components/ui/alert-dialog';
@@ -19,7 +22,7 @@ import {MODEL_LIST_RETRY,MODEL_LIST_UNAVAILABLE} from './chat-options.mjs';
 type Check={at:string;ok:boolean;reply?:string;error?:string;backup?:{ok:boolean;error?:string;model?:string}};
 export type RoutineAI={available:boolean;provider?:string|null;model?:string|null;base_url?:string|null;source?:'settings'|'hermes'|'none';key?:boolean|null;check?:Check|null};
 type SavedProvider=|{configured:false;key:false}|{configured:true;url:string;model:string;key:boolean};
-async function call(route:string,body?:unknown){const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw new Error(data.error);return data;}
+const call=localRequest;
 export const routineAIStatus=()=>call('routine-ai') as Promise<RoutineAI>;
 function providerResponse(value:unknown):SavedProvider{
   if(!value||typeof value!=='object')throw new Error(AI_CONNECTION_UNREADABLE_STATUS);
@@ -64,13 +67,17 @@ export function spendGuardResponse(value:unknown):SpendGuard{
 }
 export function SpendGuardSettings(){
   const query=useQuery({queryKey:['spend-guard'],queryFn:async()=>spendGuardResponse(await call('spend-guard'))});
-  const [enabled,setEnabled]=useState(true),[daily,setDaily]=useState('2'),[low,setLow]=useState('5'),[saving,setSaving]=useState(false),[message,setMessage]=useState('');
-  useEffect(()=>{if(!query.data)return;setEnabled(query.data.enabled);setDaily(String(query.data.daily_limit));setLow(String(query.data.low_balance));},[query.data]);
-  const save=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setMessage('');try{const data=await call('spend-guard',{enabled,daily_limit:Number(daily),low_balance:Number(low)});query.refetch();setMessage(data.enabled?'Saved. OpenRouter spending protection is on.':'Saved. OpenRouter spending protection is off.');}catch(error:any){setMessage(error.message);}finally{setSaving(false);}};
+  const [saving,setSaving]=useState(false),[message,setMessage]=useState('');
+  // Filled from the server only while nothing was typed here (28 December 2026): a background read used to put the old numbers back.
+  const form=useRefillWhileClean<SpendGuard,{enabled:boolean;daily:string;low:string}>(query.data,d=>({enabled:d.enabled,daily:String(d.daily_limit),low:String(d.low_balance)}));
+  const enabled=form.draft?.enabled??true,daily=form.draft?.daily??'2',low=form.draft?.low??'5';
+  const setEnabled=(value:boolean)=>form.setDraft(previous=>({...(previous??{daily,low}),enabled:value})),setDaily=(value:string)=>form.setDraft(previous=>({...(previous??{enabled,low}),daily:value})),setLow=(value:string)=>form.setDraft(previous=>({...(previous??{enabled,daily}),low:value}));
+  const save=async(e:React.FormEvent)=>{e.preventDefault();setSaving(true);setMessage('');try{const data=await call('spend-guard',{enabled,daily_limit:Number(daily),low_balance:Number(low)});form.commit({enabled,daily,low});query.refetch();setMessage(data.enabled?'Saved. OpenRouter spending protection is on.':'Saved. OpenRouter spending protection is off.');}catch(error:any){setMessage(error.message);}finally{setSaving(false);}};
   return <form id="spend-guard" className="border-t pt-4 space-y-3" onSubmit={save} aria-label="OpenRouter spending protection">
     <h3 className="text-lg">OpenRouter spending protection</h3>
     <p>Godspeed checks daily spending and remaining credit once an hour. It never changes your OpenRouter limits.</p>
     {query.data&&<p role="status">{query.data.provider_message}</p>}
+    <LoadProblem what="The spending protection settings" query={query}/>
     <label className="flex gap-2"><input type="checkbox" checked={enabled} disabled={!query.data} onChange={e=>setEnabled(e.target.checked)}/>Check OpenRouter spending</label>
     <label className="block">Tell me when today's spending is above (USD)<Input type="number" min="0" step="0.01" disabled={!query.data} value={daily} onChange={e=>setDaily(e.target.value)}/></label>
     <label className="block">Tell me when remaining credit is below (USD)<Input type="number" min="0" step="0.01" disabled={!query.data} value={low} onChange={e=>setLow(e.target.value)}/></label>
@@ -175,7 +182,7 @@ export function ConnectAI(){
     {/* #945: while the saved file cannot be read (the refetch fails), react-query keeps the last
     good data, so "configured" alone would keep saying a connected AI answers the chat while the
     notice below says the file cannot be read. The two must agree. */}
-    {status.isLoading?<p role="status">Reading which AI your routines use…</p>:<RoutineAIState status={data} checking={checking} onCheck={check} connected={!saved.error&&!!saved.data?.configured}/>}
+    {status.isLoading?<p role="status">Reading which AI your routines use…</p>:status.isError?<LoadProblem what="Which AI your routines use" query={status}/>:<RoutineAIState status={data} checking={checking} onCheck={check} connected={!saved.error&&!!saved.data?.configured}/>}
     {modelListUnavailable(modelList)&&<p role="status" data-chat-ai-state="models-unavailable">{MODEL_LIST_UNAVAILABLE} {MODEL_LIST_RETRY}</p>}
     {saved.error?<div className="space-y-3"><p role="alert" className="text-red-500">{AI_CONNECTION_UNREADABLE_STATUS} The form is unavailable so it cannot be overwritten. Remove it to connect one again.</p>{removeControl}{error&&<p role="alert" className="text-red-500">{error}</p>}</div>:saved.isLoading?<p role="status">Reading your saved AI connection…</p>:<form className="space-y-3" onSubmit={submit}>
       <p>Connect the AI account you pay for. The key stays on this device and never goes into your notes.</p>
@@ -234,7 +241,7 @@ export function BackupAI(){
   return <div className="border-t pt-4 space-y-3" role="group" aria-labelledby="backup-ai-title">
     <h3 id="backup-ai-title" className="text-lg">Backup AI</h3>
     <p>A second AI that steps in only when your main AI fails, for example during an outage or when its usage limit is reached. It answers only that one request; the next one tries your main AI first again. Godspeed never adds one by itself.</p>
-    {status.isLoading?<p role="status">Reading your backup AI…</p>:<BackupState status={status.data} removing={removing} onRemove={remove}/>}
+    {status.isLoading?<p role="status">Reading your backup AI…</p>:status.isError?<LoadProblem what="Your backup AI" query={status}/>:<BackupState status={status.data} removing={removing} onRemove={remove}/>}
     <form className="space-y-3" onSubmit={submit} aria-label="Connect a backup AI">
       <p>{status.data?.configured?'Connect another one in its place, the same ways as your main AI:':'Connect one the same ways as your main AI:'}</p>
       <div><label className="block" htmlFor={id+'service'}>Backup AI service</label>

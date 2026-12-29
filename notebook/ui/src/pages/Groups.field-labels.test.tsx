@@ -37,6 +37,7 @@ vi.mock("@/hooks/useGroups", () => {
   const mutation = () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false });
   return {
     useGroups: () => ({ data: [], isLoading: false, isError: false, isSuccess: true, refetch: vi.fn() }),
+    useTrashedGroups: () => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() }),
     useGroup: () => ({ data: group, isLoading: false, isError: false, refetch: vi.fn() }),
     useCreateGroup: mutation, useUpdateGroup: mutation, useArchiveGroup: mutation, useTrashGroup: mutation, useRestoreGroup: mutation,
   };

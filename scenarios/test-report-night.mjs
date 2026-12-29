@@ -1,15 +1,19 @@
 // node --test scenarios/test-report-night.mjs
 // report-night.mjs against a stand-in for GitHub: a local server that keeps the calls it receives.
+import { AI_REQUEST_LIMITED, AI_REQUEST_REJECTED, CONNECT_NO_CREDIT, KEY_REFUSED } from '../notebook/core/no-ai.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { catalogRows } from './scenario-verdict.mjs';
+import { jobNames } from './report-night.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./report-night.mjs', import.meta.url));
 const WORKFLOW = fileURLToPath(new URL('../.github/workflows/scenarios.yml', import.meta.url));
 const DRAFT = fileURLToPath(new URL('../.github/workflow-drafts/scenarios.yml', import.meta.url));
+const DISPLAY = jobNames(readFileSync(WORKFLOW, 'utf8'));
 const PICKER = fileURLToPath(new URL('./pick-scenarios.sh', import.meta.url));
 
 function workflowJobs(draft) {
@@ -110,6 +114,44 @@ test('a failed scenario with no issue opens one', async () => {
   assert.match(c.body, /FAIL voice: no sound came back/);
   assert.doesNotMatch(c.body, /02:41:00/);
   assert.equal(r.comments.length, 0);
+});
+
+test("an issue quotes the scenario's own FAIL line, also when GitHub's clean-up pushed it out of the last lines", async () => {
+  const cleanUp = Array.from({ length: 40 }, (_, i) => `clean-up line ${i}`).join('\n');
+  const r = await night('voice=failure', {
+    jobs: [{ id: 5, name: DISPLAY.voice, conclusion: 'failure' }],
+    logs: { [DISPLAY.voice]: `2026-11-03T02:41:00.0000000Z FAIL voice: no sound came back\n${cleanUp}\n` },
+  });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.created[0].body.body, /```\nFAIL voice: no sound came back\n/);
+});
+
+const AI = "The scenarios' own AI account does not answer";
+const refused = (name, sentence) => ({ [DISPLAY[name]]: `FAIL ${name}: Settings on the server refused the model m at https://ai.example/v1: {"error":"${sentence}"}\n` });
+
+test('scenarios stopped by the tests\' own AI account share one issue, and a real failure keeps its own', async () => {
+  const r = await night('voice=failure plain-yes=failure what-was-that=failure late-reminder-file=failure', {
+    jobs: ['voice', 'plain-yes', 'what-was-that', 'late-reminder-file'].map((name, i) => ({ id: 5 + i, name: DISPLAY[name], conclusion: 'failure' })),
+    logs: { ...refused('voice', AI_REQUEST_LIMITED), ...refused('plain-yes', CONNECT_NO_CREDIT), ...refused('what-was-that', KEY_REFUSED), [DISPLAY['late-reminder-file']]: 'FAIL late-reminder-file: it was late\n' },
+  });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.created.map((c) => c.body.title).sort(), [T('late-reminder-file'), AI].sort());
+  const shared = r.created.find((c) => c.body.title === AI).body;
+  assert.match(shared.body, /3 scenario\(s\)/);
+  assert.deepEqual(shared.labels, ['bug', 'scenario-failure']);
+});
+
+test('a wrong model name is a failure of its own, not the account', async () => {
+  const r = await night('voice=failure', { jobs: [{ id: 5, name: DISPLAY.voice, conclusion: 'failure' }], logs: refused('voice', AI_REQUEST_REJECTED) });
+  assert.deepEqual(r.created.map((c) => c.body.title), [T('voice')]);
+});
+
+test("the shared AI account issue takes the next night, and closes on the first run without it", async () => {
+  const still = await night('voice=failure', { openIssues: [{ number: 12, title: AI }], jobs: [{ id: 5, name: DISPLAY.voice, conclusion: 'failure' }], logs: refused('voice', AI_REQUEST_LIMITED) });
+  assert.equal(still.created.length, 0);
+  assert.deepEqual(still.comments.map((c) => c.path), ['/issues/12/comments']);
+  const over = await night('voice=success', { openIssues: [{ number: 12, title: AI }] });
+  assert.deepEqual(over.patches.map((p) => p.path), ['/issues/12']);
 });
 
 test('a pooled failure reports its exact scenario verdict before a shared job log', async () => {

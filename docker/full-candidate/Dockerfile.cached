@@ -1,8 +1,9 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 USER root
-COPY --chown=hermes:hermes . /opt/godspeed/kit/
-RUN test "$(node --version)" = "v22.19.0" && chmod 755 /opt/godspeed/kit/docker/full-candidate/entrypoint.sh
+# Root-owned, readable by hermes: see Dockerfile (the entrypoint and setup-code.mjs run as root).
+COPY --chown=root:root . /opt/godspeed/kit/
+RUN test "$(node --version)" = "v22.19.0" && chmod -R go-w,a+rX /opt/godspeed/kit && chmod 755 /opt/godspeed/kit/docker/full-candidate/entrypoint.sh
 # The init Dockerfile puts in, for a base built before it did (Dockerfile says why).
 RUN [ -x /usr/local/sbin/tini-static ] || { curl -fsSLo /usr/local/sbin/tini-static https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 \
  && echo 'c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee  /usr/local/sbin/tini-static' | sha256sum -c - \

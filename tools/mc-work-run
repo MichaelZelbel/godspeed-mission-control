@@ -82,6 +82,10 @@ done
 # this said "mc-work is not installed" while it sat right beside it. cygpath exists only in the
 # shells of Windows, and the C:/ form it gives works in bash there too.
 winpath() { if [ -n "$1" ] && command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+# The few helpers the mc-* programs share live in mc-lib.sh, beside this program.
+MC_LIB="$(cd "$(dirname "$0")" && pwd)/mc-lib.sh"
+[ -r "$MC_LIB" ] || { echo "mc-work-run: mc-lib.sh is missing next to this program, so it cannot start. Install the kit again." >&2; exit 2; }
+. "$MC_LIB"
 looks_like_godspeed() { [ -d "${1:-}/rules" ] || [ -d "${1:-}/observations" ]; }
 if [ -z "$GODSPEED" ]; then GODSPEED="${GODSPEED_ROOT:-}"; fi
 if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
@@ -92,7 +96,7 @@ if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
   done
 fi
 if [ -z "$GODSPEED" ] && [ -r "$HOME/.godspeed/device.env" ]; then
-  GODSPEED="$(sed -n 's/^[[:space:]]*\(export[[:space:]]*\)\{0,1\}GODSPEED_DIR=//p' "$HOME/.godspeed/device.env" | tail -1 | tr -d '"'"'"' ' | tr -d '\r')"
+  GODSPEED="$(mc_env_value "$HOME/.godspeed/device.env" GODSPEED_DIR)"
 fi
 if [ -z "$GODSPEED" ] || ! looks_like_godspeed "$GODSPEED"; then
   echo "mc-work-run: I could not find your mission control. Run this inside it, or pass --godspeed /path/to/godspeed." >&2
@@ -165,6 +169,11 @@ NEXT_DRY=""; [ "$DRY" -eq 1 ] && NEXT_DRY="--dry-run"
 ORDER_IDS="$(reg work next --json $NEXT_DRY 2>/dev/null | "$NODE" -e "$ORDER_SCRIPT" "$ONLY")"
 RUNDIR_TOUCHED="$(mktemp 2>/dev/null || echo "/tmp/mc-work-touched-$$")"
 : > "$RUNDIR_TOUCHED"
+# Where the folder stood when this run began. What reaches the folder from a git sync while the run
+# goes on (2026-12-27: a sync added two files, the run saved them as deleted) is told apart from
+# what an item did by comparing against this commit at save time.
+RUN_BASE=""
+[ -d "$GODSPEED/.git" ] && RUN_BASE="$(git -C "$GODSPEED" rev-parse -q --verify HEAD 2>/dev/null || true)"
 
 if [ -z "$ORDER_IDS" ]; then
   [ -n "$ONLY" ] && log "$ONLY is not runnable now (not planned, waiting on someone, outward, or under a lease)"
@@ -381,8 +390,10 @@ while IFS=$'\t' read -r ID KIND WHAT; do
   # else, and blocking every later pull on that machine (2026-09-19, 2026-09-20 and 2026-09-21,
   # three days running). So the folder's state is read before and after, and what THIS item
   # touched is added by name. What was already changed before it started is left alone.
+  # The state is read with -z: without it git writes a name with an umlaut (or a space) as a quoted
+  # escape, and the file was then looked for under a name it does not have and never saved.
   BEFORE_STATE=""
-  [ -d "$GODSPEED/.git" ] && BEFORE_STATE="$(git -C "$GODSPEED" status --porcelain --untracked-files=all 2>/dev/null | sort)"
+  [ -d "$GODSPEED/.git" ] && BEFORE_STATE="$(git -C "$GODSPEED" status --porcelain -z --no-renames --untracked-files=all 2>/dev/null | tr '\0' '\n' | sort)"
 
   bash "$RUNNER" work-item --godspeed "$GODSPEED" --cwd "$GODSPEED" --prompt-file "$ITEMDIR/prompt.txt" \
     --timeout "$ITEM_TIMEOUT" --out "$ITEMDIR/answer.txt" \
@@ -394,10 +405,10 @@ while IFS=$'\t' read -r ID KIND WHAT; do
     log "$ID kept $(find "$KEPT" -type f 2>/dev/null | wc -l | tr -d ' ') file(s) as they were before the repair, on this computer only, under .godspeed/repairs/$TODAY/$ID/"
   fi
   if [ -d "$GODSPEED/.git" ]; then
-    git -C "$GODSPEED" status --porcelain --untracked-files=all 2>/dev/null | sort > "$ITEMDIR/.after-state"
+    git -C "$GODSPEED" status --porcelain -z --no-renames --untracked-files=all 2>/dev/null | tr '\0' '\n' | sort > "$ITEMDIR/.after-state"
     printf '%s\n' "$BEFORE_STATE" | sort > "$ITEMDIR/.before-state"
     # lines that are new or different after the item: " M path", "?? path", "A  path" ...
-    comm -13 "$ITEMDIR/.before-state" "$ITEMDIR/.after-state" | cut -c4- | sed 's/^"//; s/"$//' \
+    comm -13 "$ITEMDIR/.before-state" "$ITEMDIR/.after-state" | cut -c4- \
       | grep -v -E '(^|/)\.env($|\.)|(^|/)secrets/|(^|/)\.godspeed/|\.(key|pem|p12|pfx)$|(^|/)node_modules/|\.log$' \
       >> "$RUNDIR_TOUCHED" 2>/dev/null || true
     rm -f "$ITEMDIR/.after-state" "$ITEMDIR/.before-state"
@@ -499,21 +510,55 @@ reg work check 2>/dev/null | grep -E '^PROBLEM' | sed 's/^/  /' || true
 # SAVE IT, if this mission control is a git repository. The register, the run records, the playbooks and any
 # file an item named are added by name; nothing else in the folder is swept up.
 if [ -d "$GODSPEED/.git" ] && command -v git >/dev/null 2>&1; then
-  for d in work goals forecasts attention research routines/work; do [ -e "$GODSPEED/$d" ] && git -C "$GODSPEED" add "$d" >/dev/null 2>&1; done
+  # NOTHING BUT THE RUN'S OWN CHANGES IS COMMITTED (2026-12-27). A sync can fast-forward the folder
+  # while the run goes on; "git add" on a path that is gone from disk but present in the index stages
+  # a deletion, and a plain "git commit" takes whatever else sits in the index. So a path is saved
+  # only if the sync did not touch it since the run began (its content at HEAD equals its content at
+  # the run's start), a deletion only if the path existed when the run began, and the commit names
+  # exactly the paths saved, so nothing another process staged comes along.
+  SAVE_LIST="$(mktemp 2>/dev/null || echo "/tmp/mc-work-save-$$")"
+  : > "$SAVE_LIST"
+  # save_path <path> [quiet]: stage one path if it is the run's own change; record it for the commit.
+  save_path() {
+    local f="$1" now base
+    now="$(git -C "$GODSPEED" rev-parse -q --verify "HEAD:$f" 2>/dev/null || true)"
+    if [ -n "$RUN_BASE" ]; then base="$(git -C "$GODSPEED" rev-parse -q --verify "$RUN_BASE:$f" 2>/dev/null || true)"; else base="$now"; fi
+    [ "$now" = "$base" ] || return 1               # the sync added or changed it during the run
+    if [ -e "$GODSPEED/$f" ] || [ -L "$GODSPEED/$f" ]; then
+      git -C "$GODSPEED" add -- "$f" >/dev/null 2>&1 || return 1
+    else
+      [ -n "$base" ] || return 1                   # never existed at the start: nothing to delete
+      git -C "$GODSPEED" rm -q --cached -- "$f" >/dev/null 2>&1 || return 1
+    fi
+    printf '%s\n' "$f" >> "$SAVE_LIST"
+  }
+  # The register's own folders: every changed path inside them, one by one.
+  for d in work goals forecasts attention research routines/work; do
+    [ -e "$GODSPEED/$d" ] || git -C "$GODSPEED" ls-files --error-unmatch -- "$d" >/dev/null 2>&1 || continue
+    git -C "$GODSPEED" status --porcelain --untracked-files=all -z -- "$d" 2>/dev/null | tr '\0' '\n' | cut -c4- \
+      | while IFS= read -r f; do [ -n "$f" ] && save_path "$f"; done
+  done
   # One name per line, read whole, so a space in a folder or file name stays part of the name.
   reg work files --verified-on "$TODAY" 2>/dev/null | while IFS= read -r f; do
-    [ -n "$f" ] && [ -f "$GODSPEED/$f" ] && git -C "$GODSPEED" add -- "$f" >/dev/null 2>&1
+    [ -n "$f" ] && [ -f "$GODSPEED/$f" ] && save_path "$f"
   done
   if [ -s "$RUNDIR_TOUCHED" ]; then
     sort -u "$RUNDIR_TOUCHED" | while IFS= read -r f; do
       [ -n "$f" ] || continue
-      git -C "$GODSPEED" add -- "$f" >/dev/null 2>&1 && log "saved with the run: $f"
+      save_path "$f" && log "saved with the run: $f"
     done
   fi
-  if ! git -C "$GODSPEED" diff --cached --quiet 2>/dev/null; then
-    git -C "$GODSPEED" commit -q -m "Work $TODAY: $DONE attempted, $VERIFIED verified" >/dev/null 2>&1 || true
+  if [ -s "$SAVE_LIST" ]; then
+    # --only semantics: commit exactly these paths, whatever else is staged stays out of it.
+    sort -u "$SAVE_LIST" | tr '\n' '\0' \
+      | xargs -0 git -C "$GODSPEED" commit -q -m "Work $TODAY: $DONE attempted, $VERIFIED verified" -- >/dev/null 2>&1 || true
     if git -C "$GODSPEED" remote get-url origin >/dev/null 2>&1; then
-      git -C "$GODSPEED" pull --rebase --autostash -q origin HEAD >/dev/null 2>&1 || git -C "$GODSPEED" rebase --abort >/dev/null 2>&1 || true
+      # A rebase, merge or cherry-pick the person is in the middle of is theirs: no pull into it, and never an abort of it.
+      if mc_git_busy "$GODSPEED"; then
+        log "a rebase, merge or cherry-pick is going on in this folder, so I did not pull; it is left as it is"
+      else
+        git -C "$GODSPEED" pull --rebase --autostash -q origin HEAD >/dev/null 2>&1 || { mc_git_busy "$GODSPEED" && git -C "$GODSPEED" rebase --abort >/dev/null 2>&1; } || true
+      fi
       PUSH_OUT="$(git -C "$GODSPEED" push -q origin HEAD 2>&1)" \
         || log "PUSH FAILED, so today's work exists on this machine only: $(printf '%s' "$PUSH_OUT" | grep -v '^$' | tail -3 | tr '\n' ' ' | cut -c1-300)"
     fi
@@ -521,7 +566,7 @@ if [ -d "$GODSPEED/.git" ] && command -v git >/dev/null 2>&1; then
 fi
 [ -n "$MISSING" ] && log "not on this computer:$MISSING"
 log "run end: $N taken, $DONE attempted, $VERIFIED verified"
-rm -f "$RUNDIR_TOUCHED" 2>/dev/null || true
+rm -f "$RUNDIR_TOUCHED" "${SAVE_LIST:-}" 2>/dev/null || true
 
 # AN ASSISTANT THAT DID NOT FINISH FAILS THE RUN (2026-10-11). Each such item was already recorded
 # as failed above, with its retry day; but the run itself ended with 0, so a schedule that runs

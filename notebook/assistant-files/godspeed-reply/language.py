@@ -12,6 +12,10 @@ and every message gets "en" or "de" (message_language):
 4. else the language set for the person (person_language),
 5. else English, every add-on's default.
 
+A message or reply in a third language (Spanish, French, ...) has no decision to agree with: it is_other_language
+and a reply to it is left as the model wrote it (before, its few shared words ("a", "no", "me") made it "en"
+and its answer was turned into English or German).
+
 A reply is judged against that decision with reply_language: by the default threshold when it is long
 enough, else by its few words as a message is, so a short wrong-language reply ("Gern geschehen!" to
 "Thanks") is translated too (the review of PR #516).
@@ -41,6 +45,19 @@ es mit von für auf zu zum zur im dass wie wo woran wann warum hat habe haben bi
 dich dir kein keine mein meine dein deine fertig heute bitte danke ja nein merkst jetzt nur wenn dann bei
 aus nach über kann können soll muss werden wird gerade heißt woher wieso welche alles klar heutiges heutige
 heutigen morgenbriefing tagesbriefing sie gern gerne geschehen""".split())
+# Words of other common languages (Spanish, French, Italian, Portuguese, Dutch) that are not words of
+# English or German, so a message or reply in one of them is told apart and left alone (see
+# is_other_language). Only plain function words and greetings; a word the English or German list has too
+# counts for neither side.
+OTHER = set("""de la le el los las un una unos unas del que y en por con para pero muy más mas también son está
+están estoy tengo tiene quiero puedo hola gracias buenos buenas días qué cómo cuándo dónde sí ya aquí esto esta
+este eso ese mi su nos te se lo al nada todo todos fue ser estar hacer tiempo gusta ahora porque cuando
+les des du une et est je tu il elle vous ils elles ne pas pour avec dans sur qui mais où très bonjour merci oui
+salut comment pourquoi quand suis ai mes ces ce ça être fait bonsoir
+di che sono gli nel della ma ciao grazie buongiorno stai molto anche
+um uma não sim obrigado obrigada olá bom você tudo mais isso estou
+het een ik je dat niet ze zijn voor met hij zij wij hallo bedankt goedemorgen""".split())
+OTHER_WORD = re.compile(r"[^\W\d_]+")
 GERMAN_LETTERS = re.compile(r"[äöüßÄÖÜ]")
 WORD = re.compile(r"[A-Za-zÄÖÜäöüß']+")
 URL = re.compile(r"https?://[^\s<>()\[\]]+|www\.[^\s<>()\[\]]+")
@@ -51,6 +68,16 @@ MEDIA = re.compile(r"^[ \t]*MEDIA:[^\n]*$", re.M)
 # reply. Its tag name is an English word ("done", "morning", "thanks"), so it must neither count as a
 # word of the reply nor be translated; the plugin's own pattern allows the same spaces.
 STICKER = re.compile(r"\[\[\s*sticker\s*:\s*[A-Za-z0-9_-]+\s*\]\]", re.I)
+
+
+def tool_command(path):
+    """What to start for a command file the notebook installs, or None when it is not there. On Windows a
+    file without an extension cannot be started, so its .cmd twin (written beside it) is the program; a
+    twin that is missing falls back to the plain file, as on every other system. One place for every
+    command this plugin runs (the model command, today's brief, the brief's options)."""
+    if os.name == "nt" and os.path.isfile(path + ".cmd"):
+        return path + ".cmd"
+    return path if os.path.isfile(path) else None
 
 
 def _plain(text, keep=()):
@@ -85,6 +112,20 @@ def language_of(text, least=MIN_SIGNALS):
     return None
 
 
+def is_other_language(text):
+    """True when the text is in a language this module does not handle (Spanish, French, ...): more of
+    its words are other languages' own function words than words the English and German lists hold
+    (a word both lists hold counts for neither). Such a text is left alone: it has no "en" or "de" to be
+    made to agree with. Names, numbers and short texts of listed words are never other (False)."""
+    if not isinstance(text, str):
+        return False
+    plain = _plain(text)
+    words = [w.lower() for w in OTHER_WORD.findall(plain)]
+    other = sum(w in OTHER and w not in ENGLISH and w not in GERMAN for w in words)
+    ours = sum(w in (ENGLISH | GERMAN) and w not in OTHER for w in [w.strip("'") for w in WORD.findall(plain)])
+    return other > 0 and other > ours
+
+
 REQUEST_VERB = re.compile(r"\b(?:answer|reply|respond|write|speak|say|tell|translate|talk|antworte\w*|schreib\w*|"
                           r"sag\w*|sprich\w*|übersetz\w*|rede\w*|bitte|please)\b", re.I)
 ASKED = {"de": re.compile(r"\b(?:in|into|to|auf)\s+(?:german|deutsch)\b|\bins\s+deutsche\b|\bdeutsch\s+bitte\b", re.I),
@@ -104,6 +145,8 @@ def reply_language(text):
     """"en", "de" or None for a draft reply: clearly one language by the default threshold, else, for a
     short reply ("Gern geschehen!", "Nein, zwei Tests sind fehlgeschlagen."), the language its few
     telling words agree on. Mixed words: None, so the reply goes out as it is."""
+    if is_other_language(text):
+        return None
     return language_of(text) or language_of(text, least=1)
 
 

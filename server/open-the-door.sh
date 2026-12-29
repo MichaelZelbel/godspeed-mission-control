@@ -32,7 +32,7 @@ KB_TAG="door"
 export KB_TAG
 # The same pin as server/install.sh's KB_PIN line (a full commit or a tag; the raw address takes
 # either), moved together with it.
-KB_PIN="5d5071eb5b26c148a4b25d7c77357c84f803aa50"
+KB_PIN="42c25fa5019a1e37ee518be89b511cf06f1bcf92"
 LIB_URL="https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/$KB_PIN/lib.sh"
 AI_USER="${AI_USER:-ai}"
 PORT=9119
@@ -106,21 +106,37 @@ SECRET="$(openssl rand -base64 32)"
 
 # The three lines Hermes' documentation names, written once. Existing values of
 # the same three names are replaced, everything else in the file is kept.
-touch "$ENV_FILE"
-sed -i '/^HERMES_DASHBOARD_BASIC_AUTH_\(USERNAME\|PASSWORD\|SECRET\)=/d' "$ENV_FILE"
-{
-  printf 'HERMES_DASHBOARD_BASIC_AUTH_USERNAME=%s\n' "$DOOR_USER"
-  printf 'HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=%s\n' "$DOOR_PASSWORD"
-  printf 'HERMES_DASHBOARD_BASIC_AUTH_SECRET=%s\n' "$SECRET"
-} >> "$ENV_FILE"
-chown "$AI_USER":"$AI_USER" "$ENV_FILE"
-chmod 600 "$ENV_FILE"
+#
+# WRITTEN BY THE ASSISTANT'S ACCOUNT, never by root. That account owns the folder, and a root that
+# touched, edited, chowned or chmodded a file there would follow a link the account had put at that
+# name (to /etc/shadow, say) and hand it over. The values reach the account on standard input,
+# never on a command line.
+door_write_env() {   # runs as the account; $1 env file; standard input: user, password, secret
+  local f="$1" u="" p="" sec=""
+  IFS= read -r u; IFS= read -r p; IFS= read -r sec
+  mkdir -p "$(dirname "$f")" && touch "$f" || return 1
+  chmod 600 "$f" || return 1
+  sed -i '/^HERMES_DASHBOARD_BASIC_AUTH_\(USERNAME\|PASSWORD\|SECRET\)=/d' "$f" || return 1
+  {
+    printf 'HERMES_DASHBOARD_BASIC_AUTH_USERNAME=%s\n' "$u"
+    printf 'HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=%s\n' "$p"
+    printf 'HERMES_DASHBOARD_BASIC_AUTH_SECRET=%s\n' "$sec"
+  } >> "$f"
+}
+declare -F kb_as_account_fed >/dev/null || die "the shared installer code at $KB_PIN is too old for this step (it has no kb_as_account_fed). Update this script and run it again."
+case "$DOOR_PASSWORD$DOOR_USER" in *$'\n'*) die "the username and the password must each fit on one line." ;; esac
+printf '%s\n%s\n%s\n' "$DOOR_USER" "$DOOR_PASSWORD" "$SECRET" \
+  | kb_as_account_fed "$AI_USER" 60 bash -c "$(declare -f door_write_env); door_write_env \"\$1\"" _ "$ENV_FILE" \
+  || die "could not write the door's login into $ENV_FILE as '$AI_USER'. Nothing was changed by root. If that file or its folder is a link, remove the link and run this again."
 ok "the door has a username and a password, kept in $ENV_FILE"
 
 # --- The web page, as a service -----------------------------------------------
 # `hermes dashboard` is the web page AND the backend the Hermes app connects to,
 # on one port. Bound to the private address, Hermes' own auth gate is on and
 # asks for the username and password above. Shaped like the author's own unit.
+# The unit has no EnvironmentFile line on purpose: systemd would read that file as
+# root, and the account can swap it for a link to a root-only file. Hermes loads
+# the account's own ~/.hermes/.env itself, as the account.
 say "Running Hermes' web page as a service on the private address"
 cat > /etc/systemd/system/hermes-dashboard.service <<UNIT
 [Unit]
@@ -135,7 +151,6 @@ Group=$AI_USER
 WorkingDirectory=$AI_HOME
 Environment=HOME=$AI_HOME
 Environment=PATH=$AI_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-EnvironmentFile=$ENV_FILE
 ExecStart=$HERMES_BIN dashboard --host $DOOR_HOST --port $PORT --no-open
 Restart=on-failure
 RestartSec=10

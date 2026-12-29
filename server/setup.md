@@ -110,11 +110,15 @@ telegram`, the morning brief's delivery and the watchdog's alerts their address 
 1. In Telegram, **BotFather**, `/newbot`, a display name and a username ending in `bot`; it
    answers with the token, `123456789:ABC...`. Check it: `curl -s
    https://api.telegram.org/bot<token>/getMe` answers `"ok":true` and the bot's username.
-2. Send the new bot any message from your own Telegram, then read your id from the bot's own
-   message log: `curl -s https://api.telegram.org/bot<token>/getUpdates` carries
-   `"from":{"id":<you>` and `"chat":{"id":<the chat>` (the same number for a private chat).
-   Do this while the gateway is not running: a running gateway holds that log and Telegram hands
-   it to one reader at a time (`systemctl stop hermes-gateway` first, `start` after).
+2. Make a one-time code (`head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'`), open
+   `https://t.me/<bot username>?start=<code>` on your own phone and press Start (or send the
+   bot `/start <code>`). Never rely on "the first message wins": anybody can find a bot by its
+   name. Then read your id from the bot's own message log: `curl -s
+   https://api.telegram.org/bot<token>/getUpdates`, in the message whose text is exactly
+   `/start <code>`: `"from":{"id":<you>` and `"chat":{"id":<the chat>` (the same number for a
+   private chat). Do this while the gateway is not running: a running gateway holds that log
+   and Telegram hands it to one reader at a time (`systemctl stop hermes-gateway` first,
+   `start` after).
 3. Three lines in `/home/ai/.hermes/.env` (mode 600, owned by `ai`):
 
 ```
@@ -129,20 +133,39 @@ step. Never paste the token anywhere else; `hermes send` and the watchdog reuse 
 
 ## 5. The folder's path first, then the gateway, as root
 
-Two commands, in this order, and the order is the point. The gateway copies
+Two steps, in this order, and the order is the point. The gateway copies
 `terminal.cwd` into its own environment once, when it starts, so the folder's
 path is written before the service exists:
 
 ```
 sudo -u ai -H /home/ai/.local/bin/hermes config set terminal.cwd /home/ai/godspeed
-sudo /home/ai/.local/bin/hermes gateway install --system --run-as-user ai --start-on-login --force
 ```
+
+Then the service. Root never starts Hermes: `ai` owns it and can change every
+file of it, so a Hermes started by root would run whatever `ai` left there. The
+shared installer code has the one careful way to do it: `ai` writes the text of
+the service file with Hermes' own generator, root checks that text line by line
+(only the settings Hermes writes, `User=ai`, programs only from `ai`'s home, no
+second command, no file output) and only then writes `/etc/systemd/system/hermes-gateway.service`
+itself. Paste this as root; the file it downloads is a tagged, unchangeable version
+of that code, kept in a file only root can write:
+
+```
+LIB=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/v2.21/lib.sh -o "$LIB"
+bash -c 'KB_TAG=setup; . "$1"; KB_HERMES_BIN=/home/ai/.local/bin/hermes kb_install_gateway ai' _ "$LIB"
+rm -f "$LIB"
+systemctl show hermes-gateway.service -p LoadState,ActiveState,SubState
+```
+
+It says in one sentence if it refused the text and changed nothing. `ActiveState=active`
+is running. Run it again whenever you like: the same text changes nothing. (Never
+`hermes gateway status` as root: that would start Hermes as root. As `ai` it is fine.)
 
 Hermes writes a better unit than you would by hand (it carries `HERMES_HOME`,
 `PATH`, its self-update flag, `WantedBy=multi-user.target`, and pins
 `WorkingDirectory` to its own home on purpose, because a movable folder
 crash-loops the unit before Python loads). It starts with the machine, no login
-and no lingering needed, and came back fourteen seconds after a reboot on the
+needed, and came back fourteen seconds after a reboot on the
 test server. One system gateway per machine: do not also install a user unit,
 or `hermes gateway status` reports the wrong one.
 
@@ -165,8 +188,8 @@ fixed tag, and you check its fingerprint before you run it. Do this before the w
 (section 9a), because the watchdog's AI lines are written to run through it.
 
 ```bash
-curl -fsSL -o /usr/local/sbin/agent-cage.sh https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/agent-cage-v1.0.2/agent-cage.sh
-echo "8b995b52a76220c94d9d8f25e9a406a0164e06c0a4da6cd0afd048353379bc9e  /usr/local/sbin/agent-cage.sh" | sha256sum -c -
+curl -fsSL -o /usr/local/sbin/agent-cage.sh https://raw.githubusercontent.com/MichaelZelbel/kit-bootstrap/agent-cage-v1.0.3/agent-cage.sh
+echo "2e3457ebe209f8dd0a5c44b32011dc2afc825082b7c9cce5d5afffa0e8f9606f  /usr/local/sbin/agent-cage.sh" | sha256sum -c -
 bash /usr/local/sbin/agent-cage.sh install
 bash /usr/local/sbin/agent-cage.sh watch-unit 'hermes-gateway*.service'
 bash /usr/local/sbin/agent-cage.sh watch-unit 'hermes-dashboard*.service'
@@ -215,8 +238,8 @@ repository's **Settings**, **Deploy keys** with write access, and
 ## 7. Wire the folder the way the laptop is wired
 
 ```
-git clone --depth 1 --branch v2.19 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
-KB_BRANCH=v2.19 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
+git clone --depth 1 --branch v2.21 https://github.com/MichaelZelbel/kit-bootstrap.git ~/.kit-bootstrap
+KB_BRANCH=v2.21 bash ~/.kit-bootstrap/setup-godspeed.sh --godspeed ~/godspeed --skip-prereqs --sources hermes
 ```
 
 This is the same script the laptop installer runs. It tops the folder up with
@@ -310,10 +333,9 @@ then `tailscale up` (prints a sign-in address), then `tailscale ip -4` for the p
 The three lines Hermes' documentation names, appended to `/home/ai/.hermes/.env` (mode 600,
 owned by `ai`): `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD`,
 `HERMES_DASHBOARD_BASIC_AUTH_SECRET` (`openssl rand -base64 32`). A unit
-`/etc/systemd/system/hermes-dashboard.service` with `User=ai`,
-`EnvironmentFile=/home/ai/.hermes/.env` and
+`/etc/systemd/system/hermes-dashboard.service` with `User=ai` and
 `ExecStart=/home/ai/.local/bin/hermes dashboard --host <private address> --port 9119 --no-open`,
-and the protections a service on a network address should have (`NoNewPrivileges=true`,
+and no `EnvironmentFile` line (systemd would read that file as root; Hermes loads `/home/ai/.hermes/.env` itself, as `ai`), and the protections a service on a network address should have (`NoNewPrivileges=true`,
 `ProtectSystem=full`, `ProtectHome=read-only` with `ReadWritePaths=/home/ai`, `PrivateTmp=true`,
 `ProtectKernelTunables=true`, `ProtectKernelModules=true`, `ProtectControlGroups=true`),
 enabled and started. And the check: `curl -s http://<private address>:9119/api/status` must

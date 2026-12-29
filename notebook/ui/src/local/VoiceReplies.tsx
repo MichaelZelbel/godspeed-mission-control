@@ -1,3 +1,4 @@
+import {localRequest} from '@/lib/local-request';
 import {useEffect,useState} from 'react';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Button} from '@/components/ui/button';
@@ -16,7 +17,7 @@ export type VoiceStatus={available:boolean;
   key?:boolean;chats?:{voice_only:number;all:number;off:number};auto_tts?:boolean|null;
   transcribe?:{service:'elevenlabs'|'local'|'hermes'|'unavailable';model?:string|null;provider?:string;words?:string|null};
   failing?:{since:string;error:string|null;at:string|null}|null;sample?:string};
-async function call(route:string,body?:unknown){const r=await fetch('/api/'+route,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const data=await r.json();if(!r.ok)throw new Error(data.error);return data;}
+const call=localRequest;
 const when=(at:string)=>showDate(at,'time');
 // eleven_v4_turbo first: it is the fastest of them and what a voice note gets unless another is picked.
 const MODELS=['eleven_v4_turbo','eleven_multilingual_v2','eleven_v3','eleven_flash_v2_5','eleven_turbo_v2_5'];

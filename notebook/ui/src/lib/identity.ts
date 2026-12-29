@@ -1,3 +1,4 @@
+import { askErrorMessage } from "./local-request";
 import { localDateISO, localTimeHM, parseInstant, showDate } from "./local-date";
 
 // The talk of the page that shows who the assistant is (lib/brain-page.ts) with the notebook
@@ -48,7 +49,12 @@ export type RemovedRule = { target: string; slug: string; title: string; line: s
 export class IdentityError extends Error { code?: string; constructor(message: string, code?: string) { super(message); this.code = code; } }
 
 async function call<T>(route: string, body?: unknown): Promise<T> {
-  const response = await fetch("/api/identity" + route, body === undefined ? { headers: { Accept: "application/json" } } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let response: Response;
+  try {
+    response = await fetch("/api/identity" + route, body === undefined ? { headers: { Accept: "application/json" } } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch (error) {
+    throw new IdentityError(askErrorMessage(error));
+  }
   let data: any = null;
   try { data = await response.json(); } catch { /* the message below says it */ }
   if (!response.ok) throw new IdentityError(data?.error || "The notebook did not answer. Try again in a moment.", data?.code);

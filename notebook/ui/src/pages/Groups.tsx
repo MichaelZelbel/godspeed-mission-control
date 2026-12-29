@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Progress } from "@/components/ui/progress";
-import { useCreateGroup, useGroups } from "@/hooks/useGroups";
+import { useCreateGroup, useGroups, useRestoreGroup, useTrashedGroups } from "@/hooks/useGroups";
 import { useAllMemberships } from "@/hooks/useGroupMemberships";
 import { GROUP_TEMPLATES, getTemplateById, instantiateTemplate, type GroupTemplate } from "@/lib/group-templates";
 import { showToast } from "@/lib/toast";
@@ -149,7 +149,7 @@ function NewGroupDialog() {
       <DialogTrigger asChild>
         <Button size="sm" className="gap-1.5"><Plus className="h-4 w-4" /> New Group</Button>
       </DialogTrigger>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-w-3xl" dirty={name.trim() !== "" || description.trim() !== ""}>
         <DialogHeader>
           <DialogTitle>{step === 1 ? "Choose a template" : "New Group"}</DialogTitle>
         </DialogHeader>
@@ -202,6 +202,8 @@ export default function Groups() {
   const { data: memberships = [] } = useAllMemberships();
   const [searchQuery, setSearchQuery] = useState("");
   const [filter, setFilter] = useState("active");
+  const trashed = useTrashedGroups(filter === "trash");
+  const restoreGroup = useRestoreGroup();
 
   const memberCountByGroup = useMemo(() => {
     const counts = new Map<string, number>();
@@ -243,10 +245,30 @@ export default function Groups() {
           <ToggleGroupItem value="active">Active</ToggleGroupItem>
           <ToggleGroupItem value="archived">Archived</ToggleGroupItem>
           <ToggleGroupItem value="all">All</ToggleGroupItem>
+          <ToggleGroupItem value="trash">Trash</ToggleGroupItem>
         </ToggleGroup>
       </div>
 
-      {isLoading ? (
+      {filter === "trash" ? (
+        trashed.isLoading ? (
+          <div className="flex items-center justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : trashed.isError ? (
+          <LoadErrorState title="Your trashed groups could not be loaded." onRetry={() => trashed.refetch()} />
+        ) : (trashed.data ?? []).length === 0 ? (
+          <Card><CardContent className="flex flex-col items-center justify-center py-14 text-center"><Users className="mb-3 h-8 w-8 text-muted-foreground" /><p className="font-medium">The trash is empty.</p></CardContent></Card>
+        ) : (
+          <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {(trashed.data ?? []).filter((group) => !searchQuery.trim() || group.name.toLowerCase().includes(searchQuery.trim().toLowerCase())).map((group) => (
+              <li key={group.id}>
+                <Card><CardContent className="flex items-center justify-between gap-3 p-4">
+                  <p className="min-w-0 truncate font-medium">{group.name}</p>
+                  <Button size="sm" variant="outline" className="min-h-11 shrink-0 sm:min-h-9" aria-label={`Bring back ${group.name}`} disabled={restoreGroup.isPending} onClick={() => restoreGroup.mutate(group.id, { onSuccess: () => showToast.success("Group brought back") })}>Bring back</Button>
+                </CardContent></Card>
+              </li>
+            ))}
+          </ul>
+        )
+      ) : isLoading ? (
         <div className="flex items-center justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
       ) : isError ? (
         // Not "No groups yet": that invited converting tags into groups that

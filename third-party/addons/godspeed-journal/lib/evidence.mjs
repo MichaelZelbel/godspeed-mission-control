@@ -23,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { localParts, minutesBetween } from "./clock.mjs";
+import { gitEnv } from "./sync.mjs";
 import { openTasks, RECENT_MINUTES } from "./tasks.mjs";
 import { T } from "./text.mjs";
 
@@ -142,7 +143,7 @@ function commitsSince(mcDir, since, timeoutMs) {
   // Half the budget at most: the prompt block has 5 seconds in the Hermes plugin, and the record
   // program needs the rest.
   const r = spawnSync("git", ["-C", mcDir, "log", `--since=${since}`, "--no-merges", "--format=%cI%x09%s"],
-    { encoding: "utf8", timeout: Math.min(timeoutMs / 2, 3000), windowsHide: true });
+    { encoding: "utf8", timeout: Math.min(timeoutMs / 2, 3000), windowsHide: true, env: gitEnv() });
   if (r.status !== 0 || !r.stdout) return [];
   return r.stdout.split(/\r?\n/).filter(Boolean).map((l) => {
     const i = l.indexOf("\t");

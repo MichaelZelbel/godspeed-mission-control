@@ -291,7 +291,7 @@ export default function Actions() {
             <DialogTrigger asChild>
               <Button size="sm" className="gap-1.5"><Plus className="h-4 w-4" /> Add Action</Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent dirty={form.content.trim() !== ""}>
               <DialogHeader>
                 <DialogTitle>New Action Item</DialogTitle>
               </DialogHeader>

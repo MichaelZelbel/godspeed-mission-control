@@ -7,6 +7,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import * as P from "./paths.mjs";
+import { gitEnv } from "./sync.mjs";
 import { loadSettings, saveSettings, settingsFile, validateSettings, DEFAULTS } from "./settings.mjs";
 
 const PKG = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,7 +17,7 @@ const ok = (m) => console.log(`✓ ${m}`);
 const warn = (m) => console.log(`! ${m}`);
 const say = (m) => console.log(`\n${m}`);
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: "utf8", shell: isWin, windowsHide: true, ...opts });
-const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false });
+const git = (mcDir, args) => run("git", ["-C", mcDir, ...args], { shell: false, env: gitEnv() });
 
 const HOOK_MATCH = "godspeed-headache";
 

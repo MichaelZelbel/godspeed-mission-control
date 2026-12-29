@@ -62,7 +62,12 @@ RUN rm -f /usr/local/bin/node
 COPY --from=frontend /usr/local/bin/node /usr/local/bin/node
 COPY . /opt/godspeed/kit/
 COPY --from=frontend /build/notebook/ui/dist /opt/godspeed/kit/notebook/ui/dist
-RUN chmod 755 /opt/godspeed/kit/docker/full-candidate/entrypoint.sh && chown -R hermes:hermes /opt/godspeed/kit
+# The kit belongs to root and the assistant's account (hermes) can read and run it, never change it.
+# The entrypoint and setup-code.mjs are run by root before it hands over to hermes; if hermes could
+# rewrite them, a fooled assistant would be root at the next start. (Until this change the whole kit
+# was handed to hermes, though nothing in it is written at run time: the base image never did.)
+RUN chown -R root:root /opt/godspeed/kit && chmod -R go-w,a+rX /opt/godspeed/kit \
+ && chmod 755 /opt/godspeed/kit/docker/full-candidate/entrypoint.sh
 ENV GODSPEED_WORKSPACE=/opt/data/full-candidate/workspace \
     GODSPEED_MEDIA_ROOT=/opt/data/full-candidate/media \
     GODSPEED_BIND=0.0.0.0 GODSPEED_PORT=47831 GODSPEED_LOCAL_PORT=47832 GODSPEED_DEVICE=vps \

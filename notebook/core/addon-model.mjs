@@ -86,6 +86,14 @@ function validEndpoint(provider){
 // A Python that could not start, or that answered "runtime" (Hermes did not load, so nothing was
 // asked yet), hands the request to the next one of the same Hermes; any other answer is final, so
 // no request is ever sent twice. onLoaded hears which Python loaded Hermes.
+// What a person reads for each fixed word the helper answers with (assistant-files/addon-model.py reason()).
+const FAILED_SAYING={
+ limit:'The AI account reached a usage limit. It answers again once the limit resets.',
+ 'sign-in':'The AI account needs to be signed in again, or its key was refused.',
+ 'no-credit':'The AI account has no credit left. Add credit with the AI service, then try again.',
+ rejected:'The AI service did not accept the request. Try again. If it keeps failing, check the model in Settings, Your AI.',
+ model:'The selected Godspeed model could not answer. Check its connection and usage allowance.',
+};
 export async function runHermesHelper({connection,root,request,deadline,signal,spawnProcess,onLoaded=()=>{}}){
  const {descriptor}=connection,candidates=connection.candidates||[{python:connection.python,sourceRoot:connection.sourceRoot}];
  const invalid=()=>Error('The Godspeed model connection returned an invalid answer');
@@ -100,7 +108,7 @@ export async function runHermesHelper({connection,root,request,deadline,signal,s
   if(!parsed||typeof parsed!=='object')throw invalid();
   if(parsed.reason==='runtime'){why=why||missingModule(parsed.missing);continue;}
   rememberPython(connection,python);onLoaded(python);
-  if(result.code||parsed.error)throw Object.assign(Error(parsed.reason==='limit'?'The AI account reached a usage limit. It answers again once the limit resets.':parsed.reason==='sign-in'?'The AI account needs to be signed in again, or its key was refused.':'The selected Godspeed model could not answer. Check its connection and usage allowance.'),{reason:parsed.reason||'model',loaded:true});
+  if(result.code||parsed.error)throw Object.assign(Error(Object.hasOwn(FAILED_SAYING,parsed.reason)?FAILED_SAYING[parsed.reason]:FAILED_SAYING.model),{reason:parsed.reason||'model',loaded:true});
   if(typeof parsed.provider!=='string'||typeof parsed.model!=='string'||(!request.describe&&(typeof parsed.text!=='string'||!parsed.text.trim())))throw invalid();
   return parsed;
  }

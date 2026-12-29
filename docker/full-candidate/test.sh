@@ -19,12 +19,15 @@ GODSPEED_VERIFY_SETUP_CODE=$(openssl rand -hex 32)
 docker network create "$network" >/dev/null
 docker volume create "$volume" >/dev/null
 # Fixture scripts run here, and backup tests need 256 MiB free after earlier fixtures accumulate.
-docker run -d --name "$name" --network "$network" --memory=2g --cpus=2 \
+# The folder is memory and counts towards --memory. 1 GB of 2 GB was used up on 28 December 2026: a backup
+# test on main missed its 256 MiB by a hair and no image was published. 2 GB of 3 GB leaves the programs
+# the same 1 GB as before.
+docker run -d --name "$name" --network "$network" --memory=3g --cpus=2 \
   --label com.docker.compose.project=godspeed-mission-control --label com.docker.compose.service=godspeed \
   --label com.docker.compose.config-hash=addon-model-verification \
   --label com.docker.compose.container-number=1 --label com.docker.compose.oneoff=False \
   --mount "type=volume,src=$volume,dst=/opt/data/full-candidate" \
-  --tmpfs "$SERVER_TEST_SCRATCH:rw,exec,size=1g,mode=1777" \
+  --tmpfs "$SERVER_TEST_SCRATCH:rw,exec,size=2g,mode=1777" \
   -e "GODSPEED_ACCESS_TOKEN=$GODSPEED_VERIFY_SETUP_CODE" -e GODSPEED_TELEGRAM_API=http://127.0.0.1:8081 \
   -e GODSPEED_PROMPT_HARVEST_FIRST=3 -e GODSPEED_PROMPT_HARVEST_EVERY=5 "$image" >/dev/null
 for attempt in $(seq 1 90); do

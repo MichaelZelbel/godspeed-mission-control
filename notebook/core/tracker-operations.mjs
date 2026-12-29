@@ -1,7 +1,7 @@
 // The tracker operations (D-321), one path for the notebook's chat, MCP and the
 // Telegram bot: personalOperation hands these types here. The rules they share
 // are in trackers.mjs; this file reads and writes.
-import {norm,own,userFields,card,trackers,findTracker,entries,trackerStatus,proposalState,dayOf,whenFor,schemaFor,entryData,holdQuestion,createdReply,instantReply,fmt,unitOf,longDay,entryOn,existingTalk,setUpOnPurpose,entryWords,talkExists,talkWords,talksOf,cardWithTalks,talksWords,assertInstead} from './trackers.mjs';
+import {norm,own,userFields,card,trackers,findTracker,entries,trackerStatus,proposalState,dayOf,whenFor,schemaFor,entryData,numberHint,holdQuestion,createdReply,instantReply,fmt,unitOf,longDay,entryOn,existingTalk,setUpOnPurpose,entryWords,talkExists,talkWords,talksOf,cardWithTalks,talksWords,assertInstead} from './trackers.mjs';
 import {now as clockNow,addDays} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {visibleRows} from './visibility.mjs';
 import {habitTrackerList,habitOperation,isHabitRef,findHabits,habitTalkOperation} from './habit-trackers.mjs';
@@ -69,7 +69,7 @@ export function trackerOperation(domains,raw){
   const counting=!userFields(field_schema).length;
   // Set up on purpose ("I want to track my sleep: hours, and quality from 1 to 5"), nothing has
   // happened yet: no entry is held, unless they gave one.
-  const entry=has(input)||counting&&!setUpOnPurpose(input)?{when:whenFor({on:input.on,at:input.at,cadence},now,zone),data:entryData(shape,input)}:null;
+  const entry=has(input)||counting&&!setUpOnPurpose(input)?{when:whenFor({on:input.on,at:input.at,cadence},now,zone),data:entryData(shape,input,numberHint(store,null))}:null;
   // An earlier open question for the same name is replaced by this one; it is
   // named here rather than changed (proposalState in trackers.mjs).
   const replaces=store.list('tracker_proposals').filter(o=>norm(o.name)===norm(name)&&proposalState(store,o,now)==='pending').map(o=>o.id);
@@ -104,7 +104,7 @@ export function trackerOperation(domains,raw){
   // A count held for "track sleep" does not fit columns that take numbers ("yes, with hours and
   // quality"): the tracker starts empty, as one set up on purpose does.
   const fits=p?.entry&&!(!Object.keys(p.entry.data||{}).some(k=>k!=='note')&&field_schema.some(f=>f.type==='number'));
-  if(fits){const {note,...data}=p.entry.data;held={when:cadence===p.cadence?p.entry.when:whenFor({on:p.entry.when.slice(0,10),cadence},new Date(p.created_at),zone),data:entryData({name,field_schema},{data,note})};}
+  if(fits){const {note,...data}=p.entry.data;held={when:cadence===p.cadence?p.entry.when:whenFor({on:p.entry.when.slice(0,10),cadence},new Date(p.created_at),zone),data:entryData({name,field_schema},{data,note},numberHint(store,null))};}
   const collection=query.execute({table:'collections',operation:'insert',values:{name,icon:'📈',description:'Tracker',visibility:'personal',field_schema,tracker:{names:[name],cadence,talks:talk?[talk]:[],specialist:null,...(p?{proposal_id:p.id}:{})}}}).data[0];
   const entry=held?query.execute({table:'collection_items',operation:'insert',values:{collection_id:collection.id,data:{when:held.when,...held.data}}}).data[0]:null;
   return {collection_id:collection.id,entry_id:entry?.id||null,reply:createdReply(collection,entry,dayOf(now,zone))};
@@ -163,7 +163,7 @@ export function trackerOperation(domains,raw){
    if(![c.name,...(c.tracker.names||[])].some(x=>norm(x)===norm(word)))c=query.execute({table:'collections',operation:'update',values:{tracker:cardWithTalks({...c.tracker,names:[...(c.tracker.names||[c.name]),word]})},filters:[['eq','id',c.id]],expected:expectedOf(input,'collections',c.id)}).data[0];
    under=norm(word)!==norm(c.name);
   }
-  const cadence=c.tracker.cadence==='any'?'any':'daily',when=whenFor({on:input.on,at:input.at,cadence},now,zone),data=entryData(c,input),all=entries(store,c);
+  const cadence=c.tracker.cadence==='any'?'any':'daily',when=whenFor({on:input.on,at:input.at,cadence},now,zone),data=entryData(c,input,numberHint(store,c)),all=entries(store,c);
   // A once-a-day tracker keeps one entry a day: a second one that day replaces
   // the first, keeping its note unless a new one is given.
   const same=cadence==='daily'?all.filter(i=>String(i.data?.when).slice(0,10)===when).at(-1):null;
@@ -190,7 +190,7 @@ export function trackerOperation(domains,raw){
    query.execute({table:'collection_items',operation:'delete',filters:[['eq','id',target.id]],expected});
    const what=describe(c,target);return {collection_id:c.id,entry_id:target.id,removed:true,reply:'Removed: '+c.name+(what?' '+what:'')+' of '+day+'.'};
   }
-  const data=entryData(c,{value:input.value,data:input.data,note:input.note});if(!Object.keys(data).length)throw Error('Say what it should be instead');
+  const data=entryData(c,{value:input.value,data:input.data,note:input.note},numberHint(store,c));if(!Object.keys(data).length)throw Error('Say what it should be instead');
   const entry=query.execute({table:'collection_items',operation:'update',values:{data:{...target.data,...data}},filters:[['eq','id',target.id]],expected}).data[0];
   return {collection_id:c.id,entry_id:entry.id,removed:false,reply:'Changed: '+c.name+' on '+day+' is now '+(describe(c,entry)||'as you said')+'.'};
  }

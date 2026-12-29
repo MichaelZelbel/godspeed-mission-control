@@ -37,7 +37,7 @@ export function aiFailure(error){
   // The cause travels as aiCause since #861, decided from the status at the provider, not from the
   // message: a 500 whose body mentions a refused key is an outage, not a refusal (#833). The
   // availability has no out-of-credit or busy state (#806), so those read as an outage here too.
-  if(error?.aiCause==='refused')return 'refused';
+  if(error?.aiCause==='refused'||error?.aiCause==='forbidden')return 'refused';
   if(error?.aiCause==='stalled')return 'stalled';
   if(error?.aiCause==='unusable')return null;
   if(error?.aiCause)return 'unreachable';

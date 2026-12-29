@@ -51,6 +51,7 @@ describe("the saved main AI in Settings", () => {
   const supportingRoutes = {
     "routine-ai": () => [200, { available: false }] as [number, unknown],
     "backup-ai": () => [200, { ...none, hermes: false }] as [number, unknown],
+    "spend-guard": () => [200, { enabled: true, daily_limit: 2, low_balance: 5, openrouter_connected: false, provider_message: "" }] as [number, unknown],
   };
 
   it("says a model list that cannot load in the same words as the Dashboard and the chats (#1124)", async () => {
@@ -140,10 +141,11 @@ describe("the saved main AI in Settings", () => {
       answer = 500;const failed = await attempt(stand);
       const unreachable = await attempt(`http://127.0.0.1:${closedPort}/v1`);
       expect(refused401).toBe("Your AI key or sign-in was refused. The service did not accept this key. Check it, or replace it with a new key from your AI service, then try again.");
-      expect(refused403).toBe(refused401);
+      // A 403 with no word about the key says the key may not do this (28 December 2026); a refused key is a 401.
+      expect(refused403).toBe("Your AI key is not allowed to do this. Check what the key may use with your AI service, or replace it in Settings, Your AI, then try again.");
       expect(unreachable.startsWith("Your AI could not be reached. ")).toBe(true);
       expect(failed).toMatch(/had a problem on its side/);
-      expect(new Set([refused401, unreachable, failed]).size).toBe(3);
+      expect(new Set([refused401, refused403, unreachable, failed]).size).toBe(4);
       for (const message of [unreachable, failed]) expect(message).not.toMatch(/\b[45]\d\d\b/);
     } finally {
       await server.close();await new Promise<void>(resolve => endpoint.close(() => resolve()));fs.rmSync(root, { recursive: true, force: true });

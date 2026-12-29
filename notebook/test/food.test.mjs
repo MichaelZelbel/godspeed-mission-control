@@ -122,3 +122,10 @@ test('the words: food, meals, and the columns',()=>{
  assert.equal(mealOf('track lunch, two eggs'),'lunch');assert.equal(mealOf('track Frühstück, Haferflocken'),'breakfast');assert.equal(mealOf('track food, tofu'),'none');
  assert.deepEqual(foodSchema().map(f=>f.key),['when','meal','item','food','grams','count','unit','kcal','protein_g','carbs_g','fat_g','assumed','source','note']);
 });
+
+test('a weight in pounds or stones is read as kilograms, and one in a unit nobody knows is not read as kilograms',async()=>{
+ const {weightsFrom}=await import('../core/food.mjs');
+ const row=(value,unit,day)=>({metric:'weight',value,unit,observed_on:day});
+ const kg=weightsFrom([row(165.3,'lb','2026-12-01'),row(12,'st','2026-12-02'),row(70,'kg','2026-12-03'),row(71,undefined,'2026-12-04'),row(72,'furlongs','2026-12-05')],{},()=>null);
+ assert.deepEqual(kg,[{day:'2026-12-01',kg:74.98},{day:'2026-12-02',kg:76.2},{day:'2026-12-03',kg:70},{day:'2026-12-04',kg:71}]);
+});

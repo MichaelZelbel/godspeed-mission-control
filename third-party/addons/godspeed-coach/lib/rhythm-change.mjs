@@ -19,9 +19,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { parseDoc } from "./header.mjs";
+import { gitEnv } from "./sync.mjs";
 
 const git = (mcDir, args) => {
-  const r = spawnSync("git", ["-C", mcDir, ...args], { encoding: "utf8", timeout: 15000, windowsHide: true });
+  const r = spawnSync("git", ["-C", mcDir, ...args], { encoding: "utf8", timeout: 15000, windowsHide: true, env: gitEnv() });
   return r.status === 0 ? r.stdout : null;
 };
 const rhythmIn = (text) => String(parseDoc(text).head.RHYTHM || "").trim();

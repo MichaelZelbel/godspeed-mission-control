@@ -1,0 +1,246 @@
+[
+ {
+  "status": 401,
+  "body": null,
+  "cause": "refused",
+  "note": "401 is a refused key"
+ },
+ {
+  "status": 400,
+  "body": [
+   {
+    "error": {
+     "code": 400,
+     "message": "API key not valid. Please pass a valid API key.",
+     "status": "INVALID_ARGUMENT"
+    }
+   }
+  ],
+  "cause": "refused",
+  "note": "Google sends an array and says a wrong key with 400"
+ },
+ {
+  "status": 400,
+  "body": {
+   "code": "Client specified an invalid argument",
+   "error": "Incorrect API key provided: xai-***. You can obtain an API key from https://console.x.ai."
+  },
+  "cause": "refused",
+  "note": "xAI sends the error as plain text"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "code": "invalid_api_key",
+    "message": "Incorrect API key provided"
+   }
+  },
+  "cause": "refused",
+  "note": "the refused-key code on a 400"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "type": "authentication_error"
+   }
+  },
+  "cause": "refused",
+  "note": "a refused-key type"
+ },
+ {
+  "status": 403,
+  "body": {
+   "error": {
+    "message": "Forbidden"
+   }
+  },
+  "cause": "forbidden",
+  "note": "403 without key words: this key may not do this"
+ },
+ {
+  "status": 403,
+  "body": {
+   "error": {
+    "message": "Invalid API key"
+   }
+  },
+  "cause": "refused",
+  "note": "403 with key words"
+ },
+ {
+  "status": 402,
+  "body": {
+   "error": {
+    "message": "Insufficient credits"
+   }
+  },
+  "cause": "no-credit",
+  "note": "402"
+ },
+ {
+  "status": 400,
+  "body": {
+   "type": "error",
+   "error": {
+    "type": "invalid_request_error",
+    "message": "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
+   }
+  },
+  "cause": "no-credit",
+  "note": "Anthropic says no credit with 400"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "code": "insufficient_quota"
+   }
+  },
+  "cause": "no-credit",
+  "note": "a quota code"
+ },
+ {
+  "status": 429,
+  "body": {
+   "error": {
+    "code": "insufficient_quota",
+    "message": "quota"
+   }
+  },
+  "cause": "no-credit",
+  "note": "429 with a quota code"
+ },
+ {
+  "status": 429,
+  "body": {
+   "error": {
+    "message": "Rate limit exceeded"
+   }
+  },
+  "cause": "busy",
+  "note": "429"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "type": "invalid_request_error",
+    "message": "You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+   }
+  },
+  "cause": "busy",
+  "note": "Anthropic usage limit with 400"
+ },
+ {
+  "status": 404,
+  "body": null,
+  "cause": "unknown-model",
+  "note": "404 is an unknown model or address"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "message": "The model fictional-model does not exist"
+   }
+  },
+  "cause": "unknown-model",
+  "note": "a model that does not exist"
+ },
+ {
+  "status": 404,
+  "body": {
+   "type": "error",
+   "error": {
+    "type": "not_found_error",
+    "message": "model: fictional-model"
+   }
+  },
+  "cause": "unknown-model",
+  "note": "Anthropic 404"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "code": "context_length_exceeded",
+    "message": "This model's maximum context length is 8192 tokens."
+   }
+  },
+  "cause": "too-long",
+  "note": "a text that is too long"
+ },
+ {
+  "status": 413,
+  "body": null,
+  "cause": "too-long",
+  "note": "413"
+ },
+ {
+  "status": 400,
+  "body": {
+   "detail": [
+    {
+     "msg": "Input should be a valid dictionary"
+    }
+   ]
+  },
+  "cause": "rejected",
+  "note": "any other 400 is rejected, never unreachable"
+ },
+ {
+  "status": 422,
+  "body": "<html>Unprocessable</html>",
+  "cause": "rejected",
+  "note": "a page of text on a 422"
+ },
+ {
+  "status": 400,
+  "body": {
+   "error": {
+    "type": "invalid_request_error",
+    "message": "model: fictional-model"
+   }
+  },
+  "cause": "rejected",
+  "note": "a 400 with no model words"
+ },
+ {
+  "status": 408,
+  "body": null,
+  "cause": "unavailable",
+  "note": "408 is the service being slow"
+ },
+ {
+  "status": 500,
+  "body": {
+   "error": {
+    "message": "Incorrect API key provided sk-fictional-secret"
+   }
+  },
+  "cause": "unavailable",
+  "note": "a 5xx is an outage whatever it says"
+ },
+ {
+  "status": 503,
+  "body": {
+   "error": {
+    "code": "invalid_api_key"
+   }
+  },
+  "cause": "unavailable",
+  "note": "a 5xx with a key code"
+ },
+ {
+  "status": 529,
+  "body": {
+   "error": {
+    "message": "Your credit balance is too low"
+   }
+  },
+  "cause": "unavailable",
+  "note": "a 5xx with credit words"
+ }
+]

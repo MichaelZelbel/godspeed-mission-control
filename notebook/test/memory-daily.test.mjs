@@ -178,10 +178,10 @@ test('without a notebook a fact is not filed and its message stays unread',async
  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'routines','remember-what-you-said','state.json'))).consumed,[]);
 });
 
-test('the daily memory still sends only id, time and the person\'s own words when a row also holds the assistant\'s answer (#1647)',async t=>{
+test('the daily memory still sends only id, time, own day and the person\'s own words when a row also holds the assistant\'s answer (#1647)',async t=>{
  const root=workspace(t),row={id:'with-answer',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November',answer:'Congratulations, Hamburg is lovely. I will remember the move.'};archive(root,[row]);let request,raw;
  await rememberWhatYouSaid({root,now,model:async input=>{raw=input.prompt;request=JSON.parse(input.prompt);return answer(row);}});
- assert.deepEqual(request.messages,[{id:'with-answer',at:'2026-11-02T12:00:00Z',text:'I moved to Hamburg on 1 November'}]);
+ assert.deepEqual(request.messages,[{id:'with-answer',at:'2026-11-02T12:00:00Z',day:'2026-11-02',time:'12:00',text:'I moved to Hamburg on 1 November'}]);
  assert.ok(!raw.includes('Congratulations'),'the assistant\'s answer never reaches the memory request');
 });
 

@@ -32,7 +32,7 @@ function violations(file, text) {
     return out;
   }
   lines.forEach((line, i) => {
-    if (marked(i)) return;
+    if (marked(i) || (js && /\bgitEnv\(/.test(line + (lines[i + 1] || '')))) return; // an add-on's own helper sets the same two variables
     if (python ? (PY_ARGV.test(line) && !/unattended-git\.cjs/.test(line + (lines[i - 1] || ''))) : js && (JS_SPAWN.test(line) || JS_ARGV.test(line))) out.push(file + ':' + (i + 1));
   });
   return out;
@@ -45,9 +45,19 @@ assert.strictEqual(violations('a.js', "const m = ['git', ['x']];").length, 1);
 assert.strictEqual(violations('a.sh', '#!/bin/sh\ngit -C x push').length, 1);
 assert.strictEqual(violations('a.py', 'subprocess.run(["git", "-C", d])').length, 1);
 assert.strictEqual(violations('a.js', "// A person is present: Connect.\nspawnSync('git', ['x'])").length, 0);
+assert.strictEqual(violations('a.mjs', 'spawnSync("git", ["x"], { env: gitEnv() })').length, 0);
+assert.strictEqual(violations('a.mjs', 'spawnSync("git", ["x"],\n  { env: gitEnv() })').length, 0);
+assert.strictEqual(violations('a.mjs', 'spawnSync("git", ["x"], { env: process.env })').length, 1);
 assert.strictEqual(violations('a.sh', '#!/bin/sh\ngit() { node "$HERE/unattended-git.cjs" "$@"; }\ngit -C x push').length, 0);
 
-// 2. Every spawn in tools/ and notebook/ goes through the helper or says why a person is present.
+// 2. Every spawn in tools/, notebook/ and the add-ons carried in third-party/addons goes through the helper (an
+//    add-on has its own gitEnv with the same two variables) or says why a person is present.
+// An add-on's setup, which cannot carry the mark here because its file comes from its own repository. Each is run by
+// the person who installs it, and signs in nowhere: it saves in the local history, or fetches a public package.
+const SETUP_ONLY = new Set([
+  'third-party/addons/godspeed-charm/lib/setup.mjs', 'third-party/addons/godspeed-workouts/install.sh',
+  'third-party/addons/mc-phone/install.sh', 'third-party/addons/mc-video/bin/mc-video.mjs',
+]);
 const SKIP_DIRS = new Set(['node_modules', 'ui', 'test', '.git']);
 function walk(dir, found) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -57,11 +67,11 @@ function walk(dir, found) {
   return found;
 }
 const found = [];
-for (const top of ['tools', 'notebook']) walk(path.join(ROOT, top), found);
+for (const top of ['tools', 'notebook', 'third-party/addons']) walk(path.join(ROOT, top), found);
 const bad = [];
 for (const file of found) {
   const rel = path.relative(ROOT, file).split(path.sep).join('/');
-  if (/^tools\/test[-_]/.test(rel) || rel === 'tools/unattended-git.cjs' || !/\.(?:js|cjs|mjs|py|sh)$|\/[^./]+$/.test(rel)) continue;
+  if (/^tools\/test[-_]/.test(rel) || rel === 'tools/unattended-git.cjs' || SETUP_ONLY.has(rel) || !/\.(?:js|cjs|mjs|py|sh)$|\/[^./]+$/.test(rel)) continue;
   let text; try { text = fs.readFileSync(file, 'utf8'); } catch (_) { continue; }
   if (text.length > 4e6 || text.includes('\0')) continue;
   bad.push(...violations(rel, text));
@@ -88,15 +98,20 @@ try {
   fs.writeFileSync(path.join(fake, 'git'), "#!/bin/sh\necho \"fatal: could not read Username for 'https://github.com': terminal prompts disabled\" >&2\nexit 128\n", { mode: 0o755 });
   const mc = path.join(dir, 'mc'); fs.mkdirSync(path.join(mc, '.godspeed'), { recursive: true });
   const helper = path.join(__dirname, 'unattended-git.cjs');
-  const failing = () => spawnSync(process.execPath, [helper, '--tell', mc, 'push'], { encoding: 'utf8', env: Object.assign({}, process.env, { PATH: fake + path.delimiter + process.env.PATH }) });
+  // cwd is an empty folder: should a real git ever run here, it has nothing to push.
+  const failing = () => spawnSync(process.execPath, [helper, '--tell', mc, 'push'], { encoding: 'utf8', cwd: dir, env: Object.assign({}, process.env, { PATH: fake + path.delimiter + process.env.PATH }) });
   const notices = () => JSON.parse(fs.readFileSync(path.join(mc, '.godspeed', 'notices.json'), 'utf8')).notices;
-  const one = failing();
-  assert.strictEqual(one.status, 128);
-  assert.match(one.stderr, /terminal prompts disabled/);
-  assert.strictEqual(notices().length, 1);
-  assert.match(notices()[0].id, /^git-sign-in-\d{4}-\d{2}-\d{2}$/);
-  failing();
-  assert.strictEqual(notices().length, 1, 'a second failure the same day queues no second notice');
+  // Windows starts only .exe files as `git`, so the fake is passed over and the real git ran a real push from the
+  // folder this test was started in (found 28 December 2026). This part runs on the other systems.
+  if (process.platform !== 'win32') {
+    const one = failing();
+    assert.strictEqual(one.status, 128);
+    assert.match(one.stderr, /terminal prompts disabled/);
+    assert.strictEqual(notices().length, 1);
+    assert.match(notices()[0].id, /^git-sign-in-\d{4}-\d{2}-\d{2}$/);
+    failing();
+    assert.strictEqual(notices().length, 1, 'a second failure the same day queues no second notice');
+  }
   const realGit = (args, input) => spawnSync(process.execPath, [helper, ...args], { encoding: 'utf8', input, cwd: dir });
   const hash = realGit(['hash-object', '--stdin'], 'x');
   assert.strictEqual(hash.stdout, spawnSync('git', ['hash-object', '--stdin'], { encoding: 'utf8', input: 'x' }).stdout);

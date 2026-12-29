@@ -67,10 +67,53 @@ const READS_OR_CANCELS =
   /(?<![\w-])-X\s*(GET|DELETE|HEAD)\b|--request[\s=]+(GET|DELETE|HEAD)\b|\bmethod\W{0,6}(GET|DELETE|HEAD)\b|\.(get|delete|head)\s*\(|\bdeleteRecord\b/i;
 const PLAIN_FETCH = /(?<![\w-])(curl|wget)(?![\w-])/i;
 
-// One shell line can hold several commands. Each is judged on its own, so a read in the first
-// cannot wave through a send in the second (a status read, then && and an upload). The arguments
-// are JSON, so a line break in a command arrives as the two characters \n.
-const COMMAND_SPLIT = /;|&&|\|\|?|\\n|\\r/;
+// One shell line can hold several commands, and a command can run over several lines (a backslash
+// at the end of a line in a shell, a backtick in PowerShell). Each command is judged on its own, so
+// a read in the first cannot wave through a send in the second (a status read, then && and an
+// upload), and a curl written over several lines is one command, with its body.
+// Commands are split only OUTSIDE quotes: a ; or | inside "..." belongs to its argument.
+function commandsOf(text) {
+  const joined = String(text).replace(/\\\r?\n/g, " ").replace(/`\r?\n/g, " ");
+  const out = [];
+  let cur = "";
+  let quote = "";
+  for (let i = 0; i < joined.length; i++) {
+    const c = joined[i];
+    if (quote) {
+      cur += c;
+      if (c === "\\" && quote === '"' && i + 1 < joined.length) cur += joined[++i];
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+    if (c === ";" || c === "\n" || c === "\r" || c === "|" || (c === "&" && joined[i + 1] === "&")) {
+      if (c === "|" && joined[i + 1] === "|") i++;
+      else if (c === "&") i++;
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  out.push(cur);
+  return out.filter((x) => x.trim());
+}
+
+function stringsOf(value, into) {
+  if (typeof value === "string") into.push(value);
+  else if (Array.isArray(value)) for (const v of value) stringsOf(v, into);
+  else if (value && typeof value === "object") for (const v of Object.values(value)) stringsOf(v, into);
+  return into;
+}
+
+// What is judged: the commands, each alone. A call whose strings are all one command each (a tool
+// with the url, the method and the body in separate fields) is judged as a whole, because its
+// fields only mean something together.
+function segmentsOf(input) {
+  const parts = stringsOf(input, []).map(commandsOf);
+  if (parts.every((p) => p.length <= 1)) return [JSON.stringify(input)];
+  return parts.flat();
+}
 
 // Tools that only read or write the person's own files, or hand work to another assistant whose
 // own calls pass this check too. Writing a draft or a script that names an endpoint is drafting,
@@ -166,8 +209,7 @@ function checkPlatformTool(tool) {
 
 // 3. Any call whose arguments reach a posting endpoint and do more than read or cancel.
 function checkEndpoints(input) {
-  const blob = JSON.stringify(input);
-  for (const seg of blob.split(COMMAND_SPLIT)) {
+  for (const seg of segmentsOf(input)) {
     const rx = SENDING_ENDPOINTS.find((r) => r.test(seg));
     if (!rx) continue;
     if (READ_ONLY_PATHS.test(seg) && !SENDS.test(seg)) continue;

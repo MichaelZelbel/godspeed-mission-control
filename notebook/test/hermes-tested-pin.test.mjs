@@ -65,8 +65,8 @@ test('both server scripts run Hermes\' installer with the commit from the tested
   }
 });
 
-test('server/install-hermes.sh loads kit-bootstrap v2.19, the first version that takes KB_HERMES_COMMIT',()=>{
-  assert.match(read('server/install-hermes.sh'),/kit-bootstrap\/v2\.19\/lib\.sh/);
+test('server/install-hermes.sh loads kit-bootstrap v2.21, in which root never starts Hermes and a silent download ends',()=>{
+  assert.match(read('server/install-hermes.sh'),/kit-bootstrap\/v2\.21\/lib\.sh/);
 });
 
 test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the tested-version file',()=>{
@@ -90,8 +90,8 @@ test('the Mac and Linux computer installs export KB_HERMES_COMMIT from the teste
   }
 });
 
-test('every kit-bootstrap pin that runs on a Mac, Linux or server is v2.19\'s commit',()=>{
-  const v219='5d5071eb5b26c148a4b25d7c77357c84f803aa50';
+test('every kit-bootstrap pin that runs on a Mac, Linux or server is the same commit',()=>{
+  const pin='42c25fa5019a1e37ee518be89b511cf06f1bcf92';
   const pins={
     'server/install.sh':/^KB_PIN="([0-9a-f]{40})"$/m,
     'server/open-the-door.sh':/^KB_PIN="([0-9a-f]{40})"$/m,
@@ -103,7 +103,7 @@ test('every kit-bootstrap pin that runs on a Mac, Linux or server is v2.19\'s co
     if(!fs.existsSync(path.join(repo,file)) && file.startsWith(".github/"))continue;
     const found=read(file).match(pattern);
     assert.ok(found,file+' names a kit-bootstrap commit');
-    assert.equal(found[1],v219,file);
+    assert.equal(found[1],pin,file);
   }
   // The Docker image has no pin of its own: it reads install.sh's KB_PIN line.
   assert.match(read('docker/Dockerfile'),/sed -n 's\/\^KB_PIN=/);

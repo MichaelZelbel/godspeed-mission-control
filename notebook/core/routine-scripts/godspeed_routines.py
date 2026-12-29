@@ -47,8 +47,8 @@ Each routine runs the original programs of the mission control, never a copy of 
   journal-tick  godspeed-journal tick: the journal's check-ins, evening list and weekly summary that
               the person switched on, when one is due, or nothing (notebook-routines.mjs).
   chat-tidy   the night chat tidy-up, at 01:30: the long chat with the assistant is summarised
-              while nobody waits for an answer, through the assistant's own control channel. It is
-              the one routine that runs no program of the mission control's; its rules and reasons
+              while nobody waits for an answer, by the assistant's own running gateway. It is the
+              one routine that runs no program of the mission control's; its rules and reasons
               are in its own block below (chat_tidy). It prints nothing for the person: its log is
               its output and goes to the error stream, and it sends nothing to the chat. Every
               install with a chat app connected has it (notebook-routines.mjs).
@@ -85,15 +85,14 @@ import hashlib
 import contextlib
 import json
 import os
-import queue
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1204,6 +1203,45 @@ def one_at_a_time(path):
                 msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+@contextlib.contextmanager
+def notices_lock(path, wait=30.0):
+    """The lock the notebook's own writer takes on the queued notices (notices.json.lock, made with an
+    exclusive create and holding {pid, at, token}), so that a program queueing a notice at the same moment
+    waits instead of both writing the list each read. One whose holder is gone, or older than a minute (a
+    change here takes milliseconds), is taken over."""
+    import uuid
+    token = uuid.uuid4().hex
+    deadline = time.time() + wait
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError) as error:
+            # PermissionError: Windows answers so for a lock its holder is deleting this very moment.
+            if time.time() > deadline:
+                if isinstance(error, PermissionError):
+                    raise
+                raise TimeoutError("The queued notices are still being written")
+            try:
+                if time.time() - os.path.getmtime(path) > 60:
+                    os.unlink(path)
+            except OSError:
+                pass
+            time.sleep(0.03)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"pid": os.getpid(), "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", "token": token}))
+    try:
+        yield
+    finally:
+        try:
+            with open(path, encoding="utf-8") as f:
+                mine = json.loads(f.read()).get("token") == token
+            if mine:
+                os.unlink(path)
+        except (OSError, ValueError):
+            pass
+
+
 def mark_said(n, said_file):
     """Adds the notice to what this machine has said, on top of what is there now (the caller holds
     the notices lock, since runs saying different notices all write this one file)."""
@@ -1301,21 +1339,22 @@ def held_ids(c):
         if not os.path.exists(marker):
             at = now_ms()
             ids = []
-            try:
-                with open(queued, encoding="utf-8") as f:
-                    data = json.loads(f.read())
-            except FileNotFoundError:
-                data = None
-            if data is not None:
-                if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
-                    raise ValueError("the queued notices cannot be read")
-                ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str)]
-                held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and not n.get("not_sent") else n for n in data["notices"]]
-                if held != data["notices"]:
-                    tmp = "%s.%d.tmp" % (queued, os.getpid())
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        f.write(json.dumps(dict(data, notices=held), indent=2) + "\n")
-                    os.replace(tmp, queued)
+            with notices_lock(queued + ".lock"):
+                try:
+                    with open(queued, encoding="utf-8") as f:
+                        data = json.loads(f.read())
+                except FileNotFoundError:
+                    data = None
+                if data is not None:
+                    if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
+                        raise ValueError("the queued notices cannot be read")
+                    ids = [n["id"] for n in data["notices"] if isinstance(n, dict) and isinstance(n.get("id"), str)]
+                    held = [dict(n, not_sent={"reason": NOT_SENT_BEFORE_SENDER, "at": at}) if isinstance(n, dict) and not n.get("not_sent") else n for n in data["notices"]]
+                    if held != data["notices"]:
+                        tmp = "%s.%d.tmp" % (queued, os.getpid())
+                        with open(tmp, "w", encoding="utf-8") as f:
+                            f.write(json.dumps(dict(data, notices=held), indent=2) + "\n")
+                        os.replace(tmp, queued)
             tmp = "%s.%d.tmp" % (marker, os.getpid())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"at": at, "ids": ids}, f)
@@ -1360,26 +1399,27 @@ def journal_tick(c):
 #
 # The gateway refuses an outside summary of a chat app's chat (Hermes 0.22.5: session.compress,
 # session.mutate compress and command.dispatch /compress all answer that the gateway owns it). What
-# it runs itself is the handler behind the owner's own /compress in the chat app, and a plugin
-# command is the supported way to run code in the gateway: the godspeed-chat-tidy plugin
-# (assistant-files/godspeed-chat-tidy) registers /godspeed-chat-tidy <chat session key> <session id>.
-# This routine opens its own hidden local session over the assistant's control channel (python -m
-# tui_gateway.entry), dispatches that command on it, and then checks in the database that the
-# chat's conversation really got shorter. Only that check makes a run "tidied". The control channel
-# is a separate process from the running gateway, so the plugin there hands the request to its copy
-# in the gateway through a folder in the assistant's home and returns that copy's answer.
+# it runs itself is the handler behind the owner's own /compress in the chat app, and a plugin is the
+# supported way to run code in the gateway: the godspeed-chat-tidy plugin
+# (assistant-files/godspeed-chat-tidy) runs there. This routine leaves its request, one small file naming
+# the chat and its stored conversation, in a folder of the assistant's home; the plugin answers it
+# there, and the routine then checks in the database that the conversation really got shorter. Only
+# that check makes a run "tidied".
+# Until 28 December 2026 the request went over a second control channel (python -m tui_gateway.entry)
+# whose only work was to leave that same file. Hermes 1.0 refuses such a channel while its gateway
+# runs, which is always, so the tidy-up failed every night (issue #1609). The folder needs no channel
+# and works with every Hermes the plugin runs in.
 #
 # RULES IT HOLDS ITSELF TO
 #   - It only ever summarises the conversation the gateway's routing table names for the owner's
-#     chat: it names that key and session id to the plugin, which refuses anything else, and it
-#     reads the routing table again before the command; a moved route stops the run.
+#     chat: it names that key and session id to the plugin, which refuses anything else, also a
+#     route that has moved since; a route that moves during the summary is never called tidied.
 #   - It does nothing while the chat is in use: last message less than --idle-minutes ago, an open
 #     turn lease on any conversation of its chain (the plugin also refuses while a turn runs).
 #   - It does nothing below --min-tokens (the last real prompt size the gateway recorded), because
 #     summarising an already short chat only rewrites the summary.
-#   - It talks to the assistant only through that control channel and the plugin command, checks
-#     every answer before the next step, and opens the database read-only. A refusal or a chat that
-#     did not get shorter is logged as such and is not a failed run.
+#   - It talks to the assistant only through that request, and opens the database read-only. A
+#     refusal or a chat that did not get shorter is logged as such and is not a failed run.
 #   - It sends nothing to the chat. Its output is its log, which goes to the error stream so that
 #     what the routine prints for the person stays empty: the assistant's silence, so nothing is
 #     sent and no note is saved. A run that went wrong says one sentence and exits non-zero.
@@ -1469,86 +1509,19 @@ def chat_state(con, session_id):
     return anchor.get("prompt_tokens"), last, leases
 
 
-class Channel:
-    """The assistant's control channel over stdio, one request at a time."""
-
-    def __init__(self, c):
-        python, source = c.get("hermes_python"), c.get("hermes_source")
-        if not python or not os.path.isfile(python):
-            fail("The assistant's own Python was not found on this machine, so its chat is left as it is.")
-        env = dict(os.environ, HERMES_HOME=c["home"], GODSPEED_ROOT=c["root"], GODSPEED_DIR=c["root"],
-                   GODSPEED_WORKSPACE=c["root"], PYTHONIOENCODING="utf-8")
-        # The assistant's own folder first on Python's path, the way the add-ons reach its modules
-        # (core/addon-model.mjs); an install that runs it from a package needs nothing here.
-        if source:
-            env["PYTHONPATH"] = os.pathsep.join([source] + [p for p in [env.get("PYTHONPATH")] if p])
-        try:
-            self.p = subprocess.Popen([python, "-m", "tui_gateway.entry"], cwd=c["root"], env=env,
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                      errors="replace", bufsize=1)
-        except OSError as error:
-            fail("The assistant's control channel could not be started: %s" % error)
-        self.q, self.n, self.said = queue.Queue(), 0, []
-        threading.Thread(target=self._lines, daemon=True).start()
-        threading.Thread(target=self._errors, daemon=True).start()
-
-    def _lines(self):
-        for line in self.p.stdout:
-            self.q.put(line)
-
-    def _errors(self):
-        # Its last words, so a channel that ends says why and not only its exit code (27 October
-        # 2026: "exited (1)" was all a real install said, and the reason was in a log of its own).
-        for line in self.p.stderr:
-            if line.strip():
-                self.said = (self.said + [line.strip()[:300]])[-3:]
-
-    def why(self):
-        time.sleep(0.2)  # the reader thread takes the last line just after the exit
-        return (": " + self.said[-1]) if self.said else ""
-
-    def call(self, method, params, timeout, soft=False):
-        self.n += 1
-        try:
-            self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n")
-            self.p.stdin.flush()
-        except OSError:
-            fail("%s: the assistant's control channel closed." % method)
-        end = time.time() + timeout
-        while time.time() < end:
-            try:
-                line = self.q.get(timeout=1)
-            except queue.Empty:
-                if self.p.poll() is not None:
-                    fail("%s: the assistant's control channel exited (%s)%s." % (method, self.p.returncode, self.why()))
-                continue
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if msg.get("id") == self.n:
-                if msg.get("error"):
-                    if soft:
-                        return None
-                    fail("%s refused: %s" % (method, msg["error"]))
-                return msg.get("result") or {}
-        fail("%s: no answer within %d s." % (method, timeout))
-
-    def close(self):
-        try:
-            self.p.stdin.close()
-            self.p.wait(timeout=20)
-        except Exception:
-            self.p.kill()
-
-
-CHAT_TIDY_TITLE = "Godspeed chat tidy"
-CHAT_TIDY_COMMAND = "godspeed-chat-tidy"
+# The folder in the assistant's home where the godspeed-chat-tidy plugin finds a request (a test holds
+# this name and the request's two fields equal to the plugin's).
+CHAT_TIDY_REQUESTS = "godspeed-chat-tidy-requests"
 
 
 def chat_messages(con, session_id):
-    return con.execute("select count(*) from messages where session_id = ?", (session_id,)).fetchone()[0]
+    """How many messages the assistant still sends with the chat. Hermes 1.0 keeps the summarised ones in
+    the table, marked, and adds the summary beside them, so counting every row said "not shorter" after
+    a summary that worked (issue #1609). An older Hermes deletes them and has no marks."""
+    columns = {row[1] for row in con.execute("pragma table_info(messages)")}
+    live = "".join(" and coalesce(%s, %d) = %d" % (name, value, value)
+                   for name, value in (("active", 1), ("compacted", 0)) if name in columns)
+    return con.execute("select count(*) from messages where session_id = ?" + live, (session_id,)).fetchone()[0]
 
 
 def chat_route(c):
@@ -1560,14 +1533,43 @@ def chat_route(c):
         con.close()
 
 
-def chat_hidden_session(ch, timeout):
-    """A fresh hidden local session for this run. The assistant keeps no database row for a hidden
-    session that never receives a message, so nothing piles up night after night. It is never the
-    owner's chat, so nothing here can touch a conversation of theirs."""
-    made = ch.call("session.create", {"title": CHAT_TIDY_TITLE, "hidden": True}, timeout)
-    if not made.get("session_id"):
-        fail("The assistant made no session for the chat tidy-up.")
-    return made["session_id"]
+def ask_for_the_summary(c, key, session_id, claim_timeout, answer_timeout):
+    """Leaves the request for the plugin in the running gateway and returns its one line. A gateway that
+    does not take the request is not running (the plugin looks twice a second); one that takes it and
+    never answers is a failed run."""
+    folder = os.path.join(c["home"], CHAT_TIDY_REQUESTS)
+    name = os.path.join(folder, uuid.uuid4().hex)
+    request, claimed, answer = name + ".json", name + ".work", name + ".out"
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(request + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump({"key": key, "session_id": session_id}, handle)
+        os.replace(request + ".tmp", request)
+    except OSError as error:
+        fail("The chat tidy-up could not leave its request for the assistant: %s" % error)
+    try:
+        end = time.time() + claim_timeout
+        while os.path.exists(request):
+            if time.time() > end:
+                try:
+                    os.remove(request)
+                except OSError:
+                    continue  # taken just now
+                return "refused: the assistant's gateway is not running"
+            time.sleep(0.25)
+        end = time.time() + answer_timeout
+        while not os.path.exists(answer):
+            if time.time() > end:
+                fail("The assistant took the request for a summary and gave no answer within %d s." % answer_timeout)
+            time.sleep(0.25)
+        with open(answer, encoding="utf-8") as handle:
+            return (handle.read().strip().splitlines() or [""])[0].strip()
+    finally:
+        for left in (request, request + ".tmp", claimed, answer):
+            try:
+                os.remove(left)
+            except OSError:
+                pass
 
 
 def chat_tidy(c):
@@ -1577,7 +1579,7 @@ def chat_tidy(c):
     ap.add_argument("--force", action="store_true", help="ignore --min-tokens")
     ap.add_argument("--min-tokens", type=int, default=60000)
     ap.add_argument("--idle-minutes", type=int, default=30)
-    ap.add_argument("--resume-timeout", type=int, default=180)
+    ap.add_argument("--claim-timeout", type=int, default=20)
     ap.add_argument("--compress-timeout", type=int, default=900)
     a = ap.parse_args()
 
@@ -1619,22 +1621,8 @@ def chat_tidy(c):
         chat_log("dry run: would summarise %s (%d messages)" % (target, before))
         return ""
 
-    def still_routed(step):
-        now = chat_route(c)
-        if now != (key, target):
-            fail("The chat moved before %s; stopping." % step)
-
-    ch = Channel(c)
-    try:
-        sid = chat_hidden_session(ch, a.resume_timeout)
-        still_routed("the summary")
-        started = time.time()
-        out = ch.call("command.dispatch", {"name": CHAT_TIDY_COMMAND, "arg": "%s %s" % (key, target),
-                                           "session_id": sid}, a.compress_timeout)
-    finally:
-        ch.close()
-    said = str(out.get("output") or "").strip().splitlines()
-    line = said[0].strip() if said else ""
+    started = time.time()
+    line = ask_for_the_summary(c, key, target, a.claim_timeout, a.compress_timeout)
     if line.startswith("refused:"):
         chat_log("not summarised: %s" % line)
         return ""

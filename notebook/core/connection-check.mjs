@@ -39,12 +39,15 @@ import {KEEP_BELOW,TELL_AT,diskPercent,keepDisk,readKeeperRecord,writeKeeperReco
 //
 // The owner's routines are a second source, read from Hermes' jobs list with no call (routine-check.mjs, #239).
 //
-// A probe answers only {set_up, ok, kind}; kind is 'sign-in' (login or key refused), 'quiet'
+// A probe answers only {set_up, ok, kind}; kind is 'sign-in' (login or key refused), 'no-credit' (the AI account is used up), 'quiet'
 // (the phone has not uploaded), or 'other'. No service text, address or key ever leaves a probe,
 // so none can reach a record, a message or a log.
+// What the owner reads when the AI answers but the account has no credit left (28 December 2026).
+// The key is fine, so it is not a sign-in problem and the words must not say it is.
+export const AI_NO_CREDIT_NOTICE='Your AI account has no credit left, so your routines and your chat cannot answer until you add credit. To fix it, add credit with your AI service, or connect another AI in Settings under Your AI.';
 export const CONNECTIONS={
  ai:{...CONNECTION_NAMES.ai,probe:deps=>aiProbe(deps),
-  signIn:'Your AI did not accept its sign-in or key this morning, so your routines and your chat cannot think until it is fixed. To fix it, open Settings in your notebook and connect your AI again under Your AI.'},
+  signIn:'Your AI did not accept its sign-in or key this morning, so your routines and your chat cannot answer until it is fixed. To fix it, open Settings in your notebook and connect your AI again under Your AI.'},
  telegram:{...CONNECTION_NAMES.telegram,probe:deps=>telegramProbe(deps),
   signIn:'Telegram refused your bot\'s key this morning, so nothing from your mission control reaches you on Telegram and your messages there go unanswered. To fix it, get the bot\'s current key from BotFather and connect Telegram again in Settings.'},
  github:{...CONNECTION_NAMES.github,probe:deps=>githubProbe(deps),
@@ -76,7 +79,7 @@ export const connectionCheckWanted=(home,imap,store,legacy,server=isServerInstal
 
 export const telegramKind=(status,body)=>[401,404].includes(status)||body?.error_code===401?'sign-in':'other';
 export const gitKind=stderr=>GIT_SIGN_IN.test(String(stderr||''))?'sign-in':'other';
-export const aiKind=error=>error?.reason==='sign-in'?'sign-in':'other';
+export const aiKind=error=>error?.reason==='sign-in'?'sign-in':error?.reason==='no-credit'?'no-credit':'other';
 export const mailKind=state=>state==='disconnected'||state==='reconnect needed'?'sign-in':'other';
 
 export {telegramAPI};
@@ -87,7 +90,7 @@ const NOT_SET_UP={set_up:false};
 export const aiProbe=({store,home,hermes,hermesSource,ask=askDirectly})=>async()=>{
  if(!hermes||!path.isAbsolute(hermes)||routineAIStatus({home,state:store.state}).source==='none')return NOT_SET_UP;
  try{await ask({executable:hermes,home,cwd:store.root,sourceRoot:hermesSource||undefined,route:'main'});return outcome(true);}
- catch(error){return outcome(false,aiKind(error));}
+ catch(error){const kind=aiKind(error);return kind==='no-credit'?{...outcome(false,kind),words:AI_NO_CREDIT_NOTICE,title:'Your AI account has no credit'}:outcome(false,kind);}
 };
 export const telegramProbe=({home,fetcher=fetch,api='https://api.telegram.org'})=>async()=>{
  let token;try{token=ENV_TOKEN.exec(fs.readFileSync(path.join(home,'.env'),'utf8'))?.[1]?.replace(/^["']|["']$/g,'');}catch{}
@@ -130,11 +133,11 @@ export const phoneProbe=({store,now=clockNow})=>async()=>{
 };
 export const defaultProbes=deps=>Object.fromEntries(NAMES.map(name=>[name,CONNECTIONS[name].probe(deps)]));
 
-const otherWords=name=>`Your mission control could not reach ${CONNECTIONS[name].label} yesterday or today, so ${CONNECTIONS[name].stops} may not be working. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.`;
+export const otherWordsFor=name=>`Your mission control could not reach ${CONNECTIONS[name].label} yesterday or today. If this goes on, ${CONNECTIONS[name].stops}. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.`;
 const noticeWords=(name,store,now)=>{const notice=CONNECTIONS[name].notice;return typeof notice==='function'?notice({store,now}):CONNECTIONS[name].signIn;};
 const deadlineKey=(name,day)=>`${name}:${day}`;
 const deadlineSlug=(name,day)=>`connection-${name}-${day}`;
-const needsOwner=kind=>kind==='sign-in'||kind==='quiet';
+const needsOwner=kind=>kind==='sign-in'||kind==='quiet'||kind==='no-credit';
 
 // What one connection's result today comes to, given its entry from the last check. Pure: the
 // entry to keep and the things to do, in words the caller carries out.
@@ -226,12 +229,12 @@ export async function checkConnections({store,day,probes,due=runDue,now=()=>new 
     await bell(store,{id:'connection-'+name,status:'resolved',resolved_at:now().toISOString()});
    }
    if(action.do==='other'){
-    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-other-${entry.failing_since}`,text:otherWords(name)});}
+    try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-other-${entry.failing_since}`,text:otherWordsFor(name)});}
     catch{entry.told=false;failures.push(name);}
    }
    if(needsOwner(action.do)){
     fs.rmSync(worked,{force:true});
-    await bell(store,{id:'connection-'+name,status:'pending',title:CONNECTIONS[name].attention||CONNECTIONS[name].title||`${label} needs your sign-in`,body:result.words||noticeWords(name,store,now),link:'/dashboard/settings'});
+    await bell(store,{id:'connection-'+name,status:'pending',title:result.title||CONNECTIONS[name].attention||CONNECTIONS[name].title||`${label} needs your sign-in`,body:result.words||noticeWords(name,store,now),link:'/dashboard/settings'});
    }
    if(action.do==='notice'){
     try{tellOwner(store,{id:`${CONNECTION_NOTICE_PREFIX}${name}-${entry.failing_since}`,text:result.words||noticeWords(name,store,now)});}

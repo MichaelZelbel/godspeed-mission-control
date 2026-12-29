@@ -480,12 +480,16 @@ class Chat:
         return ("text", (m.get("text") or "").strip())
 
     def delete_last_text(self):
+        """True only when Telegram deleted the reader's last message; False when it did not or there was none."""
+        deleted = False
         if getattr(self, "last_text_id", None):
             try:
                 tg("deleteMessage", chat_id=self.st["chat_id"], message_id=self.last_text_id)
+                deleted = True
             except TelegramError as e:
                 log("could not delete the message with the key (%s)" % e)
             self.last_text_id = None
+        return deleted
 
     def _may_claim(self, who, text=""):
         if START_CODE:
@@ -996,6 +1000,13 @@ def check_key(slug, key, model=""):
     return proof()
 
 
+def key_deleted_words(deleted):
+    """What to say about the message that held the key: the truth. A key left in the chat is the reader's to remove."""
+    if deleted:
+        return "Thanks, I deleted your message."
+    return "Thanks. I could not delete your message, so please delete it yourself: it holds your key."
+
+
 def brain_key(chat, slug):
     name = brain_label(slug)
     model = os.environ.get("GODSPEED_TG_MODEL", "").strip()
@@ -1006,12 +1017,12 @@ def brain_key(chat, slug):
         if a == "brain:other":
             return False
         key = a.strip()
-        chat.delete_last_text()
+        deleted = chat.delete_last_text()
         if not key or re.search(r"\s", key) or len(key) < 16:
             prompt = "That does not look like an API key. Send the whole key, or pick another AI."
             continue
         SECRETS.append(key)
-        chat.send("Thanks, I deleted your message. Checking the key with %s..." % esc(name))
+        chat.send("%s Checking the key with %s..." % (key_deleted_words(deleted), esc(name)))
         ok, why = chat.working(check_key, slug, key, model)
         log("brain: %s: %s" % (slug, "answers" if ok else why[:200]))
         if ok:
@@ -1102,12 +1113,12 @@ def backup_key(chat, slug):
         if a == "brain:other":
             return False
         key = a.strip()
-        chat.delete_last_text()
+        deleted = chat.delete_last_text()
         if not key or re.search(r"[\s\"'\\]", key) or len(key) < 16:
             prompt = "That does not look like an API key. Send the whole key, or pick another AI."
             continue
         SECRETS.append(key)
-        chat.send("Thanks, I deleted your message. Checking the key with %s..." % esc(name))
+        chat.send("%s Checking the key with %s..." % (key_deleted_words(deleted), esc(name)))
         ok, why = chat.working(backup_try, {"provider": slug, "model": default_model(slug), "api_key": key})
         log("backup: %s: %s" % (slug, "answers" if ok else why[:200]))
         if ok:

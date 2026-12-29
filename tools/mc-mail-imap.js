@@ -570,7 +570,7 @@ async function listDrafts(args) {
 }
 
 // ---- saving a draft
-function addrList(v) { return [].concat(v || []).flatMap(x => String(x).split(",")).map(x => x.trim()).filter(Boolean); }
+const addrList = G.addrList; // splits at commas outside quotes; one splitter for both connections
 function checkAddr(list, field) {
   for (const a of list) {
     if (/[\r\n]/.test(a)) throw new Error(`${field}: line breaks are not allowed`);

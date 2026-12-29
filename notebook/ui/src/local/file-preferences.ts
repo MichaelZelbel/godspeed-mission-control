@@ -4,7 +4,10 @@ import {startupRequest} from './startup-request';
 let installed=false,values:Record<string,string>={},version:string|undefined,timer:any,writing=false,dirty=false;
 // Which tree sections are open is the view of one browser and changes on every click: kept out, so a
 // folder click is no notebook write (with history on every machine) and two windows never conflict.
-const durable=(key:string)=>/^(menerio|godspeed|collection|notes|people|world|sidebar|view|theme)/i.test(key)&&!/token|api[-_]key|supabase|session|auth|password/i.test(key)&&!/^godspeed:tree-open:/.test(key);
+// So is the text typed in a note and not yet confirmed (lib/unsaved-notes.ts): it belongs to the browser
+// that holds it, and its sync wrote the whole preferences record, about 10 KB, on every pause in typing
+// (4,360 of the 4,494 versions of one notebook's preferences, 28 December 2026).
+const durable=(key:string)=>/^(menerio|godspeed|collection|notes|people|world|sidebar|view|theme)/i.test(key)&&!/token|api[-_]key|supabase|session|auth|password/i.test(key)&&!/^godspeed:(tree-open|unsaved-note):/.test(key);
 async function persist(){
  if(writing)return;writing=true;dirty=false;
  try{const response=await fetch('/api/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({table:'settings',operation:'upsert',values:{id:'ui-preferences',preferences:{...values}},expected:version?{'ui-preferences':version}:{}}),keepalive:true});const result=await response.json();if(!response.ok)throw new Error(result.error);version=result.data[0]._hash;}
@@ -16,7 +19,9 @@ export async function hydrateFilePreferences(){
  // Also behind the sign-in gate: see the note in file-chat.ts.
  const response=await startupRequest(signal=>fetch('/api/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({table:'settings',filters:[['eq','id','ui-preferences']]}),signal}));
  if(!response.ok)throw new Error('Could not load your saved preferences');
- const record=(await response.json()).data[0];values=record?.preferences||{};version=record?._hash;
+ const record=(await response.json()).data[0];
+ // What older versions of this page saved under a key that is now kept out is dropped here and with the next save.
+ const saved:Record<string,string>=record?.preferences||{};values=Object.fromEntries(Object.entries(saved).filter(([key])=>durable(key)));version=record?._hash;if(Object.keys(values).length<Object.keys(saved).length)dirty=true;
  // The prototype of whatever localStorage is: the browser's Storage, or the tab stand-in when storage is blocked.
  const store=localStorage,proto=Object.getPrototypeOf(store),set=proto.setItem,remove=proto.removeItem;
  const existing=Array.from({length:store.length},(_,i)=>store.key(i) as string);

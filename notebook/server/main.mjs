@@ -72,7 +72,7 @@ import {routineSwitches,setRoutineSwitch} from '../core/routine-switches.mjs';
 import {notebookAddress} from '../core/notebook-address.mjs';
 import {latestPerDayMetric} from '../core/health-inputs.mjs';
 import {PHONE_HEALTH_STATUS,PHONE_HEALTH_RENEW,phoneHealthAnswer} from '../core/phone-health-protocol.mjs';
-import {BODY_LIMIT as UPLOAD_LIMIT,ensureToken,renewToken,tokenMatches,tokenDamaged,isUploadShape,pruneRaw,acceptUpload} from '../core/phone-health.mjs';
+import {BODY_LIMIT as UPLOAD_LIMIT,ensureToken,renewToken,tokenMatches,tokenDamaged,isUploadShape,pruneRaw,acceptUploadUnderLock} from '../core/phone-health.mjs';
 import {recoverPhoneConnection} from '../core/connection-check.mjs';
 import {now as clockNow} from '../../third-party/addons/godspeed-coach/lib/clock.mjs';
 import {about} from '../core/about.mjs';
@@ -386,6 +386,35 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
   // A file is opened before the reply starts, so a missing one is a 404, and a
   // read that fails halfway ends that one reply. Until 6 October 2026 either
   // stopped the whole server (an 'error' nobody listened for).
+  // The phone's upload, read to its limit. Unlike body(), a body over the limit does not destroy the connection (a
+  // for-await loop that throws does, and the phone then gets no answer at all, which on Windows is every time): what is
+  // over the limit is dropped as it arrives, and rejectOversizedPhoneUpload answers and ends the connection.
+  function phoneUploadBody(req, limit) {
+    return new Promise((resolve, reject) => {
+      let size = 0, finished = false; const chunks = [];
+      req.on('data', chunk => { if (finished) return; size += chunk.length; if (size > limit) { finished = true; chunks.length = 0; return reject(new Error('Request is too large')); } chunks.push(chunk); });
+      req.once('end', () => { if (!finished) { finished = true; resolve(Buffer.concat(chunks)); } });
+      req.once('error', error => { if (!finished) { finished = true; reject(error); } });
+      req.once('aborted', () => { if (!finished) { finished = true; reject(new Error('The upload was cut off')); } });
+    });
+  }
+  function rejectOversizedPhoneUpload(req, res) {
+    // The answer goes out, then the connection ends, so the unfinished upload cannot hold the server open. The phone
+    // is still sending, and Node closes a connection after a "Connection: close" answer at once: with unread bytes in
+    // it that is a reset, and the phone never reads the answer (on Windows it never does). So this socket is only
+    // half-closed after the answer, what arrives is read and thrown away, and it is destroyed after two seconds.
+    const socket = req.socket;
+    if (socket) socket.destroySoon = () => socket.end();
+    res.once('finish', () => {
+      if (!socket) return;
+      req.resume();
+      const timer = setTimeout(() => socket.destroy(), 2000); timer.unref?.();
+      socket.once('close', () => clearTimeout(timer));
+    });
+    return send(res, 413, {
+      error: 'This upload is larger than 20 MB, so it was not kept. In Health Auto Export, turn on Summarize Data for this automation, or choose a shorter Date Range.',
+    }, {Connection: 'close'});
+  }
   async function sendFile(res, req, file, headers, missing, authorize) {
     let handle; try { handle = typeof file==='string'?await fs.promises.open(file, 'r'):file; } catch { return missing ? missing() : send(res, 404, { error: 'This file is missing.' }); }
     let size;
@@ -433,15 +462,35 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
     try { pipeline(stream, res, error => { if (error) res.destroy(); }); }
     catch { stream.destroy(); res.destroy(); await handle.close().catch(() => {}); }
   }
+  // A body over the route's limit is given up at the limit. The request itself stays open, so that
+  // refuseTooLarge can still answer it (leaving the loop would end the request otherwise).
   async function body(req, limit = 2 * 1024 * 1024) {
     let size = 0; const chunks = [];
-    for await (const chunk of req) { size += chunk.length; if (size > limit) throw new Error('Request is too large'); chunks.push(chunk); }
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      size += chunk.length;
+      if (size > limit) throw Object.assign(new Error('Request is too large'), { status: 413, tooLarge: 'That is too large to send. The limit here is ' + (limit >= 1048576 ? Math.floor(limit / 1048576) + ' MB.' : limit >= 1024 ? Math.floor(limit / 1024) + ' KB.' : limit + ' bytes.') });
+      chunks.push(chunk);
+    }
     return Buffer.concat(chunks);
+  }
+  // The answer goes out at once, and the rest of the body is read and thrown away before the
+  // connection closes. Closing one that still has unread data resets it, and until 28 December 2026
+  // the browser then often said the connection failed instead of showing what was wrong. A sender
+  // that pauses for three seconds, or goes on for a minute, is cut off.
+  async function refuseTooLarge(req, res, sentence) {
+    const text = JSON.stringify({ error: sentence });
+    res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Length': Buffer.byteLength(text), Connection: 'close' });
+    res.write(text);
+    let over; const read = new Promise(done => { over = done; }), pause = setTimeout(over, 3000), longest = setTimeout(over, 60000), more = () => pause.refresh();
+    for (const event of ['end', 'close', 'error']) req.once(event, over);
+    req.on('data', more); req.resume();
+    await read;
+    req.off('data', more); clearTimeout(pause); clearTimeout(longest); res.end();
   }
   async function multipartFile(req,tooLarge){
     let bytes;
     try{bytes=await body(req,MEDIA_UPLOAD_MAX_BYTES+MEDIA_UPLOAD_REQUEST_EXTRA_BYTES);}
-    catch(error){if(error.message==='Request is too large')throw Object.assign(new Error(tooLarge),{status:413});throw error;}
+    catch(error){if(error.message==='Request is too large')throw Object.assign(new Error(tooLarge),{status:413,tooLarge});throw error;}
     let form;
     try{
       if(!/^multipart\/form-data(?:;|$)/i.test(req.headers['content-type']||''))throw new Error();
@@ -585,19 +634,31 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(route==='/ingest/health'&&req.method==='GET')return send(res,200,{ok:true});
         if(req.method!=='POST'||route.slice(8).includes('/')||!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
         try{
+          if(Number(req.headers['content-length'])>UPLOAD_LIMIT)return rejectOversizedPhoneUpload(req,res);
           if(menerioImport.mutating)return send(res,503,{error:'Try again soon'});
-          let upload;try{upload=JSON.parse(await body(req,UPLOAD_LIMIT));}catch(error){const tooLarge=error.message==='Request is too large';
-            // The rest of an oversized body is never read, so the connection is closed once the answer is out; left open it would stay for good (and hold the server open at shutdown).
-            if(tooLarge){res.setHeader('Connection','close');res.once('finish',()=>req.socket?.destroy());}
-            return send(res,tooLarge?413:400,{error:tooLarge?'Too large':'Not JSON'});}
+          let upload;
+          try{upload=JSON.parse(await phoneUploadBody(req,UPLOAD_LIMIT));}
+          catch(error){
+            if(error.message==='Request is too large')return rejectOversizedPhoneUpload(req,res);
+            return send(res,400,{error:'Not JSON'});
+          }
           // A renewal while the body was on its way revokes this address at once, so the token is checked again before anything is stored.
           if(!tokenMatches(store.state,route.slice(8)))return send(res,404,{error:'Not found'});
           const data=upload?.data;
           if(!isUploadShape(data))return send(res,400,{error:'Not a Health Auto Export upload'});
-          acceptUpload(store,data);
+          // Another program (the sync, a command, the backup) may be saving the workspace for a moment. The receiver waits up to
+          // 2.5 seconds for it; if it is still busy the phone is told to try again soon (503), and nothing is stored or logged as lost.
+          // The address is checked again once the lock is ours: a renewal while this waited revokes it.
+          let entered=false,result;
+          try{result=await store.withLockAsync(()=>{entered=true;return tokenMatches(store.state,route.slice(8))?acceptUploadUnderLock(store,data):null;},{timeoutMs:2500});}
+          catch(error){if(!entered)return send(res,503,{error:'The notebook is busy saving something else, so this upload was not kept. Please try again in a few seconds.'},{'Retry-After':'3'});throw error;}
+          if(!result)return send(res,404,{error:'Not found'});
+          const {left_out=[]}=result;
           const now=clockNow(),timezone=store.get('settings','installation')?.timezone||'UTC',day=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
           try{await recoverPhoneConnection({store,day,now:()=>now});}catch{console.error('Godspeed Mission Control: the phone health connection could not be marked recovered; the daily check will try again');}
-          return send(res,200,{ok:true});
+          // Numbers whose unit is not known are left out, never guessed; the phone's answer and this line say which kind (no value, no address).
+          if(left_out.length)console.error('Godspeed Mission Control: a phone upload had numbers in a unit it does not know, left out: '+left_out.map(item=>item.metric+' in '+JSON.stringify(item.units)).join(', '));
+          return send(res,200,{ok:true,...(left_out.length?{left_out}:{})});
         }catch(error){
           if(error.retained){const problem=error.receiptFailed?'could not update its connection receipt':`could not be turned into day records: ${error.message}; the rollback also failed: ${error.rollbackMessage}`;console.error('Godspeed Mission Control: a phone upload is kept but '+problem);return send(res,202,{ok:true,pending:true});}console.error('Godspeed Mission Control: a phone upload was not kept: '+error.message);return send(res,500,{error:'Not kept'});}
       }
@@ -1063,7 +1124,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
         if(req.method!=='POST')return send(res,405,{error:'Use GET or POST'});
         let input;
         try{input=JSON.parse(await body(req,65536));}
-        catch(error){const tooLarge=error?.message==='Request is too large';return send(res,tooLarge?413:400,{error:tooLarge?'The request is too large.':'The request was not valid JSON.'});}
+        catch(error){if(error?.tooLarge)throw error;return send(res,400,{error:'The request was not valid JSON.'});}
         // A preview searches for minutes: a page that is closed stops it.
         const stop=new AbortController();res.once('close',()=>{if(!res.writableEnded)stop.abort();});
         const answer=await briefSettingsOperation(input,{store,scheduler,provider:domains.provider,signal:stop.signal});
@@ -1328,6 +1389,7 @@ export async function createService({ root, mediaRoot, host = '127.0.0.1', port 
       // A reply already under way cannot carry an error; it is cut off instead
       // (writing headers twice stopped the server until 6 October 2026).
       if (res.headersSent) { console.error('Godspeed Mission Control: '+req.method+' '+String(req.url).split('?')[0]+' failed after the reply started:', e); res.destroy(); return; }
+      if (e?.tooLarge) return refuseTooLarge(req, res, e.tooLarge);
       // Every AI failure left says its one plain sentence here, for the routes whose errors do not
       // pass through Domains.invoke: the browser chat, and the connection tests above (#861).
       const shown = userFacing(plainAIError(e), [store.root, store.state, mediaRoot, uiRoot, os.homedir(), os.tmpdir()]);

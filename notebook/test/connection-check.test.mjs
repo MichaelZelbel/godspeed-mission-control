@@ -535,3 +535,19 @@ test('Telegram may write to the owner: one typing signal to the owner\'s chat, a
  assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(403,{ok:false,error_code:403,description:'Forbidden: bot was blocked by the user'})})(),{set_up:true,ok:false,kind:'sign-in'});
  assert.deepEqual(await telegramSendProbe({home,env:{},fetcher:answer(502,{ok:false})})(),{set_up:true,ok:false,kind:'other'});
 });
+
+// 28 December 2026: the warning read "so your routines and your chat cannot think may not be working",
+// and an AI account with no credit was said to be a sign-in problem.
+test('the connection warning is plain English for every connection, and an empty AI account has its own notice',async()=>{
+ const {otherWordsFor,AI_NO_CREDIT_NOTICE}=await import('../core/connection-check.mjs');
+ for(const name of Object.keys(CONNECTIONS)){
+  const text=otherWordsFor(name);
+  assert.doesNotMatch(text,/may not be working|cannot think/,name);
+  assert.match(text,/If this goes on, /,name);
+ }
+ assert.equal(otherWordsFor('ai'),"Your mission control could not reach your AI yesterday or today. If this goes on, your routines and your chat cannot answer. Nothing needs your sign-in: it is tried again tomorrow. If this computer's internet works, the service may be down.");
+ assert.equal(aiKind({reason:'no-credit'}),'no-credit');
+ assert.match(AI_NO_CREDIT_NOTICE,/no credit left/);assert.doesNotMatch(AI_NO_CREDIT_NOTICE,/sign-in|key/);
+ const next=nextState({},{set_up:true,ok:false,kind:'no-credit'},D1);
+ assert.deepEqual(next.actions.map(a=>a.do),['no-credit','deadline'],'it needs the owner and opens a deadline like a refused key');
+});
