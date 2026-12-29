@@ -42,9 +42,8 @@
 #   bash scenarios/telegram-stickers.sh --check <folder>
 #
 # THE AI that translates the German draft is the one connected in Settings, as in telegram-language.sh:
-# a candidate's job has GODSPEED_SCENARIO_AI_KEY (and _URL, _MODEL); on a pull request the fixture AI
-# answers from telegram-stickers-cases.json; in the builder's copy without a key a stand-in on
-# 127.0.0.1 does.
+# a candidate's job has GODSPEED_SCENARIO_AI_KEY (and _URL, _MODEL); with GODSPEED_SCENARIO_AI_FIXTURE=1
+# the fixture AI answers from telegram-stickers-cases.json. Without a key and without the flag it FAILS.
 #
 # TICKET 03 (issue #1563): with Stickers set to Off in Settings (the product's own writer, notebook/core/
 # sticker-settings.mjs, writes platforms: none for the plugin and leaves it enabled), a reply ending in
@@ -69,7 +68,6 @@ SCENARIO=telegram-stickers
 . "$(dirname "$0")/scenario-lib.sh"
 # shellcheck source=scenarios/fixture-ai.sh disable=SC1091
 . "$HERE/fixture-ai.sh"
-if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 CASES=$HERE/telegram-stickers-cases.json
@@ -116,7 +114,7 @@ local_hermes() { # sets PYTHON and SOURCE
     { [ -f "$SOURCE/persistence_assembly.py" ] || [ -f "$SOURCE/hermes_state.py" ]; }; } || fail "the Hermes launcher leads to no Hermes source folder ($SOURCE)"
 }
 
-# The AI the person connected, for the builder's copy: a stand-in endpoint when there is no key.
+# The AI the person connected, for the builder's copy: the stand-in when it is asked for, else the key's AI (no key fails).
 # The notebook's own record of it (.godspeed/provider.json) is what godspeed-model reads where no
 # Hermes descriptor was installed.
 connect_the_local_ai() {
@@ -124,24 +122,11 @@ connect_the_local_ai() {
   if fixture_ai_requested; then
     fixture_ai_start "$CASES"
     url="$AI_URL/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
-  elif [ -n "${GODSPEED_SCENARIO_AI_KEY:-}" ]; then
-    check_the_ai_settings
+  else
+    # No key and no stand-in flag: the scenario fails (a candidate without the key must never pass on a stand-in).
+    need_the_ai_key "the translation of a reply"
     url="${AI_URL%/}/chat/completions" key=$GODSPEED_SCENARIO_AI_KEY model=$AI_MODEL
     echo "the connected AI ($AI_MODEL)" >"$EVIDENCE/ai.txt"
-  else
-    "$NODE" -e '
-const fs=require("fs");const table={};
-for(const c of JSON.parse(fs.readFileSync(process.argv[1],"utf8")))if(c.translation)table[c.held||c.draft]=c.translation;
-fs.writeFileSync(process.argv[2],JSON.stringify(table));' "$CASES" "$EVIDENCE/stand-in-table.json" ||
-      fail "the stand-in AI's table could not be made"
-    python3 "$HERE/telegram-through-hermes.py" serve --port "$STAND_IN_PORT" --table "$EVIDENCE/stand-in-table.json" \
-      2>"$EVIDENCE/stand-in.log" &
-    STAND_IN_PID=$!
-    # shellcheck disable=SC2064
-    trap "kill $STAND_IN_PID 2>/dev/null" EXIT
-    url="http://127.0.0.1:$STAND_IN_PORT/v1/chat/completions" key=stand-in model=stand-in
-    echo "stand-in AI" >"$EVIDENCE/ai.txt"
-    sleep 1
   fi
   "$NODE" -e 'require("fs").writeFileSync(process.argv[1],JSON.stringify({url:process.argv[2],key:process.argv[3],model:process.argv[4]}),{mode:0o600})' \
     "$STATE/provider.json" "$url" "$key" "$model" || fail "the AI could not be connected in the builder's copy"
@@ -238,7 +223,7 @@ act() {
     need_the_ai_key "the translation of a reply"
     connect_the_ai
   fi
-  # free-first.sh reruns this scenario in the same assistant home, so drop the free run's lines: the log must hold only this run's replies
+  # A rerun in the same assistant home must not read an earlier run's lines: the log must hold only this run's replies
   rm -f "$HERMES/logs/godspeed-reply.log"
   copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   say "Replies through the installed Hermes: $python (source ${source:-none})"

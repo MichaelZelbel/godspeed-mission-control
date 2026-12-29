@@ -13,7 +13,16 @@
 // diff of the same files has the same patch id, the scenario is left out of `picked`, and the step
 // summary says "passed on <sha>, own change unchanged since". Anything else (no earlier pass, only a
 // failed, skipped or cancelled one, a different own diff, a commit that cannot be fetched, any error)
-// leaves the scenario in `picked`, so it runs as before. Nothing is ever reused outside a pull request.
+// leaves the scenario in `picked`, so it runs as before. Nothing is reused outside a pull request or a candidate's run (below).
+//
+// A candidate (a hand-started run whose `stage` is candidate/<version>, started on that tag) is the one run that
+// pays for the AI: its key is capped, and the account must still have something left when a version is about
+// to be released. There the rule is the same in spirit and simpler: an AI scenario whose job already ended
+// `success` in an earlier run (or an earlier attempt of this same run) titled "scenarios <stage>", on that tag
+// and the same head commit, is not run again, whether the repeat names it in `only`, asks for `all` or is a
+// plain second start. A job that failed, was cancelled, was skipped or never ran runs. Any doubt (a run or a
+// job list that cannot be read, a run that is not on the tag, another commit) keeps the job in. Only the
+// scenarios that use the AI key are ever left out; every other job runs as often as before.
 //
 // What a scenario judges is not touched here: only whether a repeat of it runs.
 //
@@ -78,6 +87,27 @@ export function decide({ picked, ai, files, passes, ownId }) {
   return { picked: keep.length ? `,${keep.join(',')},` : ',', reused, runs };
 }
 
+// The candidate decision, with everything it needs handed in so a test can drive it without GitHub.
+//   picked: ',a,b,' or 'all'   universe: the ids 'all' stands for   ai: Set of job ids using the AI key
+//   passedIn(job): where the job already ended success on this tag and commit (a link or run number), or null
+// Returns { picked, reused: [{job, where}], runs: [{job, why}] }. A pick that leaves nothing out is returned as it was.
+export function decideCandidate({ picked, universe, ai, passedIn }) {
+  const all = picked === 'all';
+  const jobs = all ? universe : picked.split(',').filter(Boolean);
+  const reused = [];
+  const runs = [];
+  const keep = [];
+  for (const job of jobs) {
+    if (!ai.has(job)) { keep.push(job); continue; }
+    let where = null;
+    try { where = passedIn(job); } catch { where = null; }
+    if (where) reused.push({ job, where });
+    else { keep.push(job); runs.push({ job, why: 'it has not passed on this tag and commit yet' }); }
+  }
+  if (!reused.length) return { picked, reused, runs };
+  return { picked: keep.length ? `,${keep.join(',')},` : ',', reused, runs };
+}
+
 // The id of the pull request's own diff `git diff <mergeBase> <sha>` (limited to <files> when some are given): a hash of the diff with
 // its `index` lines and the line numbers of its hunk headers taken out, every other character kept
 // (whitespace too), so a merge of main that only moves the lines around a change does not look like a
@@ -95,6 +125,59 @@ const gh = (args) => (process.env.REUSE_GH_STUB
   : execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
 const ghJson = (args) => JSON.parse(gh(args));
 
+// Every job of one run, every attempt of it (filter=all), page by page.
+function allJobs(repo, runId) {
+  const jobs = [];
+  for (let page = 1; page <= 10; page++) {
+    const list = ghJson(['api', '--method', 'GET', `repos/${repo}/actions/runs/${runId}/jobs`, '-f', 'filter=all', '-f', 'per_page=100', '-f', `page=${page}`]).jobs;
+    jobs.push(...list);
+    if (list.length < 100) return jobs;
+  }
+  throw new Error('too many jobs to read');
+}
+
+// The jobs of a candidate's workflow that are no scenario of their own ('all' stands for the rest).
+const NOT_SCENARIOS = new Set(['stage', 'verdict', 'pr-image']);
+
+function candidateMain(env, original, out, say) {
+  try {
+    const stage = env.STAGE_INPUT;
+    if (!/^candidate\/[A-Za-z0-9._-]+$/.test(stage)) throw new Error('the stage is no candidate tag');
+    // Only a run started on the candidate's own tag proves that tag's own commit; any other start keeps everything.
+    if (env.GITHUB_REF_NAME !== stage) throw new Error('the run was not started on the tag it proves');
+    const repo = env.GITHUB_REPOSITORY;
+    const sha = env.GITHUB_SHA;
+    if (!/^[0-9a-f]{40}$/.test(sha || '')) throw new Error('no head commit');
+    const workflowPath = env.WORKFLOW_FILE || '.github/workflows/scenarios.yml';
+    const jobs = workflowJobs(readFileSync(workflowPath, 'utf8'));
+    const ai = new Set(jobs.filter((job) => job.usesAi).map((job) => job.id));
+    const nameOf = new Map(jobs.map((job) => [job.id, job.name]));
+    const universe = jobs.map((job) => job.id).filter((id) => !NOT_SCENARIOS.has(id) && (id !== 'mac-install' || env.MAC === 'true'));
+    const title = `scenarios ${stage}`;
+    const runs = ghJson(['api', '--method', 'GET', `repos/${repo}/actions/workflows/scenarios.yml/runs`, '-f', 'event=workflow_dispatch', '-f', `branch=${stage}`, '-f', 'per_page=100'])
+      .workflow_runs
+      .filter((run) => run.path === '.github/workflows/scenarios.yml' && run.display_title === title && run.head_branch === stage && run.head_sha === sha)
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      .slice(0, 30);
+    const passed = new Map(); // job id -> where it passed, newest run first
+    for (const run of runs) {
+      let list;
+      try { list = allJobs(repo, run.id); } catch { continue; } // a run that cannot be read counts for nothing
+      for (const [id, name] of nameOf) {
+        if (!ai.has(id) || passed.has(id)) continue;
+        if (list.some((job) => job.name === name && job.conclusion === 'success')) passed.set(id, run.html_url || `run ${run.id}`);
+      }
+    }
+    const result = decideCandidate({ picked: original, universe, ai, passedIn: (job) => passed.get(job) ?? null });
+    for (const { job, where } of result.reused) say(`${job}: passed already on this tag and commit (${where}), not run again`);
+    if (result.reused.length && result.picked === ',') say('Nothing is left to run: every scenario asked for has already passed on this tag and commit.');
+    out(result.picked);
+  } catch (error) {
+    say(`Nothing is left out (${String(error.message).split('\n')[0]}); every picked scenario runs.`);
+    out(original);
+  }
+}
+
 function main() {
   const env = process.env;
   const original = env.PICKED ?? ',';
@@ -103,7 +186,8 @@ function main() {
     console.error(line);
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
   };
-  // Only a pull request reuses anything: the night, a hand-started run and a candidate run everything.
+  // Only a pull request and a candidate's run leave anything out: the night and every other run run everything.
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && /^candidate\//.test(env.STAGE_INPUT || '')) return candidateMain(env, original, out, say);
   if (env.GITHUB_EVENT_NAME !== 'pull_request') return out(original);
   try {
     const repo = env.GITHUB_REPOSITORY;
