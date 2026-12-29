@@ -144,6 +144,10 @@ def environment(c, day):
         # routine nobody reads the answer but these programs, and on 9 October 2026 that block was
         # all the person got from the daily round. The run's files are checked by the programs.
         "HERMES_FILE_MUTATION_VERIFIER": "0",
+        # Routines start in the same second as each other and the sync: a program a routine starts waits
+        # up to a minute for its turn at the notebook's writer lock instead of failing at once (#1717;
+        # notebook/core/records/store.mjs, NIGHTLY_LOCK_WAIT_MS).
+        "GODSPEED_LOCK_WAIT_MS": "60000",
     })
     return env
 
