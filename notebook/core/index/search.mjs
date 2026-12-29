@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {durableRoots,durableFiles,shared,recordsFolder,devicePrivate} from '../file-policy.mjs';
-import {hash,decode,encode} from '../records/store.mjs';
+import {hash,decode,encode,readWithIdentity,identityNow,unchangedFile,sameFile} from '../records/store.mjs';
 import {candidate} from '../records/layout.mjs';
 import {mergeRanked} from './meaning.mjs';
 import {MeaningWorker} from './meaning-worker-client.mjs';
@@ -58,6 +58,9 @@ export function searchText(record) {
   return parts.join('\n');
 }
 export const SEARCH_ONLY_ROOTS = ['archives', 'brief', 'investigations', 'reviews', 'watch', 'video', 'routines'];
+// The run logs of a routine are never searched, in whichever root they lie (a durable root such as
+// routines/remember-what-you-said is read with `shared`, which does not know them).
+export const notRunLog = relative => !/^routines\/[^/]+\/runs(\/|$)/.test(relative);
 export const searchOnly = relative => !relative.split('/').some(p => p.startsWith('.') || p === 'node_modules') && !/^routines\/(memory-bench|[^/]+\/runs)(\/|$)/.test(relative) && !devicePrivate(relative);
 export function documentOf(record) {
   if (!record?.uid || !record.type || record.removed_at || UNSEARCHED.has(record.type)) return null;
@@ -287,6 +290,16 @@ export class SearchIndex {
     this.scheduleSpaceBack();
     return changed.length + removed.length;
   }
+  // What the index knows of a file: its identity when it was read (store.mjs, readWithIdentity), so that an event
+  // or the ten-minute pass for a file that only was read again costs one stat (#1720).
+  get files() { return this.fileIdentity ||= new Map(); }
+  // True when the file is the one the index last read or decided about.
+  // `stat`: the file's stat (bigint), when the caller has it already.
+  unchangedFile(relative, stat = null) {
+    const absolute = path.join(this.store.root, ...relative.split('/')), id = this.files.get(relative)?.id || this.store.entries?.get(absolute)?.id;
+    return !!id && (stat ? sameFile(id, stat) : unchangedFile(absolute, id));
+  }
+  readFile(relative, absolute) { this.files.delete(relative); const found = readWithIdentity(absolute); if (found.id) this.files.set(relative, { id: found.id, digest: hash(found.text) }); return found.text; }
   fileDocument(relative, text) { return ['file-' + hash(relative), 'workspace_file', relative, relative, text, hash(text)]; }
   // A folder the process may not read is skipped, so the folders it can read
   // are still indexed; `onUnreadable(entered, cleared)` hears each change of
@@ -302,7 +315,7 @@ export class SearchIndex {
     const documents = this.recordDocuments(), seen = new Set();
     const unreadable = new Set();
     let top = '';
-    const visit = (relative, allowed = shared, limit = 512 * 1024) => { try { const absolute = path.join(this.store.root, relative); if (!fs.existsSync(absolute)) return; const stat = fs.lstatSync(absolute); if (stat.isSymbolicLink()) return; if (stat.isDirectory()) { for (const name of fs.readdirSync(absolute)) if (allowed(relative + '/' + name)) visit(relative + '/' + name, allowed, limit); } else if (stat.size <= limit && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) { seen.add(relative); documents.push(this.fileDocument(relative, fs.readFileSync(absolute, 'utf8'))); } } catch (error) { if (!isUnreadable(error)) throw error; unreadable.add(top); } };
+    const visit = (relative, allowed = shared, limit = 512 * 1024) => { try { const absolute = path.join(this.store.root, relative); if (!fs.existsSync(absolute)) return; const stat = fs.lstatSync(absolute); if (stat.isSymbolicLink()) return; if (stat.isDirectory()) { for (const name of fs.readdirSync(absolute)) if (allowed(relative + '/' + name) && notRunLog(relative + '/' + name)) visit(relative + '/' + name, allowed, limit); } else if (stat.size <= limit && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) { seen.add(relative); documents.push(this.fileDocument(relative, this.readFile(relative, absolute))); } } catch (error) { if (!isUnreadable(error)) throw error; unreadable.add(top); } };
     for (const name of [...durableRoots.filter(r => r !== recordsFolder), ...durableFiles]) { top = name; visit(name); }
     // An owner's own pages in the notebook folder are searched like any file.
     for (const file of this.store.documents || []) { const relative = path.relative(this.store.root, file).split(path.sep).join('/'); top = relative.split('/')[0]; visit(relative); }
@@ -380,17 +393,23 @@ export class SearchIndex {
     const changed = [], removed = [];
     for (const relative of names) {
       const uid = 'file-' + hash(relative), absolute = path.join(this.store.root, ...relative.split('/'));
-      let stat = null; try { stat = fs.lstatSync(absolute); } catch {}
+      let stat = null; try { stat = fs.lstatSync(absolute, { bigint: true }); } catch {}
       // In the notebook folder only an owner's own page is a file; records
       // reach the index through the store.
       const page = !relative.startsWith(recordsFolder + '/') || this.store.documents?.has(absolute);
-      if (stat?.isFile() && page && shared(relative) && stat.size <= 512 * 1024 && /\.(md|json|jsonl|txt)$/.test(relative)) {
+      if (stat?.isFile() && page && shared(relative) && notRunLog(relative) && stat.size <= 512n * 1024n && /\.(md|json|jsonl|txt)$/.test(relative)) {
         // One file the notebook may not read must not lose its neighbours.
-        let text = null; try { text = fs.readFileSync(absolute, 'utf8'); } catch {}
-        if (text === null) { if (this.indexed.has(uid)) removed.push(uid); continue; }
+        let text = null; try { text = this.readFile(relative, absolute); } catch {}
+        if (text === null) { this.files.delete(relative); if (this.indexed.has(uid)) removed.push(uid); continue; }
         const document = this.fileDocument(relative, text);
         if (this.indexed.get(uid) !== document[5]) changed.push(document);
-      } else if (this.indexed.has(uid)) removed.push(uid);
+      } else {
+        // Decided about from its name and size alone: remembered by identity, so that a read of it by a
+        // backup or a scanner costs one stat.
+        const id = stat?.isFile() || stat?.isDirectory() ? identityNow(stat) : null;
+        if (id) this.files.set(relative, { id, digest: null }); else this.files.delete(relative);
+        if (this.indexed.has(uid)) removed.push(uid);
+      }
     }
     this.touch(changed, removed);
     // A changed archive file brings its new and changed past chats in, in the background.
@@ -440,23 +459,30 @@ export class SearchIndex {
       for (const r of records.values()) { const d = documentOf(r); if (d) documents.push(d); }
     }
     const seen = new Set();
+    // A file whose identity is the one the index last read (and whose row is still there) is not read again:
+    // it only gets a placeholder that carries its row's uid and digest, so that replace() leaves the row as it
+    // is. The ten-minute pass used to read every file, which on Windows also made the system report each as
+    // changed (#1720).
+    const known = this.files;
     const visit = async (relative, allowed = shared, limit = 512 * 1024) => {
       if (this.closed) return;
       const absolute = path.join(this.store.root, relative); let stat;
-      try { stat = await io.lstat(absolute); } catch (error) { if (error.code === 'ENOENT') return; if (isUnreadable(error)) { unreadable.add(top); return; } throw error; }
+      try { stat = await io.lstat(absolute, { bigint: true }); } catch (error) { if (error.code === 'ENOENT') return; if (isUnreadable(error)) { unreadable.add(top); return; } throw error; }
       if (stat.isSymbolicLink()) return;
-      if (stat.isDirectory()) { for (const entry of await entries(absolute)) if (allowed(relative + '/' + entry.name)) await visit(relative + '/' + entry.name, allowed, limit); }
-      else if (stat.size <= limit && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) {
+      if (stat.isDirectory()) { for (const entry of await entries(absolute)) if (allowed(relative + '/' + entry.name) && notRunLog(relative + '/' + entry.name)) await visit(relative + '/' + entry.name, allowed, limit); }
+      else if (stat.size <= BigInt(limit) && /\.(md|json|jsonl|txt)$/.test(relative) && !seen.has(relative)) {
         seen.add(relative);
+        const uid = 'file-' + hash(relative), kept = known.get(relative);
+        if (kept && kept.digest !== null && sameFile(kept.id, stat) && this.indexed.get(uid) === kept.digest) { documents.push(Object.assign([uid, 'workspace_file', relative, relative, '', this.indexed.get(uid)])); return; }
         await this.breathe();
-        let text; try { text = this.readText(absolute); } catch (error) { if (!isUnreadable(error)) throw error; unreadable.add(top); return; }
-        if (text !== null) documents.push(this.fileDocument(relative, text));
+        let text; try { text = this.readFile(relative, absolute); } catch (error) { if (error.code === 'ENOENT') return; if (!isUnreadable(error)) throw error; unreadable.add(top); return; }
+        documents.push(this.fileDocument(relative, text));
       }
     };
     for (const name of [...durableRoots.filter(r => r !== recordsFolder), ...durableFiles]) { top = name; await visit(name); }
     for (const name of pages) { top = name; await visit(name); }
     for (const name of SEARCH_ONLY_ROOTS) { top = name; await visit(name, searchOnly, 300 * 1024); }
-    if (!this.closed) this.reportUnreadable(unreadable);
+    if (!this.closed) { this.reportUnreadable(unreadable); for (const [name, kept] of [...known]) if (kept.digest !== null && !seen.has(name)) known.delete(name); }
     return documents;
   }
   // Past chats (past-chats.mjs). An archive file is read again only when its
