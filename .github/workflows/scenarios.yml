@@ -256,20 +256,24 @@ jobs:
           done
           echo "The pull request changes $(wc -l < "$RUNNER_TEMP/changed") files; scenarios picked:$picked" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "picked=$picked" | tee -a "$GITHUB_OUTPUT"
-      - name: Leave out what already passed on this pull request
+      - name: Leave out what already passed (this pull request, or this candidate's tag)
         id: reuse
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || startsWith(inputs.stage, 'candidate/')
         shell: bash
         # An AI scenario that passed on an earlier head of this same pull request is not run (and paid
         # for) again when the pull request's own change under scenarios/ (and to this workflow) is unchanged, as
-        # after a push that only merged main in. Pull requests only; every other event keeps `picked`
-        # as it is. Any doubt (no earlier pass, a different own change, an error) keeps the scenario in.
+        # after a push that only merged main in. A candidate's run does the same for an AI scenario that already
+        # passed on the same tag and commit, in an earlier run or an earlier attempt of this one (the paid key is
+        # capped: see scenarios/reuse-earlier-pass.mjs). Every other event keeps `picked` as it is. Any doubt (no
+        # earlier pass, a different own change, an error) keeps the scenario in.
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PICKED: ${{ steps.pick.outputs.picked }}
+          STAGE_INPUT: ${{ inputs.stage }}
+          MAC: ${{ inputs.mac }}
         run: |
           # A head that predates the script, a crash or an odd answer leaves the pick as it is: never an empty `picked`.
           line=
@@ -539,10 +543,10 @@ jobs:
     timeout-minutes: 120
     # The owner's chat history is a conversation with the assistant, which needs an AI.
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -555,7 +559,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/update-keeps-everything.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/update-keeps-everything.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Say so when it stopped before its own verdict
         if: failure()
         run: 'grep -qE "^(PASS|FAIL) update-keeps-everything:" "$RUNNER_TEMP/verdict" 2>/dev/null || echo "FAIL update-keeps-everything: it stopped before its own verdict (its step log says how)" | tee -a "$GITHUB_STEP_SUMMARY"'
@@ -740,15 +744,15 @@ jobs:
   charm-challenge:
     name: the Charm Challenge, start to finish
     needs: stage
-    if: ${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',charm-challenge,') }}
+    if: ${{ startsWith(inputs.stage, 'candidate/') && (needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',charm-challenge,')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     # The owner's own chat is answered by a model, the one update-keeps-everything uses.
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -761,7 +765,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/charm-challenge.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/charm-challenge.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Say so when it stopped before its own verdict
         if: failure()
         run: 'grep -qE "^(PASS|FAIL) charm-challenge:" "$RUNNER_TEMP/verdict" 2>/dev/null || echo "FAIL charm-challenge: it stopped before its own verdict (its step log says how)" | tee -a "$GITHUB_STEP_SUMMARY"'
@@ -823,10 +827,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -839,7 +843,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/briefing-breaks-a-rule.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/briefing-breaks-a-rule.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Say so when it stopped before its own verdict
         if: failure()
         run: 'grep -qE "^(PASS|FAIL) briefing-breaks-a-rule:" "$RUNNER_TEMP/verdict" 2>/dev/null || echo "FAIL briefing-breaks-a-rule: it stopped before its own verdict (its step log says how)" | tee -a "$GITHUB_STEP_SUMMARY"'
@@ -891,10 +895,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -907,7 +911,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/telegram-language.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/telegram-language.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (each reply before and after, the plugin's log)
         if: always()
         uses: actions/upload-artifact@v4
@@ -929,10 +933,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -945,7 +949,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/telegram-stickers.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/telegram-stickers.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (each reply, the stickers and texts sent in order, the plugin's log)
         if: always()
         uses: actions/upload-artifact@v4
@@ -967,10 +971,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -983,7 +987,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/brief-asked-in-chat.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/brief-asked-in-chat.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Say so when it stopped before its own verdict
         if: failure()
         run: 'grep -qE "^(PASS|FAIL) brief-asked-in-chat:" "$RUNNER_TEMP/verdict" 2>/dev/null || echo "FAIL brief-asked-in-chat: it stopped before its own verdict (its step log says how)" | tee -a "$GITHUB_STEP_SUMMARY"'
@@ -1025,10 +1029,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1041,7 +1045,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/talk-prep-honest.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/talk-prep-honest.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Say so when it stopped before its own verdict
         if: failure()
         run: 'grep -qE "^(PASS|FAIL) talk-prep-honest:" "$RUNNER_TEMP/verdict" 2>/dev/null || echo "FAIL talk-prep-honest: it stopped before its own verdict (its step log says how)" | tee -a "$GITHUB_STEP_SUMMARY"'
@@ -1062,10 +1066,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1078,7 +1082,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/no-question-he-cannot-judge.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/no-question-he-cannot-judge.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (every message sent, the waiting steps after each situation)
         if: always()
         uses: actions/upload-artifact@v4
@@ -1097,10 +1101,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1113,7 +1117,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/plain-yes.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/plain-yes.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (every message sent, the waiting steps after each answer)
         if: always()
         uses: actions/upload-artifact@v4
@@ -1132,10 +1136,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1148,7 +1152,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/what-was-that.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/what-was-that.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (the report, its record, the answer)
         if: always()
         uses: actions/upload-artifact@v4
@@ -1229,10 +1233,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1245,7 +1249,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/day-becomes-facts.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/day-becomes-facts.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw
         if: always()
         uses: actions/upload-artifact@v4
@@ -1294,10 +1298,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1310,7 +1314,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/first-day.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/first-day.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (the work, the brief, every request)
         if: always()
         uses: actions/upload-artifact@v4
@@ -1355,14 +1359,14 @@ jobs:
   brief-real-news-and-feeds:
     name: the real news searches and feeds, written by the real AI in each language
     needs: stage
-    if: ${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-real-news-and-feeds,') }}
+    if: ${{ startsWith(inputs.stage, 'candidate/') && (needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-real-news-and-feeds,')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_SCENARIO_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
-      GODSPEED_SCENARIO_AI_FREE_MODEL: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.pr != '' && inputs.stage == '')) && vars.GODSPEED_SCENARIO_AI_FREE_MODEL || '' }}
+      GODSPEED_SCENARIO_AI_FIXTURE: ${{ !startsWith(inputs.stage, 'candidate/') && '1' || '' }}
       # One brief in each of the 13 languages when a candidate's stage is proved; English, Japanese and
       # Korean otherwise, so the night and a pull request spend the capped key on three briefs.
       GODSPEED_SCENARIO_BRIEF_LANGUAGES: ${{ inputs.stage && 'all' || '' }}
@@ -1378,7 +1382,7 @@ jobs:
           path: ${{ runner.temp }}/run-stage
       - name: The scenario, the stage's own copy of it
         shell: bash
-        run: scenarios/free-first.sh bash scenarios/brief-real-news-and-feeds.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
+        run: bash scenarios/brief-real-news-and-feeds.sh "$STAGE_REF" | tee "$RUNNER_TEMP/verdict"
       - name: Keep what the scenario saw (the collection, every brief, the lengths)
         if: always()
         uses: actions/upload-artifact@v4
@@ -1491,7 +1495,9 @@ jobs:
       issues: write
       actions: read
     env:
-      CANDIDATE_ONLY: mac-install windows-old-names-move
+      CANDIDATE_ONLY: mac-install windows-old-names-move brief-real-news-and-feeds charm-challenge
+      # These two judge what a real AI writes, so they run on a candidate only (it alone has the paid key).
+      NEEDS_REAL_AI: brief-real-news-and-feeds charm-challenge
       STAGE: ${{ needs.stage.result }}
       PR_IMAGE: ${{ needs.pr-image.result }}
       WANT_MAC: ${{ inputs.mac }}
@@ -1559,10 +1565,13 @@ jobs:
               [ "$want" = stage ] || [ "$want" = verdict ] || case " $RESULTS " in *" $want="*) ;; *) echo "FAIL $want: there is no job of this name to run" | tee -a "$GITHUB_STEP_SUMMARY"; bad=1 ;; esac
             done
           fi
+          left_out=''
           for pair in $RESULTS; do
             name=${pair%%=*}; result=${pair#*=}
             [ "$name" != mac-install ] || [ "$WANT_MAC" = true ] || [[ "$PICKED" == *",mac-install,"* ]] || continue
             [ "$name" != windows-old-names-move ] || [ "$IS_CANDIDATE" = true ] || [[ "$PICKED" == *",windows-old-names-move,"* ]] || continue
+            # Off a candidate there is no paid key: these are left out, said once, and never count as passed.
+            if [ "$IS_CANDIDATE" != true ] && [[ " $NEEDS_REAL_AI " == *" $name "* ]]; then left_out="$left_out $name"; continue; fi
             case $result in
               success) ;;
               failure) bad=1 ;; # its own FAIL line is in the summary already
@@ -1574,6 +1583,7 @@ jobs:
               *) echo "FAIL $name: it ended $result" | tee -a "$GITHUB_STEP_SUMMARY"; bad=1 ;;
             esac
           done
+          [ -z "$left_out" ] || echo "Left out, they need the real AI and run on a candidate only:$left_out" | tee -a "$GITHUB_STEP_SUMMARY"
           exit $bad
       - name: Tell the night or the week in issues (one per failing scenario, closed when it passes)
         # Only the night and the week on main file issues: a full run started by hand on another

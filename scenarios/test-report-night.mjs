@@ -29,6 +29,9 @@ const windowsGuard = `startsWith(inputs.stage, 'candidate/') && ${pickedOnly('wi
 const candidateGuards = new Map([
   ['mac-install', `\${{ inputs.mac && startsWith(inputs.stage, 'candidate/') && ${pickedOnly('mac-install')} }}`],
   ['windows-old-names-move', `\${{ ${windowsGuard} }}`],
+  // They judge what a real AI writes, and only a candidate has the paid key.
+  ['charm-challenge', `\${{ startsWith(inputs.stage, 'candidate/') && ${pickedOnly('charm-challenge')} }}`],
+  ['brief-real-news-and-feeds', `\${{ startsWith(inputs.stage, 'candidate/') && ${pickedOnly('brief-real-news-and-feeds')} }}`],
 ]);
 
 const jobCondition = ({ body }) => body.match(/^    if: ([^\r\n]+)$/m)?.[1];
@@ -833,7 +836,7 @@ test('the pick says all on a plain manual run', async () => {
 const GATE_FILE = fileURLToPath(new URL('./scenario-gate.tsv', import.meta.url));
 const PICK_RUN = fileURLToPath(new URL('./pick-run.sh', import.meta.url));
 const INFRASTRUCTURE = new Set(['pr-image', 'stage', 'verdict']);
-const CANDIDATE_ONLY_JOBS = new Set(['mac-install', 'windows-old-names-move']);
+const CANDIDATE_ONLY_JOBS = new Set(['mac-install', 'windows-old-names-move', 'brief-real-news-and-feeds', 'charm-challenge']);
 
 // scenarios/scenario-gate.tsv: one row per job, "<job>\t<release|weekly>"; a job twice is kept twice.
 const gateRows = (text) => text.split(/\r?\n/).filter((line) => line.trim() && !line.startsWith('#')).map((line) => {
@@ -896,11 +899,11 @@ test('the night and a default candidate run pick exactly the release gate, and t
   assert.deepEqual(pickedSet(night.out), everyday, 'the night is not exactly the release gate without Mac and Windows');
   assert.ok(night.out.startsWith('picked=,') && night.out.endsWith(','), 'a pick is a comma-wrapped list, as `contains` reads it');
   const candidate = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'candidate/2.0.0-beta.30', MAC: 'false' });
-  assert.deepEqual(pickedSet(candidate.out), new Set([...everyday, 'windows-old-names-move']), 'a default candidate runs the gate with Windows, and no Mac');
+  assert.deepEqual(pickedSet(candidate.out), new Set([...everyday, 'windows-old-names-move', 'brief-real-news-and-feeds']), 'a default candidate runs the gate with Windows and the real-AI brief, and no Mac');
   const withMac = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'candidate/2.0.0-beta.30', MAC: 'true' });
   assert.deepEqual(pickedSet(withMac.out), new Set(gate.map((r) => r.id)), 'a candidate with mac=true runs the whole gate');
   const beta = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'beta' });
-  assert.deepEqual(pickedSet(beta.out), everyday, 'a stage that is no candidate tag has no Windows job');
+  assert.deepEqual(pickedSet(beta.out), everyday, 'a stage that is no candidate tag has no Windows job and no scenario that needs the real AI');
   for (const id of rows.filter((r) => r.gate === 'weekly').map((r) => r.id)) {
     assert.ok(!pickedSet(night.out).has(id) && !pickedSet(candidate.out).has(id), `${id} is weekly only and must not run at night or on a candidate`);
   }

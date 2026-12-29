@@ -24,6 +24,10 @@
 #
 #   GODSPEED_SCENARIO_AI_KEY    the model that answers "approve" (without it: FAIL), with
 #                               GODSPEED_SCENARIO_AI_URL and GODSPEED_SCENARIO_AI_MODEL.
+#   GODSPEED_SCENARIO_AI_FIXTURE=1   instead of that model, a stand-in inside the disconnected server
+#                               (fixture-ai.mjs) says the one plain sentence that confirms the approval. The
+#                               program records the approval before any model is asked, and everything this
+#                               scenario judges is the program's, so a stand-in leaves it as strict.
 #
 #   bash scenarios/no-question-he-cannot-judge.sh candidate/2.0.0-beta.17
 #   bash scenarios/no-question-he-cannot-judge.sh --check <folder>
@@ -40,6 +44,10 @@ SCENARIO=no-question-he-cannot-judge
 # shellcheck source=scenarios/scenario-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/scenario-lib.sh"
 . "$HERE/server-lib.sh"
+# shellcheck source=scenarios/fixture-ai.sh disable=SC1091
+. "$HERE/fixture-ai.sh"
+# shellcheck source=scenarios/server-fixture-ai.sh disable=SC1091
+. "$HERE/server-fixture-ai.sh"
 scenario_arguments "$@"
 
 CREDIT_PROOF_VERSION=2
@@ -74,8 +82,14 @@ services:
         target: /tmp/no-question-credit-fixture.mjs
         read_only: true
 YAML
-  server_compose up -d --force-recreate >&2 || fail 'the server could not start with fixed OpenRouter credit'
-  server_healthy 300 || fail 'the server is not healthy with fixed OpenRouter credit'
+  if fixture_ai_requested; then
+    # The stand-in AI lives inside the container, so it is kept in its log and started again in the new one.
+    server_fixture_collect || fail 'the Docker AI fixture log could not be kept'
+    server_fixture_recreate
+  else
+    server_compose up -d --force-recreate >&2 || fail 'the server could not start with fixed OpenRouter credit'
+    server_healthy 300 || fail 'the server is not healthy with fixed OpenRouter credit'
+  fi
 }
 
 server_sample_credit() { # <high|low>
@@ -150,16 +164,18 @@ server_has_journal_routine() {
 }
 
 act() {
-  need_the_ai_key "the owner's plain \"approve\" answered in the chat"
+  fixture_ai_clear_inputs
+  fixture_ai_requested || need_the_ai_key "the owner's plain \"approve\" answered in the chat"
   fresh_evidence
   printf '%s\n' "$CREDIT_PROOF_VERSION" >"$EVIDENCE/credit-proof-version.txt" || fail 'the credit proof version could not be kept'
   install_paths
   need_node
   server_install
+  server_fixture_prepare
   server_fixture_credit
   server_connects_the_model
   phase 'the owner on the installed Docker Telegram gateway, and the fixture asker'
-  server_telegram_setup
+  if fixture_ai_requested; then server_fixture_telegram_setup; else server_telegram_setup; fi
   server_remember_gateway
   printf '{"goal":"Sleep eight hours a night","timezone":"Etc/UTC","delivery":"telegram"}\n' >"$EVIDENCE/.setup.json"
   [ "$(server_post /api/setup "$EVIDENCE/.setup.json" "$EVIDENCE/setup.json")" = 200 ] || fail 'the installed notebook would not make routines for the fixture goal'
@@ -315,6 +331,7 @@ main() {
   else
     act
     collect_low_credit || :
+    server_fixture_matches step-approve
     server_manifest
     rm -f "$EVIDENCE"/.[a-z]*
   fi

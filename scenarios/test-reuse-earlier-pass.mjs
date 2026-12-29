@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { decide, ownChangePaths, patchId, workflowJobs } from './reuse-earlier-pass.mjs';
+import { decide, decideCandidate, ownChangePaths, patchId, workflowJobs } from './reuse-earlier-pass.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./reuse-earlier-pass.mjs', import.meta.url));
 const WORKFLOW = fileURLToPath(new URL('../.github/workflows/scenarios.yml', import.meta.url));
@@ -97,7 +97,7 @@ test('the workflow: the AI scenarios are found, and stage hands on what the reus
   assert.equal(byId['plain-yes'].name, 'a plain yes or a button answers the right waiting step');
   assert.equal(byId['linux-install'].usesAi, false);
   assert.match(text, /^ {6}picked: \$\{\{ steps\.reuse\.outputs\.picked \|\| steps\.pick\.outputs\.picked \}\}$/m, 'an empty reuse output must fall back to the pick, never skip every scenario');
-  assert.match(text, /id: reuse\n {8}if: github\.event_name == 'pull_request'\n {8}shell: bash\n/);
+  assert.match(text, /id: reuse\n {8}if: github\.event_name == 'pull_request' \|\| startsWith\(inputs\.stage, 'candidate\/'\)\n {8}shell: bash\n/);
   assert.match(text, /^ {6}actions: read$/m);
 });
 
@@ -217,4 +217,85 @@ test('the step body: a missing script, a crash or an odd line keep the pick; a g
   assert.deepEqual(runStep('console.log("picked=,plain-yes");'), { status: 0, out: 'picked=,plain-yes,\n' });
   assert.deepEqual(runStep('console.log("picked=,");'), { status: 0, out: 'picked=,\n' });
   assert.deepEqual(runStep('console.log("picked=,first-day,");'), { status: 0, out: 'picked=,first-day,\n' });
+});
+
+// ---- a candidate's run: the paid AI is used once per version
+const universe = ['linux-install', 'plain-yes', 'first-day', 'voice'];
+test('candidate: an AI scenario that passed on this tag and commit is left out, and says where', () => {
+  const r = decideCandidate({ picked: ',linux-install,plain-yes,first-day,', universe, ai, passedIn: (j) => (j === 'plain-yes' ? 'https://example.test/run/7' : null) });
+  assert.deepEqual(r, { picked: ',linux-install,first-day,', reused: [{ job: 'plain-yes', where: 'https://example.test/run/7' }], runs: [{ job: 'first-day', why: 'it has not passed on this tag and commit yet' }] });
+});
+test('candidate: a job without the AI key is never left out, even when it passed before', () => {
+  const r = decideCandidate({ picked: ',linux-install,voice,', universe, ai, passedIn: () => 'x' });
+  assert.equal(r.picked, ',linux-install,voice,');
+  assert.deepEqual(r.reused, []);
+});
+test('candidate: "all" does not bypass it, and what is left is named one by one', () => {
+  const r = decideCandidate({ picked: 'all', universe, ai, passedIn: (j) => (j === 'first-day' ? 'r' : null) });
+  assert.equal(r.picked, ',linux-install,plain-yes,voice,');
+  assert.deepEqual(r.reused.map((x) => x.job), ['first-day']);
+});
+test('candidate: nothing passed before, so "all" stays "all" and a list stays as it was', () => {
+  assert.equal(decideCandidate({ picked: 'all', universe, ai, passedIn: () => null }).picked, 'all');
+  assert.equal(decideCandidate({ picked: ',plain-yes,', universe, ai, passedIn: () => null }).picked, ',plain-yes,');
+});
+test('candidate: when every scenario asked for already passed, nothing is left to run', () => {
+  assert.equal(decideCandidate({ picked: ',plain-yes,first-day,', universe, ai, passedIn: () => 'r' }).picked, ',');
+});
+test('candidate: a lookup that throws keeps the job in', () => {
+  const r = decideCandidate({ picked: ',plain-yes,', universe, ai, passedIn: () => { throw new Error('boom'); } });
+  assert.equal(r.picked, ',plain-yes,');
+});
+
+// The step end to end with a stand-in `gh`: earlier runs on the candidate's tag and their jobs.
+const TAG = 'candidate/2.0.9';
+const HEAD = 'a'.repeat(40);
+const PLAIN = 'a plain yes or a button answers the right waiting step';
+function candidateStandIn({ run = {}, jobs = [{ name: PLAIN, conclusion: 'success' }], env = {}, readError = false }) {
+  const dir = mkdtempSync(`${tmpdir()}/cand-`).replaceAll('\\', '/');
+  const runs = { workflow_runs: [{ id: 7, path: '.github/workflows/scenarios.yml', display_title: `scenarios ${TAG}`, head_branch: TAG, head_sha: HEAD, created_at: '2026-12-30T10:00:00Z', html_url: 'https://example.test/runs/7', ...run }] };
+  writeFileSync(`${dir}/gh-stub.mjs`, [
+    'const a = process.argv.slice(2).join(" ");',
+    readError ? "if (a.includes('actions/runs/7/jobs')) { console.error('HTTP 502'); process.exit(1); }" : `if (a.includes('actions/runs/7/jobs')) console.log(${JSON.stringify(JSON.stringify({ jobs }))});`,
+    `else if (a.includes('repos/me/repo/actions/workflows/scenarios.yml/runs')) console.log(${JSON.stringify(JSON.stringify(runs))});`,
+    'else { console.error("unexpected: " + a); process.exit(9); }',
+    '',
+  ].join('\n'));
+  return { dir, env: { ...process.env, REUSE_GH_STUB: `${dir}/gh-stub.mjs`, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REPOSITORY: 'me/repo', GITHUB_REF_NAME: TAG, GITHUB_SHA: HEAD, STAGE_INPUT: TAG, GITHUB_RUN_ID: '9', WORKFLOW_FILE: WORKFLOW, PICKED: ',plain-yes,linux-install,', GITHUB_STEP_SUMMARY: `${dir}/summary`, ...env } };
+}
+const runCandidate = (opts) => { const s = candidateStandIn(opts); const r = spawnSync(process.execPath, [SCRIPT], { cwd: s.dir, encoding: 'utf8', env: s.env }); return { r, summary: (() => { try { return readFileSync(`${s.dir}/summary`, 'utf8'); } catch { return ''; } })() }; };
+
+test('candidate end to end: a job that passed on this tag and commit is left out, and the summary names the run', () => {
+  const { r, summary } = runCandidate({});
+  assert.equal(r.stdout, 'picked=,linux-install,\n', r.stderr);
+  assert.match(summary, /plain-yes: passed already on this tag and commit \(https:\/\/example\.test\/runs\/7\), not run again/);
+});
+test('candidate end to end: "only" and "all" do not bypass it', () => {
+  assert.equal(runCandidate({ env: { PICKED: ',plain-yes,' } }).r.stdout, 'picked=,\n');
+  const all = runCandidate({ env: { PICKED: 'all' } }).r.stdout;
+  assert.match(all, /^picked=,[a-z0-9,-]+,\n$/);
+  assert.ok(!all.includes(',plain-yes,') && all.includes(',first-day,') && all.includes(',linux-install,'));
+  assert.ok(!all.includes(',mac-install,') && !all.includes(',stage,') && !all.includes(',verdict,'), 'the Mac job needs mac=true and the stage and verdict are no scenarios');
+});
+test('candidate end to end: nothing left to run says so', () => {
+  const { r, summary } = runCandidate({ env: { PICKED: ',plain-yes,' } });
+  assert.equal(r.stdout, 'picked=,\n');
+  assert.match(summary, /Nothing is left to run/);
+});
+for (const conclusion of ['failure', 'cancelled', 'skipped', null]) {
+  test(`candidate end to end: a job that ended ${conclusion} runs again`, () => {
+    assert.equal(runCandidate({ jobs: [{ name: PLAIN, conclusion }] }).r.stdout, 'picked=,plain-yes,linux-install,\n');
+  });
+}
+test('candidate end to end: another commit, another tag, another title, another run name all keep the job in', () => {
+  for (const run of [{ head_sha: 'b'.repeat(40) }, { head_branch: 'candidate/2.0.8' }, { display_title: 'scenarios' }, { display_title: 'scenarios candidate/2.0.8' }, { path: '.github/workflows/other.yml' }]) {
+    assert.equal(runCandidate({ run }).r.stdout, 'picked=,plain-yes,linux-install,\n', JSON.stringify(run));
+  }
+});
+test('candidate end to end: a run not started on the tag, a stage that is no candidate, and an unreadable answer keep everything', () => {
+  assert.equal(runCandidate({ env: { GITHUB_REF_NAME: 'main' } }).r.stdout, 'picked=,plain-yes,linux-install,\n');
+  assert.equal(runCandidate({ env: { STAGE_INPUT: 'beta' } }).r.stdout, 'picked=,plain-yes,linux-install,\n');
+  assert.equal(runCandidate({ env: { GITHUB_SHA: 'not-a-sha' } }).r.stdout, 'picked=,plain-yes,linux-install,\n');
+  assert.equal(runCandidate({ readError: true }).r.stdout, 'picked=,plain-yes,linux-install,\n');
+  assert.equal(runCandidate({ env: { WORKFLOW_FILE: '/nonexistent/scenarios.yml' } }).r.stdout, 'picked=,plain-yes,linux-install,\n');
 });

@@ -6,7 +6,7 @@ import { firstDayReply, isBriefVerification, researchPath, researchSource } from
 
 const [scenario, readyFile, logFile] = process.argv.slice(2);
 const { key, model, tls } = JSON.parse(readFileSync(0, 'utf8'));
-const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that' || scenario === 'first-day';
+const dockerJourney = tls || scenario === 'plain-yes' || scenario === 'what-was-that' || scenario === 'first-day' || scenario === 'no-question-he-cannot-judge';
 const briefScenarios = new Set(['briefing-breaks-a-rule', 'brief-asked-in-chat']);
 
 function structured(text) {
@@ -124,6 +124,36 @@ function stepReply(user, context) {
   }
 }
 
+// no-question-he-cannot-judge: the owner's plain "approve" answers the one real yes that waits (the seven old
+// programs). The program has recorded the answer before the model is asked; the model only says, in one plain
+// sentence, what happens now. The question is plain "approve", the context the program's own answered-step note.
+function approveReply(question, context) {
+  if (question === 'approve' && context.includes('[godspeed-step]') &&
+      context.includes('the program has recorded it. Confirm in one plain sentence what happens now: They are turned off')) {
+    return ['step-approve', 'They are turned off.'];
+  }
+}
+
+// day-becomes-facts: the nightly routine asks the model for the dated facts in the archived messages
+// (notebook/core/memory-daily.mjs modelRequest: a JSON prompt with the messages, each with its id, its own
+// day and its text). The stand-in answers the two sentences the scenario invents, each with its exact words
+// as the quote, and nothing for any other message.
+function factsReply(data) {
+  if (!Array.isArray(data?.messages) || !Array.isArray(data.fixed_fact_names)) return;
+  const facts = [];
+  for (const message of data.messages) {
+    if (typeof message?.text !== 'string' || typeof message.id !== 'string' || !message.day) continue;
+    const move = /^I moved to ([A-Z][a-z]+) on \d{4}-\d{2}-\d{2}$/.exec(message.text);
+    const doctor = /^my new doctor is (Dr\. [A-Z][a-z]+) as of \d{4}-\d{2}-\d{2}$/.exec(message.text);
+    const found = move ? ['lives-in', move[1], 'one'] : doctor ? ['doctor', doctor[1], 'many'] : null;
+    if (found) {
+      facts.push({ subject: { kind: 'self' }, kind: found[0], value: found[1], date: message.day, one_or_many: found[2],
+        confidence: 'certain', citation: { id: message.id, quote: message.text } });
+    }
+  }
+  return ['facts-extraction', JSON.stringify({ people: [], things: [], facts, events: [] })];
+}
+
 function completion(input) {
   if (!Array.isArray(input.messages) || input.model !== model) return;
   const content = input.messages.findLast(message => message.role === 'user')?.content;
@@ -151,8 +181,10 @@ function completion(input) {
     if (tls && question === 'Reply with the single word: ready') return ['setup-ready', 'ready'];
     if (scenario === 'plain-yes') return stepReply(question, context);
     if (scenario === 'what-was-that') return reportReply(data, question, context);
+    if (scenario === 'no-question-he-cannot-judge') return approveReply(question, context);
   }
   if (scenario === 'first-day') return firstDayReply(input, data, user);
+  if (scenario === 'day-becomes-facts') return factsReply(data);
   if (scenario === 'update-keeps-everything' && user === 'Reply with the single word Hello.') return ['update-greeting', 'Hello'];
   if (briefScenarios.has(scenario)) return briefReply(data);
   if (scenario === 'talk-prep-honest') {

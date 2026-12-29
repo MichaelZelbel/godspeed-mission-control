@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # PROVING SCENARIO: the installed nightly routine files dated, source-linked facts once.
+# The model that extracts the facts is the scenario AI (GODSPEED_SCENARIO_AI_KEY, _URL, _MODEL: without a key
+# it FAILS), or, when GODSPEED_SCENARIO_AI_FIXTURE=1 (the workflow sets it everywhere but on a candidate), a
+# loopback stand-in (fixture-ai.mjs) that answers exactly the two invented sentences; what the routine does
+# with the answer (dating it, quoting it, linking its source, leaving the confirmed Berlin alone, writing
+# nothing twice) is the product's own and is judged the same way.
 # Kept: archive.json, before.json, after.json, second.json and routine.json. archive.json names
 # the four invented messages; all five record families are retained after each run.
 SCENARIO=day-becomes-facts
 . "$(dirname "$0")/scenario-lib.sh"
 . "$(dirname "$0")/facts-lib.sh"
+. "$(dirname "$0")/fixture-ai.sh"
 scenario_arguments "$@"
 
 facts_routine_is_there() { grep -qF 'Remember what you said' "$HERMES/cron/jobs.json" 2>/dev/null; }
@@ -71,7 +77,9 @@ NODE
 }
 
 act() {
+  fixture_ai_clear_inputs
   fresh_evidence; install_paths; install_the_stage_line "$EVIDENCE/install.log"; need_node
+  if fixture_ai_requested; then fixture_ai_start; fi
   wait_for 180 'the notebook to answer after install' notebook_is_up || fail "the notebook did not answer after install"
   mkdir -p "$ROOT/prompts/archive"
   local archive_day archive_at move_text doctor_text machine_text track_text
@@ -98,7 +106,7 @@ act() {
   if ! facts_routine_is_there; then
     fail "the installed assistant has no routine named Remember what you said (ticket 03 is the expected baseline failure)"
   fi
-  need_the_ai_key "extracting the invented archived facts"
+  fixture_ai_requested || need_the_ai_key "extracting the invented archived facts"
   provider_request_bytes=$(printf '{"url":%s,"key":%s,"model":%s,"routines":true}\n' \
     "$(quoted_json "$AI_URL")" "$(quoted_json "$GODSPEED_SCENARIO_AI_KEY")" "$(quoted_json "$AI_MODEL")" | wc -c)
   if ! provider_result=$(printf '{"url":%s,"key":%s,"model":%s,"routines":true}\n' \
@@ -133,6 +141,7 @@ const fs=require('fs'),file=process.argv[2],script=process.argv[3],data=JSON.par
 const rows=Array.isArray(data)?data:(data.jobs||[]);const job=rows.find(row=>row&&row.script===script)||{};
 console.log(JSON.stringify({name:job.name,cron:job.cron||job.schedule?.expr||job.schedule,script,exit:0}));
 NODE
+  fixture_ai_require_matches facts-extraction
   check "$EVIDENCE"
 }
 

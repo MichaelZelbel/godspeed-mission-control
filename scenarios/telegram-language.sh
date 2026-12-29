@@ -37,7 +37,6 @@ SCENARIO=telegram-language
 . "$(dirname "$0")/scenario-lib.sh"
 # shellcheck source=scenarios/fixture-ai.sh disable=SC1091
 . "$HERE/fixture-ai.sh"
-if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 CASES=$HERE/telegram-language-cases.json
@@ -150,7 +149,7 @@ act() {
     need_the_ai_key "the translation of a reply"
     connect_the_ai
   fi
-  # free-first.sh reruns this scenario in the same assistant home, so drop the free run's lines: the log must hold only this run's replies
+  # A rerun in the same assistant home must not read an earlier run's lines: the log must hold only this run's replies
   rm -f "$HERMES/logs/godspeed-reply.log"
   copy_config_without_secrets "$HERMES/config.yaml" "$EVIDENCE/config.yaml" || fail "the assistant has no settings file ($HERMES/config.yaml)"
   say "Replies through the installed Hermes: $python (source ${source:-none})"

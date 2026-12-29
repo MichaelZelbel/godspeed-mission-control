@@ -153,9 +153,8 @@ brief_job_id() { # <job name>
   server_table jobs "$EVIDENCE/.jobs.json"
   server_job_id "$1" "$EVIDENCE/.jobs.json"
 }
-# free-first.sh runs this scenario a second time on the same machine when the free model's try did
-# not pass, and the first try's server (its areas, items, briefs and Telegram state) would still be
-# there. Take it away, with its volumes, so the paid try starts from nothing.
+# A second try on the same machine (a repeat after a failure) would find the first try's server (its areas,
+# items, briefs and Telegram state) still there. Take it away, with its volumes, so the next try starts from nothing.
 server_start_clean() {
   [ -d "$SERVER_DIR" ] || return 0
   say "A server from an earlier try is taken away first: $SERVER_DIR"
