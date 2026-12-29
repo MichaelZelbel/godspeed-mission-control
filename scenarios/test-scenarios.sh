@@ -6973,8 +6973,10 @@ direct_scenarios_not_executable() { # <repo root>: the directly run scenarios wh
 }
 DIRECT_RUN=$(direct_scenario_files "$ROOT" | tr '\n' ' ')
 DIRECT_BAD=$(direct_scenarios_not_executable "$ROOT" | tr '\n' ' ')
-if [ -n "$DIRECT_RUN" ] && [ -z "$DIRECT_BAD" ]; then
-  ok "every scenario a workflow runs directly is executable in the index ($DIRECT_RUN)"
+# No workflow runs a scenario as its own command now that free-first.sh is gone (they run `bash scenarios/<job>.sh`),
+# so there may be nothing to list; whatever one does run has to be executable.
+if [ -z "$DIRECT_BAD" ]; then
+  ok "every scenario a workflow runs directly is executable in the index (${DIRECT_RUN:-none})"
 else
   bad "a workflow runs scenarios it cannot execute directly (run: $DIRECT_RUN; not 100755: $DIRECT_BAD)"
 fi
