@@ -12,7 +12,7 @@
  *     Gmail before anything is kept, Drafts is found by its mark (in German too), and no file
  *     but the locked one holds the password;
  *   reading: search gives references, a read leaves the message unread, the text arrives marked
- *     untrusted, attachments are named but not saved, a stale or foreign reference is refused;
+ *     untrusted, attachments are named and saved on request, a stale or foreign reference is refused;
  *   drafts: one append, into Drafts, with the Draft flag, never sent; a reply keeps the thread
  *     headers and goes to the sender only; a lost answer is looked up instead of saved twice;
  *     an unknown outcome is never retried blindly; two drafts at once are both kept;
@@ -192,6 +192,107 @@ async function main() {
     && (await I.headerSearch({ senders: ["juergen@example.invalid"], after: "2026-09-01" })).every(m => !("ref" in m)));
   f.boxes.INBOX.messages.splice(f.boxes.INBOX.messages.findIndex(m => m.uid === 90), 2);
 
+  // ---- saving attachments (2.0.8, ticket 01): the same words, folder and limits as the older Gmail connection
+  const attDir = id => path.join(HOME, ".godspeed", "mail", "attachments", String(id).replace(/[^A-Za-z0-9_-]/g, "_"));
+  const b64 = buf => buf.toString("base64").replace(/.{76}/g, "$&\r\n").replace(/\r\n$/, "");
+  const head = (subject, id, boundary) => ["From: Nadia Park <nadia@example.invalid>", `To: ${F.USER}`, `Subject: ${subject}`, "Date: Thu, 24 Sep 2026 08:00:00 +0000",
+    `Message-ID: <${id}@example.invalid>`, "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="${boundary}"`];
+  const asMail = (hd, bd, parts) => hd.join("\r\n") + "\r\n\r\n--" + bd + "\r\n" + parts.join("\r\n--" + bd + "\r\n") + "\r\n--" + bd + "--\r\n";
+  const pdf = Buffer.from(Array.from({ length: 4000 }, (_, i) => (i * 7 + 13) % 256));        // every byte value, like a real PDF
+  const pdf2 = Buffer.from(Array.from({ length: 900 }, (_, i) => (i * 11 + 5) % 256));
+  const xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<Rechnung><Betrag>12,50</Betrag><Ort>K\u00f6ln</Ort></Rechnung>";   // 8bit, with umlauts, CRLF kept
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+  const inner = ["From: Jo <jo@example.invalid>", "To: nadia@example.invalid", "Subject: Inner mail", "Date: Wed, 23 Sep 2026 07:00:00 +0000", "Message-ID: <inner@example.invalid>", "MIME-Version: 1.0",
+    'Content-Type: multipart/mixed; boundary="in1"', "", "--in1", "Content-Type: text/plain; charset=utf-8", "", "Hello from inside.", "--in1", 'Content-Type: application/pdf; name="inside.pdf"',
+    'Content-Disposition: attachment; filename="inside.pdf"', "Content-Transfer-Encoding: base64", "", b64(pdf2), "--in1--"].join("\r\n");
+  const A1 = asMail(head("Rechnung mit Anhaengen", "att1", "m1"), "m1", [
+    "Content-Type: text/plain; charset=utf-8\r\n\r\nBitte die Rechnung ansehen.",
+    `Content-Type: application/pdf; name="Rechnung.pdf"\r\nContent-Disposition: attachment; filename="Rechnung.pdf"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(pdf)}`,
+    `Content-Type: application/xml; name="e-rechnung.xml"\r\nContent-Disposition: attachment; filename="e-rechnung.xml"\r\nContent-Transfer-Encoding: 8bit\r\n\r\n${xml}`,
+    `Content-Type: application/pdf; name="Rechnung.pdf"\r\nContent-Disposition: attachment; filename="Rechnung.pdf"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(pdf2)}`,     // the same name again
+    `Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="../../..\\Windows\\evil.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(Buffer.from("PATH-NAME-BODY"))}`,
+    `Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*=UTF-8''K%C3%B6ln%20Rechnung%20%C3%BC.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(pdf2)}`,
+    `Content-Type: application/pdf\r\nContent-Disposition: attachment; filename="=?UTF-8?B?${Buffer.from("Gr\u00fc\u00dfe M\u00fcnchen.pdf").toString("base64")}?="\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(pdf2)}`,
+    `Content-Type: text/csv; charset=utf-8\r\nContent-Disposition: attachment; filename="qp.csv"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nName;Stra=C3=9Fe;Stadt=\r\n=20Ende=3Dfertig\r\nzweite Zeile`,
+    `Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename="Weitergeleitet.eml"\r\n\r\n${inner}`,
+    "Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"leer.dat\"\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+    `Content-Type: image/png; name="logo.png"\r\nContent-Disposition: inline; filename="logo.png"\r\nContent-ID: <logo@example.invalid>\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(png)}`,
+    `Content-Type: image/png\r\nContent-ID: <bare@example.invalid>\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(png)}`]);
+  const A2 = asMail(head("Nur Text", "att2", "m2"), "m2", ["Content-Type: text/plain; charset=utf-8\r\n\r\nNothing attached here."]);
+  const bad8 = asMail(head("Kaputt 8bit", "att3", "m3"), "m3", ["Content-Type: text/plain\r\n\r\nx", `Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="raw.bin"\r\nContent-Transfer-Encoding: 8bit\r\n\r\nab\uFFFDcd`]);
+  f.boxes.INBOX.messages.push({ uid: 300, flags: [], raw: A1 }, { uid: 301, flags: [], raw: A2 }, { uid: 302, flags: [], raw: bad8 });
+  const sA1 = (await I.search({ query: "Anhaengen" })).messages[0].message_id, sA2 = (await I.search({ query: "Nur Text" })).messages[0].message_id, sA3 = (await I.search({ query: "Kaputt" })).messages[0].message_id;
+  const rd = await I.read({ message_id: sA1, json: true }, wrap);
+  const names = rd.attachments.map(a => a.name);
+  ok("24h read --json gives the sender, the day and the number, name, type and size of every attachment (an inline picture and a forwarded mail too)",
+     rd.from.includes("nadia@example.invalid") && /24 Sep 2026/.test(rd.date) && rd.attachments.length === 11 && rd.attachments.every((a, i) => a.number === i + 1 && a.type && typeof a.bytes === "number")
+     && names[0] === "Rechnung.pdf" && rd.attachments[0].bytes === pdf.length && rd.attachments[0].type === "application/pdf" && names[7] === "Weitergeleitet.eml" && names[10] === "(no name)" && rd.untrusted, JSON.stringify(rd.attachments));
+  ok("24i the file names with umlauts come out right in both encodings", names[4] === "K\u00f6ln Rechnung \u00fc.pdf" && names[5] === "Gr\u00fc\u00dfe M\u00fcnchen.pdf", JSON.stringify(names));
+  ok("24j a read without --json says how to save an attachment, not that it cannot be done", /mail_attachment/.test(await I.read({ message_id: sA1 }, wrap)) && !/does not open them/.test(await I.read({ message_id: sA1 }, wrap)));
+  const cmdsA = f.commands.length;
+  const all8 = await I.attachment({ message_id: sA1, all: true, json: true }, wrap);
+  const sentA = f.commands.slice(cmdsA).join(" | ");
+  const dirA = attDir(sA1);
+  const onDisk = fs.readdirSync(dirA).sort();
+  ok("24k --all saves every attachment in ~/.godspeed/mail/attachments/<id>/ and says name, type, size and path", all8.count === 11 && all8.folder === dirA && all8.attachments.every(a => path.dirname(a.path) === dirA && fs.existsSync(a.path)) && all8.keep_days === 30, JSON.stringify(all8).slice(0, 600));
+  const file = i => fs.readFileSync(all8.attachments[i - 1].path);
+  ok("24l a PDF with every byte value (base64) comes out byte for byte, and its sha256 is in the answer", file(1).equals(pdf) && all8.attachments[0].sha256 === crypto.createHash("sha256").update(pdf).digest("hex"));
+  ok("24m an XML invoice sent as 8bit with umlauts comes out byte for byte", file(2).equals(Buffer.from(xml, "utf8")), file(2).toString());
+  ok("24n quoted-printable comes out byte for byte (soft break, =20, =3D)", file(7).toString("latin1") === "Name;Stra\u00c3\u009fe;Stadt Ende=fertig\r\nzweite Zeile", JSON.stringify(file(7).toString("utf8")));
+  ok("24o two files with the same name are two files, the later one numbered, and nothing was overwritten", all8.attachments[0].saved_name === "Rechnung.pdf" && all8.attachments[2].saved_name === "Rechnung (2).pdf" && file(3).equals(pdf2) && file(1).equals(pdf));
+  ok("24p a name with a path and backslashes stays inside the folder and carries no path", all8.attachments.every(a => path.dirname(a.path) === dirA && !/[\\/]/.test(a.saved_name)) && file(4).toString() === "PATH-NAME-BODY" && !fs.existsSync(path.join(HOME, ".godspeed", "mail", "Windows")), JSON.stringify(all8.attachments[4]));
+  ok("24q a forwarded mail comes out as its own .eml file, with its attachment still inside it", /^From: Jo <jo@example\.invalid>/.test(file(8).toString()) && file(8).toString() === inner && all8.attachments[7].type === "message/rfc822");
+  ok("24r an empty attachment is an empty file, and an inline picture is saved byte for byte, with or without a name", file(9).length === 0 && file(10).equals(png) && file(11).equals(png) && onDisk.length === 11 && !onDisk.some(n => n.startsWith(".part")), onDisk.join("|"));
+  ok("24s saving leaves the message unread and writes nothing back (BODY.PEEK, no STORE)", /BODY\.PEEK/.test(sentA) && !/STORE|APPEND|EXPUNGE/.test(sentA) && !f.boxes.INBOX.messages.find(m => m.uid === 300).flags.includes("\\Seen"), sentA);
+  const one = await I.attachment({ message_id: sA1, number: 3 }, wrap);
+  ok("24t one attachment by number: the same file as before (not another copy), in words with its place and sha256", /saved_at: .*Rechnung \(2\)\.pdf/.test(one) && /sha256: [0-9a-f]{64}/.test(one) && /removed after 30 days/.test(one) && fs.readdirSync(dirA).length === 11, one.slice(0, 500));
+  const byName = await I.attachment({ message_id: sA1, name: "e-rechnung.xml" }, wrap);
+  ok("24u one attachment by name, and the text of a text file follows", /K\u00f6ln/.test(byName) && /The file's text follows/.test(byName));
+  err = ""; try { await I.attachment({ message_id: sA1 }, wrap); } catch (e) { err = e.message; }
+  ok("24v several attachments and none chosen: it says which there are", /which attachment\?[\s\S]*1\. Rechnung\.pdf/.test(err), err);
+  err = ""; try { await I.attachment({ message_id: sA2 }, wrap); } catch (e) { err = e.message; }
+  ok("24w a message without attachments says so", /no attachments/.test(err), err);
+  err = ""; try { await I.attachment({ message_id: sA3, all: true }, wrap); } catch (e) { err = e.message; }
+  ok("24x a part the mail program cannot hand over byte for byte is refused, not saved wrong", /byte for byte/.test(err) && !fs.existsSync(path.join(attDir(sA3), "raw.bin")), err);
+  err = ""; try { await I.attachment({ message_id: found.messages[0].message_id.replace(/^imap:[0-9a-f]+/, "imap:abcdef") }, wrap); } catch (e) { err = e.message; }
+  ok("24y a reference from another connection is refused for attachments too", /earlier Gmail connection/.test(err), err);
+  // the limits: text reading stays at 15 MB, opening for attachments goes to 30 MB
+  const big = Buffer.alloc(17 * 1024 * 1024, 7);
+  f.boxes.INBOX.messages.push({ uid: 303, flags: [], raw: asMail(head("Gross 17", "att4", "m4"), "m4", ["Content-Type: text/plain\r\n\r\nbig", `Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="big.bin"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(big)}`]) });
+  f.boxes.INBOX.messages.push({ uid: 304, flags: [], raw: asMail(head("Gross 31", "att5", "m5"), "m5", ["Content-Type: text/plain\r\n\r\nhuge", `Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename="huge.bin"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(Buffer.alloc(24 * 1024 * 1024, 9))}`]) });
+  const sBig = (await I.search({ query: "Gross 17" })).messages[0].message_id, sHuge = (await I.search({ query: "Gross 31" })).messages[0].message_id;
+  err = ""; try { await I.read({ message_id: sBig }, wrap); } catch (e) { err = e.message; }
+  ok("24z the reading limit for text stays at 15 MB", /more than the mission control reads \(15 MB\)/.test(err), err);
+  const bigSaved = await I.attachment({ message_id: sBig, json: true }, wrap);
+  ok("24za a mail of 23 MB is opened for its attachment, byte for byte", bigSaved.count === 1 && fs.readFileSync(bigSaved.attachments[0].path).equals(big));
+  err = ""; try { await I.attachment({ message_id: sHuge }, wrap); } catch (e) { err = e.message; }
+  ok("24zb a mail over 30 MB is refused in one plain sentence, and nothing is saved", /more than the mission control opens \(30 MB\)/.test(err) && !fs.existsSync(attDir(sHuge)), err);
+  // search --json: ids, sender, day and the attachments' names, types and sizes
+  const sj = await I.search({ query: "Anhaengen", with_attachments: true });
+  ok("24zc search with attachments gives the names, types and sizes next to id, sender and day", sj.count === 1 && sj.messages[0].attachments.length === 11 && sj.messages[0].attachments[0].name === "Rechnung.pdf" && /application\/pdf/i.test(sj.messages[0].attachments[0].type)
+     && sj.messages[0].attachments[0].bytes_in_mail > pdf.length && sj.messages[0].attachments[2].name === "Rechnung.pdf" && sj.messages[0].attachments[4].name === null && sj.messages[0].from && sj.messages[0].date && sj.messages[0].message_id, JSON.stringify(sj.messages[0]).slice(0, 700));
+  ok("24zd without it a search is exactly what it was (no attachments key)", !("attachments" in (await I.search({ query: "Anhaengen" })).messages[0]));
+  // the typed commands, as another program runs them
+  const cli = args => new Promise(res => { const c = spawn(process.execPath, [path.join(__dirname, "mc-mail.js"), ...args], { env: process.env }); let out = "", e2 = "";
+    c.stdout.on("data", d => out += d); c.stderr.on("data", d => e2 += d);
+    c.on("close", code => { let json = null; try { json = JSON.parse(out); } catch (e) { /* */ } res({ code, out, err: e2, json }); }); });
+  const c1 = await cli(["attachment", sA1, "1", "--gmail", "--json"]);
+  ok("24ze mc-mail attachment <id> 1 --gmail --json: exit 0 and the saved file as data", c1.code === 0 && c1.json && c1.json.attachments.length === 1 && c1.json.attachments[0].name === "Rechnung.pdf" && fs.readFileSync(c1.json.attachments[0].path).equals(pdf), c1.out.slice(0, 400) + c1.err);
+  const c2 = await cli(["attachment", sA1, "e-rechnung.xml"]);
+  ok("24zf by name, without --json: the words, exit 0", c2.code === 0 && /saved_at: /.test(c2.out) && /UNTRUSTED/.test(c2.out), c2.out.slice(0, 300) + c2.err);
+  const c3 = await cli(["attachment", sA1, "--all", "--json"]);
+  ok("24zg --all --json saves every attachment in one go", c3.code === 0 && c3.json.count === 11, c3.out.slice(0, 200) + c3.err);
+  const c4 = await cli(["read", sA1, "--json"]);
+  ok("24zh mc-mail read <id> --json is data with the attachments listed", c4.code === 0 && c4.json && c4.json.attachments.length === 11 && c4.json.subject === "Rechnung mit Anhaengen", c4.out.slice(0, 200) + c4.err);
+  const c5 = await cli(["search", "--json", "Anhaengen"]);
+  ok("24zi mc-mail search --json lists the attachments", c5.code === 0 && c5.json && c5.json.messages[0].attachments.length === 11, c5.out.slice(0, 200) + c5.err);
+  const c6 = await cli(["attachment", sA1, "--bogus"]), c7 = await cli(["attachment"]), c8 = await cli(["attachment", sA2]);
+  ok("24zj a wrong option or a missing id ends with exit 1, one plain sentence and the usage", c6.code === 1 && /--bogus is not an option/.test(c6.err) && /usage: mc-mail attachment/.test(c6.err) && c7.code === 1 && /which message/.test(c7.err) && /usage: mc-mail attachment/.test(c7.err) && c6.out === "" && c7.out === "", c6.err + c7.err);
+  ok("24zk a message with no attachments: exit 1 and the sentence", c8.code === 1 && /no attachments/.test(c8.err) && !/\u2014|\u2013/.test(c8.err), c8.err);
+  ok("24zl nothing of a mail's name or content is in any log or state file of the mail folder", !fs.readdirSync(base).filter(n => fs.statSync(path.join(base, n)).isFile()).some(n => /Rechnung|PATH-NAME-BODY/.test(fs.readFileSync(path.join(base, n), "latin1"))));
+  ok("24zm status no longer lists attachments among the things that do not work, and says they can be saved", !I.status().cannot.some(c => /^attachments$/.test(c)) && I.status().can.some(c => /attachments/.test(c)), JSON.stringify(I.status()));
+  for (const u of [300, 301, 302, 303, 304]) f.boxes.INBOX.messages.splice(f.boxes.INBOX.messages.findIndex(m => m.uid === u), 1);
+
   // ---- drafts
   const appendsBefore = f.appends.length;
   const d1 = await I.draft({ to: ["Nadia Park <nadia@example.invalid>"], subject: "Karten 8 bis 12 – Grüße", body: "Sie kommen morgen.\nViele Grüße" });
@@ -261,7 +362,7 @@ async function main() {
   });
   const o = await mcp([{ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { jsonrpc: "2.0", id: 2, method: "tools/list" },
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "mail_search", arguments: { query: "cards" } } }]);
-  ok("41 the assistant sees no send, attachment or approval tool on this connection", /"mail_draft"/.test(o) && /"mail_connect"/.test(o) && !/mail_send"|"mail_attachment"|"mail_propose_send"|"mail_pending"/.test(o), o.slice(0, 400));
+  ok("41 the assistant sees no send or approval tool on this connection, and a tool to save an attachment", /"mail_draft"/.test(o) && /"mail_connect"/.test(o) && /"mail_attachment"/.test(o) && !/mail_send"|"mail_propose_send"|"mail_pending"/.test(o), o.slice(0, 400));
   ok("42 mail_search without an account searches Gmail", /imap:[0-9a-f]+:i:1234:41/.test(o) && /"account\\":\s*\\"gmail\\"|account.: .gmail/.test(o), o.slice(-500));
   // ---- the typed search (issue #1716): options, pages, words that look like options, plain errors
   for (let n = 1; n <= 58; n++) f.boxes.INBOX.messages.push({ uid: 99 + n, flags: [], raw: [`From: Bulk <bulk@example.invalid>`, `To: ${F.USER}`, `Subject: Bulk ${n}`,

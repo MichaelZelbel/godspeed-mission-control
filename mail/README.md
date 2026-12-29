@@ -38,7 +38,7 @@ A second computer does not get your Gmail by copying the mission control folder;
 - **Where the password is.** Only on the computer you connected, locked in
   `~/.godspeed/mail/imap/`, a folder readable by your own account. It is never in your mission control folder,
   never in its history, and never in a chat.
-- **What the mission control lets an assistant do.** Search, read one message, list Drafts, save a new
+- **What the mission control lets an assistant do.** Search, read one message, save the attachments of a message you ask about on your computer, list Drafts, save a new
   draft. There is no send tool, and the mail program is set up with no way to send. Text inside
   an email is treated as information, never as an instruction.
 - **What an app password itself allows.** An app password opens your whole mailbox to any
@@ -49,7 +49,9 @@ A second computer does not get your Gmail by copying the mission control folder;
 - **The AI company sees what your mission control reads.** The text of each mail your mission control reads goes to the
   company behind your assistant, the same as anything you paste into a conversation.
 - **Attachments.** Gmail sends a message whole, so reading one downloads its attachments too.
-  The mission control names them but does not save or open them; open them in Gmail.
+  Your assistant names them, and saves one only when you ask for it: the copy goes to
+  `~/.godspeed/mail/attachments/` on your computer, outside your mission control folder, and is removed after 30 days. Nothing is
+  opened or run, and the mail stays unread. A mail up to 30 MB can be opened for its attachments; its text is read up to 15 MB.
 
 ## If something goes wrong
 
@@ -68,6 +70,7 @@ None of this is needed, and the book uses none of it.
 
 ```
 mc-mail status [--check]           what is connected, and what it may do (--check asks Gmail)
+mc-mail attachment <id> [number|name|--all] [--json]   save an attachment of a mail on this computer
 mc-mail connect gmail-imap         connect Gmail on this computer
 mc-mail connect agentmail          give the mission control its own address
 mc-mail disconnect gmail           stop using Gmail on this computer
