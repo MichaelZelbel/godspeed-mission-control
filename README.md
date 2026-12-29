@@ -35,7 +35,7 @@ Godspeed carries the Workouts add-on. With Hevy Pro, open **Settings** > **Worko
 - Your chat no longer tells you that one of Godspeed's own routines failed or missed its time, or that a service was down for a day or two. You see it in **Settings** > **Routines**. When only you can fix something, such as a sign-in, a key or an AI account without credit, you are still asked once.
 - Every routine waits up to a minute when Godspeed is saving something else at that moment, instead of failing at once.
 - A large notebook on Windows no longer stops answering. A file that was only read is no longer taken for a changed one.
-- The search index gives empty space back, and old versions of your notes are cleared by themselves. Every version of the last 90 days stays, and always the newest 20 of each note.
+- The search index gives empty space back, so the first start after the update can take a few minutes with a large notebook. Old versions of your notes are cleared by themselves. Every version of the last 90 days stays, and always the newest 20 of each note.
 - Forms keep what you typed. A click beside a dialog asks before it throws words away, and a group in the trash can be brought back.
 - Numbers such as 10,250 and 1.234,5 are read correctly. Pounds, inches and miles from your phone's health data are converted.
 - When your AI account has no credit left, Settings says so, instead of asking you to check the model name.
