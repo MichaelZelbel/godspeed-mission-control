@@ -317,3 +317,69 @@ test('neither installer names a commit, a release tag or a version any more',{sk
   assert.notEqual(text(installer),text(forwarder),'installers/install-godspeed.sh is still a copy of the installer');
   assert.ok(fs.existsSync(forwarder),'running Godspeed servers link to installers/install-godspeed.sh');
 });
+
+// Root never installs into another account's folder. A server where the assistant has its own
+// account (an `ai` that owns the Godspeed folder) must not have that folder, and the services of
+// Godspeed, turned into root's by a line pasted as root. The stand-ins say who this is (id) and who
+// owns the folder (stat, in the GNU form and in the Mac's); the real thing, with a real root and a
+// real link, runs in the container case at the bottom of the pull request, not here.
+function whoIsWho(bin,{style='gnu'}={}){
+  fs.writeFileSync(bin.dir+'/id',['#!/bin/sh',
+    '[ "$1" = -u ] && [ -n "${FAKE_UID:-}" ] && { echo "$FAKE_UID"; exit 0; }','exec /usr/bin/id "$@"',''].join('\n'),{mode:0o755});
+  fs.writeFileSync(bin.dir+'/stat',['#!/bin/sh',
+    'all="$*"',
+    'if [ "$FAKE_STAT_STYLE" = bsd ]; then case "$all" in *" -c "*|"-c "*|*" -c") exit 1 ;; esac; fi',
+    'case "$all" in',
+    '  *%u*) echo "$FAKE_OWNER_UID" ;;',
+    '  *%Su*|*%U*) echo "$FAKE_OWNER_NAME" ;;',
+    '  *) exec /usr/bin/stat "$@" ;;',
+    'esac',''].join('\n'),{mode:0o755});
+  return {FAKE_STAT_STYLE:style};
+}
+function asRoot({script=installer,args=()=>[],uid='0',owner={uid:'1001',name:'ai'},style='gnu',byFlag=false,folder=true}={}){
+  const bin=fakeBin(),where=stages({beta:{stage:stage()}}),home=scratch('home'),root=scratch('install')+'/godspeed';
+  if(folder)fs.mkdirSync(root,{recursive:true});
+  const extra=whoIsWho(bin,{style});
+  const result=run(script,{args:byFlag?['--godspeed',root,...args(root)]:args(root),bin,home,env:{GODSPEED_STAGE_RAW:where.raw,
+    GODSPEED_V2_INSTALL_DIR:byFlag?'':root,FAKE_UID:uid,FAKE_OWNER_UID:owner.uid,FAKE_OWNER_NAME:owner.name,...extra}});
+  return {...result,bin,root,home,asked:asked(bin)};
+}
+const sentence=/Nothing was installed and nothing was changed, because the folder \S+ belongs to the account ai and this was started as root, which would hand its files and services to root\. Run the same line as that account instead \(for example: sudo -iu ai, then paste the line again\), or type godspeed-update as that account\.\n/;
+function turnedAway(result){
+  assert.notEqual(result.status,0,'root was let in');
+  assert.match(result.err,sentence);
+  assert.equal(result.err.trim().split('\n').length,1,'it said more than one sentence');
+  assert.deepEqual(result.asked,[],'it downloaded something before turning root away');
+  assert.equal(fs.existsSync(result.bin.said+'/engine-args'),false,'the shared installer ran');
+  assert.equal(fs.existsSync(result.bin.said+'/hermes-args'),false,'Hermes was installed');
+  assert.deepEqual(fs.readdirSync(result.root),[],'the folder was changed');
+}
+
+test('root is turned away from a folder that belongs to another account, before anything is read, downloaded or installed',options,()=>{
+  for(const style of ['gnu','bsd'])for(const byFlag of [false,true])turnedAway(asRoot({style,byFlag}));
+});
+
+test('an empty folder and a Mission Control that is already there count the same',options,()=>{
+  const used=asRoot({folder:true});
+  turnedAway(used);
+  const bin=fakeBin(),where=stages({beta:{stage:stage()}}),root=scratch('mc')+'/godspeed';
+  fs.mkdirSync(root+'/rules',{recursive:true});fs.writeFileSync(root+'/AGENTS.md','# mc\n');
+  whoIsWho(bin);
+  const result=run(installer,{bin,env:{GODSPEED_STAGE_RAW:where.raw,GODSPEED_V2_INSTALL_DIR:root,FAKE_UID:'0',FAKE_OWNER_UID:'1001',FAKE_OWNER_NAME:'ai',FAKE_STAT_STYLE:'gnu'}});
+  assert.notEqual(result.status,0);assert.match(result.err,sentence);assert.deepEqual(asked(bin),[]);
+});
+
+test('root may install into its own folder, into a folder that is not there yet, and a normal account into its own',options,()=>{
+  const own=asRoot({owner:{uid:'0',name:'root'}});
+  assert.equal(own.status,0,own.err);
+  const fresh=asRoot({folder:false});
+  assert.equal(fresh.status,0,fresh.err);
+  // Not root: the owner is not even looked at, so an account that is not root is never turned away.
+  const normal=asRoot({uid:'1000'});
+  assert.equal(normal.status,0,normal.err);
+});
+
+test('the development installer turns root away from another account\'s folder too',options,()=>{
+  const dev=path.join(repo,'install-godspeed-dev.sh').replaceAll('\\','/');
+  for(const byFlag of [false,true])turnedAway(asRoot({script:dev,byFlag}));
+});

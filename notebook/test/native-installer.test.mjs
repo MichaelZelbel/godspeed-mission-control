@@ -772,3 +772,56 @@ test('the installer restarts the chat after the wiring, once the new notebook an
   const handover=main.indexOf('if [ "$mode" = switch ]; then\n  "$node" -e');
   assert.ok(handover>wired&&handover<call,'an update from inside the service ends before it; its last step does it (core/update.mjs, settle)');
 });
+
+// Root never installs into another account's folder: the Update button's prepare mode, the release
+// tooling and godspeed-update all go through this one script, so it turns root away too, before it
+// makes the state folder, downloads Node.js or changes a single file. The stand-ins say who this is
+// (id) and who owns the folder (stat); the real root and the real link are tried in a container.
+function whoIsWho(dir,style='gnu'){
+ fs.mkdirSync(dir,{recursive:true});
+ fs.writeFileSync(dir+'/id','#!/bin/sh\n[ "$1" = -u ] && [ -n "${FAKE_UID:-}" ] && { echo "$FAKE_UID"; exit 0; }\nexec /usr/bin/id "$@"\n',{mode:0o755});
+ fs.writeFileSync(dir+'/stat',['#!/bin/sh','all="$*"',
+  'if [ "$FAKE_STAT_STYLE" = bsd ]; then case "$all" in *" -c "*|"-c "*) exit 1 ;; esac; fi',
+  'case "$all" in *%u*) echo "$FAKE_OWNER_UID" ;; *%Su*|*%U*) echo "$FAKE_OWNER_NAME" ;; *) exec /usr/bin/stat "$@" ;; esac',''].join('\n'),{mode:0o755});
+ return dir;
+}
+const turnedAway=/Nothing was installed and nothing was changed, because the folder \S+ belongs to the account ai and this was started as root, which would hand its files and services to root\. Run the same line as that account instead \(for example: sudo -iu ai, then paste the line again\), or type godspeed-update as that account\.\n\n$/;
+function asRootInto(folder,{uid='0',style='gnu',env={}}={}){
+ const bin=whoIsWho(scratch('who'),style);
+ const result=spawnSync(bash,['-c','PATH="$(cygpath -u "$FAKE_BIN" 2>/dev/null || printf %s "$FAKE_BIN"):$PATH"; exec bash "$0" "$@"',installer,folder],
+  {encoding:'utf8',env:{...process.env,FAKE_BIN:bin,FAKE_UID:uid,FAKE_OWNER_UID:'1001',FAKE_OWNER_NAME:'ai',FAKE_STAT_STYLE:style,
+   GODSPEED_PRODUCT_REF:'a'.repeat(40),...env}});
+ return {status:result.status,out:result.stdout,err:result.stderr};
+}
+
+test('root is turned away from a folder that belongs to another account, before the installer changes anything',options,t=>{
+ for(const style of ['gnu','bsd'])for(const mode of ['','prepare','switch']){
+  const folder=scratch('owned');t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  const result=asRootInto(folder,{style,env:{GODSPEED_UPDATE_MODE:mode}});
+  assert.notEqual(result.status,0,'root was let in ('+style+', '+mode+')');
+  assert.match(result.err,turnedAway);
+  assert.equal(result.err.trim().split('\n').length,1);
+  assert.deepEqual(fs.readdirSync(folder),[],'the folder was changed');
+ }
+});
+
+test('a Mission Control folder that belongs to another account is turned away for root as well',options,t=>{
+ const folder=scratch('owned-mc');t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+ fs.mkdirSync(folder+'/rules');fs.writeFileSync(folder+'/AGENTS.md','# mc\n');
+ const result=asRootInto(folder);
+ assert.notEqual(result.status,0);assert.match(result.err,turnedAway);
+ assert.equal(fs.existsSync(folder+'/.godspeed'),false);
+});
+
+test('only root is asked who owns the folder, so the owner and every other account go on as before',options,t=>{
+ const folder=scratch('own');t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+ // Not root: the check passes and the installer goes on to its own first stop (no AGENTS.md here).
+ const normal=asRootInto(folder,{uid:'1000'});
+ assert.equal(normal.status,1);assert.match(normal.err,/The original Godspeed installation did not finish\./);
+ // Root with its own folder: the same.
+ const own=asRootInto(folder,{env:{FAKE_OWNER_UID:'0',FAKE_OWNER_NAME:'root'}});
+ assert.equal(own.status,1);assert.match(own.err,/The original Godspeed installation did not finish\./);
+ // A folder that is not there is not another account's.
+ const none=asRootInto(folder+'/not-there');
+ assert.equal(none.status,1);assert.match(none.err,/The original Godspeed installation did not finish\./);
+});
