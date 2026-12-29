@@ -1,6 +1,6 @@
 // node --test scenarios/test-report-night.mjs
 // report-night.mjs against a stand-in for GitHub: a local server that keeps the calls it receives.
-import { AI_REQUEST_LIMITED, AI_REQUEST_REJECTED, CONNECT_NO_CREDIT, KEY_REFUSED } from '../notebook/core/no-ai.mjs';
+import { AI_REQUEST_LIMITED } from '../notebook/core/no-ai.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -29,13 +29,18 @@ const windowsGuard = `startsWith(inputs.stage, 'candidate/') && ${pickedOnly('wi
 const candidateGuards = new Map([
   ['mac-install', `\${{ inputs.mac && startsWith(inputs.stage, 'candidate/') && ${pickedOnly('mac-install')} }}`],
   ['windows-old-names-move', `\${{ ${windowsGuard} }}`],
+  // It judges what a real AI writes, and only a candidate has the paid key.
+  ['brief-real-news-and-feeds', `\${{ startsWith(inputs.stage, 'candidate/') && ${pickedOnly('brief-real-news-and-feeds')} }}`],
 ]);
 
+// charm-challenge is candidate-only too, but its draft job is a pull request's alone: the pool runs it on a
+// candidate (the catalog's candidate-only row, `--include-candidate-only`), so it has no guard of its own.
+const POOLED_CANDIDATE_ONLY = ['charm-challenge'];
 const jobCondition = ({ body }) => body.match(/^    if: ([^\r\n]+)$/m)?.[1];
 
 function assertCandidateEligibilityConforms(catalog, draft) {
   const candidateIds = catalogRows(catalog).filter(({ candidateOnly }) => candidateOnly).map(({ id }) => id).sort();
-  assert.deepEqual(candidateIds, [...candidateGuards.keys()].sort());
+  assert.deepEqual(candidateIds, [...candidateGuards.keys(), ...POOLED_CANDIDATE_ONLY].sort());
   const jobs = workflowJobs(draft);
   assert.deepEqual(
     jobs.map((job) => ({ id: job.id, condition: jobCondition(job) }))
@@ -126,32 +131,41 @@ test("an issue quotes the scenario's own FAIL line, also when GitHub's clean-up 
   assert.match(r.created[0].body.body, /```\nFAIL voice: no sound came back\n/);
 });
 
+// The night uses no paid AI account, so the report no longer sorts a failure into "the account does not answer":
+// the same words on a night are an ordinary failure of that scenario, and an open account issue is left alone.
 const AI = "The scenarios' own AI account does not answer";
 const refused = (name, sentence) => ({ [DISPLAY[name]]: `FAIL ${name}: Settings on the server refused the model m at https://ai.example/v1: {"error":"${sentence}"}\n` });
 
-test('scenarios stopped by the tests\' own AI account share one issue, and a real failure keeps its own', async () => {
-  const r = await night('voice=failure plain-yes=failure what-was-that=failure late-reminder-file=failure', {
-    jobs: ['voice', 'plain-yes', 'what-was-that', 'late-reminder-file'].map((name, i) => ({ id: 5 + i, name: DISPLAY[name], conclusion: 'failure' })),
-    logs: { ...refused('voice', AI_REQUEST_LIMITED), ...refused('plain-yes', CONNECT_NO_CREDIT), ...refused('what-was-that', KEY_REFUSED), [DISPLAY['late-reminder-file']]: 'FAIL late-reminder-file: it was late\n' },
+test('a refused model on a night is an ordinary failure with its own issue, and no AI-account issue is made or touched', async () => {
+  const r = await night('voice=failure plain-yes=success', {
+    openIssues: [{ number: 12, title: AI }],
+    jobs: [{ id: 5, name: DISPLAY.voice, conclusion: 'failure' }],
+    logs: refused('voice', AI_REQUEST_LIMITED),
   });
   assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(r.created.map((c) => c.body.title).sort(), [T('late-reminder-file'), AI].sort());
-  const shared = r.created.find((c) => c.body.title === AI).body;
-  assert.match(shared.body, /3 scenario\(s\)/);
-  assert.deepEqual(shared.labels, ['bug', 'scenario-failure']);
-});
-
-test('a wrong model name is a failure of its own, not the account', async () => {
-  const r = await night('voice=failure', { jobs: [{ id: 5, name: DISPLAY.voice, conclusion: 'failure' }], logs: refused('voice', AI_REQUEST_REJECTED) });
   assert.deepEqual(r.created.map((c) => c.body.title), [T('voice')]);
+  assert.deepEqual(r.comments.map((c) => c.path), []);
+  assert.deepEqual(r.patches, [], 'the account issue is not closed by a night that never asked the account');
 });
 
-test("the shared AI account issue takes the next night, and closes on the first run without it", async () => {
-  const still = await night('voice=failure', { openIssues: [{ number: 12, title: AI }], jobs: [{ id: 5, name: DISPLAY.voice, conclusion: 'failure' }], logs: refused('voice', AI_REQUEST_LIMITED) });
-  assert.equal(still.created.length, 0);
-  assert.deepEqual(still.comments.map((c) => c.path), ['/issues/12/comments']);
-  const over = await night('voice=success', { openIssues: [{ number: 12, title: AI }] });
-  assert.deepEqual(over.patches.map((p) => p.path), ['/issues/12']);
+test('a job that needs the real AI is left out of the night and the week: never reported as passed, no issue closed', async () => {
+  const left = 'brief-real-news-and-feeds charm-challenge';
+  const open = [{ number: 31, title: T('brief-real-news-and-feeds') }, { number: 32, title: 'Weekly test failed: charm-challenge' }];
+  for (const results of ['brief-real-news-and-feeds=skipped charm-challenge=skipped voice=success', 'brief-real-news-and-feeds=success charm-challenge=success voice=success']) {
+    const r = await night(results, { openIssues: open }, { CANDIDATE_ONLY: left });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.patches, []);
+    assert.deepEqual(r.created, []);
+    assert.deepEqual(r.comments, []);
+  }
+});
+
+test("the verdict job leaves the same jobs out as the catalog's candidate-only rows say", async () => {
+  const text = readFileSync(WORKFLOW, 'utf8').replace(/\r\n/g, '\n');
+  const left = text.match(/^ {6}CANDIDATE_ONLY: (.+)$/m)[1].split(/\s+/).sort();
+  const catalog = catalogRows(readFileSync(new URL('./scenario-catalog.tsv', import.meta.url), 'utf8'));
+  assert.deepEqual(left, catalog.filter(({ candidateOnly }) => candidateOnly).map(({ id }) => id).sort());
+  assert.deepEqual(text.match(/^ {6}NEEDS_REAL_AI: (.+)$/m)[1].split(/\s+/).sort(), ['brief-real-news-and-feeds', 'charm-challenge']);
 });
 
 test('a pooled failure reports its exact scenario verdict before a shared job log', async () => {
@@ -691,7 +705,10 @@ test('every scenario job named like its script is gated by the pull request pick
     const scripts = [...block.matchAll(/bash scenarios\/([a-z0-9-]+)\.sh "\$STAGE_REF"/g)].map((m) => m[1]);
     if (!scripts.length) continue;
     assert.deepEqual(scripts, [name], `job ${name} runs scenarios/${scripts.join(', ')}.sh: a job runs the script of its own name`);
-    assert.ok(block.includes(`if: \${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',${name},') }}`), `job ${name} is not gated by the pull request pick`);
+    const pick = `needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',${name},')`;
+    // The two that judge what a real AI writes are for a candidate only, which has the paid key.
+    const guards = [`if: \${{ ${pick} }}`, `if: \${{ startsWith(inputs.stage, 'candidate/') && (${pick}) }}`];
+    assert.ok(guards.some((guard) => block.includes(guard)), `job ${name} is not gated by the pull request pick`);
     checked++;
   }
   assert.ok(checked >= 20, `only ${checked} scenario jobs found`);
@@ -833,7 +850,7 @@ test('the pick says all on a plain manual run', async () => {
 const GATE_FILE = fileURLToPath(new URL('./scenario-gate.tsv', import.meta.url));
 const PICK_RUN = fileURLToPath(new URL('./pick-run.sh', import.meta.url));
 const INFRASTRUCTURE = new Set(['pr-image', 'stage', 'verdict']);
-const CANDIDATE_ONLY_JOBS = new Set(['mac-install', 'windows-old-names-move']);
+const CANDIDATE_ONLY_JOBS = new Set(['mac-install', 'windows-old-names-move', 'brief-real-news-and-feeds', 'charm-challenge']);
 
 // scenarios/scenario-gate.tsv: one row per job, "<job>\t<release|weekly>"; a job twice is kept twice.
 const gateRows = (text) => text.split(/\r?\n/).filter((line) => line.trim() && !line.startsWith('#')).map((line) => {
@@ -869,10 +886,10 @@ test('every scenario job is in exactly one group, and the groups are the approve
   const jobs = workflowJobs(workflowText.slice(workflowText.indexOf('\njobs:\n'))).map((j) => j.id).filter((id) => !INFRASTRUCTURE.has(id));
   assert.deepEqual(groupProblems(jobs, rows), [], 'every job of scenarios.yml must be on exactly one row of scenarios/scenario-gate.tsv, release or weekly');
   const release = rows.filter((r) => r.gate === 'release').map((r) => r.id);
-  assert.equal(release.length, 22, 'the release gate is the 17 jobs approved on 2026-11-22 and the brief scenarios approved on 2026-12-10 (all five are in now); changing it is the owner\'s decision');
-  assert.equal(rows.length - release.length, 16);
+  assert.equal(release.length, 23, 'the release gate is the 17 jobs approved on 2026-11-22 and the brief scenarios approved on 2026-12-10 (all five are in now); changing it is the owner\'s decision');
+  assert.equal(rows.length - release.length, 15);
   // The approved list itself, pinned so that swapping one job between the groups cannot pass unseen.
-  assert.deepEqual([...release].sort(), ['brief-a-week-of-mornings', 'brief-after-the-computer-was-off', 'brief-asked-in-chat', 'brief-failures-say-so', 'brief-mornings-in-six-cities', 'brief-real-news-and-feeds', 'briefing-breaks-a-rule', 'docker-server', 'first-day', 'linux-install', 'linux-update', 'mac-install', 'plain-yes', 'reminder-closed-elsewhere', 'reminder-from-settings', 'server-update-keeps-everything', 'settings-on-install', 'talk-prep-honest', 'telegram-language', 'update-keeps-everything', 'what-was-that', 'windows-old-names-move']);
+  assert.deepEqual([...release].sort(), ['brief-a-week-of-mornings', 'brief-after-the-computer-was-off', 'brief-asked-in-chat', 'brief-failures-say-so', 'brief-mornings-in-six-cities', 'brief-real-news-and-feeds', 'briefing-breaks-a-rule', 'charm-challenge', 'docker-server', 'first-day', 'linux-install', 'linux-update', 'mac-install', 'plain-yes', 'reminder-closed-elsewhere', 'reminder-from-settings', 'server-update-keeps-everything', 'settings-on-install', 'talk-prep-honest', 'telegram-language', 'update-keeps-everything', 'what-was-that', 'windows-old-names-move']);
   for (const id of ['linux-install', 'docker-server', 'first-day', 'plain-yes', 'reminder-closed-elsewhere', 'windows-old-names-move']) assert.ok(release.includes(id), `${id} holds up a release`);
   for (const id of ['voice', 'connection-check', 'late-reminder-file', 'hermes-update-rollback', 'media-travels']) assert.ok(!release.includes(id), `${id} is weekly only`);
 });
@@ -896,11 +913,12 @@ test('the night and a default candidate run pick exactly the release gate, and t
   assert.deepEqual(pickedSet(night.out), everyday, 'the night is not exactly the release gate without Mac and Windows');
   assert.ok(night.out.startsWith('picked=,') && night.out.endsWith(','), 'a pick is a comma-wrapped list, as `contains` reads it');
   const candidate = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'candidate/2.0.0-beta.30', MAC: 'false' });
-  assert.deepEqual(pickedSet(candidate.out), new Set([...everyday, 'windows-old-names-move']), 'a default candidate runs the gate with Windows, and no Mac');
+  assert.deepEqual(pickedSet(candidate.out), new Set([...everyday, 'windows-old-names-move', 'brief-real-news-and-feeds', 'charm-challenge']), 'a default candidate runs the gate with Windows and the two scenarios that need the real AI, and no Mac');
+  for (const id of ['charm-challenge', 'brief-real-news-and-feeds']) assert.ok(!pickedSet(night.out).has(id), `${id} needs the real AI and is not picked at night`);
   const withMac = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'candidate/2.0.0-beta.30', MAC: 'true' });
   assert.deepEqual(pickedSet(withMac.out), new Set(gate.map((r) => r.id)), 'a candidate with mac=true runs the whole gate');
   const beta = await pickRun({ EVENT: 'workflow_dispatch', STAGE_INPUT: 'beta' });
-  assert.deepEqual(pickedSet(beta.out), everyday, 'a stage that is no candidate tag has no Windows job');
+  assert.deepEqual(pickedSet(beta.out), everyday, 'a stage that is no candidate tag has no Windows job and no scenario that needs the real AI');
   for (const id of rows.filter((r) => r.gate === 'weekly').map((r) => r.id)) {
     assert.ok(!pickedSet(night.out).has(id) && !pickedSet(candidate.out).has(id), `${id} is weekly only and must not run at night or on a candidate`);
   }

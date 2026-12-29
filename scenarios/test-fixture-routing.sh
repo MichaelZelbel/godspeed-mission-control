@@ -5,32 +5,30 @@ scenario_dir=$PWD/scenarios
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Use the real wrapper with disposable commands at the same paths the workflow uses.
-mkdir "$tmp/scenarios"
-cp scenarios/free-first.sh "$tmp/scenarios/"
+# The workflow alone decides whether a job gets the paid key or the stand-in: no scenario script reads
+# the event that started the run, the free-model wrapper and its variable are gone, and a script asked for
+# the stand-in sees no key, address or model, whatever else the job's environment holds.
+fail_if_found() { # <what is wrong> <command that lists it>
+  local found
+  found=$("${@:2}" 2>/dev/null || true)
+  if [[ -n $found ]]; then printf '%s:\n%s\n' "$1" "$found" >&2; exit 1; fi
+}
+fail_if_found 'a scenario script picks the stand-in by the event' grep -ln 'GITHUB_EVENT_NAME.*pull_request' $(ls scenarios/*.sh | grep -v 'scenarios/test-')
+[[ ! -e scenarios/free-first.sh ]]
+fail_if_found 'the free-model attempt is still mentioned' grep -rIl -e 'GODSPEED_SCENARIO_AI_FREE_MODEL' -e 'free-first' .github/workflows scenarios --exclude=test-fixture-routing.sh --exclude=test-paid-ai-routing.mjs
+for journey in update-keeps-everything briefing-breaks-a-rule brief-asked-in-chat talk-prep-honest telegram-language telegram-stickers plain-yes what-was-that first-day no-question-he-cannot-judge day-becomes-facts; do
+  grep -q 'fixture_ai_requested' "scenarios/$journey.sh" || { echo "$journey cannot ask for the stand-in" >&2; exit 1; }
+  grep -q 'fixture_ai_clear_inputs' "scenarios/$journey.sh" || { echo "$journey keeps a key when the stand-in is asked for" >&2; exit 1; }
+done
+GODSPEED_SCENARIO_AI_FIXTURE=1 GODSPEED_SCENARIO_AI_KEY=fake-live-key GODSPEED_SCENARIO_AI_MODEL=fake-paid-model GODSPEED_SCENARIO_AI_URL=https://example.invalid \
+  bash -c '. scenarios/fixture-ai.sh; fixture_ai_requested; fixture_ai_clear_inputs; [[ ! -v GODSPEED_SCENARIO_AI_KEY && ! -v GODSPEED_SCENARIO_AI_MODEL && ! -v GODSPEED_SCENARIO_AI_URL && -z $AI_URL && -z $AI_MODEL ]]'
+# without the flag the inputs stay (a candidate's job gets the key and no stand-in)
+GODSPEED_SCENARIO_AI_KEY=k bash -c '. scenarios/fixture-ai.sh; ! fixture_ai_requested; fixture_ai_clear_inputs; [[ $GODSPEED_SCENARIO_AI_KEY == k ]]'
+
 cp scenarios/{scenario-lib.sh,fixture-ai.sh,update-keeps-everything-release.sh,server-fixture-ai.sh} "$tmp/"
 cd "$tmp"
 export GODSPEED_SCENARIO_AI_KEY=fake-live-key GODSPEED_SCENARIO_AI_MODEL=fake-paid-model
-export GODSPEED_SCENARIO_AI_URL=https://example.invalid GODSPEED_SCENARIO_AI_FREE_MODEL=fake-free-model
-for journey in update-keeps-everything briefing-breaks-a-rule brief-asked-in-chat talk-prep-honest telegram-language plain-yes what-was-that first-day; do
-  cat >"scenarios/$journey.sh" <<'STUB'
-echo ran >>calls
-if [[ ${GODSPEED_SCENARIO_AI_FIXTURE:-} == 1 && ! -v GODSPEED_SCENARIO_AI_KEY &&
-      ! -v GODSPEED_SCENARIO_AI_MODEL && ! -v GODSPEED_SCENARIO_AI_URL &&
-      ! -v GODSPEED_SCENARIO_AI_FREE_MODEL ]]; then
-  echo "FAIL ${0##*/}: deliberate fixture failure"
-  exit 19
-fi
-exit 42
-STUB
-  : >calls
-  status=0
-  GITHUB_EVENT_NAME=pull_request bash scenarios/free-first.sh bash "scenarios/$journey.sh" >verdict || status=$?
-  [[ $status == 19 && $(cat calls) == ran && $(cat verdict) == "FAIL $journey.sh: deliberate fixture failure" ]]
-done
-status=0
-GODSPEED_SCENARIO_AI_FIXTURE=1 GITHUB_EVENT_NAME=schedule bash scenarios/free-first.sh bash scenarios/first-day.sh >verdict || status=$?
-[[ $status == 19 ]]
+export GODSPEED_SCENARIO_AI_URL=https://example.invalid
 
 # Observe the Docker inspect and credential handoff on both calls to the real recreation helper.
 status=0

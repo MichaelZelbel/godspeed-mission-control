@@ -248,7 +248,7 @@ jobs:
     env:
       GODSPEED_SCENARIO_RESULTS: ${{ runner.temp }}/scenario-results
       GODSPEED_SCENARIO_WORK: ${{ runner.temp }}/scenario-evidence
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       ELEVENLABS_TEST_KEY_STT: ${{ secrets.ELEVENLABS_TEST_KEY_STT }}
@@ -474,7 +474,7 @@ jobs:
     timeout-minutes: 120
     # The owner's chat history is a conversation with the assistant, which needs an AI.
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -657,7 +657,7 @@ jobs:
     timeout-minutes: 150
     # The owner's own chat is answered by a model, the one update-keeps-everything uses.
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -734,7 +734,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -804,7 +804,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -841,7 +841,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -898,7 +898,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -934,7 +934,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -968,7 +968,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -1002,7 +1002,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -1098,7 +1098,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -1162,7 +1162,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
     steps:
@@ -1222,11 +1222,11 @@ jobs:
   brief-real-news-and-feeds:
     name: the real news searches and feeds, written by the real AI in each language
     needs: stage
-    if: ${{ needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-real-news-and-feeds,') }}
+    if: ${{ startsWith(inputs.stage, 'candidate/') && (needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',brief-real-news-and-feeds,')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      GODSPEED_SCENARIO_AI_KEY: ${{ secrets.GODSPEED_SCENARIO_AI_KEY }}
+      GODSPEED_SCENARIO_AI_KEY: ${{ startsWith(inputs.stage, 'candidate/') && secrets.GODSPEED_CANDIDATE_AI_KEY || '' }}
       GODSPEED_SCENARIO_AI_URL: ${{ vars.GODSPEED_SCENARIO_AI_URL }}
       GODSPEED_SCENARIO_AI_MODEL: ${{ vars.GODSPEED_SCENARIO_AI_MODEL }}
       # One brief in each of the 13 languages when a candidate's stage is proved; English, Japanese and

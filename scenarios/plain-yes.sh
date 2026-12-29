@@ -34,7 +34,6 @@ SCENARIO=plain-yes
 . "$HERE/fixture-ai.sh"
 # shellcheck source=scenarios/server-fixture-ai.sh disable=SC1091
 . "$HERE/server-fixture-ai.sh"
-if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then export GODSPEED_SCENARIO_AI_FIXTURE=1; fi
 scenario_arguments "$@"
 
 

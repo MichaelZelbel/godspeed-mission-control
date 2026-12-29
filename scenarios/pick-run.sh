@@ -13,7 +13,9 @@
 #   `all` true                               every job (the weekly run)
 #   the night (schedule), or a stage given   the release gate: the `release` rows, leaving
 #                                            out the candidate-only ones, which come back when the run
-#                                            is theirs (Mac with MAC=true, Windows on a candidate/ stage)
+#                                            is theirs (Mac with MAC=true, Windows on a candidate/ stage, and
+#                                            the two that need the real AI, brief-real-news-and-feeds and
+#                                            charm-challenge, on a candidate/ stage)
 #   any other hand-started run               every job, as before
 # A stage with no scenario-gate.tsv (an old one) picks every job rather than none; a gate file that
 # leaves this run no release job fails the pick (exit 1, no "picked=" line) rather than run nothing.
@@ -55,6 +57,8 @@ if [ "$event" = schedule ] || { [ "$event" = workflow_dispatch ] && [ -n "$stage
     $2 != "release" { next }
     $1 == "mac-install" && mac != "true" { next }
     $1 == "windows-old-names-move" && stage !~ /^candidate\// { next }
+    # These judge what a real AI writes, and only a candidate has the paid key.
+    ($1 == "brief-real-news-and-feeds" || $1 == "charm-challenge") && stage !~ /^candidate\// { next }
     { printf ",%s", $1 }
     END { print "," }' "$gate")
   # A gate with no `release` row this run can run would pick nothing, and a run that ran nothing

@@ -293,3 +293,32 @@ Working directory: ${root}. Godspeed: ${root}. Assistant: hermes.`);
   assert.equal((await post({ kind: 'morning-brief', phase: 'write',
       context: { ...sources, done_line: null, goals: [] } })).status, 422);
 });
+
+test('day-becomes-facts: the two invented sentences become dated facts with their exact words, nothing else does', async t => {
+  const fixture = await start(t, 'day-becomes-facts');
+  const message = (id, text) => ({ id, at: '2026-12-01T12:00:00Z', day: '2026-12-01', time: '12:00', text });
+  const prompt = JSON.stringify({
+    fixed_fact_names: ['lives-in (one at a time): the town or city someone lives in now', 'doctor: a doctor'], time_zone: 'Etc/UTC', known: {}, response: {},
+    messages: [message('move-1', 'I moved to Hamburg on 2026-12-01'), message('doctor-1', 'my new doctor is Dr. Lang as of 2026-12-01'), message('other-1', 'I had lunch with a friend today')],
+  });
+  const answer = JSON.parse(await reply(await fixture.send([{ role: 'system', content: 'Return JSON only.' }, user(prompt)])));
+  assert.deepEqual(answer.facts.map(fact => [fact.kind, fact.value, fact.date, fact.citation.id, fact.citation.quote]), [
+    ['lives-in', 'Hamburg', '2026-12-01', 'move-1', 'I moved to Hamburg on 2026-12-01'],
+    ['doctor', 'Dr. Lang', '2026-12-01', 'doctor-1', 'my new doctor is Dr. Lang as of 2026-12-01'],
+  ]);
+  assert.deepEqual([answer.people, answer.things, answer.events], [[], [], []]);
+  assert.match(await fixture.log(), /completion facts-extraction/);
+  // a request it does not know is refused, not answered
+  assert.equal((await fixture.send([user('Write me a poem')])).status, 422);
+  assert.equal((await fixture.send([user(JSON.stringify({ messages: [{ id: 'a', text: 'x' }] }))])).status, 422);
+});
+
+test('no-question-he-cannot-judge: only the plain "approve" of the one waiting step is confirmed', async t => {
+  const fixture = await start(t, 'no-question-he-cannot-judge');
+  const asked = (question, context) => [user([{ type: 'text', text: question }, { type: 'text', text: context }])];
+  const done = '[godspeed-step] Your owner answered yes to "Seven old programs" and the program has recorded it. Confirm in one plain sentence what happens now: They are turned off Do not ask anything else about it.';
+  assert.equal(await reply(await fixture.send(asked('approve', done))), 'They are turned off.');
+  assert.equal((await fixture.send(asked('approve', '[godspeed-step] something else entirely'))).status, 422);
+  assert.equal((await fixture.send(asked('yes', done))).status, 422);
+  assert.equal((await fixture.send(asked('approve', 'no step context at all'))).status, 422);
+});
