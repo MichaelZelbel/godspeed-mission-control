@@ -652,7 +652,7 @@ jobs:
   charm-challenge:
     name: the Charm Challenge, start to finish
     needs: stage
-    if: ${{ startsWith(inputs.stage, 'candidate/') && (needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',charm-challenge,')) }}
+    if: ${{ github.event_name == 'pull_request' && (needs.stage.outputs.picked == 'all' || contains(needs.stage.outputs.picked, ',charm-challenge,')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     # The owner's own chat is answered by a model, the one update-keeps-everything uses.

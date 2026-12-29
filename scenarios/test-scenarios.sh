@@ -7554,19 +7554,19 @@ else
 fi
 
 if bash "$ROOT/scenarios/test-fixture-routing.sh" >"$TMP/fixture-routing.log" 2>&1; then
-  ok "fixture-ai: the wrapper, container handoff and cleanup cases pass"
+  ok "fixture-ai: the stand-in routing, container handoff and cleanup cases pass"
 else
   cat "$TMP/fixture-routing.log"
-  bad "fixture-ai: the wrapper, container handoff and cleanup cases fail"
+  bad "fixture-ai: the stand-in routing, container handoff and cleanup cases fail"
 fi
 
 # ================================================================ the night's report
-section "ai-provider-prerequisite.mjs: its node --test cases"
-if node --test "$ROOT/scenarios/test-ai-provider-prerequisite.mjs" >"$TMP/ai-provider-prerequisite.log" 2>&1; then
-  ok "ai-provider-prerequisite.mjs: its node --test cases pass"
+section "the paid AI is used once per version"
+if node --test "$ROOT/scenarios/test-paid-ai-routing.mjs" >"$TMP/paid-ai-routing.log" 2>&1; then
+  ok "paid AI routing: only a candidate's jobs get the key, and every other job runs on the stand-in"
 else
-  cat "$TMP/ai-provider-prerequisite.log"
-  bad "ai-provider-prerequisite.mjs: its node --test cases fail"
+  cat "$TMP/paid-ai-routing.log"
+  bad "paid AI routing: a job hands out the key without the candidate condition, or has no stand-in"
 fi
 
 # report-night.mjs opens, comments on and closes the issues of a failed night; its own tests stand a

@@ -46,6 +46,14 @@ run-name: ${{ github.event_name == 'pull_request' && format('scenarios on pull r
 # picked and fails on a name that is no job; no issue is filed for it. Without `only` and without a
 # stage, a plain dispatch runs every job as before. The Mac and Windows jobs run on `only` when listed.
 # A candidate's run keeps the title "scenarios <stage>": the release step finds it by that title.
+# The paid test AI is used once per version (issue #1727). Only a run whose `stage` is a candidate hands a job
+# GODSPEED_SCENARIO_AI_KEY; every other run (night, week, pull request, a hand-started run on a branch, on main
+# or on another stage) gives it no key and GODSPEED_SCENARIO_AI_FIXTURE=1, so the job runs on the stand-in AI and
+# cannot spend anything. A candidate with no key, or a dead one, fails its AI scenarios; it never falls back to
+# the stand-in. The two scenarios that judge what a real AI writes (brief-real-news-and-feeds, charm-challenge)
+# run on a candidate only. On a candidate, an AI job that already passed on the same tag and commit is not run
+# again (the stage job's reuse step). scenarios/test-paid-ai-routing.mjs fails when a job holds the key without
+# the candidate condition.
 # A night proves main's own commit: with no `stage` input (the schedule) the stage is made from
 # github.sha by scenarios/stage-for-run.sh and handed to every job as the artifact run-stage, read as
 # file://; main's own stage.json names the last frozen version and is never read.

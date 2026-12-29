@@ -87,7 +87,7 @@ The scenario fixtures are loopback-only and contain only made-up people, workout
 | `plain-yes.sh` | through the same installed Docker gateway: with one step waiting a plain "yes" approves it; with two waiting it gets one question naming both and approves neither, and the answer naming one approves only that one; a Yes button approves its own step and No rejects its own; a "yes" with nothing waiting approves nothing |
 | `what-was-that.sh` | through the same installed Docker gateway: a queued notice said by its routine is recorded where the chat reads it, with the facts it was written from, and "what is this about?" asked in a new conversation is answered with what the report was about |
 | `brief-failures-say-so.sh` | on a Docker server with the brief in German and every connection stand-in: a refused Gmail sign-in and two dead calendars are named in the brief's closing line and by the connection check; an AI account out of credit still gets the owner a prewritten sentence with no AI call, and the chat carries it once; a blocked bot gets the brief sent again once after 10 and once after 30 minutes and no more |
-| `brief-real-news-and-feeds.sh` | on a Docker server with the real AI, two real feeds (ITmedia AI+ in Japanese, etnews in Korean) and five real web searches in two areas: both feeds are read in their own script, every search is read or named in the closing line, and each brief (English, Japanese, Korean, or all 13 on a candidate) is within its language's limit, cites a feed or search link under Sources, carries no English label of another language, and ends with its closing line; `lengths.json` is kept for the Japanese limit |
+| `brief-real-news-and-feeds.sh` | on a Docker server with the real AI (a candidate only), two real feeds (ITmedia AI+ in Japanese, etnews in Korean) and five real web searches in two areas: both feeds are read in their own script, every search is read or named in the closing line, and each brief (English, Japanese, Korean, or all 13 on a candidate) is within its language's limit, cites a feed or search link under Sources, carries no English label of another language, and ends with its closing line; `lengths.json` is kept for the Japanese limit |
 | `connection-check.sh` | through the same installed Docker gateway: the Daily connection check sends nothing, opens no deadline and rings no bell while Telegram's key is valid, tells the owner once and opens one deadline when Telegram refuses it, and closes the deadline when the key is valid again |
 | `chat-tidy-at-night.sh` | a made-up conversation past the limit is made shorter in the assistant's database by the Night chat tidy-up, started by hand, and its log says tidied; the next message is answered with no summary in front; a conversation under the limit is byte-for-byte as it was |
 | `disk-filling.sh` | on the Docker server install, with a small file system over the data folder: week-old junk in the temporary folder and in a folder an add-on listed in its disk-keeper.json brings it to 86%, and the cleanup routine run by hand takes it back under 80%, leaving what is young, in use, the system's own, outside the declared folder or the person's (of the 40-day-old files the request dump, transcript and routine output go; the note, both chats, the backup, the listed session's file and each routine's newest output stay); the next daily connection check says nothing, opens no deadline and closes a "Make room on your server" deadline an earlier version opened; at 88% of files nothing may remove it says one message naming the biggest and a bigger disk, opens no deadline, and the next run says nothing |
@@ -191,8 +191,8 @@ Set live credentials in the job environment.
 
 Set `GODSPEED_SCENARIO_AI_FIXTURE=1` with the usual stage argument for
 `update-keeps-everything`, `briefing-breaks-a-rule`, `brief-asked-in-chat`,
-`talk-prep-honest`, `telegram-language`, `telegram-stickers`, `plain-yes`, `what-was-that` or
-`first-day`. Invoke the scenario directly on a clean, disposable runner with
+`talk-prep-honest`, `telegram-language`, `telegram-stickers`, `plain-yes`, `what-was-that`,
+`first-day`, `no-question-he-cannot-judge` or `day-becomes-facts`. Invoke the scenario directly on a clean, disposable runner with
 no real model credentials or existing assistant state.
 
 ```sh
@@ -211,13 +211,24 @@ account and model catalog reads have their own log entries. Pass the evidence
 folder to the same script with `--check` to replay the product judgment without
 starting a provider.
 
-The separate `node scenarios/ai-provider-prerequisite.mjs` command checks live
-completion on the designated OpenRouter `GODSPEED_SCENARIO_AI_FREE_MODEL`.
-Set `GODSPEED_SCENARIO_AI_URL` to `https://openrouter.ai/api/v1`,
-`GODSPEED_SCENARIO_AI_FREE_MODEL` to a concrete `author/model:free` ID, and
-`GODSPEED_SCENARIO_AI_KEY` to the scenario account key. Only the live probe
-needs these inputs. It verifies zero pricing before attempting a completion.
-The eight journeys select fixture mode automatically on pull requests.
+### Who gets the paid AI
+
+The paid test account is capped, and it has to have something left when a version is about to be
+released, the one moment its answers decide anything. So `.github/workflows/scenarios.yml` hands the key
+`GODSPEED_SCENARIO_AI_KEY` to a job only in a run whose `stage` input is a candidate (`candidate/...`).
+Every other run (the night, the week, a pull request, a hand-started run on a branch, on main or on another
+stage) gives the jobs no key at all and `GODSPEED_SCENARIO_AI_FIXTURE=1`, so they run on the stand-in AI
+above and cannot spend anything. `scenarios/test-paid-ai-routing.mjs` fails when a job in the workflow holds
+the key without that condition. A candidate with no key, or a dead one, FAILS its AI scenarios; it never falls
+back to the stand-in. The scenarios that need a real AI to write something a person reads
+(`brief-real-news-and-feeds` and `charm-challenge`) have no stand-in and run on a candidate only; off a
+candidate their jobs are left out and the verdict says so in one line.
+
+On a candidate, an AI scenario that already passed on the same tag and commit is not run again, whether the
+workflow is started a second time, run with `all` or named in `only` (`reuse-earlier-pass.mjs`: the same
+workflow, the same run title `scenarios candidate/<version>`, the same head commit, an earlier run or an
+earlier attempt of this one, the job ended `success`). The summary names the run it passed in. A job that
+failed, was cancelled or never ran runs again; any doubt keeps it in.
 
 `GODSPEED_SCENARIO_AI_URL` and `GODSPEED_SCENARIO_AI_MODEL` have no default: a scenario that needs an AI fails with a plain sentence naming whichever is missing. The capped OpenRouter test account runs at `https://openrouter.ai/api/v1` with `anthropic/claude-haiku-5.5`, set as repository variables, and the key is the secret `GODSPEED_SCENARIO_AI_KEY`. The scenarios refuse a model that is not a small Claude Haiku model. Their Docker Telegram setup chooses OpenRouter for that URL (or Anthropic for `https://api.anthropic.com/v1`) and verifies that the installed assistant uses the configured model.
 
