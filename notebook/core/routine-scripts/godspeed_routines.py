@@ -197,6 +197,7 @@ def read(p):
 # Anything in a line that could be a credential, as notebook/core/runtime.mjs, scrubCredentials, replaces it;
 # change both together.
 CREDENTIALS = [(re.compile(pattern, re.I | re.A), put) for pattern, put in (
+    (r"\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]*@", r"\1"),  # user:password@ in an address, however short the password
     (r"""[\w.-]*(?:authorization|api[_-]?key|token|secret|password|passwd)[\w.-]*["']?\s*[:=]\s*["']?(?:(?:Bearer|Basic|Token)\s+)?[^\s"',;&}]+""", "credential: ***"),
     (r"\b(?:Bearer|Basic)\s+\S+", "***"),
     (r"\b(?:sk|or|key|tok)[-_][A-Za-z0-9_-]{8,}", "***"),
@@ -1141,6 +1142,39 @@ def release(path):
         pass
 
 
+# A report of something that failed on our side is never said in the chat any more (#1618). Versions 2.0.3
+# and 2.0.4 queued three kinds of them, and one still waiting at the upgrade must not be said: an ordinary
+# outage ("connection-notice-<connection>-other-<day>", connection-check.mjs), the routines that failed or
+# missed their time ("connection-notice-routines-<day>-<hash>", routine-check.mjs) and a notebook routine
+# that gave up ("routine-gave-up-<receipt>", jobs/scheduler.mjs). A request only the person can fulfil
+# ("connection-notice-<connection>-<day>", "connection-notice-evening-...") matches none of them.
+RETIRED_NOTICE = re.compile(r"^(connection-notice-[a-z]+-other-|connection-notice-routines-|routine-gave-up-)")
+NOT_SENT_RETIRED = "A report of a failure of our own, which Godspeed no longer sends to the chat, so it was kept and not sent."
+
+
+def retire_old_failures(c):
+    """Marks every waiting notice of the retired kinds not_sent, under the lock the notebook's writer takes,
+    the way held_ids marks what came before the sender. A queue that cannot be read is left alone."""
+    queued = c.get("notices")
+    if not queued or not os.path.exists(queued):
+        return
+    try:
+        with notices_lock(queued + ".lock"):
+            with open(queued, encoding="utf-8") as f:
+                data = json.loads(f.read())
+            if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
+                return
+            at = now_ms()
+            marked = [dict(n, not_sent={"reason": NOT_SENT_RETIRED, "at": at}) if isinstance(n, dict) and isinstance(n.get("id"), str) and RETIRED_NOTICE.match(n["id"]) and not n.get("not_sent") else n for n in data["notices"]]
+            if marked != data["notices"]:
+                tmp = "%s.%d.tmp" % (queued, os.getpid())
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(dict(data, notices=marked), indent=2) + "\n")
+                os.replace(tmp, queued)
+    except Exception:
+        return
+
+
 def notice(c, only=""):
     """The oldest thing the notebook queued for the person (core/notices.mjs) that this machine has
     not said and no other run is saying, claimed, as (notice, said file, claim); or None. One a run:
@@ -1154,6 +1188,7 @@ def notice(c, only=""):
         return None
     waiting = []
     before_sender = held_ids(c)
+    retire_old_failures(c)
     try:
         with open(queued, encoding="utf-8") as f:
             text = f.read()

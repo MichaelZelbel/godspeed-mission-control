@@ -6,6 +6,7 @@ import {STARTING_ROUTINES,routineStatus,recordedRun} from './starting-routines.m
 import {readNotebookRoutines,CONNECTION_SCRIPT,BRIEF_SCRIPT} from './notebook-routines.mjs';
 import {cronOf,cronCalendar} from './routine-times.mjs';
 import {scrubCredentials} from './runtime.mjs';
+import {CONNECTION_NAMES} from './connection-names.mjs';
 
 // "YOUR ROUTINES" AS THE DAILY CONNECTION CHECK'S SECOND SOURCE (5 November 2026, #239). A routine
 // that stopped running or keeps failing (the morning brief, the coach, the backup) showed only as a
@@ -146,6 +147,13 @@ export function settleRoutine(store,{home,key,jobs=hermesJobs(home)}){
   ...(run.failed?{problem:{kind:'failing',start:run.failing_since,run:run.at,error:errorWords(run.error)}}:{ran:run.at})}]);
 }
 // When each routine with an open item missed its time, for its row in Settings > Routines: {<job id>: time}.
+// What the Daily connection check's own row in Settings > Routines says about the connections it cannot reach,
+// from their open repair items (connection-check.mjs, fileOutage): "Telegram could not be reached since 28 December."
+export function outageWords(store){
+ const day=since=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'numeric',month:'long'}).format(new Date(since+'T12:00:00Z'));
+ return store.list('work_items').filter(w=>w.kind==='repair'&&w.connection&&isOpen(w)&&/^\d{4}-\d\d-\d\d$/.test(w.failing_since||'')&&CONNECTION_NAMES[w.connection]).sort((a,b)=>a.failing_since.localeCompare(b.failing_since))
+  .map(w=>{const label=CONNECTION_NAMES[w.connection].label;return label[0].toUpperCase()+label.slice(1)+' could not be reached since '+day(w.failing_since)+'.';}).join(' ');
+}
 export const missedRuns=store=>Object.fromEntries(routineItems(store).filter(w=>w.missed_at&&isOpen(w)).map(w=>[w.job_id,w.missed_at]));
 
 function readRecord(store){
@@ -156,12 +164,16 @@ function readRecord(store){
 // Reads the jobs list, writes the record and files or closes the repair items. While another program writes
 // the workspace for longer than the wait, they are left to the next check, which finds them in the record and
 // in the routines' statuses again; any other failure is thrown.
-export function checkRoutines({store,home,day,timezone,now=()=>new Date(),jobs=hermesJobs(home),waitMs}){
+// `self` is the evening check's turn (scripts/connection-check.mjs, --evening): the Daily connection check cannot
+// look at itself, so the evening check applies the same rule to that one job, files or closes its item and leaves
+// every other routine and the record of the others as they are. Without the evening check (paused) nobody looks.
+export function checkRoutines({store,home,day,timezone,now=()=>new Date(),jobs=hermesJobs(home),waitMs,self=false}){
  const before=readRecord(store),routines={},changes=[],own=readNotebookRoutines(store).jobs.find(j=>j.key==='connection-check')?.id;
+ const isSelf=job=>job.script===CONNECTION_SCRIPT||(!!own&&job.id===own);
  // A starting routine keeps its key when Hermes' job is made again under another id.
  const startingKey=job=>STARTING_ROUTINES.find(r=>r.script===job.script)?.key,routineOf=job=>startingKey(job)||job.id;
  for(const job of jobs){
-  if(!job.id||job.id===own||job.script===CONNECTION_SCRIPT)continue;
+  if(!job.id||isSelf(job)!==self)continue;
   // A brief that could not be written files its own repair item (scripts/morning-brief.mjs) and its run ends
   // delivered, so its kept failure is not filed again here; a brief that missed its time still is.
   const shown={...job,last_error:scrubCredentials(job.last_error),...(job.script===BRIEF_SCRIPT?{}:routineStatus(home,job))};
@@ -174,8 +186,10 @@ export function checkRoutines({store,home,day,timezone,now=()=>new Date(),jobs=h
   else if(worked(shown)&&!(startingKey(job)&&recordedRun(home,startingKey(job))?.failed))changes.push({...routine,ran:job.last_run_at});
  }
  // An empty list may be one that could not be read, so it says nothing about what was deleted.
- if(jobs.length)for(const w of routineItems(store))if(isOpen(w)&&!jobs.some(j=>j.id===w.job_id||routineOf(j)===w.routine))changes.push({routine:w.routine,deleted:true});
- atomic(path.join(store.state,ROUTINES_RECORD_FILE),JSON.stringify({routines},null,2)+'\n');
+ if(jobs.length&&!self)for(const w of routineItems(store))if(isOpen(w)&&!jobs.some(j=>j.id===w.job_id||routineOf(j)===w.routine))changes.push({routine:w.routine,deleted:true});
+ // The morning check and the evening check each keep the other's entries.
+ const kept=Object.fromEntries(Object.entries(before).filter(([id])=>self?!(id in routines):jobs.some(j=>j.id===id&&isSelf(j))));
+ atomic(path.join(store.state,ROUTINES_RECORD_FILE),JSON.stringify({routines:self?{...before,...routines}:{...kept,...routines}},null,2)+'\n');
  let saved=[];
  try{saved=settleRepairs(store,changes,{waitMs});}catch(error){if(error?.code!=='WRITER_BUSY')throw error;}
  return {routines,saved:saved.map(r=>r.id)};

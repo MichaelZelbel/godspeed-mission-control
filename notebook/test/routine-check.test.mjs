@@ -1,9 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {Store} from '../core/records/store.mjs';import {installStarter} from '../core/starter-workspace.mjs';
 import {readNotices} from '../core/notices.mjs';
-import {checkRoutines,routineFinding,settleRoutine} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';
+import {checkRoutines,routineFinding,settleRoutine,outageWords} from '../core/routine-check.mjs';import {runConnectionCheck} from '../scripts/connection-check.mjs';
 import {QueryService} from '../core/query.mjs';import {routineRow} from '../ui/src/local/routine-row.mjs';
-import {STARTING_ROUTINES} from '../core/starting-routines.mjs';import {nativeJobs} from '../core/native-scheduler.mjs';import {calendarCron} from '../core/routine-times.mjs';
+import {writeNotebookRoutines,CONNECTION_SCRIPT} from '../core/notebook-routines.mjs';import {chatContext} from '../core/chat-context.mjs';import {STARTING_ROUTINES} from '../core/starting-routines.mjs';import {nativeJobs} from '../core/native-scheduler.mjs';import {calendarCron} from '../core/routine-times.mjs';
 
 for(const key of Object.keys(process.env))if(/^(GODSPEED_|HERMES_)/.test(key))delete process.env[key];
 
@@ -278,4 +278,33 @@ test('an old record with the removed error_run field is written back without it,
   const {entry}=routineFinding(job,prev,ctx);
   assert.equal('error_run' in entry,false);assert.equal('ok_at' in entry,false);
  }
+});
+
+// The Daily connection check cannot look at itself: the evening check applies the same rule to that one job (#1618, review).
+test('the evening check files an item for a Daily connection check that keeps failing, and closes it at its next good run; the morning check leaves that job alone',async t=>{
+ const f=fixture(t),fine=()=>daily('fine',{schedule:{kind:'cron',expr:'0 9 * * *'},last_run_at:ago(20),next_run_at:ahead(4)}),self=(over={})=>daily('check',{script:CONNECTION_SCRIPT,...over}),selfFailing=streak=>failing('check',streak,{script:CONNECTION_SCRIPT});
+ check(f,[selfFailing(3),fine()]);assert.equal(filed(f).length,0,'the morning check does not look at itself');
+ await runConnectionCheck({root:f.root,home:f.home,env:{GODSPEED_TODAY:DAY},evening:true,sourceProbes:{},jobs:[selfFailing(2),fine()]});
+ assert.equal(open(f).length,1);assert.equal(open(f)[0].job_id,'check');assert.equal(open(f)[0].title,'The routine "Routine check" failed');
+ checkRoutines({store:f.store,home:f.home,day:DAY,timezone:'UTC',now:()=>new Date(NOW),jobs:[self({last_run_at:ago(1)}),fine()],self:true});
+ assert.equal(open(f).length,0,'its next good run closes it');
+ check(f,[self({last_run_at:ago(1)}),fine()]);
+ const record=JSON.parse(fs.readFileSync(path.join(f.store.state,'connection-check-routines.json'),'utf8')).routines;
+ assert.ok('check' in record,'the morning check keeps the evening check\'s entry');
+});
+
+test('Settings > Routines says on the Daily connection check\'s row which connections cannot be reached, and the chat\'s AI is told neither that nor a missed time',t=>{
+ const f=fixture(t),query=new QueryService(f.store);query.nativeHermesHome=f.home;fs.mkdirSync(path.join(f.home,'cron'));
+ writeNotebookRoutines(f.store,{jobs:[{key:'connection-check',id:'check',name:'Daily connection check'}]});
+ f.store.save('work_items',{id:'repair-connection-telegram-2026-12-28',kind:'repair',title:'x',state:'needs_review',connection:'telegram',failing_since:'2026-12-28'});
+ f.store.save('work_items',{id:'repair-connection-ai-2026-12-29',kind:'repair',title:'x',state:'needs_review',connection:'ai',failing_since:'2026-12-29'});
+ f.store.save('work_items',{id:'repair-connection-github-2026-12-20',kind:'repair',title:'x',state:'verified',connection:'github',failing_since:'2026-12-20'});
+ assert.equal(outageWords(f.store),'Telegram could not be reached since 28 December. Your AI could not be reached since 29 December.');
+ fs.writeFileSync(path.join(f.home,'cron','jobs.json'),JSON.stringify({jobs:[daily('check'),daily('late')]}));
+ check(f,[daily('late')]);
+ const rows=query.rows('jobs'),options={now:NOW,timeZone:'UTC'};
+ assert.match(routineRow(rows.find(j=>j.id==='check'),options).last,/Telegram could not be reached since 28 December\. Your AI could not be reached since 29 December\.$/);
+ assert.doesNotMatch(routineRow(rows.find(j=>j.id==='late'),options).last,/could not be reached/);
+ const context=chatContext(query,{message:'hello'});
+ assert.ok(context.personal.jobs.length>=2);assert.ok(context.personal.jobs.every(j=>!('missed_at' in j)&&!('outage' in j)),'neither reaches the chat\'s AI');
 });

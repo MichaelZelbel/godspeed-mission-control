@@ -573,3 +573,24 @@ test('the outage item is plain English for every connection, and an empty AI acc
  const next=nextState({},{set_up:true,ok:false,kind:'no-credit'},D1);
  assert.deepEqual(next.actions.map(a=>a.do),['no-credit','deadline'],'it needs the owner and opens a deadline like a refused key');
 });
+
+test('a day without a check restarts the count but never files a second item while this machine\'s first is open',async t=>{
+ const {store}=fixture(t);
+ for(const day of [D1,D2])await checkConnections({store,day,probes:stubs({telegram:down})});
+ for(const day of ['2026-11-10','2026-11-11','2026-11-12'])await checkConnections({store,day,probes:stubs({telegram:down})});
+ assert.equal(outageItems(store,'telegram').length,1,'one long outage, one item');
+ await checkConnections({store,day:'2026-11-13',probes:stubs()});
+ assert.equal(outageItems(store,'telegram').filter(w=>w.state==='verified').length,1);
+ for(const day of ['2026-11-14','2026-11-15'])await checkConnections({store,day,probes:stubs({telegram:down})});
+ assert.equal(outageItems(store,'telegram').length,2,'a new outage after a working day is a new item');
+});
+
+test('an outage item that cannot be saved does not fail the run, and is filed the next day',async t=>{
+ const {store}=fixture(t);
+ await checkConnections({store,day:D1,probes:stubs({telegram:down,github:refused})});
+ const broken=Object.create(store);broken.saveAsync=(type,...rest)=>type==='work_items'?Promise.reject(new Error('made-up disk trouble')):store.saveAsync(type,...rest);
+ await checkConnections({store:broken,day:D2,probes:stubs({telegram:down,github:refused})});
+ assert.deepEqual(outageItems(store,'telegram'),[],'nothing could be filed');assert.equal(readNotices(store).filter(n=>/github/.test(n.id)).length,1,'a real request is not delayed');
+ await checkConnections({store,day:D3,probes:stubs({telegram:down,github:refused})});
+ assert.equal(outageItems(store,'telegram').length,1);
+});

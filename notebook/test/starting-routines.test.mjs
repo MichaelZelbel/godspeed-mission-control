@@ -455,7 +455,7 @@ print(json.dumps(g.work(g.config())))`;
 
 // The last line a program printed goes to the Routines list, the repair item and the chat's AI (review of #1664).
 test('a credential a program printed is replaced before it is recorded, just as the notebook replaces one',{skip:!havePython&&'no Python here'},t=>{
- const {home}=scriptFixture(t),lines=['HTTP 401 api_key=sk-or-v1-madeupmadeupmadeup123','Authorization: Bearer madeup.madeup','"token": "madeup", tries: 3','refused sk-madeup-12345678 for this account','session madeup0123456789madeup0123456789 ended','HTTP 503: no answer'];
+ const {home}=scriptFixture(t),lines=['HTTP 401 api_key=sk-or-v1-madeupmadeupmadeup123','Authorization: Bearer madeup.madeup','"token": "madeup", tries: 3','refused sk-madeup-12345678 for this account','session madeup0123456789madeup0123456789 ended','fatal: unable to access https://me:madeup@git.example.org/repo.git: 502','ssh://deploy:madeup@host.example.org refused','HTTP 503: no answer'];
  const code=`import sys,json,types;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
 import godspeed_routines as g
 said=[]
@@ -466,6 +466,7 @@ print(json.dumps(said))`;
  const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),input:JSON.stringify(lines),encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);assert.deepEqual(JSON.parse(run.stdout),lines.map(line=>scrubCredentials(line)));
  assert.doesNotMatch(run.stdout+run.stderr,/madeup/);assert.equal(JSON.parse(run.stdout).at(-1),'HTTP 503: no answer');
+ assert.equal(scrubCredentials('unable to access https://me:madeup@git.example.org/repo.git: 502'),'unable to access https://git.example.org/repo.git: 502','a short password in an address is taken out too');
 });
 
 test('a failed work run from before the upgrade and the next failure share one repair item, whoever files it',{skip:!havePython&&'no Python here'},t=>{
@@ -674,6 +675,27 @@ print(g.connection_check(c)[0])`;
  const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
  assert.equal(run.status,0,run.stderr);assert.match(run.stdout,words);
  assert.deepEqual(JSON.parse(fs.readFileSync(said,'utf8')).ids,[id]);
+});
+
+test('a failure notice queued by an older version is kept and not said after the upgrade, a request the person must fulfil still is',{skip:!havePython&&'no Python here'},t=>{
+ const {home}=scriptFixture(t),queued=path.join(home,'notices.json');
+ const entry=(id,text)=>({id,text,at:'2026-12-27T10:00:00.000Z'});
+ fs.writeFileSync(queued,JSON.stringify({notices:[
+  entry('connection-notice-telegram-other-2026-12-27','Your mission control could not reach Telegram yesterday or today.'),
+  entry('connection-notice-routines-2026-12-27-abc123def456','A routine of yours failed its last two runs.'),
+  entry('routine-gave-up-watch-1','The routine "Watch" failed 3 times in a row.'),
+  entry('connection-notice-telegram-2026-12-27','Telegram refused your bot\'s key this morning. To fix it, connect Telegram again in Settings.'),
+ ]}));
+ const code=`import sys,json;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
+import godspeed_routines as g
+c=g.config();c["notices"]=${JSON.stringify(queued)}
+f=g.notice(c);print(f[0]["id"]);g.mark_said(f[0],f[1]);g.release(f[2]);print(g.notice(c))`;
+ const run=spawnSync(python,['-c',code],{cwd:path.join(home,'scripts'),encoding:'utf8',env:isolatedEnv(home)});
+ assert.equal(run.status,0,run.stderr);
+ assert.deepEqual(run.stdout.trim().split(/\r?\n/),['connection-notice-telegram-2026-12-27','None'],'only the request is said');
+ const after=JSON.parse(fs.readFileSync(queued,'utf8')).notices;
+ assert.deepEqual(after.filter(n=>n.not_sent).map(n=>n.id),['connection-notice-telegram-other-2026-12-27','connection-notice-routines-2026-12-27-abc123def456','routine-gave-up-watch-1'],'the three old kinds are marked not sent');
+ assert.equal(after.find(n=>n.id==='connection-notice-telegram-2026-12-27').not_sent,undefined);
 });
 
 test('a result that starts with Hermes\' provider-fallback line is read without it (#1619)',()=>{

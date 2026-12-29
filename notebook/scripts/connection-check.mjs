@@ -27,7 +27,12 @@ const dayIn=(timezone,env=process.env)=>/^\d{4}-\d{2}-\d{2}$/.test(env.GODSPEED_
 export async function runConnectionCheck({root,home=process.env.HERMES_HOME,hermes,hermesSource,env=process.env,probes,jobs,disk={},evening=false,sourceProbes}){
  const store=new Store(root,{device:machineDevice(root).id});
  const timezone=store.get('settings','installation')?.timezone||'UTC',day=dayIn(timezone,env);
- if(evening)return checkBriefSources({store,day,probes:sourceProbes||briefSourceProbes({store,home,env,api:env.GODSPEED_TELEGRAM_API||undefined})});
+ if(evening){
+  // The Daily connection check cannot look at itself: this evening run applies the routines' rule to that one job (core/routine-check.mjs, self).
+  const sources=await checkBriefSources({store,day,probes:sourceProbes||briefSourceProbes({store,home,env,api:env.GODSPEED_TELEGRAM_API||undefined})});
+  checkRoutines({store,home,day,timezone,self:true,...(jobs?{jobs}:{})});
+  return sources;
+ }
  const failures=[],server=isServerInstall({env});let record;
  try{record=await checkConnections({store,day,probes:probes||defaultProbes({store,home,hermes,hermesSource,api:env.GODSPEED_TELEGRAM_API||undefined})});}catch(error){failures.push(error);}
  try{checkRoutines({store,home,day,timezone,...(jobs?{jobs}:{})});}catch(error){failures.push(error);}
