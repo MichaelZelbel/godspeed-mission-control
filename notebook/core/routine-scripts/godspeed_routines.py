@@ -1165,7 +1165,8 @@ def retire_old_failures(c):
             if not isinstance(data, dict) or not isinstance(data.get("notices"), list):
                 return
             at = now_ms()
-            marked = [dict(n, not_sent={"reason": NOT_SENT_RETIRED, "at": at}) if isinstance(n, dict) and isinstance(n.get("id"), str) and RETIRED_NOTICE.match(n["id"]) and not n.get("not_sent") else n for n in data["notices"]]
+            said = set(said_ids(os.path.join(c["home"], NOTICES_SAID)))  # what the person got stays as it was
+            marked = [dict(n, not_sent={"reason": NOT_SENT_RETIRED, "at": at}) if isinstance(n, dict) and isinstance(n.get("id"), str) and RETIRED_NOTICE.match(n["id"]) and n["id"] not in said and not n.get("not_sent") else n for n in data["notices"]]
             if marked != data["notices"]:
                 tmp = "%s.%d.tmp" % (queued, os.getpid())
                 with open(tmp, "w", encoding="utf-8") as f:

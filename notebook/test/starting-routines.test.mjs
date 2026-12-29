@@ -684,8 +684,10 @@ test('a failure notice queued by an older version is kept and not said after the
   entry('connection-notice-telegram-other-2026-12-27','Your mission control could not reach Telegram yesterday or today.'),
   entry('connection-notice-routines-2026-12-27-abc123def456','A routine of yours failed its last two runs.'),
   entry('routine-gave-up-watch-1','The routine "Watch" failed 3 times in a row.'),
+  entry('connection-notice-github-other-2026-12-20','Your mission control could not reach GitHub yesterday or today.'),
   entry('connection-notice-telegram-2026-12-27','Telegram refused your bot\'s key this morning. To fix it, connect Telegram again in Settings.'),
  ]}));
+ fs.writeFileSync(path.join(home,'godspeed-notices-said.json'),JSON.stringify({ids:['connection-notice-github-other-2026-12-20']}));
  const code=`import sys,json;sys.path.insert(0,${JSON.stringify(path.join(home,'scripts'))})
 import godspeed_routines as g
 c=g.config();c["notices"]=${JSON.stringify(queued)}
@@ -695,6 +697,7 @@ f=g.notice(c);print(f[0]["id"]);g.mark_said(f[0],f[1]);g.release(f[2]);print(g.n
  assert.deepEqual(run.stdout.trim().split(/\r?\n/),['connection-notice-telegram-2026-12-27','None'],'only the request is said');
  const after=JSON.parse(fs.readFileSync(queued,'utf8')).notices;
  assert.deepEqual(after.filter(n=>n.not_sent).map(n=>n.id),['connection-notice-telegram-other-2026-12-27','connection-notice-routines-2026-12-27-abc123def456','routine-gave-up-watch-1'],'the three old kinds are marked not sent');
+ assert.equal(after.find(n=>n.id==='connection-notice-github-other-2026-12-20').not_sent,undefined,'one the person already got stays as it was, and is not said again');
  assert.equal(after.find(n=>n.id==='connection-notice-telegram-2026-12-27').not_sent,undefined);
 });
 
