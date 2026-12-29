@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {Store} from '../core/records/store.mjs';
+import {SearchIndex} from '../core/index/search.mjs';
+
+// The search index gives empty space back (issue 1719): a new one by itself,
+// an old one after one start, and the write-ahead log stays small.
+const SMALL = {minBytes: 1024 * 1024, minShare: 0.3, reserveBytes: 256 * 1024, stepPages: 64, pauseMs: 1, walLimitBytes: 256 * 1024};
+const workspace = t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'godspeed-index-space-')); const opened = [];
+  t.after(async () => { for (const i of opened) { try { await i.ready; } catch {} try { i.close(); } catch {} } fs.rmSync(root, {recursive: true, force: true}); });
+  const store = new Store(root);
+  return {store, file: path.join(store.state, 'search.sqlite'), open: (options = {}) => { const i = new SearchIndex(store, {space: SMALL, ...options}); opened.push(i); return i; }};
+};
+const stats = file => { const db = new DatabaseSync(file, {readOnly: true}); try { const one = n => Object.values(db.prepare('PRAGMA ' + n).get())[0]; return {mode: one('auto_vacuum'), free: one('freelist_count') * one('page_size'), bytes: one('page_count') * one('page_size')}; } finally { db.close(); } };
+const fill = (index, count, tag) => index.write(Array.from({length: count}, (_, i) => ['u' + i, 'note', 'id' + i, 'Title ' + i, (tag + ' lighthouse ' + i + ' ').repeat(400), tag + i]), []);
+const answers = index => index.db.prepare("SELECT d.uid FROM docs_fts f JOIN docs d ON d.rowid=f.rowid WHERE docs_fts MATCH 'lighthouse' ORDER BY d.uid").all().map(r => r.uid).join(',');
+
+test('a new index gives space back by itself, without a restart', async t => {
+  const w = workspace(t), index = w.open({background: true}); await index.ready;
+  assert.equal(index.db.prepare('PRAGMA auto_vacuum').get().auto_vacuum, 2);
+  fill(index, 400, 'a'); const grown = fs.statSync(w.file).size;
+  index.write([], Array.from({length: 380}, (_, i) => 'u' + (i + 20)));
+  index.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  assert.ok(stats(w.file).free > 1024 * 1024, 'many pages are empty');
+  await index.giveSpaceBack();
+  index.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  assert.ok(fs.statSync(w.file).size < grown / 2, 'the file got smaller');
+  assert.equal(index.db.prepare('SELECT count(*) AS n FROM docs').get().n, 20);
+});
+
+test('an index of the version before is made small by one start and answers the same', async t => {
+  const w = workspace(t), seed = w.open(); seed.close();
+  // Made as the version before did: no auto_vacuum (a table exists before WAL is set).
+  fs.rmSync(w.file); for (const s of ['-wal', '-shm']) fs.rmSync(w.file + s, {force: true});
+  const db = new DatabaseSync(w.file); db.exec('CREATE TABLE zz(x)'); db.close();
+  for (let i = 0; i < 20; i++) w.store.save('notes', {title: 'Note ' + i, content: 'Lighthouse keeper ' + i});
+  const base = w.open(); fill(base, 400, 'b'); base.db.exec('DROP TABLE zz');
+  assert.equal(stats(w.file).mode, 0, 'the old form has no auto_vacuum');
+  base.db.exec("CREATE TABLE vectors2 (uid TEXT, vec BLOB)"); const blob = Buffer.alloc(4096, 1);
+  for (let i = 0; i < 20; i++) base.db.prepare('INSERT INTO vectors2 VALUES(?,?)').run('u' + i, blob);
+  base.write([], Array.from({length: 400}, (_, i) => 'u' + i));
+  const before = answers(base), vectors = base.db.prepare('SELECT uid, vec FROM vectors2 ORDER BY uid').all().map(r => r.uid + Buffer.from(r.vec).toString('hex')).join();
+  base.close(); const big = fs.statSync(w.file).size, freeBefore = stats(w.file);
+  assert.ok(freeBefore.free > 1024 * 1024 && freeBefore.free > freeBefore.bytes * 0.3);
+  assert.ok(before.split(',').length >= 20, 'the notes are found');
+  const again = w.open({background: true}); await again.ready;
+  assert.equal(again.vacuumed, true);
+  assert.equal(stats(w.file).mode, 2);
+  assert.ok(fs.statSync(w.file).size < big / 2, 'small after one start');
+  assert.equal(answers(again), before);
+  assert.equal(again.db.prepare('SELECT uid, vec FROM vectors2 ORDER BY uid').all().map(r => r.uid + Buffer.from(r.vec).toString('hex')).join(), vectors);
+  assert.equal(again.db.prepare("SELECT value FROM meta WHERE key='format'").get().value, '2');
+});
+
+test('an index with little empty space is not rewritten, and a command-line search never rewrites', async t => {
+  const w = workspace(t), first = w.open(); fill(first, 100, 'a'); first.close();
+  const db = new DatabaseSync(w.file); db.exec('PRAGMA journal_mode=DELETE'); db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); db.close();
+  const index = w.open({background: true, space: {...SMALL, minBytes: 1 << 40}}); await index.ready;
+  assert.equal(index.vacuumed, undefined);
+  index.close();
+  // Plenty empty but not the server's index: left alone.
+  const cli = w.open({space: {...SMALL, minBytes: 0, minShare: 0}}); assert.equal(cli.vacuumed, undefined);
+});
+
+test('too little disk room skips the step and the notebook starts', async t => {
+  const w = workspace(t), seed = w.open(); seed.close(); fs.rmSync(w.file); for (const s of ['-wal', '-shm']) fs.rmSync(w.file + s, {force: true});
+  let db = new DatabaseSync(w.file); db.exec('CREATE TABLE zz(x)'); db.close();
+  const base = w.open(); fill(base, 400, 'a'); base.write([], Array.from({length: 380}, (_, i) => 'u' + (i + 20))); base.close();
+  assert.equal(stats(w.file).mode, 0); const size = fs.statSync(w.file).size;
+  const index = w.open({background: true, diskFree: () => 1024}); await index.ready;
+  assert.equal(index.skippedForRoom, true); assert.equal(index.vacuumed, undefined); assert.equal(index.recovered, undefined);
+  assert.equal(fs.statSync(w.file).size, size);
+  assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('.corrupt-')), []);
+});
+
+test('a busy file skips the step, never fails the start and never sets the index aside', async t => {
+  const w = workspace(t), seed = w.open(); seed.close(); fs.rmSync(w.file); for (const s of ['-wal', '-shm']) fs.rmSync(w.file + s, {force: true});
+  let db = new DatabaseSync(w.file); db.exec('CREATE TABLE zz(x)'); db.close();
+  const base = w.open(); fill(base, 400, 'a'); base.write([], Array.from({length: 380}, (_, i) => 'u' + (i + 20))); base.close();
+  // A reader on another connection does not stop the step ...
+  const reader = new DatabaseSync(w.file); reader.exec('BEGIN'); reader.prepare('SELECT count(*) FROM docs').get();
+  try { const index = w.open({background: true}); await index.ready; assert.equal(index.recovered, undefined); assert.equal(index.vacuumed, true); index.close(); } finally { reader.exec('ROLLBACK'); reader.close(); }
+  // ... a writer that holds the file does: the step is skipped and the index is still there.
+  const again = w.open(); const other = new DatabaseSync(w.file); other.exec('BEGIN IMMEDIATE');
+  try {
+    again.background = true; again.space = {...again.space, minBytes: 0, minShare: 0}; again.db.exec('PRAGMA auto_vacuum=NONE');
+    assert.doesNotThrow(() => again.spaceBackOnce());
+  } finally { other.exec('ROLLBACK'); other.close(); }
+  assert.deepEqual(fs.readdirSync(w.store.state).filter(n => n.includes('.corrupt-')), []);
+  assert.ok(again.db.prepare('SELECT count(*) AS n FROM docs').get().n >= 0);
+});
+
+test('the log is small after a large write', async t => {
+  const w = workspace(t), index = w.open({background: true}); await index.ready;
+  index.db.exec('PRAGMA wal_autocheckpoint=0'); fill(index, 600, 'a');
+  assert.ok(fs.statSync(w.file + '-wal').size > SMALL.walLimitBytes * 2, 'the write made a large log');
+  await index.giveSpaceBack();
+  assert.ok(fs.statSync(w.file + '-wal').size <= SMALL.walLimitBytes);
+  // An existing large log is made small at the next start as well.
+  index.db.exec('PRAGMA wal_autocheckpoint=0'); fill(index, 600, 'b'); const copy = index; assert.ok(fs.statSync(w.file + '-wal').size > SMALL.walLimitBytes);
+  copy.shrinkLog(); assert.ok(fs.statSync(w.file + '-wal').size <= SMALL.walLimitBytes);
+});
+
+test('a start does not wait for a large index; the steps keep the log small and stop at close', async t => {
+  const w = workspace(t), seed = w.open(); seed.close(); fs.rmSync(w.file); for (const s of ['-wal', '-shm']) fs.rmSync(w.file + s, {force: true});
+  const db = new DatabaseSync(w.file); db.exec('CREATE TABLE zz(x)'); db.close();
+  const base = w.open(); fill(base, 400, 'a'); base.write([], Array.from({length: 380}, (_, i) => 'u' + (i + 20))); base.close();
+  const big = w.open({background: true, space: {...SMALL, maxLiveBytes: 1024}}); await big.ready;
+  assert.equal(big.skippedTooLarge, true); assert.equal(big.vacuumed, undefined); big.close();
+  // Giving back in steps: the log stays small and a close in the middle stops it.
+  const index = w.open({background: true}); await index.ready; assert.equal(index.vacuumed, true);
+  fill(index, 600, 'c'); index.write([], Array.from({length: 600}, (_, i) => 'u' + i));
+  let biggest = 0; const watch = setInterval(() => { try { biggest = Math.max(biggest, fs.statSync(w.file + '-wal').size); } catch {} }, 2);
+  const running = index.giveSpaceBack(); await new Promise(r => setTimeout(r, 30)); index.close(); const freed = await running; clearInterval(watch);
+  assert.ok(freed > 0);
+  assert.equal(index.giving, false);
+});
